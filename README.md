@@ -1,108 +1,43 @@
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+# Alice
 
-<h1 align="center">T3 Code</h1>
+> Alice 是面向个人与团队的持续性 AI 合作者：在许多方面拥有超越用户的能力与效率，并随着合作越来越了解用户，将这些优势用于更适合用户的判断、创造与行动，主动承担复杂事情。
 
-<p align="center">The open-source control plane for coding agents.</p>
+**体验锚点：《Her》与钢铁侠的贾维斯。**
+不是复制电影人格或宣称 AI 拥有意识，而是让用户能够自然地与她交流，
+也能信赖她与自己共同面对现实，不必每次从头建立合作关系。
 
-<p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
+Alice 本身是可以交流与委托的 AI 合作者；完整的软件环境支撑她与人、其他 Agent、资料和工具共同工作。
+她不只执行明确任务，也支持理解、学习、探索与创作，主动发现遗漏、贡献判断并高效落实。
+**默认投入合作、从容且有主见，而不是一味顺从、反复请示或防御性解释。**
+可靠边界支撑她放心做事；人可以直接操作、随时接管并保留最终决定权。
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+我们要验证的体验是：
+- **不必每次重新解释，她能跟得上。**
+- **不必把一切拆好再交给她，她能一起想。**
+- **事情交给她之后，不会只是多出一份需要人处理的输出。**
+- **很多事情她比我做得更好、更高效，带来我没想到的有效判断。**
+- **她知道什么适合我；合作越久，解释和管理负担越少。**
 
-T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
+## 当前状态
 
-It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
+已建立基于 T3 Code 完整历史的 Alice 工程基线，前后端尚未进行 Alice 专属改造。
+旧版 Alice 架构、契约、路线图与线框图已清理，不再作为当前设计依据；上游 T3 文档保留作工程参考。
 
-## What you get
+- 私有仓库：[K1ym/alice](https://github.com/K1ym/alice)
+- 上游：[pingdotgg/t3code](https://github.com/pingdotgg/t3code)，保留 MIT 许可证与版权声明。
+- [上游基线与同步方式](docs/upstream.md)
+- [T3 原版 README](docs/upstream-t3-readme.md)：其中 T3 的产品与发布说明不代表 Alice 已完成适配。
+- 尚未安装工程依赖、验证构建或启动服务；不得把源码初始化理解为可用版本。
 
-- **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
-- **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
-- **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
-- **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
-- **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
-- **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
-- **Open.** MIT licensed. If you don't like something, fork it.
+Alice 的详细讨论记录：**[讨论主线](docs/direction.md)**。
+其中记录已确认的 Her / 贾维斯定位共识，并区分待验证设想和未决问题，不视为完整规格或已实现能力。
 
-## Install
+## 工作原则
 
-### Desktop app
+- 先把产品价值想清楚，不以功能堆叠或宏大名词代替定位。
+- 不把 Alice 缩成记忆工具、编码平台、任务调度器或数字员工。
+- 不用全自动程度、Agent 数量或内容产出量衡量价值。
+- 技术与界面服务于产品，不提前用某一种架构锁死产品形态。
+- 对竞品的能力和不足以核验为准，不把此前讨论中的推测当成事实。
 
-[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. You can also use a package manager:
-
-| Platform       | Command                                                              |
-| -------------- | -------------------------------------------------------------------- |
-| macOS          | `brew install --cask t3-code`                                        |
-| Windows        | `winget install T3Tools.T3Code` or `scoop install extras/t3code`     |
-| Arch Linux     | `yay -S t3code-bin`                                                  |
-| Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
-| Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
-
-### Command line
-
-This installs the `t3` command. Run `t3` to start the server and open the web app.
-
-```bash
-curl -fsSL https://t3.codes/install.sh | sh
-```
-
-On Windows, in PowerShell:
-
-```powershell
-irm https://t3.codes/install.ps1 | iex
-```
-
-To try it once without an install, run `npx t3@latest`.
-
-### Phone
-
-Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
-
-### Sign in to an agent
-
-T3 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
-
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install T3 Code](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
-
-## "Wait, what are you selling me?"
-
-Nothing. We built T3 Code because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
-
-We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork and build the tool that you want.
-
-## Documentation
-
-- [Install and first run](./docs/user/install.md)
-- [Remote access from a phone or another machine](./docs/user/remote-access.md)
-- [Permission modes](./docs/user/permission-modes.md)
-- [Source control](./docs/user/source-control.md)
-- [Connect outside agents over MCP](./docs/user/outside-agents.md)
-- [FAQ](./docs/user/faq.md)
-
-[All docs](./docs/README.md) has the full list.
-
-## Contributing
-
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
-
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/development.md#first-checkout). The [architecture overview](./docs/internals/overview.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
-
-## License
-
-[MIT](./LICENSE)
+后续沿讨论主线增量更新；只有形成明确决定时，再建立相应的设计与实现文档。
