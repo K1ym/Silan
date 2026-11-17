@@ -38,10 +38,10 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 ## Terminus Notes 上游快照同步规范
 
 - `vendor/notes-upstream-2026-11-17/` 及后续 `vendor/notes-upstream*` 仅保存原版纯净快照，不在其中直接做业务魔改；既有快照的导入清理范围见 [讨论主线](direction.md#103-levagentzip-项目内容盘点与衔接要点)。
-- 接入 Alice 时，在 `packages/notes` 本地副本保持 `src/core/*`、`src/model/*`、`src/features/*`、`src/components/*`、`src/hooks/*` 结构 1:1 对应，逐组迁入。替换 `src/platform/*` 为 Alice 适配层，同时处理根 `schema.ts` 常量/类型、`folds.ts` 集合直连及窗口命令耦合；实际边界见 [Roadmap 源码纠偏](roadmap.md#2-源码核查后的必要纠偏)。Alice 的业务接入在快照之外进行。
+- 接入 Alice 时，在计划新增的 `packages/notes` 本地副本保持 `src/core/*`、`src/model/*`、`src/features/*`、`src/components/*`、`src/hooks/*` 结构 1:1 对应，逐组迁入。替换 `src/platform/*` 为 Alice 适配层，同时处理根 `schema.ts` 常量/类型、`folds.ts` 集合直连及窗口命令耦合；实际边界见 [Roadmap 源码纠偏](roadmap.md#2-源码核查后的必要纠偏)。Alice 的业务接入在快照之外进行。
 - 后续更新按三步吸收：
   1. 更新 vendor 快照，对比新旧快照差异，保留旧版作为合并基准。
-  2. 以旧快照、本地接入版本、新快照三方合并 `core/features/model`，同步检查 `components/hooks` 的关联变化。
+  2. 以旧快照、本地接入版本、新快照三方合并 `src/{core,features,model}`，同步检查 `src/{components,hooks}` 的关联变化。
   3. 补齐本地 `platform` 适配层，运行迁移与类型测试后再接入主线。
 
 ## S0 本地工程基线（2026-11-17）
@@ -74,16 +74,18 @@ vp env doctor
 
 执行 `sudo -n apt-get update`，再以 `NEEDRESTART_MODE=l` 安装 `ripgrep unzip sqlite3 build-essential pkg-config bubblewrap ca-certificates xz-utils`。仅补开发依赖，不运行系统整体升级或自动重启服务。
 
-| 依赖                      | 实测结果                                                                                                                                                              |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ripgrep                   | 系统 `/usr/bin/rg` `15.1.0`；不再依赖 Codex 私有目录里的临时 PATH（旧会话该路径仍可能优先）                                                                           |
-| unzip / tar / xz / TLS CA | unzip `6.00`；归档与下载工具已具备                                                                                                                                    |
-| SQLite CLI / Node SQLite  | sqlite3 `3.46.1`；Node `node:sqlite` 内存库实际版本 `3.54.1`，能查询并关闭                                                                                            |
-| 构建工具                  | GCC/G++ `15.2.0`、make、Python 3、pkg-config `2.5.1` 已具备；支持后续原生包构建                                                                                       |
-| bubblewrap                | `bwrap 0.11.1` 已存在；实际执行只读 bind、user/PID namespace、proc/dev 的 `/bin/true` 探针，退出 0                                                                    |
-| Git / SSH / forge 辅助    | git、ssh、ssh-keygen、curl、jq、gh 可调用；不改宿主凭据/Provider 配置                                                                                                 |
-| PTY                       | Node 26 下实际 `node-pty` 启动 `/bin/sh` 输出 `alice-pty-ok` 并退出 0，无 ABI 装载错误                                                                                |
-| 浏览器                    | 用已锁定的 playwright-core `1.64.1` 安装 Chromium、headless shell `1248`、FFmpeg `1013` 和系统库；真实启动 Chromium `156.0.8078.4`，写入中文按钮、读取 DOM 并正常关闭 |
+| 依赖                      | 实测结果                                                                                                                                                                                                                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ripgrep                   | 系统 `/usr/bin/rg` `15.1.0`；不再依赖 Codex 私有目录里的临时 PATH（旧会话该路径仍可能优先）                                                                                                                                                   |
+| unzip / tar / xz / TLS CA | unzip `6.00`；归档与下载工具已具备                                                                                                                                                                                                            |
+| SQLite CLI / Node SQLite  | sqlite3 `3.46.1`；Node `node:sqlite` 内存库 `3.54.1`，含 FTS5；默认连接禁用双引号字符串（DQS=0 行为）；`unicode61` 不切连续中文、`trigram` 不命中两字词；`Intl.Segmenter("zh", { granularity: "word" })` 影子列 BM25 中英查询均命中，正常关闭 |
+| 构建工具                  | GCC/G++ `15.2.0`、make、Python 3、pkg-config `2.5.1` 已具备；支持后续原生包构建                                                                                                                                                               |
+| bubblewrap                | `bwrap 0.11.1` 已存在；实际执行只读 bind、user/PID namespace、proc/dev 的 `/bin/true` 探针，退出 0                                                                                                                                            |
+| Git / SSH / forge 辅助    | git、ssh、ssh-keygen、curl、jq、gh 可调用；不改宿主凭据/Provider 配置                                                                                                                                                                         |
+| PTY                       | Node 26 下实际 `node-pty` 启动 `/bin/sh` 输出 `alice-pty-ok` 并退出 0，无 ABI 装载错误                                                                                                                                                        |
+| 浏览器                    | 用已锁定的 playwright-core `1.64.1` 安装 Chromium、headless shell `1248`、FFmpeg `1013` 和系统库；真实启动 Chromium `156.0.8078.4`，写入中文按钮、读取 DOM 并正常关闭                                                                         |
+
+SQLite 补充探针（Node `v26.13.1`，`node -e`，仅 `:memory:`）：`PRAGMA compile_options` 含 `ENABLE_FTS5`，未列 `DQS=0`；默认连接执行 `SELECT "alice_probe"` 报 `no such column`，确认连接行为而非编译标记。原文 `Alice 的记忆支持中文与 English 检索` 经 `Intl.Segmenter` 的 `isWordLike` 过滤、空格拼接得到 `Alice 的 记忆 支持 中文 与 English 检索`；原文的 `unicode61` / `trigram` 对 `记忆`、`中文`、`English` 命中数均为 `0/0/1`，预分词影子列的同三项查询均为 `1`（单行库 `bm25 = -0.000001`）。写入与查询使用同一分词规则；这不是任意子串检索，也不表示 Alice 索引已实现。
 
 浏览器安装命令（从 `apps/server` 执行，`--no-remove` 保留其他现有浏览器）：
 
