@@ -28,8 +28,8 @@ Alice 本身是可以交流与委托的 AI 合作者；完整的软件环境支�
 - 上游：[pingdotgg/t3code](https://github.com/pingdotgg/t3code)，保留 MIT 许可证与版权声明。
 - [上游基线与同步方式](docs/upstream.md)
 - [T3 原版 README](docs/upstream-t3-readme.md)：其中 T3 的产品与发布说明不代表 Alice 已完成适配。
-- **S0 本地工程基线已验证**：依赖安装、`contracts` / `shared` / `client-runtime` / `server` / `web` 类型检查及前后端构建均通过。实测为 Node `v24.22.1` + pnpm `12.14.0` + 本地 `vp 1.4.0`；命令与验证范围见[上游说明](docs/upstream.md#s0-本地工程基线2026-11-17)。尚未启动服务，不得把工程验证理解为 Alice 可用版本。
-- 已确认 [S0 → S4 开发路径](docs/direction.md#11-已确认的开发路径s0--s4)：工程基线 → Alice 主入口与自有运行核心 → Notes 共同现场 → 委派 / Worker / 三种审批 → OpenUI 与持续协作。S1–S4 尚未实现。
+- **S0 工程环境已按目标版本加固并验证**：Node `v26.13.1`、全局/本地 `vp 1.4.0`、pnpm `12.14.0` 可直接调用；frozen 安装、五核心包无缓存类型检查、前后端构建、SQLite 定向测试与原生运行探针均通过。已补齐 rg / unzip / sqlite3 / C/C++ 构建工具及 Chromium 运行依赖，详见 [S0 验证与 Notes 依赖边界](docs/upstream.md#s0-本地工程基线2026-11-17)。未启动开发服务，不代表 Alice 已可用。
+- 已确认 [S0 → S4 阶段方向](docs/direction.md#11-已确认的开发路径s0--s4)；[完整研发 Roadmap](docs/roadmap.md) 将其细化为 16 个工作包、37 个可独立验收切片，明确自然交流与三条连续性从 S1 起在场、Notes 平台解耦、Worker / 三种审批、OpenUI 与个人 / 团队协作边界。**S1–S4 尚未实施，本轮不开始 S1.1。**
 
 Alice 的详细讨论记录：**[讨论主线](docs/direction.md)**。
 其中记录已确认的 Her / 贾维斯定位共识，并区分待验证设想和未决问题，不视为完整规格或已实现能力。

@@ -199,7 +199,7 @@ Alice 应贡献自己的专业判断，指出用户可能忽略的问题、挑�
 - 已确定 **基于 T3 全栈源码深度改造前后端**，而不是只换品牌或添加一个助手；保留成熟交互基础，重塑产品组织与运行核心。
 - T3 已有的模型接入、执行与工具能力应先审查复用，不因“自研”而一刀切删除。
 - 已初始化私有独立仓库 `K1ym/Alice`，保留 T3 完整提交历史、MIT 许可证与 `upstream` 来源；不是 GitHub 平台上的公开 Fork。
-- 源码初始化不代表完成依赖安装、构建验证或功能改造。SDK、执行器、前端状态及后端模块的具体保留 / 替换边界尚未确定。
+- 源码初始化不代表完成依赖安装、构建验证或功能改造。SDK、执行器、前端状态及后端模块的首批保留 / 替换边界已在 [Roadmap](roadmap.md) 中细化为待实施切片，尚未交付。
 - 后续选择性跟进 T3 更新：独立更新分支分析依赖并验证后引入，不承诺无冲突同步，也不追求产品形态与上游一致。基线见 [上游说明](upstream.md)。
 - Notes、画布、设备、RSS、Bot、空间 / 项目都是讨论过的能力载体，不是已经冻结的导航或发布范围。
 - 用户已要求先不讨论 Sidebar，当前重点是产品定位、真实需求与先进性。
@@ -308,22 +308,24 @@ Alice 应贡献自己的专业判断，指出用户可能忽略的问题、挑�
      - **Worker 与招募其他 Bot**：区分执行资源 `Worker`、内部子 Agent 与外部独立 `Bot`（发现、协商范围、提交、澄清、成果归属），前台交流不排在长任务后等待。
 2. **[Notes 新旧源码比较](references/notes-update-comparison-2026-11-17.md)（`docs/references/notes-update-comparison-2026-11-17.md`）与[Terminus Notes 源码快照](../vendor/notes-upstream-2026-11-17/)（`vendor/notes-upstream-2026-11-17/`，188 个文件）**：
    - 包含完整的前端块编辑器（`src/features/editor/`：`/` 菜单、`[[页面与块双链]]`、块级反链、长文 `PageContents` 目录、`GalleryBlock`、`SimpleTable`、媒体封面、中文 IME 与列表事务）、多维数据库（`src/features/database/`：`table / board / list / gallery / calendar` 五种视图、`SidePeek`、筛选与多列排序）、`QuickFind`（`⌘K`）、版本历史（`HistoryWindow`）与力导向关系图（`GraphView.tsx`）。
-   - **关键解耦事实**：188 个文件中，`src/core/*`、`src/model/*`、`src/features/*`、`src/components/*` 几乎全部建立在纯内存 `WorkspaceState` 与 `WorkspaceMutation[]` 之上；对 `@terminus-ai/sdk` 的运行时依赖集中在窄薄的 `src/platform/*` 与 `src/server/*`。
-   - **现成的 Agent 操作层与 Markdown 转换**：`src/model/operations.ts` 已在纯 `Model` 接口上实现了 27 个页面/块/数据库/历史检查点操作，且 `src/features/editor/adapters.ts` 已内置 `blockTreeToMarkdown` 与 `markdownToBlockTree`。
-   - **对 Alice 的意义**：无需从零手写或拼凑简陋的笔记/多维表组件；可直接将 `vendor/notes-upstream-2026-11-17/` 的纯前端编辑/数据库/图谱层与 `model/operations.ts` 迁入 Alice，仅把 `src/platform/*` 替换为对接 Alice/T3 后端的存储适配层（需注意原包无独立开源 LICENSE 文件，仅限私有仓库或取得明确授权范围内使用）。
+   - **关键解耦事实**：188 个文件中，多数内容逻辑建立在内存 `WorkspaceState` 与 `WorkspaceMutation[]` 上；主要平台实现位于 `src/platform/*` 与 `src/server/*`，但 `folds.ts`、根 `schema.ts` 常量、窗口命令和部分账户/分享 UI 仍存在直接或间接平台耦合，不能认作全部纯组件。
+   - **现成的 Agent 操作层与 Markdown 转换**：`schema.ts` 实际声明 32 个操作，其中 5 个为 server 操作、27 个为 window 操作。`src/model/operations.ts` 提供公共 `Model` 与部分操作，窗口侧页面/块/数据库/历史规则仍大量位于 `src/app/commands.ts`；不能将 27 项当作可直接在后台注册的纯模型操作。`src/features/editor/adapters.ts` 已内置 `blockTreeToMarkdown` 与 `markdownToBlockTree`，支持范围与损失仍需往返测试。
+   - **对 Alice 的意义**：无需从零手写或拼凑简陋的笔记/多维表组件；可将 `vendor/notes-upstream-2026-11-17/` 的编辑/数据库/图谱层与模型逐组迁入 `packages/notes` 本地副本；除 `src/platform/*` 外，还需处理 schema 类型/常量、folds、窗口操作、字体/全局样式与 dialog/layer 的兼容（需注意原包无独立开源 LICENSE 文件，仅限私有仓库或取得明确授权范围内使用）。
 
 快照保留附件中的全部源码、`migrations/`、`tests/`、`schema.ts` 与包清单，排除 `.terminus/` 同步元数据和 `LevAgent/node_modules`，仅清除 3 个源码文件末尾的多余空行；`vendor/` 不匹配主仓库 `pnpm-workspace.yaml` 的工作区路径。
 
 ## 11. 已确认的开发路径：S0 → S4
 
-以下是已确认的实施顺序；阶段内容是开发范围，不代表能力已经交付。S0 先验证工程，S1–S4 逐步形成可体验的 Alice。
+以下是已确认的阶段顺序；具体实施契约见 [Alice 研发 Roadmap](roadmap.md)（16 个工作包、37 个独立切片）。路线图的源码落点和技术取舍用于后续委派，不把历史候选升级为用户逐项确认；可根据验证调整，阶段内容不代表已经交付。本轮止于 S0，不开始 S1.1。
 
-| 阶段                                   | 开发范围                                                                                                                                                                                                                                                                       |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **S0：本地工程基线**                   | 安装依赖，跑通 `pnpm` / `vp` 工具链；验证 `packages/contracts`、`packages/shared`、`packages/client-runtime`、`apps/server` 与 `apps/web` 类型检查及前后端构建；落盘上游同步规范。                                                                                             |
-| **S1：Alice 默认主入口与自有运行核心** | 新增 `packages/contracts/src/alice`、`apps/server/src/alice` Native Harness 与可修正理解；改造 `apps/web` 的 5 个入口（`_chat.index.tsx`、`useScratchProject.ts`、`ChatHeader.tsx`、`TimelineAssistantRows.tsx`、`MessagesTimeline.logic.ts`），完成时间线减噪与视觉基调调整。 |
-| **S2：Notes 共同工作现场**             | 保持 Notes 前端结构，以本地 `src/platform/*` 对接 Alice 后端，将块编辑、五视图多维表、双链图谱嵌入工作台；将 `src/model/operations.ts` 的 27 个操作注册进 `AliceTools`，带对象版本校验；独立记忆 Memory 与笔记 Notes 保持分离。                                                |
-| **S3：强执行委派与 Worker 并发**       | `AliceDelegationService` 对接 T3 Provider；前台对话与后台 Worker 分离；支持完全权限、自我审批、人工审批三种 Work 模式，执行结果独立验收。                                                                                                                                      |
-| **S4：OpenUI 与持续协作**              | 以 `@openuidev/lang-core` + `@openuidev/react-lang` 封装现有 `components/ui` 语义组件，实现动态交互界面；推进持续委托、外部 Bot 招募及个人 / 团队空间边界。                                                                                                                    |
+| 阶段                                   | 开发范围                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **S0：本地工程基线**                   | 安装依赖，跑通 `pnpm` / `vp` 工具链；验证 `packages/contracts`、`packages/shared`、`packages/client-runtime`、`apps/server` 与 `apps/web` 类型检查及前后端构建；落盘上游同步规范与细化路线图；本机已按 Node `26.13.1` / vp `1.4.0` / pnpm `12.14.0` 完成验证和工具补齐。                                                                                                  |
+| **S1：Alice 默认主入口与自有运行核心** | 新增 `packages/contracts/src/alice`、`apps/server/src/alice` Native Harness、持久交流、共同经历、可修正理解、独立 Memory 与最小持续事项；自然表达及理解/行动/关系连续性从本阶段验收；改造 `apps/web` 的 5 个入口（`_chat.index.tsx`、`useScratchProject.ts`、`ChatHeader.tsx`、`TimelineAssistantRows.tsx`、`MessagesTimeline.logic.ts`），完成时间线减噪与视觉基调调整。 |
+| **S2：Notes 共同工作现场**             | 保持 Notes 前端结构，以本地 `src/platform/*` 对接 Alice 后端，将块编辑、五视图多维表、双链图谱嵌入工作台；将 5 个 server 与 27 个 window 操作按实际依赖分组适配到无窗口服务，再以白名单注册进 `AliceTools`，带对象版本校验；独立记忆 Memory 与笔记 Notes 保持分离。                                                                                                       |
+| **S3：强执行委派与 Worker 并发**       | `AliceDelegationService` 对接 T3 Provider；前台对话与后台 Worker 分离；支持完全权限、自我审批、人工审批三种 Work 模式，执行结果独立验收。                                                                                                                                                                                                                                 |
+| **S4：OpenUI 与持续协作**              | 以 `@openuidev/lang-core` + `@openuidev/react-lang` 封装现有 `components/ui` 语义组件，实现动态交互界面；推进持续委托、外部 Bot 招募及个人 / 团队空间边界。                                                                                                                                                                                                               |
+
+S0 已通过 frozen 安装、五核心包无缓存类型检查、前后端构建、SQLite 定向测试及 node:sqlite / PTY / bwrap / Chromium 实际运行探针。仅证明本机工程就绪，未启动 Alice/T3 开发服务，未验证业务可用性。
 
 Notes 接入与更新遵守 [Terminus Notes 上游快照同步规范](upstream.md#terminus-notes-上游快照同步规范)。S0 的实测结果统一记录在 [本地工程基线](upstream.md#s0-本地工程基线2026-11-17)。

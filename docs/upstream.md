@@ -38,7 +38,7 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 ## Terminus Notes 上游快照同步规范
 
 - `vendor/notes-upstream-2026-11-17/` 及后续 `vendor/notes-upstream*` 仅保存原版纯净快照，不在其中直接做业务魔改；既有快照的导入清理范围见 [讨论主线](direction.md#103-levagentzip-项目内容盘点与衔接要点)。
-- 接入 Alice 时，保持 `src/core/*`、`src/model/*`、`src/features/*`、`src/components/*`、`src/hooks/*` 结构 1:1 对应，仅替换 `src/platform/*` 为对接 Alice 后端的本地适配层。Alice 的业务接入在快照之外进行。
+- 接入 Alice 时，在 `packages/notes` 本地副本保持 `src/core/*`、`src/model/*`、`src/features/*`、`src/components/*`、`src/hooks/*` 结构 1:1 对应，逐组迁入。替换 `src/platform/*` 为 Alice 适配层，同时处理根 `schema.ts` 常量/类型、`folds.ts` 集合直连及窗口命令耦合；实际边界见 [Roadmap 源码纠偏](roadmap.md#2-源码核查后的必要纠偏)。Alice 的业务接入在快照之外进行。
 - 后续更新按三步吸收：
   1. 更新 vendor 快照，对比新旧快照差异，保留旧版作为合并基准。
   2. 以旧快照、本地接入版本、新快照三方合并 `core/features/model`，同步检查 `components/hooks` 的关联变化。
@@ -46,37 +46,96 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 
 ## S0 本地工程基线（2026-11-17）
 
-### 工具链与复现方式
+本轮完成 [Roadmap S0.1–S0.3](roadmap.md#6-s0环境与工程事实本轮) 的环境与文档范围。此前 Node `v24.22.1` 的验证已由下面的 Node `v26.13.1` 实测取代。**本机工程工具链已就绪；Alice 业务尚未实现，也未启动开发服务。**
 
-本机为 Linux arm64，实测 Node `v24.22.1`、Corepack `0.36.0`、pnpm `12.14.0`、本地 vite-plus / `vp` `1.4.0`。上游 `engines.node` 仍为 `26.13.1`，本次只证明下列命令在 Node 24 上的结果，不宣称完成 Node 26 验证或全部运行时兼容验证。
+### 工具链安装与激活
 
-从仓库根目录执行：
+本机是 Ubuntu 26.04.1 / Linux arm64。最初仅有仓库 `node_modules/.bin/vp` `1.4.0`，没有全局 `vp`；其 `env --help` 明确提示 Node 管理属于全局 CLI。
+按 [Vite+ 官方安装方式](https://viteplus.dev/guide/) 安装同版全局 CLI，而非升级仓库工具链，再用其 [环境管理](https://viteplus.dev/guide/env) 安装并选择版本：
 
 ```bash
+# 从官方地址下载后先检查安装脚本，再执行；固定与仓库相同的版本。
+curl -fsSL https://vite.plus/install.sh -o /tmp/alice-vp-install.sh
+VP_VERSION=1.4.0 VP_NODE_MANAGER=yes bash /tmp/alice-vp-install.sh
+. "$HOME/.config/vite-plus/env"
+vp env install node@26.13.1 pnpm@12.14.0
+vp env on pnpm
+vp env default node@26.13.1 pnpm@12.14.0
+vp env current
+vp env doctor
+```
+
+- 运行时：`~/.local/share/vite-plus/js_runtime/node/26.13.1/bin/node`，实测 `v26.13.1`，Node module ABI `147`。
+- 包管理器：vp 管理的 pnpm `12.14.0`；全局和仓库 vite-plus 均为 `1.4.0`。根 `engines.node` / `packageManager` 已声明目标版本，不额外新增版本文件。
+- 安装器已在 `~/.profile` 和 `~/.bashrc` 加载 `~/.config/vite-plus/env`。为让继承旧 PATH、不会读 profile 的当前非交互会话也直接可用，在 `~/.local/bin` 添加 `node`/`pnpm` 的 shim 链接与 `vp` 启动器；后者先加载 env 再 exec 官方 CLI。
+- 普通命令行和新 `bash -lc` 均实测 `node -v` → `v26.13.1`、`pnpm -v` → `12.14.0`、`vp env doctor` → `All checks passed`。不替换 `/usr/local/bin/node`，不重启宿主进程。已有其他项目仍按自己的版本声明选择运行时。
+
+### 系统与后续工程依赖
+
+执行 `sudo -n apt-get update`，再以 `NEEDRESTART_MODE=l` 安装 `ripgrep unzip sqlite3 build-essential pkg-config bubblewrap ca-certificates xz-utils`。仅补开发依赖，不运行系统整体升级或自动重启服务。
+
+| 依赖                      | 实测结果                                                                                                                                                              |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ripgrep                   | 系统 `/usr/bin/rg` `15.1.0`；不再依赖 Codex 私有目录里的临时 PATH（旧会话该路径仍可能优先）                                                                           |
+| unzip / tar / xz / TLS CA | unzip `6.00`；归档与下载工具已具备                                                                                                                                    |
+| SQLite CLI / Node SQLite  | sqlite3 `3.46.1`；Node `node:sqlite` 内存库实际版本 `3.54.1`，能查询并关闭                                                                                            |
+| 构建工具                  | GCC/G++ `15.2.0`、make、Python 3、pkg-config `2.5.1` 已具备；支持后续原生包构建                                                                                       |
+| bubblewrap                | `bwrap 0.11.1` 已存在；实际执行只读 bind、user/PID namespace、proc/dev 的 `/bin/true` 探针，退出 0                                                                    |
+| Git / SSH / forge 辅助    | git、ssh、ssh-keygen、curl、jq、gh 可调用；不改宿主凭据/Provider 配置                                                                                                 |
+| PTY                       | Node 26 下实际 `node-pty` 启动 `/bin/sh` 输出 `alice-pty-ok` 并退出 0，无 ABI 装载错误                                                                                |
+| 浏览器                    | 用已锁定的 playwright-core `1.64.1` 安装 Chromium、headless shell `1248`、FFmpeg `1013` 和系统库；真实启动 Chromium `156.0.8078.4`，写入中文按钮、读取 DOM 并正常关闭 |
+
+浏览器安装命令（从 `apps/server` 执行，`--no-remove` 保留其他现有浏览器）：
+
+```bash
+NEEDRESTART_MODE=l pnpm exec playwright-core install --with-deps --no-remove chromium
+```
+
+S1 的真实模型端点/凭据、S3 的特定 Provider CLI、S4 的独立 Bot/团队身份需在对应切片选择并验证，不为“100%”预先安装所有外部平台。Rust/Zig、Android SDK、Xcode/iOS 设备及桌面发行签名不是本轮 Web/Server S0 验证条件；在原生/发行阶段的目标主机补齐，不把本机 Linux 构建通过写成全平台验收。
+
+### Notes 依赖审查：留到 S2 按切片引入
+
+`vendor/notes-upstream-2026-11-17` 不匹配主 workspace；没有在其中执行 install，也未改 vendor、根清单或 lockfile。
+
+| 快照声明                                                                | 主仓现状与 S2 处理                                                                                                                |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `@terminus-ai/sdk: file:.terminus/sdk`                                  | 生成 SDK 未随快照提供，无法靠 frozen install 得到；不将其带进主仓。替换平台、schema 类型/常量及窗口服务耦合                       |
+| `highlight.js 11.12.0`                                                  | 主仓未声明/安装；S2.1 按需添加到 Notes 包，保留 `code-highlight.ts`/`code-grammars.ts` 的懒加载，不提前改 lockfile                |
+| `lucide-react 1.31.0`                                                   | Web 已用 `0.564.0`；先检查 Notes 实际图标导出兼容性，评估统一版本或局部兼容，不能假定可直接替代                                   |
+| `pdfjs-dist 6.5.438`                                                    | Web 已锁 `6.4.299`；S2.2c 核对 API/worker 同版本、懒加载与浏览器构建，再决定是否合并升级                                          |
+| React / React DOM `19.2.8`、types `19.2.x`                              | 主仓 catalog 使用 React `19.3.0` 与 types `~19.3.0`；迁入副本沿用 catalog，避免第二份 React                                       |
+| Vite `8.3.4`、plugin-react `6.0.5`、Vitest `4.1.10`、TypeScript `7.0.2` | 复用主仓 vite-plus `1.4.0`、内置 Vite `8.3.5` / Vitest `5.0.5` 和 effect-tsgo；不复制独立构建/测试工具链。适配既有 Notes 测试配置 |
+| `terminus dev`、平台字体/身份/存储、cards/web-access                    | 当前环境不提供这些托管能力；S2 替换为 Alice 平台接口，未接通入口不展示；没有原字体文件可直接复制                                  |
+
+原版 Notes 因缺生成 SDK/平台并未证明独立 typecheck/build 成功；这不阻挡本轮 T3 基线，也不能被掩盖为 Notes 已可运行。S2 的独立复用、Markdown 往返、CSS/字体与 dialog/layer 兼容均是明确验收项。
+
+### Node 26 下的复现命令与结果
+
+从仓库根执行，下列命令均使用激活后的 Node `v26.13.1`：
+
+```bash
+node -v
+pnpm -v
+vp env doctor
 pnpm install --frozen-lockfile
-./node_modules/.bin/vp --version
-./node_modules/.bin/vp run --filter @t3tools/contracts --filter @t3tools/shared --filter @t3tools/client-runtime --filter t3 --filter @t3tools/web typecheck
-./node_modules/.bin/vp run --filter @t3tools/web build
-./node_modules/.bin/vp run --filter t3 build
-PATH="$PWD/node_modules/.bin:$PATH" node scripts/check-changed.ts
+vp run --no-cache --filter @t3tools/contracts --filter @t3tools/shared --filter @t3tools/client-runtime --filter t3 --filter @t3tools/web typecheck
+vp run --filter @t3tools/web build
+vp run --no-cache --filter t3 build
+vp test run apps/server/src/persistence/Sqlite.test.ts
+vp run check:changed
 git diff --check
 ```
 
-- 安装成功，耗时 36.6 秒；pnpm 的根 `prepare` 自动运行 `vp config --no-agent`，成功完成。
-- 未遇到 engine-strict 拒绝，无需 `.npmrc`、关闭 engine 校验或改动版本声明；没有修改锁文件、依赖清单、上游脚本或全局工具链。
-- 本机没有全局 `vp`；使用安装后的 `./node_modules/.bin/vp`。直接执行 `check-changed.ts` 时临时把仓库 `node_modules/.bin` 加到该命令的 `PATH`，供其子进程找到 `vp`；不修改持久环境。
-- Web 的 `typecheck` 与 Server 的 `build` 是各自 `vite.config.ts` 中的任务，应通过 `vp run --filter …` 调用，不能仅依据 `package.json` 判断任务缺失。Server 构建会依赖 Web 构建，再打包服务端并复制客户端到 `apps/server/dist/client`。
+| 检查               | 结果                                                                                                                 |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| frozen 安装        | 通过，43 个 workspace，3 秒；根 prepare 的 `vp config --no-agent` 成功，lockfile/依赖清单无变化                      |
+| 五核心包 typecheck | `5/5 successful`，显式 `--no-cache` 重跑；仍有上游 Effect suggestion 建议，无类型错误                                |
+| Web build          | 通过，27.48 秒；保留上游超过 500 kB 的 chunk 提示，没有修改阈值来隐藏提示                                            |
+| Server build       | `2/2 successful`，禁用缓存；其依赖链再次构建 Web（43.59 秒），完成 tsdown 打包、客户端复制与开发图标覆盖             |
+| SQLite 定向测试    | 1 文件、6 测试全部通过；只使用测试自己的临时数据库                                                                   |
+| 运行依赖探针       | node:sqlite、PTY、bwrap、Chromium 均实际运行成功，非仅检查 executable 存在                                           |
+| 最终文档变更检查   | `vp run check:changed` 与 `git diff --check` 均通过；仅文档变更不会触发代码 lint/knip/test，五包检查与构建已单独完成 |
 
-### 验证结果
+pnpm 另报告一个依赖自带的 `e2e` agent skill 等待 approval；本轮没有批准或接入该 skill，不影响安装和指定验证。未为消除此提示扩大 agent 权限。
 
-| 检查                                                                  | 结果                                                                                              |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `contracts` / `shared` / `client-runtime` / `server` / `web` 类型检查 | 五个包均通过，命令退出码 0；输出 Effect `suggestion` 建议诊断，无类型错误。                       |
-| Web `build`                                                           | 通过，首次构建 45.10 秒；有超过 500 kB 的分块及插件耗时提示。                                     |
-| Server `build`                                                        | 通过，原任务链 `2/2 successful`；包含 Web 构建、服务端打包、客户端复制及开发图标覆盖。            |
-| `check-changed.ts`                                                    | 通过（退出码 0）；首次发现 README 与 direction 的 Markdown 格式问题，经 `vp fmt` 修正后重跑通过。 |
-| `git diff --check`                                                    | 通过。                                                                                            |
-
-这里只验证指定包和变更文件检查链。文档变更不会触发该检查链的代码 lint、knip、类型检查或测试步骤；五包类型检查已单独执行。
-
-本次只改工程说明文档，未改变客户端行为、协议、Provider 或业务逻辑。未启动开发服务、执行数据库迁移或做浏览器 / 移动端验证；未运行全仓测试。所有构建产物留在 gitignored 目录，日志保存在仓库外的 `/tmp/alice-s0-*.log`。不读取或写入 `/home/ubuntu/.t3/userdata`，不导入私人状态，不终止宿主进程。
+本次只改四份 Alice 文档，未改客户端行为、协议、Provider 或业务代码；未运行全仓测试，未启动开发服务或执行真实模型调用。没有访问、修改或清理 `/home/ubuntu/.t3/userdata`，没有终止宿主进程。构建产物留在 gitignored 目录；命令日志位于仓库外 `/tmp/alice-s0-*.log`，它们是本机证据而非随 Git 分发的永久文件。
