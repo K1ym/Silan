@@ -301,7 +301,7 @@ Alice 应贡献自己的专业判断，指出用户可能忽略的问题、挑�
 拆包核查 `LevAgent.zip`，内含三部分关键资产：
 
 1. **[LevAgent 产品讨论](references/levagent-product-discussion-2026-11-13.md)（`docs/references/levagent-product-discussion-2026-11-13.md`，2026-11-13 历史深度讨论记录）**：
-   - 核心共识与当前主线高度一致：**理解、行动、关系三条连续性由同一个 Alice 贯穿**（*“记忆承接过去，判断回应当下，行动参与未来”*）；已明确放弃 `Flow / Zen`；反对机械化的“情绪分类→角色选择→共情比例→润色”流水线。
+   - 核心共识与当前主线高度一致：**理解、行动、关系三条连续性由同一个 Alice 贯穿**（_“记忆承接过去，判断回应当下，行动参与未来”_）；已明确放弃 `Flow / Zen`；反对机械化的“情绪分类→角色选择→共情比例→润色”流水线。
    - 重要补充维度：
      - **记忆与笔记分离**：笔记是可见创作成果与可选载体，记忆（Memory）、共同经历、当前理解、持续事项独立成立，且包含非功利记忆（纪念与见证）、共同学习与 Alice 的自主探索；
      - **三种 Work 审批能力**：完全权限（授权边界内直接执行）、自我审批（可记录、可撤回的独立判断放行）、人工审批（针对高影响动作与参数版本）；
@@ -313,3 +313,17 @@ Alice 应贡献自己的专业判断，指出用户可能忽略的问题、挑�
    - **对 Alice 的意义**：无需从零手写或拼凑简陋的笔记/多维表组件；可直接将 `vendor/notes-upstream-2026-11-17/` 的纯前端编辑/数据库/图谱层与 `model/operations.ts` 迁入 Alice，仅把 `src/platform/*` 替换为对接 Alice/T3 后端的存储适配层（需注意原包无独立开源 LICENSE 文件，仅限私有仓库或取得明确授权范围内使用）。
 
 快照保留附件中的全部源码、`migrations/`、`tests/`、`schema.ts` 与包清单，排除 `.terminus/` 同步元数据和 `LevAgent/node_modules`，仅清除 3 个源码文件末尾的多余空行；`vendor/` 不匹配主仓库 `pnpm-workspace.yaml` 的工作区路径。
+
+## 11. 已确认的开发路径：S0 → S4
+
+以下是已确认的实施顺序；阶段内容是开发范围，不代表能力已经交付。S0 先验证工程，S1–S4 逐步形成可体验的 Alice。
+
+| 阶段                                   | 开发范围                                                                                                                                                                                                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **S0：本地工程基线**                   | 安装依赖，跑通 `pnpm` / `vp` 工具链；验证 `packages/contracts`、`packages/shared`、`packages/client-runtime`、`apps/server` 与 `apps/web` 类型检查及前后端构建；落盘上游同步规范。                                                                                             |
+| **S1：Alice 默认主入口与自有运行核心** | 新增 `packages/contracts/src/alice`、`apps/server/src/alice` Native Harness 与可修正理解；改造 `apps/web` 的 5 个入口（`_chat.index.tsx`、`useScratchProject.ts`、`ChatHeader.tsx`、`TimelineAssistantRows.tsx`、`MessagesTimeline.logic.ts`），完成时间线减噪与视觉基调调整。 |
+| **S2：Notes 共同工作现场**             | 保持 Notes 前端结构，以本地 `src/platform/*` 对接 Alice 后端，将块编辑、五视图多维表、双链图谱嵌入工作台；将 `src/model/operations.ts` 的 27 个操作注册进 `AliceTools`，带对象版本校验；独立记忆 Memory 与笔记 Notes 保持分离。                                                |
+| **S3：强执行委派与 Worker 并发**       | `AliceDelegationService` 对接 T3 Provider；前台对话与后台 Worker 分离；支持完全权限、自我审批、人工审批三种 Work 模式，执行结果独立验收。                                                                                                                                      |
+| **S4：OpenUI 与持续协作**              | 以 `@openuidev/lang-core` + `@openuidev/react-lang` 封装现有 `components/ui` 语义组件，实现动态交互界面；推进持续委托、外部 Bot 招募及个人 / 团队空间边界。                                                                                                                    |
+
+Notes 接入与更新遵守 [Terminus Notes 上游快照同步规范](upstream.md#terminus-notes-上游快照同步规范)。S0 的实测结果统一记录在 [本地工程基线](upstream.md#s0-本地工程基线2026-11-17)。
