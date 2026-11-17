@@ -1,0 +1,261 @@
+{
+  "a database's rows name it, and a row with an icon, words in its body or a page under it not in the trash is listed; other pages and rows are as they were": {
+    "given": {
+      "pages": {
+        "db": {
+          "id": "db",
+          "kind": "database",
+          "title_content": [
+            {
+              "text": "db"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "database": {
+            "properties": [],
+            "views": [
+              {
+                "id": "v",
+                "kind": "table",
+                "name": "Table"
+              }
+            ]
+          }
+        },
+        "doc": {
+          "id": "doc",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "doc"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1"
+        },
+        "bare": {
+          "id": "bare",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "bare"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "db"
+        },
+        "iconed": {
+          "id": "iconed",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "iconed"
+            }
+          ],
+          "icon": "🔥",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "db"
+        },
+        "worded": {
+          "id": "worded",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "worded"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "db"
+        },
+        "blank": {
+          "id": "blank",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "blank"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "db"
+        },
+        "holder": {
+          "id": "holder",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "holder"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "db"
+        },
+        "under_holder": {
+          "id": "under_holder",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "under_holder"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "holder"
+        },
+        "trashed_holder": {
+          "id": "trashed_holder",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "trashed_holder"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "db"
+        },
+        "in_trash": {
+          "id": "in_trash",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "in_trash"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "trashed_holder",
+          "archived": true
+        },
+        "under_doc": {
+          "id": "under_doc",
+          "kind": "document",
+          "title_content": [
+            {
+              "text": "under_doc"
+            }
+          ],
+          "icon": "",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "updated_at": "2026-11-01T00:00:00.000Z",
+          "created_by": "u1",
+          "updated_by": "u1",
+          "parent_id": "doc"
+        }
+      },
+      "blocks": {
+        "1_worded_b1": {
+          "id": "b1",
+          "page": "worded",
+          "kind": "text",
+          "order": 1024,
+          "content": [
+            {
+              "text": "Some words"
+            }
+          ]
+        },
+        "1_blank_b2": {
+          "id": "b2",
+          "page": "blank",
+          "kind": "text",
+          "order": 1024,
+          "content": []
+        }
+      }
+    },
+    "expect": {
+      "pages": {
+        "db": {
+          "id": "db",
+          "database_id": null,
+          "listed": null
+        },
+        "doc": {
+          "id": "doc",
+          "database_id": null,
+          "listed": null
+        },
+        "bare": {
+          "id": "bare",
+          "database_id": "db",
+          "listed": null
+        },
+        "iconed": {
+          "id": "iconed",
+          "database_id": "db",
+          "listed": true
+        },
+        "worded": {
+          "id": "worded",
+          "database_id": "db",
+          "listed": true
+        },
+        "blank": {
+          "id": "blank",
+          "database_id": "db",
+          "listed": null
+        },
+        "holder": {
+          "id": "holder",
+          "database_id": "db",
+          "listed": true
+        },
+        "under_holder": {
+          "id": "under_holder",
+          "database_id": null,
+          "listed": null
+        },
+        "trashed_holder": {
+          "id": "trashed_holder",
+          "database_id": "db",
+          "listed": null
+        },
+        "under_doc": {
+          "id": "under_doc",
+          "database_id": null,
+          "listed": null
+        },
+        "in_trash": {
+          "id": "in_trash",
+          "database_id": null,
+          "listed": null
+        }
+      }
+    }
+  }
+}

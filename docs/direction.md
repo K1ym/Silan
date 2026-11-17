@@ -230,6 +230,7 @@ Alice 应贡献自己的专业判断，指出用户可能忽略的问题、挑�
 
 > 助手提出以下取舍后，用户回复“OK”。作为后续推演基线，而非冻结的功能规格、发布承诺或技术方案。
 > 合作方式：助手先形成有取舍、可解释的完整设想，再由用户调整，不把每个未决问题都变成问卷。
+> 研发协作约定：非必须在主会话直接执行的操作，优先委派给 Codex 子代理执行，主会话聚焦方向把控、取舍判断与结果汇报。
 
 1. **Alice 是主要合作对象，工作台不是本体。** 环境承载共同工作，专业 Bot 扩展能力，模型提供可替换的智能。
    统一体验应减少负担，不禁止用户直接选择模型、使用其他 Bot 或亲自操作；不同模型的能力差异须诚实呈现。
@@ -264,3 +265,51 @@ Alice 应贡献自己的专业判断，指出用户可能忽略的问题、挑�
 
 下一步用具体场景验证她如何贡献更好的判断、主动推进并交付适合用户的结果，
 同时检查能力缺口和关键取舍；不急于重画 Sidebar 或锁定架构。
+
+## 10. T3 全栈改造、OpenUI 调研与 `LevAgent.zip` 盘点（2026-11-17）
+
+> 以下记录本轮源码级调研结果与候选改造边界，区分现有代码事实与待实施方案。
+
+### 10.1 T3 前后端源码摸底与改造边界
+
+1. **直接保留并跟进上游的成熟层**：
+   - **前端与 `client-runtime`**：应用外壳与路由生命周期（`__root.tsx`、`_chat.tsx`、`ThreadRouteView.tsx`）、流式 token 与结构分离订阅的虚拟化时间线（`ThreadTimeline.tsx`、`MessagesTimeline.logic.ts`、`state/threadDetail.ts`）、Tiptap 富文本 Composer（`ChatComposer.tsx`、`ComposerPromptEditorTiptap.tsx`、`useComposerSend.ts`）、右侧多对象面板容器（`rightPanelStore.ts`、`FilePreviewPanel.tsx`、`Preview`、`Diff`、`Terminal`），以及 4 层视觉体系（`themePalettes.ts` 61 色角、`index.css` 几何变量、`components/ui` 40+ 原语组件与 `shadcn/no-restyle` 约束、插槽组件）。
+   - **后端与执行适配层**：`Orchestrator.ts` → `EventSink.ts` → `EffectWorker.ts` 事务与 Outbox 管道，`provider-core`、`provider-acp`、`effect-acp`、`effect-codex-app-server` 外部 Agent 会话/取消/审批机制，`CheckpointStore.ts`、`OrchestratorMcpService.ts` 与 `ScheduledTaskService.ts`。
+2. **源码级识别出的 5 处结构缺口**：
+   - 首页默认跳最近代码 Project（`_chat.index.tsx`），契约 `OrchestrationV2AppThread` 强绑 `projectId` 与 `providerInstanceId`；
+   - 内置 `TextGenerators.ts` 仅支持单轮 `prompt → string`，缺少 Alice 自有多轮运行循环（Native Harness）；
+   - `ProjectionMaintenance.ts` 默认 1 天清理 `orchestration_events`，不能直接充当长期理解与依据库；
+   - 右侧面板状态按 `byThreadKey` 绑定在单个会话上，缺少跨会话持久的共同工作对象（`WorkObject`）与并发版本校验（`expectedRevision`）；
+   - 工具调用默认 `showAll` 工程噪音重，而 `zen` 又会误删有价值的中间判断；外部子任务结束缺少独立验收语义。
+3. **候选改造落点（保持单仓与原目录稳定，旁路新增 `alice/*`）**：
+   - **契约与后端**：新增 `packages/contracts/src/alice/{domain,protocol}.ts` 与 `apps/server/src/alice/{AliceRuntime,AliceStore,AliceContext,AliceWorkObjects,AliceDelegationService}.ts` 及同库 `alice_*` 迁移表；
+   - **前端与状态**：改造 `_chat.index.tsx`、`useScratchProject.ts`、`ChatHeader.tsx`、`TimelineAssistantRows.tsx`、`MessagesTimeline.logic.ts`，并扩展 `packages/client-runtime/src/state/` 与右侧共同对象联动。
+
+### 10.2 OpenUI 调研结论与接入边界
+
+- **核心区分**：
+  - **`thesysdev/openui`（15.3k Stars，MIT，OpenUI Lang 1.0+）**：模型流式输出紧凑的 `OpenUI Lang` DSL，前端将其渲染为白名单注册的宿主 React 组件，支持局部状态（`$variables`）、按行增量打补丁与动作回传（`@ToAssistant`）。
+  - **`wandb/openui`（Apache-2.0）**：偏独立 HTML 原型生成与导出，T3 已有 `html_render`（`BrowserDocumentFrame.tsx`）与 `PreviewView.tsx`，无需整库引入。
+  - **W3C `openui/open-ui`**：浏览器控件规范研究组，T3 已通过 `@base-ui/react` 落地同类无头原语。
+- **候选接入方式**：
+  - 仅按需评估引入轻量的 `@openuidev/lang-core` + `@openuidev/react-lang`（禁用安装遥测 `OPENUI_TELEMETRY_DISABLED=1`），不引入其 `react-ui` / `react-headless`；
+  - 将 T3 现有的 `components/ui` 封装为少量 Alice 语义组件（方案对比、参数调节、可编辑草案、结果检查），用于把需要交互的回答从“长篇纯文本”升级为“可点可改的原生界面”；
+  - OpenUI 仅作表现层协议，真实对象版本、权限校验与持久状态仍由 Alice 后端掌握。
+
+### 10.3 `LevAgent.zip` 项目内容盘点与衔接要点
+
+拆包核查 `LevAgent.zip`，内含三部分关键资产：
+
+1. **[LevAgent 产品讨论](references/levagent-product-discussion-2026-11-13.md)（`docs/references/levagent-product-discussion-2026-11-13.md`，2026-11-13 历史深度讨论记录）**：
+   - 核心共识与当前主线高度一致：**理解、行动、关系三条连续性由同一个 Alice 贯穿**（*“记忆承接过去，判断回应当下，行动参与未来”*）；已明确放弃 `Flow / Zen`；反对机械化的“情绪分类→角色选择→共情比例→润色”流水线。
+   - 重要补充维度：
+     - **记忆与笔记分离**：笔记是可见创作成果与可选载体，记忆（Memory）、共同经历、当前理解、持续事项独立成立，且包含非功利记忆（纪念与见证）、共同学习与 Alice 的自主探索；
+     - **三种 Work 审批能力**：完全权限（授权边界内直接执行）、自我审批（可记录、可撤回的独立判断放行）、人工审批（针对高影响动作与参数版本）；
+     - **Worker 与招募其他 Bot**：区分执行资源 `Worker`、内部子 Agent 与外部独立 `Bot`（发现、协商范围、提交、澄清、成果归属），前台交流不排在长任务后等待。
+2. **[Notes 新旧源码比较](references/notes-update-comparison-2026-11-17.md)（`docs/references/notes-update-comparison-2026-11-17.md`）与[Terminus Notes 源码快照](../vendor/notes-upstream-2026-11-17/)（`vendor/notes-upstream-2026-11-17/`，188 个文件）**：
+   - 包含完整的前端块编辑器（`src/features/editor/`：`/` 菜单、`[[页面与块双链]]`、块级反链、长文 `PageContents` 目录、`GalleryBlock`、`SimpleTable`、媒体封面、中文 IME 与列表事务）、多维数据库（`src/features/database/`：`table / board / list / gallery / calendar` 五种视图、`SidePeek`、筛选与多列排序）、`QuickFind`（`⌘K`）、版本历史（`HistoryWindow`）与力导向关系图（`GraphView.tsx`）。
+   - **关键解耦事实**：188 个文件中，`src/core/*`、`src/model/*`、`src/features/*`、`src/components/*` 几乎全部建立在纯内存 `WorkspaceState` 与 `WorkspaceMutation[]` 之上；对 `@terminus-ai/sdk` 的运行时依赖集中在窄薄的 `src/platform/*` 与 `src/server/*`。
+   - **现成的 Agent 操作层与 Markdown 转换**：`src/model/operations.ts` 已在纯 `Model` 接口上实现了 27 个页面/块/数据库/历史检查点操作，且 `src/features/editor/adapters.ts` 已内置 `blockTreeToMarkdown` 与 `markdownToBlockTree`。
+   - **对 Alice 的意义**：无需从零手写或拼凑简陋的笔记/多维表组件；可直接将 `vendor/notes-upstream-2026-11-17/` 的纯前端编辑/数据库/图谱层与 `model/operations.ts` 迁入 Alice，仅把 `src/platform/*` 替换为对接 Alice/T3 后端的存储适配层（需注意原包无独立开源 LICENSE 文件，仅限私有仓库或取得明确授权范围内使用）。
+
+快照保留附件中的全部源码、`migrations/`、`tests/`、`schema.ts` 与包清单，排除 `.terminus/` 同步元数据和 `LevAgent/node_modules`，仅清除 3 个源码文件末尾的多余空行；`vendor/` 不匹配主仓库 `pnpm-workspace.yaml` 的工作区路径。

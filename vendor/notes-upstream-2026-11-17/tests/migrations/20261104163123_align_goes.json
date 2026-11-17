@@ -1,0 +1,82 @@
+{
+  "a line standing in the middle or at the end stands at its start, its words as they were": {
+    "given": {
+      "blocks": {
+        "c1": {
+          "id": "c1",
+          "page": "page_a",
+          "kind": "text",
+          "order": 1024,
+          "align": "center",
+          "content": [
+            {
+              "text": "Centred"
+            }
+          ]
+        },
+        "r1": {
+          "id": "r1",
+          "page": "page_a",
+          "kind": "heading2",
+          "order": 2048,
+          "align": "right",
+          "content": [
+            {
+              "text": "Right"
+            }
+          ]
+        },
+        "s1": {
+          "id": "s1",
+          "page": "page_a",
+          "kind": "text",
+          "order": 3072,
+          "content": [
+            {
+              "text": "At its start"
+            }
+          ]
+        }
+      }
+    },
+    "expect": {
+      "blocks": {
+        "c1": {
+          "id": "c1",
+          "page": "page_a",
+          "kind": "text",
+          "order": 1024,
+          "align": null,
+          "content": [
+            {
+              "text": "Centred"
+            }
+          ]
+        },
+        "r1": {
+          "id": "r1",
+          "page": "page_a",
+          "kind": "heading2",
+          "order": 2048,
+          "align": null,
+          "content": [
+            {
+              "text": "Right"
+            }
+          ]
+        },
+        "s1": {
+          "id": "s1",
+          "page": "page_a",
+          "kind": "text",
+          "order": 3072,
+          "content": [
+            {
+              "text": "At its start"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

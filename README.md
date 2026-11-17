@@ -32,6 +32,12 @@ Alice 本身是可以交流与委托的 AI 合作者；完整的软件环境支�
 Alice 的详细讨论记录：**[讨论主线](docs/direction.md)**。
 其中记录已确认的 Her / 贾维斯定位共识，并区分待验证设想和未决问题，不视为完整规格或已实现能力。
 
+## 参考资产
+
+- [LevAgent 产品讨论（2026-11-13）](docs/references/levagent-product-discussion-2026-11-13.md)：历史讨论记录，当前共识以[讨论主线](docs/direction.md)为准。
+- [Notes 新旧源码比较（2026-11-17）](docs/references/notes-update-comparison-2026-11-17.md)。
+- [Terminus Notes 源码快照（2026-11-17）](vendor/notes-upstream-2026-11-17/)：188 个文件，包含源码、迁移与测试；仅作参考，尚未接入 Alice，不属于主工作区。
+
 ## 工作原则
 
 - 先把产品价值想清楚，不以功能堆叠或宏大名词代替定位。
