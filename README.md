@@ -23,7 +23,7 @@ Alice 本身是可以交流与委托的 AI 合作者；完整的软件环境支�
 已建立基于 T3 Code 完整历史的 Alice 工程基线，前后端尚未进行 Alice 专属改造。
 旧版 Alice 架构、契约、路线图与线框图已清理，不再作为当前设计依据；上游 T3 文档保留作工程参考。
 
-- 私有仓库：[K1ym/alice](https://github.com/K1ym/alice)
+- 私有仓库：[K1ym/Alice](https://github.com/K1ym/Alice)
 - 上游：[pingdotgg/t3code](https://github.com/pingdotgg/t3code)，保留 MIT 许可证与版权声明。
 - [上游基线与同步方式](docs/upstream.md)
 - [T3 原版 README](docs/upstream-t3-readme.md)：其中 T3 的产品与发布说明不代表 Alice 已完成适配。
