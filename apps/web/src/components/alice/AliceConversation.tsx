@@ -211,8 +211,10 @@ function AliceEnvironmentView({
     status === "ready" && conversationId ? alice.detailAtom(environmentId, conversationId) : null,
   );
   const active = conversationId ? state.details.get(conversationId) : undefined;
-  const [requestDenied, setRequestDenied] = useState(false);
-  const onDenied = () => setRequestDenied(true);
+  const session = useAtomValue(alice.sessionAtom(environmentId));
+  const [deniedSession, setDeniedSession] = useState<typeof session | undefined>(undefined);
+  const requestDenied = deniedSession !== undefined && deniedSession === session;
+  const onDenied = () => setDeniedSession(session);
   if (
     status === "access-denied" ||
     requestDenied ||
@@ -274,6 +276,7 @@ function AliceEnvironmentView({
             onCreated={(id) => select(environmentId, id)}
             onConflict={detail.refresh}
             onDenied={onDenied}
+            pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
           />
         </div>
       ) : null}
@@ -497,6 +500,7 @@ function AliceComposer({
   onCreated,
   onConflict,
   onDenied,
+  pinEnvironment,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversationId: AliceConversationId | null;
@@ -505,6 +509,7 @@ function AliceComposer({
   readonly onCreated: (id: AliceConversationId) => Promise<void>;
   readonly onConflict: () => void;
   readonly onDenied: () => void;
+  readonly pinEnvironment: () => Promise<void>;
 }) {
   const gt = useGT();
   const router = useRouter();
@@ -557,6 +562,14 @@ function AliceComposer({
     if (result._tag === "Success") {
       settleDraft(true);
       if (pending._tag === "Create" && router.state.location === location) {
+        aliceDrafts.update(registry, environmentId, result.value.conversation.id, (target) => ({
+          ...target,
+          text: registry.get(draftAtom).text || target.text,
+        }));
+        aliceDrafts.update(registry, environmentId, conversationId, (draft) => ({
+          ...draft,
+          text: "",
+        }));
         await onCreated(result.value.conversation.id);
       }
       return;
@@ -595,6 +608,19 @@ function AliceComposer({
             void save();
           }}
         >
+          {draft.pending ? (
+            <div role="status" className="mb-2 rounded-md border p-2 text-sm">
+              <T>
+                A previous message is awaiting confirmation. Retry confirms that exact message; your
+                edits below are kept separately.
+              </T>
+              <p className="mt-1 whitespace-pre-wrap">
+                {draft.pending._tag === "Create"
+                  ? draft.pending.input.initialMessage?.content
+                  : draft.pending.input.content}
+              </p>
+            </div>
+          ) : null}
           <Textarea
             aria-label={gt("Message for Alice")}
             placeholder={gt("Write a message…")}
@@ -602,9 +628,10 @@ function AliceComposer({
             maxLength={32000}
             unstyled
             rows={2}
-            onChange={(event) =>
-              aliceDrafts.setText(registry, environmentId, conversationId, event.target.value)
-            }
+            onChange={(event) => {
+              aliceDrafts.setText(registry, environmentId, conversationId, event.target.value);
+              if (draft.text === "" && event.target.value !== "") void pinEnvironment();
+            }}
             onKeyDown={(event) => {
               if (
                 event.key === "Enter" &&
@@ -628,7 +655,13 @@ function AliceComposer({
               type="submit"
               disabled={saving || !canSubmit || (!draft.pending && !draft.text.trim())}
             >
-              {saving ? <T>Saving…</T> : <T>Save message</T>}
+              {saving ? (
+                <T>Saving…</T>
+              ) : draft.pending ? (
+                <T>Confirm previous message</T>
+              ) : (
+                <T>Save message</T>
+              )}
             </Button>
           </div>
         </form>

@@ -1,9 +1,4 @@
-import {
-  isProviderTextGenerationCapable,
-  textGeneratorForSelection,
-  type EnvironmentId,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import type {
   AliceConversation,
   AliceConversationId,
@@ -43,23 +38,9 @@ export function resolveAliceReadiness(
   return access === "denied" ? "access-denied" : "ready";
 }
 
-export function aliceModelConfigured(config: Pick<ServerConfig, "settings" | "providers">) {
-  const { instanceId, model } = config.settings.textGenerationModelSelection;
-  const generator = textGeneratorForSelection(config.settings, instanceId);
-  if (generator !== undefined) return generator.enabled;
-  const provider = config.providers.find((candidate) => candidate.instanceId === instanceId);
-  return (
-    provider?.enabled === true &&
-    provider.installed &&
-    provider.status !== "error" &&
-    provider.status !== "disabled" &&
-    provider.availability !== "unavailable" &&
-    provider.auth.status !== "unauthenticated" &&
-    isProviderTextGenerationCapable(provider) &&
-    provider.models.some(
-      (candidate) => candidate.slug === model && candidate.supportsTextGeneration !== false,
-    )
-  );
+export function aliceModelConfigured(_config: Pick<ServerConfig, "settings" | "providers">) {
+  // Text-generation settings alone do not connect the Alice conversation service to a model.
+  return false;
 }
 
 export function isAliceAccessDenied(error: unknown): boolean {
@@ -310,6 +291,18 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
       environmentId: EnvironmentId,
       id: AliceConversationId | null,
       text: string,
-    ) => update(registry, environmentId, id, (draft) => ({ ...draft, text })),
+    ) =>
+      update(registry, environmentId, id, (draft) => {
+        let persisted = draft;
+        try {
+          persisted = Option.getOrElse(
+            decodeStoredDraft(storage()?.getItem(keyFor(environmentId, id))),
+            () => draft,
+          );
+        } catch {
+          // Preserve this window's unresolved command when storage cannot be read.
+        }
+        return { text, pending: persisted.pending ?? draft.pending };
+      }),
   };
 }

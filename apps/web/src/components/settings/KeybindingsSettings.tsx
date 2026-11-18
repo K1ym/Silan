@@ -1436,7 +1436,19 @@ export function KeybindingsSettingsPanel() {
     })();
   };
 
+  const supportsAliceCommand = (command: KeybindingCommand) =>
+    !command.startsWith("alice.") ||
+    connectedEnvironments.every((target) => target.serverConfig?.aliceConversations === true);
+
   const saveKeybinding = (input: ServerUpsertKeybindingInput) => {
+    if (!supportsAliceCommand(input.command)) {
+      toastManager.add({
+        title: "Unable to save keybinding",
+        description: "Connect only Alice-capable environments to change this shortcut.",
+        type: "error",
+      });
+      return;
+    }
     if (
       !primaryEnvironment ||
       !connectedEnvironments.every((target) =>
@@ -1475,6 +1487,14 @@ export function KeybindingsSettingsPanel() {
   };
 
   const removeKeybinding = (row: KeybindingRow) => {
+    if (!supportsAliceCommand(row.command)) {
+      toastManager.add({
+        title: "Unable to remove keybinding",
+        description: "Connect only Alice-capable environments to change this shortcut.",
+        type: "error",
+      });
+      return;
+    }
     if (
       !primaryEnvironment ||
       !connectedEnvironments.every((target) =>

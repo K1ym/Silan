@@ -229,7 +229,7 @@ describe("Alice environment readiness", () => {
         settings: { ...settings, textGenerationModelSelection: { instanceId, model: "model" } },
         providers: [],
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
 });
 
@@ -263,13 +263,17 @@ it("restores drafts after refresh without sharing identical conversation IDs acr
       initialMessage: { content: "new conversation" },
     },
   });
+  const otherTab = createAliceDrafts(storage);
+  const otherRegistry = AtomRegistry.make();
+  otherRegistry.get(otherTab.atom(environmentId, null));
   drafts.update(registry, environmentId, null, (draft) => ({ ...draft, pending }));
+  otherTab.setText(otherRegistry, environmentId, null, "edited in another tab");
   const restored = createAliceDrafts(storage);
   const next = AtomRegistry.make();
   expect(next.get(restored.atom(environmentId, id)).text).toBe("local");
   expect(next.get(restored.atom(otherEnvironmentId, id)).text).toBe("remote");
   expect(next.get(restored.atom(environmentId, null))).toEqual({
-    text: "new conversation",
+    text: "edited in another tab",
     pending,
   });
 });

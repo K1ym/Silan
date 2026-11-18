@@ -325,6 +325,7 @@ export function createAliceOperations<R, E>(
   return {
     stateAtom,
     readinessAtom,
+    sessionAtom: sessions.sessionStateValueAtom,
     streamErrorAtom,
     listAtom,
     detailAtom: (id: EnvironmentId, conversationId: AliceConversationId) =>
