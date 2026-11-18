@@ -1,7 +1,7 @@
 # Alice 研发 Roadmap：S0 → S4
 
-更新：2026-11-17。定位以 [讨论主线](direction.md) 为准；[历史讨论](references/levagent-product-discussion-2026-11-13.md) 保留确认、候选与放弃的区别。
-本轮只交付 S0 环境加固和本路线图，**不启动 S1.1 或其他业务代码**。S1–S4 全部待实施。
+更新：2026-11-18。定位以 [讨论主线](direction.md) 为准；[历史讨论](references/levagent-product-discussion-2026-11-13.md) 保留确认、候选与放弃的区别。
+S0–S2.2b 已合入；2026-11-18 目的一致性审查后按 §4 末段的修订顺序推进，切片是否完成以合入记录为准。
 
 ## 1. 交付单位与产品底线
 
@@ -47,11 +47,15 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 最低共同字段：对象 ID、`environmentId`、`ownerScope`（个人/团队，首版只开放个人）、作者/参与者、创建/发生时间、`revision`、来源对象及其修订、生命周期。`ConversationId`、`MatterId`、`RunId`、Worker ID、外部 Bot ID、Provider session ID 各司其职，不互相替代。这里约束语义与验收，不预先冻结每个 TypeScript 字段或全部 SQL 表。
 
 - **主体解析与写入所有权**：T3 [`EnvironmentAuth.ts`](../apps/server/src/auth/EnvironmentAuth.ts) 暴露 `sessionId` 与 `subject`（普通配对默认为共享 `"one-time-token"`，MCP 为 `"mcp-client"`），不能直接拿 `sessionId`（会拆散同一人多设备）或裸 `subject`（会混淆调用方）充当 `ownerScope`。S1–S3 单用户环境下，`foundation/AliceStore.ts` 维护环境级稳定默认主体 `local-owner`：具备完整客户端权限的主人会话跨设备映射至该主体；guest 分享、`peerLink` 远端连接与受限/未授权外部会话不得映射为主人主体，访问私有 Alice 范围时直接拒绝（S4.3a 再由 `foundation/AliceScopes.ts` 扩展多成员与团队授权）。客户端、模型工具、Worker、MCP 和计划任务调用同一个 Alice 服务；命令回执绑定 `(environmentId, principalId, targetScope, operation, commandId)` 与 `expectedRevision`，防止复用 `commandId` 跨主体或跨操作重放。对象版本、命令回执、`scopeContextEpoch`、必要经历和 Alice 自有 Outbox 待执行副作用在同一事务提交，外部 I/O 在提交后执行，不在 `ws.ts` 或 MCP handler 复制流程。
-- **上下文所有权与失效水位**：计划由 `runtime/AliceRuntime.ts` 控制直接模型请求的 messages/工具，`context/AliceContext.ts` 编译多源上下文并压缩会话；T3 Provider/Codex 作为外部执行者时只接收有界任务材料，它自己的压缩与内部 harness 不归 Alice 完全控制。`foundation` 维护单调递增的 `scopeContextEpoch`（理解撤回/替代、S2.3d 关联笔记修改触发 `pending_review`、S4.3a 成员/权限撤回均在同一事务推进该水位）；`AliceContext` 记录编译水位，落盘 checkpoint 与后续受影响写动作复核水位，防止在途编译把过期理解或已撤回范围材料写回缓存。严格排除旧材料时开启新执行会话，不能只发一句“别再使用”。
+- **上下文所有权与失效水位**：计划由 `runtime/AliceRuntime.ts` 控制直接模型请求的 messages/工具，`context/AliceContext.ts` 编译多源上下文并压缩会话；T3 Provider/Codex 作为外部执行者时只接收有界任务材料，它自己的压缩与内部 harness 不归 Alice 完全控制。`foundation` 维护单调递增的 `scopeContextEpoch`（理解撤回/替代/阻断、S2.3d 关联笔记修改触发 `pending_review`、S4.3a 成员/权限撤回均在同一事务推进该水位）；水位只作废**派生物**（压缩 checkpoint/摘要、已编译上下文缓存），不排除原始对话回合，也不是运行的准入或继续条件——在途与排队的回复在下一次编译时自然看到新状态。落盘 checkpoint 复核水位，防止在途编译把过期理解写回缓存。权限撤回由主体/会话/租约校验负责，不借用水位。严格排除旧材料时开启新执行会话，不能只发一句“别再使用”。
 - **Prompt-Cache-Safe Prefix Separation**：稳定 system 指令与工具 schemas 在同一版本内保持不变前缀；逐轮 WorkObject/selection 元数据、召回的理解/Memory、活跃 Matter/Work 状态放入其后的动态情境块。动态召回不改写前缀，避免破坏 Provider prompt cache、增加首字延迟（TTFT）；权限/工具版本改变仍须重新编译。
 - **Bounded Incremental Session Compaction**：输入预算 `B = 模型窗口 − 输出及工具结果预留`，到 `75% B` 触发增量压缩，目标降至 `50% B`，装配硬上限为 `B`。结构化 checkpoint 保留已确认决定、用户纠正及来源修订、活跃 Matters、未决问题，裁掉冗长中间工具/过程噪音；后台摘要有 token/时间上限，turn 不等待摘要。超时/abort 或无可用 checkpoint 时，按确定顺序保留结构化锚点，再填有界最近窗口（总量不超 `B`），不阻塞或失败本轮；过期来源/权限不得被压缩缓存带回。
 - **检索与信念时间线**：S1 的 `memory/AliceMemoryIndex.ts` 实现 `MemoryRetriever` 接口，用同一 `Intl.Segmenter("zh", { granularity: "word" })` 规则处理写入影子列与查询词。查询仅保留非空 `isWordLike` 词元，将每个词元转义为双引号 FTS5 字面量（内部 `"` 加倍为 `""`）并按显式布尔规则组合，空词元列表直接短路返回空集，防止 `v2.10`、标点或 `OR/NOT` 触发语法错误与操作符注入。仅 `active` 状态进入 FTS 索引（转入 `superseded`/`retracted`/`paused` 即在同一事务移除索引行），并在已按 `environmentId`/`ownerScope` 与可见状态过滤的候选集内使用作用域内统计量计算词法相关性、结合对象/Matter 引用、时效和 provenance 稳定排序，杜绝跨作用域或暂停/撤回条目通过全表 `bm25()` IDF 影响可见排序。修正形成 active 新版本与 historical/retracted 旧版本，旧版 `supersededBy` 指向新版；来源固定到经历/块 revision。Alice 摘要与先前推断不能成为独立新证据来抬高置信度。
-- **双通道摄取**：当轮显式表达/工具更新即时提交；空闲或会话边界做数量/token/耗时有界的候选归并，不引入常驻整理服务。闲聊、宣泄、反事实探索、暂时疲惫不自动固化；不确定推断保留为可修订候选，不静默升级为永久事实。
+- **双通道摄取与推断生效**：当轮显式表达/纠正即时提交；会话边界做数量/token/耗时有界的增量归并，不引入常驻整理服务。推断能否生效取决于它能影响什么，而不是模型自报类别：
+  - 自动跨会话学习只落到白名单类型化规则（产物 × 维度 × 取值，如 `statusDraft.format = bullets`），取值装不下敏感内容。默认只在当前对话生效；两个不同对话里有一致的用户直接选择，才成为 owner 级私有呈现默认，自最近合格证据起 30 天有效，读取时判定，使用不续期。用户明确的长期指示即时生效、不过期。规则只影响私有答复的呈现，不作为审批、委派、外发或主动介入的依据。
+  - 身份、情绪、健康、关系、财务、信仰等推断与第三方说法**自动保存**为私有候选（附依据）；采纳前不进上下文、FTS、任何模型可读的工具结果或动作。
+  - 不设逐条审批队列，也不强制“首次使用告知”；面板展示规则、依据、范围、到期与纠正入口。“这次例外”只改当轮；“我改主意了”替换为新版本；“撤回”作废并设旧证据截止线；“别再推断”按 rule_key + 范围持续阻断，换措辞或自动提级都不能重建，当轮明确要求仍照做。
+  - 模型不能采纳候选；bulk owner 上下文、FTS、模型列表工具与 checkpoint 共用同一资格判定。闲聊、宣泄、反事实探索、暂时疲惫不固化为工作规则；Alice 摘要与先前推断不是证据。
 - **恢复所有权**：Run 是尝试，Matter 是持续事情；停止先撤销提交资格，再取消模型/工具/子任务。失效 Run 的迟到结果不能落盘。不能确认远端停止时显示未知，不盲目重试外部副作用。
 - **删除语义**：改笔记不改历史；删载体不静默删除独立 Memory，也不偷偷留下全文副本。删除前展示关联范围，可选择保留独立表达或一并忘记；“不再召回”与删除区分。删除要覆盖主行/正文、修订、FTS5 token 影子行、派生摘要/compaction 缓存、索引与附件/对象引用；`paused` 只抑制召回而不删除，已发第三方或备份的保留范围如实说明。
 
@@ -98,7 +102,9 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 | S4.2 持续合作           | S4.2a → S4.2b                           | 有界触发与经验带来的改变           |
 | S4.3 团队与 Bot 招募    | S4.3a → S4.3b → S4.3c                   | 范围隔离、真实外部协作及整体验收   |
 
-这是默认集成顺序，不是日历排期。S2.1 在 S1.4 后开始；S3.1a 可借用 S1.2c 的边界，但正式委派验收依赖 S2.3a；S4.1 与 S4.2 共享 S3 出口，彼此不互为前置。团队授权 S4.3a 必须先于外部 Bot 披露材料。每次只推进一个切片；不得因可并行就自动启动多组 Agent。S2.2c 是独立附件能力，核心文本工具 S2.3a 不依赖它，首条文本闭环无须等待媒体。
+**2026-11-18 修订顺序**（目的一致性审查后由产品负责人确认）：先修复连续性、并发、流式落库、Notes 推送与独立模型设置（含 OpenAI Chat Completions 与 Responses 两种协议），再落地推断生效策略、姿态提示与体验类 eval（含裸模型对照），然后 S2.3a → 最小 S3.1a → S3.1b → 简化 S3.3b 先闭合“讨论 → 改材料 → 委托 → 核验 → 接续”的完整合作环；随后是在场层（移动端 Alice 对话、介入通知）与对外 Alice MCP，最后才是 S2.2c、S2.3b–d 与 S4。S1.4 的人工真实交互验收在姿态提示定稿后补做。下文切片正文仍是各自的验收契约。
+
+原默认集成顺序如下，不是日历排期。S2.1 在 S1.4 后开始；S3.1a 可借用 S1.2c 的边界，但正式委派验收依赖 S2.3a；S4.1 与 S4.2 共享 S3 出口，彼此不互为前置。团队授权 S4.3a 必须先于外部 Bot 披露材料。每次只推进一个切片；不得因可并行就自动启动多组 Agent。S2.2c 是独立附件能力，核心文本工具 S2.3a 不依赖它，首条文本闭环无须等待媒体。
 
 ## 5. 每个切片共同适用的硬门槛
 
