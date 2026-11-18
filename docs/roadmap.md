@@ -17,17 +17,18 @@
 
 ## 2. 源码核查后的必要纠偏
 
-| 真实约束与证据                                                                                                                                                                                                                                                                                                                                                                                                                   | 对顺序和范围的影响                                                                                                                        |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| [`OrchestrationV2AppThread`](../packages/contracts/src/orchestrationV2.ts) 必须有 `projectId`、`providerInstanceId`；[`_chat.index.tsx`](../apps/web/src/routes/_chat.index.tsx) 自动进入最近 Project 的 draft                                                                                                                                                                                                                   | 先新增 Alice 会话契约与状态，再改首页。不要伪造代码仓库或放松所有 T3 thread 字段来容纳 Alice。                                            |
-| [`TextGenerators.ts`](../apps/server/src/textGeneration/TextGenerators.ts)、[`textGeneratorDrivers.ts`](../apps/server/src/textGeneration/textGeneratorDrivers.ts) 是单轮文本生成，不是完整流式 tool loop                                                                                                                                                                                                                        | 复用配置、模型列表和 SecretResolver；另建流式模型驱动及 AliceRuntime。先协议适配，再工具循环，再取消/恢复，禁止把完整字符串切字伪装流式。 |
-| 本机 Node `v26.13.1`：[`Sqlite.ts`](../apps/server/src/persistence/Sqlite.ts) 经 [`@t3tools/shared/nodeSqliteClient`](../packages/shared/src/nodeSqliteClient.ts) 使用内置 `node:sqlite`；内存探针确认 FTS5 已编入、默认连接禁用双引号字符串（DQS=0 行为，非编译标记）。`unicode61` 不切连续中文，`trigram` 查不到两字词 `"记忆"`；内置 `Intl.Segmenter("zh", { granularity: "word" })` 预分词后，FTS5 BM25 可命中中文及 English | S1 计划用预分词影子列提供零额外依赖的中英检索；这些是本机运行事实，不代表 Alice 索引已经实现，也不保证任意子串匹配。                      |
-| [`ProjectionMaintenance.ts`](../apps/server/src/orchestration-v2/ProjectionMaintenance.ts) 清理约一天前的可裁剪事件；投影也不能由全量日志重建                                                                                                                                                                                                                                                                                    | 共同经历与长期依据要有独立保留策略，不能直接引用一个随清理消失的 event sequence 作为唯一内容。                                            |
-| [`threadDetail.ts`](../packages/client-runtime/src/state/threadDetail.ts) 把流式文本和结构订阅分开；[`rightPanelStore.ts`](../apps/web/src/rightPanelStore.ts) 以 `byThreadKey` 管理面板                                                                                                                                                                                                                                         | 保留增量订阅和虚拟化；共同对象身份/修订存服务端，面板只保存打开位置。换会话不复制正文。                                                   |
-| Notes [`schema.ts`](../vendor/notes-upstream-2026-11-17/schema.ts) 声明 **32 个操作：5 个 server、27 个 window**；[`model/operations.ts`](../vendor/notes-upstream-2026-11-17/src/model/operations.ts) 只有部分公共操作与辅助逻辑，其他实现仍在 [`app/commands.ts`](../vendor/notes-upstream-2026-11-17/src/app/commands.ts)                                                                                                     | 纠正“27 个操作都可直接注册”的假设。先迁入纯模型与最小 5 操作，再提取块、数据库、历史操作到无窗口服务；不让 Worker 依赖打开的浏览器。      |
-| Notes 的 `core/colors.ts`、`core/versions.ts`、`features/database/database-model.ts` 引用根 schema；`features/editor/folds.ts` 直连集合；`model/operations.ts` 引用 SDK 类型                                                                                                                                                                                                                                                     | 结构保持 1:1，但“只替换 platform”并不充分。允许在本地副本做必要的类型/常量解耦和 folds 适配；vendor 保持纯净。                            |
-| Notes [`styles/index.css`](../vendor/notes-upstream-2026-11-17/src/styles/index.css) 有 `:root`、`body`、`#root` 和 Terminus 字体变量；[`layer.ts`](../vendor/notes-upstream-2026-11-17/src/components/layer.ts) 的 portal 可进入 `document.body` 或原生 dialog                                                                                                                                                                  | 样式、字体、portal 容器与 top-layer 要成组适配。不能只包一个 CSS 容器却漏掉 dialog/Toast，不能把全局 Notes CSS 倒进 T3。                  |
-| Notes [`Model.commit`](../vendor/notes-upstream-2026-11-17/src/model/operations.ts) 同步更新内存；窗口命令另有保存/撤销处理                                                                                                                                                                                                                                                                                                      | 服务端收集 mutation，再在事务中校验版本并落盘。内存出现内容不能当“保存成功”；人和 Agent 必须经过同一写入服务。                            |
+| 真实约束与证据                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 对顺序和范围的影响                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`OrchestrationV2AppThread`](../packages/contracts/src/orchestrationV2.ts) 必须有 `projectId`、`providerInstanceId`；[`_chat.index.tsx`](../apps/web/src/routes/_chat.index.tsx) 自动进入最近 Project 的 draft                                                                                                                                                                                                                                                                                                      | 先新增 Alice 会话契约与状态，再改首页。不要伪造代码仓库或放松所有 T3 thread 字段来容纳 Alice。                                                                                      |
+| [`TextGenerators.ts`](../apps/server/src/textGeneration/TextGenerators.ts)、[`textGeneratorDrivers.ts`](../apps/server/src/textGeneration/textGeneratorDrivers.ts) 是单轮文本生成，不是完整流式 tool loop                                                                                                                                                                                                                                                                                                           | 复用配置、模型列表和 SecretResolver；另建流式模型驱动及 AliceRuntime。先协议适配，再工具循环，再取消/恢复，禁止把完整字符串切字伪装流式。                                           |
+| 本机 Node `v26.13.1`：[`Sqlite.ts`](../apps/server/src/persistence/Sqlite.ts) 经 [`@t3tools/shared/nodeSqliteClient`](../packages/shared/src/nodeSqliteClient.ts) 使用内置 `node:sqlite`；内存探针确认 FTS5 已编入、默认连接禁用双引号字符串（DQS=0 行为，非编译标记）。`unicode61` 不切连续中文，`trigram` 查不到两字词 `"记忆"`；`Intl.Segmenter("zh", { granularity: "word" })` 会保留 `v2.10` 等带点词元，裸传入 `MATCH` 会触发语法错误或布尔操作符注入，且 FTS5 内置 `bm25()` 统计全表词频会受其他作用域行影响 | S1 预分词影子列检索必须将非空词元转义为双引号字面量词项、空查询直接短路，仅保留 `active` 行入索引并在已按 `environmentId`/`ownerScope` 过滤的候选集内计算排序分数。                 |
+| [`EffectOutbox.ts`](../apps/server/src/orchestration-v2/EffectOutbox.ts) 绑定 T3 `ThreadId`/`OrchestrationEffectRequestV2` 并按 `threadId` 串行；[`ScheduledTaskService.ts`](../apps/server/src/scheduledTasks/ScheduledTaskService.ts) 要求 `projectId` 并派发到 T3 thread                                                                                                                                                                                                                                         | 复用其事务/唤醒/租约恢复模式与 [`Scheduler.ts`](../apps/server/src/scheduling/Scheduler.ts)，在 Alice 自有 outbox 表分设前台与后台 Worker 通道，不共用单个 T3 `threadId` 阻塞前台。 |
+| [`ProjectionMaintenance.ts`](../apps/server/src/orchestration-v2/ProjectionMaintenance.ts) 清理约一天前的可裁剪事件；投影也不能由全量日志重建                                                                                                                                                                                                                                                                                                                                                                       | 共同经历与长期依据要有独立保留策略，不能直接引用一个随清理消失的 event sequence 作为唯一内容。                                                                                      |
+| [`threadDetail.ts`](../packages/client-runtime/src/state/threadDetail.ts) 把流式文本和结构订阅分开；[`rightPanelStore.ts`](../apps/web/src/rightPanelStore.ts) 以 `byThreadKey` 管理面板                                                                                                                                                                                                                                                                                                                            | 保留增量订阅和虚拟化；共同对象身份/修订存服务端，面板只保存打开位置。换会话不复制正文。                                                                                             |
+| Notes [`schema.ts`](../vendor/notes-upstream-2026-11-17/schema.ts) 声明 **32 个操作：5 个 server、27 个 window**；[`model/operations.ts`](../vendor/notes-upstream-2026-11-17/src/model/operations.ts) 只有部分公共操作与辅助逻辑，其他实现仍在 [`app/commands.ts`](../vendor/notes-upstream-2026-11-17/src/app/commands.ts)                                                                                                                                                                                        | 纠正“27 个操作都可直接注册”的假设。先迁入纯模型与最小 5 操作，再提取块、数据库、历史操作到无窗口服务；不让 Worker 依赖打开的浏览器。                                                |
+| Notes 的 `core/colors.ts`、`core/versions.ts`、`features/database/database-model.ts` 引用根 schema；`features/editor/folds.ts` 直连集合；`model/operations.ts` 引用 SDK 类型                                                                                                                                                                                                                                                                                                                                        | 结构保持 1:1，但“只替换 platform”并不充分。允许在本地副本做必要的类型/常量解耦和 folds 适配；vendor 保持纯净。                                                                      |
+| Notes [`styles/index.css`](../vendor/notes-upstream-2026-11-17/src/styles/index.css) 有 `:root`、`body`、`#root` 和 Terminus 字体变量；[`layer.ts`](../vendor/notes-upstream-2026-11-17/src/components/layer.ts) 的 portal 可进入 `document.body` 或原生 dialog                                                                                                                                                                                                                                                     | 样式、字体、portal 容器与 top-layer 要成组适配。不能只包一个 CSS 容器却漏掉 dialog/Toast，不能把全局 Notes CSS 倒进 T3。                                                            |
+| Notes [`Model.commit`](../vendor/notes-upstream-2026-11-17/src/model/operations.ts) 同步更新内存；窗口命令另有保存/撤销处理                                                                                                                                                                                                                                                                                                                                                                                         | 服务端收集 mutation，再在事务中校验版本并落盘。内存出现内容不能当“保存成功”；人和 Agent 必须经过同一写入服务。                                                                      |
 
 Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地工程基线2026-11-17)，不在这里维护第二份环境结果。
 
@@ -45,11 +46,11 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 最低共同字段：对象 ID、`environmentId`、`ownerScope`（个人/团队，首版只开放个人）、作者/参与者、创建/发生时间、`revision`、来源对象及其修订、生命周期。`ConversationId`、`MatterId`、`RunId`、Worker ID、外部 Bot ID、Provider session ID 各司其职，不互相替代。这里约束语义与验收，不预先冻结每个 TypeScript 字段或全部 SQL 表。
 
-- **写入所有权**：客户端、模型工具、Worker、MCP 和计划任务调用同一个 Alice 服务；携带 `commandId`、目标范围与 `expectedRevision`。对象版本、命令回执、必要经历和待执行副作用在同一事务提交，外部 I/O 在提交后执行。复用 T3 的事务/Outbox 模型，不在 `ws.ts` 或 MCP handler 复制流程。
-- **上下文所有权**：计划由 `runtime/AliceRuntime.ts` 控制直接模型请求的 messages/工具，`context/AliceContext.ts` 编译多源上下文并压缩会话；T3 Provider/Codex 作为外部执行者时只接收有界任务材料，它自己的压缩与内部 harness 不归 Alice 完全控制。授权/来源版本变动使缓存失效；严格排除旧材料时开启新执行会话，不能只发一句“别再使用”。
+- **主体解析与写入所有权**：T3 [`EnvironmentAuth.ts`](../apps/server/src/auth/EnvironmentAuth.ts) 暴露 `sessionId` 与 `subject`（普通配对默认为共享 `"one-time-token"`，MCP 为 `"mcp-client"`），不能直接拿 `sessionId`（会拆散同一人多设备）或裸 `subject`（会混淆调用方）充当 `ownerScope`。S1–S3 单用户环境下，`foundation/AliceStore.ts` 维护环境级稳定默认主体 `local-owner`：具备完整客户端权限的主人会话跨设备映射至该主体；guest 分享、`peerLink` 远端连接与受限/未授权外部会话不得映射为主人主体，访问私有 Alice 范围时直接拒绝（S4.3a 再由 `foundation/AliceScopes.ts` 扩展多成员与团队授权）。客户端、模型工具、Worker、MCP 和计划任务调用同一个 Alice 服务；命令回执绑定 `(environmentId, principalId, targetScope, operation, commandId)` 与 `expectedRevision`，防止复用 `commandId` 跨主体或跨操作重放。对象版本、命令回执、`scopeContextEpoch`、必要经历和 Alice 自有 Outbox 待执行副作用在同一事务提交，外部 I/O 在提交后执行，不在 `ws.ts` 或 MCP handler 复制流程。
+- **上下文所有权与失效水位**：计划由 `runtime/AliceRuntime.ts` 控制直接模型请求的 messages/工具，`context/AliceContext.ts` 编译多源上下文并压缩会话；T3 Provider/Codex 作为外部执行者时只接收有界任务材料，它自己的压缩与内部 harness 不归 Alice 完全控制。`foundation` 维护单调递增的 `scopeContextEpoch`（理解撤回/替代、S2.3d 关联笔记修改触发 `pending_review`、S4.3a 成员/权限撤回均在同一事务推进该水位）；`AliceContext` 记录编译水位，落盘 checkpoint 与后续受影响写动作复核水位，防止在途编译把过期理解或已撤回范围材料写回缓存。严格排除旧材料时开启新执行会话，不能只发一句“别再使用”。
 - **Prompt-Cache-Safe Prefix Separation**：稳定 system 指令与工具 schemas 在同一版本内保持不变前缀；逐轮 WorkObject/selection 元数据、召回的理解/Memory、活跃 Matter/Work 状态放入其后的动态情境块。动态召回不改写前缀，避免破坏 Provider prompt cache、增加首字延迟（TTFT）；权限/工具版本改变仍须重新编译。
 - **Bounded Incremental Session Compaction**：输入预算 `B = 模型窗口 − 输出及工具结果预留`，到 `75% B` 触发增量压缩，目标降至 `50% B`，装配硬上限为 `B`。结构化 checkpoint 保留已确认决定、用户纠正及来源修订、活跃 Matters、未决问题，裁掉冗长中间工具/过程噪音；后台摘要有 token/时间上限，turn 不等待摘要。超时/abort 或无可用 checkpoint 时，按确定顺序保留结构化锚点，再填有界最近窗口（总量不超 `B`），不阻塞或失败本轮；过期来源/权限不得被压缩缓存带回。
-- **检索与信念时间线**：S1 的 `memory/AliceMemoryIndex.ts` 实现 `MemoryRetriever` 接口，用同一 `Intl.Segmenter` 规则处理写入影子列与查询词，FTS5 BM25 配合 `environmentId`/`ownerScope`、active 生命周期（排除 `superseded`/`retracted`/`paused`）、对象/Matter 引用、时效和 provenance 过滤/排序，不用朴素 `ORDER BY updatedAt DESC`。修正形成 active 新版本与 historical/retracted 旧版本，旧版 `supersededBy` 指向新版；来源固定到经历/块 revision。Alice 摘要与先前推断不能成为独立新证据来抬高置信度。
+- **检索与信念时间线**：S1 的 `memory/AliceMemoryIndex.ts` 实现 `MemoryRetriever` 接口，用同一 `Intl.Segmenter("zh", { granularity: "word" })` 规则处理写入影子列与查询词。查询仅保留非空 `isWordLike` 词元，将每个词元转义为双引号 FTS5 字面量（内部 `"` 加倍为 `""`）并按显式布尔规则组合，空词元列表直接短路返回空集，防止 `v2.10`、标点或 `OR/NOT` 触发语法错误与操作符注入。仅 `active` 状态进入 FTS 索引（转入 `superseded`/`retracted`/`paused` 即在同一事务移除索引行），并在已按 `environmentId`/`ownerScope` 与可见状态过滤的候选集内使用作用域内统计量计算词法相关性、结合对象/Matter 引用、时效和 provenance 稳定排序，杜绝跨作用域或暂停/撤回条目通过全表 `bm25()` IDF 影响可见排序。修正形成 active 新版本与 historical/retracted 旧版本，旧版 `supersededBy` 指向新版；来源固定到经历/块 revision。Alice 摘要与先前推断不能成为独立新证据来抬高置信度。
 - **双通道摄取**：当轮显式表达/工具更新即时提交；空闲或会话边界做数量/token/耗时有界的候选归并，不引入常驻整理服务。闲聊、宣泄、反事实探索、暂时疲惫不自动固化；不确定推断保留为可修订候选，不静默升级为永久事实。
 - **恢复所有权**：Run 是尝试，Matter 是持续事情；停止先撤销提交资格，再取消模型/工具/子任务。失效 Run 的迟到结果不能落盘。不能确认远端停止时显示未知，不盲目重试外部副作用。
 - **删除语义**：改笔记不改历史；删载体不静默删除独立 Memory，也不偷偷留下全文副本。删除前展示关联范围，可选择保留独立表达或一并忘记；“不再召回”与删除区分。删除要覆盖主行/正文、修订、FTS5 token 影子行、派生摘要/compaction 缓存、索引与附件/对象引用；`paused` 只抑制召回而不删除，已发第三方或备份的保留范围如实说明。
@@ -64,17 +65,17 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 服务端领域留在计划新增的 `apps/server/src/alice/`，按下面顺序形成严格 DAG：模块只依赖序号更小的模块，借 Effect `Context.Service` / `Layer` 注入；禁止跨模块直接 SQL 查询绕过 owning service。以下均为最终计划路径，S1–S4 从首次新增就放到位，后片原地扩展，不先平铺再搬家。
 
-| 顺序 / 子目录    | 计划文件与依赖边界                                                                                                                                                                                                                                                                                                                                                           |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. `foundation/` | `AliceStore.ts`：ID/scope、command receipts、`expectedRevision`、级联删除与索引清理事务协调；S4.3a 在此新增 `AliceScopes.ts`。不依赖上层领域。                                                                                                                                                                                                                               |
-| 2. `model/`      | `AliceModelDriver.ts`、`OpenAICompatibleDriver.ts`：流式模型 I/O 与路由放在领域之下，供 memory/execution/context/runtime 使用，防止循环 import。                                                                                                                                                                                                                             |
-| 3. `memory/`     | `AliceExperiences.ts`、`AliceUnderstanding.ts`、`AliceMemory.ts`、`AliceMatters.ts`、`AliceMemoryIndex.ts`（含 `MemoryRetriever` 接口）；S4.2b 必要时加 `AliceMethods.ts`。依赖 foundation/model，笔记来源使用 contracts 中的 ID/revision，不反向导入 workspace。                                                                                                            |
-| 4. `workspace/`  | `AliceWorkObjects.ts`、`AliceNotes.ts`、`AliceNoteFiles.ts`、`NotesOperationRegistry.ts`；依赖下层 owning services 与 Notes 纯模型，不导入 runtime/tools。                                                                                                                                                                                                                   |
-| 5. `execution/`  | `AliceActionGate.ts`、`AliceWorkPolicy.ts`、`AliceDelegationService.ts`、`AliceWorkerScheduler.ts`、`AliceRecovery.ts`、`AliceApprovalService.ts`、`AliceResultVerifier.ts`、`AliceBotDirectory.ts`、`AliceBotCollaboration.ts`、`bots/{BotAdapter,LinkedEnvironmentBot}.ts`；依赖 foundation/model/memory/workspace 和 T3 execution/auth/peer 服务，**永不导入 runtime/**。 |
-| 6. `context/`    | `AliceContext.ts`：多源上下文编译与会话压缩；依赖 foundation/memory/workspace、execution 的有界状态摘要及 model，不读整份 Worker 日志。                                                                                                                                                                                                                                      |
-| 7. `runtime/`    | `AliceRuntime.ts`、`AliceRunStore.ts`、`AliceRunControl.ts`、`AliceTools.ts`、`AliceService.ts`、`AlicePresentationActions.ts`、`AliceContinuations.ts`：组合下层服务并映射 Matter/Run。                                                                                                                                                                                     |
+| 顺序 / 子目录    | 计划文件与依赖边界                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. `foundation/` | `AliceStore.ts`、`AliceRunStore.ts`、`AliceOutbox.ts`：主体/ID/scope、command receipts、`expectedRevision`、`scopeContextEpoch`、Run/Attempt/Lease/Fence 持久状态与提交资格守卫、分通道（前台/Worker）事务 Outbox，以及级联删除与索引清理事务协调；S4.3a 在此新增 `AliceScopes.ts`。不依赖上层领域。                                                                                         |
+| 2. `model/`      | `AliceModelDriver.ts`、`OpenAICompatibleDriver.ts`：流式模型 I/O 与路由放在领域之下，供 memory/execution/context/runtime 使用，防止循环 import。                                                                                                                                                                                                                                             |
+| 3. `memory/`     | `AliceExperiences.ts`、`AliceUnderstanding.ts`、`AliceMemory.ts`、`AliceMatters.ts`、`AliceMemoryIndex.ts`（含 `MemoryRetriever` 接口）；S4.2b 必要时加 `AliceMethods.ts`。依赖 foundation/model，笔记来源使用 contracts 中的 ID/revision，不反向导入 workspace。                                                                                                                            |
+| 4. `workspace/`  | `AliceWorkObjects.ts`、`AliceNotes.ts`、`AliceNoteFiles.ts`、`NotesOperationRegistry.ts`；只负责纯模型校验与带 revision 的持久写入，依赖 foundation 与 Notes 纯模型；S2.3d 按单向 `workspace → memory` 调用理解待复核更新，不导入 `execution/` 或 `runtime/`。                                                                                                                               |
+| 5. `execution/`  | `AliceActionGate.ts`、`AliceWorkPolicy.ts`、`AliceDelegationService.ts`、`AliceWorkerScheduler.ts`、`AliceRecovery.ts`、`AliceApprovalService.ts`、`AliceResultVerifier.ts`、`AliceBotDirectory.ts`、`AliceBotCollaboration.ts`、`bots/{BotAdapter,LinkedEnvironmentBot}.ts`；依赖 foundation/model/memory/workspace 和 T3 execution/auth/peer 服务，**永不导入 `context/` 或 `runtime/`**。 |
+| 6. `context/`    | `AliceContext.ts`：多源上下文编译与会话压缩；依赖 foundation/memory/workspace、execution 的有界状态摘要及 model，不读整份 Worker 日志。                                                                                                                                                                                                                                                      |
+| 7. `runtime/`    | `AliceRuntime.ts`、`AliceRunControl.ts`、`AliceTools.ts`、`AliceService.ts`、`AlicePresentationActions.ts`、`AliceContinuations.ts`：组合下层服务（先经 `execution/AliceActionGate` 与 `foundation` 提交守卫，再在同一事务调用 `workspace`/`memory` owning services）并编排前台运行与 MCP/RPC 入口。                                                                                         |
 
-组合根 `apps/server/src/alice/layer.ts` 在 DAG 外接线，供薄 `ws.ts` / HTTP / MCP transports 调用，领域模块不反向 import 它。execution 回传状态/结果，runtime 负责运行编排；Run fence、Worker lease/attempt 的持久校验通过 foundation 提供的提交守卫，不靠 execution 回调 runtime。跨领域删除由上层组合各 owning service 的清理，在 foundation 同一事务提交，foundation 不反向 import 索引/领域模块；不能以 DAG 为由拆掉原子命令回执与 Outbox。
+同层模块内部同样保持单向无环文件依赖。组合根 `apps/server/src/alice/layer.ts` 在 DAG 外接线，供薄 `ws.ts` / HTTP / MCP transports 调用，领域模块不反向 import 它。Run/Attempt/Lease 持久状态与提交守卫归 `foundation/AliceRunStore.ts`，因此 `execution`（Worker 调度、恢复、核验）与 `runtime`（前台取消、工具编排）均向下依赖 `foundation`，无需互相回调。跨领域删除由上层组合各 owning service 的清理，在 `foundation` 同一事务提交，`foundation` 不反向 import 索引/领域模块；不能以 DAG 为由拆掉原子命令回执与 Outbox。
 
 ## 4. 16 个工作包与依赖索引
 
@@ -145,10 +146,10 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 - **前置**：S0.3；后续明确开始 S1 的授权。
 - **体验增量**：Alice 会话有独立身份和可重开的交流记录；无仓库也能开始合作。
-- **路径**：新增 `packages/contracts/src/alice/{domain,protocol}.ts`（配置子路径 export）、`apps/server/src/alice/foundation/AliceStore.ts`、`apps/server/src/alice/runtime/AliceService.ts`、`apps/server/src/alice/layer.ts` 和一项 `persistence/Migrations/*_AliceFoundation.ts`；修改 `persistence/{Migrations,databaseMigrationHead}.ts`、`rpc.ts`、`clientRpcPermissions.ts`、`apps/server/src/ws.ts` 与 server 组合层。复用 `Sqlite.ts`、`auth/RpcAuthorization.ts`；不改 T3 thread 必填字段。
+- **路径**：新增 `packages/contracts/src/alice/{domain,protocol}.ts`（配置子路径 export）、`apps/server/src/alice/foundation/AliceStore.ts`、`apps/server/src/alice/runtime/AliceService.ts`、`apps/server/src/alice/layer.ts` 和一项 `persistence/Migrations/*_AliceFoundation.ts`；在 `persistence/Migrations.ts` 注册新迁移（校验 `persistence/databaseMigrationHead.ts` 自动派生的 `BUILD_MIGRATION_HEAD` 递增，无需手改该文件），修改 `rpc.ts`、`clientRpcPermissions.ts`、`apps/server/src/ws.ts` 与 server 组合层。复用 `Sqlite.ts`、`auth/RpcAuthorization.ts`、`auth/EnvironmentAuth.ts`；不改 T3 thread 必填字段。
 - **不做**：模型循环、完整五对象表、团队成员系统、新数据库服务、首页视觉改造。
-- **自动验收**：迁移/重开、命令幂等、原子回执、错误范围拒绝与分页；保存的交流不因 T3 日志清理失效，旧 T3 会话兼容。
-- **真实交互**：隔离 home 下用 RPC 建会话/保存用户输入，重启后取回；两个环境的相同 ID 不串数据。此片先交服务能力，界面在下一片出现。
+- **自动验收**：迁移/重开、默认主人主体解析（同环境多授权设备共享同一 `local-owner`，guest/`peerLink`/受限会话在同环境下的读、写、订阅与回执重放均被拒绝）、绑定 `(principalId, targetScope, operation, commandId)` 的幂等回执与跨操作冲突拒绝、分页；保存的交流不因 T3 日志清理失效，旧 T3 会话兼容。
+- **真实交互**：隔离 home 下用 RPC 建会话/保存用户输入，重启后取回；验证同一环境内受限会话被拒绝，且两个环境的相同对象 ID 不串数据。此片先交服务能力，界面在下一片出现。
 
 ### S1.1b — Alice 默认入口与共享客户端状态
 
@@ -172,17 +173,17 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 - **前置**：S1.1b、S1.2a。
 - **体验增量**：可以与 Alice 自然连续交流，她能按需读明确给定的材料并纠正判断，无须每轮手动拼上下文。
-- **路径**：新增 `apps/server/src/alice/runtime/{AliceRuntime,AliceTools,AliceRunStore}.ts`、`apps/server/src/alice/context/AliceContext.ts`；扩展 `runtime/AliceService.ts`、`alice/protocol.ts` 与 `client-runtime/state/alice.ts`，连接 `AliceConversation.tsx`。复用现有事务/Outbox 模式和共享密钥解析，新增有界 Alice 运行 effect；不让模型 I/O 进入纯决策或 SQLite 事务。
-- **工程契约**：`runtime/AliceTools.ts` 提供有界、按 scope 鉴权的只读 inspection：读取附加/引用材料，以及明确授权的 workspace 文件/元数据；限制路径、分页、字节/token 与工具轮次，为 Notes/执行适配保留服务接口。S1–S2 即可先核实事实，任意 shell/外部写入仍到 S3 才经 gate 开放。`context/AliceContext.ts` 落实第 3 节的稳定前缀/动态块分离与 `75% → 50% B` 增量压缩，结构化 checkpoint 带来源 revision。
+- **路径**：新增 `apps/server/src/alice/foundation/{AliceRunStore,AliceOutbox}.ts`、`apps/server/src/alice/runtime/{AliceRuntime,AliceTools}.ts`、`apps/server/src/alice/context/AliceContext.ts`；扩展 `runtime/AliceService.ts`、`alice/protocol.ts` 与 `client-runtime/state/alice.ts`，连接 `AliceConversation.tsx`。复用 T3 事务/Outbox 设计模式（在 `foundation/AliceOutbox.ts` 建独立于 T3 `ThreadId` 的 Alice 运行效果表）和共享密钥解析；不让模型 I/O 进入纯决策或 SQLite 事务。
+- **工程契约**：`runtime/AliceTools.ts` 提供有界、按 scope 鉴权的只读 inspection：读取附加/引用材料，以及明确授权的 workspace 文件/元数据；限制路径、分页、字节/token 与工具轮次，为 Notes/执行适配保留服务接口。S1–S2 即可先核实事实，任意 shell/外部写入仍到 S3 才经 gate 开放。`context/AliceContext.ts` 落实第 3 节的稳定前缀/动态块分离、`scopeContextEpoch` 水位校验与 `75% → 50% B` 增量压缩，结构化 checkpoint 带来源 revision。
 - **不做**：任意 shell/文件写、后台长任务、每轮额外规划/裁判模型、全历史全记忆拼接、假后台思考。
-- **自动验收**：运行事件顺序、多次工具往返、未知工具/工具失败回传、轮次/token/工具输出预算、重复输入去重；仅开放当前范围只读工具，越界文件/元数据拒绝，秘密不进入上下文；动态召回变化不改变同版本 prefix/tool schema；token 水位触发增量 checkpoint，决定/纠正及 provenance/Matters/未决问题保留；摘要超时/abort 按确定顺序退回锚点+最近窗口且不超 `B`，本轮照常继续；权限撤回/删除后旧 checkpoint 不再召回。
+- **自动验收**：运行事件顺序、多次工具往返、未知工具/工具失败回传、轮次/token/工具输出预算、重复输入去重；仅开放当前范围只读工具，越界文件/元数据拒绝，秘密不进入上下文；动态召回变化不改变同版本 prefix/tool schema；token 水位触发增量 checkpoint，决定/纠正及 provenance/Matters/未决问题保留；摘要超时/abort 按确定顺序退回锚点+最近窗口且不超 `B`，本轮照常继续；`scopeContextEpoch` 推进或权限撤回/删除后在途旧 checkpoint 不落盘且旧缓存不再召回。
 - **真实交互**：同一 UI 用真实模型讨论/玩笑/提出异议/查一份明确材料；断网后显示失败和已有文本，重连不重复消息。记录上下文大小、组装耗时和首字延迟基线。
 
 ### S1.2c — 停止、恢复与首条受控写路径
 
 - **前置**：S1.2b。
 - **体验增量**：可以打断或改主意；小范围受控写入（如会话标题）真正生效并能核对，重开后不假装任务仍在运行。
-- **路径**：新增 `apps/server/src/alice/runtime/AliceRunControl.ts`、`apps/server/src/alice/execution/AliceActionGate.ts`；扩展 `runtime/AliceRuntime.ts`、`runtime/AliceRunStore.ts`、客户端 commands 与停止 UI；沿用命令回执/Outbox，服务端校验 Run 提交资格和对象修订。
+- **路径**：新增 `apps/server/src/alice/runtime/AliceRunControl.ts`、`apps/server/src/alice/execution/AliceActionGate.ts`；扩展 `foundation/AliceRunStore.ts`、`runtime/AliceRuntime.ts`、客户端 commands 与停止 UI；沿用 `foundation` 命令回执/Outbox 与提交资格守卫，服务端在单事务内校验 Run fence、`expectedRevision` 与动作放行。
 - **不做**：三种审批的完整产品、自动重放外部副作用、恢复原 TCP 流、执行任意系统命令。
 - **自动验收**：停止先 fence 再取消；迟到 delta/工具结果、重复 stop、重启后的中断识别；写动作超时可核查，已提交命令重试不重复写，过期 revision 拒绝。
 - **真实交互**：真实模型运行中停止，确认下游请求退出；重启隔离服务，查看已保存部分并明确选择继续。中断后旧 Run 不能改标题，新 Run 能基于持久状态接续。
@@ -193,7 +194,7 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 - **体验增量**：“只适用于这次”“我改主意了”“别再这样理解我”实际改变下一轮与下一会话，而非只口头答应。
 - **路径**：新增 `apps/server/src/alice/memory/{AliceExperiences,AliceUnderstanding,AliceMemoryIndex}.ts`、对应增量迁移与 contracts；索引内定义 `MemoryRetriever`，以 FTS5 + `Intl.Segmenter` token 影子列及范围/生命周期/来源/时效过滤做确定性检索；扩展 `context/AliceContext.ts`、`runtime/AliceTools.ts`；新增 `apps/web/src/components/alice/UnderstandingPanel.tsx`，共享状态进 `client-runtime/state/alice.ts`。
 - **不做**：自动永久画像、情绪分类工作流、把每个 turn 都生成一份摘要、跨空间检索、把推断写成用户事实、S1 必须依赖外部 vector/reranker。
-- **自动验收**：证据/主体/时间、范围与失效关系；三类纠正覆盖 active/historical/retracted 与旧版 `supersededBy` 链，固定来源 experience revision，更正不倒写经历；摘要/旧推断不能作为独立佐证。中英混查（含“记忆”）、BM25 与结构过滤/稳定排序、旧版/撤回排除、索引随事务更新；即时更新与有界空闲/会话边界候选归并，过滤闲聊/宣泄/反事实/疲惫，不确定推断不自动转事实；撤回后检索和缓存均失效，T3 事件裁剪后依据仍可读。上下文快速路径不依赖额外 LLM 整理。
+- **自动验收**：证据/主体/时间、范围与失效关系；三类纠正覆盖 active/historical/retracted 与旧版 `supersededBy` 链，固定来源 experience revision，更正不倒写经历；摘要/旧推断不能作为独立佐证。中英、数字与带点/操作符标识符（如 `"记忆"`、`v2.10`、`alpha OR beta`、纯标点空查询）字面量安全转义检索；作用域内相关性计算与结构过滤/稳定排序不受其他作用域或 `paused`/`retracted`/`superseded` 条目干扰，索引随事务更新；即时更新与有界空闲/会话边界候选归并，过滤闲聊/宣泄/反事实/疲惫，不确定推断不自动转事实；撤回同步推进 `scopeContextEpoch` 使检索和在途缓存均失效，T3 事件裁剪后依据仍可读。上下文快速路径不依赖额外 LLM 整理。
 - **真实交互**：两会话先表达偏好再反转；展示依据与修正，真实模型后续采用新理解。闲聊/疲惫不会被自动登记为长期特征或新任务。
 
 ### S1.3b — 独立 Memory 与非功利纪念
@@ -202,7 +203,7 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 - **体验增量**：没有笔记也能“记住这次”，回看共同经历中的意义；可改正、取消召回或真正忘记。
 - **路径**：新增 `apps/server/src/alice/memory/AliceMemory.ts`、独立 memory 迁移与 contracts、`apps/web/src/components/alice/MemoryPanel.tsx`；复用经历引用/修订，扩展 `memory/AliceMemoryIndex.ts` 的 `MemoryRetriever` 实现与 `context/AliceContext.ts`/`runtime/AliceTools.ts`；显式记忆即时写入，空闲/会话边界仅有界归并候选。
 - **不做**：自动把所有聊天转记忆、只有 embedding/指针没有独立表达、所有记忆都要证明提升效率、宣称双方具有共同感受。
-- **自动验收**：独立内容/来源/修订与信念时间线；FTS5 BM25 结合环境/scope、active 状态、对象/Matter 引用、recency/provenance，不能只按更新时间排序；`superseded`/`retracted`/`paused` 不召回，暂停不删内容。真正删除覆盖主行、修订、FTS5 token 影子行、派生摘要/compaction 缓存与引用，保留的非内容回执不泄露被删文本；无授权不跨范围召回，候选不被静默固化。
+- **自动验收**：独立内容/来源/修订与信念时间线；字面量安全 FTS5 召回结合环境/scope 隔离统计、active 状态、对象/Matter 引用、recency/provenance，不能只按更新时间排序，且隐藏/暂停/其他 scope 条目不改变可见结果顺序；`superseded`/`retracted`/`paused` 移出活跃 FTS 索引因而不召回，暂停不删正文。真正删除覆盖主行、修订、FTS5 token 影子行、派生摘要/compaction 缓存与引用并推进 `scopeContextEpoch`，保留的非内容回执不泄露被删文本；无授权不跨范围召回，候选不被静默固化。
 - **真实交互**：保存一次没有任务成果的纪念，重启后回看并纠正；删除后新会话真实请求不能再召回。说明正在进行的模型/外部会话及备份副本的删除边界。
 
 ### S1.3c — 未完事项，不把交流全部任务化
@@ -258,16 +259,16 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 - **前置**：S2.1b、S2.2a。
 - **体验增量**：真正编辑、撤销/重做、保存并重开 Notes；在对话中选页/块，切会话仍指向同一对象。
-- **路径**：连接 P 的 `src/platform/{client,workspace-document,plane,records,rosters}.ts` 本地适配、`src/app/{workspace-context,workspace-store}.tsx/ts`、`src/features/editor/{DocumentEditor,InlineEditor,PageContents}.tsx`；修改 `folds.ts` 为独立成员阅读状态；扩展 Web `NotesSurface.tsx`、`rightPanelStore.ts` 和共享 object refs。
+- **路径**：连接 P 的 `src/platform/{client,workspace-document,plane,records,rosters}.ts` 本地适配、`src/app/{workspace-context,workspace-store}.tsx/ts`、`src/features/editor/{DocumentEditor,InlineEditor,PageContents}.tsx` 及其静态依赖闭包（`file-store.ts`、`CoverImage.tsx`、`MediaBlocks.tsx`、`GalleryBlock.tsx` 在本片先以禁用上传/受控占位接入，真实文件存储到 S2.2c 启用）；修改 `folds.ts` 为独立成员阅读状态；扩展 Web `NotesSurface.tsx`、`rightPanelStore.ts` 和共享 object refs。
 - **不做**：用 optimistic 内存写入冒充已保存、将阅读 folds 写进正文历史、一次恢复全部 Notes 分享/账户入口、全仓替换 Tiptap Composer。
-- **自动验收**：本地 mutation→RPC 回执→服务端 revision→客户端确认；断网/冲突不覆盖未保存输入；模型编辑是可辨认的撤销步骤；列表子树/折叠/Tab/Enter/中文 beforeinput 动态 Tag 回归。
-- **真实交互**：中文编辑、嵌套 todo、标题目录、切页/切会话/重启；同时打开页与 SidePeek，成员阅读状态保持一致；保存失败明确可恢复，尚未提交不能显示已保存。
+- **自动验收**：本地 mutation→RPC 回执→服务端 revision→客户端确认；断网/冲突不覆盖未保存输入；模型编辑是可辨认的撤销步骤；未启用 S2.2c 时媒体上传明确拒绝（`refuseFiles`）且不破坏文本编辑；列表子树/折叠/Tab/Enter/中文 beforeinput 动态 Tag 回归。
+- **真实交互**：中文编辑、嵌套 todo、标题目录、切页/切会话/重启；多面板/重开时成员阅读折叠状态保持一致（`SidePeek` 联动留到 S2.3b 验收）；保存失败明确可恢复，尚未提交不能显示已保存。
 
 ### S2.2c — 文件与媒体最小可用路径
 
 - **前置**：S2.2b。
 - **体验增量**：页面可放真实附件、图片及按需封面，远程客户端能读取，不依赖本机文件 URL。
-- **路径**：适配 P 的 `src/features/editor/{file-store,file-pictures,MediaBlocks,GalleryBlock}.ts/tsx`、`src/platform/client.ts`；新增 `apps/server/src/alice/workspace/AliceNoteFiles.ts` 和受鉴权 HTTP 路由/文件引用记录；复用 T3 环境鉴权及文件传输模式。
+- **路径**：接通 P 的 `src/features/editor/{file-store,file-pictures,MediaBlocks,GalleryBlock}.ts/tsx`、`src/platform/client.ts` 真实文件读写；新增 `apps/server/src/alice/workspace/AliceNoteFiles.ts` 和受鉴权 HTTP 路由/文件引用记录；复用 T3 环境鉴权及文件传输模式。
 - **不做**：完整 PDF 阅读/OCR、任意外链抓取、把 Gallery 当第二份内容、直接接 Terminus cards/web-access 服务。
 - **自动验收**：上传失败/取消、引用范围、删除与共享附件引用计数；PDF worker 资源同源且懒加载；大/损坏 PDF、封面失败能回退，不阻塞原附件保存，限制内存与处理规模。
 - **真实交互**：本地和远程浏览器上传/重开/下载真实图片、PDF、视频，封面失败仍能获取原文件；取消后没有悬挂上传，旧链接无权访问时被拒绝。
@@ -275,11 +276,11 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 ### S2.3a — 最小 Notes 工具与 Markdown 往返闭环
 
 - **前置**：S2.2b、S1.3b。
-- **体验增量**：Alice 读明确选中的页/块，提出并按授权真实保存修改；用户直接编辑后 Alice 能看见新版本。
-- **路径**：将 N `src/server/index.ts` 的 5 个操作（findPages/exportMarkdown/createPage/createBlock/importMarkdown）适配到 `workspace/AliceNotes.ts`/`runtime/AliceTools.ts`；复用 P `model/operations.ts`、`features/editor/{adapters,inline-markdown,composite}.ts`，contracts 校验参数；提供关闭 Notes 窗口也可用的 MCP 服务入口。
-- **不做**：一次注册 32 操作、让模型直接写 SQL/DOM、Markdown 可无损保存所有块类型/ID 的虚假保证、未经用户意图便覆盖整页。
+- **体验增量**：Alice 读明确选中的页/块，提出并按授权真实追加/创建结构化内容；用户直接编辑后 Alice 能看见新版本。
+- **路径**：将 N `src/server/index.ts` 的 5 个操作（findPages/exportMarkdown/createPage/createBlock/importMarkdown，注意 `importMarkdown` 为追加导入，原位块修改 `updateBlocks` 在 S2.3c2 迁入）适配到 `workspace/AliceNotes.ts`，由 `runtime/AliceTools.ts` 与 MCP 入口经 `execution/AliceActionGate.ts` + `foundation` 事务守卫调用；复用 P `model/operations.ts`、`features/editor/{adapters,inline-markdown,composite}.ts`，contracts 校验参数；提供关闭 Notes 窗口也可用的 MCP 服务入口。
+- **不做**：一次注册 32 操作、让 `workspace` 反向依赖 `execution`、让模型直接写 SQL/DOM、Markdown 可无损保存所有块类型/ID 的虚假保证、未经用户意图便覆盖整页。
 - **自动验收**：中文、标题、嵌套列表、todo、代码、表格、链接/mention 的结构化往返；媒体/group/数据库/未知格式明确告知损失，ID/布局保留走结构化操作；expectedRevision/幂等/无权限/恶意输入拒绝，工具成功只在持久提交后返回。
-- **真实交互**：真实模型读页→讨论→局部写入→读回核验；用户中途修改导致冲突，Alice 获取新版本重新判断而不覆盖；拒绝修改、保存失败和停止各演示一次。
+- **真实交互**：真实模型读页→讨论→追加创建块或导入段落→读回核验；用户中途修改导致 revision 冲突，Alice 获取新版本重新判断而不盲目重复追加；拒绝修改、保存失败和停止各演示一次。
 
 ### S2.3b — 数据库五视图保持同一份数据
 
@@ -330,9 +331,9 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 - **前置**：S2.3c4、S1.3a–c。
 - **体验增量**：能精确回到页/块依据，看到认识怎样改变；图谱帮助导航，记忆也能独立存在。
-- **路径**：接入 P `features/editor/mentions.ts`、`features/{quickfind,history}/*`、`features/sidebar/{graph,GraphView}.ts/tsx`；扩展 `workspace/AliceWorkObjects.ts`、`memory/AliceMemory.ts`、`memory/AliceUnderstanding.ts` 及 `memory/AliceMemoryIndex.ts` 的版本引用、删除/断链处理及面板导航；来源固定到 experience/block revision，经 owning services 更新索引，不跨模块查表。
+- **路径**：接入 P `features/editor/mentions.ts`、`features/{quickfind,history}/*`、`features/sidebar/{graph,GraphView}.ts/tsx`；扩展 `workspace/AliceWorkObjects.ts`、`memory/AliceMemory.ts`、`memory/AliceUnderstanding.ts` 及 `memory/AliceMemoryIndex.ts` 的版本引用、删除/断链处理及面板导航；来源固定到 experience/block revision，笔记修订与关联理解转 `pending_review`、FTS 索引更新及 `foundation` 的 `scopeContextEpoch` 递增在同一事务提交，经 owning services 更新索引，不跨模块查表。
 - **不做**：把反链图当认知/记忆图、把笔记更新自动变成执行命令、隐藏复制整个笔记为记忆、无限全图物理模拟。
-- **自动验收**：块引用改名/移动/删除、历史修订定位、权限过滤后查询/计数不泄露内容；编辑笔记使相关理解待复核但不改旧经历，旧版 `supersededBy` 可追到当前理解，摘要不自增证据；S2.3d 新增 link/version hops 的 `evals/alice-continuity` 召回基线。独立记忆保留/连带忘记路径按选择覆盖修订、FTS5 影子行、派生摘要/compaction 缓存和引用；暂停不删内容且不被引用跳转绕过。
+- **自动验收**：块引用改名/移动/删除、历史修订定位、权限过滤后查询/计数不泄露内容；编辑笔记在同一事务内使相关理解转待复核并推进 `scopeContextEpoch`（在途上下文编译不得把旧理解写入新 checkpoint），但不改旧经历，旧版 `supersededBy` 可追到当前理解，摘要不自增证据；S2.3d 新增 link/version hops 的 `evals/alice-continuity` 召回基线。独立记忆保留/连带忘记路径按选择覆盖修订、FTS5 影子行、派生摘要/compaction 缓存和引用；暂停不删内容且不被引用跳转绕过。
 - **真实交互**：笔记与理解发生冲突，Alice 引用具体版本讨论修正；删载体分别演示保留独立纪念和一并忘记；图谱只在打开时运行并有规模上限，关闭后静止。S2 出口复验完整共同创作路径。
 
 ## 9. S3：真实强执行、Worker 与三种审批
@@ -359,7 +360,7 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 - **前置**：S3.1b、S1.3c。
 - **体验增量**：长任务运行时仍能聊天、读写笔记和改方向，不会等 Worker 做完才接话。
-- **路径**：新增 `apps/server/src/alice/execution/AliceWorkerScheduler.ts`，扩展 Run/Matter 持久状态与 outbox effect；复用 `scheduling/Scheduler.ts`、Provider session 机制和共享增量订阅；新增 `apps/web/src/components/alice/WorkStatus.tsx`。
+- **路径**：新增 `apps/server/src/alice/execution/AliceWorkerScheduler.ts`，扩展 `foundation/{AliceRunStore,AliceOutbox}.ts` 的前台与后台 Worker 独立 claim 通道（不共用 T3 `EffectOutbox.ts` 的单一 `ThreadId` 串行键）；复用 `scheduling/Scheduler.ts`、Provider session 机制和共享增量订阅；新增 `apps/web/src/components/alice/WorkStatus.tsx`。
 - **不做**：固定双常驻模型/双人格、无限并发、多个 Worker 共享同一可变 Prompt、调度平台仪表盘。
 - **自动验收**：用 Deferred 锁住后台工作，前台输入仍可完成持久提交并发起模型请求；同一前台输出有序，队列有并发/预算上限，等待审批释放执行资源；对象冲突走 revision。
 - **真实交互**：运行真实长任务时闲聊并修改材料；Worker 使用过期版本的提交被拒绝且能协商接续。展示语义进度而不是逐条播报工具日志；记录前台排队和首字变化。
@@ -368,7 +369,7 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 - **前置**：S3.2a。
 - **体验增量**：离开或重启后知道已经做了什么、什么仍未知，可以有依据地继续或停止。
-- **路径**：扩展 `runtime/AliceRunStore.ts`、`execution/AliceWorkerScheduler.ts`、`runtime/AliceRunControl.ts`；新增 `apps/server/src/alice/execution/AliceRecovery.ts` 与必要迁移，复用 T3 `EffectOutbox.ts`、`ProviderRuntimeRecoveryService.ts` 的恢复模式。
+- **路径**：扩展 `foundation/{AliceRunStore,AliceOutbox}.ts`、`execution/AliceWorkerScheduler.ts`、`runtime/AliceRunControl.ts`；新增 `apps/server/src/alice/execution/AliceRecovery.ts` 与必要迁移，借鉴 T3 `EffectOutbox.ts`、`ProviderRuntimeRecoveryService.ts` 的租约恢复模式（`execution` 仅读写 `foundation` 持久状态，不反向依赖 `runtime`）。
 - **不做**：保证任意外部操作恰好一次、无判断自动重发邮件/付款/远端任务、从进程存活推断有提交资格。
 - **自动验收**：在意图已提交/动作中/结果已保存各边界中断；lease/attempt fence 保证旧 Worker 失效；可查询动作先对账，未知停在需核验状态；恢复/取消命令重复执行不重复提交。
 - **真实交互**：只停止自己启动的测试进程，在隔离 home 重启；观察已完成成果保留，未知动作先核验再恢复，原失效 Worker 的迟到结果被拒绝。重启不复活已放弃事项。
@@ -377,16 +378,16 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 - **前置**：S3.2b、S3.1a。
 - **体验增量**：按委托选择放手程度，可中途收回；仅真正需要决定时出现确认，不把交流变审批流水线。
-- **路径**：新增 `apps/server/src/alice/execution/AliceApprovalService.ts`、`apps/web/src/components/alice/WorkApproval.tsx`；扩展 `execution/AliceWorkPolicy.ts`、`execution/AliceActionGate.ts`、work contracts/shared commands，与 Provider 原生权限请求适配。参考 `orchestration-v2/RuntimeRequestService.ts`，不假设 Provider 的三档设置与 Alice 模式一一等价。
+- **路径**：新增 `apps/server/src/alice/execution/AliceApprovalService.ts`、`apps/web/src/components/alice/WorkApproval.tsx`；扩展 `execution/AliceWorkPolicy.ts`、`execution/AliceActionGate.ts`、work contracts/shared commands，与 Provider 原生权限请求适配。参考 `orchestration-v2/RuntimeRequestService.ts`（注意 T3 原生运行请求绑定存活 Provider 会话，服务重启后未决原生请求须标记过期并按持久审批重发或重连，不假设旧子进程原地等待），且不假设 Provider 的三档设置与 Alice 模式一一等价。
 - **不做**：模型一句“安全”自行授权、沿用修改前批准、完全权限绕过 OS/组织策略、每个聊天/低影响整理强制请示。
-- **自动验收**：模式×动作类别×授权状态行为表：完全权限在既定 grant 内直行；自我审批输出可检查理由/范围/预算，可撤回且仍经确定性 gate；人工审批绑定实际参数/目标版本，重启后可决策。拒绝/过期/切模式都撤销旧放行；Provider 能力更窄时取更严边界。
+- **自动验收**：模式×动作类别×授权状态行为表：完全权限在既定 grant 内直行；自我审批输出可检查理由/范围/预算，可撤回且仍经确定性 gate；人工审批绑定实际参数/目标版本，重启后可决策（原生会话已失效时明确走过期/重开路径）。拒绝/过期/切模式都撤销旧放行；Provider 能力更窄时取更严边界。
 - **真实交互**：同一真实小任务在三种模式下执行；审批等待期间继续聊天、拒绝后改参数重提、切模式/撤回后拒绝迟到批准。自我审批不是 UI 开关演示，要看到实际允许和拒绝的不同动作。
 
 ### S3.3b — 独立核验成果并减少管理负担
 
 - **前置**：S3.3a。
 - **体验增量**：Alice 对用户目标负责，发现错误会修正；交回的是可用成果而非更多待处理报告。
-- **路径**：新增 `apps/server/src/alice/execution/AliceResultVerifier.ts`，连接 `execution/AliceDelegationService.ts`、`memory/AliceMatters.ts`、`memory/AliceExperiences.ts` 与结果面板；复用 checkpoints/diff、文件读取和受控执行工具，扩展连续性 eval 的行动场景。
+- **路径**：新增 `apps/server/src/alice/execution/AliceResultVerifier.ts`，连接 `execution/AliceDelegationService.ts`、`memory/AliceMatters.ts`、`memory/AliceExperiences.ts`、`workspace` 与结果面板；直接复用 checkpoints/diff、经 `execution/AliceActionGate.ts` 门控的文件/工作区只读核查与受控执行原语（不反向 import `runtime/AliceTools.ts`），扩展连续性 eval 的行动场景。
 - **不做**：每轮固定二次 LLM 裁判、工具退出 0 即宣告达成、无限重试/无预算自动修复、伪造用户接受。
 - **自动验收**：区分执行完成、待核验、验证失败、已验证及用户接纳；验收依据来自实际产物与运行记录；失败修复有次数/预算边界，验证动作也过权限 gate。
 - **真实交互**：让执行者产出一个可运行但语义错误的文件，Alice 根据验收条件发现并修正，读回结果；完整复演共同分享场景，比较重复解释、确认、搬运、等待和返工，不按 Agent 数量评功。
@@ -415,9 +416,9 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 - **前置**：S3.3b、S1.3c；不依赖 OpenUI。
 - **体验增量**：授权后可以跟进相关变化，用户回来时直接接续；需要安静时能暂停或退出。
-- **路径**：新增 `apps/server/src/alice/runtime/AliceContinuations.ts`，复用 `scheduledTasks/ScheduledTaskService.ts` 与现有调度；扩展 `memory/AliceMatters.ts`、`execution/AliceWorkPolicy.ts` 和 Web 持续事项控制，计划任务/MCP/客户端走相同服务。
+- **路径**：新增 `apps/server/src/alice/runtime/AliceContinuations.ts`，复用 `scheduling/Scheduler.ts`（`Scheduler.register`）与 `foundation/AliceOutbox.ts` 驱动到期及版本变化触发（参考 `scheduledTasks/ScheduledTaskService.ts` 的周期计算与去重思路，但不走其强绑 T3 `projectId`/Thread 的派发入口）；扩展 `memory/AliceMatters.ts`、`execution/AliceWorkPolicy.ts` 和 Web 持续事项控制，到期触发/MCP/客户端走相同服务并在 claim 时复核最新 grant。
 - **不做**：编辑即自动执行、默认持续监听/全盘扫描、无限后台思考、把一次忽略当永久拒绝或不断催促。
-- **自动验收**：触发去重、来源 revision、预算/静默期、暂停/恢复/取消/重开、无订阅客户端也可运行；授权过期不执行，重启不重复交付。
+- **自动验收**：持久化 occurrence key 触发去重、来源 revision、claim 时复核 grant/过期、预算/静默期、暂停/恢复/取消/重开、无订阅客户端也可运行；授权过期不执行，重启不重复交付。
 - **真实交互**：真实有限持续委托，在材料变化/时间触发后核验结果；用户中途暂停、改方向、离开再回来，不堆积普通进度通知，能看到为何介入并停止。
 
 ### S4.2b — 共同学习、经验应用与有限独立探索
@@ -431,18 +432,18 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 ### S4.3a — 个人与团队合作边界先落地
 
-- **前置**：S3.3b、S2.3d；先于向外部 Bot 披露任何材料。
+- **前置**：S3.3b、S2.2c、S2.3d；先于向外部 Bot 披露任何材料。
 - **体验增量**：团队能延续共同成果，个人偏好/私人交流与团队决定保持清楚；无需每人先配置个人 Alice。
-- **路径**：新增 `apps/server/src/alice/foundation/AliceScopes.ts` 与 membership/grant 迁移、contracts `alice/scopes.ts`；扩展 `context/AliceContext.ts`、`foundation/AliceStore.ts`、`runtime/AliceTools.ts`、`execution/AliceActionGate.ts`、`workspace/AliceNoteFiles.ts` 的范围查询，shared scope commands；新增 `components/alice/ScopeAccess.tsx`，复用 T3 环境身份与授权设施。
+- **路径**：新增 `apps/server/src/alice/foundation/AliceScopes.ts` 与 membership/grant 迁移、contracts `alice/scopes.ts`；扩展 `context/AliceContext.ts`、`foundation/{AliceStore,AliceRunStore}.ts`、`memory/AliceMemoryIndex.ts`、`runtime/AliceTools.ts`、`execution/AliceActionGate.ts`、`workspace/AliceNoteFiles.ts` 的范围查询与撤回 epoch 校验，shared scope commands；新增 `components/alice/ScopeAccess.tsx`，复用 T3 环境身份与授权设施。
 - **不做**：把 Notes Terminus spaces 原样当 Alice 权限、个人记忆默认共享、可见权等于批准权、企业组织架构全套实现、强制个人助手外交。
-- **自动验收**：跨作用域查询/召回/计数/附件/缓存均隔离；viewer/editor/批准责任分开；成员退出/权限撤回即时 fence 后续运行和分享；团队成果作者及来源不丢，个人记录不随退出转归团队。
+- **自动验收**：跨作用域查询/召回/排序统计/计数/附件/缓存均隔离；viewer/editor/批准责任分开；成员退出/权限撤回在同一事务推进 `scopeContextEpoch` 与 grant fence，即时中断该主体的活动订阅流、在途编译、后续运行和分享；团队成果作者及来源不丢，个人记录不随退出转归团队。
 - **真实交互**：两个真实测试身份加入团队，共享一页但保留私人纪念；团队 Alice 使用共同材料，拒绝读另一人的私密理解；退出成员不能继续读写，团队仍能接续既有成果。
 
 ### S4.3b — 招募一个真正独立的外部 Bot
 
 - **前置**：S4.3a、S3.2b、S3.3a。
 - **体验增量**：Alice 按需要与一个有独立身份/环境的协作者协商并完成工作，用户无需搬运全部背景。
-- **路径**：新增 `apps/server/src/alice/execution/{AliceBotDirectory,AliceBotCollaboration}.ts`、`apps/server/src/alice/execution/bots/{BotAdapter,LinkedEnvironmentBot}.ts`，contracts `alice/bots.ts`；优先复用现有 `apps/server/src/peer/` 链接/鉴权设施（实施前核对接口），不在 transport 放协商逻辑；新增简要协作状态视图。
+- **路径**：新增 `apps/server/src/alice/execution/{AliceBotDirectory,AliceBotCollaboration}.ts`、`apps/server/src/alice/execution/bots/{BotAdapter,LinkedEnvironmentBot}.ts`，contracts `alice/bots.ts`；复用现有 `apps/server/src/peer/` 链接/转发设施（注意 `peer/PeerForwarding.ts` 按单条环境链接会话转发，Alice 须在 `AliceBotCollaboration` 独立记录并校验外部 Bot 身份、委托范围与披露 grant，不把底层 link 会话直接等同为单一 Bot 授权），不在 transport 放协商逻辑；新增简要协作状态视图。
 - **不做**：Bot 市场/支付、所有协议、将 MCP 工具都称作 Bot、把外部 Bot 当可强杀的内部 Worker、承诺删除第三方全部副本。
 - **自动验收**：发现/选择→能力与可用性核验→范围/预算/材料协商→接受/拒绝→提交/澄清→成果/失败/退出；结果带 Bot/所有者/环境来源；披露经 gate，返回文本不成新权限，重试幂等；超时/未知取消可恢复。
 - **真实交互**：用另一个实际可连接且独立运行的测试 Bot 完成有限任务，覆盖澄清、无响应、取消请求与结果返回；核对仅发送批准材料。内部 spawn 或模拟 HTTP 响应不能替代外部 Bot 出口证据。

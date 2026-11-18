@@ -68,7 +68,7 @@ vp env doctor
 - 运行时：`~/.local/share/vite-plus/js_runtime/node/26.13.1/bin/node`，实测 `v26.13.1`，Node module ABI `147`。
 - 包管理器：vp 管理的 pnpm `12.14.0`；全局和仓库 vite-plus 均为 `1.4.0`。根 `engines.node` / `packageManager` 已声明目标版本，不额外新增版本文件。
 - 安装器已在 `~/.profile` 和 `~/.bashrc` 加载 `~/.config/vite-plus/env`。为让继承旧 PATH、不会读 profile 的当前非交互会话也直接可用，在 `~/.local/bin` 添加 `node`/`pnpm` 的 shim 链接与 `vp` 启动器；后者先加载 env 再 exec 官方 CLI。
-- 普通命令行和新 `bash -lc` 均实测 `node -v` → `v26.13.1`、`pnpm -v` → `12.14.0`、`vp env doctor` → `All checks passed`。不替换 `/usr/local/bin/node`，不重启宿主进程。已有其他项目仍按自己的版本声明选择运行时。
+- 普通命令行和新 `bash -lc` 均实测 `node -v` → `v26.13.1`、`pnpm -v` → `12.14.0`、`vp env doctor` → `All checks passed`。不替换 `/usr/local/bin/node`，不重启宿主进程。在登录 shell、以 `~/.local/share/vite-plus/bin` 优先的 shell 或通过 `vp` 调用时，其他项目仍按各自 `engines.node` / `.node-version` 动态选择版本；若宿主进程继承的旧非交互 PATH 将 `js_runtime/node/26.13.1/bin` 直接排在 shim 之前，则裸 `node` 固定解析为 `26.13.1`。
 
 ### 系统与后续工程依赖
 
@@ -85,7 +85,7 @@ vp env doctor
 | PTY                       | Node 26 下实际 `node-pty` 启动 `/bin/sh` 输出 `alice-pty-ok` 并退出 0，无 ABI 装载错误                                                                                                                                                        |
 | 浏览器                    | 用已锁定的 playwright-core `1.64.1` 安装 Chromium、headless shell `1248`、FFmpeg `1013` 和系统库；真实启动 Chromium `156.0.8078.4`，写入中文按钮、读取 DOM 并正常关闭                                                                         |
 
-SQLite 补充探针（Node `v26.13.1`，`node -e`，仅 `:memory:`）：`PRAGMA compile_options` 含 `ENABLE_FTS5`，未列 `DQS=0`；默认连接执行 `SELECT "alice_probe"` 报 `no such column`，确认连接行为而非编译标记。原文 `Alice 的记忆支持中文与 English 检索` 经 `Intl.Segmenter` 的 `isWordLike` 过滤、空格拼接得到 `Alice 的 记忆 支持 中文 与 English 检索`；原文的 `unicode61` / `trigram` 对 `记忆`、`中文`、`English` 命中数均为 `0/0/1`，预分词影子列的同三项查询均为 `1`（单行库 `bm25 = -0.000001`）。写入与查询使用同一分词规则；这不是任意子串检索，也不表示 Alice 索引已实现。
+SQLite 补充探针（Node `v26.13.1`，`node -e`，仅 `:memory:`）：`PRAGMA compile_options` 含 `ENABLE_FTS5`，未列 `DQS=0`；默认连接执行 `SELECT "alice_probe"` 报 `no such column`，确认连接行为而非编译标记。原文 `Alice 的记忆支持中文与 English 检索` 经 `Intl.Segmenter` 的 `isWordLike` 过滤、空格拼接得到 `Alice 的 记忆 支持 中文 与 English 检索`；原文的 `unicode61` / `trigram` 对 `记忆`、`中文`、`English` 命中数均为 `0/0/1`，预分词影子列的同三项查询均为 `1`（单行库 `bm25 = -0.000001`）。另验对抗输入：`Intl.Segmenter` 会将 `v2.10`、`123.45` 等保留为带点词元，裸传入 `MATCH` 会报错，`alpha OR beta` 会改变布尔语义，纯标点 `!!!` 分词为空会报错，且全表 `bm25()` 的 IDF 会受同表其他作用域行影响；因此 S1 检索契约要求将非空词元转义为双引号字面量、空词元短路，并在已按作用域与 `active` 过滤的候选集内计算相关性分数。这不是任意子串检索，也不表示 Alice 索引已实现。
 
 浏览器安装命令（从 `apps/server` 执行，`--no-remove` 保留其他现有浏览器）：
 
@@ -137,6 +137,8 @@ git diff --check
 | SQLite 定向测试    | 1 文件、6 测试全部通过；只使用测试自己的临时数据库                                                                   |
 | 运行依赖探针       | node:sqlite、PTY、bwrap、Chromium 均实际运行成功，非仅检查 executable 存在                                           |
 | 最终文档变更检查   | `vp run check:changed` 与 `git diff --check` 均通过；仅文档变更不会触发代码 lint/knip/test，五包检查与构建已单独完成 |
+
+除首次基准记录（`/tmp/alice-s0-node26-*.log`）外，另在独立临时 worktree 对提交快照执行了全量无缓存复验（`/tmp/alice-s0-verify-*.log`：frozen install 31.34s、五核心包 `--no-cache` typecheck 28.70s、Web build 22.20s、Server `--no-cache` build 25.84s、`Sqlite.test.ts` 6/6 27.94s、四项原生探针 0.98s 全部退出 0），并在文档修订时单独执行 `check:changed` 格式化与空白检查。
 
 pnpm 另报告一个依赖自带的 `e2e` agent skill 等待 approval；本轮没有批准或接入该 skill，不影响安装和指定验证。未为消除此提示扩大 agent 权限。
 
