@@ -1,4 +1,13 @@
 /* oxlint-disable shadcn/no-unknown-classes -- The fixture exercises Notes classes supplied by its scoped stylesheet. */
+import { UiProvider } from "@t3tools/notes/app/ui-context";
+import { WorkspaceProvider, type WorkspaceEditor } from "@t3tools/notes/app/workspace-context";
+import { usePage } from "@t3tools/notes/app/workspace-store";
+import { createBlock, newPage } from "@t3tools/notes/core/block-tree";
+import type { WorkspaceMutation } from "@t3tools/notes/core/types";
+import { WorkspaceHistory } from "@t3tools/notes/core/workspace-history";
+import { applyMutations, emptyWorkspace } from "@t3tools/notes/core/workspace-state";
+import { DocumentEditor } from "@t3tools/notes/editor/DocumentEditor";
+import { createReadingFolds } from "@t3tools/notes/editor/folds";
 import { Modal } from "@t3tools/notes/components/Modal";
 import { Popover, rectOf, type AnchorRect } from "@t3tools/notes/components/Popover";
 import { ToastStack, type ToastMessage } from "@t3tools/notes/components/Toast";
@@ -515,4 +524,183 @@ it("keeps toast DOM and timer ownership within one surface through modal transit
   await userEvent.keyboard("{Escape}{Escape}");
   expect(toast.element()).toBe(node);
   expect(timer.mock.calls.filter(([, delay]) => delay === 3600)).toHaveLength(0);
+});
+
+const notesPageId = "field-notes";
+
+function notesEditorFixture() {
+  const note = newPage(
+    notesPageId,
+    "document",
+    null,
+    { author: "Reader", now: "2026-11-18T00:00:00.000Z" },
+    "blank",
+  );
+  const blocks = [
+    createBlock("heading", "heading1", { content: [{ text: "计划" }], order: 1000 }),
+    createBlock("parent", "todo", { content: [{ text: "第一步" }], order: 2000 }),
+    createBlock("child", "todo", { content: [{ text: "第二步" }], order: 3000 }),
+    createBlock("outline", "heading2", { content: [{ text: "回顾" }], order: 4000 }),
+    createBlock("blank", "text", { order: 5000 }),
+  ];
+  let state = {
+    ...emptyWorkspace(),
+    pages: {
+      [notesPageId]: {
+        ...note,
+        title: "现场记录",
+        block_tree: { by_id: Object.fromEntries(blocks.map((block) => [block.id, block])) },
+      },
+    },
+  };
+  const history = new WorkspaceHistory();
+  const writes: WorkspaceMutation[][] = [];
+  const listeners = new Set<() => void>();
+  const editor: WorkspaceEditor = {
+    history,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getState: () => state,
+    readPage: () => Promise.resolve(),
+    blockStamp: () => null,
+    canEdit: () => true,
+    setPreference: () => undefined,
+    commit(mutations, record = true) {
+      const before = state;
+      state = applyMutations(before, mutations) as typeof state;
+      if (record) history.record(before, state, mutations);
+      writes.push(mutations);
+      for (const listener of listeners) listener();
+    },
+  };
+  return { editor, writes };
+}
+
+function OpenNotesPage() {
+  const current = usePage(notesPageId);
+  return current ? <DocumentEditor page={current} contents /> : null;
+}
+
+function EditorFixture({
+  editor,
+  folds,
+}: {
+  editor: WorkspaceEditor;
+  folds: ReturnType<typeof createReadingFolds>;
+}) {
+  return (
+    <div style={{ height: 480, width: 760, display: "flex" }}>
+      <WorkspaceProvider
+        editor={editor}
+        folds={folds}
+        memberId="reader"
+        pageId={notesPageId}
+        selectPage={() => {}}
+      >
+        <NotesSurface editorViewport className="min-h-0 flex-1 overflow-auto">
+          <UiProvider
+            dismissLabel="Dismiss"
+            fileUnavailable="File uploads are unavailable in Notes."
+          >
+            <OpenNotesPage />
+          </UiProvider>
+        </NotesSurface>
+      </WorkspaceProvider>
+    </div>
+  );
+}
+
+it("nests and continues to-dos, and keeps reading folds out of edits and undo", async () => {
+  const { editor, writes } = notesEditorFixture();
+  const folds = createReadingFolds();
+  await using screen = await render(<EditorFixture editor={editor} folds={folds} />);
+  const open = () => editor.getState().pages[notesPageId]!.block_tree.by_id;
+  const child = screen.getByText("第二步", { exact: true });
+  await child.click();
+  await userEvent.keyboard("{End}{Tab}");
+  expect(open().child?.parent_id).toBe("parent");
+
+  await userEvent.keyboard("{Enter}");
+  const sibling = Object.values(open()).find(
+    ({ id, parent_id }) => id !== "child" && parent_id === "parent",
+  );
+  expect(sibling).toMatchObject({ kind: "todo", content: [] });
+  const writesBeforeFold = writes.length;
+  await screen.getByRole("button", { name: "Fold", exact: true }).click();
+  await expect.element(child).not.toBeInTheDocument();
+  expect(writes).toHaveLength(writesBeforeFold);
+  expect(folds.get(notesPageId).has("parent")).toBe(true);
+
+  await screen.rerender(
+    <EditorFixture key="other-reader" editor={editor} folds={createReadingFolds()} />,
+  );
+  await expect.element(child).toBeVisible();
+  await screen.rerender(<EditorFixture key="same-reader" editor={editor} folds={folds} />);
+  await expect.element(child).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Unfold", exact: true }).click();
+  await expect.element(child).toBeVisible();
+  expect(writes).toHaveLength(writesBeforeFold);
+});
+
+it("keeps native composition, dynamic headings, and undo working after a refused file paste", async () => {
+  const { editor, writes } = notesEditorFixture();
+  await using screen = await render(<EditorFixture editor={editor} folds={createReadingFolds()} />);
+  const text = screen.getByRole("textbox", { name: "Text", exact: true });
+  await text.click();
+  const clipboardData = new DataTransfer();
+  clipboardData.items.add(new File(["unavailable"], "photo.png", { type: "image/png" }));
+  await act(() => {
+    text
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+  });
+  await expect.element(page.getByText("File uploads are unavailable in Notes.")).toBeVisible();
+  expect(writes).toHaveLength(0);
+
+  await userEvent.keyboard("# ");
+  const heading = screen.getByRole("textbox", { name: "Heading 1", exact: true }).last();
+  await expect.element(heading).toHaveFocus();
+  expect(heading.element().tagName).toBe("H1");
+  await act(() => {
+    const element = heading.element();
+    element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const input = new InputEvent("beforeinput", {
+      data: "·",
+      inputType: "insertText",
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    element.dispatchEvent(input);
+    expect(input.defaultPrevented).toBe(false);
+    element.textContent = "中文正文";
+    window.getSelection()?.collapse(element.firstChild, 4);
+    element.dispatchEvent(
+      new InputEvent("input", {
+        inputType: "insertCompositionText",
+        data: "中文正文",
+        isComposing: true,
+        bubbles: true,
+      }),
+    );
+    element.dispatchEvent(
+      new CompositionEvent("compositionend", { data: "中文正文", bubbles: true }),
+    );
+  });
+  await expect.element(heading).toHaveTextContent("中文正文");
+  const contents = screen.getByRole("navigation", { name: "Contents" });
+  expect(
+    contents.getByRole("button", { name: "中文正文", exact: true }).element(),
+  ).toBeInTheDocument();
+
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await expect.element(heading).toHaveTextContent("");
+  await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+  await expect.element(heading).toHaveTextContent("中文正文");
 });

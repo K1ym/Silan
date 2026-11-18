@@ -13,6 +13,7 @@ import {
   type AliceNoteActor,
   type AliceNoteBlock,
   AliceNoteBlockData,
+  AliceNotePageFields,
   AliceNoteError,
   type AliceNoteHistoryEntry,
   type AliceNoteMutation,
@@ -32,6 +33,7 @@ import {
   pagePatchWrites,
   pageVersion,
   type Author,
+  type PagePatch,
 } from "@t3tools/notes/model/actions";
 import { historyParts } from "@t3tools/notes/platform/history-record";
 import * as Arr from "effect/Array";
@@ -63,6 +65,28 @@ const encodeJson = Schema.encodeSync(json);
 const decodeJson = Schema.decodeSync(json);
 const validMutation = Schema.is(AliceMutateNotesInput);
 const validBlock = Schema.is(AliceNoteBlockData);
+const pageFields = Object.keys(AliceNotePageFields.fields) as Array<keyof AliceNotePageFields>;
+const decodePageFields = Schema.decodeUnknownOption(AliceNotePageFields);
+
+function editableFields(page: StoredPage) {
+  return Object.fromEntries(
+    pageFields.flatMap((key) => {
+      const value = page[key];
+      return value === undefined ? [] : [[key, value]];
+    }),
+  );
+}
+
+function editablePatch(fields: AliceNotePageFields | undefined): PagePatch {
+  return Object.fromEntries(
+    pageFields.flatMap((key) => {
+      const value = fields?.[key];
+      if (value === undefined) return [];
+      return [[key, value === null && key !== "parent_id" ? undefined : value]];
+    }),
+  ) as PagePatch;
+}
+
 const blockId = (
   change: NonNullable<Extract<AliceNoteMutation, { action: "edit" }>["blocks"]>[number],
 ) => (change.action === "put" ? change.block.id : change.blockId);
@@ -138,13 +162,20 @@ const make = Effect.gen(function* () {
     const rows = yield* objects.list(owner, input.lifecycle ?? "active", input.after, limit + 1);
     const pageObjects = rows.slice(0, limit);
     if (pageObjects.length === 0) return { pages: [], nextCursor: null };
-    const titles = yield* sql<{ id: AliceWorkObjectId; title: string }>`
-      SELECT object_id AS id, json_extract(page_json, '$.title') AS title FROM alice_note_pages
+    const headers = yield* sql<{ id: AliceWorkObjectId; json: string }>`
+      SELECT object_id AS id, page_json AS json FROM alice_note_pages
       WHERE ${scope(owner)} AND object_id IN ${sql.in(pageObjects.map((object) => object.id))}
     `.pipe(Effect.orDie);
-    const byId = new Map(titles.map(({ id, title }) => [id, title]));
+    const byId = new Map(headers.map(({ id, json }) => [id, decodeJson(json) as StoredPage]));
     return {
-      pages: pageObjects.map((object) => ({ ...object, title: byId.get(object.id)! })),
+      pages: pageObjects.map((object) => {
+        const page = byId.get(object.id)!;
+        return {
+          ...object,
+          title: page.title,
+          fields: editableFields(page) as AliceNotePageFields,
+        };
+      }),
       nextCursor: rows.length > limit ? pageObjects.at(-1)!.id : null,
     };
   }, store.readSnapshot);
@@ -185,7 +216,7 @@ const make = Effect.gen(function* () {
     const blocks = rows.slice(0, limit).map((row) => blocksFromRow(owner, row));
     const last = blocks.at(-1);
     return {
-      page: { ...object, title: page.title },
+      page: { ...object, title: page.title, fields: editableFields(page) as AliceNotePageFields },
       blocks,
       sinceRevision: since,
       nextCursor:
@@ -390,7 +421,10 @@ const make = Effect.gen(function* () {
       }
       if (
         action === "edit" &&
-        (current.lifecycle !== "active" || (change.title === undefined && !changes.length))
+        (current.lifecycle !== "active" ||
+          (change.title === undefined &&
+            !Object.keys(change.fields ?? {}).length &&
+            !changes.length))
       ) {
         return yield* invalid;
       }
@@ -417,7 +451,12 @@ const make = Effect.gen(function* () {
       ...pagePatchWrites(
         state,
         id,
-        action === "edit" && change.title !== undefined ? { title: change.title } : {},
+        action === "create" || action === "edit"
+          ? {
+              ...editablePatch(change.fields),
+              ...(action === "edit" && change.title !== undefined ? { title: change.title } : {}),
+            }
+          : {},
         author,
       ),
       ...blockWrites(id, puts, author),
@@ -434,6 +473,7 @@ const make = Effect.gen(function* () {
     };
     if (!Object.values(updated.block_tree.by_id).every(validBlock)) return yield* invalid;
     const { block_tree: _blocks, ...header } = version.snapshot;
+    if (decodePageFields(editableFields(header))._tag === "None") return yield* invalid;
     yield* sql`
       INSERT INTO alice_note_pages (environment_id, owner_scope, object_id, page_json)
       VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${encodeJson(header)})

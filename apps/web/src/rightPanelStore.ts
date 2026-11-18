@@ -4,6 +4,8 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import type { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
+import type { AliceObjectRef } from "@t3tools/contracts/alice/notes";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -131,7 +133,14 @@ export interface ThreadPanelVisibility {
   popoverOpen: boolean;
 }
 
+interface AliceNotesPanelState {
+  readonly pageId: AliceWorkObjectId | null;
+  readonly reference: AliceObjectRef | null;
+}
+
 interface RightPanelStoreState {
+  aliceNotesByEnvironment: Partial<Record<EnvironmentId, AliceNotesPanelState>>;
+  updateAliceNotesPanel: (id: EnvironmentId, patch: Partial<AliceNotesPanelState>) => void;
   byThreadKey: Record<string, ThreadRightPanelState>;
   pendingMaximizeThreadKey: string | null;
   requestMaximize: (ref: ScopedThreadRef) => void;
@@ -718,6 +727,14 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
     (set, get) => ({
+      aliceNotesByEnvironment: {},
+      updateAliceNotesPanel: (id, patch) =>
+        set((state) => ({
+          aliceNotesByEnvironment: {
+            ...state.aliceNotesByEnvironment,
+            [id]: { pageId: null, reference: null, ...state.aliceNotesByEnvironment[id], ...patch },
+          },
+        })),
       byThreadKey: {},
       pendingMaximizeThreadKey: null,
       requestMaximize: (ref) => set({ pendingMaximizeThreadKey: scopedThreadKey(ref) }),
@@ -1287,6 +1304,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),
       partialize: (state) => ({
+        aliceNotesByEnvironment: state.aliceNotesByEnvironment,
         byThreadKey: Object.fromEntries(
           Object.entries(state.byThreadKey).flatMap(([threadKey, threadState]) =>
             isPullRequestsPanelKey(threadKey)

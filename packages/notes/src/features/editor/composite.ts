@@ -115,7 +115,7 @@ export interface RouteOptions {
   /** A cut, and what it takes: these nodes, and all inside them, are on their
    *  way elsewhere — a page among them keeps its record, to be pasted — not
    *  to the trash. */
-  cut?: readonly string[];
+  cut?: readonly string[] | undefined;
 }
 
 /** What the editor did to the composed tree, as writes to the pages holding

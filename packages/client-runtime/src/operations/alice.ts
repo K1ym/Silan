@@ -640,6 +640,9 @@ export function createAliceOperations<R, E>(
 
   return {
     notes: createAliceNotesOperations(runtime),
+    notesCapability: Atom.family((id: EnvironmentId) =>
+      Atom.make((get) => get(options.configAtom(id))?.aliceNotes === true),
+    ),
     stateAtom,
     readinessAtom,
     activeRun,

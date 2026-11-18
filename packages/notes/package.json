@@ -188,6 +188,34 @@
     "./components/Toast": {
       "types": "./src/components/Toast.tsx",
       "import": "./src/components/Toast.tsx"
+    },
+    "./app/workspace-context": {
+      "types": "./src/app/workspace-context.tsx",
+      "import": "./src/app/workspace-context.tsx"
+    },
+    "./app/workspace-store": {
+      "types": "./src/app/workspace-store.ts",
+      "import": "./src/app/workspace-store.ts"
+    },
+    "./app/ui-context": {
+      "types": "./src/app/ui-context.tsx",
+      "import": "./src/app/ui-context.tsx"
+    },
+    "./editor/DocumentEditor": {
+      "types": "./src/features/editor/DocumentEditor.tsx",
+      "import": "./src/features/editor/DocumentEditor.tsx"
+    },
+    "./editor/folds": {
+      "types": "./src/features/editor/folds.ts",
+      "import": "./src/features/editor/folds.ts"
+    },
+    "./platform/records": {
+      "types": "./src/platform/records.ts",
+      "import": "./src/platform/records.ts"
+    },
+    "./editor/landing": {
+      "types": "./src/features/editor/landing.ts",
+      "import": "./src/features/editor/landing.ts"
     }
   },
   "scripts": {
@@ -196,6 +224,7 @@
   },
   "dependencies": {
     "effect": "catalog:",
+    "highlight.js": "11.11.1",
     "lucide-react": "^0.564.0"
   },
   "devDependencies": {

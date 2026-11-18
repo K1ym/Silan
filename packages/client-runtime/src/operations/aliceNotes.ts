@@ -1,5 +1,10 @@
 import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
-import type { AliceGetNoteInput, AliceNoteReadError } from "@t3tools/contracts/alice/notes";
+import type { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
+import type {
+  AliceGetNoteInput,
+  AliceListNotesInput,
+  AliceNoteReadError,
+} from "@t3tools/contracts/alice/notes";
 import * as Effect from "effect/Effect";
 import type { Atom, AtomRegistry } from "effect/reactivity";
 
@@ -18,7 +23,11 @@ import {
   observeAliceNoteChange,
   observeAliceNoteConflict,
 } from "../state/aliceNotes.ts";
+import { AliceNotesEditor } from "../state/aliceNotesEditor.ts";
 import {
+  type AtomCommand,
+  runAtomCommand,
+  squashAtomCommandFailure,
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
@@ -116,7 +125,94 @@ export function createAliceNotesOperations<R, E>(
       }),
   });
 
+  const readDocument = createEnvironmentCommand(runtime, {
+    label: "alice-read-note-document",
+    execute: Effect.fn("AliceNotesClient.readDocument")(function* (
+      objectId: AliceWorkObjectId,
+      registry,
+      environmentId,
+    ) {
+      const atom = aliceNoteAtom(environmentId, objectId);
+      let input: AliceGetNoteInput = aliceNoteRefreshInput(objectId, registry.get(atom));
+      for (;;) {
+        const result = yield* requestNotes(environmentId, WS_METHODS.aliceGetNote, input).pipe(
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              if (error._tag === "AliceRevisionConflictError" || error._tag === "AliceNoteError") {
+                recordFailure(registry, environmentId, error);
+              }
+            }),
+          ),
+        );
+        const state = mergeAliceNotePage(registry.get(atom), input, result);
+        registry.set(atom, state);
+        if (
+          state.page?.revision === result.page.revision &&
+          state.completeRevision === result.page.revision
+        ) {
+          const history = yield* requestNotes(environmentId, WS_METHODS.aliceListNoteHistory, {
+            objectId,
+          });
+          return { page: state.page, blocks: state.blocks, history: history.entries };
+        }
+        if (!state.nextCursor) {
+          return yield* new EnvironmentRpcUnavailableError({
+            environmentId,
+            message: "This note changed while loading. Try again.",
+          });
+        }
+        input = { objectId, cursor: state.nextCursor };
+      }
+    }),
+  });
+
+  const listDocuments = createEnvironmentCommand(runtime, {
+    label: "alice-read-note-list",
+    execute: Effect.fn("AliceNotesClient.readList")(function* (
+      input: AliceListNotesInput,
+      _registry,
+      environmentId,
+    ) {
+      return yield* requestNotes(environmentId, WS_METHODS.aliceListNotes, input);
+    }),
+  });
+
+  const editors = new WeakMap<AtomRegistry.AtomRegistry, Map<EnvironmentId, AliceNotesEditor>>();
+  function editor(registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) {
+    let environments = editors.get(registry);
+    if (!environments) {
+      environments = new Map();
+      editors.set(registry, environments);
+    }
+    let workspace = environments.get(environmentId);
+    if (!workspace) {
+      const run = async <I, A, F>(
+        command: AtomCommand<{ environmentId: EnvironmentId; input: I }, A, F>,
+        input: I,
+      ) => {
+        const result = await runAtomCommand(
+          registry,
+          command,
+          { environmentId, input },
+          {
+            reportFailure: false,
+          },
+        );
+        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        return result.value;
+      };
+      workspace = new AliceNotesEditor({
+        read: (id) => run(readDocument, id),
+        list: (after) => run(listDocuments, after ? { after } : {}),
+        mutate: (input) => run(mutate, input),
+      });
+      environments.set(environmentId, workspace);
+    }
+    return workspace;
+  }
+
   return {
+    editor,
     pageAtom: aliceNoteAtom,
     loadPage,
     mutate,

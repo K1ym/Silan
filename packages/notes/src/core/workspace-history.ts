@@ -36,6 +36,7 @@ interface HistoryChange {
 }
 
 interface HistoryStep {
+  actor: "client" | "alice";
   changes: HistoryChange[];
   before: HistoryCursor | null;
   /** Unknown until the next thing the person does says where they went. */
@@ -242,6 +243,10 @@ export class WorkspaceHistory {
     return Boolean(this.open) || this.undoStack.length > 0;
   }
 
+  undoActor(): "client" | "alice" | undefined {
+    return (this.open ?? this.undoStack.at(-1))?.actor;
+  }
+
   canRedo(): boolean {
     return this.redoStack.length > 0;
   }
@@ -265,11 +270,13 @@ export class WorkspaceHistory {
     before: WorkspaceState,
     after: WorkspaceState,
     mutations: readonly WorkspaceMutation[],
+    actor: "client" | "alice" = "client",
   ): void {
     const paths = mutations.map((mutation) => mutation.path).filter(isHistoryPath);
     if (!paths.length) return;
     const now = Date.now();
     this.open ??= {
+      actor,
       changes: [],
       before: this.pendingCursor,
       after: undefined,
@@ -370,7 +377,7 @@ export class WorkspaceHistory {
    *  the text exactly as it left it — an edit from someone else in between
    *  starts a new step, so neither step claims their words as its own. */
   private folds(top: HistoryStep, step: HistoryStep): boolean {
-    if (!step.input || top.input !== step.input) return false;
+    if (top.actor !== step.actor || !step.input || top.input !== step.input) return false;
     if (step.startedAt - top.endedAt > FOLD_MS) return false;
     if (top.changes.length !== 1 || step.changes.length !== 1) return false;
     if (top.changes[0]!.key !== step.changes[0]!.key) return false;

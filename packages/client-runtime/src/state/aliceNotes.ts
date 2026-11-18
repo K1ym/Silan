@@ -120,3 +120,5 @@ export function aliceNoteRefreshInput(
     ...(state.completeRevision === null ? {} : { sinceRevision: state.completeRevision }),
   };
 }
+
+export type AliceNotesSaveStatus = "saved" | "dirty" | "saving" | "error" | "conflict" | "invalid";

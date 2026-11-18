@@ -1,3 +1,5 @@
+@import "./editor.css";
+
 :where([data-alice-notes-surface], [data-alice-notes-portal]) {
   color-scheme: light;
 

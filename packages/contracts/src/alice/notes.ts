@@ -47,6 +47,7 @@ export const AliceNoteBlockData = Schema.StructWithRest(
       "file",
       "table",
       "group",
+      "page",
     ]),
     content: Schema.Array(Schema.Json),
   }),
@@ -90,7 +91,38 @@ export const AliceWorkObject = Schema.Struct({
 });
 export type AliceWorkObject = typeof AliceWorkObject.Type;
 
-const notePage = Schema.Struct({ ...AliceWorkObject.fields, title });
+export const AliceObjectRef = Schema.Struct({
+  kind: Schema.Literal("note"),
+  objectId: AliceWorkObjectId,
+  blockIds: Schema.optionalKey(
+    Schema.NonEmptyArray(AliceNoteBlockId).check(
+      Schema.isMaxLength(32),
+      Schema.makeFilter((ids) => new Set(ids).size === ids.length),
+    ),
+  ),
+});
+export type AliceObjectRef = typeof AliceObjectRef.Type;
+
+export const AliceNotePageFields = Schema.Struct({
+  kind: Schema.optionalKey(Schema.Literals(["document", "database"])),
+  parent_id: Schema.optionalKey(Schema.NullOr(AliceWorkObjectId)),
+  icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  title_content: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Json))),
+  cover: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  font: Schema.optionalKey(Schema.NullOr(Schema.Literals(["default", "serif", "mono"]))),
+  full_width: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  layout: Schema.optionalKey(Schema.NullOr(Schema.Literals(["list", "gallery"]))),
+  row_order: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  properties: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+  property_files: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+  database: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+}).check(
+  Schema.makeFilter((fields) => new TextEncoder().encode(JSON.stringify(fields)).length <= 16_384),
+);
+export type AliceNotePageFields = typeof AliceNotePageFields.Type;
+
+const fields = Schema.optionalKey(AliceNotePageFields);
+const notePage = Schema.Struct({ ...AliceWorkObject.fields, title, fields });
 export type AliceNotePage = typeof notePage.Type;
 
 export const AliceListNotesInput = Schema.Struct({
@@ -158,12 +190,14 @@ const mutation = Schema.Union([
     action: Schema.Literal("create"),
     objectId: AliceWorkObjectId,
     title,
+    fields,
     blocks: blockChanges,
   }),
   Schema.Struct({
     action: Schema.Literal("edit"),
     ...target,
     title: Schema.optionalKey(title),
+    fields,
     blocks: blockChanges,
   }),
   Schema.Struct({ action: Schema.Literal("setReadOnly"), ...target, readOnly: Schema.Boolean }),

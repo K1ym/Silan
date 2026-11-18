@@ -3,6 +3,7 @@ import {
   blockOrderBetween,
   blocksInOrder,
   createBlock,
+  normalizeBlockTree,
   descendantsOf,
   isFrame,
   orderedBlocks,
@@ -62,11 +63,19 @@ export function updateBlockContent(
 export function updateBlockFields(
   tree: BlockTree,
   blockId: string,
-  patch: Partial<Block>,
+  patch: { [K in keyof Block]?: Block[K] | undefined },
 ): EditorTransaction | null {
   const block = tree.by_id[blockId];
   if (!block) return null;
-  return { mutations: [{ action: "put", block: { ...block, ...patch, id: block.id } }] };
+  return {
+    mutations: [
+      {
+        action: "put",
+        block: normalizeBlockTree({ by_id: { [blockId]: { ...block, ...patch, id: block.id } } })
+          .by_id[blockId]!,
+      },
+    ],
+  };
 }
 
 export function convertBlock(

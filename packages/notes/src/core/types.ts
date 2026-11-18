@@ -93,12 +93,13 @@ export type SimpleTable = Omit<TableRecord, "rows"> & { rows: Record<string, Tab
  *  its table as Notes reads it. */
 export type Block = Omit<
   BlockRecord,
-  "page" | "kind" | "parent_id" | "content" | "table" | "checked" | "language" | "color"
+  "page" | "kind" | "parent_id" | "content" | "table" | "checked" | "language" | "color" | "file"
 > & {
   kind: BlockKind;
   parent_id: string | null;
   content: InlineContent;
   table?: SimpleTable;
+  file?: StoredFile | undefined;
   checked?: boolean | undefined;
   language?: string | undefined;
   color?: ContentColor | undefined;
@@ -227,7 +228,7 @@ export type NotePage = Omit<
   "title_content" | "parent_id" | "properties" | "property_files" | "database"
 > & {
   title: string;
-  title_content?: InlineContent;
+  title_content?: InlineContent | undefined;
   parent_id: string | null;
   block_tree: BlockTree;
   properties?: Record<string, PropertyValue>;

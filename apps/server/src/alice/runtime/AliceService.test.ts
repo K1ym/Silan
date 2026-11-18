@@ -2637,6 +2637,7 @@ it.effect("commits bounded note edits and history across database reopen", () =>
         action: "create",
         objectId,
         title: "现场记录",
+        fields: { icon: "🗒️", font: "serif" },
         blocks: [block("root", "original"), block("child", "child", "root")],
       },
       { action: "create", objectId: secondId, title: "Second" },
@@ -2655,6 +2656,7 @@ it.effect("commits bounded note edits and history across database reopen", () =>
     const editBlock = command("notes-edit-block", {
       action: "edit",
       ...target(2),
+      fields: { font: null, full_width: true },
       blocks: [block("root", largeText), { action: "delete", blockId: "child" }],
     });
 
@@ -2680,6 +2682,7 @@ it.effect("commits bounded note edits and history across database reopen", () =>
       const firstPage = yield* client.get({ objectId, limit: 1 });
       encodeNotePage(firstPage);
       assert.lengthOf(firstPage.blocks, 1);
+      assert.include(firstPage.page.fields, { icon: "🗒️", font: "serif" });
       assert.ok(firstPage.nextCursor);
       const secondPage = yield* client.get({
         objectId,
@@ -2760,6 +2763,7 @@ it.effect("commits bounded note edits and history across database reopen", () =>
         "alice",
       );
       assert.equal(edited.changes[0]?.revision, 3);
+      assert.equal(edited.receipt.commandId, editBlock.commandId);
       return { created, edited, firstPage };
     }).pipe(Effect.provide(fromDisk()));
 
@@ -2770,6 +2774,8 @@ it.effect("commits bounded note edits and history across database reopen", () =>
       const reopened = yield* client.get({ objectId });
       encodeNotePage(reopened);
       assert.equal(reopened.page.revision, 3);
+      assert.include(reopened.page.fields, { icon: "🗒️", full_width: true });
+      assert.isUndefined(reopened.page.fields?.font);
       assert.deepEqual(
         reopened.page.participants.map(({ actor }) => actor),
         ["client", "alice"],

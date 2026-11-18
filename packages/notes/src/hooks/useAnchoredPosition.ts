@@ -24,6 +24,26 @@ export function rectOf(element: Element): AnchorRect {
   return { top, left, bottom, right, width, height };
 }
 
+export function pointRect(x: number, y: number): AnchorRect {
+  return { top: y, left: x, bottom: y, right: x, width: 0, height: 0 };
+}
+
+/** The caret's line, as a menu opened at the caret hangs from it: under it,
+ *  or — no room below — above it, clear of the words being typed. */
+export function caretAnchor(
+  rect: { top: number; bottom: number; left: number } | null,
+): AnchorRect {
+  if (!rect) return pointRect(0, 0);
+  return {
+    top: rect.top,
+    left: rect.left,
+    bottom: rect.bottom,
+    right: rect.left,
+    width: 0,
+    height: rect.bottom - rect.top,
+  };
+}
+
 function resolve(
   anchor: AnchorRect,
   size: { width: number; height: number },

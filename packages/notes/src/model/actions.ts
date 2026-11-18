@@ -19,18 +19,12 @@ import { newDatabaseConfig } from "../features/database/database-model.ts";
    reads a window or a session: who writes, and when, is handed in. */
 
 /** A page's own fields a change may set. */
-export type PagePatch = Partial<
-  Omit<
-    NotePage,
-    | "id"
-    | "block_tree"
-    | "created_at"
-    | "created_by"
-    | "updated_at"
-    | "updated_by"
-    | "title_content"
-  >
+type EditablePage = Omit<
+  NotePage,
+  "id" | "block_tree" | "created_at" | "created_by" | "updated_at" | "updated_by" | "title_content"
 > & { title_content?: NotePage["title_content"] };
+
+export type PagePatch = { [K in keyof EditablePage]?: EditablePage[K] | undefined };
 
 /** Who makes a change: the name pages are stamped with, and a version's
  *  author. */

@@ -24,10 +24,19 @@ import {
   BookOpenIcon,
   Code2Icon,
   HistoryIcon,
+  NotebookPenIcon,
   ListTodoIcon,
   PlusIcon,
 } from "lucide-react";
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { openCommandPalette } from "../../commandPaletteBus";
 import { environmentCatalog } from "../../connection/catalog";
@@ -37,6 +46,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { alice, aliceDrafts } from "../../state/alice";
 import { useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
@@ -60,6 +70,8 @@ import { readAliceTextAttachment, type AliceSearch } from "./AliceConversation.l
 import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { UnderstandingPanel } from "./UnderstandingPanel";
+
+const AliceNotesPanel = lazy(() => import("./AliceNotesPanel"));
 
 const selectionAtom = Atom.family((environmentId: EnvironmentId | undefined) =>
   Atom.make((get) => {
@@ -102,6 +114,8 @@ function AliceStatus({ status }: { readonly status: Exclude<Selection["status"],
   );
 }
 
+const panelAvailable = (status: Selection["status"]) => status === "ready" || status === "offline";
+
 type AlicePanel = "history" | "understanding" | "matters" | "memory";
 
 export function AliceConversation({
@@ -129,6 +143,17 @@ export function AliceConversation({
       search: { environmentId, ...(conversationId === undefined ? {} : { conversationId }) },
     });
 
+  const [notesOpen, setNotesOpen] = useState(false);
+  const notesSupported = useAtomValue(id === null ? noCapability : alice.notesCapability(id));
+  const notesVisible = notesOpen && notesSupported && panelAvailable(selection.status);
+  const noteReference = useRightPanelStore((state) =>
+    id === null ? null : (state.aliceNotesByEnvironment[id]?.reference ?? null),
+  );
+  const openNotes = () => {
+    setPanel(null);
+    setNotesOpen(true);
+  };
+
   const [panel, setPanel] = useState<AlicePanel | null>(null);
   const togglePanel = (next: AlicePanel) => setPanel((open) => (open === next ? null : next));
   const canViewMatters = useAtomValue(id === null ? noCapability : alice.mattersCapability(id));
@@ -155,6 +180,7 @@ export function AliceConversation({
               onValueChange={(value) => {
                 if (value !== null) {
                   setPanel(null);
+                  setNotesOpen(false);
                   void select(value);
                 }
               }}
@@ -182,9 +208,24 @@ export function AliceConversation({
             <T>Code work</T>
           </Button>
         </div>
-        {id !== null && selection.status === "ready" ? (
+        {id !== null && panelAvailable(selection.status) ? (
           <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
-            {canViewMatters ? (
+            {notesSupported ? (
+              <Button
+                size="icon-sm"
+                variant={noteReference ? "secondary" : "ghost"}
+                aria-label={gt("Notes")}
+                title={gt("Notes")}
+                aria-expanded={notesVisible && panel === null}
+                onClick={() => {
+                  if (notesVisible && panel === null) setNotesOpen(false);
+                  else openNotes();
+                }}
+              >
+                <NotebookPenIcon />
+              </Button>
+            ) : null}
+            {selection.status === "ready" && canViewMatters ? (
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -196,7 +237,7 @@ export function AliceConversation({
                 <ListTodoIcon />
               </Button>
             ) : null}
-            {canViewMemory && search.conversationId ? (
+            {selection.status === "ready" && canViewMemory && search.conversationId ? (
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -208,7 +249,7 @@ export function AliceConversation({
                 <BookmarkIcon />
               </Button>
             ) : null}
-            {canViewUnderstanding && search.conversationId ? (
+            {selection.status === "ready" && canViewUnderstanding && search.conversationId ? (
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -220,25 +261,29 @@ export function AliceConversation({
                 <BookOpenIcon />
               </Button>
             ) : null}
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={gt("Conversations")}
-              title={gt("Conversations")}
-              aria-expanded={panel === "history"}
-              onClick={() => togglePanel("history")}
-            >
-              <HistoryIcon />
-            </Button>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={gt("New Alice conversation")}
-              title={gt("New Alice conversation")}
-              onClick={() => void select(id)}
-            >
-              <PlusIcon />
-            </Button>
+            {selection.status === "ready" ? (
+              <>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={gt("Conversations")}
+                  title={gt("Conversations")}
+                  aria-expanded={panel === "history"}
+                  onClick={() => togglePanel("history")}
+                >
+                  <HistoryIcon />
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={gt("New Alice conversation")}
+                  title={gt("New Alice conversation")}
+                  onClick={() => void select(id)}
+                >
+                  <PlusIcon />
+                </Button>
+              </>
+            ) : null}
           </div>
         ) : null}
       </WorkspacePageHeader>
@@ -259,7 +304,18 @@ export function AliceConversation({
             understandingSupported={canViewUnderstanding}
           />
         )}
-        {panel === null ? workspace : null}
+        {id !== null && notesVisible && panel === null ? (
+          <Suspense fallback={null}>
+            <AliceNotesPanel
+              key={id}
+              environmentId={id}
+              online={selection.status === "ready"}
+              onClose={() => setNotesOpen(false)}
+            />
+          </Suspense>
+        ) : panel === null ? (
+          workspace
+        ) : null}
       </div>
     </SidebarInset>
   );
