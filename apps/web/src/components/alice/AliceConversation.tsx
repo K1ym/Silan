@@ -1,3 +1,4 @@
+import type { AliceObjectRef } from "@t3tools/contracts/alice/domain";
 import { CommandId } from "@t3tools/contracts";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { makeAlicePendingMessage } from "@t3tools/client-runtime/operations/alice";
@@ -302,6 +303,7 @@ export function AliceConversation({
             mattersSupported={canViewMatters}
             memorySupported={canViewMemory}
             understandingSupported={canViewUnderstanding}
+            noteReference={notesSupported ? noteReference : null}
           />
         )}
         {id !== null && notesVisible && panel === null ? (
@@ -346,6 +348,7 @@ function AliceEnvironmentView({
   mattersSupported,
   memorySupported,
   understandingSupported,
+  noteReference,
 }: {
   readonly selection: EnvironmentSelection;
   readonly environmentId: EnvironmentId;
@@ -356,6 +359,7 @@ function AliceEnvironmentView({
   readonly mattersSupported: boolean;
   readonly memorySupported: boolean;
   readonly understandingSupported: boolean;
+  readonly noteReference: AliceObjectRef | null;
 }) {
   const gt = useGT();
   const streamAtom = alice.streamErrorAtom(environmentId);
@@ -447,6 +451,7 @@ function AliceEnvironmentView({
               conversation={active?.conversation ?? null}
               modelConfigured={selection.status === "ready" && selection.modelConfigured}
               busy={busy}
+              noteReference={noteReference}
               canSave={
                 status === "ready" &&
                 state.afterSequence !== undefined &&
@@ -808,6 +813,7 @@ function AliceComposer({
   conversationId,
   conversation,
   modelConfigured,
+  noteReference,
   busy,
   canSave,
   onCreated,
@@ -819,6 +825,7 @@ function AliceComposer({
   readonly conversationId: AliceConversationId | null;
   readonly conversation: Conversation | null;
   readonly modelConfigured: boolean;
+  readonly noteReference: AliceObjectRef | null;
   readonly busy: boolean;
   readonly canSave: boolean;
   readonly onCreated: (id: AliceConversationId) => Promise<void>;
@@ -861,6 +868,7 @@ function AliceComposer({
       : draft.pending && "content" in draft.pending.input
         ? draft.pending.input
         : undefined;
+  const attachedNote = draft.pending ? pendingMessage?.noteReference : noteReference;
   const pendingMaterialNames = pendingMessage?.runRequest?.materials.map(({ name }) => name);
   const canSubmit =
     canSave &&
@@ -914,6 +922,7 @@ function AliceComposer({
             text: current.text,
             surface: isElectron ? "desktop" : "web",
             commandId: randomUUID(),
+            ...(noteReference ? { noteReference } : {}),
             ...(modelConfigured ? { runRequest: { materials: current.materials ?? [] } } : {}),
           }));
     if (pending === null) return;
@@ -985,6 +994,15 @@ function AliceComposer({
         default:
           setError(gt("Choose a UTF-8 text file up to 32 KB."));
       }
+    } else if (
+      hasAliceErrorTag(failure, "AliceValidationError") &&
+      failure &&
+      typeof failure === "object" &&
+      "reason" in failure &&
+      failure.reason === "invalidNoteReference"
+    ) {
+      settleDraft(false);
+      setError(gt("The selected note or blocks are unavailable."));
     } else {
       if (
         [
@@ -1027,6 +1045,26 @@ function AliceComposer({
                 <p className="mt-1 text-xs text-muted-foreground">
                   {pendingMaterialNames.join(", ")}
                 </p>
+              ) : null}
+            </div>
+          ) : null}
+          {attachedNote ? (
+            <div className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
+              <NotebookPenIcon className="size-4" />
+              {attachedNote.blockIds ? <T>Shared blocks</T> : <T>Shared note</T>}
+              {!draft.pending ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() =>
+                    useRightPanelStore
+                      .getState()
+                      .updateAliceNotesPanel(environmentId, { reference: null })
+                  }
+                >
+                  <T>Clear selection</T>
+                </Button>
               ) : null}
             </div>
           ) : null}

@@ -663,6 +663,34 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   assert.notEqual(prompt?.text, childCase.prompt);
 });
 
+it("offers only Notes tools for an owner Notes MCP fixture", () => {
+  const fixture = decodeDeviceCase(
+    NodeFS.readFileSync(new URL("./cases/alice-notes.ndjson", import.meta.url), "utf8").trim(),
+  );
+  const options = { model: "claude-sonnet-5-5", keepUserInstructions: false } as const;
+  const owner = buildBase(template, { ...options, ownerNotes: fixture.setup.ownerNotes === true });
+  const ordinary = buildBase(template, options);
+  expect(owner.t3.map(({ name }) => normalizeToolName(name)).sort()).toEqual([
+    "t3_notes_create_block",
+    "t3_notes_create_page",
+    "t3_notes_export_markdown",
+    "t3_notes_find_pages",
+    "t3_notes_import_markdown",
+  ]);
+  expect(ordinary.t3.some(({ name }) => name.includes("__t3_notes_"))).toBe(false);
+  expect(
+    failed(fixture.expect, {
+      text: "Cedar has step-free access.",
+      finalText: "Cedar has step-free access.",
+      stopReason: "end_turn",
+      calls: [
+        { step: 0, tool: "t3_notes_find_pages", input: { query: "Workshop venue" } },
+        { step: 1, tool: "t3_notes_export_markdown", input: { objectId: "venue" } },
+      ],
+    }),
+  ).toEqual([]);
+});
+
 it("lists link tools only while a case turns the beta on, and sends chips as T3 projects them", () => {
   const off = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   const on = buildBase(template, {

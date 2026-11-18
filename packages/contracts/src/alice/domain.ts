@@ -86,9 +86,35 @@ export const AliceMessageContent = Schema.String.check(
   Schema.isMaxLength(32_000),
 );
 
-export const AliceMessageClientMetadata = Schema.Struct({
+export const AliceNoteBlockId = Schema.String.check(
+  Schema.isPattern(/^(?!(?:__proto__|prototype|constructor)$)[A-Za-z0-9_-]{1,96}$/u),
+);
+export const AliceObjectRef = Schema.Struct({
+  kind: Schema.Literal("note"),
+  objectId: AliceWorkObjectId,
+  blockIds: Schema.optionalKey(
+    Schema.NonEmptyArray(AliceNoteBlockId).check(
+      Schema.isMaxLength(32),
+      Schema.makeFilter((ids) => new Set(ids).size === ids.length),
+    ),
+  ),
+});
+export type AliceObjectRef = typeof AliceObjectRef.Type;
+
+export const AlicePinnedNoteReference = Schema.Struct({
+  ...AliceObjectRef.fields,
+  revision: AliceRevision,
+});
+export type AlicePinnedNoteReference = typeof AlicePinnedNoteReference.Type;
+
+export const AliceMessageInputMetadata = Schema.Struct({
   clientMessageId: Schema.optionalKey(AliceId),
   surface: Schema.optionalKey(Schema.Literals(["web", "desktop", "mobile"])),
+});
+
+export const AliceMessageClientMetadata = Schema.Struct({
+  ...AliceMessageInputMetadata.fields,
+  noteReference: Schema.optionalKey(AlicePinnedNoteReference),
 });
 
 export const AliceConversationMessage = Schema.Struct({

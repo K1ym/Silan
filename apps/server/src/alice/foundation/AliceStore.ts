@@ -4,6 +4,9 @@ import {
   AliceConversationId,
   AliceConversationMessage,
   AliceMessageId,
+  AliceObjectRef,
+  type AlicePinnedNoteReference,
+  type AliceWorkObjectId,
   AlicePrincipalId,
   AliceRevision,
   AliceScopeContextEpoch,
@@ -50,11 +53,10 @@ import {
 import {
   type AliceNoteActor,
   type AliceNoteMutationError,
-  type AliceMutateNotesInput,
   AliceMutateNotesResult,
+  AliceNoteError,
 } from "@t3tools/contracts/alice/notes";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -106,9 +108,14 @@ export type Committed<A> = {
   readonly replayed: boolean;
   readonly sequence: number;
 };
-type UserMessage = Pick<AliceConversationMessage, "content" | "clientMetadata"> & {
-  readonly runRequest?: AliceRunRequest;
-};
+type UserMessage = NonNullable<AliceCreateConversationInput["initialMessage"]>;
+type PinNote = (
+  owner: AliceOwner,
+  reference: AliceObjectRef,
+) => Effect.Effect<AliceRevision | undefined>;
+const decodeNoteReference = Schema.decodeUnknownOption(AliceObjectRef, {
+  onExcessProperty: "error",
+});
 const decodeRunRequest = Schema.decodeUnknownOption(AliceRunRequest, { onExcessProperty: "error" });
 
 const conversationFromRow = Schema.decodeUnknownSync(AliceConversation);
@@ -146,7 +153,13 @@ const decodeProvenance = Schema.decodeSync(
 
 function messageFingerprint(message: UserMessage) {
   const metadata = message.clientMetadata;
-  const legacy = [message.content, metadata && [metadata.clientMessageId, metadata.surface]];
+  const legacy = [
+    message.content,
+    metadata && [metadata.clientMessageId, metadata.surface],
+    ...(message.noteReference
+      ? [["note", message.noteReference.objectId, message.noteReference.blockIds]]
+      : []),
+  ];
   if (!message.runRequest) return legacy;
   const { materials, workspaceFiles, materialReferences } = message.runRequest;
   const run = ["generate", materials.map(({ name, text }) => [name, text])];
@@ -210,12 +223,19 @@ export class AliceStore extends Context.Service<
     readonly readSnapshot: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     readonly commitNotes: (
       authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
-      input: AliceMutateNotesInput,
+      command: {
+        readonly commandId: CommandId;
+        readonly objectId: AliceWorkObjectId;
+        readonly fingerprint: ReadonlyArray<unknown>;
+      },
       actor: AliceNoteActor,
       mutate: (
         owner: AliceOwner,
         now: string,
-      ) => Effect.Effect<Omit<AliceMutateNotesResult, "receipt">, AliceNoteMutationError>,
+      ) => Effect.Effect<
+        Omit<AliceMutateNotesResult, "receipt">,
+        AliceNoteMutationError | SqlError.SqlError
+      >,
     ) => Effect.Effect<Committed<AliceMutateNotesResult>, AliceNoteMutationError>;
     readonly commitMatter: (
       authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
@@ -270,7 +290,18 @@ export class AliceStore extends Context.Service<
     readonly readRunInput: (
       scope: AliceRunScope,
       messageId: AliceMessageId,
-    ) => Effect.Effect<{ readonly ordinal: number; readonly input: string } | undefined>;
+    ) => Effect.Effect<
+      | {
+          readonly ordinal: number;
+          readonly input: string;
+          readonly noteReference?: AlicePinnedNoteReference;
+        }
+      | undefined
+    >;
+    readonly hasNoteReference: (
+      scope: AliceRunScope,
+      objectId: AliceWorkObjectId,
+    ) => Effect.Effect<boolean>;
     readonly recentContextTurns: (
       scope: AliceRunScope,
       options: {
@@ -293,11 +324,13 @@ export class AliceStore extends Context.Service<
       caller: AliceCaller,
       input: AliceCreateConversationInput,
       prepareRun: PrepareRun,
+      pinNote: PinNote,
     ) => Effect.Effect<Committed<AliceCreateConversationResult>, AliceMutationError>;
     readonly appendUserMessage: (
       caller: AliceCaller,
       input: AliceAppendUserMessageInput,
       prepareRun: PrepareRun,
+      pinNote: PinNote,
     ) => Effect.Effect<Committed<AliceAppendUserMessageResult>, AliceMutationError>;
     readonly stopRun: (
       caller: AliceCaller,
@@ -418,13 +451,32 @@ const make = Effect.gen(function* () {
     scope: AliceRunScope,
     messageId: AliceMessageId,
   ) {
-    const [row] = yield* sql<{ readonly ordinal: number; readonly input: string }>`
-      SELECT ordinal, content AS input FROM alice_conversation_messages
+    const [row] = yield* sql<{ ordinal: number; input: string; clientMetadataJson: string | null }>`
+      SELECT ordinal, content AS input, client_metadata_json AS clientMetadataJson
+      FROM alice_conversation_messages
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
         AND conversation_id = ${scope.conversationId} AND message_id = ${messageId}
         AND lifecycle = 'active'
     `;
-    return row;
+    if (!row) return undefined;
+    const noteReference = row.clientMetadataJson
+      ? decodeClientMetadata(row.clientMetadataJson).noteReference
+      : undefined;
+    return { ordinal: row.ordinal, input: row.input, ...(noteReference ? { noteReference } : {}) };
+  });
+
+  const hasNoteReference = Effect.fn("AliceStore.hasNoteReference")(function* (
+    scope: AliceRunScope,
+    objectId: AliceWorkObjectId,
+  ) {
+    const [row] = yield* sql`
+      SELECT 1 FROM alice_conversation_messages
+      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+        AND conversation_id = ${scope.conversationId} AND lifecycle = 'active'
+        AND json_extract(client_metadata_json, '$.noteReference.objectId') = ${objectId}
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    return row !== undefined;
   });
 
   const recentContextTurns = Effect.fn("AliceStore.recentContextTurns")(function* (
@@ -596,12 +648,30 @@ const make = Effect.gen(function* () {
     owner: AliceOwner,
     conversation: AliceConversation,
     input: UserMessage,
+    pinNote: PinNote,
     now: string,
     sequence: number,
   ) {
+    const reference = input.noteReference;
+    const revision =
+      reference && Option.isSome(decodeNoteReference(reference))
+        ? yield* pinNote(owner, reference)
+        : undefined;
+    if (reference && !revision)
+      return yield* new AliceValidationError({ reason: "invalidNoteReference" });
+    const clientMetadata =
+      input.clientMetadata || revision
+        ? {
+            ...(input.clientMetadata?.clientMessageId
+              ? { clientMessageId: input.clientMetadata.clientMessageId }
+              : {}),
+            ...(input.clientMetadata?.surface ? { surface: input.clientMetadata.surface } : {}),
+            ...(reference && revision ? { noteReference: { ...reference, revision } } : {}),
+          }
+        : undefined;
     const message: AliceConversationMessage = {
       content: input.content,
-      ...(input.clientMetadata ? { clientMetadata: input.clientMetadata } : {}),
+      ...(clientMetadata ? { clientMetadata } : {}),
       id: AliceMessageId.make(yield* random.uuidV4()),
       conversationId: conversation.id,
       environmentId: owner.environmentId,
@@ -726,20 +796,27 @@ const make = Effect.gen(function* () {
   const commitNotes = Effect.fn("AliceStore.commitNotes")(
     function* (
       authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
-      input: AliceMutateNotesInput,
+      command: {
+        readonly commandId: CommandId;
+        readonly objectId: AliceWorkObjectId;
+        readonly fingerprint: ReadonlyArray<unknown>;
+      },
       actor: AliceNoteActor,
       mutate: (
         owner: AliceOwner,
         now: string,
-      ) => Effect.Effect<Omit<AliceMutateNotesResult, "receipt">, AliceNoteMutationError>,
+      ) => Effect.Effect<
+        Omit<AliceMutateNotesResult, "receipt">,
+        AliceNoteMutationError | SqlError.SqlError
+      >,
     ) {
       const owner = yield* authorize;
       return yield* withReceipt(
         owner,
         authorize,
         "mutateNotes",
-        input.commandId,
-        [actor, stableStringify(input.mutations)],
+        command.commandId,
+        [actor, ...command.fingerprint],
         notesReceiptJson,
         (result) =>
           AliceRevision.make(Math.max(...result.changes.map((change) => change.revision))),
@@ -747,7 +824,12 @@ const make = Effect.gen(function* () {
         (now) => mutate(owner, now),
       );
     },
-    Effect.catchTags({ SqlError: Effect.die }),
+    (effect, _authorize, { objectId }) =>
+      effect.pipe(
+        Effect.catchTags({
+          SqlError: () => Effect.fail(new AliceNoteError({ objectId, reason: "saveFailed" })),
+        }),
+      ),
   );
 
   const commitUnderstanding = Effect.fn("AliceStore.commitUnderstanding")(
@@ -878,7 +960,12 @@ const make = Effect.gen(function* () {
   );
 
   const createConversation = Effect.fn("AliceStore.createConversation")(
-    function* (caller: AliceCaller, input: AliceCreateConversationInput, prepareRun: PrepareRun) {
+    function* (
+      caller: AliceCaller,
+      input: AliceCreateConversationInput,
+      prepareRun: PrepareRun,
+      pinNote: PinNote,
+    ) {
       const owner = yield* resolveOwnerPrincipal(caller);
       yield* validateWellFormed([
         input.commandId,
@@ -934,6 +1021,7 @@ const make = Effect.gen(function* () {
               owner,
               conversation,
               input.initialMessage,
+              pinNote,
               now,
               sequence,
             );
@@ -949,7 +1037,12 @@ const make = Effect.gen(function* () {
   );
 
   const appendUserMessage = Effect.fn("AliceStore.appendUserMessage")(
-    function* (caller: AliceCaller, input: AliceAppendUserMessageInput, prepareRun: PrepareRun) {
+    function* (
+      caller: AliceCaller,
+      input: AliceAppendUserMessageInput,
+      prepareRun: PrepareRun,
+      pinNote: PinNote,
+    ) {
       const owner = yield* resolveOwnerPrincipal(caller);
       const continuation = "continueFromRunId" in input ? input.continueFromRunId : undefined;
       const userMessage = "content" in input ? input : undefined;
@@ -1031,6 +1124,7 @@ const make = Effect.gen(function* () {
               owner,
               conversation,
               userMessage,
+              pinNote,
               updatedAt,
               sequence,
             );
@@ -1338,6 +1432,7 @@ const make = Effect.gen(function* () {
       readConversation,
       Effect.catchTags({ SqlError: Effect.die }),
     ),
+    hasNoteReference,
     readRunInput: Effect.fn("AliceStore.readRunInputPublic")(
       readRunInput,
       Effect.catchTags({ SqlError: Effect.die }),

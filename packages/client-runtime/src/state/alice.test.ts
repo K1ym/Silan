@@ -5,6 +5,7 @@ import {
   AliceRunId,
   AlicePrincipalId,
   AliceRevision,
+  AliceWorkObjectId,
   AliceScopeId,
   type AliceConversation,
   type AliceConversationMessage,
@@ -257,15 +258,24 @@ it.each(["Create", "Append"] as const)("settles %s drafts across tabs", (kind) =
   drafts.setText(registry, environmentId, id, "local");
   drafts.setText(registry, otherEnvironmentId, id, "remote");
   drafts.setText(registry, environmentId, draftId, "new conversation");
+  const noteReference = {
+    kind: "note",
+    objectId: AliceWorkObjectId.make("fixture-note"),
+    blockIds: ["opening"],
+  } as const;
   const pending = makeAlicePendingMessage({
     conversation: kind === "Create" ? null : conversation(),
     text: "new conversation",
     surface: "web",
     commandId: "retry",
+    noteReference,
     runRequest: { materials: [{ name: "agenda.md", text: "Saved facts" }] },
   });
   expect(pending?._tag).toBe(kind);
   if (!pending) throw new Error("expected pending");
+  expect(pending._tag === "Create" ? pending.input.initialMessage : pending.input).toMatchObject({
+    noteReference,
+  });
   const otherTab = createAliceDrafts(storage);
   const otherRegistry = AtomRegistry.make();
   otherRegistry.get(otherTab.atom(environmentId, draftId));

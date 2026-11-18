@@ -1,3 +1,4 @@
+import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import {
   type AuthMcpClientAccess,
   type EnvironmentId,
@@ -140,6 +141,7 @@ export interface McpInvocationScope {
   readonly requestNamespace: string;
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
+  readonly aliceOwner?: AuthenticatedSession;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
   /**

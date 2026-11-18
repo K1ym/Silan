@@ -1,3 +1,4 @@
+import { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
@@ -23,6 +24,7 @@ beforeEach(() => {
   useClosedViewStore.setState({ entries: [] });
   useRightPanelStore.setState({
     byThreadKey: {},
+    aliceNotesByEnvironment: {},
     threadPanelVisibilityByThreadKey: {},
     userActionRevisionByThreadKey: {},
     closeRevisionByThreadKey: {},
@@ -40,6 +42,26 @@ async function reloadRightPanelStore() {
 }
 
 describe("rightPanelStore", () => {
+  it("keeps a selected note through page navigation and clears it explicitly", () => {
+    const environmentId = refA.environmentId;
+    const otherEnvironment = "env-2" as EnvironmentId;
+    const objectId = AliceWorkObjectId.make("meeting");
+    const reference = { kind: "note", objectId, blockIds: ["opening"] } as const;
+    const { updateAliceNotesPanel } = useRightPanelStore.getState();
+    updateAliceNotesPanel(environmentId, { pageId: objectId, reference });
+    updateAliceNotesPanel(environmentId, { pageId: AliceWorkObjectId.make("another-page") });
+    expect(useRightPanelStore.getState().aliceNotesByEnvironment[environmentId]?.reference).toEqual(
+      reference,
+    );
+    expect(
+      useRightPanelStore.getState().aliceNotesByEnvironment[otherEnvironment]?.reference,
+    ).toBeUndefined();
+    updateAliceNotesPanel(environmentId, { reference: null });
+    expect(
+      useRightPanelStore.getState().aliceNotesByEnvironment[environmentId]?.reference,
+    ).toBeNull();
+  });
+
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);

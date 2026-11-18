@@ -36,6 +36,18 @@ import {
   type AliceMutationError,
   AliceRunRequestError,
 } from "@t3tools/contracts/alice/protocol";
+import {
+  AliceCreateNotePageInput,
+  AliceCreateNoteBlockInput,
+  AliceExportNoteMarkdownInput,
+  AliceFindNotePagesInput,
+  AliceImportNoteMarkdownInput,
+  type AliceExportNoteMarkdownResult,
+  type AliceFindNotePagesResult,
+  type AliceMutateNotesResult,
+  type AliceNoteMutationError,
+  type AliceNoteReadError,
+} from "@t3tools/contracts/alice/notes";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath, isWindowsDrivePath } from "@t3tools/shared/path";
 import type * as ServerConfig from "../../config.ts";
@@ -60,6 +72,24 @@ const correctionRequest = {
   block:
     /\b(?:stop inferring|never infer|do not infer|don't infer|don’t infer|stop learning|block|do not learn|don't learn|don’t learn)\b|别再推断|別再推斷|不要推断|不要推斷|禁止推断|禁止推斷/,
 };
+const idProperty = { type: "string" };
+const revisionProperty = { type: "integer", minimum: 1 };
+const blockIdsProperty = {
+  type: "array",
+  items: idProperty,
+  minItems: 1,
+  maxItems: 32,
+  uniqueItems: true,
+};
+const cursorProperties = {
+  objectId: idProperty,
+  blockIds: blockIdsProperty,
+  revision: revisionProperty,
+  offset: { type: "integer", minimum: 0 },
+  lossOffset: { type: "integer", minimum: 0 },
+};
+const noteBlockKinds = AliceCreateNoteBlockInput.fields.kind.schema.literals;
+
 export const ALICE_TOOLS = [
   {
     name: "inspectMaterial",
@@ -172,7 +202,117 @@ export const ALICE_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "findNotes",
+    description:
+      "Search active Notes pages by title, or list them. Use the exact title the user named to resolve an append target.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", maxLength: 512 },
+        after: idProperty,
+        limit: { type: "integer", minimum: 1, maximum: 32 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "readNote",
+    description:
+      "Read a page or selected blocks as Markdown. Supply the reference revision and block IDs when reading a selection. Continue with nextCursor.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        blockIds: blockIdsProperty,
+        expectedRevision: revisionProperty,
+        cursor: {
+          type: "object",
+          properties: cursorProperties,
+          required: ["objectId", "revision", "offset", "lossOffset"],
+          additionalProperties: false,
+        },
+        limitBytes: { type: "integer", minimum: 4, maximum: 8192 },
+      },
+      required: ["objectId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "createNote",
+    description: "Create a new empty Notes page when the user asks for one.",
+    parameters: {
+      type: "object",
+      properties: { title: { type: "string", minLength: 1, maxLength: 512 } },
+      required: ["title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "appendToNote",
+    description:
+      "Append Markdown or one text block to a user-referenced page. On revision conflict, read the latest revision and decide again before appending.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        expectedRevision: revisionProperty,
+        markdown: { type: "string", minLength: 1, maxLength: 16_384 },
+        text: { type: "string", minLength: 1, maxLength: 16_384 },
+        kind: { enum: noteBlockKinds },
+        parentBlockId: idProperty,
+        afterBlockId: idProperty,
+      },
+      required: ["objectId", "expectedRevision"],
+      additionalProperties: false,
+    },
+  },
 ] as const satisfies ReadonlyArray<AliceModelToolDefinition>;
+
+const noteArgs = { onExcessProperty: "error" } as const;
+const decodeFindNotes = Schema.decodeUnknownResult(AliceFindNotePagesInput, noteArgs);
+const decodeReadNote = Schema.decodeUnknownResult(AliceExportNoteMarkdownInput, noteArgs);
+const CreateNoteArguments = Schema.Struct({ title: AliceCreateNotePageInput.fields.title });
+const decodeCreateNote = Schema.decodeUnknownResult(CreateNoteArguments, noteArgs);
+const { commandId: _blockCommandId, ...blockFields } = AliceCreateNoteBlockInput.fields;
+const { commandId: _importCommandId, ...importFields } = AliceImportNoteMarkdownInput.fields;
+const AppendNoteArguments = Schema.Union([
+  Schema.Struct(blockFields).check(
+    Schema.makeFilter((input) => !(input.parentBlockId && input.afterBlockId)),
+  ),
+  Schema.Struct(importFields),
+]);
+const decodeAppendNote = Schema.decodeUnknownResult(AppendNoteArguments, noteArgs);
+type NoteActions = {
+  readonly findNotes: (
+    input: AliceFindNotePagesInput,
+  ) => Effect.Effect<AliceFindNotePagesResult, AliceNoteReadError>;
+  readonly readNote: (
+    input: AliceExportNoteMarkdownInput,
+  ) => Effect.Effect<AliceExportNoteMarkdownResult, AliceNoteReadError>;
+  readonly createNote: (
+    input: typeof CreateNoteArguments.Type,
+  ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
+  readonly appendToNote: (
+    input: typeof AppendNoteArguments.Type,
+  ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
+};
+
+function noteError(error: AliceNoteMutationError) {
+  switch (error._tag) {
+    case "AliceRevisionConflictError":
+      return {
+        error: error._tag,
+        objectId: error.objectId,
+        expectedRevision: error.expectedRevision,
+        actualRevision: error.actualRevision,
+      };
+    case "AliceNoteError":
+      return { error: error._tag, reason: error.reason };
+    default:
+      return { error: error._tag };
+  }
+}
 
 const Arguments = Schema.Struct({
   materialId: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
@@ -329,6 +469,7 @@ export function materialMetadata({ materialId, name, revision, digest, text }: A
 export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
   actions: {
+    readonly notes: NoteActions;
     readonly userEvidence: { readonly id: AliceMessageId; readonly text: string };
     readonly listUnderstanding: (before: number | undefined) => Effect.Effect<
       {
@@ -373,6 +514,34 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
         ? { kind: "tool" as const, tool: call.toolName, error: body.error }
         : activity,
   });
+  if (call.toolName === "findNotes" || call.toolName === "readNote") {
+    const operation: Result.Result<
+      Effect.Effect<Record<string, unknown>, AliceNoteReadError>,
+      Schema.SchemaError
+    > = call.toolName === "findNotes"
+      ? Result.map(decodeFindNotes(call.arguments), actions.notes.findNotes)
+      : Result.map(decodeReadNote(call.arguments), actions.notes.readNote);
+    if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(operation.success);
+    return Result.isFailure(result)
+      ? respond(noteError(result.failure))
+      : respond(result.success, { kind: "tool", tool: call.toolName });
+  }
+  if (call.toolName === "createNote" || call.toolName === "appendToNote") {
+    const operation =
+      call.toolName === "createNote"
+        ? Result.map(decodeCreateNote(call.arguments), actions.notes.createNote)
+        : Result.map(decodeAppendNote(call.arguments), actions.notes.appendToNote);
+    if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(operation.success);
+    if (Result.isFailure(result)) return respond(noteError(result.failure));
+    const { objectId, revision } = result.success.changes[0]!;
+    return respond({
+      objectId,
+      revision,
+      ...(result.success.createdBlockIds ? { blockIds: result.success.createdBlockIds } : {}),
+    });
+  }
   if (call.toolName === "setConversationTitle") {
     const decoded = decodeTitle(call.arguments);
     if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });

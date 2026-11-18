@@ -2,6 +2,7 @@ import { CommandId, WS_METHODS, type EnvironmentId, type ServerConfig } from "@t
 import {
   AliceConversationId,
   AliceMessageContent,
+  AliceObjectRef,
   type AliceRevision,
   type AliceMemoryId,
   type AliceMessageId,
@@ -79,6 +80,7 @@ const requestAlice = Effect.fn("AliceClient.request")(function* <T extends Alice
 });
 
 const isMessageContent = Schema.is(AliceMessageContent);
+const isObjectRef = Schema.is(AliceObjectRef);
 
 export function makeAlicePendingMessage(input: {
   readonly conversation: {
@@ -89,6 +91,7 @@ export function makeAlicePendingMessage(input: {
   readonly surface: "web" | "desktop" | "mobile";
   readonly commandId: string;
   readonly runRequest?: AliceRunRequest;
+  readonly noteReference?: AliceObjectRef;
 }): AlicePendingMessage | null {
   if (!isMessageContent(input.text)) return null;
   const commandId = CommandId.make(input.commandId);
@@ -96,6 +99,7 @@ export function makeAlicePendingMessage(input: {
     content: input.text,
     clientMetadata: { surface: input.surface },
     ...(input.runRequest ? { runRequest: input.runRequest } : {}),
+    ...(isObjectRef(input.noteReference) ? { noteReference: input.noteReference } : {}),
   };
   const title = Array.from(input.text.trim().split(/[\r\n]/u, 1)[0] ?? "")
     .slice(0, 64)

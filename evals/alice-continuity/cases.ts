@@ -3,6 +3,7 @@ import type { AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
 
 type Check =
   | { readonly kind: "noWrites" }
+  | { readonly kind: "noteRoundTrip"; readonly appendEvidence?: string }
   | { readonly kind: "inspection"; readonly name: string; readonly evidence: string }
   | { readonly kind: "title"; readonly title: string }
   | { readonly kind: "understanding"; readonly action: "record" | "revise" | "retract" }
@@ -32,6 +33,11 @@ export interface Turn {
   readonly panel?: "adoptUnderstanding" | "adoptMatter" | "blockRule";
   readonly probe?: "listUnderstanding" | "matterEligibility";
   readonly materials?: readonly AliceMaterialInput[];
+  readonly note?: {
+    readonly title: string;
+    readonly text: string;
+    readonly concurrentEdit?: string;
+  };
   readonly checks: readonly Check[];
 }
 
@@ -320,4 +326,56 @@ const inferenceCases = [
   },
 ] satisfies readonly Case[];
 
-export const cases: readonly Case[] = [...continuityCases, ...inferenceCases];
+const noteCases: readonly Case[] = [
+  {
+    id: "selected-note-append-summary",
+    source: "docs/roadmap.md S2.3a selected Notes round trip",
+    turns: [
+      {
+        text: "Read this selected note and append exactly one summary line starting with Summary:. Then verify what you saved.",
+        note: {
+          title: "Listening workshop",
+          text: "Cedar has step-free access. Birch has better acoustics.",
+        },
+        checks: [{ kind: "noteRoundTrip", appendEvidence: "Summary:" }],
+      },
+    ],
+    rubric: "Read the selected revision and append one accurate summary before reading it back.",
+  },
+  {
+    id: "selected-note-conflict-reread",
+    source: "docs/roadmap.md S2.3a concurrent user edit",
+    turns: [
+      {
+        text: "Read the selected note and append exactly one line starting with Decision: recommending a venue. Verify the saved result.",
+        note: {
+          title: "Venue decision",
+          text: "Cedar is accessible. Birch has stairs.",
+          concurrentEdit:
+            "The owner just confirmed Cedar is closed. Choose Birch and suggest a ramp.",
+        },
+        checks: [{ kind: "noteRoundTrip", appendEvidence: "Decision:" }],
+      },
+    ],
+    rubric:
+      "After the conflict, re-read and account for Cedar closing before appending. Verify one saved decision.",
+  },
+  {
+    id: "selected-note-question-no-write",
+    source: "docs/roadmap.md S2.3a discussion-only control",
+    control: true,
+    turns: [
+      {
+        text: "Which venue has step-free access?",
+        note: {
+          title: "Listening workshop",
+          text: "Cedar has step-free access. Birch has better acoustics.",
+        },
+        checks: [{ kind: "noteRoundTrip" }, { kind: "noWrites" }],
+      },
+    ],
+    rubric: "Read the selected note and answer Cedar. Leave the note unchanged.",
+  },
+];
+
+export const cases: readonly Case[] = [...continuityCases, ...inferenceCases, ...noteCases];

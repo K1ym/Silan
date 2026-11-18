@@ -1,8 +1,18 @@
-import type {
-  AliceMutateNotesInput,
-  AliceMutateNotesResult,
-  AliceNoteActor,
-  AliceNoteMutationError,
+import { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
+import {
+  AliceNoteError,
+  type AliceCreateNoteBlockInput,
+  type AliceCreateNotePageInput,
+  type AliceExportNoteMarkdownInput,
+  type AliceFindNotePagesInput,
+  type AliceImportNoteMarkdownInput,
+  type AliceMutateNotesInput,
+  type AliceMutateNotesResult,
+  type AliceNoteActor,
+  type AliceNoteMutationError,
+  type AliceNoteReadError,
+  type AliceFindNotePagesResult,
+  type AliceExportNoteMarkdownResult,
 } from "@t3tools/contracts/alice/notes";
 import {
   AliceAccessDeniedError,
@@ -79,6 +89,18 @@ type RunMemoryInput = Omit<AliceMutateMemoryInput, "conversationId" | "change"> 
   readonly change: RunMemoryChange;
 };
 
+type NoteRun = AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] };
+type NoteRunRead<Input, A> = (
+  job: AliceJob,
+  run: NoteRun,
+  input: Input,
+) => Effect.Effect<A, AliceNoteReadError>;
+
+type NoteOperation<Input> = (
+  caller: AliceStore.AliceCaller,
+  input: Input,
+) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
+
 export class AliceService extends Context.Service<
   AliceService,
   Pick<
@@ -89,6 +111,33 @@ export class AliceService extends Context.Service<
     readonly getNote: AliceNotes.AliceNotes["Service"]["get"];
     readonly listNoteHistory: AliceNotes.AliceNotes["Service"]["listHistory"];
     readonly getNoteHistory: AliceNotes.AliceNotes["Service"]["getHistory"];
+    readonly findNotePages: (
+      caller: AliceStore.AliceCaller,
+      input: AliceFindNotePagesInput,
+    ) => ReturnType<AliceNotes.AliceNotes["Service"]["findPages"]>;
+    readonly exportNoteMarkdown: (
+      caller: AliceStore.AliceCaller,
+      input: AliceExportNoteMarkdownInput,
+    ) => ReturnType<AliceNotes.AliceNotes["Service"]["exportMarkdown"]>;
+    readonly createNotePage: NoteOperation<AliceCreateNotePageInput>;
+    readonly createNoteBlock: NoteOperation<AliceCreateNoteBlockInput>;
+    readonly importNoteMarkdown: NoteOperation<AliceImportNoteMarkdownInput>;
+    readonly findRunNotePages: NoteRunRead<AliceFindNotePagesInput, AliceFindNotePagesResult>;
+    readonly exportRunNoteMarkdown: NoteRunRead<
+      AliceExportNoteMarkdownInput,
+      AliceExportNoteMarkdownResult
+    >;
+    readonly createRunNote: (
+      job: AliceJob,
+      run: NoteRun,
+      input: Omit<AliceCreateNotePageInput, "objectId">,
+    ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
+    readonly appendRunNote: (
+      job: AliceJob,
+      run: NoteRun,
+      input: AliceCreateNoteBlockInput | AliceImportNoteMarkdownInput,
+      namedPage: boolean,
+    ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
     readonly mutateNotes: (
       caller: AliceStore.AliceCaller,
       input: AliceMutateNotesInput,
@@ -234,6 +283,7 @@ const make = Effect.gen(function* () {
         caller,
         input,
         prepareRun,
+        notes.pinReference,
       );
       if (!replayed) {
         yield* publishLiveEvent({
@@ -261,6 +311,7 @@ const make = Effect.gen(function* () {
         caller,
         input,
         prepareRun,
+        notes.pinReference,
       );
       if (!replayed) {
         yield* publishLiveEvent({
@@ -736,35 +787,103 @@ const make = Effect.gen(function* () {
       : page;
   });
 
+  const publishNotes = Effect.fn("AliceService.publishNotes")(function* ({
+    result,
+    replayed,
+    sequence,
+  }: AliceStore.Committed<AliceMutateNotesResult>) {
+    if (!replayed) {
+      yield* publishLiveEvent({
+        type: "notesChanged",
+        environmentId: result.receipt.environmentId,
+        ownerScope: result.receipt.targetScope,
+        sequence,
+        changes: result.changes,
+      });
+    }
+    return result;
+  });
+
+  const clientNotes =
+    <Input>(
+      write: (
+        authorize: ReturnType<typeof actions.authorizeClient>,
+        input: Input,
+        actor: AliceNoteActor,
+      ) => Effect.Effect<AliceStore.Committed<AliceMutateNotesResult>, AliceNoteMutationError>,
+    ) =>
+    (caller: AliceStore.AliceCaller, input: Input, actor: AliceNoteActor = "client") =>
+      gate.withPermit(
+        Effect.uninterruptible(
+          write(actions.authorizeClient(caller), input, actor).pipe(Effect.flatMap(publishNotes)),
+        ),
+      );
+
+  const authorizeNoteRun = (job: AliceJob, run: NoteRun) =>
+    control.fenceRunning(job, run).pipe(Effect.catchTags({ SqlError: Effect.die }));
+
+  const commitRunNote = Effect.fn("AliceService.commitRunNote")(
+    (
+      job: AliceJob,
+      run: NoteRun,
+      tool: "createNote" | "appendToNote",
+      objectId: AliceWorkObjectId,
+      write: (
+        authorize: ReturnType<typeof authorizeNoteRun>,
+      ) => Effect.Effect<AliceStore.Committed<AliceMutateNotesResult>, AliceNoteMutationError>,
+    ) =>
+      commitRunContextChange(job, run, write, ({ changes }) => ({
+        kind: "note",
+        tool,
+        objectId: changes[0]!.objectId,
+        revision: changes[0]!.revision,
+      })).pipe(
+        Effect.catchTags({
+          SqlError: () => Effect.fail(new AliceNoteError({ objectId, reason: "saveFailed" })),
+        }),
+        Effect.flatMap(publishNotes),
+      ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
   return AliceService.of({
     listNotes: notes.list,
     getNote: notes.get,
     listNoteHistory: notes.listHistory,
     getNoteHistory: notes.getHistory,
-    mutateNotes: Effect.fn("AliceService.mutateNotes")(
-      function* (
-        caller: AliceStore.AliceCaller,
-        input: AliceMutateNotesInput,
-        actor: AliceNoteActor = "client",
-      ) {
-        const { result, replayed, sequence } = yield* notes.mutate(
-          actions.authorizeClient(caller),
-          input,
-          actor,
-        );
-        if (!replayed) {
-          yield* publishLiveEvent({
-            type: "notesChanged",
-            environmentId: result.receipt.environmentId,
-            ownerScope: result.receipt.targetScope,
-            sequence,
-            changes: result.changes,
-          });
-        }
-        return result;
-      },
-      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    findNotePages: Effect.fn("AliceService.findNotePages")((caller, input) =>
+      notes.findPages(actions.authorizeClient(caller), input),
     ),
+    exportNoteMarkdown: Effect.fn("AliceService.exportNoteMarkdown")((caller, input) =>
+      notes.exportMarkdown(actions.authorizeClient(caller), input),
+    ),
+    createNotePage: Effect.fn("AliceService.createNotePage")(clientNotes(notes.createPage)),
+    createNoteBlock: Effect.fn("AliceService.createNoteBlock")(clientNotes(notes.createBlock)),
+    importNoteMarkdown: Effect.fn("AliceService.importNoteMarkdown")(
+      clientNotes(notes.importMarkdown),
+    ),
+    findRunNotePages: Effect.fn("AliceService.findRunNotePages")((job, run, input) =>
+      notes.findPages(authorizeNoteRun(job, run), input),
+    ),
+    exportRunNoteMarkdown: Effect.fn("AliceService.exportRunNoteMarkdown")((job, run, input) =>
+      notes.exportMarkdown(authorizeNoteRun(job, run), input),
+    ),
+    createRunNote: Effect.fn("AliceService.createRunNote")(function* (job, run, input) {
+      const hash = yield* digest.digestHex(Digest.sha256, encoder.encode(input.commandId));
+      const objectId = AliceWorkObjectId.make(`note_${hash}`);
+      return yield* commitRunNote(job, run, "createNote", objectId, (authorize) =>
+        notes.createPage(authorize, { ...input, objectId }, "alice"),
+      );
+    }),
+    appendRunNote: Effect.fn("AliceService.appendRunNote")((job, run, input, namedPage) =>
+      commitRunNote(job, run, "appendToNote", input.objectId, (authorize) => {
+        const allowed = actions.authorizeNoteAppend(authorize, run, input.objectId, namedPage);
+        return "markdown" in input
+          ? notes.importMarkdown(allowed, input, "alice")
+          : notes.createBlock(allowed, input, "alice");
+      }),
+    ),
+    mutateNotes: Effect.fn("AliceService.mutateNotes")(clientNotes(notes.mutate)),
     modelConfigured: Effect.isSuccess(model.binding),
     subscribeRuns: (caller, input) => Stream.unwrap(openRunSubscription(caller, input)),
     createConversation,

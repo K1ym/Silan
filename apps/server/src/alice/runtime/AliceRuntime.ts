@@ -1,5 +1,9 @@
 import { CommandId } from "@t3tools/contracts";
-import { isWellFormedUnicode, type AliceConversationId } from "@t3tools/contracts/alice/domain";
+import {
+  isWellFormedUnicode,
+  type AliceConversationId,
+  type AliceWorkObjectId,
+} from "@t3tools/contracts/alice/domain";
 import type {
   AliceModelMessage,
   AliceModelRequest,
@@ -41,7 +45,9 @@ import {
   type AliceJob,
 } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
-import { AliceStore } from "../foundation/AliceStore.ts";
+import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
+import { resolveNamedNote } from "../execution/AliceActionGate.ts";
+import { AliceNotes } from "../workspace/AliceNotes.ts";
 import { AliceModelDriver, type AliceModelBinding } from "../model/AliceModelDriver.ts";
 import * as AliceRunControl from "./AliceRunControl.ts";
 import * as AliceService from "./AliceService.ts";
@@ -66,6 +72,7 @@ const make = Effect.gen(function* () {
   const model = yield* AliceModelDriver;
   const control = yield* AliceRunControl.AliceRunControl;
   const service = yield* AliceService.AliceService;
+  const notes = yield* AliceNotes;
 
   type Run = NonNullable<Effect.Success<ReturnType<typeof runs.get>>>;
   type RunText = Effect.Success<ReturnType<typeof control.openText>>;
@@ -182,7 +189,11 @@ const make = Effect.gen(function* () {
     return { text, calls: reachedOutputCap ? [] : calls, truncated: reachedOutputCap, reasoning };
   });
 
-  const loadBasis = Effect.fn("AliceRuntime.loadBasis")(function* (run: Run, epoch: number) {
+  const loadBasis = Effect.fn("AliceRuntime.loadBasis")(function* (
+    run: Run,
+    owner: AliceOwner,
+    epoch: number,
+  ) {
     const runInput = yield* store.readRunInput(run, run.inputMessageId);
     if (!runInput) return yield* Effect.fail("accessChanged" as const);
     const checkpoint = yield* runs.checkpoint(run, epoch);
@@ -193,12 +204,30 @@ const make = Effect.gen(function* () {
       minEpoch: yield* understanding.inferenceEpoch(run),
     });
     const materials = (yield* runs.materials(run.id)).map(materialMetadata);
+    const selected = runInput.noteReference;
+    const preview =
+      selected &&
+      (yield* notes
+        .exportMarkdown(Effect.succeed(owner), {
+          objectId: selected.objectId,
+          ...(selected.blockIds ? { blockIds: selected.blockIds } : {}),
+          expectedRevision: selected.revision,
+          limitBytes: 256,
+        })
+        .pipe(Effect.option));
+    const noteReference = selected && {
+      ...selected,
+      ...(preview?._tag === "Some"
+        ? { title: preview.value.title, excerpt: preview.value.markdown }
+        : { unavailableAtRevision: true as const }),
+    };
     return {
       epoch,
       checkpoint,
       recent,
       materials,
       input: runInput.input,
+      ...(noteReference ? { noteReference } : {}),
       inputMessageId: run.inputMessageId,
     };
   });
@@ -218,6 +247,7 @@ const make = Effect.gen(function* () {
     let outputBytes = bytes(initial.text);
     let toolCalls = 0;
     let resultBytes = 0;
+    const namedNotes = new Set<AliceWorkObjectId>();
     const exchange: AliceModelMessage[] = [];
 
     for (let iteration = 0; iteration < MAX_MODEL_ROUNDS; iteration += 1) {
@@ -242,7 +272,7 @@ const make = Effect.gen(function* () {
             return yield* Effect.fail("accessChanged" as const);
           }
           const contextBasis =
-            basis?.epoch === currentEpoch ? basis : yield* loadBasis(initial, currentEpoch);
+            basis?.epoch === currentEpoch ? basis : yield* loadBasis(initial, owner, currentEpoch);
           const conversation = yield* store.readConversation(owner, initial.conversationId);
           const activeMatters = yield* matters.forContext(
             initial,
@@ -368,6 +398,27 @@ const make = Effect.gen(function* () {
         );
         const { response, activity, redactCall } = yield* executeAliceTool(call, {
           userEvidence: { id: run.inputMessageId, text: contextBasis.input },
+          notes: {
+            findNotes: (input) =>
+              service.findRunNotePages(job, run, input).pipe(
+                Effect.tap((result) =>
+                  Effect.sync(() => {
+                    if (input.after !== undefined) return;
+                    const named = resolveNamedNote(contextBasis.input, input.query, result);
+                    if (named) namedNotes.add(named);
+                  }),
+                ),
+              ),
+            readNote: (input) => service.exportRunNoteMarkdown(job, run, input),
+            createNote: (input) => service.createRunNote(job, run, { ...input, commandId }),
+            appendToNote: (input) =>
+              service.appendRunNote(
+                job,
+                run,
+                { ...input, commandId },
+                namedNotes.has(input.objectId),
+              ),
+          },
           listUnderstanding: (before) =>
             outbox
               .transaction(

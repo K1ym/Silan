@@ -32,6 +32,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { HttpServerRequest } from "effect/http";
 
+import { AliceStore } from "../alice/foundation/AliceStore.ts";
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -616,6 +617,34 @@ export const layerMcpClientAuthenticator = Layer.effect(
         ),
       ),
     );
+    const aliceStore = yield* Effect.serviceOption(AliceStore);
+    const authenticateAliceOwner = Effect.fn("McpHttpServer.authenticateAliceOwner")(function* (
+      request: HttpServerRequest.HttpServerRequest,
+    ) {
+      if (
+        Option.isNone(aliceStore) ||
+        request.headers.cookie ||
+        !EnvironmentAuth.parseBearerToken(request)
+      )
+        return undefined;
+      const authenticated = yield* environmentAuth
+        .authenticateHttpRequest(request)
+        .pipe(Effect.option);
+      if (Option.isNone(authenticated) || authenticated.value.method !== "bearer-access-token")
+        return undefined;
+      const aliceOwner = authenticated.value;
+      if (!(yield* Effect.isSuccess(aliceStore.value.resolveOwnerPrincipal(aliceOwner))))
+        return undefined;
+      return {
+        environmentId,
+        requestNamespace: `alice-owner:${aliceOwner.sessionId}`,
+        thread: undefined,
+        client: undefined,
+        capabilities: new Set<never>(),
+        issuedAt: yield* Clock.currentTimeMillis,
+        aliceOwner,
+      } satisfies McpInvocationContext.McpInvocationScope;
+    });
     return McpHttpServer.McpClientAuthenticator.of({
       authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
         function (request) {
@@ -643,10 +672,11 @@ export const layerMcpClientAuthenticator = Layer.effect(
               ),
             ),
             Effect.catch((error) =>
-              (EnvironmentAuth.isServerAuthCredentialError(error)
-                ? Effect.void
-                : Effect.logWarning("MCP client authentication failed.", { cause: error })
-              ).pipe(Effect.as(undefined)),
+              EnvironmentAuth.isServerAuthCredentialError(error)
+                ? authenticateAliceOwner(request)
+                : Effect.logWarning("MCP client authentication failed.", { cause: error }).pipe(
+                    Effect.as(undefined),
+                  ),
             ),
           );
         },

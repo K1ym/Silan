@@ -5,7 +5,11 @@ import {
   CommandId,
   EnvironmentId,
 } from "@t3tools/contracts";
-import type { AliceConversation } from "@t3tools/contracts/alice/domain";
+import {
+  AliceRevision,
+  AliceWorkObjectId,
+  type AliceConversation,
+} from "@t3tools/contracts/alice/domain";
 import type {
   AliceModelMessage,
   AliceModelRequest,
@@ -75,13 +79,19 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
 
   const requests: AliceModelRequest[] = [];
   let probes: AliceModelToolCall[] = [];
+  let beforeModel: ((request: AliceModelRequest) => Effect.Effect<void>) | undefined;
   const capturedModel = Layer.succeed(AliceModelDriver, {
     binding: driver.binding.pipe(
       Effect.map((binding) => ({
         ...binding,
         stream: (request: AliceModelRequest, signal?: AbortSignal) => {
           requests.push(request);
-          if (!request.tools || probes.length === 0) return binding.stream(request, signal);
+          if (!request.tools || probes.length === 0) {
+            const stream = binding.stream(request, signal);
+            return beforeModel
+              ? Stream.unwrap(beforeModel(request).pipe(Effect.as(stream)))
+              : stream;
+          }
           const calls = probes;
           probes = [];
           return Stream.fromIterable<AliceModelStreamEvent>([
@@ -193,6 +203,53 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
             },
           });
       }
+      const note = input.note;
+      const objectId = AliceWorkObjectId.make(`eval-note-${index}`);
+      if (note) {
+        yield* service.mutateNotes(owner, {
+          commandId: CommandId.make(`note-${index}`),
+          mutations: [
+            {
+              action: "create",
+              objectId,
+              title: note.title,
+              blocks: [
+                {
+                  action: "put",
+                  block: {
+                    id: "fixture-opening",
+                    parent_id: null,
+                    order: 1,
+                    kind: "text",
+                    content: [{ text: note.text }],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      }
+      const concurrentEdit = note?.concurrentEdit;
+      if (concurrentEdit) {
+        beforeModel = (request) => {
+          const latest = request.messages.at(-1);
+          if (
+            latest?.role !== "tool" ||
+            !latest.content.includes('"markdown"') ||
+            !latest.content.includes(JSON.stringify(objectId))
+          )
+            return Effect.void;
+          beforeModel = undefined;
+          return service
+            .createNoteBlock(owner, {
+              commandId: CommandId.make(`note-edit-${index}`),
+              objectId,
+              expectedRevision: AliceRevision.make(1),
+              text: concurrentEdit,
+            })
+            .pipe(Effect.orDie, Effect.asVoid);
+        };
+      }
       const start = requests.length;
       const appended = yield* service.appendUserMessage(owner, {
         commandId: CommandId.make(`turn-${index}`),
@@ -200,8 +257,10 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         expectedRevision: conversation.revision,
         content: input.text,
         runRequest: { materials: input.materials ?? [] },
+        ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
       });
       yield* runtime.drain("foreground");
+      beforeModel = undefined;
       if (!input.deferMerge) yield* runtime.drain("summary");
       const detail = yield* service.getConversation(owner, { conversationId, includeRuns: true });
       conversation = detail.conversation;
@@ -216,6 +275,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         memories: (yield* service.listMemories(owner, {})).entries,
         matters: (yield* service.listMatters(owner, {})).entries,
         requests: requests.slice(start),
+        ...(note ? { note: yield* service.exportNoteMarkdown(owner, { objectId }) } : {}),
       };
       replies.push({
         text: input.text,

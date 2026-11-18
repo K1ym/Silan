@@ -1,3 +1,6 @@
+import { McpSchema, McpServer } from "effect/ai";
+import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
+import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
@@ -24,6 +27,7 @@ import {
   type AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
 import {
+  AliceExportNoteMarkdownResult,
   AliceGetNoteResult,
   AliceMutateNotesInput,
   type AliceNoteMutation,
@@ -54,6 +58,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -64,7 +69,11 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
 import { aliceNotesRpcHandlers } from "../../ws.ts";
+import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import * as McpOAuth from "../../auth/McpOAuth.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import {
@@ -1357,10 +1366,11 @@ it.effect(
     }),
 );
 
-it.effect.each(["text", "title"] as const)(
+it.effect.each(["text", "title", "note"] as const)(
   "fences and commits the stop before aborting a stream with late %s",
   (late) =>
     Effect.gen(function* () {
+      const objectId = AliceWorkObjectId.make("stop-note");
       const savedPartial = yield* Deferred.make<AbortSignal>();
       const aborted = yield* Deferred.make<void>();
       const driver = makeAliceLayer((_request, signal) => {
@@ -1374,21 +1384,29 @@ it.effect.each(["text", "title"] as const)(
             : [
                 {
                   type: "toolCallCompleted",
-                  toolCallId: "late-title",
-                  toolName: "setConversationTitle",
+                  toolCallId: "late-write",
+                  toolName: late === "note" ? "appendToNote" : "setConversationTitle",
                   index: 0,
-                  arguments: { title: "Too late", expectedRevision: 2 },
+                  arguments:
+                    late === "note"
+                      ? { objectId, expectedRevision: 1, markdown: "Too late" }
+                      : { title: "Too late", expectedRevision: 2 },
                 },
                 { type: "completed", finishReason: "tool_calls" },
               ];
         return Stream.concat(
-          Stream.make<ReadonlyArray<AliceModelStreamEvent>>(started, {
-            type: "textDelta",
-            text: "Saved partial",
-          }),
+          Stream.make<ReadonlyArray<AliceModelStreamEvent>>(
+            started,
+            { type: "textDelta", text: "Saved partial" },
+            ...(late === "note" ? lateEvents.slice(0, 1) : []),
+          ),
           Stream.fromEffect(
             Deferred.succeed(savedPartial, signal).pipe(Effect.andThen(Deferred.await(aborted))),
-          ).pipe(Stream.flatMap(() => Stream.fromIterable(lateEvents))),
+          ).pipe(
+            Stream.flatMap(() =>
+              Stream.fromIterable(late === "note" ? lateEvents.slice(1) : lateEvents),
+            ),
+          ),
         );
       });
       yield* Effect.gen(function* () {
@@ -1398,8 +1416,18 @@ it.effect.each(["text", "title"] as const)(
         const sql = yield* SqlClient.SqlClient;
         yield* registerOwner();
         yield* registerOwner(otherOwner);
+        if (late === "note") {
+          yield* service.createNotePage(owner, {
+            commandId: CommandId.make("stop-note-seed"),
+            objectId,
+            title: "Stop test",
+          });
+        }
         yield* service.createConversation(owner, createInput);
-        const accepted = yield* service.appendUserMessage(owner, generatingInput);
+        const accepted = yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          ...(late === "note" ? { noteReference: { kind: "note" as const, objectId } } : {}),
+        });
         assert.ok(accepted.runId);
         const stop = {
           conversationId: accepted.conversation.id,
@@ -1411,7 +1439,7 @@ it.effect.each(["text", "title"] as const)(
         const [committed] = yield* sql<{
           text: string;
         }>`SELECT text FROM alice_runs WHERE run_id = ${stop.runId}`;
-        assert.equal(committed?.text, "");
+        assert.equal(committed?.text, late === "note" ? "Saved partial" : "");
         const observed = yield* service
           .subscribeRuns(otherOwner, {
             conversationId: stop.conversationId,
@@ -1454,7 +1482,16 @@ it.effect.each(["text", "title"] as const)(
           includeRuns: true,
         });
         assert.deepEqual(detail.conversation, accepted.conversation);
-        assert.equal(detail.sequence, 2);
+        assert.equal(detail.sequence, late === "note" ? 3 : 2);
+        if (late === "note") {
+          const note = yield* service.getNote(owner, { objectId });
+          assert.equal(note.page.revision, 1);
+          assert.lengthOf(note.blocks, 1);
+          const [receipts] = yield* sql<{ count: number }>`
+            SELECT count(*) AS count FROM alice_command_receipts WHERE operation = 'mutateNotes'
+          `;
+          assert.equal(receipts?.count, 1);
+        }
         assert.equal(detail.runSequence, 4);
         assert.deepEqual(detail.runs, [outcomes[0].run]);
       }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
@@ -3474,6 +3511,7 @@ it.effect(
 const isNoteMutation = Schema.is(AliceMutateNotesInput);
 const decodeNoteMutation = Schema.decodeUnknownSync(AliceMutateNotesInput);
 const encodeNotePage = Schema.encodeSync(AliceGetNoteResult);
+const decodeMarkdownExport = Schema.decodeUnknownEffect(AliceExportNoteMarkdownResult);
 
 const notesRpc = Effect.fn("AliceTest.notesRpc")(function* (caller: AuthenticatedSession) {
   const service = yield* AliceService.AliceService;
@@ -3493,6 +3531,610 @@ const notesRpc = Effect.fn("AliceTest.notesRpc")(function* (caller: Authenticate
     version: client[WS_METHODS.aliceGetNoteHistory],
   };
 });
+
+it.effect("reads a pinned selection, re-reads after a conflict, and appends exactly once", () => {
+  const objectId = AliceWorkObjectId.make("selected-note");
+  const unrelated = AliceWorkObjectId.make("unrelated-note");
+  const round = (toolName: string, index: number, args: AliceModelToolCall["arguments"]) =>
+    Stream.fromIterable<AliceModelStreamEvent>([
+      started,
+      {
+        type: "toolCallCompleted",
+        toolCallId: `notes-${index}`,
+        index: 0,
+        toolName,
+        arguments: args,
+      },
+      { type: "completed", finishReason: "tool_calls" },
+    ]);
+  return Effect.gen(function* () {
+    const waiting = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    let step = 0;
+    const driver = makeAliceLayer((request) => {
+      const tool = request.messages.findLast(({ role }) => role === "tool");
+      const result = tool?.role === "tool" ? JSON.parse(tool.content) : undefined;
+      switch (step++) {
+        case 0:
+          assert.include(request.messages[1]?.content, '"noteReference"');
+          assert.include(request.messages[1]?.content, "Opening");
+          return round("readNote", 0, { objectId, expectedRevision: 1, blockIds: ["opening"] });
+        case 1:
+          assert.include(result, { revision: 1, markdown: "Opening" });
+          return Stream.unwrap(
+            Effect.gen(function* () {
+              yield* Deferred.succeed(waiting, undefined);
+              yield* Deferred.await(resume);
+              return round("appendToNote", 1, {
+                objectId,
+                expectedRevision: 1,
+                markdown: "A summary.",
+              });
+            }),
+          );
+        case 2:
+          assert.include(result, { error: "AliceRevisionConflictError", actualRevision: 2 });
+          return round("readNote", 2, { objectId, expectedRevision: 2 });
+        case 3:
+          assert.include(result.markdown, "Fresh user edit");
+          return round("appendToNote", 3, {
+            objectId: unrelated,
+            expectedRevision: 1,
+            markdown: "Wrong page.",
+          });
+        case 4:
+          assert.include(result, { error: "AliceAccessDeniedError" });
+          return round("appendToNote", 4, {
+            objectId,
+            expectedRevision: 2,
+            markdown: "A summary.",
+          });
+        case 5:
+          assert.include(result, { objectId, revision: 3 });
+          return round("readNote", 5, { objectId, expectedRevision: 3 });
+        default:
+          assert.equal(result.markdown.match(/A summary\./g)?.length, 1);
+          return reply("I saved the summary.");
+      }
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* registerOwner();
+      yield* service.mutateNotes(owner, {
+        commandId: CommandId.make("selected-note-seed"),
+        mutations: [
+          {
+            action: "create",
+            objectId,
+            title: "Selected",
+            blocks: [
+              {
+                action: "put",
+                block: {
+                  id: "opening",
+                  kind: "text",
+                  parent_id: null,
+                  order: 1,
+                  content: [{ text: "Opening" }],
+                },
+              },
+            ],
+          },
+          { action: "create", objectId: unrelated, title: "Private" },
+        ],
+      });
+      yield* service.createConversation(owner, createInput);
+      const accepted = yield* service.appendUserMessage(owner, {
+        ...generatingInput,
+        content: "Read these blocks and append a summary.",
+        noteReference: { kind: "note", objectId, blockIds: ["opening"] },
+      });
+      assert.deepInclude(accepted.message?.clientMetadata, {
+        noteReference: {
+          kind: "note",
+          objectId,
+          blockIds: ["opening"],
+          revision: AliceRevision.make(1),
+        },
+      });
+      const worker = yield* runtime.drain("foreground").pipe(Effect.forkScoped);
+      yield* Effect.raceFirst(Deferred.await(waiting), Fiber.join(worker));
+      yield* service.createNoteBlock(owner, {
+        commandId: CommandId.make("mid-run-edit"),
+        objectId,
+        expectedRevision: AliceRevision.make(1),
+        text: "Fresh user edit",
+      });
+      const subscribed = yield* Deferred.make<void>();
+      const committed = yield* service.subscribe(owner, { includeNotes: true }).pipe(
+        Stream.tap((event) =>
+          event.type === "snapshot" ? Deferred.succeed(subscribed, undefined) : Effect.void,
+        ),
+        Stream.filter((event) => event.type === "notesChanged"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(subscribed);
+      yield* Deferred.succeed(resume, undefined);
+      yield* Fiber.join(worker);
+      const [pushed] = yield* Fiber.join(committed);
+      expect(pushed).toMatchObject({ type: "notesChanged", changes: [{ objectId, revision: 3 }] });
+      assert.equal(step, 7);
+      const detail = yield* service.getConversation(owner, {
+        conversationId: accepted.conversation.id,
+        includeRuns: true,
+      });
+      assert.include(detail.runs?.[0], { status: "completed", text: "I saved the summary." });
+      expect(detail.runs?.[0]?.activity).toContainEqual({
+        kind: "note",
+        tool: "appendToNote",
+        objectId,
+        revision: 3,
+      });
+      const history = yield* service.listNoteHistory(owner, { objectId });
+      assert.equal(history.entries[0]?.author.actor, "alice");
+      assert.equal(history.entries.length, 3);
+      assert.equal((yield* service.getNote(owner, { objectId: unrelated })).page.revision, 1);
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  });
+});
+
+it.effect("lets Alice create a page and append to a uniquely named current-turn page", () => {
+  const objectId = AliceWorkObjectId.make("named-note");
+  const duplicates = [
+    AliceWorkObjectId.make("first-draft"),
+    AliceWorkObjectId.make("second-draft"),
+  ];
+  let step = 0;
+  const driver = makeAliceLayer((request) => {
+    const last = request.messages.at(-1);
+    const result = last?.role === "tool" ? JSON.parse(last.content) : undefined;
+    const actions: [string, AliceModelToolCall["arguments"]][] = [
+      ["findNotes", { query: "Field Plan" }],
+      ["appendToNote", { objectId, expectedRevision: 1, text: "Reviewed." }],
+      ["findNotes", { query: "Draft" }],
+      ["appendToNote", { objectId: duplicates[0]!, expectedRevision: 1, text: "Ambiguous." }],
+      ["createNote", { title: "Next steps" }],
+    ];
+    if (step === 1) expect(result.pages).toMatchObject([{ objectId, revision: 1 }]);
+    if (step === 2) expect(result).toMatchObject({ objectId, revision: 2 });
+    if (step === 4) expect(result).toMatchObject({ error: "AliceAccessDeniedError" });
+    if (step === 5) {
+      expect(result).toMatchObject({ revision: 1 });
+      return reply("I added the review and created Next steps.");
+    }
+    const [toolName, args] = actions[step]!;
+    return Stream.make<ReadonlyArray<AliceModelStreamEvent>>(
+      started,
+      {
+        type: "toolCallCompleted",
+        toolCallId: `named-${step++}`,
+        index: 0,
+        toolName,
+        arguments: args,
+      },
+      { type: "completed", finishReason: "tool_calls" },
+    );
+  });
+  return Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    yield* registerOwner();
+    yield* service.mutateNotes(owner, {
+      commandId: CommandId.make("named-note-seed"),
+      mutations: [
+        { action: "create", objectId, title: "Field Plan" },
+        { action: "create", objectId: duplicates[0]!, title: "Draft" },
+        { action: "create", objectId: duplicates[1]!, title: "Draft" },
+      ],
+    });
+    yield* service.createConversation(owner, {
+      ...createInput,
+      initialMessage: {
+        content:
+          'Append "Reviewed." to Field Plan, update Draft and create a new note called Next steps.',
+        runRequest: { materials: [] },
+      },
+    });
+    yield* runtime.drain("foreground");
+    const found = yield* service.findNotePages(owner, { query: "Next steps" });
+    expect(found.pages).toMatchObject([{ title: "Next steps", revision: 1 }]);
+    const updated = yield* service.exportNoteMarkdown(owner, { objectId });
+    assert.include(updated.markdown, "Reviewed.");
+    assert.equal((yield* service.getNote(owner, { objectId: duplicates[0]! })).page.revision, 1);
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
+
+it.effect("uses owner Notes tools without a Notes client or conversation", () =>
+  Effect.gen(function* () {
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    const authenticator = yield* McpHttpServer.McpClientAuthenticator;
+    const authenticate = (token: string) =>
+      authenticator.authenticate(
+        HttpServerRequest.fromWeb(
+          new Request("http://localhost/mcp", {
+            headers: { authorization: `Bearer ${token}` },
+          }),
+        ),
+      );
+    const bearer = yield* auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+    const ownerScope = yield* authenticate(bearer.token);
+    assert.equal(ownerScope?.aliceOwner?.sessionId, bearer.sessionId);
+    assert.ok(ownerScope);
+    const guest = yield* auth.issueSession({ scopes: [AuthOrchestrationReadScope] });
+    assert.isUndefined(yield* authenticate(guest.token));
+    const external = yield* auth.issueMcpClientSession({
+      label: "Outside agent",
+      access: "full-access",
+      peerLink: false,
+      client: { deviceType: "bot" },
+    });
+    const externalScope = yield* authenticate(external.token);
+    assert.ok(externalScope?.client);
+    assert.isUndefined(externalScope.aliceOwner);
+    const mcp = yield* McpServer.McpServer;
+    assert.sameMembers(
+      mcp.tools.map(({ tool }) => tool.name),
+      [
+        "t3_notes_find_pages",
+        "t3_notes_export_markdown",
+        "t3_notes_create_page",
+        "t3_notes_create_block",
+        "t3_notes_import_markdown",
+      ],
+    );
+    const client = McpSchema.McpServerClient.of({
+      clientId: 1,
+      protocolVersion: "2025-06-18",
+      clientCapabilities: {},
+      clientInfo: { name: "test", version: "1" },
+      initializePayload: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      },
+      getClient: Effect.die("unused"),
+    });
+    const call = (name: string, args: Record<string, unknown>, scope = ownerScope) =>
+      mcp
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.provideService(McpInvocationContext, scope),
+        );
+    const objectId = "mcp-page";
+    const created = yield* call("t3_notes_create_page", {
+      commandId: "mcp-create",
+      objectId,
+      title: "MCP Notes",
+    });
+    assert.notEqual(created.isError, true);
+    const denied = yield* call("t3_notes_find_pages", {}, externalScope);
+    assert.isTrue(denied.isError);
+    const peerDenied = yield* call(
+      "t3_notes_export_markdown",
+      { objectId },
+      { ...ownerScope, aliceOwner: { ...ownerScope.aliceOwner!, peerLink: true } },
+    );
+    assert.isTrue(peerDenied.isError);
+    const appended = yield* call("t3_notes_import_markdown", {
+      objectId,
+      commandId: "mcp-append",
+      expectedRevision: 1,
+      markdown: "# Headless",
+    });
+    assert.notEqual(appended.isError, true);
+    const found = yield* call("t3_notes_find_pages", { query: "MCP" });
+    expect(found.structuredContent).toMatchObject({ pages: [{ objectId, revision: 2 }] });
+    const read = yield* call("t3_notes_export_markdown", { objectId });
+    assert.include(read.structuredContent, { objectId, revision: 2 });
+    const exported = yield* decodeMarkdownExport(read.structuredContent);
+    assert.include(exported.markdown, "# Headless");
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerAliceNotesToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(McpOAuth.layerMcpClientAuthenticator),
+        Layer.provideMerge(
+          EnvironmentAuth.layer.pipe(
+            Layer.provide(ManagedPolicy.layerTest()),
+            Layer.provide(ServerSecretStore.layer),
+          ),
+        ),
+        Layer.provideMerge(aliceLayer),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "alice-notes-mcp-" })),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, identity)),
+      ),
+    ),
+  ),
+);
+
+it.effect("round trips structured Notes through committed append-only operations", () =>
+  Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    yield* registerOwner();
+    const objectId = AliceWorkObjectId.make("notes-round-trip");
+    const create = { commandId: CommandId.make("round-trip-create"), objectId, title: "现场记录" };
+    const first = yield* service.createNotePage(owner, create);
+    assert.deepEqual(yield* service.createNotePage(owner, create), first);
+    assert.deepEqual(
+      (yield* service.findNotePages(owner, { query: "记录" })).pages.map(
+        ({ objectId }) => objectId,
+      ),
+      [objectId],
+    );
+    assert.equal((yield* service.findNotePages(owner, { query: "%_" })).pages.length, 0);
+    for (const caller of [
+      undefined,
+      { ...owner, scopes: [AuthOrchestrationReadScope] },
+      { ...owner, peerLink: true as const },
+      { ...owner, subject: "mcp-client" },
+    ]) {
+      assert.equal(
+        (yield* service.findNotePages(caller, {}).pipe(Effect.flip))._tag,
+        "AliceAccessDeniedError",
+      );
+      const deniedWrite = yield* service
+        .createNoteBlock(caller, {
+          objectId,
+          expectedRevision: AliceRevision.make(1),
+          commandId: CommandId.make("denied-note-write"),
+          text: "Unauthorized update",
+        })
+        .pipe(Effect.flip);
+      assert.equal(deniedWrite._tag, "AliceAccessDeniedError");
+    }
+    const original = yield* service.getNote(owner, { objectId });
+    const markdown = [
+      "# 中文标题",
+      "- 父项",
+      "  - [x] 子任务",
+      "```ts",
+      "const 測試 = true;",
+      "```",
+      "| 列 | 值 |",
+      "| --- | --- |",
+      "| 一 | 二 |",
+      "[链接](https://example.com) [[page:notes-round-trip|现场记录]] [[date:2026-11-18]]",
+      "![图](https://example.com/photo.png)",
+    ].join("\n");
+    const append = {
+      commandId: CommandId.make("round-trip-import"),
+      objectId,
+      expectedRevision: AliceRevision.make(1),
+      markdown,
+    };
+    const imported = yield* service.importNoteMarkdown(owner, append);
+    assert.deepEqual(yield* service.importNoteMarkdown(owner, append), imported);
+    const mismatched = yield* service
+      .importNoteMarkdown(owner, {
+        ...append,
+        markdown: "Different text with the same command ID",
+      })
+      .pipe(Effect.flip);
+    assert.equal(mismatched._tag, "AliceCommandConflictError");
+    const stale = yield* service
+      .importNoteMarkdown(owner, { ...append, commandId: CommandId.make("stale") })
+      .pipe(Effect.flip);
+    assert.include(stale, {
+      _tag: "AliceRevisionConflictError",
+      actualRevision: AliceRevision.make(2),
+    });
+    const current = yield* service.getNote(owner, { objectId });
+    assert.deepEqual(
+      current.blocks.find(({ id }) => id === original.blocks[0]?.id),
+      original.blocks[0],
+    );
+    const blocks = current.blocks.flatMap(({ data }) => (data ? [data] : []));
+    assert.includeMembers(
+      blocks.map(({ kind }) => kind),
+      ["heading1", "bullet", "todo", "code", "table"],
+    );
+    assert.include(
+      blocks.find(({ kind }) => kind === "todo"),
+      {
+        checked: true,
+        parent_id: blocks.find(({ kind }) => kind === "bullet")!.id,
+      },
+    );
+    const heading = blocks.find(({ kind }) => kind === "heading1")!;
+    const added = yield* service.createNoteBlock(owner, {
+      commandId: CommandId.make("round-trip-block"),
+      objectId,
+      expectedRevision: AliceRevision.make(2),
+      afterBlockId: heading.id,
+      kind: "text",
+      text: "插入",
+    });
+    const selected = yield* service.exportNoteMarkdown(owner, {
+      objectId,
+      blockIds: [heading.id, added.createdBlockIds![0]!],
+      expectedRevision: AliceRevision.make(3),
+    });
+    assert.equal(selected.markdown, "# 中文标题\n插入");
+    const exported = yield* service.exportNoteMarkdown(owner, { objectId, limitBytes: 64 });
+    assert.isAtMost(new TextEncoder().encode(exported.markdown).length, 64);
+    assert.isNotNull(exported.nextCursor);
+    let cursor: AliceExportNoteMarkdownResult["nextCursor"] = exported.nextCursor;
+    let full = exported.markdown;
+    while (cursor) {
+      const next: AliceExportNoteMarkdownResult = yield* service.exportNoteMarkdown(owner, {
+        objectId,
+        cursor,
+        limitBytes: 64,
+      });
+      full += next.markdown;
+      cursor = next.nextCursor;
+    }
+    for (const fragment of [
+      "# 中文标题",
+      "- [x] 子任务",
+      "```ts",
+      "| 列 | 值 |",
+      "[链接](https://example.com)",
+      "[[page:notes-round-trip",
+      "[[date:2026-11-18]]",
+      "![图](https://example.com/photo.png)",
+    ]) {
+      assert.include(full, fragment);
+    }
+    const invalid = yield* service
+      .importNoteMarkdown(owner, {
+        ...append,
+        commandId: CommandId.make("round-trip-invalid"),
+        expectedRevision: AliceRevision.make(3),
+        markdown: "界".repeat(16_385),
+      })
+      .pipe(Effect.flip);
+    assert.include(invalid, { _tag: "AliceNoteError", reason: "invalidChange" });
+    assert.equal((yield* service.getNote(owner, { objectId })).page.revision, 3);
+    const blockedId = yield* service
+      .createNoteBlock(owner, {
+        commandId: CommandId.make("round-trip-reserved-id"),
+        objectId,
+        expectedRevision: AliceRevision.make(3),
+        afterBlockId: "__proto__",
+        text: "Invalid anchor",
+      })
+      .pipe(Effect.flip);
+    assert.include(blockedId, { _tag: "AliceNoteError", reason: "invalidChange" });
+    const bullet = blocks.find(({ kind }) => kind === "bullet")!;
+    const child = yield* service.createNoteBlock(owner, {
+      commandId: CommandId.make("round-trip-child"),
+      objectId,
+      expectedRevision: AliceRevision.make(3),
+      parentBlockId: bullet.id,
+      kind: "bullet",
+      text: "另一个子项",
+    });
+    const changed = yield* service.getNote(owner, {
+      objectId,
+      sinceRevision: AliceRevision.make(3),
+    });
+    expect(changed.blocks).toMatchObject([
+      {
+        id: child.createdBlockIds?.[0],
+        data: { kind: "bullet", parent_id: bullet.id },
+      },
+    ]);
+    const copyId = AliceWorkObjectId.make("round-trip-copy");
+    yield* service.createNotePage(owner, {
+      ...create,
+      commandId: CommandId.make("round-trip-copy"),
+      objectId: copyId,
+    });
+    yield* service.importNoteMarkdown(owner, {
+      ...append,
+      commandId: CommandId.make("round-trip-copy-import"),
+      objectId: copyId,
+      markdown: full,
+    });
+    const copy = yield* service.getNote(owner, { objectId: copyId });
+    const copied = copy.blocks.flatMap(({ data }) => (data ? [data] : []));
+    expect(copied.find(({ kind }) => kind === "todo")).toMatchObject({
+      checked: true,
+      parent_id: copied.find(({ kind }) => kind === "bullet")?.id,
+    });
+    assert.includeMembers(
+      copied.map(({ kind }) => kind),
+      ["heading1", "code", "table"],
+    );
+    expect(copied.flatMap(({ content }) => content)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ marks: { link: "https://example.com" }, text: "链接" }),
+        expect.objectContaining({ mention: { kind: "page", page_id: objectId } }),
+        expect.objectContaining({ mention: { kind: "date", date: "2026-11-18" } }),
+      ]),
+    );
+  }).pipe(Effect.provide(memoryLayer)),
+);
+
+it.effect("reports Markdown losses and rolls back an import whose history cannot be saved", () =>
+  Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const sql = yield* SqlClient.SqlClient;
+    yield* registerOwner();
+    const source = AliceWorkObjectId.make("lossy-source");
+    const target = AliceWorkObjectId.make("lossy-target");
+    yield* service.mutateNotes(owner, {
+      commandId: CommandId.make("lossy-seed"),
+      mutations: [
+        {
+          action: "create",
+          objectId: source,
+          title: "Database",
+          fields: { kind: "database" },
+          blocks: [
+            {
+              action: "put",
+              block: { id: "media", kind: "file", parent_id: null, order: 10, content: [] },
+            },
+            {
+              action: "put",
+              block: {
+                id: "group",
+                kind: "group",
+                parent_id: null,
+                order: 20,
+                content: [],
+                name: "Grouped",
+              },
+            },
+            {
+              action: "put",
+              block: {
+                id: "nested",
+                kind: "text",
+                parent_id: "group",
+                order: 10,
+                content: [{ text: "Child" }],
+              },
+            },
+            {
+              action: "put",
+              block: { id: "future", kind: "text", parent_id: null, order: 30, content: [] },
+            },
+          ],
+        },
+        { action: "create", objectId: target, title: "Import target" },
+      ],
+    });
+    yield* sql`UPDATE alice_note_blocks SET block_json=json_set(block_json, '$.kind', 'future')
+      WHERE object_id=${source} AND block_id='future'`;
+    const exported = yield* service.exportNoteMarkdown(owner, { objectId: source });
+    assert.sameMembers(
+      exported.losses.map(({ reason }) => reason),
+      ["database", "group", "file", "unsupported_block"],
+    );
+    const command = {
+      commandId: CommandId.make("lossy-import"),
+      objectId: target,
+      expectedRevision: AliceRevision.make(1),
+      markdown: exported.markdown,
+    };
+    yield* sql`CREATE TRIGGER fail_note_import BEFORE INSERT ON alice_note_history
+      WHEN NEW.revision = 2 BEGIN SELECT RAISE(ABORT, 'history unavailable'); END`;
+    const failed = yield* service.importNoteMarkdown(owner, command).pipe(Effect.flip);
+    assert.include(failed, { _tag: "AliceNoteError", reason: "saveFailed" });
+    assert.equal((yield* service.getNote(owner, { objectId: target })).page.revision, 1);
+    yield* sql`DROP TRIGGER fail_note_import`;
+    const imported = yield* service.importNoteMarkdown(owner, command);
+    assert.equal(imported.changes[0]?.revision, 2);
+    const restored = yield* service.exportNoteMarkdown(owner, { objectId: target });
+    for (const reason of ["database", "group", "file", "unsupported_block"]) {
+      assert.include(restored.markdown, `[Notes export loss: ${reason}`);
+    }
+    assert.include(restored.markdown, "Child");
+  }).pipe(Effect.provide(aliceLayer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)))),
+);
 
 it.effect("commits bounded note edits and history across database reopen", () =>
   Effect.gen(function* () {

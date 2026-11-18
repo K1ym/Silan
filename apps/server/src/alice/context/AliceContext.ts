@@ -1,3 +1,4 @@
+import type { AlicePinnedNoteReference } from "@t3tools/contracts/alice/domain";
 import type {
   AliceConversation,
   AliceMatter,
@@ -100,9 +101,16 @@ function matterContext({ id, revision, title, summary, openQuestion, source }: A
   return { matterId: id, revision, title, summary, openQuestion, source };
 }
 
+type NoteReferenceContext = AlicePinnedNoteReference & {
+  readonly title?: string;
+  readonly excerpt?: string;
+  readonly unavailableAtRevision?: true;
+};
+
 function dynamicMessage(context: {
   readonly conversation: ConversationContext | undefined;
   readonly attachedTextSnapshots: ReadonlyArray<MaterialMetadata>;
+  readonly noteReference?: NoteReferenceContext | undefined;
   readonly recalledUnderstanding?: ReadonlyArray<AliceRecall> | undefined;
   readonly recalledMemories?: ReadonlyArray<MemoryRecall> | undefined;
   readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
@@ -142,6 +150,7 @@ export function compileAliceContext(options: {
   readonly workingDefaults?: ReadonlyArray<AliceWorkingDefault>;
   readonly conversation?: ConversationContext;
   readonly materials: ReadonlyArray<MaterialMetadata>;
+  readonly noteReference?: NoteReferenceContext;
   readonly tools: ReadonlyArray<AliceModelToolDefinition>;
   readonly checkpoint: AliceCheckpoint | undefined;
   readonly recent: ReadonlyArray<AliceContextTurn>;
@@ -167,6 +176,7 @@ export function compileAliceContext(options: {
     dynamicMessage({
       conversation: options.conversation,
       attachedTextSnapshots: options.materials,
+      noteReference: options.noteReference,
       recalledUnderstanding: recalled,
       recalledMemories: memories,
       activeMatters: matters.length ? matters : undefined,
@@ -280,7 +290,7 @@ export function compileAliceContext(options: {
   }
   if (anchors.length > 0) prefix.push(anchorMessage(anchors));
 
-  let history: ReadonlyArray<AliceModelMessage> = [];
+  const history: AliceModelMessage[] = [];
   const baseSize = estimate([]);
   let estimatedInput = baseSize;
   const candidates = options.recent.filter(
@@ -292,13 +302,12 @@ export function compileAliceContext(options: {
     const size = estimatedInput + estimateAliceExchange(messages);
     compact ||= size - exchangeSize >= base * 0.75;
     if (size > budget) {
-      if (history.length === 0) {
-        history = latestRawTurn(turn, budget, estimate);
-        estimatedInput = estimate(history);
-      }
+      const excerpt = latestRawTurn(turn, budget, (older) => estimate([...older, ...history]));
+      history.unshift(...excerpt);
+      estimatedInput = estimate(history);
       break;
     }
-    history = [...messages, ...history];
+    history.unshift(...messages);
     estimatedInput = size;
   }
 

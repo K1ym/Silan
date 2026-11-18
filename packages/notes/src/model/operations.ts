@@ -430,11 +430,15 @@ export function createBlock(model: Model, input: CreateBlockInput) {
   return { page_id: page.id, block_id: id };
 }
 
-export function importMarkdown(model: Model, input: ImportMarkdownInput) {
+export function importMarkdown(
+  model: Model,
+  input: ImportMarkdownInput,
+  options?: { preserveBlank?: boolean },
+) {
   const page = documentPage(model, input.page_id);
   const { tree } = composed(model, page);
   const fragment = markdownToBlockTree(input.markdown, () => createId("block"));
   if (!Object.keys(fragment.by_id).length) refuse("bad_request", "markdown holds nothing to add.");
-  writeTree(model, page, { mutations: appendFragment(tree, fragment) });
+  writeTree(model, page, { mutations: appendFragment(tree, fragment, options) });
   return { page_id: page.id, block_ids: orderedBlocks(fragment).map((block) => block.id) };
 }

@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import type { AliceOwner } from "../foundation/AliceStore.ts";
 
@@ -65,14 +66,14 @@ export class AliceWorkObjects extends Context.Service<
       id: AliceWorkObjectId,
       actor: AliceNoteActor,
       now: string,
-    ) => Effect.Effect<AliceWorkObject, AliceNoteError>;
+    ) => Effect.Effect<AliceWorkObject, AliceNoteError | SqlError.SqlError>;
     readonly revise: (
       object: AliceWorkObject,
       lifecycle: Lifecycle,
       readOnly: boolean,
       actor: AliceNoteActor,
       now: string,
-    ) => Effect.Effect<AliceRevision>;
+    ) => Effect.Effect<AliceRevision, SqlError.SqlError>;
   }
 >()("t3/alice/workspace/AliceWorkObjects") {}
 
@@ -130,7 +131,7 @@ const make = Effect.gen(function* () {
         ${now}, ${now}, ${actor}, ${actor}, 0)
       ON CONFLICT (environment_id, owner_scope, object_id) DO NOTHING
       RETURNING ${columns}
-    `.pipe(Effect.orDie);
+    `;
     if (!row) return yield* new AliceNoteError({ objectId: id, reason: "exists" });
     return asWorkObject(owner, row, "active");
   });
@@ -150,7 +151,7 @@ const make = Effect.gen(function* () {
         has_other_actor = (has_other_actor OR created_actor <> ${actor})
       WHERE environment_id = ${object.environmentId} AND owner_scope = ${object.ownerScope}
         AND object_id = ${object.id}
-    `.pipe(Effect.orDie);
+    `;
     return revision;
   });
 

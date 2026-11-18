@@ -1,5 +1,13 @@
-import { type AliceRevision, type AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
+import { type AliceRevision, AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
 import {
+  AliceCreateNoteBlockInput,
+  AliceCreateNotePageInput,
+  AliceExportNoteMarkdownInput,
+  type AliceExportNoteMarkdownResult,
+  AliceFindNotePagesInput,
+  type AliceFindNotePagesResult,
+  AliceImportNoteMarkdownInput,
+  type AliceObjectRef,
   type AliceGetNoteHistoryInput,
   type AliceGetNoteHistoryResult,
   type AliceGetNoteInput,
@@ -26,7 +34,14 @@ import {
   AliceRevisionConflictError,
 } from "@t3tools/contracts/alice/protocol";
 import { newPage, normalizeBlockTree } from "@t3tools/notes/core/block-tree";
-import type { BlockMutation, HistoryPart, NotePage } from "@t3tools/notes/core/types";
+import type { Block, BlockMutation, HistoryPart, NotePage } from "@t3tools/notes/core/types";
+import {
+  createBlock as createModelBlock,
+  exportMarkdown as exportModelMarkdown,
+  importMarkdown as importModelMarkdown,
+  type Model,
+} from "@t3tools/notes/model/operations";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import { applyMutations, emptyWorkspace } from "@t3tools/notes/core/workspace-state";
 import {
   blockWrites,
@@ -41,7 +56,9 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as AliceStore from "../foundation/AliceStore.ts";
 import * as AliceWorkObjects from "./AliceWorkObjects.ts";
@@ -63,6 +80,16 @@ type Change = AliceMutateNotesResult["changes"][number];
 const json = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeSync(json);
 const decodeJson = Schema.decodeSync(json);
+const strict = { onExcessProperty: "error" } as const;
+const decodeFind = Schema.decodeUnknownResult(AliceFindNotePagesInput, strict);
+const decodeExport = Schema.decodeUnknownResult(AliceExportNoteMarkdownInput, strict);
+const decodeCreatePage = Schema.decodeUnknownResult(AliceCreateNotePageInput, strict);
+const decodeCreateBlock = Schema.decodeUnknownResult(AliceCreateNoteBlockInput, strict);
+const decodeImport = Schema.decodeUnknownResult(AliceImportNoteMarkdownInput, strict);
+const maxPageBlocks = 1024;
+const lossLimit = 16;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const validMutation = Schema.is(AliceMutateNotesInput);
 const validBlock = Schema.is(AliceNoteBlockData);
 const pageFields = Object.keys(AliceNotePageFields.fields) as Array<keyof AliceNotePageFields>;
@@ -118,9 +145,31 @@ function checkRevision(
     : Effect.fail(new AliceRevisionConflictError({ objectId, expectedRevision, actualRevision }));
 }
 
+type Authorize = Effect.Effect<AliceStore.AliceOwner, AliceAccessDeniedError>;
+type NoteWrite<Input> = (
+  authorize: Authorize,
+  input: Input,
+  actor: AliceNoteActor,
+) => Effect.Effect<AliceStore.Committed<AliceMutateNotesResult>, AliceNoteMutationError>;
+
 export class AliceNotes extends Context.Service<
   AliceNotes,
   {
+    readonly findPages: (
+      authorize: Authorize,
+      input: AliceFindNotePagesInput,
+    ) => Effect.Effect<AliceFindNotePagesResult, AliceNoteReadError>;
+    readonly exportMarkdown: (
+      authorize: Authorize,
+      input: AliceExportNoteMarkdownInput,
+    ) => Effect.Effect<AliceExportNoteMarkdownResult, AliceNoteReadError>;
+    readonly pinReference: (
+      owner: AliceStore.AliceOwner,
+      reference: AliceObjectRef,
+    ) => Effect.Effect<AliceRevision | undefined>;
+    readonly createPage: NoteWrite<AliceCreateNotePageInput>;
+    readonly createBlock: NoteWrite<AliceCreateNoteBlockInput>;
+    readonly importMarkdown: NoteWrite<AliceImportNoteMarkdownInput>;
     readonly list: Read<AliceListNotesInput, AliceListNotesResult>;
     readonly get: Read<AliceGetNoteInput, AliceGetNoteResult>;
     readonly listHistory: Read<AliceListNoteHistoryInput, AliceListNoteHistoryResult>;
@@ -152,6 +201,157 @@ const make = Effect.gen(function* () {
     if (!row) return yield* Effect.die(new Error("Alice work object is missing its note page."));
     return decodeJson(row.json) as StoredPage;
   });
+
+  const findPages = Effect.fn("AliceNotes.findPages")(function* (
+    authorize: Authorize,
+    input: AliceFindNotePagesInput,
+  ) {
+    const owner = yield* authorize;
+    const decoded = decodeFind(input);
+    if (Result.isFailure(decoded))
+      return yield* new AliceNoteError({
+        objectId: input.after ?? AliceWorkObjectId.make("notes"),
+        reason: "invalidChange",
+      });
+    const { query, after, limit = 16 } = decoded.success;
+    const rows = yield* sql<AliceFindNotePagesResult["pages"][number]>`
+      SELECT p.object_id AS objectId, o.revision, json_extract(p.page_json, '$.title') AS title
+      FROM alice_note_pages p JOIN alice_work_objects o USING (environment_id, owner_scope, object_id)
+      WHERE p.environment_id = ${owner.environmentId} AND p.owner_scope = ${owner.ownerScope}
+        AND o.lifecycle = 'active' AND p.object_id > ${after ?? ""}
+        ${query?.trim() ? sql`AND instr(lower(json_extract(p.page_json, '$.title')), lower(${query.trim()})) > 0` : sql``}
+      ORDER BY p.object_id LIMIT ${limit + 1}
+    `.pipe(Effect.orDie);
+    const pages = rows.slice(0, limit);
+    return { pages, nextCursor: rows.length > limit ? pages.at(-1)!.objectId : null };
+  }, store.readSnapshot);
+
+  const readBlocks = Effect.fn("AliceNotes.readBlocks")(function* (
+    owner: AliceStore.AliceOwner,
+    id: AliceWorkObjectId,
+    blockIds?: ReadonlyArray<string>,
+  ) {
+    const rows = yield* (
+      blockIds
+        ? sql<{ json: string }>`
+          WITH RECURSIVE selected(id) AS (
+            SELECT block_id FROM alice_note_blocks WHERE ${target(owner, id)}
+              AND block_json IS NOT NULL AND block_id IN ${sql.in(blockIds)}
+            UNION
+            SELECT block_id FROM alice_note_blocks JOIN selected ON parent_id = selected.id
+            WHERE ${target(owner, id)} AND block_json IS NOT NULL
+            LIMIT ${maxPageBlocks + 1}
+          )
+          SELECT block_json AS json FROM alice_note_blocks WHERE ${target(owner, id)}
+            AND block_id IN (SELECT id FROM selected)
+        `
+        : sql<{ json: string }>`
+          SELECT block_json AS json FROM alice_note_blocks WHERE ${target(owner, id)}
+            AND block_json IS NOT NULL LIMIT ${maxPageBlocks + 1}
+        `
+    ).pipe(Effect.orDie);
+    if (rows.length > maxPageBlocks)
+      return yield* new AliceNoteError({ objectId: id, reason: "pageTooLarge" });
+    const blocks = new Map(
+      rows.map(({ json }) => {
+        const block = decodeJson(json) as Block;
+        return [block.id, block] as const;
+      }),
+    );
+    if (blockIds?.some((blockId) => !blocks.has(blockId)))
+      return yield* new AliceNoteError({ objectId: id, reason: "notFound" });
+    return {
+      by_id: Object.fromEntries(
+        Array.from(blocks, ([blockId, block]) => [
+          blockId,
+          block.parent_id && !blocks.has(block.parent_id) ? { ...block, parent_id: null } : block,
+        ]),
+      ),
+    };
+  });
+
+  const pinReference = Effect.fn("AliceNotes.pinReference")(
+    function* (owner: AliceStore.AliceOwner, { objectId, blockIds }: AliceObjectRef) {
+      const object = yield* objects.read(owner, objectId);
+      if (object.lifecycle !== "active") return undefined;
+      if (blockIds) {
+        const rows = yield* sql`
+        SELECT block_id FROM alice_note_blocks WHERE ${target(owner, objectId)}
+          AND block_json IS NOT NULL AND block_id IN ${sql.in(blockIds)}
+      `.pipe(Effect.orDie);
+        if (rows.length !== blockIds.length) return undefined;
+      }
+      return object.revision;
+    },
+    Effect.catchTags({ AliceNoteError: () => Effect.undefined }),
+  );
+
+  const exportMarkdown = Effect.fn("AliceNotes.exportMarkdown")(function* (
+    authorize: Authorize,
+    input: AliceExportNoteMarkdownInput,
+  ) {
+    const owner = yield* authorize;
+    const decoded = decodeExport(input);
+    if (Result.isFailure(decoded))
+      return yield* new AliceNoteError({ objectId: input.objectId, reason: "invalidCursor" });
+    const { objectId, expectedRevision, cursor, limitBytes = 4096 } = decoded.success;
+    const blockIds = decoded.success.blockIds ?? cursor?.blockIds;
+    if (
+      cursor &&
+      (cursor.objectId !== objectId ||
+        stableStringify(cursor.blockIds ?? []) !== stableStringify(blockIds ?? []))
+    )
+      return yield* new AliceNoteError({ objectId, reason: "invalidCursor" });
+    const object = yield* objects.read(owner, objectId);
+    if (expectedRevision) yield* checkRevision(objectId, expectedRevision, object.revision);
+    if (cursor) yield* checkRevision(objectId, cursor.revision, object.revision);
+    const page = {
+      ...(yield* readPage(owner, objectId)),
+      block_tree: yield* readBlocks(owner, objectId, blockIds),
+    };
+    const rendered = exportModelMarkdown(
+      {
+        state: pageState(page),
+        author: { id: owner.principalId, name: owner.principalId, now: object.updatedAt },
+        selectedPageId: objectId,
+        canEdit: () => false,
+        commit: () => {},
+      },
+      { page_id: objectId },
+    );
+    const losses = (rendered.losses ?? []).map((loss) => ({
+      ...("block_id" in loss ? { blockId: loss.block_id } : {}),
+      reason: loss.reason,
+    }));
+    const markers = losses.map(
+      ({ blockId, reason }) => `[Notes export loss: ${reason}${blockId ? ` (${blockId})` : ""}]`,
+    );
+    const body = encoder.encode([rendered.markdown, ...markers].filter(Boolean).join("\n"));
+    const offset = cursor?.offset ?? 0;
+    const lossOffset = cursor?.lossOffset ?? 0;
+    if (offset > body.length || lossOffset > losses.length || (body[offset]! & 0xc0) === 0x80)
+      return yield* new AliceNoteError({ objectId, reason: "invalidCursor" });
+    let end = Math.min(offset + limitBytes, body.length);
+    while ((body[end]! & 0xc0) === 0x80) end--;
+    const nextLoss = Math.min(lossOffset + lossLimit, losses.length);
+    return {
+      objectId,
+      title: page.title,
+      revision: object.revision,
+      markdown: decoder.decode(body.subarray(offset, end)),
+      losses: losses.slice(lossOffset, nextLoss),
+      nextCursor:
+        end < body.length || nextLoss < losses.length
+          ? {
+              objectId,
+              ...(blockIds ? { blockIds } : {}),
+              revision: object.revision,
+              offset: end,
+              lossOffset: nextLoss,
+            }
+          : null,
+    };
+  }, store.readSnapshot);
 
   const list = Effect.fn("AliceNotes.list")(function* (
     caller: AliceStore.AliceCaller,
@@ -299,7 +499,7 @@ const make = Effect.gen(function* () {
         })),
       )}
     `;
-  }, Effect.orDie);
+  });
 
   const writeBlocks = Effect.fn("AliceNotes.writeBlocks")(function* (
     owner: AliceStore.AliceOwner,
@@ -328,7 +528,7 @@ const make = Effect.gen(function* () {
         ON CONFLICT (environment_id, owner_scope, object_id, block_id) DO UPDATE
         SET revision = excluded.revision, parent_id = excluded.parent_id,
           block_json = excluded.block_json, updated_actor = excluded.updated_actor
-      `.pipe(Effect.orDie);
+      `;
 
       // Walk only ancestors of changed blocks. UNION terminates a cycle without walking the full body.
       const aimed = blocks.map((block) => block.id);
@@ -344,7 +544,7 @@ const make = Effect.gen(function* () {
         )
         SELECT origin FROM ancestors GROUP BY origin HAVING COUNT(*) FILTER (WHERE parent IS NULL) = 0
         LIMIT 1
-      `.pipe(Effect.orDie);
+      `;
       if (invalid) return yield* new AliceNoteError({ objectId: id, reason: "invalidChange" });
     }
     if (removedBlockIds.length) {
@@ -353,12 +553,12 @@ const make = Effect.gen(function* () {
           block_json = NULL, updated_actor = ${actor}
         WHERE ${target(owner, id)} AND block_json IS NOT NULL AND block_id IN ${sql.in(removedBlockIds)}
         RETURNING block_id
-      `.pipe(Effect.orDie);
+      `;
       const [orphan] = yield* sql`
         SELECT 1 FROM alice_note_blocks
         WHERE ${target(owner, id)} AND block_json IS NOT NULL AND parent_id IN ${sql.in(removedBlockIds)}
         LIMIT 1
-      `.pipe(Effect.orDie);
+      `;
       if (removed.length !== removedBlockIds.length || orphan) {
         return yield* new AliceNoteError({ objectId: id, reason: "invalidChange" });
       }
@@ -370,7 +570,7 @@ const make = Effect.gen(function* () {
     change: AliceNoteMutation,
     actor: AliceNoteActor,
     now: string,
-  ): Effect.fn.Return<Change, AliceNoteMutationError> {
+  ): Effect.fn.Return<Change, AliceNoteMutationError | SqlError.SqlError> {
     const { objectId: id, action } = change;
     const invalid = new AliceNoteError({ objectId: id, reason: "invalidChange" });
     const readOnlyError = new AliceNoteError({ objectId: id, reason: "readOnly" });
@@ -416,7 +616,7 @@ const make = Effect.gen(function* () {
       if (action === "permanentlyDelete") {
         if (actor !== "client") return yield* readOnlyError;
         revision = yield* objects.revise(current, "deleted", current.readOnly, actor, now);
-        yield* sql`DELETE FROM alice_note_pages WHERE ${target(owner, id)}`.pipe(Effect.orDie);
+        yield* sql`DELETE FROM alice_note_pages WHERE ${target(owner, id)}`;
         return { objectId: id, revision, lifecycle: null };
       }
       if (
@@ -478,7 +678,7 @@ const make = Effect.gen(function* () {
       INSERT INTO alice_note_pages (environment_id, owner_scope, object_id, page_json)
       VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${encodeJson(header)})
       ON CONFLICT (environment_id, owner_scope, object_id) DO UPDATE SET page_json = excluded.page_json
-    `.pipe(Effect.orDie);
+    `;
     yield* writeBlocks(owner, id, revision, actor, version.snapshot, removedBlockIds);
     // These versions contain changed blocks only. The history entry records deletions alongside them.
     yield* writeHistory(owner, id, version, {
@@ -503,20 +703,191 @@ const make = Effect.gen(function* () {
     ) {
       return yield* new AliceNoteError({ objectId: first.objectId, reason: "invalidChange" });
     }
-    return yield* store.commitNotes(authorize, input, actor, (owner, now) =>
-      Effect.gen(function* () {
-        const changes = yield* Effect.forEach(input.mutations, (change) =>
-          mutateObject(owner, change, actor, now),
-        );
-        const scopeContextEpoch = yield* changes.some(({ lifecycle }) => lifecycle === null)
-          ? store.advanceEpoch(owner, now)
-          : store.readEpoch(owner);
-        return { changes, scopeContextEpoch };
-      }),
+    return yield* store.commitNotes(
+      authorize,
+      {
+        commandId: input.commandId,
+        objectId: first.objectId,
+        fingerprint: [stableStringify(input.mutations)],
+      },
+      actor,
+      (owner, now) =>
+        Effect.gen(function* () {
+          const changes = yield* Effect.forEach(input.mutations, (change) =>
+            mutateObject(owner, change, actor, now),
+          );
+          const scopeContextEpoch = yield* changes.some(({ lifecycle }) => lifecycle === null)
+            ? store.advanceEpoch(owner, now)
+            : store.readEpoch(owner);
+          return { changes, scopeContextEpoch };
+        }),
     );
   });
 
-  return AliceNotes.of({ list, get, listHistory, getHistory, mutate });
+  const createPage = Effect.fn("AliceNotes.createPage")(function* (
+    authorize: Authorize,
+    input: AliceCreateNotePageInput,
+    actor: AliceNoteActor,
+  ) {
+    const decoded = decodeCreatePage(input);
+    if (Result.isFailure(decoded)) {
+      yield* authorize;
+      return yield* new AliceNoteError({ objectId: input.objectId, reason: "invalidChange" });
+    }
+    const { commandId, objectId, title } = decoded.success;
+    return yield* store.commitNotes(
+      authorize,
+      { commandId, objectId, fingerprint: ["createPage", objectId, title] },
+      actor,
+      (owner, now) =>
+        Effect.gen(function* () {
+          const change = yield* mutateObject(
+            owner,
+            { action: "create", objectId, title },
+            actor,
+            now,
+          );
+          return { changes: [change], scopeContextEpoch: yield* store.readEpoch(owner) };
+        }),
+    );
+  });
+
+  const append = Effect.fn("AliceNotes.append")(function* (
+    authorize: Authorize,
+    input: AliceCreateNoteBlockInput | AliceImportNoteMarkdownInput,
+    actor: AliceNoteActor,
+  ) {
+    const decoded = "markdown" in input ? decodeImport(input) : decodeCreateBlock(input);
+    const invalid = new AliceNoteError({ objectId: input.objectId, reason: "invalidChange" });
+    if (decoded._tag === "Failure") {
+      yield* authorize;
+      return yield* invalid;
+    }
+    const { commandId, objectId, expectedRevision, ...payload } = decoded.success;
+    return yield* store.commitNotes(
+      authorize,
+      {
+        commandId,
+        objectId,
+        fingerprint: ["append", objectId, expectedRevision, stableStringify(payload)],
+      },
+      actor,
+      (owner, now) =>
+        Effect.gen(function* () {
+          const current = yield* objects.read(owner, objectId);
+          yield* checkRevision(objectId, expectedRevision, current.revision);
+          if (current.readOnly) return yield* new AliceNoteError({ objectId, reason: "readOnly" });
+          if (current.lifecycle !== "active") return yield* invalid;
+          const page = {
+            ...(yield* readPage(owner, objectId)),
+            block_tree: yield* readBlocks(owner, objectId),
+          };
+          const state = pageState(page);
+          const writes: Parameters<Model["commit"]>[0] = [];
+          const model: Model = {
+            state,
+            selectedPageId: objectId,
+            author: {
+              id: owner.principalId,
+              name: actor === "alice" ? "Alice" : owner.principalId,
+              now,
+            },
+            canEdit: (id) => id === objectId,
+            commit: (mutations) => {
+              writes.push(...mutations);
+            },
+          };
+          const result = yield* Effect.try({
+            try: () =>
+              "markdown" in payload
+                ? importModelMarkdown(
+                    model,
+                    { page_id: objectId, markdown: payload.markdown },
+                    { preserveBlank: true },
+                  )
+                : createModelBlock(model, {
+                    page_id: objectId,
+                    text: payload.text,
+                    ...(payload.kind === undefined ? {} : { kind: payload.kind }),
+                    ...(payload.parentBlockId === undefined
+                      ? {}
+                      : { parent_block_id: payload.parentBlockId }),
+                    ...(payload.afterBlockId === undefined
+                      ? {}
+                      : { after_id: payload.afterBlockId }),
+                  }),
+            catch: () => invalid,
+          });
+          const roots = new Set("block_id" in result ? [result.block_id] : result.block_ids);
+          const additions = writes.flatMap((write) => {
+            if (
+              write.type !== "set" ||
+              write.path.length !== 5 ||
+              write.path[0] !== "pages" ||
+              write.path[1] !== objectId ||
+              write.path[2] !== "block_tree" ||
+              write.path[3] !== "by_id"
+            )
+              return [];
+            return [write.value];
+          });
+          if (
+            additions.length === 0 ||
+            additions.length > 32 ||
+            !additions.every(validBlock) ||
+            additions.some(({ id }) => Object.hasOwn(page.block_tree.by_id, id)) ||
+            !Array.from(roots).every((root) => additions.some(({ id }) => id === root))
+          )
+            return yield* invalid;
+          const ids = additions.map(({ id }) => id);
+          if (new Set(ids).size !== ids.length) return yield* invalid;
+          const [existing] = yield* sql`
+          SELECT block_id FROM alice_note_blocks WHERE ${target(owner, objectId)}
+            AND block_id IN ${sql.in(ids)} LIMIT 1
+        `;
+          if (existing) return yield* invalid;
+          const change = yield* mutateObject(
+            owner,
+            {
+              action: "edit",
+              objectId,
+              expectedRevision,
+              blocks: additions.map((block) => ({ action: "put" as const, block })),
+            },
+            actor,
+            now,
+          );
+          return {
+            changes: [change],
+            createdBlockIds: ids,
+            scopeContextEpoch: yield* store.readEpoch(owner),
+          };
+        }),
+    );
+  });
+
+  const createBlock = Effect.fn("AliceNotes.createBlock")(
+    (authorize: Authorize, input: AliceCreateNoteBlockInput, actor: AliceNoteActor) =>
+      append(authorize, input, actor),
+  );
+  const importMarkdown = Effect.fn("AliceNotes.importMarkdown")(
+    (authorize: Authorize, input: AliceImportNoteMarkdownInput, actor: AliceNoteActor) =>
+      append(authorize, input, actor),
+  );
+
+  return AliceNotes.of({
+    list,
+    get,
+    listHistory,
+    getHistory,
+    mutate,
+    findPages,
+    exportMarkdown,
+    pinReference,
+    createPage,
+    createBlock,
+    importMarkdown,
+  });
 });
 
 export const layer = Layer.effect(AliceNotes, make);

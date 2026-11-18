@@ -82,6 +82,10 @@ const READERS: readonly Reader[] = [
     },
   },
   {
+    pattern: /!\[[^\]\n]*\]\(((?:[^\s()]|\([^\s()]*\))+)\)/g,
+    read: (match, marks) => [{ text: match[0], marks: { ...marks, code: true } }],
+  },
+  {
     pattern: /\[([^\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/g,
     read: (match, marks, mentions) =>
       isKeptLink(match[2]!)

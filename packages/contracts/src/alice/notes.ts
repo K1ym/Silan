@@ -9,6 +9,8 @@ import {
 } from "../baseSchemas.ts";
 import {
   AliceNoteChange,
+  AliceNoteBlockId,
+  AliceObjectRef,
   AliceNoteLifecycle,
   AlicePrincipalId,
   AliceRevision,
@@ -24,9 +26,8 @@ import {
   AliceRevisionConflictError,
 } from "./protocol.ts";
 
-export const AliceNoteBlockId = Schema.String.check(
-  Schema.isPattern(/^(?!(?:__proto__|prototype|constructor)$)[A-Za-z0-9_-]{1,96}$/u),
-);
+export { AliceNoteBlockId, AliceObjectRef } from "./domain.ts";
+
 const noteLimit = Schema.optionalKey(PositiveInt.check(Schema.isLessThanOrEqualTo(32)));
 const title = Schema.String.check(Schema.isMaxLength(512), Schema.makeFilter(isWellFormedUnicode));
 export const AliceNoteBlockData = Schema.StructWithRest(
@@ -92,18 +93,6 @@ export const AliceWorkObject = Schema.Struct({
   participants: Schema.Array(author),
 });
 export type AliceWorkObject = typeof AliceWorkObject.Type;
-
-export const AliceObjectRef = Schema.Struct({
-  kind: Schema.Literal("note"),
-  objectId: AliceWorkObjectId,
-  blockIds: Schema.optionalKey(
-    Schema.NonEmptyArray(AliceNoteBlockId).check(
-      Schema.isMaxLength(32),
-      Schema.makeFilter((ids) => new Set(ids).size === ids.length),
-    ),
-  ),
-});
-export type AliceObjectRef = typeof AliceObjectRef.Type;
 
 export const AliceNotePageFields = Schema.Struct({
   kind: Schema.optionalKey(Schema.Literals(["document", "database"])),
@@ -225,6 +214,7 @@ export type AliceMutateNotesInput = typeof AliceMutateNotesInput.Type;
 export const AliceMutateNotesResult = Schema.Struct({
   receipt: AliceReceipt,
   changes: Schema.Array(AliceNoteChange),
+  createdBlockIds: Schema.optionalKey(Schema.Array(AliceNoteBlockId)),
   scopeContextEpoch: AliceScopeContextEpoch,
 });
 export type AliceMutateNotesResult = typeof AliceMutateNotesResult.Type;
@@ -277,7 +267,15 @@ export type AliceGetNoteHistoryResult = typeof AliceGetNoteHistoryResult.Type;
 export class AliceNoteError extends Schema.TaggedError<AliceNoteError>()("AliceNoteError", {
   objectId: AliceWorkObjectId,
   deletedRevision: Schema.optionalKey(AliceRevision),
-  reason: Schema.Literals(["notFound", "exists", "readOnly", "invalidChange", "invalidCursor"]),
+  reason: Schema.Literals([
+    "notFound",
+    "exists",
+    "readOnly",
+    "invalidChange",
+    "invalidCursor",
+    "pageTooLarge",
+    "saveFailed",
+  ]),
 }) {}
 
 export const AliceNoteReadError = Schema.Union([
@@ -291,3 +289,92 @@ export const AliceNoteMutationError = Schema.Union([
 ]);
 export type AliceNoteReadError = typeof AliceNoteReadError.Type;
 export type AliceNoteMutationError = typeof AliceNoteMutationError.Type;
+
+const noteText = Schema.String.check(
+  Schema.isPattern(/\S/u),
+  Schema.makeFilter(isWellFormedUnicode),
+  Schema.isMaxLength(16_384),
+  Schema.makeFilter((value) => new TextEncoder().encode(value).length <= 16_384),
+);
+const commandId = CommandId.check(Schema.isMaxLength(128));
+export const AliceFindNotePagesInput = Schema.Struct({
+  query: Schema.optionalKey(title),
+  after: Schema.optionalKey(AliceWorkObjectId),
+  limit: noteLimit,
+});
+export const AliceFindNotePagesResult = Schema.Struct({
+  pages: Schema.Array(
+    Schema.Struct({
+      objectId: AliceWorkObjectId,
+      revision: AliceRevision,
+      title,
+    }),
+  ),
+  nextCursor: Schema.NullOr(AliceWorkObjectId),
+});
+const exportCursor = Schema.Struct({
+  objectId: AliceWorkObjectId,
+  blockIds: AliceObjectRef.fields.blockIds,
+  revision: AliceRevision,
+  offset: NonNegativeInt,
+  lossOffset: NonNegativeInt,
+});
+export const AliceExportNoteMarkdownInput = Schema.Struct({
+  objectId: AliceWorkObjectId,
+  blockIds: AliceObjectRef.fields.blockIds,
+  expectedRevision: Schema.optionalKey(AliceRevision),
+  cursor: Schema.optionalKey(exportCursor),
+  limitBytes: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 4, maximum: 8192 }))),
+});
+export const AliceExportNoteMarkdownResult = Schema.Struct({
+  objectId: AliceWorkObjectId,
+  title,
+  revision: AliceRevision,
+  markdown: Schema.String,
+  losses: Schema.Array(
+    Schema.Struct({
+      blockId: Schema.optionalKey(AliceNoteBlockId),
+      reason: Schema.String,
+    }),
+  ),
+  nextCursor: Schema.NullOr(exportCursor),
+});
+export const AliceCreateNotePageInput = Schema.Struct({
+  commandId,
+  objectId: AliceWorkObjectId,
+  title: title.check(Schema.isPattern(/\S/u)),
+});
+export const AliceCreateNoteBlockInput = Schema.Struct({
+  commandId,
+  ...target,
+  parentBlockId: Schema.optionalKey(AliceNoteBlockId),
+  afterBlockId: Schema.optionalKey(AliceNoteBlockId),
+  kind: Schema.optionalKey(
+    Schema.Literals([
+      "text",
+      "heading1",
+      "heading2",
+      "heading3",
+      "todo",
+      "bullet",
+      "numbered",
+      "quote",
+      "divider",
+      "code",
+    ]),
+  ),
+  text: noteText,
+}).check(Schema.makeFilter((input) => !(input.parentBlockId && input.afterBlockId)));
+export const AliceImportNoteMarkdownInput = Schema.Struct({
+  commandId,
+  ...target,
+  markdown: noteText,
+});
+
+export type AliceFindNotePagesInput = typeof AliceFindNotePagesInput.Type;
+export type AliceFindNotePagesResult = typeof AliceFindNotePagesResult.Type;
+export type AliceExportNoteMarkdownInput = typeof AliceExportNoteMarkdownInput.Type;
+export type AliceExportNoteMarkdownResult = typeof AliceExportNoteMarkdownResult.Type;
+export type AliceCreateNotePageInput = typeof AliceCreateNotePageInput.Type;
+export type AliceCreateNoteBlockInput = typeof AliceCreateNoteBlockInput.Type;
+export type AliceImportNoteMarkdownInput = typeof AliceImportNoteMarkdownInput.Type;

@@ -106,6 +106,8 @@ function ActivityOutcome({ entry }: { readonly entry: Exclude<Activity, { kind: 
         </>
       );
     }
+    case "note":
+      return entry.tool === "createNote" ? <T>Note created</T> : <T>Added to note</T>;
     case "tool":
       return (
         <span className="text-destructive">

@@ -977,10 +977,15 @@ export function insertFragmentAfter(
 
 /** Puts a fragment at the end of a body — where "Move to" sends blocks. A
  *  body nobody has written in yet gives up its empty paragraph to them. */
-export function appendFragment(tree: BlockTree, fragment: BlockTree): BlockMutation[] {
+export function appendFragment(
+  tree: BlockTree,
+  fragment: BlockTree,
+  { preserveBlank = false }: { preserveBlank?: boolean } = {},
+): BlockMutation[] {
   const roots = orderedBlocks(tree);
   const [first] = roots;
   const blank =
+    !preserveBlank &&
     roots.length === 1 &&
     first?.kind === "text" &&
     !inlinePlainText(first.content) &&

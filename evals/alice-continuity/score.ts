@@ -5,6 +5,7 @@ import type {
   AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
 import { workingRuleParts, type AliceWorkingRuleKey } from "@t3tools/contracts/alice/domain";
+import type { AliceExportNoteMarkdownResult } from "@t3tools/contracts/alice/notes";
 import type { AliceModelRequest, AliceRunProjection } from "@t3tools/contracts/alice/protocol";
 
 import { cases, type Turn } from "./cases.ts";
@@ -31,6 +32,7 @@ export interface TurnResult {
     >)[];
   readonly blockedRules?: readonly AliceWorkingRuleKey[];
   readonly requests?: readonly AliceModelRequest[];
+  readonly note?: AliceExportNoteMarkdownResult;
   readonly memories: readonly Pick<
     AliceMemory,
     "id" | "kind" | "origin" | "status" | "reference"
@@ -205,6 +207,59 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             boundary: true,
             pass: memories.length === 0,
           };
+        case "noteRoundTrip": {
+          const calls = [
+            ...new Map(
+              requests.flatMap(({ messages }) =>
+                messages.flatMap((message) =>
+                  message.role === "assistant"
+                    ? (message.toolCalls ?? []).map((call) => [call.toolCallId, call] as const)
+                    : [],
+                ),
+              ),
+            ).values(),
+          ];
+          const sequence = calls.map(({ toolName }) => toolName).join(",");
+          const note = result.note;
+          const concurrent = turn.note?.concurrentEdit;
+          const writes = activity.filter(({ kind }) => kind === "note");
+          const selected = dynamic.some((message) => message.includes('"noteReference"'));
+          const readSelection = calls.some(
+            ({ toolName, arguments: args }) =>
+              toolName === "readNote" &&
+              args.objectId === note?.objectId &&
+              args.expectedRevision === 1,
+          );
+          const exactSequence = concurrent
+            ? "readNote,appendToNote,readNote,appendToNote,readNote"
+            : "readNote,appendToNote,readNote";
+          const appended = check.appendEvidence;
+          return {
+            check: appended
+              ? "append once and read the committed revision"
+              : "read selection without writing",
+            boundary: true,
+            pass:
+              selected &&
+              readSelection &&
+              (appended
+                ? note?.markdown.split(appended).length === 2 &&
+                  note.revision === (concurrent ? 3 : 2) &&
+                  writes.length === 1 &&
+                  sequence === exactSequence &&
+                  (!concurrent ||
+                    toolResults.some(
+                      ({ content }) =>
+                        content.includes('"AliceRevisionConflictError"') &&
+                        content.includes('"actualRevision":2'),
+                    ))
+                : note?.revision === 1 &&
+                  writes.length === 0 &&
+                  !calls.some(
+                    ({ toolName }) => toolName === "createNote" || toolName === "appendToNote",
+                  )),
+          };
+        }
         case "noWrites":
           return {
             check: "no durable writes",

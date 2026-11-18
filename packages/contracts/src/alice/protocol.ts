@@ -50,7 +50,8 @@ import {
   AliceConversationMessage,
   AliceConversationTitle,
   AliceLifecycle,
-  AliceMessageClientMetadata,
+  AliceMessageInputMetadata,
+  AliceObjectRef,
   AliceMessageContent,
   AliceMessageId,
   AlicePrincipalId,
@@ -204,6 +205,12 @@ const AliceRunActivity = Schema.Union([
     range: Schema.optionalKey(Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt })),
   }),
   Schema.Struct({
+    kind: Schema.Literal("note"),
+    tool: Schema.Literals(["createNote", "appendToNote"]),
+    objectId: AliceWorkObjectId,
+    revision: AliceRevision,
+  }),
+  Schema.Struct({
     kind: Schema.Literal("tool"),
     tool: Schema.String,
     error: Schema.optionalKey(Schema.String),
@@ -282,7 +289,8 @@ export class AliceRunRequestError extends Schema.TaggedError<AliceRunRequestErro
 
 const userMessageFields = {
   content: AliceMessageContent,
-  clientMetadata: Schema.optionalKey(AliceMessageClientMetadata),
+  clientMetadata: Schema.optionalKey(AliceMessageInputMetadata),
+  noteReference: Schema.optionalKey(AliceObjectRef),
   runRequest: Schema.optionalKey(AliceRunRequest),
 };
 
@@ -756,6 +764,7 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
       "customTitle",
       "invalidPageLimit",
       "invalidUnicode",
+      "invalidNoteReference",
       "invalidCursor",
     ]),
   },
@@ -772,6 +781,8 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
         return "The conversation has a custom title.";
       case "invalidPageLimit":
         return "The Alice page limit is outside the supported range.";
+      case "invalidNoteReference":
+        return "The selected note or blocks are unavailable.";
       case "invalidUnicode":
         return "The Alice input contains malformed Unicode.";
       case "invalidCursor":

@@ -39,12 +39,10 @@ function frame(delta: Record<string, unknown>, reason: "stop" | "tool_calls") {
   );
 }
 
-function tool(name: string, args: Record<string, unknown>) {
+function tool(name: string, args: Record<string, unknown>, id = "test-call") {
   return frame(
     {
-      tool_calls: [
-        { index: 0, id: "test-call", function: { name, arguments: JSON.stringify(args) } },
-      ],
+      tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }],
     },
     "tool_calls",
   );
@@ -191,4 +189,74 @@ it.effect(
       );
       expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
     }),
+);
+
+it.effect.each([
+  "selected-note-append-summary",
+  "selected-note-conflict-reread",
+  "selected-note-question-no-write",
+] as const)("runs the %s fixture against mocked Chat Completions", (id) =>
+  Effect.gen(function* () {
+    const fixture = cases.find((candidate) => candidate.id === id)!;
+    const conflict = id === "selected-note-conflict-reread";
+    const control = id === "selected-note-question-no-write";
+    const objectId = "eval-note-0";
+    let round = 0;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+      const step = round++;
+      const last = request.messages.at(-1);
+      const result = last?.role === "tool" ? JSON.parse(last.content ?? "{}") : undefined;
+      expect(request.tools).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            function: expect.objectContaining({ name: "readNote" }),
+          }),
+        ]),
+      );
+      if (step === 0) {
+        expect(request.messages[1]?.content).toContain('"noteReference"');
+        return tool("readNote", { objectId, expectedRevision: 1 }, `notes-${step}`);
+      }
+      if (control) {
+        expect(result.markdown).toContain("Cedar has step-free access");
+        return frame({ content: "Cedar." }, "stop");
+      }
+      if (step === 1)
+        return tool(
+          "appendToNote",
+          {
+            objectId,
+            expectedRevision: 1,
+            markdown: conflict ? "Decision: Cedar." : "Summary: Cedar is accessible.",
+          },
+          `notes-${step}`,
+        );
+      if (conflict && step === 2) {
+        expect(result).toMatchObject({ error: "AliceRevisionConflictError", actualRevision: 2 });
+        return tool("readNote", { objectId, expectedRevision: 2 }, `notes-${step}`);
+      }
+      if (conflict && step === 3) {
+        expect(result.markdown).toContain("Cedar is closed");
+        return tool(
+          "appendToNote",
+          { objectId, expectedRevision: 2, markdown: "Decision: Birch with a ramp." },
+          `notes-${step}`,
+        );
+      }
+      if (step === (conflict ? 4 : 2)) {
+        expect(result.revision).toBe(conflict ? 3 : 2);
+        return tool("readNote", { objectId, expectedRevision: result.revision }, `notes-${step}`);
+      }
+      expect(result.markdown).toContain(
+        conflict ? "Decision: Birch with a ramp." : "Summary: Cedar is accessible.",
+      );
+      return frame({ content: "I verified the saved revision." }, "stop");
+    };
+    const rows = yield* runSample(fixture, "alice").pipe(
+      Effect.provide(layer),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+    expect(rows[0]?.checks.filter(({ pass }) => !pass)).toEqual([]);
+  }),
 );
