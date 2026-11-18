@@ -1,0 +1,376 @@
+import type {
+  BlockRecord,
+  COLOR_NAMES,
+  PageRecord,
+  SettingsRecord,
+  StoredFile,
+} from "../../schema.ts";
+
+export type {
+  BlockRecord,
+  HistoryPart,
+  PageRecord,
+  SettingsRecord,
+  StoredFile,
+} from "../../schema.ts";
+
+/** The editor's page kind represents an embedded sub-page in a composed tree. It is never stored as a block. */
+export type BlockKind = BlockRecord["kind"] | "page";
+
+/** Notion's nine colours. A block or a run of text takes one as its text
+ *  colour, or — with `_background` — as a highlight behind it. They are the
+ *  person's content, never the app's chrome. */
+export type ColorName = (typeof COLOR_NAMES)[number];
+export type ContentColor = NonNullable<BlockRecord["color"]>;
+
+/** A run's marks, as a rich-text field keeps them. */
+export type InlineMarks = {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  code?: boolean;
+  link?: string;
+  color?: ContentColor;
+};
+
+/** A reference drawn among the words as one token that cannot be broken
+ *  into: a page, by its title as it is now, a date, a picture, or a card. */
+export type Mention =
+  /** A block mention targets a specific paragraph and never expands the page in place. */
+  | { kind: "page"; page_id: string; block_id?: string; expanded?: boolean; locked?: boolean }
+  | { kind: "date"; date: string }
+  /** A picture in the words, as Google Docs has one "in line": it stands on
+   *  the line like a large letter, `width` CSS pixels wide (its own width,
+   *  within the column, when unset). */
+  | { kind: "image"; file: StoredFile; width?: number }
+  /** A card among the words, as a picture stands: a YouTube video or a post
+   *  on X, `width` CSS pixels wide (its own, when unset). */
+  | { kind: "card"; embed: Embed; width?: number }
+  /** A web page by its name, as Notion's mention of a link: its site and its
+   *  title as its card said them when it was made one, so it reads the same
+   *  for everyone without asking again; rested on, its card. */
+  | { kind: "link"; url: string; title?: string; site?: string };
+
+export interface InlineRun {
+  text: string;
+  marks?: InlineMarks;
+  /** A mention's run is always exactly one character, MENTION_CHAR, so a
+   *  caret offset counts it once — the token is drawn around it. */
+  mention?: Mention;
+}
+
+/** Words as the window holds them: a record's runs, each mention the run of
+ *  MENTION_CHAR that carries it (core/stored-runs.ts). */
+export type InlineContent = InlineRun[];
+
+/** A picture in a database row's Image cell: its file, and how wide its
+ *  table cell draws it, in CSS pixels, set by dragging its side bars; unset,
+ *  as tall as the row. */
+export type RowPicture = StoredFile & { cell_width?: number };
+
+type TableRecord = NonNullable<BlockRecord["table"]>;
+
+/** A simple table's column: the id its cells are kept under in every row
+ *  and, once dragged, its width in CSS pixels. */
+export type TableColumn = TableRecord["columns"][number];
+
+/** A simple table's row: where it stands among the rows, and its cells by
+ *  column id. */
+export interface TableRow {
+  order: number;
+  cells: Record<string, InlineContent>;
+}
+
+/** Notion's simple table: a grid of cells holding words, in a page like any
+ *  paragraph — not a database. Rows are kept by id, so each is written on its
+ *  own; columns are one list, in order. Read through `tableGrid`
+ *  (core/simple-table.ts): another member's client wrote it. */
+export type SimpleTable = Omit<TableRecord, "rows"> & { rows: Record<string, TableRow> };
+
+/** A paragraph of a page's tree: its record without the page it is in, its
+ *  words as the window's runs, at the top of the page with no parent, and
+ *  its table as Notes reads it. */
+export type Block = Omit<
+  BlockRecord,
+  "page" | "kind" | "parent_id" | "content" | "table" | "checked" | "language" | "color"
+> & {
+  kind: BlockKind;
+  parent_id: string | null;
+  content: InlineContent;
+  table?: SimpleTable;
+  checked?: boolean | undefined;
+  language?: string | undefined;
+  color?: ContentColor | undefined;
+};
+
+/** Read cards through normalizeEmbed so the URL supplies the provider and identifiers. The read flag records that the provider answered. */
+export type Embed = VideoEmbed | PostEmbed | PageEmbed;
+
+/** Any other web page, as Notion's bookmark shows one: its title, a line
+ *  about it, its picture's address and its site's name, as its card said
+ *  them. */
+export interface PageEmbed {
+  provider: "page";
+  url: string;
+  title?: string;
+  description?: string;
+  picture?: string;
+  site?: string;
+  read?: boolean;
+}
+
+export interface VideoEmbed {
+  provider: "youtube";
+  url: string;
+  video_id: string;
+  /** Where the video starts, in seconds, from the link's `t=`. */
+  start?: number;
+  /** A Short: drawn upright. */
+  vertical?: boolean;
+  title?: string;
+  author?: string;
+  read?: boolean;
+}
+
+export interface PostEmbed {
+  provider: "x";
+  url: string;
+  handle: string;
+  post_id: string;
+  /** The author's display name. */
+  name?: string;
+  text?: string;
+  /** The date as X's oEmbed wrote it, when that is all there is. */
+  date?: string;
+  /** When it was posted (ISO), from X's data: shown in the reader's zone. */
+  posted?: string;
+  /** The author's picture, on X's picture host. */
+  avatar?: string;
+  /** The post's pictures, a video's still or a GIF's — at most four. */
+  media?: PostMedia[];
+  /** X marks the post's media as possibly sensitive: none of it is shown. */
+  sensitive?: boolean;
+  read?: boolean;
+}
+
+export interface PostMedia {
+  kind: "photo" | "video" | "gif";
+  /** On X's picture host (pbs.twimg.com) alone. */
+  url: string;
+  width?: number;
+  height?: number;
+}
+
+export interface BlockTree {
+  by_id: Record<string, Block>;
+}
+
+export type BlockMutation = { action: "put"; block: Block } | { action: "delete"; blockId: string };
+
+/** A page is a block with a title: a document, or a database whose rows are
+ *  pages. Pages hold pages; there is no folder. */
+export type PageKind = PageRecord["kind"];
+
+type DatabaseRecord = NonNullable<PageRecord["database"]>;
+type ViewRecord = DatabaseRecord["views"][number];
+
+export type DatabaseProperty = DatabaseRecord["properties"][number];
+export type PropertyType = DatabaseProperty["type"];
+
+/** What a row holds for a property: words, or — a Multi-select's — the
+ *  names of the options chosen, in the order they were. A value is read as
+ *  its column's type reads it (`valueText`, `valueList`), so a column turned
+ *  into another type and back shows what it held. */
+export type PropertyValue = string | string[];
+
+/** One status a row can be in. A row stores the option's NAME, as it stores
+ *  every value, so a column turned into Text and back keeps what it said. */
+export type StatusOption = NonNullable<DatabaseProperty["status_options"]>[number];
+
+/** The colour of an option's pill: Notion's nine, and its default grey. */
+export type OptionColor = StatusOption["color"];
+
+/** One option of a Select or a Multi-select. A row holds its NAME. */
+export type SelectOption = NonNullable<DatabaseProperty["options"]>[number];
+
+/** Notion's three kinds of status: not begun, under way, finished. */
+export type StatusGroup = StatusOption["group"];
+
+export type DatabaseViewKind = ViewRecord["kind"];
+
+/** One key of a view's order. */
+export type ViewSort = NonNullable<ViewRecord["sorts"]>[number];
+
+/** One way of looking at a database, its widths and wraps as Notes reads
+ *  them (`columnWidth`, `columnWraps`). */
+export type DatabaseView = Omit<ViewRecord, "widths" | "wrap"> & {
+  widths?: Record<string, number>;
+  wrap?: Record<string, boolean>;
+};
+
+/** A database's properties and views. Its rows are the pages it holds —
+ *  every page whose parent it is — in `row_order`: no list of them is kept,
+ *  so rows two people add at once are both there. */
+export type DatabaseConfig = Omit<DatabaseRecord, "views"> & { views: DatabaseView[] };
+
+/** Notion's three page fonts: the member's UI face, a serif, a mono. A
+ *  page's "default" is each reader's own (their settings' `font`). */
+export type PageFont = NonNullable<PageRecord["font"]>;
+
+/** A page as the window holds it: its record, with its name's plain words
+ *  (`title`) beside their runs, which it holds only while a link is among
+ *  them (core/title.ts); at the top level with no parent; its paragraphs as
+ *  a tree; and its maps as Notes reads them. */
+export type NotePage = Omit<
+  PageRecord,
+  "title_content" | "parent_id" | "properties" | "property_files" | "database"
+> & {
+  title: string;
+  title_content?: InlineContent;
+  parent_id: string | null;
+  block_tree: BlockTree;
+  properties?: Record<string, PropertyValue>;
+  property_files?: Record<string, RowPicture[]>;
+  database?: DatabaseConfig;
+  /** Its paragraphs are not read in this window (a page not shown): its
+   *  `block_tree` holds none of them, and what it shows elsewhere is what
+   *  its record keeps (`first_line`, `preview`, `listed`). Never stored. */
+  body_unread?: true;
+};
+
+/** A checkpoint of a page: the page as it was, kept in its history's parts
+ *  (platform/history-record.ts). */
+export interface PageVersion {
+  id: string;
+  page_id: string;
+  author_id: string;
+  author_name: string;
+  summary: string;
+  created_at: string;
+  snapshot: NotePage;
+  /** A checkpoint a restore wrote: never coalesced, nor coalesced into. */
+  restored?: boolean;
+  /** The page as it was before an agent changed it (src/server): never
+   *  coalesced, nor coalesced into, so History keeps it. */
+  by_agent?: boolean;
+}
+
+export type ThemePreference = NonNullable<SettingsRecord["theme"]>;
+
+/** How big a page's words are, as the member reads them. */
+export type TextSize = NonNullable<SettingsRecord["text_size"]>;
+
+/** The page list's four views, as Obsidian's side panel switches between
+ *  its file explorer, its bookmarks and its graph. */
+export type SidebarView = NonNullable<SettingsRecord["sidebar_view"]>;
+
+/** How the file tree orders the pages under each page — Obsidian's six. */
+export type SidebarSort = NonNullable<SettingsRecord["sidebar_sort"]>;
+
+/** How the graph draws the workspace — Obsidian's graph settings: what it
+ *  shows (filters), what it colours (groups), how it draws (display) and how
+ *  it lays out (forces). */
+export type GraphSettings = NonNullable<SettingsRecord["graph"]>;
+
+/** A colour group of the graph: the pages its query finds wear its colour. */
+export type GraphGroup = GraphSettings["groups"][number];
+
+/** What each graph shows: the pages around the open one, or all of them. */
+export type GraphScope = NonNullable<SettingsRecord["graph_scope"]>["sidebar"];
+
+/** Preferences are personal. Several readers can use different views of the same database. */
+export type WorkspacePreferences = Required<
+  Omit<SettingsRecord, "roots" | "database_views" | "peek_width" | "code_language">
+> &
+  Pick<SettingsRecord, "peek_width" | "code_language"> & {
+    /** The view each database was last open on, by database id. Personal, like
+     *  Notion's: switching a shared database to Board does not switch it for
+     *  anyone else. */
+    database_views: Record<string, string>;
+  };
+
+export interface WorkspaceState {
+  pages: Record<string, NotePage>;
+  roots: string[];
+  /** Each page's history: its versions, by id — each written, and kept or
+   *  let go, on its own. */
+  versions: Record<string, Record<string, PageVersion>>;
+  preferences: WorkspacePreferences;
+}
+
+/** A rich-text mutation can carry the runs it started from as a merge base. */
+export interface WorkspaceMutation {
+  type: "set" | "delete";
+  path: string[];
+  value?: unknown;
+  base?: InlineContent;
+}
+
+/** A person as Terminus names them: their handle, the name they go by, and
+ *  their picture — a same-origin address that changes when the picture does,
+ *  or null when they have none. */
+export interface Person {
+  id: string;
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+/** Full access is `admin`, Can edit `editor`, Can view `viewer`; `owner` is
+ *  whoever shared the page. */
+export type SpaceRole = "owner" | "admin" | "editor" | "viewer";
+
+/** A space this member belongs to, as Notes needs it: its name, their role
+ *  there, and what that role allows. */
+export interface SpaceSummary {
+  spaceId: string;
+  name: string;
+  role: SpaceRole;
+  canInvite: boolean;
+  canManageRoles: boolean;
+  canRemoveMembers: boolean;
+  canLeave: boolean;
+}
+
+export interface SpaceMember extends Person {
+  role: SpaceRole;
+}
+
+/** Someone asked into a space who has not accepted yet: not a member. */
+export interface SpaceInvitation {
+  id: string;
+  invitee: Person;
+  role: Exclude<SpaceRole, "owner">;
+  status: "pending" | "accepted" | "declined" | "revoked" | "expired";
+  expiresAt: string;
+}
+
+/** Who is in a space, and who has been asked in. */
+export interface SpaceRoster {
+  members: SpaceMember[];
+  invitations: SpaceInvitation[];
+}
+
+/** A place in a block's text: the block, and the offset in UTF-16 units
+ *  the editor counts (a mention is one). */
+export interface TextPoint {
+  blockId: string;
+  offset: number;
+}
+
+export interface PresenceState {
+  pageId?: string;
+  blockId?: string;
+  status?: "viewing" | "editing";
+  color?: string;
+  /** Where their caret is (`focus`) and where what they select starts
+   *  (`anchor`, the same place for a caret), while it is in a block's text. */
+  selection?: { anchor: TextPoint; focus: TextPoint };
+}
+
+export interface CollaboratorPresence {
+  userId: string;
+  online: boolean;
+  state?: PresenceState;
+}
