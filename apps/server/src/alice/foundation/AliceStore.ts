@@ -1,3 +1,8 @@
+import {
+  AliceDecideWorkResult,
+  AliceWorkError,
+  type AliceWorkRpcError,
+} from "@t3tools/contracts/alice/work";
 import { type AuthSessionId, type CommandId, type EnvironmentId } from "@t3tools/contracts";
 import {
   AliceConversation,
@@ -136,6 +141,19 @@ function decodeMessageRow(row: MessageRow) {
 }
 
 const encodeFingerprint = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const workReceiptJson = Schema.fromJsonString(AliceDecideWorkResult);
+
+type CommitWork = (
+  authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+  operation: "proposeWork" | "approveWork" | "revokeWork",
+  commandId: CommandId,
+  fingerprint: ReadonlyArray<unknown>,
+  mutate: (
+    owner: AliceOwner,
+    now: string,
+  ) => Effect.Effect<Omit<AliceDecideWorkResult, "receipt">, AliceWorkRpcError | SqlError.SqlError>,
+) => Effect.Effect<Committed<AliceDecideWorkResult>, AliceWorkRpcError>;
+
 const notesReceiptJson = Schema.fromJsonString(AliceMutateNotesResult);
 const createReceiptJson = Schema.fromJsonString(AliceCreateConversationResult);
 const stopReceiptJson = Schema.fromJsonString(AliceStopRunResult);
@@ -221,6 +239,7 @@ export class AliceStore extends Context.Service<
       | undefined
     >;
     readonly readSnapshot: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    readonly commitWork: CommitWork;
     readonly commitNotes: (
       authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
       command: {
@@ -791,6 +810,24 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly(sql.withTransaction(effect)).pipe(
         Effect.catchTags({ SqlError: Effect.die }),
       ),
+  );
+
+  const commitWork: CommitWork = Effect.fn("AliceStore.commitWork")(
+    function* (authorize, operation, commandId, fingerprint, mutate) {
+      const owner = yield* authorize;
+      return yield* withReceipt(
+        owner,
+        authorize,
+        operation,
+        commandId,
+        fingerprint,
+        workReceiptJson,
+        ({ work }) => work.revision,
+        undefined,
+        (now) => mutate(owner, now),
+      );
+    },
+    Effect.catchTags({ SqlError: () => Effect.fail(new AliceWorkError({ reason: "failed" })) }),
   );
 
   const commitNotes = Effect.fn("AliceStore.commitNotes")(
@@ -1425,6 +1462,7 @@ const make = Effect.gen(function* () {
     readMessageEvidence,
     commitMemory,
     readSnapshot,
+    commitWork,
     commitNotes,
     commitMatter,
     commitUnderstanding,

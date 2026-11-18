@@ -106,6 +106,7 @@ interface AliceDetail {
 export interface AliceState {
   readonly afterSequence: number | undefined;
   readonly generation: number;
+  readonly workSequence: number | undefined;
   readonly matterSequence: number | undefined;
   readonly memorySequence: number | undefined;
   readonly understandingSequence: number | undefined;
@@ -117,6 +118,7 @@ export interface AliceState {
 export const emptyAliceState: AliceState = {
   afterSequence: undefined,
   generation: 0,
+  workSequence: undefined,
   matterSequence: undefined,
   memorySequence: undefined,
   understandingSequence: undefined,
@@ -253,6 +255,9 @@ export function applyAliceEvent(
   // The server's bounded subscriber can drop events if the reader falls behind.
   const next = event.sequence === (state.afterSequence ?? -1) + 1 ? state : reset();
   if (event.type === "notesChanged") return { ...next, afterSequence: event.sequence };
+  if (event.type === "workChanged") {
+    return { ...next, afterSequence: event.sequence, workSequence: event.sequence };
+  }
   if (event.type === "matterChanged") {
     return { ...next, afterSequence: event.sequence, matterSequence: event.sequence };
   }

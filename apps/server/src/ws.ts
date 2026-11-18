@@ -1873,6 +1873,7 @@ export const layerWsRpc = (
           aliceConversations: true,
           aliceUnderstanding: true as const,
           aliceMatters: true as const,
+          aliceWork: true as const,
           aliceMemory: true as const,
           aliceNotes: true as const,
           ...(serverSettings.managedPolicy?.limits?.providers?.allowedDrivers === undefined
@@ -2005,6 +2006,9 @@ export const layerWsRpc = (
         [WS_METHODS.aliceStopRun]: (input) => alice.stopRun(currentSession, input),
         [WS_METHODS.aliceSetConversationTitle]: (input) =>
           alice.setConversationTitle(currentSession, input),
+        [WS_METHODS.aliceListWork]: (input) => alice.listWork(currentSession, input),
+        [WS_METHODS.aliceApproveWork]: (input) => alice.approveWork(currentSession, input),
+        [WS_METHODS.aliceRevokeWork]: (input) => alice.revokeWork(currentSession, input),
         [WS_METHODS.aliceListMatters]: (input) => alice.listMatters(currentSession, input),
         [WS_METHODS.aliceMutateMatter]: (input) => alice.mutateMatter(currentSession, input),
         ...aliceNotesRpcHandlers(alice, currentSession),

@@ -1,6 +1,7 @@
 import * as Layer from "effect/Layer";
 
 import * as AuthSessions from "../persistence/AuthSessions.ts";
+import * as AliceWorkPolicy from "./execution/AliceWorkPolicy.ts";
 import * as AliceActionGate from "./execution/AliceActionGate.ts";
 import * as AliceRunControl from "./runtime/AliceRunControl.ts";
 import * as AliceOutbox from "./foundation/AliceOutbox.ts";
@@ -22,9 +23,10 @@ import * as AliceWorkObjects from "./workspace/AliceWorkObjects.ts";
 
 export const layerServices = AliceRuntime.layer.pipe(
   Layer.provideMerge(AliceService.layer),
-  Layer.provideMerge(AliceNotes.layer.pipe(Layer.provide(AliceWorkObjects.layer))),
   Layer.provideMerge(AliceRunControl.layer),
   Layer.provideMerge(AliceActionGate.layer),
+  Layer.provideMerge(AliceWorkPolicy.layer),
+  Layer.provideMerge(AliceNotes.layer.pipe(Layer.provide(AliceWorkObjects.layer))),
   Layer.provideMerge(
     Layer.mergeAll(AliceUnderstanding.layer, AliceMemory.layer, AliceMatters.layer),
   ),

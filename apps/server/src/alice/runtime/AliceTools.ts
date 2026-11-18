@@ -48,6 +48,16 @@ import {
   type AliceNoteMutationError,
   type AliceNoteReadError,
 } from "@t3tools/contracts/alice/notes";
+import {
+  ALICE_WORK_MAX_BUDGET,
+  ALICE_WORK_MAX_GOAL_LENGTH,
+  ALICE_WORK_MAX_INPUTS,
+  ALICE_WORK_MAX_MINUTES,
+  AliceWorkCategory,
+  AliceWorkProposal,
+  type AliceDecideWorkResult,
+  type AliceWorkRpcError,
+} from "@t3tools/contracts/alice/work";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath, isWindowsDrivePath } from "@t3tools/shared/path";
 import type * as ServerConfig from "../../config.ts";
@@ -140,6 +150,36 @@ export const ALICE_TOOLS = [
         expectedRevision: { type: "integer", minimum: 1 },
       },
       required: ["action", "quote"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "proposeWork",
+    description:
+      "When the user wants to delegate a concrete task, propose Work for their approval. The user will see its goal, read/write scope, attempt budget, and expiry. Use only material IDs explicitly attached or referenced by the user for this turn. Set includePinnedNote only to include the Notes selection the user attached. This creates a proposal; it cannot approve or start work.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 256 },
+        goal: { type: "string", minLength: 1, maxLength: ALICE_WORK_MAX_GOAL_LENGTH },
+        categories: {
+          type: "array",
+          items: { enum: AliceWorkCategory.literals },
+          minItems: 1,
+          maxItems: AliceWorkCategory.literals.length,
+          uniqueItems: true,
+        },
+        budget: { type: "integer", minimum: 1, maximum: ALICE_WORK_MAX_BUDGET },
+        expiresInMinutes: { type: "integer", minimum: 1, maximum: ALICE_WORK_MAX_MINUTES },
+        includePinnedNote: { type: "boolean" },
+        materialIds: {
+          type: "array",
+          items: { type: "string", minLength: 1, maxLength: 128 },
+          maxItems: ALICE_WORK_MAX_INPUTS,
+          uniqueItems: true,
+        },
+      },
+      required: ["title", "goal", "categories", "budget", "expiresInMinutes"],
       additionalProperties: false,
     },
   },
@@ -334,6 +374,9 @@ const decodeList = Schema.decodeUnknownResult(
 const decodeChange = Schema.decodeUnknownResult(AliceUnderstandingChange, {
   onExcessProperty: "error",
 });
+const decodeWorkProposal = Schema.decodeUnknownResult(AliceWorkProposal, {
+  onExcessProperty: "error",
+});
 const decodeWorkingRule = Schema.decodeUnknownResult(AliceWorkingRuleProposal, {
   onExcessProperty: "error",
 });
@@ -470,6 +513,9 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
   actions: {
     readonly notes: NoteActions;
+    readonly proposeWork: (
+      input: AliceWorkProposal,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
     readonly userEvidence: { readonly id: AliceMessageId; readonly text: string };
     readonly listUnderstanding: (before: number | undefined) => Effect.Effect<
       {
@@ -514,6 +560,17 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
         ? { kind: "tool" as const, tool: call.toolName, error: body.error }
         : activity,
   });
+  if (call.toolName === "proposeWork") {
+    const input = decodeWorkProposal(call.arguments);
+    if (Result.isFailure(input)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.proposeWork(input.success));
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      return respond({ error: error._tag === "AliceWorkError" ? error.reason : error._tag });
+    }
+    const { id, status, expiresAt } = result.success.work;
+    return respond({ workId: id, status, expiresAt });
+  }
   if (call.toolName === "findNotes" || call.toolName === "readNote") {
     const operation: Result.Result<
       Effect.Effect<Record<string, unknown>, AliceNoteReadError>,

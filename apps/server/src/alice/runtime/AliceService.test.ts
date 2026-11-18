@@ -19,6 +19,7 @@ import {
   AliceConversationId,
   AliceMessageId,
   AliceMemoryId,
+  AlicePrincipalId,
   type AliceMatter,
   AliceScopeId,
   type AliceMemoryReference,
@@ -87,6 +88,7 @@ import {
 } from "../../persistence/databaseMigrationHead.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { AliceWorkPolicy } from "../execution/AliceWorkPolicy.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
 import { compileAliceContext, planAliceSummary } from "../context/AliceContext.ts";
@@ -556,7 +558,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 110);
+      assert.equal(BUILD_MIGRATION_HEAD, 111);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -685,8 +687,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 110,
-        name: "AliceInferencePolicy",
+        id: 111,
+        name: "AliceWork",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -3530,6 +3532,359 @@ const notesRpc = Effect.fn("AliceTest.notesRpc")(function* (caller: Authenticate
     history: client[WS_METHODS.aliceListNoteHistory],
     version: client[WS_METHODS.aliceGetNoteHistory],
   };
+});
+
+const workLayer = memoryLayer.pipe(
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "alice-work-" })),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (pinnedNote = false) {
+  yield* registerOwner();
+  const service = yield* AliceService.AliceService;
+  const policy = yield* AliceWorkPolicy;
+  const store = yield* AliceStore.AliceStore;
+  const runs = yield* AliceRunStore;
+  const { conversation } = yield* service.createConversation(owner, createInput);
+  const noteId = AliceWorkObjectId.make("work-source");
+  if (pinnedNote) {
+    yield* service.createNotePage(owner, {
+      objectId: noteId,
+      title: "Work notes",
+      commandId: CommandId.make("create-note"),
+    });
+    yield* service.importNoteMarkdown(owner, {
+      objectId: noteId,
+      expectedRevision: AliceRevision.make(1),
+      commandId: CommandId.make("add-note-content"),
+      markdown: "Meeting notes for the summary.",
+    });
+  }
+  const generated = yield* service.appendUserMessage(owner, {
+    ...generatingInput,
+    expectedRevision: conversation.revision,
+    ...(pinnedNote ? { noteReference: { kind: "note" as const, objectId: noteId } } : {}),
+  });
+  assert.ok(generated.runId);
+  const source = { id: generated.runId, conversationId: conversation.id };
+  const authorize = store.resolveOwnerPrincipal(owner);
+  const [material] = yield* runs.materials(generated.runId);
+  assert.ok(material);
+  const proposal = {
+    title: "Summarize",
+    goal: "Draft a short summary",
+    categories: ["read"] as const,
+    budget: 2,
+    expiresInMinutes: 5,
+    materialIds: [material.materialId],
+    ...(pinnedNote ? { includePinnedNote: true } : {}),
+  };
+  const propose = (key: string) => policy.propose(authorize, source, CommandId.make(key), proposal);
+  const { result } = yield* propose("proposal");
+  const approval = {
+    conversationId: conversation.id,
+    workId: result.work.id,
+    expectedRevision: result.work.revision,
+    commandId: CommandId.make("approve"),
+  };
+  const approved = Effect.fn("AliceTest.approveWork")(function* () {
+    const { work } = yield* service.approveWork(owner, approval);
+    const grant = yield* policy.grant(authorize, work.id, "read");
+    const action = {
+      workId: work.id,
+      category: "read" as const,
+      directory: work.resource.directory,
+      budget: 1,
+      parameters: { title: work.title, goal: work.goal, inputs: work.inputs },
+    };
+    return { work, action, grant };
+  });
+  return {
+    service,
+    policy,
+    authorize,
+    approval,
+    approved,
+    propose,
+    proposal,
+    result,
+    source,
+    material,
+  };
+});
+
+it.effect("binds Work approval to the owner, environment, work, category and parameters", () =>
+  Effect.gen(function* () {
+    const { service, policy, authorize, approval, approved, propose, result } =
+      yield* prepareWork();
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    assert.isFalse(yield* fs.exists(path.join(config.baseDir, "alice", "work")));
+    expect(yield* policy.grant(authorize, approval.workId, "read").pipe(Effect.flip)).toMatchObject(
+      {
+        reason: "notApproved",
+      },
+    );
+    const guest = { ...owner, scopes: [AuthOrchestrationReadScope] };
+    const peer = { ...owner, peerLink: true as const };
+    const mcp = { ...owner, subject: "mcp-client" };
+    for (const caller of [guest, peer, mcp]) {
+      const request = { conversationId: approval.conversationId };
+      const denied = yield* Effect.all([
+        Effect.flip(service.approveWork(caller, approval)),
+        Effect.flip(service.revokeWork(caller, approval)),
+        Effect.flip(service.listWork(caller, request)),
+      ]);
+      assert.deepEqual(
+        denied.map(({ _tag }) => _tag),
+        Array(3).fill("AliceAccessDeniedError"),
+      );
+    }
+    assert.deepEqual((yield* propose("proposal")).result, result);
+    const denied = (yield* propose("denial")).result.work;
+    const denial = { ...approval, workId: denied.id, commandId: CommandId.make("deny") };
+    assert.equal((yield* service.revokeWork(owner, denial)).work.status, "revoked");
+    expect(
+      yield* service
+        .approveWork(owner, { ...denial, commandId: approval.commandId })
+        .pipe(Effect.flip),
+    ).toMatchObject({
+      reason: "revisionConflict",
+    });
+
+    const { work, action, grant } = yield* approved();
+    assert.deepEqual((yield* service.approveWork(owner, approval)).work, work);
+    const actor = yield* authorize;
+    for (const other of [
+      { ...actor, environmentId: EnvironmentId.make("different") },
+      { ...actor, principalId: AlicePrincipalId.make("different") },
+    ]) {
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(policy.check(Effect.succeed(other), grant, action))),
+      );
+    }
+    const another = (yield* propose("another")).result.work;
+    yield* service.approveWork(owner, {
+      ...approval,
+      workId: another.id,
+      commandId: CommandId.make("approve-another"),
+    });
+    expect(
+      yield* policy.check(authorize, grant, { ...action, workId: another.id }).pipe(Effect.flip),
+    ).toMatchObject({
+      reason: "denied",
+    });
+    expect(
+      yield* policy.check(authorize, grant, { ...action, category: "write" }).pipe(Effect.flip),
+    ).toMatchObject({
+      reason: "denied",
+    });
+    for (const parameters of [
+      { ...action.parameters, goal: "Send the data elsewhere" },
+      { ...action.parameters, cwd: "/other" },
+    ]) {
+      expect(
+        yield* policy.check(authorize, grant, { ...action, parameters }).pipe(Effect.flip),
+      ).toMatchObject({
+        reason: "parametersChanged",
+      });
+    }
+  }).pipe(Effect.provide(workLayer)),
+);
+
+it.effect("copies only bounded, explicitly pinned material and Notes exports on approval", () =>
+  Effect.gen(function* () {
+    const { policy, authorize, proposal, approved, source, material } = yield* prepareWork(true);
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    for (const input of [
+      { ...proposal, materialIds: ["../../secret"] },
+      { ...proposal, budget: 9 },
+      { ...proposal, expiresInMinutes: 61 },
+    ]) {
+      assert.isTrue(
+        Exit.isFailure(
+          yield* Effect.exit(policy.propose(authorize, source, CommandId.make("invalid"), input)),
+        ),
+      );
+    }
+    const { work } = yield* approved();
+    assert.deepEqual(
+      work.inputs.map(({ source }) => source.kind),
+      ["material", "note"],
+    );
+    assert.equal(
+      yield* fs.readFileString(path.join(work.resource.directory, "inputs/1.txt")),
+      material.text,
+    );
+    assert.include(
+      yield* fs.readFileString(path.join(work.resource.directory, "inputs/2.md")),
+      "Meeting notes for the summary.",
+    );
+  }).pipe(Effect.provide(workLayer)),
+);
+
+it.effect("rejects directory escapes and only narrows issued Work grants", () =>
+  Effect.gen(function* () {
+    const { policy, authorize, approved } = yield* prepareWork();
+    const { action, grant } = yield* approved();
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const outside = yield* fs.realPath(config.baseDir);
+    const link = path.join(action.directory, "link");
+    const subdirectory = path.join(action.directory, "child");
+    yield* fs.symlink(outside, link);
+    yield* fs.makeDirectory(subdirectory);
+    for (const directory of [
+      outside,
+      link,
+      action.directory + "/../" + path.basename(action.directory),
+    ]) {
+      expect(
+        yield* policy.check(authorize, grant, { ...action, directory }).pipe(Effect.flip),
+      ).toMatchObject({
+        reason: "invalidScope",
+      });
+    }
+    const child = yield* policy.narrow(grant, {
+      ...grant,
+      resource: { ...grant.resource, directory: subdirectory },
+      budget: 1,
+      expiresAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 })),
+    });
+    for (const widened of [
+      { ...child, resource: grant.resource },
+      { ...child, category: "write" as const },
+      { ...child, budget: 2 },
+      { ...child, expiresAt: grant.expiresAt },
+    ]) {
+      expect(yield* policy.narrow(child, widened).pipe(Effect.flip)).toMatchObject({
+        reason: "invalidScope",
+      });
+    }
+    const scoped = { ...action, directory: subdirectory };
+    yield* policy.check(authorize, child, scoped);
+    expect(
+      yield* policy
+        .check(authorize, { ...child, resource: grant.resource }, action)
+        .pipe(Effect.flip),
+    ).toMatchObject({ reason: "denied" });
+    const reserved = yield* policy.claim(authorize, child, scoped);
+    expect(yield* policy.claim(authorize, child, scoped).pipe(Effect.flip)).toMatchObject({
+      reason: "budgetExhausted",
+    });
+    const complete = policy.commitResult(
+      authorize,
+      grant.workId,
+      reserved.id,
+      Effect.succeed("ok"),
+    );
+    assert.equal((yield* complete).work.status, "completed");
+    expect(yield* Effect.flip(complete)).toMatchObject({ reason: "notApproved" });
+  }).pipe(Effect.provide(workLayer)),
+);
+
+it.effect("checks expiry and budget again when Work reaches execution", () =>
+  Effect.gen(function* () {
+    const { service, policy, authorize, approval, approved } = yield* prepareWork();
+    const { action, grant } = yield* approved();
+    yield* policy.check(authorize, grant, action);
+    const claimed = yield* Effect.all(
+      Array.from({ length: 3 }, () => policy.claim(authorize, grant, action).pipe(Effect.result)),
+      { concurrency: "unbounded" },
+    );
+    assert.lengthOf(
+      claimed.filter((result) => result._tag === "Success"),
+      2,
+    );
+    expect(claimed.find((result) => result._tag === "Failure")).toMatchObject({
+      failure: { reason: "budgetExhausted" },
+    });
+    yield* TestClock.adjust("5 minutes");
+    expect(yield* policy.claim(authorize, grant, action).pipe(Effect.flip)).toMatchObject({
+      reason: "expired",
+    });
+    assert.equal((yield* service.listWork(owner, approval)).works[0]?.status, "expired");
+  }).pipe(Effect.provide(workLayer)),
+);
+
+it.effect("revokes queued Work and fences late results", () =>
+  Effect.gen(function* () {
+    const { service, policy, authorize, approval, approved } = yield* prepareWork();
+    const { work, action, grant } = yield* approved();
+    const { id } = yield* policy.claim(authorize, grant, action);
+    const queued = policy.claim(authorize, grant, action);
+    const ready = yield* Deferred.make<void>();
+    const resultArrived = yield* Deferred.make<void>();
+    const late = yield* Effect.gen(function* () {
+      yield* Deferred.succeed(ready, undefined);
+      yield* Deferred.await(resultArrived);
+      return yield* policy.commitResult(
+        authorize,
+        work.id,
+        id,
+        Effect.die("Late result was committed"),
+      );
+    }).pipe(Effect.result, Effect.forkScoped);
+    yield* Deferred.await(ready);
+    const revoked = yield* service.revokeWork(owner, {
+      ...approval,
+      expectedRevision: work.revision,
+      commandId: CommandId.make("revoke"),
+    });
+    assert.equal(revoked.work.status, "revoked");
+    expect(yield* Effect.flip(queued)).toMatchObject({ reason: "notApproved" });
+    yield* Deferred.succeed(resultArrived, undefined);
+    expect(yield* Fiber.join(late)).toMatchObject({ failure: { reason: "notApproved" } });
+  }).pipe(Effect.provide(workLayer)),
+);
+
+it.effect("a model can propose Work but cannot approve or revoke its own Work", () => {
+  let step = 0;
+  const tool = (toolName: string, args: AliceModelToolCall["arguments"]) =>
+    Stream.fromIterable<AliceModelStreamEvent>([
+      started,
+      { type: "toolCallCompleted", toolCallId: toolName, index: 0, toolName, arguments: args },
+      { type: "completed", finishReason: "tool_calls" },
+    ]);
+  const driver = makeAliceLayer((request) => {
+    assert.include(request.tools?.map(({ name }) => name) ?? [], "proposeWork");
+    assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "approveWork");
+    assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "revokeWork");
+    const response = request.messages.findLast(({ role }) => role === "tool");
+    switch (step++) {
+      case 0:
+        return tool("proposeWork", {
+          title: "Summarize the data",
+          goal: "Produce a short summary",
+          categories: ["read"],
+          budget: 1,
+          expiresInMinutes: 10,
+        });
+      case 1:
+        assert.include(JSON.parse(response!.content as string), { status: "proposed" });
+        return tool("approveWork", { workId: JSON.parse(response!.content as string).workId });
+      case 2:
+        return tool("revokeWork", {});
+      default:
+        return reply("The proposal is ready.");
+    }
+  });
+  return Effect.gen(function* () {
+    yield* registerOwner();
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    yield* service.createConversation(owner, createInput);
+    yield* service.appendUserMessage(owner, generatingInput);
+    yield* runtime.drain("foreground");
+    const { works } = yield* service.listWork(owner, {
+      conversationId: createInput.conversationId,
+    });
+    assert.equal(works[0]?.status, "proposed");
+    assert.equal(step, 4);
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
 it.effect("reads a pinned selection, re-reads after a conflict, and appends exactly once", () => {

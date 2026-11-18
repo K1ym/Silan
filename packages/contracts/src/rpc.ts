@@ -1,4 +1,11 @@
 import {
+  AliceDecideWorkInput,
+  AliceDecideWorkResult,
+  AliceListWorkInput,
+  AliceListWorkResult,
+  AliceWorkRpcError,
+} from "./alice/work.ts";
+import {
   ALICE_WS_METHODS,
   AliceAccessDeniedError,
   AliceMutationError,
@@ -2334,6 +2341,24 @@ const WsAliceSetConversationTitleRpc = Rpc.make(WS_METHODS.aliceSetConversationT
   error: AliceMutationError,
 });
 
+const WsAliceListWorkRpc = Rpc.make(WS_METHODS.aliceListWork, {
+  payload: AliceListWorkInput,
+  success: AliceListWorkResult,
+  error: AliceWorkRpcError,
+});
+
+const WsAliceApproveWorkRpc = Rpc.make(WS_METHODS.aliceApproveWork, {
+  payload: AliceDecideWorkInput,
+  success: AliceDecideWorkResult,
+  error: AliceWorkRpcError,
+});
+
+const WsAliceRevokeWorkRpc = Rpc.make(WS_METHODS.aliceRevokeWork, {
+  payload: AliceDecideWorkInput,
+  success: AliceDecideWorkResult,
+  error: AliceWorkRpcError,
+});
+
 const WsAliceListMattersRpc = Rpc.make(WS_METHODS.aliceListMatters, {
   payload: AliceListMattersInput,
   success: AliceListMattersResult,
@@ -2451,6 +2476,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsAliceAppendUserMessageRpc,
   WsAliceStopRunRpc,
   WsAliceSetConversationTitleRpc,
+  WsAliceListWorkRpc,
+  WsAliceApproveWorkRpc,
+  WsAliceRevokeWorkRpc,
   WsAliceListMattersRpc,
   WsAliceMutateMatterRpc,
   WsAliceListMemoriesRpc,

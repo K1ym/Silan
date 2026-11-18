@@ -15,6 +15,10 @@
       "types": "./src/alice/domain.ts",
       "import": "./src/alice/domain.ts"
     },
+    "./alice/work": {
+      "types": "./src/alice/work.ts",
+      "import": "./src/alice/work.ts"
+    },
     "./alice/notes": {
       "types": "./src/alice/notes.ts",
       "import": "./src/alice/notes.ts"

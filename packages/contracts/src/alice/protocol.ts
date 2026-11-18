@@ -78,6 +78,9 @@ export const ALICE_WS_METHODS = {
   aliceListMemories: "alice.listMemories",
   aliceInspectMemory: "alice.inspectMemory",
   aliceMutateMemory: "alice.mutateMemory",
+  aliceListWork: "alice.listWork",
+  aliceApproveWork: "alice.approveWork",
+  aliceRevokeWork: "alice.revokeWork",
   aliceListMatters: "alice.listMatters",
   aliceMutateMatter: "alice.mutateMatter",
   aliceListUnderstanding: "alice.listUnderstanding",
@@ -294,7 +297,7 @@ const userMessageFields = {
   runRequest: Schema.optionalKey(AliceRunRequest),
 };
 
-const AliceCommandId = CommandId.check(Schema.isMaxLength(128));
+export const AliceCommandId = CommandId.check(Schema.isMaxLength(128));
 
 export const AliceCreateConversationInput = Schema.Struct({
   commandId: AliceCommandId,
@@ -339,6 +342,9 @@ export const AliceOperation = Schema.Literals([
   "mutateMemory",
   "mutateMatter",
   "mutateNotes",
+  "proposeWork",
+  "approveWork",
+  "revokeWork",
 ]);
 export type AliceOperation = typeof AliceOperation.Type;
 
@@ -657,6 +663,7 @@ export const AliceSubscribeInput = Schema.Struct({
   includeUnderstanding: Schema.optionalKey(Schema.Boolean),
   includeMemory: Schema.optionalKey(Schema.Boolean),
   includeMatters: Schema.optionalKey(Schema.Boolean),
+  includeWork: Schema.optionalKey(Schema.Boolean),
   includeNotes: Schema.optionalKey(Schema.Boolean),
 });
 export type AliceSubscribeInput = typeof AliceSubscribeInput.Type;
@@ -673,6 +680,11 @@ export const AliceStreamEvent = Schema.Union([
     type: Schema.Literal("notesChanged"),
     ...streamPosition,
     changes: Schema.Array(AliceNoteChange),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("workChanged"),
+    ...streamPosition,
+    conversationId: AliceConversationId,
   }),
   Schema.Struct({
     type: Schema.Literal("matterChanged"),

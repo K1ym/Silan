@@ -302,5 +302,20 @@
   "90f97cd6f50f9fed": "Expires",
   "3fa9109eef877005": "Unblock",
   "dddd8d2f404ffb9d": "Adopt",
-  "ba519276a352bc60": "Don’t infer this"
+  "ba519276a352bc60": "Don’t infer this",
+  "fd1316b1f627872b": "Approval needed",
+  "901e31add5842c65": "Approved",
+  "88d6a24eb3363af4": "Revoked",
+  "70d210237db52bee": "Read files",
+  "9938941af8a7afc8": "Write files",
+  "4996700fde92e1d0": "Could not load work proposals.",
+  "5932e39f562fbbdf": "Scope",
+  "d2a5e199be43698c": "Attempt limit",
+  "2881e9280d07dd53": "Sandbox folder",
+  "082d0a09f19ab761": "Alice work folder in T3 home",
+  "c8083122098942b3": "Read-only inputs",
+  "d0da48488114e692": "Could not update work approval.",
+  "f1e5c1be1ac92361": "Approve",
+  "7c5eb60743d53f71": "Deny",
+  "224e9839195b63b2": "Revoke"
 }

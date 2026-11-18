@@ -1,3 +1,13 @@
+import type {
+  AliceDecideWorkInput,
+  AliceDecideWorkResult,
+  AliceListWorkInput,
+  AliceWork,
+  AliceWorkProposal,
+  AliceWorkRpcError,
+} from "@t3tools/contracts/alice/work";
+import { AliceWorkPolicy } from "../execution/AliceWorkPolicy.ts";
+import type { CommandId } from "@t3tools/contracts";
 import { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
 import {
   AliceNoteError,
@@ -107,6 +117,24 @@ export class AliceService extends Context.Service<
     AliceStore.AliceStore["Service"],
     "getConversation" | "listConversations" | "listMessages"
   > & {
+    readonly listWork: (
+      caller: AliceStore.AliceCaller,
+      input: AliceListWorkInput,
+    ) => Effect.Effect<{ readonly works: ReadonlyArray<AliceWork> }, AliceWorkRpcError>;
+    readonly approveWork: (
+      caller: AliceStore.AliceCaller,
+      input: AliceDecideWorkInput,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly revokeWork: (
+      caller: AliceStore.AliceCaller,
+      input: AliceDecideWorkInput,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly proposeRunWork: (
+      job: AliceJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: AliceWorkProposal,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
     readonly listNotes: AliceNotes.AliceNotes["Service"]["list"];
     readonly getNote: AliceNotes.AliceNotes["Service"]["get"];
     readonly listNoteHistory: AliceNotes.AliceNotes["Service"]["listHistory"];
@@ -228,6 +256,7 @@ type AliceLiveEvent = Exclude<AliceStreamEvent, { readonly type: "snapshot" }>;
 const make = Effect.gen(function* () {
   const store = yield* AliceStore.AliceStore;
   const notes = yield* AliceNotes.AliceNotes;
+  const work = yield* AliceWorkPolicy;
   const runs = yield* AliceRunStore;
   const outbox = yield* AliceOutbox;
   const actions = yield* AliceActionGate.AliceActionGate;
@@ -682,6 +711,7 @@ const make = Effect.gen(function* () {
               (event.type === "understandingChanged" && !input.includeUnderstanding) ||
               (event.type === "memoryChanged" && !input.includeMemory) ||
               (event.type === "matterChanged" && !input.includeMatters) ||
+              (event.type === "workChanged" && !input.includeWork) ||
               (event.type === "notesChanged" && !input.includeNotes)
             ) {
               return {
@@ -846,7 +876,49 @@ const make = Effect.gen(function* () {
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
+  const publishWork = Effect.fn("AliceService.publishWork")(function* ({
+    result,
+    sequence,
+    replayed,
+  }: AliceStore.Committed<AliceDecideWorkResult>) {
+    if (!replayed) {
+      const { environmentId, ownerScope, conversationId } = result.work;
+      yield* publishLiveEvent({
+        type: "workChanged",
+        environmentId,
+        ownerScope,
+        conversationId,
+        sequence,
+      });
+    }
+    return result;
+  });
+
+  const decideWork = Effect.fn("AliceService.decideWork")(
+    (caller: AliceStore.AliceCaller, input: AliceDecideWorkInput, approve: boolean) =>
+      work
+        .decide(actions.authorizeClient(caller), input, approve)
+        .pipe(Effect.flatMap(publishWork)),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
   return AliceService.of({
+    listWork: Effect.fn("AliceService.listWork")((caller, input) =>
+      work.list(actions.authorizeClient(caller), input),
+    ),
+    approveWork: Effect.fn("AliceService.approveWork")((caller, input) =>
+      decideWork(caller, input, true),
+    ),
+    revokeWork: Effect.fn("AliceService.revokeWork")((caller, input) =>
+      decideWork(caller, input, false),
+    ),
+    proposeRunWork: Effect.fn("AliceService.proposeRunWork")(
+      (job, run, commandId, input) =>
+        work
+          .propose(authorizeNoteRun(job, run), run, commandId, input)
+          .pipe(Effect.flatMap(publishWork)),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
     listNotes: notes.list,
     getNote: notes.get,
     listNoteHistory: notes.listHistory,

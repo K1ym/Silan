@@ -90,6 +90,7 @@ describe("V2 preview upgrade", () => {
         [108, "AliceLiveText"],
         [109, "AliceRunModelBinding"],
         [110, "AliceInferencePolicy"],
+        [111, "AliceWork"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -223,6 +224,7 @@ describe("V2 preview upgrade", () => {
         [108, "AliceLiveText"],
         [109, "AliceRunModelBinding"],
         [110, "AliceInferencePolicy"],
+        [111, "AliceWork"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -305,7 +307,10 @@ it.effect(
       yield* sql`
       INSERT INTO alice_matter_recall_links SELECT environment_id, owner_scope, matter_id FROM alice_matters
     `;
-      assert.deepEqual(yield* runMigrations(), [[110, "AliceInferencePolicy"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [110, "AliceInferencePolicy"],
+        [111, "AliceWork"],
+      ]);
       assert.deepEqual(
         yield* sql`SELECT matter_id, adopted, revision, status FROM alice_matters ORDER BY position`,
         [

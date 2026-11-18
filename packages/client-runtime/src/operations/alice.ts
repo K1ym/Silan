@@ -237,6 +237,9 @@ export function createAliceOperations<R, E>(
   const understandingCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.aliceUnderstanding === true),
   );
+  const workCapability = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => get(options.configAtom(id))?.aliceWork === true),
+  );
   const mattersCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.aliceMatters === true),
   );
@@ -284,6 +287,18 @@ export function createAliceOperations<R, E>(
     execute: (input, _registry, id) =>
       requestAlice(id, WS_METHODS.aliceSetConversationTitle, input),
     onSuccess: onMutation,
+  });
+
+  const approveWork = createEnvironmentRpcCommand(runtime, {
+    label: "alice-approve-work",
+    tag: WS_METHODS.aliceApproveWork,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceApproveWork, input),
+  });
+
+  const revokeWork = createEnvironmentRpcCommand(runtime, {
+    label: "alice-revoke-work",
+    tag: WS_METHODS.aliceRevokeWork,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceRevokeWork, input),
   });
 
   const mutateMatter = createEnvironmentRpcCommand(runtime, {
@@ -379,6 +394,7 @@ export function createAliceOperations<R, E>(
                   ? { includeUnderstanding: true }
                   : {}),
                 ...(get.registry.get(memoryCapability(id)) ? { includeMemory: true } : {}),
+                ...(get.registry.get(workCapability(id)) ? { includeWork: true } : {}),
                 ...(get.registry.get(mattersCapability(id)) ? { includeMatters: true } : {}),
                 ...(get.registry.get(options.configAtom(id))?.aliceNotes === true
                   ? { includeNotes: true }
@@ -563,6 +579,19 @@ export function createAliceOperations<R, E>(
     });
   });
 
+  const workSequence = Atom.family((id: EnvironmentId) =>
+    Atom.map(stateAtom(id), (state) => state.workSequence),
+  );
+  const workFamily = Atom.family((key: string) => {
+    const [id, conversationId] = JSON.parse(key) as [EnvironmentId, AliceConversationId];
+    return runtime.atom((get) => {
+      get(generationAtom(id));
+      get(workSequence(id));
+      if (!get(workCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runPanelQuery(get.registry, id, WS_METHODS.aliceListWork, { conversationId });
+    });
+  });
+
   const matterSequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.matterSequence),
   );
@@ -693,6 +722,11 @@ export function createAliceOperations<R, E>(
       before: number | null,
     ) => understandingFamily(JSON.stringify([id, conversationId, before])),
     mutateUnderstanding,
+    workCapability,
+    workAtom: (id: EnvironmentId, conversationId: AliceConversationId) =>
+      workFamily(conversationKey(id, conversationId)),
+    approveWork,
+    revokeWork,
     mattersCapability,
     mattersAtom: (id: EnvironmentId, before: number | null) =>
       mattersFamily(JSON.stringify([id, before])),

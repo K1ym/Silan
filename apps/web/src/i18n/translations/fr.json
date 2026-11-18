@@ -302,5 +302,20 @@
   "90f97cd6f50f9fed": "Expire le",
   "3fa9109eef877005": "Débloquer",
   "dddd8d2f404ffb9d": "Adopter",
-  "ba519276a352bc60": "Ne plus inférer cela"
+  "ba519276a352bc60": "Ne plus inférer cela",
+  "fd1316b1f627872b": "Approbation requise",
+  "901e31add5842c65": "Approuvé",
+  "88d6a24eb3363af4": "Révoqué",
+  "70d210237db52bee": "Lire les fichiers",
+  "9938941af8a7afc8": "Écrire des fichiers",
+  "4996700fde92e1d0": "Impossible de charger les propositions de travail.",
+  "5932e39f562fbbdf": "Périmètre",
+  "d2a5e199be43698c": "Nombre maximal de tentatives",
+  "2881e9280d07dd53": "Dossier isolé",
+  "082d0a09f19ab761": "Dossier de travail d’Alice dans le répertoire T3",
+  "c8083122098942b3": "Fichiers en lecture seule",
+  "d0da48488114e692": "Impossible de modifier l’approbation du travail.",
+  "f1e5c1be1ac92361": "Approuver",
+  "7c5eb60743d53f71": "Refuser",
+  "224e9839195b63b2": "Révoquer"
 }

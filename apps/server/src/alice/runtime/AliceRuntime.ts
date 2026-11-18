@@ -397,6 +397,7 @@ const make = Effect.gen(function* () {
           `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
         );
         const { response, activity, redactCall } = yield* executeAliceTool(call, {
+          proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
           userEvidence: { id: run.inputMessageId, text: contextBasis.input },
           notes: {
             findNotes: (input) =>

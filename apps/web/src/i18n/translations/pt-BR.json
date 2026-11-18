@@ -302,5 +302,20 @@
   "90f97cd6f50f9fed": "Expira em",
   "3fa9109eef877005": "Desbloquear",
   "dddd8d2f404ffb9d": "Adotar",
-  "ba519276a352bc60": "Não inferir isso"
+  "ba519276a352bc60": "Não inferir isso",
+  "fd1316b1f627872b": "Aprovação necessária",
+  "901e31add5842c65": "Aprovado",
+  "88d6a24eb3363af4": "Revogado",
+  "70d210237db52bee": "Ler arquivos",
+  "9938941af8a7afc8": "Gravar arquivos",
+  "4996700fde92e1d0": "Não foi possível carregar as propostas de trabalho.",
+  "5932e39f562fbbdf": "Escopo",
+  "d2a5e199be43698c": "Limite de tentativas",
+  "2881e9280d07dd53": "Pasta isolada",
+  "082d0a09f19ab761": "Pasta de trabalho da Alice no diretório do T3",
+  "c8083122098942b3": "Arquivos somente para leitura",
+  "d0da48488114e692": "Não foi possível atualizar a aprovação do trabalho.",
+  "f1e5c1be1ac92361": "Aprovar",
+  "7c5eb60743d53f71": "Negar",
+  "224e9839195b63b2": "Revogar"
 }

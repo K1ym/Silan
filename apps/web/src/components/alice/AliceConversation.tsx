@@ -68,6 +68,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { readAliceTextAttachment, type AliceSearch } from "./AliceConversation.logic";
+import { WorkApprovals } from "./WorkApproval";
 import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { UnderstandingPanel } from "./UnderstandingPanel";
@@ -659,6 +660,13 @@ function AliceTimeline({
             ) : null}
           </div>
         ))}
+        {conversationId ? (
+          <WorkApprovals
+            environmentId={environmentId}
+            conversationId={conversationId}
+            followEnd={followEnd}
+          />
+        ) : null}
       </div>
     </div>
   );
