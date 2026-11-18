@@ -127,6 +127,9 @@ export const AliceExperience = Schema.Struct({
 });
 export type AliceExperience = typeof AliceExperience.Type;
 
+export const AliceMatterId = AliceId.pipe(Schema.brand("AliceMatterId"));
+export type AliceMatterId = typeof AliceMatterId.Type;
+
 export const AliceUnderstanding = Schema.Struct({
   id: AliceUnderstandingId,
   environmentId: EnvironmentId,
@@ -139,6 +142,7 @@ export const AliceUnderstanding = Schema.Struct({
   origin: AliceUnderstandingOrigin,
   status: Schema.Literals(["active", "candidate", "superseded", "retracted", "paused"]),
   confirmed: Schema.Boolean,
+  matterId: Schema.optionalKey(AliceMatterId),
   source: AliceExperienceRef,
   supersededBy: Schema.NullOr(AliceUnderstandingId),
   createdAt: IsoDateTime,
@@ -157,11 +161,10 @@ export const AliceMemoryText = TrimmedNonEmptyString.check(
   Schema.isMaxLength(400),
 );
 
-export const AliceMemoryReference = Schema.Struct({
-  kind: Schema.Literals(["matter", "object"]),
-  id: AliceId,
-  revision: AliceRevision,
-});
+export const AliceMemoryReference = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("matter"), id: AliceMatterId, revision: AliceRevision }),
+  Schema.Struct({ kind: Schema.Literal("object"), id: AliceId, revision: AliceRevision }),
+]);
 export type AliceMemoryReference = typeof AliceMemoryReference.Type;
 
 export const AliceMemory = Schema.Struct({
@@ -182,3 +185,24 @@ export const AliceMemory = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type AliceMemory = typeof AliceMemory.Type;
+
+export const AliceMatterFields = {
+  title: AliceConversationTitle,
+  summary: AliceMemoryText,
+  openQuestion: Schema.NullOr(AliceMemoryText),
+};
+export const AliceMatter = Schema.Struct({
+  id: AliceMatterId,
+  environmentId: EnvironmentId,
+  ownerScope: AliceScopeId,
+  authorPrincipalId: AlicePrincipalId,
+  conversationId: Schema.NullOr(AliceConversationId),
+  revision: AliceRevision,
+  ...AliceMatterFields,
+  origin: AliceMemoryOrigin,
+  status: Schema.Literals(["candidate", "active", "paused", "completed", "abandoned"]),
+  source: AliceExperienceRef,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type AliceMatter = typeof AliceMatter.Type;

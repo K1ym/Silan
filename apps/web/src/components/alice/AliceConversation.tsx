@@ -19,7 +19,14 @@ import { ALICE_MATERIAL_MAX_COUNT } from "@t3tools/contracts/alice/protocol";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
-import { BookmarkIcon, BookOpenIcon, Code2Icon, HistoryIcon, PlusIcon } from "lucide-react";
+import {
+  BookmarkIcon,
+  BookOpenIcon,
+  Code2Icon,
+  HistoryIcon,
+  ListTodoIcon,
+  PlusIcon,
+} from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 
 import { openCommandPalette } from "../../commandPaletteBus";
@@ -49,6 +56,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { readAliceTextAttachment, type AliceSearch } from "./AliceConversation.logic";
+import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { UnderstandingPanel } from "./UnderstandingPanel";
 
@@ -113,6 +121,8 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [understandingOpen, setUnderstandingOpen] = useState(false);
+  const [mattersOpen, setMattersOpen] = useState(false);
+  const canViewMatters = useAtomValue(id === null ? noCapability : alice.mattersCapability(id));
   const [memoryOpen, setMemoryOpen] = useState(false);
   const canViewMemory = useAtomValue(id === null ? noCapability : alice.memoryCapability(id));
   const canViewUnderstanding = useAtomValue(
@@ -163,6 +173,17 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
         </div>
         {id !== null && selection.status === "ready" ? (
           <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
+            {canViewMatters ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt("Ongoing matters")}
+                title={gt("Ongoing matters")}
+                onClick={() => setMattersOpen(true)}
+              >
+                <ListTodoIcon />
+              </Button>
+            ) : null}
             {canViewMemory && search.conversationId ? (
               <Button
                 size="icon-sm"
@@ -217,6 +238,9 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
           select={select}
           historyOpen={historyOpen}
           setHistoryOpen={setHistoryOpen}
+          mattersSupported={canViewMatters}
+          mattersOpen={mattersOpen}
+          setMattersOpen={setMattersOpen}
           memorySupported={canViewMemory}
           memoryOpen={memoryOpen}
           setMemoryOpen={setMemoryOpen}
@@ -236,6 +260,9 @@ function AliceEnvironmentView({
   select,
   historyOpen,
   setHistoryOpen,
+  mattersSupported,
+  mattersOpen,
+  setMattersOpen,
   memorySupported,
   memoryOpen,
   setMemoryOpen,
@@ -249,6 +276,9 @@ function AliceEnvironmentView({
   readonly select: (id: EnvironmentId, conversationId?: AliceConversationId) => Promise<void>;
   readonly historyOpen: boolean;
   readonly setHistoryOpen: (open: boolean) => void;
+  readonly mattersSupported: boolean;
+  readonly mattersOpen: boolean;
+  readonly setMattersOpen: (open: boolean) => void;
   readonly memorySupported: boolean;
   readonly memoryOpen: boolean;
   readonly setMemoryOpen: (open: boolean) => void;
@@ -358,6 +388,15 @@ function AliceEnvironmentView({
             pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
           />
         </div>
+      ) : null}
+      {status === "ready" && mattersSupported ? (
+        <MattersPanel
+          open={mattersOpen}
+          environmentId={environmentId}
+          conversationId={active?.conversation?.lifecycle === "active" ? conversationId : null}
+          messages={active?.messages ?? emptyMessages}
+          onOpenChange={setMattersOpen}
+        />
       ) : null}
       {status === "ready" && conversationId && memorySupported ? (
         <MemoryPanel

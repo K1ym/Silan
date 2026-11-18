@@ -1,5 +1,6 @@
 import type {
   AliceConversation,
+  AliceMatter,
   AliceMemory,
   AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
@@ -17,6 +18,7 @@ import type {
   AliceCheckpoint,
   AliceContextTurn,
   AliceMaterial,
+  AliceMatterAnchor,
 } from "../foundation/AliceRunStore.ts";
 
 import { defaultAlicePrompts } from "./AlicePrompts.ts";
@@ -65,7 +67,7 @@ type ConversationContext = Pick<AliceConversation, "title" | "revision"> & {
 
 export type AliceRecall = Pick<
   AliceUnderstanding,
-  "id" | "revision" | "text" | "origin" | "scope" | "source" | "confirmed"
+  "id" | "revision" | "text" | "origin" | "scope" | "source" | "confirmed" | "matterId"
 >;
 
 type MemoryRecall = Pick<
@@ -73,12 +75,17 @@ type MemoryRecall = Pick<
   "id" | "revision" | "text" | "kind" | "origin" | "source" | "reference"
 >;
 
+function matterContext({ id, revision, title, summary, openQuestion, source }: AliceMatter) {
+  return { matterId: id, revision, title, summary, openQuestion, source };
+}
+
 function dynamicMessage(
   materials: ReadonlyArray<MaterialMetadata>,
   conversation?: ConversationContext,
   recalled?: ReadonlyArray<AliceRecall>,
   continuingPartialReply?: true,
   memories?: ReadonlyArray<MemoryRecall>,
+  matters?: ReadonlyArray<ReturnType<typeof matterContext>>,
 ) {
   return {
     role: "system",
@@ -87,6 +94,7 @@ function dynamicMessage(
       attachedTextSnapshots: materials,
       recalledUnderstanding: recalled,
       recalledMemories: memories,
+      activeMatters: matters,
       continuingPartialReply,
     }),
   } as const;
@@ -135,9 +143,11 @@ export function compileAliceContext(options: {
   readonly system?: typeof defaultAlicePrompts.system;
   readonly recalled?: ReadonlyArray<AliceRecall>;
   readonly recalledMemories?: ReadonlyArray<MemoryRecall>;
+  readonly matters?: ReadonlyArray<AliceMatter>;
 }) {
   const tail = [{ role: "user", content: options.input }, ...options.exchange] as const;
   let continuingPartialReply: true | undefined;
+  const matters: Array<ReturnType<typeof matterContext>> = [];
   const dynamic = (recalled?: ReadonlyArray<AliceRecall>, memories?: ReadonlyArray<MemoryRecall>) =>
     dynamicMessage(
       options.materials,
@@ -145,6 +155,7 @@ export function compileAliceContext(options: {
       recalled,
       continuingPartialReply,
       memories,
+      matters.length ? matters : undefined,
     );
   const window = options.window ?? ALICE_DEFAULT_WINDOW;
   const base = aliceBaseBudget(window);
@@ -196,6 +207,12 @@ export function compileAliceContext(options: {
   const memories: MemoryRecall[] = [];
   const refreshRecall = () =>
     dynamic(recalled.length ? recalled : undefined, memories.length ? memories : undefined);
+  for (const matter of options.matters ?? []) {
+    if (matter.status !== "active") continue;
+    matters.push(matterContext(matter));
+    prefix[1] = refreshRecall();
+    if (estimate([]) > recallBudget) matters.pop();
+  }
   const memoryCandidates = options.recalledMemories ?? [];
   const understandingCandidates = options.recalled ?? [];
   for (let i = 0; i < Math.max(memoryCandidates.length, understandingCandidates.length); i += 1) {
@@ -360,6 +377,7 @@ export function planAliceSummary(
   candidates: ReadonlyArray<AliceContextTurn>,
   window = ALICE_DEFAULT_WINDOW,
   compaction = defaultAlicePrompts.compaction,
+  matters: ReadonlyArray<AliceMatter> = [],
 ) {
   const previous = checkpoint?.anchors ?? [];
   const sources: AliceContextTurn[] = [];
@@ -408,11 +426,17 @@ export function planAliceSummary(
     ]),
   );
   const positions = new Map(sources.map(({ messageId, ordinal }) => [messageId, ordinal]));
+  const matterAnchors = matters
+    .flatMap(({ id, revision, status }): AliceMatterAnchor[] =>
+      status === "active" ? [{ matterId: id, revision }] : [],
+    )
+    .slice(0, 4);
   return {
     messages: messages(dialogue),
     previous: checkpoint?.through ?? 0,
     through: last.ordinal,
     sources,
+    matterAnchors,
     anchors: (output: string) => {
       const parsed = decodeSummary(output);
       if (Option.isNone(parsed)) return undefined;
@@ -426,7 +450,9 @@ export function planAliceSummary(
         const ordinal = Math.max(0, ...messageIds.map((id) => positions.get(id) ?? 0));
         if (ordinal > 0) fresh.push({ anchor: { kind, text, sources: references }, ordinal });
       }
-      if (fresh.length === 0) return undefined;
+      if (fresh.length === 0) {
+        return parsed.value.anchors.length === 0 && matterAnchors.length > 0 ? previous : undefined;
+      }
       const newest = fresh.sort((a, b) => b.ordinal - a.ordinal).map(({ anchor }) => anchor);
       const ordered = [
         ...newest.filter(({ kind }) => kind === "correction"),

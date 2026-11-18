@@ -17,6 +17,9 @@ import {
   type AliceMutateMemoryInput,
   AliceMutateMemoryResult,
   type AliceMemoryError,
+  type AliceMatterError,
+  type AliceMutateMatterInput,
+  AliceMutateMatterResult,
   AliceMutateUnderstandingInput,
   AliceMutateUnderstandingResult,
   AliceRunRequestError,
@@ -196,6 +199,21 @@ export class AliceStore extends Context.Service<
     ) => Effect.Effect<
       | Pick<AliceConversationMessage, "authorPrincipalId" | "createdAt" | "revision" | "content">
       | undefined
+    >;
+    readonly commitMatter: (
+      authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+      input: AliceMutateMatterInput,
+      actor: "client" | "alice",
+      mutate: (
+        owner: AliceOwner,
+        now: string,
+      ) => Effect.Effect<
+        Omit<AliceMutateMatterResult, "receipt">,
+        AliceMatterError | AliceReadError
+      >,
+    ) => Effect.Effect<
+      Committed<AliceMutateMatterResult>,
+      AliceMatterError | AliceReadError | AliceCommandConflictError
     >;
     readonly commitMemory: (
       authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
@@ -718,9 +736,47 @@ const make = Effect.gen(function* () {
             ? [change.sourceMessageId, change.text, change.scope, change.origin]
             : null,
           "confirm" in change,
+          ...("matterId" in change ? [change.matterId] : []),
         ],
         Schema.fromJsonString(AliceMutateUnderstandingResult),
         (result) => result.understanding.revision,
+        undefined,
+        (now) => mutate(owner, now),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const commitMatter = Effect.fn("AliceStore.commitMatter")(
+    function* (
+      authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+      { change, conversationId, commandId }: AliceMutateMatterInput,
+      actor: "client" | "alice",
+      mutate: (
+        owner: AliceOwner,
+        now: string,
+      ) => Effect.Effect<
+        Omit<AliceMutateMatterResult, "receipt">,
+        AliceMatterError | AliceReadError
+      >,
+    ) {
+      const owner = yield* authorize;
+      return yield* withReceipt(
+        owner,
+        authorize,
+        "mutateMatter",
+        commandId,
+        [
+          conversationId,
+          actor,
+          change.action,
+          "matterId" in change ? [change.matterId, change.expectedRevision] : null,
+          "title" in change ? [change.title, change.summary, change.openQuestion] : null,
+          "sourceMessageId" in change ? change.sourceMessageId : null,
+          change.action === "create" ? [change.origin, change.linkConversation ?? true] : null,
+        ],
+        Schema.fromJsonString(AliceMutateMatterResult),
+        (result) => result.matter.revision,
         undefined,
         (now) => mutate(owner, now),
       );
@@ -1217,6 +1273,7 @@ const make = Effect.gen(function* () {
     advanceEpoch,
     readMessageEvidence,
     commitMemory,
+    commitMatter,
     commitUnderstanding,
     readConversation: Effect.fn("AliceStore.requireConversation")(
       readConversation,

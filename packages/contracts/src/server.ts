@@ -692,6 +692,7 @@ export const ServerConfig = Schema.Struct({
   aliceConversations: Schema.optionalKey(Schema.Boolean),
   aliceRuns: Schema.optionalKey(Schema.Struct({ modelConfigured: Schema.Boolean })),
   aliceUnderstanding: Schema.optionalKey(Schema.Literal(true)),
+  aliceMatters: Schema.optionalKey(Schema.Literal(true)),
   aliceMemory: Schema.optionalKey(Schema.Literal(true)),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,

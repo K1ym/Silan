@@ -1,6 +1,7 @@
 import {
   AlicePrincipalId,
   AliceRevision,
+  type AliceMatterId,
   AliceUnderstanding,
   AliceUnderstandingId,
   type AliceConversationId,
@@ -27,12 +28,23 @@ const fromRow = Schema.decodeUnknownSync(AliceUnderstanding);
 const alicePrincipal = AlicePrincipalId.make("alice");
 const PAGE_SIZE = 20;
 
-type Row = Omit<AliceUnderstanding, "source" | "confirmed"> &
-  AliceExperienceRef & { readonly confirmed: number; readonly position: number };
+type Row = Omit<AliceUnderstanding, "source" | "confirmed" | "matterId"> &
+  AliceExperienceRef & {
+    readonly matterId: AliceMatterId | null;
+    readonly confirmed: number;
+    readonly position: number;
+  };
 
-function fromUnderstandingRow({ experienceId, experienceRevision, confirmed, ...row }: Row) {
+function fromUnderstandingRow({
+  experienceId,
+  experienceRevision,
+  confirmed,
+  matterId,
+  ...row
+}: Row) {
   return fromRow({
     ...row,
+    ...(matterId === null ? {} : { matterId }),
     confirmed: confirmed === 1,
     source: { experienceId, experienceRevision },
   });
@@ -49,7 +61,7 @@ const make = Effect.gen(function* () {
     position, understanding_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
     conversation_id AS conversationId, author_principal_id AS authorPrincipalId,
     revision, text, scope, origin, status, confirmed,
-    experience_id AS experienceId, experience_revision AS experienceRevision,
+    matter_id AS matterId, experience_id AS experienceId, experience_revision AS experienceRevision,
     superseded_by AS supersededBy, created_at AS createdAt, updated_at AS updatedAt
   `;
   const visible = (owner: AliceOwner, conversationId: AliceConversationId) => sql`
@@ -98,21 +110,34 @@ const make = Effect.gen(function* () {
     return { entries, nextCursor };
   });
 
-  const listForRun = Effect.fn("AliceUnderstanding.listForRun")(
-    (owner: AliceOwner, input: AliceListUnderstandingInput) => listRows(owner, input, true),
-  );
+  const listForRun = Effect.fn("AliceUnderstanding.listForRun")(function* (
+    owner: AliceOwner,
+    input: AliceListUnderstandingInput,
+  ) {
+    const page = yield* listRows(owner, input, true);
+    const active = yield* index.activeMatterIds(
+      { ...owner, conversationId: input.conversationId },
+      page.understandings.flatMap(({ matterId }) => (matterId ? [matterId] : [])),
+    );
+    return {
+      ...page,
+      understandings: page.understandings.filter(
+        ({ matterId }) => !matterId || active.has(matterId),
+      ),
+    };
+  });
 
   const insert = Effect.fn("AliceUnderstanding.insert")(function* (entry: AliceUnderstanding) {
     const [row] = yield* sql<{ readonly position: number }>`
       INSERT INTO alice_understandings (
         environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
         revision, text, scope, origin, status, confirmed, experience_id, experience_revision,
-        created_at, updated_at
+        matter_id, created_at, updated_at
       ) VALUES (
         ${entry.environmentId}, ${entry.ownerScope}, ${entry.id}, ${entry.conversationId},
         ${entry.authorPrincipalId}, ${entry.revision}, ${entry.text}, ${entry.scope}, ${entry.origin},
         ${entry.status}, ${Number(entry.confirmed)}, ${entry.source.experienceId},
-        ${entry.source.experienceRevision}, ${entry.createdAt}, ${entry.updatedAt}
+        ${entry.source.experienceRevision}, ${entry.matterId ?? null}, ${entry.createdAt}, ${entry.updatedAt}
       ) RETURNING position
     `.pipe(Effect.orDie);
     if (!row) return yield* Effect.die("Alice understanding insert returned no position.");
@@ -190,6 +215,7 @@ const make = Effect.gen(function* () {
           const details = "sourceMessageId" in change ? change : previous;
           if (!details) return yield* new AliceUnderstandingError({ reason: "invalidChange" });
           const { scope, origin, text } = details;
+          const matterId = details.matterId ?? previous?.matterId ?? null;
           const status = confirming || origin === "userStated" ? "active" : "candidate";
           if (status === "candidate" && previous?.status === "active") {
             return yield* new AliceUnderstandingError({ reason: "invalidChange" });
@@ -198,6 +224,7 @@ const make = Effect.gen(function* () {
             const [duplicate] = yield* sql<Row>`
             SELECT ${columns} FROM alice_understandings WHERE ${visible(owner, conversationId)}
               AND scope = ${scope} AND origin = ${origin} AND text = ${text} AND status = 'candidate'
+              AND matter_id IS ${matterId}
             ORDER BY position DESC LIMIT 1
           `.pipe(Effect.orDie);
             if (duplicate) {
@@ -221,6 +248,7 @@ const make = Effect.gen(function* () {
             source,
             status,
             confirmed: confirming,
+            ...(matterId === null ? {} : { matterId }),
             supersededBy: null,
             createdAt: now,
             updatedAt: now,

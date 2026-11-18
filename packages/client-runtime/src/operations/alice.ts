@@ -220,6 +220,9 @@ export function createAliceOperations<R, E>(
   const understandingCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.aliceUnderstanding === true),
   );
+  const mattersCapability = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => get(options.configAtom(id))?.aliceMatters === true),
+  );
   const memoryCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.aliceMemory === true),
   );
@@ -264,6 +267,12 @@ export function createAliceOperations<R, E>(
     execute: (input, _registry, id) =>
       requestAlice(id, WS_METHODS.aliceSetConversationTitle, input),
     onSuccess: onMutation,
+  });
+
+  const mutateMatter = createEnvironmentRpcCommand(runtime, {
+    label: "alice-mutate-matter",
+    tag: WS_METHODS.aliceMutateMatter,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceMutateMatter, input),
   });
 
   const mutateMemory = createEnvironmentRpcCommand(runtime, {
@@ -353,6 +362,7 @@ export function createAliceOperations<R, E>(
                   ? { includeUnderstanding: true }
                   : {}),
                 ...(get.registry.get(memoryCapability(id)) ? { includeMemory: true } : {}),
+                ...(get.registry.get(mattersCapability(id)) ? { includeMatters: true } : {}),
                 ...(afterSequence === undefined ? {} : { afterSequence }),
               };
             }),
@@ -517,6 +527,22 @@ export function createAliceOperations<R, E>(
     });
   });
 
+  const matterSequence = Atom.family((id: EnvironmentId) =>
+    Atom.map(stateAtom(id), (state) => state.matterSequence),
+  );
+  const mattersFamily = Atom.family((key: string) => {
+    const [id, before] = JSON.parse(key) as [EnvironmentId, number | null];
+    return runtime.atom((get) => {
+      get(generationAtom(id));
+      get(matterSequence(id));
+      if (!get(mattersCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runInEnvironment(
+        id,
+        requestAlice(id, WS_METHODS.aliceListMatters, before === null ? {} : { before }),
+      );
+    });
+  });
+
   const memorySequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.memorySequence),
   );
@@ -622,6 +648,10 @@ export function createAliceOperations<R, E>(
       before: number | null,
     ) => understandingFamily(JSON.stringify([id, conversationId, before])),
     mutateUnderstanding,
+    mattersCapability,
+    mattersAtom: (id: EnvironmentId, before: number | null) =>
+      mattersFamily(JSON.stringify([id, before])),
+    mutateMatter,
     memoryCapability,
     memoryAtom: (id: EnvironmentId, before: number | null) =>
       memoryFamily(JSON.stringify([id, before])),

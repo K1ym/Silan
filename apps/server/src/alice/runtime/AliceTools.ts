@@ -14,6 +14,11 @@ import {
   AliceListUnderstandingInput,
   AliceUnderstandingChange,
   AliceMemoryChange,
+  AliceMatterChange,
+  AliceListMattersInput,
+  type AliceListMattersResult,
+  type AliceMatterMutationError,
+  type AliceMutateMatterResult,
   type AliceMemoryMutationError,
   type AliceMutateMemoryResult,
   type AliceMutateUnderstandingResult,
@@ -85,6 +90,7 @@ export const ALICE_TOOLS = [
         scope: { enum: ["conversation", "owner"] },
         origin: { enum: ["userStated", "aliceInferred", "thirdPartyClaim"] },
         understandingId: { type: "string" },
+        matterId: { type: "string" },
         expectedRevision: { type: "integer", minimum: 1 },
       },
       required: ["action", "quote"],
@@ -105,6 +111,33 @@ export const ALICE_TOOLS = [
         expectedRevision: { type: "integer", minimum: 1 },
       },
       required: ["action", "quote", "text", "kind"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "listMatters",
+    parameters: {
+      type: "object",
+      properties: { before: { type: "integer", minimum: 1 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "changeMatter",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["create", "revise", "confirm", "pause", "complete", "abandon", "reopen"] },
+        quote: { type: "string", minLength: 1, maxLength: 240 },
+        matterId: { type: "string" },
+        expectedRevision: { type: "integer", minimum: 1 },
+        title: { type: "string", maxLength: 256 },
+        summary: { type: "string", maxLength: 400 },
+        openQuestion: { type: ["string", "null"], maxLength: 400 },
+        origin: { enum: ["userStated", "aliceInferred"] },
+        linkConversation: { type: "boolean" },
+      },
+      required: ["action", "quote"],
       additionalProperties: false,
     },
   },
@@ -131,6 +164,12 @@ const decodeChange = Schema.decodeUnknownResult(AliceUnderstandingChange, {
   onExcessProperty: "error",
 });
 const decodeMemoryChange = Schema.decodeUnknownResult(AliceMemoryChange, {
+  onExcessProperty: "error",
+});
+const decodeListMatters = Schema.decodeUnknownResult(AliceListMattersInput, {
+  onExcessProperty: "error",
+});
+const decodeMatterChange = Schema.decodeUnknownResult(AliceMatterChange, {
   onExcessProperty: "error",
 });
 const encodeToolResult = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -267,6 +306,12 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     readonly changeUnderstanding: (
       change: AliceUnderstandingChange,
     ) => Effect.Effect<AliceMutateUnderstandingResult, AliceUnderstandingMutationError>;
+    readonly listMatters: (
+      before: number | undefined,
+    ) => Effect.Effect<AliceListMattersResult, AliceReadError>;
+    readonly changeMatter: (
+      change: AliceMatterChange,
+    ) => Effect.Effect<AliceMutateMatterResult, AliceMatterMutationError>;
     readonly changeMemory: (
       change: AliceMemoryChange,
     ) => Effect.Effect<AliceMutateMemoryResult, AliceMemoryMutationError>;
@@ -353,6 +398,48 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     }
     const { id, revision, status } = result.success.understanding;
     return respond({ id, revision, status });
+  }
+  if (call.toolName === "listMatters") {
+    const decoded = decodeListMatters(call.arguments);
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.listMatters(decoded.success.before));
+    if (Result.isFailure(result)) return respond({ error: result.failure._tag });
+    return respond({
+      entries: result.success.entries.map(({ id, revision, title, status }) => ({
+        matterId: id,
+        revision,
+        title,
+        status,
+      })),
+      nextCursor: result.success.nextCursor,
+    });
+  }
+  if (call.toolName === "changeMatter") {
+    const { quote, ...args } = call.arguments;
+    if (
+      typeof quote !== "string" ||
+      quote.trim().length === 0 ||
+      quote.length > 240 ||
+      !actions.userEvidence.text.includes(quote) ||
+      "sourceMessageId" in args
+    ) {
+      return respond({ error: "invalidArguments" });
+    }
+    const decoded = decodeMatterChange(
+      args.action === "create" || args.action === "revise"
+        ? { ...args, sourceMessageId: actions.userEvidence.id }
+        : args,
+    );
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.changeMatter(decoded.success));
+    if (Result.isFailure(result)) {
+      const { failure } = result;
+      return respond({
+        error: failure._tag === "AliceMatterError" ? failure.reason : failure._tag,
+      });
+    }
+    const { id, revision, status } = result.success.matter;
+    return respond({ matterId: id, revision, status });
   }
   if (call.toolName === "changeMemory") {
     const { quote, ...args } = call.arguments;

@@ -1,5 +1,7 @@
 import type { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
 import {
+  AliceMatterId,
+  AliceRevision,
   AliceRunId,
   AliceMessageId,
   type AliceConversationId,
@@ -56,8 +58,15 @@ const Anchor = Schema.Struct({
   text: Schema.String,
   sources: Schema.Array(Schema.Struct({ messageId: AliceMessageId, revision: Schema.Number })),
 });
+const MatterAnchor = Schema.Struct({ matterId: AliceMatterId, revision: AliceRevision });
+export type AliceMatterAnchor = typeof MatterAnchor.Type;
+
 const anchorsJson = Schema.fromJsonString(
-  Schema.Struct({ version: Schema.Literal(2), anchors: Schema.Array(Anchor) }),
+  Schema.Struct({
+    version: Schema.Literal(2),
+    anchors: Schema.Array(Anchor),
+    matters: Schema.optionalKey(Schema.Array(MatterAnchor).check(Schema.isMaxLength(4))),
+  }),
 );
 const encodeAnchors = Schema.encodeSync(anchorsJson);
 const decodeAnchors = Schema.decodeEffect(anchorsJson);
@@ -92,6 +101,7 @@ export interface AliceContextTurn {
 export interface AliceCheckpoint {
   readonly through: number;
   readonly anchors: ReadonlyArray<AliceAnchor>;
+  readonly matters?: ReadonlyArray<AliceMatterAnchor>;
 }
 
 type RunChange =
@@ -476,7 +486,11 @@ const make = Effect.gen(function* () {
     // Legacy checkpoints could advance over excerpts. Rebuild them from the durable dialogue.
     const decoded = yield* decodeAnchors(row.anchors).pipe(Effect.option);
     return decoded._tag === "Some"
-      ? { through: row.through, anchors: decoded.value.anchors }
+      ? {
+          through: row.through,
+          anchors: decoded.value.anchors,
+          ...(decoded.value.matters ? { matters: decoded.value.matters } : {}),
+        }
       : undefined;
   });
 
@@ -514,7 +528,7 @@ const make = Effect.gen(function* () {
       INSERT INTO alice_context_checkpoints (environment_id, owner_scope, conversation_id,
         scope_context_epoch, through_ordinal, anchors_json)
       VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${epoch}, ${next.through},
-        ${encodeAnchors({ version: 2, anchors: next.anchors })})
+        ${encodeAnchors({ version: 2, anchors: next.anchors, ...(next.matters ? { matters: next.matters } : {}) })})
       ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET
         scope_context_epoch = excluded.scope_context_epoch, through_ordinal = excluded.through_ordinal,
         anchors_json = excluded.anchors_json

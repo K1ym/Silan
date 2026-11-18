@@ -10,6 +10,8 @@ it.each([
   WS_METHODS.aliceStopRun,
   WS_METHODS.aliceSetConversationTitle,
   WS_METHODS.aliceListUnderstanding,
+  WS_METHODS.aliceListMatters,
+  WS_METHODS.aliceMutateMatter,
   WS_METHODS.aliceListMemories,
   WS_METHODS.aliceInspectMemory,
   WS_METHODS.aliceMutateMemory,

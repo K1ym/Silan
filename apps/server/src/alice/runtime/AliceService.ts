@@ -7,6 +7,11 @@ import {
   type AliceListMemoriesInput,
   type AliceListMemoriesResult,
   type AliceMemoryError,
+  type AliceListMattersInput,
+  type AliceListMattersResult,
+  type AliceMatterMutationError,
+  type AliceMutateMatterInput,
+  type AliceMutateMatterResult,
   type AliceMemoryMutationError,
   type AliceMutateMemoryInput,
   type AliceMutateMemoryResult,
@@ -44,6 +49,7 @@ import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ALICE_DEFAULT_WINDOW, fitsAliceInput } from "../context/AliceContext.ts";
 import { AlicePrompts } from "../context/AlicePrompts.ts";
+import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
@@ -89,6 +95,19 @@ export class AliceService extends Context.Service<
       caller: AliceStore.AliceCaller,
       input: AliceListMemoriesInput,
     ) => Effect.Effect<AliceListMemoriesResult, AliceAccessDeniedError>;
+    readonly listMatters: (
+      caller: AliceStore.AliceCaller,
+      input: AliceListMattersInput,
+    ) => Effect.Effect<AliceListMattersResult, AliceAccessDeniedError>;
+    readonly mutateMatter: (
+      caller: AliceStore.AliceCaller,
+      input: AliceMutateMatterInput,
+    ) => Effect.Effect<AliceMutateMatterResult, AliceMatterMutationError>;
+    readonly mutateRunMatter: (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      input: Omit<AliceMutateMatterInput, "conversationId">,
+    ) => Effect.Effect<AliceMutateMatterResult, AliceMatterMutationError>;
     readonly inspectMemory: (
       caller: AliceStore.AliceCaller,
       input: AliceInspectMemoryInput,
@@ -137,6 +156,7 @@ const make = Effect.gen(function* () {
   const control = yield* AliceRunControl.AliceRunControl;
   const model = yield* AliceModelDriver;
   const prompts = yield* AlicePrompts;
+  const matters = yield* AliceMatters;
   const memory = yield* AliceMemoryStore;
   const understanding = yield* AliceUnderstandingStore;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
@@ -331,7 +351,7 @@ const make = Effect.gen(function* () {
   const publishContextChange = Effect.fn("AliceService.publishContextChange")(function* <
     A extends Pick<AliceMutateMemoryResult, "receipt">,
   >(
-    type: "understandingChanged" | "memoryChanged",
+    type: "understandingChanged" | "memoryChanged" | "matterChanged",
     { result, replayed, sequence }: { result: A; replayed: boolean; sequence: number },
   ) {
     if (!replayed) {
@@ -375,6 +395,36 @@ const make = Effect.gen(function* () {
           return committed;
         }),
       ),
+  );
+
+  const listMatters = Effect.fn("AliceService.listMatters")(function* (
+    caller: AliceStore.AliceCaller,
+    input: AliceListMattersInput,
+  ) {
+    return yield* matters.list(yield* actions.authorizeClient(caller), input);
+  });
+
+  const mutateMatter = Effect.fn("AliceService.mutateMatter")(
+    (caller: AliceStore.AliceCaller, input: AliceMutateMatterInput) =>
+      matters
+        .mutate(actions.authorizeClient(caller), input, "client")
+        .pipe(Effect.flatMap((committed) => publishContextChange("matterChanged", committed))),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateRunMatter = Effect.fn("AliceService.mutateRunMatter")(
+    (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      input: Omit<AliceMutateMatterInput, "conversationId">,
+    ) =>
+      commitRunContextChange(job, run, (authorize) =>
+        matters.mutate(authorize, { ...input, conversationId: run.conversationId }, "alice"),
+      ).pipe(
+        Effect.catchTags({ SqlError: Effect.die }),
+        Effect.flatMap((committed) => publishContextChange("matterChanged", committed)),
+      ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
   const mutateMemory = Effect.fn("AliceService.mutateMemory")(
@@ -473,7 +523,8 @@ const make = Effect.gen(function* () {
           Stream.map((event): AliceStreamEvent => {
             if (
               (event.type === "understandingChanged" && !input.includeUnderstanding) ||
-              (event.type === "memoryChanged" && !input.includeMemory)
+              (event.type === "memoryChanged" && !input.includeMemory) ||
+              (event.type === "matterChanged" && !input.includeMatters)
             ) {
               return { ...event, type: "snapshot", reset: true };
             }
@@ -534,6 +585,9 @@ const make = Effect.gen(function* () {
     setConversationTitle,
     setRunConversationTitle,
     listMemories,
+    listMatters,
+    mutateMatter,
+    mutateRunMatter,
     inspectMemory,
     mutateMemory,
     mutateRunMemory,

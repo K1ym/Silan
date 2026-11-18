@@ -27,6 +27,7 @@ import {
   SUMMARY_SOURCE_LIMIT,
 } from "../context/AliceContext.ts";
 import { AlicePrompts } from "../context/AlicePrompts.ts";
+import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
@@ -47,6 +48,7 @@ const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObjec
 const make = Effect.gen(function* () {
   const outbox = yield* AliceOutbox;
   const prompts = yield* AlicePrompts;
+  const matters = yield* AliceMatters;
   const memory = yield* AliceMemoryStore;
   const memoryIndex = yield* AliceMemoryIndex;
   const understanding = yield* AliceUnderstandingStore;
@@ -199,14 +201,22 @@ const make = Effect.gen(function* () {
 
     for (let iteration = 0; iteration < MAX_MODEL_ROUNDS; iteration += 1) {
       const run = { ...initial, epoch };
-      const { conversation, recalled, recalledMemories } = yield* outbox.transaction(
+      const { conversation, recalled, recalledMemories, activeMatters } = yield* outbox.transaction(
         Effect.gen(function* () {
           const owner = yield* fenceRunning(job, run);
           const conversation = yield* store.readConversation(owner, run.conversationId);
+          const activeMatters = yield* matters.forContext(
+            run,
+            basis.input,
+            basis.checkpoint?.matters,
+          );
+          const [focusedMatter] = activeMatters;
+          const recallScope = focusedMatter ? { ...run, matterId: focusedMatter.id } : run;
           return {
             conversation,
-            recalled: yield* memoryIndex.retrieve(run, basis.input),
-            recalledMemories: yield* memory.retrieve(run, basis.input),
+            activeMatters,
+            recalled: yield* memoryIndex.retrieve(recallScope, basis.input),
+            recalledMemories: yield* memory.retrieve(recallScope, basis.input),
           };
         }),
       );
@@ -221,6 +231,7 @@ const make = Effect.gen(function* () {
         system: prompts.system,
         recalled,
         recalledMemories,
+        matters: activeMatters,
         tools: ALICE_TOOLS,
         exchange,
         ...(run.binding.contextWindowTokens === undefined
@@ -316,6 +327,23 @@ const make = Effect.gen(function* () {
                 }),
               ),
             ),
+          listMatters: (before) =>
+            outbox
+              .transaction(
+                Effect.gen(function* () {
+                  const owner = yield* control.fenceRunning(job, run);
+                  return yield* matters.list(owner, before === undefined ? {} : { before }, 4);
+                }),
+              )
+              .pipe(Effect.catchTags({ SqlError: Effect.die })),
+          changeMatter: (change) =>
+            service.mutateRunMatter(job, run, { commandId, change }).pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);
+                }),
+              ),
+            ),
           changeMemory: (change) =>
             service.mutateRunMemory(job, run, { commandId, change }).pipe(
               Effect.tap((result) =>
@@ -381,6 +409,7 @@ const make = Effect.gen(function* () {
           candidates,
           run.binding.contextWindowTokens,
           prompts.compaction,
+          yield* matters.forContext(run, runInput.input, checkpoint?.matters),
         );
       }),
     );
@@ -415,6 +444,7 @@ const make = Effect.gen(function* () {
         yield* store.saveContextCheckpoint(run, run.epoch, plan.previous, plan.sources, {
           through: plan.through,
           anchors,
+          matters: plan.matterAnchors,
         });
       }),
     );

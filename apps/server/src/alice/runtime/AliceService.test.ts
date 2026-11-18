@@ -14,6 +14,7 @@ import {
   AliceConversationId,
   AliceMessageId,
   AliceMemoryId,
+  type AliceMatter,
   AliceScopeId,
   type AliceMemoryReference,
   AliceRevision,
@@ -29,6 +30,7 @@ import {
   type AliceModelStreamEvent,
   AliceListConversationsInput,
   AliceListMessagesInput,
+  type AliceMatterChange,
   type AliceMemoryChange,
   type AliceMemoryMutationError,
   type AliceMutationError,
@@ -64,6 +66,8 @@ import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
+import { compileAliceContext, planAliceSummary } from "../context/AliceContext.ts";
+import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceModelDriver } from "../model/AliceModelDriver.ts";
@@ -526,7 +530,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 103);
+      assert.equal(BUILD_MIGRATION_HEAD, 104);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -655,8 +659,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 103,
-        name: "AliceMemory",
+        id: 104,
+        name: "AliceMatters",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -1600,7 +1604,18 @@ it.effect("ranks only active in-scope memories and restores paused recall", () =
     assert.ok(created.message);
     const scope = { ...created.conversation, conversationId: created.conversation.id };
     const sourceMessageId = created.message.id;
-    const reference = { kind: "matter", id: "harbor", revision: AliceRevision.make(1) } as const;
+    const { matter } = yield* service.mutateMatter(owner, {
+      conversationId: scope.conversationId,
+      commandId: CommandId.make("keep harbor"),
+      change: {
+        action: "create",
+        origin: "userStated",
+        title: "Harbor",
+        summary: "Keep comparing lanterns.",
+        sourceMessageId,
+      },
+    });
+    const reference = { kind: "matter", id: matter.id, revision: matter.revision } as const;
     const record = (text: string, reference?: AliceMemoryReference) =>
       service.mutateMemory(owner, {
         conversationId: scope.conversationId,
@@ -1747,26 +1762,34 @@ it.effect.each(["timeout", "epoch"] as const)(
       const correction = "Correction: meet in the east hall.";
       let foregroundRequests = 0;
       let summarizedId = "";
-      const driver = makeAliceLayer((request) => {
-        if (request.tools) {
-          foregroundRequests += 1;
-          if (foregroundRequests >= 2) {
-            assert.isTrue(request.messages.some(({ content }) => content?.includes(correction)));
+      const driver = makeAliceLayer(
+        (request) => {
+          if (request.tools) {
+            foregroundRequests += 1;
+            if (foregroundRequests >= 2) {
+              assert.isTrue(request.messages.some(({ content }) => content?.includes(correction)));
+            }
+            return reply("Here is my response.");
           }
-          return reply("Here is my response.");
-        }
-        assert.include(request.messages[1]?.content, summarizedId);
-        const summary = JSON.stringify({
-          anchors: [
-            { kind: "openQuestion", text: "Confirm the meeting time", messageIds: [summarizedId] },
-          ],
-        });
-        return Stream.fromEffect(
-          Deferred.succeed(summaryStarted, undefined).pipe(
-            Effect.andThen(Deferred.await(finishSummary)),
-          ),
-        ).pipe(Stream.flatMap(() => reply(summary)));
-      });
+          assert.include(request.messages[1]?.content, summarizedId);
+          const summary = JSON.stringify({
+            anchors: [
+              {
+                kind: "openQuestion",
+                text: "Confirm the meeting time",
+                messageIds: [summarizedId],
+              },
+            ],
+          });
+          return Stream.fromEffect(
+            Deferred.succeed(summaryStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(finishSummary)),
+            ),
+          ).pipe(Stream.flatMap(() => reply(summary)));
+        },
+        true,
+        14_336,
+      );
       yield* Effect.gen(function* () {
         const service = yield* AliceService.AliceService;
         const store = yield* AliceStore.AliceStore;
@@ -1834,7 +1857,7 @@ it.effect.each(["timeout", "epoch"] as const)(
         const fourth = yield* generate(third.conversation.revision, "while summary is blocked");
         assert.isTrue(yield* runtime.executeOne("foreground"));
         assert.ok(fourth.runId);
-        assert.equal((yield* runs.get(fourth.runId))?.status, "completed");
+        assert.include(yield* runs.get(fourth.runId), { status: "completed", failure: null });
 
         if (scenario === "timeout") yield* TestClock.adjust("15 seconds");
         else {
@@ -2173,4 +2196,281 @@ it.effect("inspects only explicit file snapshots and same-conversation revision 
       ),
     );
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "keeps Matters independent of Runs and fences their lifecycle across conversations",
+  () => {
+    const explicit = "Keep comparing 港湾 lanterns as an ongoing matter.";
+    const exploratory = "I wonder how the lanterns would look. Just thinking aloud.";
+    const driver = makeAliceLayer((request) => {
+      const tool = request.messages.find(({ role }) => role === "tool");
+      if (tool) {
+        assert.include(tool.content, '"status":"active"');
+        assert.include(request.messages[1]?.content, '"activeMatters"');
+        return reply("I kept the matter.");
+      }
+      if (request.messages.at(-1)?.content !== explicit) return reply("Let's explore the idea.");
+      return Stream.fromIterable<AliceModelStreamEvent>([
+        started,
+        {
+          type: "toolCallCompleted",
+          index: 0,
+          toolCallId: "keep-lanterns",
+          toolName: "changeMatter",
+          arguments: {
+            action: "create",
+            origin: "userStated",
+            title: "港湾 lanterns",
+            summary: "Compare two lighting plans.",
+            openQuestion: "Which is easier to maintain?",
+            quote: explicit,
+            linkConversation: false,
+          },
+        },
+        { type: "completed", finishReason: "tool_calls" },
+      ]);
+    });
+    return Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const store = yield* AliceStore.AliceStore;
+      const runs = yield* AliceRunStore;
+      const matters = yield* AliceMatters;
+      const index = yield* AliceMemoryIndex;
+      const memory = yield* AliceMemoryStore;
+      yield* registerOwner();
+      yield* registerOwner(otherOwner);
+      yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: { content: exploratory, runRequest: { materials: [] } },
+      });
+      yield* runtime.drain("foreground");
+      assert.deepEqual((yield* service.listMatters(owner, {})).entries, []);
+      const commitment = yield* service.appendUserMessage(owner, {
+        ...appendInput,
+        content: explicit,
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      assert.ok(commitment.runId);
+      const [matter] = (yield* service.listMatters(otherOwner, {})).entries;
+      assert.ok(matter);
+      assert.equal(matter.status, "active");
+      assert.isNull(matter.conversationId);
+      assert.notEqual(String(matter.id), String(commitment.runId));
+      assert.equal((yield* runs.get(commitment.runId))?.status, "completed");
+      const [, event] = yield* service
+        .subscribe(otherOwner, {
+          afterSequence: 2,
+          includeMatters: true,
+        })
+        .pipe(Stream.take(2), Stream.runCollect);
+      assert.equal(event?.type, "matterChanged");
+
+      const other = yield* service.createConversation(otherOwner, {
+        ...createInput,
+        commandId: CommandId.make("another matter conversation"),
+        conversationId: AliceConversationId.make("another matter conversation"),
+      });
+      assert.ok(other.message);
+      const scope = { ...other.conversation, conversationId: other.conversation.id };
+      const originalAnchor = { matterId: matter.id, revision: matter.revision };
+      const recallScope = { ...scope, matterId: matter.id };
+      const query = '"港湾" OR lanterns NOT v2.10';
+      const recall = (search = query, anchors = [originalAnchor]) =>
+        matters.forContext(scope, search, anchors);
+      const activeIndex = () => index.retrieveMatterPositions(scope, query);
+      assert.equal((yield* recall("unrelated"))[0]?.id, matter.id);
+      assert.lengthOf(yield* activeIndex(), 1);
+      assert.deepEqual(
+        yield* matters.forContext({ ...scope, ownerScope: AliceScopeId.make("other") }, query, [
+          originalAnchor,
+        ]),
+        [],
+      );
+
+      yield* service.mutateUnderstanding(otherOwner, {
+        conversationId: scope.conversationId,
+        commandId: CommandId.make("linked understanding"),
+        change: {
+          action: "record",
+          text: "The lanterns should be weatherproof.",
+          sourceMessageId: other.message.id,
+          scope: "owner",
+          origin: "userStated",
+          matterId: matter.id,
+        },
+      });
+      yield* service.mutateMemory(otherOwner, {
+        conversationId: scope.conversationId,
+        commandId: CommandId.make("linked memory"),
+        change: {
+          action: "record",
+          text: "The lanterns survived a storm.",
+          kind: "practical",
+          sourceMessageId: other.message.id,
+          origin: "userStated",
+          reference: { kind: "matter", id: matter.id, revision: matter.revision },
+        },
+      });
+      const linkedRecall = Effect.fn("AliceTest.linkedMatterRecall")(function* () {
+        return [
+          ...(yield* index.retrieve(recallScope, "lanterns")),
+          ...(yield* memory.retrieve(recallScope, "lanterns")),
+        ];
+      });
+      assert.lengthOf(yield* linkedRecall(), 2);
+
+      const mutate = (id: string, change: AliceMatterChange) =>
+        service.mutateMatter(otherOwner, { commandId: CommandId.make(id), change });
+      const target = (entry: AliceMatter) => ({
+        matterId: entry.id,
+        expectedRevision: entry.revision,
+      });
+      const pause = { action: "pause", ...target(matter) } as const;
+      const paused = yield* mutate("pause lanterns", pause);
+      assert.equal(paused.matter.status, "paused");
+      assert.deepEqual(yield* mutate("pause lanterns", pause), paused);
+      assert.include(
+        yield* mutate("pause lanterns", { ...pause, action: "complete" }).pipe(Effect.flip),
+        {
+          _tag: "AliceCommandConflictError",
+        },
+      );
+      assert.include(
+        yield* mutate("stale edit", { ...pause, action: "complete" }).pipe(Effect.flip),
+        {
+          _tag: "AliceMatterError",
+          reason: "revisionConflict",
+        },
+      );
+      assert.deepEqual(yield* activeIndex(), []);
+      assert.deepEqual(yield* recall(), []);
+      assert.deepEqual(yield* linkedRecall(), []);
+
+      const reopened = yield* mutate("reopen paused lanterns", {
+        action: "reopen",
+        ...target(paused.matter),
+      });
+      assert.equal(reopened.matter.status, "active");
+      assert.lengthOf(yield* activeIndex(), 1);
+      assert.lengthOf(yield* linkedRecall(), 2);
+      assert.deepEqual(yield* recall("unrelated", [originalAnchor]), []);
+      const finished = yield* mutate("complete lanterns", {
+        action: "complete",
+        ...target(reopened.matter),
+      });
+      assert.equal(finished.matter.status, "completed");
+      assert.deepEqual(yield* recall(), []);
+
+      const epoch = finished.scopeContextEpoch;
+      const planned = planAliceSummary(
+        undefined,
+        [
+          {
+            messageId: other.message.id,
+            revision: other.message.revision,
+            ordinal: 1,
+            input: other.message.content,
+            text: null,
+          },
+        ],
+        undefined,
+        undefined,
+        [reopened.matter, paused.matter],
+      );
+      assert.ok(planned);
+      assert.deepEqual(planned.matterAnchors, [
+        { matterId: matter.id, revision: reopened.matter.revision },
+      ]);
+      const anchors = planned.anchors('{"anchors":[]}');
+      assert.deepEqual(anchors, []);
+      assert.ok(anchors);
+      const checkpoint = { through: 1, anchors, matters: planned.matterAnchors };
+      assert.isTrue(
+        yield* store.saveContextCheckpoint(scope, epoch, 0, planned.sources, checkpoint),
+      );
+      const abandoned = yield* mutate("abandon lanterns", {
+        action: "abandon",
+        ...target(finished.matter),
+      });
+      assert.equal(abandoned.matter.status, "abandoned");
+      assert.equal(abandoned.scopeContextEpoch, epoch + 1);
+      assert.isUndefined(yield* runs.checkpoint(scope, epoch));
+      assert.isFalse(
+        yield* store.saveContextCheckpoint(scope, epoch, 0, planned.sources, checkpoint),
+      );
+      const abandonedRecall = yield* recall(query, planned.matterAnchors.slice());
+      assert.deepEqual(abandonedRecall, []);
+      assert.deepEqual(yield* linkedRecall(), []);
+      const context = compileAliceContext({
+        input: "Continue the discussion.",
+        checkpoint,
+        materials: [],
+        tools: [],
+        exchange: [],
+        recent: [],
+        matters: abandonedRecall,
+      });
+      assert.isFalse(context?.messages.some(({ content }) => content?.includes(matter.id)));
+
+      const restored = yield* mutate("reopen abandoned lanterns", {
+        action: "reopen",
+        ...target(abandoned.matter),
+      });
+      assert.equal(restored.matter.status, "active");
+      assert.equal(restored.matter.id, matter.id);
+      assert.lengthOf(yield* activeIndex(), 1);
+      const revised = yield* mutate("revise lanterns", {
+        action: "revise",
+        ...target(restored.matter),
+        title: "Harbor lighting",
+        summary: "Compare two lighting plans.",
+        openQuestion: null,
+      });
+      assert.deepInclude(revised.matter, {
+        id: matter.id,
+        openQuestion: null,
+        source: matter.source,
+      });
+      assert.deepEqual(yield* activeIndex(), []);
+      assert.deepEqual(yield* matters.forContext(scope, "Harbor"), [revised.matter]);
+    }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+  },
+);
+
+it.effect("keeps an inferred Matter out of recall until confirmation", () =>
+  Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const matters = yield* AliceMatters;
+    yield* registerOwner();
+    const created = yield* service.createConversation(owner, createInput);
+    assert.ok(created.message);
+    const scope = { ...created.conversation, conversationId: created.conversation.id };
+    const input = {
+      conversationId: scope.conversationId,
+      commandId: CommandId.make("suggest an ongoing matter"),
+      change: {
+        action: "create",
+        origin: "aliceInferred",
+        title: "Lanterns",
+        summary: "Compare lighting plans.",
+        sourceMessageId: created.message.id,
+      },
+    } as const;
+    const candidate = yield* service.mutateMatter(owner, input);
+    assert.equal(candidate.matter.status, "candidate");
+    assert.deepEqual(yield* service.mutateMatter(owner, input), candidate);
+    assert.deepEqual(yield* matters.forContext(scope, "Lanterns"), []);
+    const confirmed = yield* service.mutateMatter(owner, {
+      commandId: CommandId.make("confirm the matter"),
+      change: {
+        action: "confirm",
+        matterId: candidate.matter.id,
+        expectedRevision: candidate.matter.revision,
+      },
+    });
+    assert.deepEqual(yield* matters.forContext(scope, "Lanterns"), [confirmed.matter]);
+  }).pipe(Effect.provide(memoryLayer)),
 );
