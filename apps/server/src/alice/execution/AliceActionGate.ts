@@ -19,11 +19,7 @@ const make = Effect.gen(function* () {
     run: AliceRunAuthority,
   ) {
     const owner = yield* store.resolveRunOwner(run.sessionId);
-    if (
-      owner.environmentId !== run.environmentId ||
-      owner.ownerScope !== run.ownerScope ||
-      !(yield* store.checkRunEpoch(owner, run.epoch))
-    ) {
+    if (owner.environmentId !== run.environmentId || owner.ownerScope !== run.ownerScope) {
       return yield* new AliceAccessDeniedError({});
     }
     return owner;

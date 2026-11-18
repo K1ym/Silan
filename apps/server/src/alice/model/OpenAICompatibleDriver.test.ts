@@ -231,13 +231,19 @@ it.effect.each([undefined, "", null])(
 it.effect.each([
   { name: "truncated at DONE", arguments: '{"q":', suffix: done },
   { name: "truncated at EOF", arguments: '{"q":', suffix: "" },
+  {
+    name: "truncated at the output limit",
+    arguments: '{"q":',
+    suffix: chunk({ content: "Partial answer" }, "length") + done,
+    lengthLimited: true,
+  },
   { name: "array", arguments: "[]", suffix: chunk({}, "tool_calls") + done },
   {
     name: "malformed after a valid prefix",
     arguments: "{}!",
     suffix: chunk({}, "tool_calls") + done,
   },
-])("rejects $name tool arguments without publishing a completed call", (test) =>
+])("does not publish tool calls with $name arguments", (test) =>
   Effect.gen(function* () {
     const upstream = reply(
       chunk({
@@ -255,15 +261,25 @@ it.effect.each([
     );
     const service = yield* driver();
     const events: AliceModelStreamEvent[] = [];
-    const error = yield* service.stream(request).pipe(
+    const outcome = yield* service.stream(request).pipe(
       Stream.runForEach((event) => Effect.sync(() => events.push(event))),
       Effect.provideService(FetchHttpClient.Fetch, upstream),
-      Effect.flip,
+      Effect.result,
     );
-    expect(error).toMatchObject({ reason: "invalidToolCallArguments", toolIndex: 1 });
-    expect(events.some(({ type }) => type === "toolCallCompleted" || type === "completed")).toBe(
-      false,
-    );
+    expect(events.some(({ type }) => type === "toolCallCompleted")).toBe(false);
+    if (test.lengthLimited) {
+      expect(outcome._tag).toBe("Success");
+      expect(events.slice(-2)).toEqual([
+        { type: "textDelta", text: "Partial answer" },
+        { type: "completed", finishReason: "length" },
+      ]);
+    } else {
+      expect(outcome).toMatchObject({
+        _tag: "Failure",
+        failure: { reason: "invalidToolCallArguments", toolIndex: 1 },
+      });
+      expect(events.some(({ type }) => type === "completed")).toBe(false);
+    }
   }),
 );
 

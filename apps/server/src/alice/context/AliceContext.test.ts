@@ -25,6 +25,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   });
   const older = turn(1, 2_300);
   const recent = turn(2, 340);
+  const window = 2_600;
   const first = compileAliceContext({
     input: "What did we decide?",
     materials: [],
@@ -32,11 +33,12 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     checkpoint: undefined,
     recent: [recent, older],
     exchange: [],
+    window,
   });
   expect(first?.compact).toBe(true);
   expect(first?.messages[0]).toBe(defaultAlicePrompts.system);
   expect(first?.messages[1]?.content).not.toContain("continuingPartialReply");
-  expect(first?.estimatedInput).toBeGreaterThan(aliceBaseBudget() * 0.75);
+  expect(first?.estimatedInput).toBeGreaterThan(aliceBaseBudget(window) * 0.75);
   const summary = planAliceSummary(undefined, [older]);
   const anchors = summary?.anchors(
     '{"anchors":[{"kind":"decision","text":"Use the main hall","messageIds":["1"]}]}',
@@ -63,10 +65,28 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     checkpoint: { through: 1, anchors: anchors ?? [] },
     recent: [recent, older],
     exchange,
+    window,
   });
   expect(next?.messages[0]).toBe(first?.messages[0]);
   expect(next?.messages.at(1)).not.toEqual(first?.messages.at(1));
   expect(next?.messages.slice(-2)).toEqual(exchange);
+  const preferred = {
+    id: AliceUnderstandingId.make("memory"),
+    revision: AliceRevision.make(1),
+    scope: "owner",
+    origin: "userStated",
+    confirmed: false,
+    source: {
+      experienceId: AliceExperienceId.make("source"),
+      experienceRevision: AliceRevision.make(1),
+    },
+    text: "Prefer the east hall",
+  } as const;
+  const keywordHit = {
+    ...preferred,
+    id: AliceUnderstandingId.make("hit"),
+    text: "Keep a copy of the material",
+  };
   const withRecall = compileAliceContext({
     input: "What about the material?",
     materials: [],
@@ -75,31 +95,26 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     recent: [],
     exchange: [],
     partialReply: "I checked",
-    recalled: [
-      {
-        id: AliceUnderstandingId.make("memory"),
-        revision: AliceRevision.make(1),
-        scope: "owner",
-        origin: "userStated",
-        confirmed: false,
-        source: {
-          experienceId: AliceExperienceId.make("source"),
-          experienceRevision: AliceRevision.make(1),
-        },
-        text: "Prefer the east hall",
-      },
+    ownerUnderstanding: [
+      preferred,
+      { ...preferred, id: AliceUnderstandingId.make("overflow"), text: "中".repeat(1_600) },
+      keywordHit,
     ],
+    recalled: [preferred, keywordHit],
   });
   expect(withRecall?.messages[0]).toBe(first?.messages[0]);
-  expect(withRecall?.messages[1]?.content).toContain("Prefer the east hall");
-  expect(withRecall?.messages[1]?.content).toContain('"continuingPartialReply":true');
+  expect(JSON.parse(withRecall?.messages[1]?.content ?? "{}")).toMatchObject({
+    recalledUnderstanding: [preferred, keywordHit],
+    continuingPartialReply: true,
+    ownerContextTruncated: true,
+  });
   expect(withRecall?.messages.slice(-2)).toEqual([
     { role: "user", content: "What about the material?" },
     { role: "assistant", content: "I checked" },
   ]);
   expect(
     estimateAliceInput(next?.messages ?? []) - estimateAliceExchange(exchange),
-  ).toBeLessThanOrEqual(aliceBaseBudget() * 0.5);
+  ).toBeLessThanOrEqual(aliceBaseBudget(window) * 0.5);
   expect(
     compileAliceContext({
       input: "中".repeat(aliceBaseBudget()),
@@ -123,16 +138,19 @@ it("admits larger configured inputs and scales the compaction threshold", () => 
         messageId: AliceMessageId.make("long-prompt"),
         revision: 1,
         ordinal: 1,
-        input: "y".repeat(80_000),
+        input: "中".repeat(90_000),
         text: "reply",
       },
     ],
     exchange: [],
   };
-  expect(compileAliceContext(options)).toBeUndefined();
-  expect(compileAliceContext({ ...options, window: 128_000 })?.compact).toBe(true);
+  expect(compileAliceContext({ ...options, window: 8_192 })).toBeUndefined();
+  expect(compileAliceContext(options)?.compact).toBe(true);
   expect(compileAliceContext({ ...options, window: 200_000 })?.compact).toBe(false);
   expect(aliceBaseBudget(200_000) - aliceBaseBudget(128_000)).toBe(72_000);
+  const inputCost = (content: string) => estimateAliceInput([{ role: "user", content }]);
+  expect(inputCost("中".repeat(2_000)) - inputCost("")).toBe(2_000);
+  expect(inputCost("wave".repeat(2_000)) - inputCost("")).toBe(2_000);
 });
 
 it("summarizes complete corrections, preserves sourced anchors, and leaves oversized sources raw", () => {
@@ -168,7 +186,7 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
   expect(plan?.anchors("malformed")).toBeUndefined();
   expect(plan?.anchors('{"anchors":[]}')).toBeUndefined();
   const oversized = { ...correction, input: "中".repeat(4_000) + correction.input };
-  expect(planAliceSummary(checkpoint, [oversized])).toBeUndefined();
+  expect(planAliceSummary(checkpoint, [oversized], 2_200)).toBeUndefined();
   const context = compileAliceContext({
     input: "Where are we meeting?",
     materials: [],
@@ -176,6 +194,7 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
     checkpoint,
     recent: [oversized],
     exchange: [],
+    window: 6_000,
   });
   expect(context?.messages.at(-2)?.content).toContain("Correction: meet in the east hall.");
   expect(context?.estimatedInput).toBeLessThanOrEqual(aliceBaseBudget());
@@ -200,6 +219,7 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
       },
     ],
     exchange: [],
+    window: 6_000,
   });
   const partial = interrupted?.messages.at(-2);
   expect(partial?.role).toBe("assistant");
@@ -215,7 +235,7 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
   const firstStep = planAliceSummary(checkpoint, [admittedLargeTurn, followUpCorrection]);
   expect(firstStep?.through).toBeGreaterThanOrEqual(2);
   expect(firstStep?.messages[1]?.content).toContain("Initial decision: hall A.");
-  const afterOversized = planAliceSummary(checkpoint, [oversized, followUpCorrection]);
+  const afterOversized = planAliceSummary(checkpoint, [oversized, followUpCorrection], 2_200);
   expect(afterOversized?.through).toBe(2);
   expect(afterOversized?.messages[1]?.content).toContain("Correction: meet in the east hall.");
 });

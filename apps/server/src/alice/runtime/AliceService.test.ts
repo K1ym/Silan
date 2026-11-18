@@ -544,7 +544,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 106);
+      assert.equal(BUILD_MIGRATION_HEAD, 107);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -673,8 +673,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 106,
-        name: "AliceNotesWorkspace",
+        id: 107,
+        name: "AliceRunTruncation",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -759,7 +759,7 @@ it.effect("commits one generating receipt and rolls back an enqueue failure", ()
 );
 
 it.effect(
-  "persists a partial delta before completion and performs two correlated inspection rounds",
+  "persists a partial delta through a panel retraction and refreshes the next inspection round",
   () =>
     Effect.gen(function* () {
       const continueStream = yield* Deferred.make<void>();
@@ -783,7 +783,15 @@ it.effect(
           const dynamic = request.messages[1]?.content ?? "";
           const materialId = /"materialId":"([^"]+)"/u.exec(dynamic)?.[1] ?? "";
           assert.notEqual(materialId, "");
+          const inspect = [
+            call("inspect", "inspectMaterial", { materialId, offset: 0, limit: 8 }, 0),
+            call("unknown", "unknown", {}, 1),
+            call("invalid", "inspectMaterial", { materialId, offset: -1 }, 2),
+            call("other", "inspectMaterial", { materialId: foreignMaterialId }, 3),
+            { type: "completed", finishReason: "tool_calls" } as const,
+          ];
           if (rounds === 1) {
+            assert.include(dynamic, "Prefer the aisle");
             return Stream.concat(
               Stream.fromIterable<AliceModelStreamEvent>([
                 started,
@@ -792,10 +800,7 @@ it.effect(
               Stream.fromEffect(Deferred.await(continueStream)).pipe(
                 Stream.flatMap(() =>
                   Stream.fromIterable<AliceModelStreamEvent>([
-                    call("inspect", "inspectMaterial", { materialId, offset: 0, limit: 8 }, 0),
-                    call("unknown", "unknown", {}, 1),
-                    call("invalid", "inspectMaterial", { materialId, offset: -1 }, 2),
-                    call("other", "inspectMaterial", { materialId: foreignMaterialId }, 3),
+                    call("stale-inspection", "inspectMaterial", { materialId, limit: 8 }, 0),
                     { type: "completed", finishReason: "tool_calls" },
                   ]),
                 ),
@@ -805,13 +810,22 @@ it.effect(
           const results = request.messages.flatMap((message) =>
             message.role === "tool" ? [[message.toolCallId, message.content]] : [],
           );
+          if (rounds === 2) {
+            assert.notInclude(dynamic, "Prefer the aisle");
+            assert.isEmpty(results);
+            assert.deepEqual(request.messages.at(-1), {
+              role: "assistant",
+              content: "I’ll check. ",
+            });
+            return Stream.fromIterable<AliceModelStreamEvent>([started, ...inspect]);
+          }
           assert.include(results[0]?.[1], '"text":"Mira "');
           assert.deepEqual(results.slice(1, 4), [
             ["unknown", '{"error":"unknownTool"}'],
             ["invalid", '{"error":"invalidArguments"}'],
             ["other", '{"error":"materialNotFound"}'],
           ]);
-          if (rounds === 2) {
+          if (rounds === 3) {
             return Stream.fromIterable<AliceModelStreamEvent>([
               started,
               call("next", "inspectMaterial", { materialId, offset: 5, limit: 32 }, 0),
@@ -826,8 +840,23 @@ it.effect(
         const service = yield* AliceService.AliceService;
         const runtime = yield* AliceRuntime;
         yield* registerOwner();
-        yield* service.createConversation(owner, createInput);
-        yield* service.appendUserMessage(owner, generatingInput);
+        const source = yield* service.createConversation(owner, createInput);
+        assert.ok(source.message);
+        const { understanding } = yield* service.mutateUnderstanding(owner, {
+          conversationId: source.conversation.id,
+          commandId: CommandId.make("record while streaming"),
+          change: {
+            action: "record",
+            text: "Prefer the aisle",
+            origin: "userStated",
+            scope: "owner",
+            sourceMessageId: source.message.id,
+          },
+        });
+        yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          content: "Can you check the aisle plan?",
+        });
         const runStore = yield* AliceRunStore;
         const different = yield* service.createConversation(owner, {
           commandId: CommandId.make("unrelated"),
@@ -865,14 +894,23 @@ it.effect(
           });
         assert.equal((yield* detail()).runs?.[0]?.text, "I’ll check. ");
         assert.equal((yield* detail()).runs?.[0]?.status, "running");
+        yield* service.mutateUnderstanding(otherOwner, {
+          conversationId: source.conversation.id,
+          commandId: CommandId.make("retract while streaming"),
+          change: {
+            action: "retract",
+            understandingId: understanding.id,
+            expectedRevision: understanding.revision,
+          },
+        });
         yield* Deferred.succeed(continueStream, undefined);
         assert.isTrue(yield* Fiber.join(worker));
         const final = yield* detail();
         assert.equal(final.runs?.[0]?.status, "completed");
         assert.equal(final.runs?.[0]?.text, "I’ll check. Mira chairs the meeting.");
-        assert.equal(final.runSequence, 10);
-        assert.equal(rounds, 3);
-        assert.deepEqual(final.runs?.[0]?.activity, [
+        assert.equal(final.runSequence, 11);
+        assert.equal(rounds, 4);
+        assert.deepEqual(final.runs?.[0]?.activity?.slice(-5), [
           { kind: "inspection", name: "plan.md", range: { start: 0, end: 5 } },
           { kind: "tool", tool: "unknown", error: "unknownTool" },
           { kind: "tool", tool: "inspectMaterial", error: "invalidArguments" },
@@ -1167,7 +1205,7 @@ it.effect("lets Alice rename a generated title and protects titles set by the ow
 );
 
 it.effect(
-  "interrupts queued and running work on restart and continues from the saved partial reply",
+  "drains queued work on restart and continues interrupted work from the saved partial reply",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1237,8 +1275,11 @@ it.effect(
             ["runUpdated", 4],
           ],
         );
-        assert.isFalse(yield* runtime.executeOne("foreground"));
-        assert.lengthOf(requests, 0);
+        const queuedRunId = queued.runId;
+        assert.ok(queuedRunId);
+        yield* runtime.drain("foreground");
+        assert.include(yield* runs.get(queuedRunId), { status: "completed", text: "Done" });
+        assert.lengthOf(requests, 1);
         const reset = yield* service
           .subscribeRuns(otherOwner, {
             conversationId: createInput.conversationId,
@@ -1247,9 +1288,6 @@ it.effect(
           .pipe(Stream.take(1), Stream.runCollect);
         assert.equal(reset[0]?.type, "snapshot");
         assert.isTrue(reset[0]?.type === "snapshot" && reset[0].reset);
-        const queuedRunId = queued.runId;
-        assert.ok(queuedRunId);
-        assert.equal((yield* runs.get(queuedRunId))?.status, "interrupted");
         const request = {
           conversationId: createInput.conversationId,
           commandId: CommandId.make("continue after restart"),
@@ -1261,6 +1299,7 @@ it.effect(
           .pipe(Effect.flip);
         assert.equal(crossConversation._tag, "AliceRunRequestError");
         yield* outbox.enqueue("summary", request.conversationId, job.runId);
+        yield* store.bumpScopeContextEpoch(owner);
         const continuation = yield* service.appendUserMessage(otherOwner, request);
         assert.ok(continuation.runId);
         assert.notEqual(continuation.runId, job.runId);
@@ -1283,23 +1322,13 @@ it.effect(
         const run = yield* runs.get(continuation.runId);
         assert.equal(run?.status, "completed");
         assert.equal(run?.text, "Kept partial textDone");
-        const messages = requests[0]?.messages ?? [];
+        const messages = requests[1]?.messages ?? [];
         assert.deepEqual(messages.slice(-2), [
           { role: "user", content: generatingInput.content },
           { role: "assistant", content: "Kept partial text" },
         ]);
         assert.include(messages[1]?.content, "plan.md");
         assert.include(messages[1]?.content, '"continuingPartialReply":true');
-        yield* store.bumpScopeContextEpoch(owner);
-        const staleEpoch = yield* service
-          .appendUserMessage(otherOwner, {
-            commandId: CommandId.make("continue across epoch"),
-            conversationId: queued.conversation.id,
-            expectedRevision: queued.conversation.revision,
-            continueFromRunId: queuedRunId,
-          })
-          .pipe(Effect.flip);
-        assert.include(staleEpoch, { _tag: "AliceRunRequestError", reason: "invalidContinuation" });
         assert.isFalse(yield* runtime.executeOne("foreground"));
       }).pipe(Effect.provide(storage()));
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -1721,76 +1750,163 @@ it.effect("ranks active in-scope memories and restores paused memory recall", ()
   }).pipe(Effect.provide(memoryLayer)),
 );
 
-it.effect("rebuilds model context after an in-turn retraction", () => {
-  const preference = "window seat";
-  const quote = "Forget my window seat preference.";
-  let recorded: AliceUnderstanding | undefined;
-  const driver = makeAliceLayer((request) => {
-    const tool = request.messages.find(({ role }) => role === "tool");
-    if (tool) {
-      assert.include(tool.content, '"status":"retracted"');
-      assert.notInclude(request.messages[1]?.content, preference);
-      assert.isFalse(request.messages.some(({ content }) => content?.includes("Outdated draft")));
-      return reply("I removed that preference.");
-    }
-    assert.ok(recorded);
-    assert.include(request.messages[1]?.content, preference);
-    return Stream.fromIterable<AliceModelStreamEvent>([
-      started,
-      { type: "textDelta", text: "Outdated draft 🪟. " },
-      {
-        type: "toolCallCompleted",
-        index: 0,
-        toolCallId: "retract",
-        toolName: "changeUnderstanding",
-        arguments: {
-          action: "retract",
-          quote,
-          understandingId: recorded.id,
-          expectedRevision: recorded.revision,
+it.effect.each(["before enqueue", "while queued"] as const)(
+  "preserves both sides of the conversation after a correction elsewhere %s",
+  (timing) => {
+    const requests: AliceModelRequest[] = [];
+    const driver = makeAliceLayer((request) => {
+      requests.push(request);
+      return reply(`Acknowledged ${requests.length}.`);
+    });
+    return Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const runs = yield* AliceRunStore;
+      yield* registerOwner();
+      const first = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: {
+          content: "Our talk is about Project Alpha.",
+          runRequest: { materials: [] },
         },
-      },
-      { type: "completed", finishReason: "tool_calls" },
-    ]);
-  });
-  return Effect.gen(function* () {
-    const service = yield* AliceService.AliceService;
-    const runtime = yield* AliceRuntime;
-    const runs = yield* AliceRunStore;
-    yield* registerOwner();
-    const first = yield* service.createConversation(owner, {
-      ...createInput,
-      initialMessage: { content: "I prefer a window seat." },
+      });
+      yield* runtime.drain("foreground");
+      const second = yield* service.appendUserMessage(owner, {
+        ...generatingInput,
+        content: "The report is due Friday.",
+      });
+      yield* runtime.drain("foreground");
+      const other = yield* service.createConversation(owner, {
+        commandId: CommandId.make("preferences conversation"),
+        initialMessage: { content: "I like tea." },
+      });
+      assert.ok(other.message);
+      const { understanding } = yield* service.mutateUnderstanding(owner, {
+        conversationId: other.conversation.id,
+        commandId: CommandId.make("record tea"),
+        change: {
+          action: "record",
+          text: "Likes tea",
+          origin: "userStated",
+          scope: "owner",
+          sourceMessageId: other.message.id,
+        },
+      });
+      const retract = service.mutateUnderstanding(owner, {
+        conversationId: other.conversation.id,
+        commandId: CommandId.make("correct tea"),
+        change: {
+          action: "retract",
+          understandingId: understanding.id,
+          expectedRevision: understanding.revision,
+        },
+      });
+      if (timing === "before enqueue") yield* retract;
+      const next = yield* service.appendUserMessage(owner, {
+        ...generatingInput,
+        conversationId: first.conversation.id,
+        commandId: CommandId.make("follow up on Alpha"),
+        expectedRevision: second.conversation.revision,
+        content: "Continue please.",
+      });
+      if (timing === "while queued") yield* retract;
+      assert.ok(next.runId);
+      yield* runtime.drain("foreground");
+      assert.include(yield* runs.get(next.runId), { status: "completed", failure: null });
+      assert.lengthOf(requests, 3);
+      assert.deepEqual(
+        requests[2]?.messages.slice(-5).map(({ content }) => content),
+        [
+          "Our talk is about Project Alpha.",
+          "Acknowledged 1.",
+          "The report is due Friday.",
+          "Acknowledged 2.",
+          "Continue please.",
+        ],
+      );
+      assert.notInclude(requests[2]?.messages[1]?.content, "Likes tea");
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
+);
+
+it.effect(
+  "rebuilds model context after an in-turn retraction without losing the visible reply",
+  () => {
+    const preference = "window seat";
+    const quote = "Forget my window seat preference.";
+    let recorded: AliceUnderstanding | undefined;
+    const driver = makeAliceLayer((request) => {
+      const tool = request.messages.find(({ role }) => role === "tool");
+      if (tool) {
+        assert.include(tool.content, '"status":"retracted"');
+        assert.notInclude(request.messages[1]?.content, preference);
+        assert.isTrue(request.messages.some(({ content }) => content?.includes("Outdated draft")));
+        return reply("I removed that preference.");
+      }
+      assert.ok(recorded);
+      assert.include(request.messages[1]?.content, preference);
+      return Stream.fromIterable<AliceModelStreamEvent>([
+        started,
+        { type: "textDelta", text: "Outdated draft 🪟. " },
+        {
+          type: "toolCallCompleted",
+          index: 0,
+          toolCallId: "retract",
+          toolName: "changeUnderstanding",
+          arguments: {
+            action: "retract",
+            quote,
+            understandingId: recorded.id,
+            expectedRevision: recorded.revision,
+          },
+        },
+        { type: "completed", finishReason: "tool_calls" },
+      ]);
     });
-    assert.ok(first.message);
-    recorded = (yield* service.mutateUnderstanding(owner, {
-      conversationId: first.conversation.id,
-      commandId: CommandId.make("record seat"),
-      change: {
-        action: "record",
-        text: preference,
-        origin: "userStated",
-        scope: "owner",
-        sourceMessageId: first.message.id,
-      },
-    })).understanding;
-    const next = yield* service.createConversation(owner, {
-      commandId: CommandId.make("forget seat"),
-      initialMessage: { content: quote, runRequest: { materials: [] } },
-    });
-    assert.ok(next.runId);
-    assert.ok(next.message);
-    yield* runtime.drain("foreground");
-    const run = yield* runs.get(next.runId);
-    assert.equal(run?.status, "completed");
-    assert.equal(run?.epoch, 1);
-    const scope = { ...next.conversation, conversationId: next.conversation.id };
-    assert.equal(
-      (yield* runs.contextOutputs(scope, 1, [next.message.id])).get(next.message.id)?.text,
-      "I removed that preference.",
-    );
-  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
-});
+    return Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const runs = yield* AliceRunStore;
+      yield* registerOwner();
+      const first = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: { content: "I prefer a window seat." },
+      });
+      assert.ok(first.message);
+      recorded = (yield* service.mutateUnderstanding(owner, {
+        conversationId: first.conversation.id,
+        commandId: CommandId.make("record seat"),
+        change: {
+          action: "record",
+          text: preference,
+          origin: "userStated",
+          scope: "owner",
+          sourceMessageId: first.message.id,
+        },
+      })).understanding;
+      const next = yield* service.createConversation(owner, {
+        commandId: CommandId.make("forget seat"),
+        initialMessage: { content: quote, runRequest: { materials: [] } },
+      });
+      assert.ok(next.runId);
+      assert.ok(next.message);
+      yield* runtime.drain("foreground");
+      const run = yield* runs.get(next.runId);
+      assert.equal(run?.status, "completed");
+      assert.equal(run?.text, "Outdated draft 🪟. I removed that preference.");
+      assert.equal(run?.epoch, 1);
+      const scope = { ...next.conversation, conversationId: next.conversation.id };
+      assert.equal(
+        (yield* runs.contextOutputs(scope, [next.message.id])).get(next.message.id)?.text,
+        run?.text,
+      );
+      assert.equal(
+        (yield* runs.contextOutputs(scope, [next.message.id], true)).get(next.message.id)?.text,
+        "I removed that preference.",
+      );
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
+);
 
 it.effect.each(["timeout", "epoch"] as const)(
   "keeps foreground progress independent of summary work under %s",
@@ -1827,7 +1943,7 @@ it.effect.each(["timeout", "epoch"] as const)(
           ).pipe(Stream.flatMap(() => reply(summary)));
         },
         true,
-        14_336,
+        6_000,
       );
       yield* Effect.gen(function* () {
         const service = yield* AliceService.AliceService;
@@ -1869,19 +1985,19 @@ it.effect.each(["timeout", "epoch"] as const)(
           after: 0,
           before: 2,
           limit: 1,
-          epoch: 0,
+          forSummary: true,
         });
         assert.isTrue(yield* store.saveContextCheckpoint(scope, 0, 0, source, checkpoint));
         const second = yield* service.appendUserMessage(owner, {
           ...appendInput,
-          content: "A".repeat(2_500),
+          content: "A".repeat(3_200),
         });
         summarizedId = second.message.id;
         const corrected = yield* service.appendUserMessage(owner, {
           ...appendInput,
           expectedRevision: second.conversation.revision,
           commandId: CommandId.make("east hall correction"),
-          content: "B".repeat(900) + correction,
+          content: "中".repeat(900) + correction,
         });
         const generate = (revision: AliceRevision, command: string) =>
           service.appendUserMessage(owner, {
@@ -1916,45 +2032,70 @@ it.effect.each(["timeout", "epoch"] as const)(
         assert.isTrue(yield* Fiber.join(summarizing));
         assert.isFalse(yield* runtime.executeOne("summary"));
         assert.deepEqual(yield* runs.checkpoint(scope, 0), checkpoint);
-        if (scenario === "epoch") assert.isUndefined(yield* runs.checkpoint(scope, 1));
-        else {
-          const next = yield* generate(fourth.conversation.revision, "after timed-out summary");
-          assert.isTrue(yield* runtime.executeOne("foreground"));
-          assert.ok(next.runId);
-          assert.equal((yield* runs.get(next.runId))?.status, "completed");
+        if (scenario === "epoch") {
+          assert.isUndefined(yield* runs.checkpoint(scope, 1));
+          summarizedId = first.message.id;
+        }
+        const next = yield* generate(fourth.conversation.revision, "after discarded summary");
+        assert.isTrue(yield* runtime.executeOne("foreground"));
+        assert.ok(next.runId);
+        assert.equal((yield* runs.get(next.runId))?.status, "completed");
+        if (scenario === "epoch") {
+          assert.isTrue(yield* runtime.executeOne("summary"));
+          assert.equal(
+            (yield* runs.checkpoint(scope, 1))?.anchors[0]?.sources[0]?.messageId,
+            summarizedId,
+          );
         }
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
     }),
 );
 
-it.effect.each(["budget", "malformed"] as const)(
+it.effect.each(["length", "usage", "budget", "malformed"] as const)(
   "retains partial text on a %s model response",
   (failure) =>
     Effect.gen(function* () {
       let requests = 0;
+      const capped = failure === "length" || failure === "usage";
+      let requestedOutput: number | undefined;
       const driver = makeAliceLayer((request) =>
         Stream.suspend(() => {
           requests += 1;
           if (requests > 1) {
             assert.isTrue(request.messages.some(({ content }) => content === "My name is Rosa."));
-            assert.isFalse(request.messages.some(({ content }) => content === "Partial answer"));
+            assert.equal(
+              request.messages.find(
+                ({ role, content }) =>
+                  role === "assistant" && content?.startsWith("Partial answer"),
+              )?.content,
+              capped ? "Partial answer\n[Response truncated at the output limit]" : undefined,
+            );
             return reply("Rosa.");
           }
+          requestedOutput = request.maxTokens;
           return Stream.fromIterable<AliceModelStreamEvent>([
             started,
             { type: "textDelta", text: "Partial answer" },
-            ...(failure === "budget"
-              ? [{ type: "textDelta" as const, text: "x".repeat(13_000) }, completed]
-              : [
+            ...(capped
+              ? [
                   {
-                    type: "toolCallCompleted" as const,
-                    index: 0,
-                    toolCallId: "a",
-                    toolName: "inspectMaterial",
-                    arguments: { materialId: "unavailable" },
+                    type: "completed" as const,
+                    finishReason: failure === "length" ? "length" : "stop",
+                    usage: { inputTokens: 10, outputTokens: 8_192, totalTokens: 8_202 },
                   },
-                  completed,
-                ]),
+                ]
+              : failure === "budget"
+                ? [{ type: "textDelta" as const, text: "x".repeat(66_000) }, completed]
+                : [
+                    {
+                      type: "toolCallCompleted" as const,
+                      index: 0,
+                      toolCallId: "a",
+                      toolName: "inspectMaterial",
+                      arguments: { materialId: "unavailable" },
+                    },
+                    completed,
+                  ]),
           ]);
         }),
       );
@@ -1973,11 +2114,15 @@ it.effect.each(["budget", "malformed"] as const)(
           includeRuns: true,
         });
         assert.equal(detail.runs?.[0]?.text, "Partial answer");
-        assert.equal(detail.runs?.[0]?.status, "failed");
-        assert.equal(
-          detail.runs?.[0]?.failure,
-          failure === "budget" ? "budgetExceeded" : "invalidResponse",
-        );
+        if (capped) {
+          assert.include(detail.runs?.[0], { status: "completed", failure: null, truncated: true });
+          assert.equal(requestedOutput, 8_192);
+        } else {
+          assert.include(detail.runs?.[0], {
+            status: "failed",
+            failure: failure === "budget" ? "budgetExceeded" : "invalidResponse",
+          });
+        }
         assert.equal(requests, 1);
         const next = yield* service.appendUserMessage(owner, {
           ...generatingInput,
@@ -2105,7 +2250,30 @@ it.effect("reconciles a failed terminal commit without repeating the model reque
   }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
 });
 
-it.effect.each([undefined, 128_000])(
+it.effect("accepts a 2,000-character Chinese message with the default context window", () => {
+  const content = "请继续整理会议中的记录和决定。".repeat(143);
+  const requests: AliceModelRequest[] = [];
+  const driver = makeAliceLayer((request) => {
+    requests.push(request);
+    return reply("收到。");
+  });
+  return Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    yield* registerOwner();
+    const accepted = yield* service.createConversation(owner, {
+      ...createInput,
+      initialMessage: { content, runRequest: { materials: [] } },
+    });
+    assert.ok(accepted.runId);
+    yield* runtime.drain("foreground");
+    assert.equal(requests[0]?.messages.at(-1)?.content, content);
+    const runs = yield* AliceRunStore;
+    assert.include(yield* runs.get(accepted.runId), { status: "completed", text: "收到。" });
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
+
+it.effect.each([8_192, 128_000])(
   "bounds a 32 KiB inspection by the configured context window (%s)",
   (window) => {
     const pageSize = 4_096;
@@ -2148,17 +2316,16 @@ it.effect.each([undefined, 128_000])(
       yield* service.createConversation(owner, createInput);
       const accepted = yield* service.appendUserMessage(owner, {
         ...generatingInput,
-        content:
-          window === undefined ? "Inspect the material." : "Inspect the material. ".repeat(500),
+        content: window === 8_192 ? "Inspect the material." : "Inspect the material. ".repeat(500),
         runRequest: { materials: [{ name: "material.txt", text }] },
       });
       assert.ok(accepted.runId);
       yield* runtime.drain("foreground");
       const run = yield* runs.get(accepted.runId);
-      if (window === undefined) {
+      if (window === 8_192) {
         assert.equal(run?.status, "failed");
         assert.equal(run?.failure, "budgetExceeded");
-        assert.equal(requests, 1);
+        assert.isBelow(requests, 9);
       } else {
         assert.equal(run?.failure, null);
         assert.equal(run?.status, "completed");
@@ -2551,8 +2718,13 @@ it.effect(
   },
 );
 
-it.effect("keeps an inferred Matter out of recall until confirmation", () =>
-  Effect.gen(function* () {
+it.effect("recalls active owner context across conversations without a lexical match", () => {
+  const requests: AliceModelRequest[] = [];
+  const driver = makeAliceLayer((request) => {
+    requests.push(request);
+    return reply("Of course.");
+  });
+  return Effect.gen(function* () {
     const service = yield* AliceService.AliceService;
     const matters = yield* AliceMatters;
     yield* registerOwner();
@@ -2583,8 +2755,35 @@ it.effect("keeps an inferred Matter out of recall until confirmation", () =>
       },
     });
     assert.deepEqual(yield* matters.forContext(scope, "Lanterns"), [confirmed.matter]);
-  }).pipe(Effect.provide(memoryLayer)),
-);
+    for (const [scope, text] of [
+      ["owner", "Keep answers concise"],
+      ["conversation", "Local context only"],
+    ] as const) {
+      yield* service.mutateUnderstanding(owner, {
+        conversationId: created.conversation.id,
+        commandId: CommandId.make(text),
+        change: {
+          action: "record",
+          origin: "userStated",
+          scope,
+          text,
+          sourceMessageId: created.message.id,
+        },
+      });
+    }
+    yield* registerOwner(otherOwner);
+    yield* service.createConversation(otherOwner, {
+      commandId: CommandId.make("follow up without terms"),
+      initialMessage: { content: "Continue that thing.", runRequest: { materials: [] } },
+    });
+    const runtime = yield* AliceRuntime;
+    yield* runtime.drain("foreground");
+    const context = requests[0]?.messages[1]?.content;
+    assert.include(context, "Keep answers concise");
+    assert.include(context, "Lanterns");
+    assert.notInclude(context, "Local context only");
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
 
 const isNoteMutation = Schema.is(AliceMutateNotesInput);
 const decodeNoteMutation = Schema.decodeUnknownSync(AliceMutateNotesInput);

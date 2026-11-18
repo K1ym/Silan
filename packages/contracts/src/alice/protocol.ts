@@ -214,6 +214,7 @@ export const AliceRunSummary = Schema.Struct({
   inputMessageId: AliceMessageId,
   status: AliceRunStatus,
   failure: Schema.NullOr(AliceRunFailure),
+  truncated: Schema.optionalKey(Schema.Literal(true)),
   materialNames: Schema.Array(Schema.String),
   activity: Schema.optionalKey(Schema.Array(AliceRunActivity)),
 });

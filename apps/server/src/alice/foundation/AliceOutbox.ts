@@ -65,7 +65,17 @@ const make = Effect.gen(function* () {
   });
 
   const recover = Effect.fn("AliceOutbox.recover")(function* () {
-    yield* sql`DELETE FROM alice_outbox`;
+    yield* sql`
+      DELETE FROM alice_outbox WHERE channel = 'summary'
+        OR run_id NOT IN (SELECT run_id FROM alice_runs WHERE status = 'queued')
+    `;
+    yield* sql`UPDATE alice_outbox SET lease = NULL WHERE lease IS NOT NULL`;
+    yield* sql`
+      INSERT INTO alice_outbox (channel, job_key, run_id)
+      SELECT 'foreground', run_id, run_id FROM alice_runs WHERE status = 'queued'
+      ORDER BY created_at, rowid
+      ON CONFLICT (channel, job_key) DO NOTHING
+    `;
   });
 
   return {

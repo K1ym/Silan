@@ -114,6 +114,7 @@ import Migration0103 from "./Migrations/103_AliceMemory.ts";
 import Migration0104 from "./Migrations/104_AliceMatters.ts";
 import Migration0105 from "./Migrations/105_AliceRunActivity.ts";
 import Migration0106 from "./Migrations/106_AliceNotesWorkspace.ts";
+import Migration0107 from "./Migrations/107_AliceRunTruncation.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -223,6 +224,7 @@ const migrationEntries = [
   [104, "AliceMatters", Migration0104],
   [105, "AliceRunActivity", Migration0105],
   [106, "AliceNotesWorkspace", Migration0106],
+  [107, "AliceRunTruncation", Migration0107],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

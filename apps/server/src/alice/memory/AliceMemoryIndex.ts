@@ -18,6 +18,24 @@ type UnderstandingRecall = Pick<
   "id" | "revision" | "text" | "scope" | "origin" | "source" | "confirmed" | "matterId"
 >;
 
+type UnderstandingRecallRow = Omit<UnderstandingRecall, "source" | "confirmed" | "matterId"> &
+  UnderstandingRecall["source"] & { confirmed: number; matterId: AliceMatterId | null };
+
+function understandingRecall({
+  experienceId,
+  experienceRevision,
+  confirmed,
+  matterId,
+  ...entry
+}: UnderstandingRecallRow): UnderstandingRecall {
+  return {
+    ...entry,
+    confirmed: confirmed === 1,
+    ...(matterId === null ? {} : { matterId }),
+    source: { experienceId, experienceRevision },
+  };
+}
+
 type RecallScope = AliceRunScope & {
   readonly reference?: AliceMemoryReference;
   readonly matterId?: AliceMatterId;
@@ -103,10 +121,7 @@ const make = Effect.gen(function* () {
   ) {
     const literal = literalQuery(query);
     if (!literal) return [];
-    const rows = yield* sql<
-      Omit<UnderstandingRecall, "source" | "confirmed" | "matterId"> &
-        UnderstandingRecall["source"] & { confirmed: number; matterId: AliceMatterId | null }
-    >`
+    const rows = yield* sql<UnderstandingRecallRow>`
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
         FROM alice_understanding_fts fts
@@ -133,21 +148,23 @@ const make = Effect.gen(function* () {
         (fts.origin = 'userStated') DESC, fts.updated_at DESC, ranked.position DESC
       LIMIT 4
     `.pipe(Effect.orDie);
-    return rows.map(
-      ({
-        experienceId,
-        experienceRevision,
-        confirmed,
-        matterId,
-        ...entry
-      }): UnderstandingRecall => ({
-        ...entry,
-        confirmed: confirmed === 1,
-        ...(matterId === null ? {} : { matterId }),
-        source: { experienceId, experienceRevision },
-      }),
-    );
+    return rows.map(understandingRecall);
   });
+
+  const activeOwnerUnderstanding = Effect.fn("AliceMemoryIndex.activeOwnerUnderstanding")(
+    function* (scope: AliceRunScope, limit: number) {
+      const rows = yield* sql<UnderstandingRecallRow>`
+        SELECT understanding_id AS id, revision, text, scope, origin, confirmed,
+          experience_id AS experienceId, experience_revision AS experienceRevision, matter_id AS matterId
+        FROM alice_understandings u
+        WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+          AND scope = 'owner' AND status = 'active'
+          AND (matter_id IS NULL OR ${activeMatterLink(scope, sql`u.matter_id`)})
+        ORDER BY updated_at DESC, position DESC LIMIT ${limit}
+      `.pipe(Effect.orDie);
+      return rows.map(understandingRecall);
+    },
+  );
 
   const addMemory = Effect.fn("AliceMemoryIndex.addMemory")(function* (
     position: number,
@@ -261,6 +278,7 @@ const make = Effect.gen(function* () {
     add,
     remove,
     retrieve: retrieveUnderstanding,
+    activeOwnerUnderstanding,
     addMemory,
     removeMemory,
     retrieveMemoryPositions,

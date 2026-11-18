@@ -25,6 +25,13 @@ import { defaultAlicePrompts } from "./AlicePrompts.ts";
 
 const utf8 = new TextEncoder();
 export const bytes = (value: string) => utf8.encode(value).byteLength;
+const cjk = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/gu;
+
+function tokenUnits(value: string) {
+  let units = bytes(value);
+  for (const _match of value.matchAll(cjk)) units += 1;
+  return units;
+}
 
 export function utf8Prefix(text: string, maxBytes: number) {
   const buffer = utf8.encode(text);
@@ -34,15 +41,20 @@ export function utf8Prefix(text: string, maxBytes: number) {
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(0, end));
 }
 
-export const ALICE_DEFAULT_WINDOW = 12_288;
-export const ALICE_OUTPUT_TOKENS = 1_024;
+export const ALICE_DEFAULT_WINDOW = 128_000;
+const ALICE_OUTPUT_TOKENS = 8_192;
 export const ALICE_MAX_TOOL_CALLS = 8;
 // A JSON control-character escape takes six bytes. Allow for metadata on each page.
 export const ALICE_TOOL_RESULT_BUDGET = 6 * ALICE_MATERIAL_MAX_BYTES + ALICE_MAX_TOOL_CALLS * 2_048;
 const ALICE_EXCHANGE_RESERVE = 6_144;
+export const aliceOutputBudget = (window = ALICE_DEFAULT_WINDOW) =>
+  Math.min(ALICE_OUTPUT_TOKENS, Math.floor(window / 4));
 export const aliceBaseBudget = (window = ALICE_DEFAULT_WINDOW) =>
-  window - ALICE_OUTPUT_TOKENS - ALICE_EXCHANGE_RESERVE;
+  window - aliceOutputBudget(window) - Math.min(ALICE_EXCHANGE_RESERVE, Math.floor(window / 4));
 const ANCHOR_BUDGET = 1_400;
+const OWNER_CONTEXT_BUDGET = 1_600;
+const RECALL_BUDGET = 800;
+export const OWNER_CONTEXT_CANDIDATE_LIMIT = 128;
 export const SUMMARY_OUTPUT_TOKENS = 512;
 export const SUMMARY_SOURCE_LIMIT = 12;
 export const RECENT_TURN_LIMIT = 32;
@@ -51,7 +63,11 @@ export function estimateAliceInput(
   messages: ReadonlyArray<AliceModelMessage>,
   tools: ReadonlyArray<AliceModelToolDefinition> = [],
 ) {
-  return 64 + messages.length * 16 + bytes(JSON.stringify(messages)) + bytes(JSON.stringify(tools));
+  return (
+    16 +
+    messages.length * 4 +
+    (tokenUnits(JSON.stringify(messages)) + tokenUnits(JSON.stringify(tools))) / 4
+  );
 }
 
 export type MaterialMetadata = Pick<
@@ -79,24 +95,18 @@ function matterContext({ id, revision, title, summary, openQuestion, source }: A
   return { matterId: id, revision, title, summary, openQuestion, source };
 }
 
-function dynamicMessage(
-  materials: ReadonlyArray<MaterialMetadata>,
-  conversation?: ConversationContext,
-  recalled?: ReadonlyArray<AliceRecall>,
-  continuingPartialReply?: true,
-  memories?: ReadonlyArray<MemoryRecall>,
-  matters?: ReadonlyArray<ReturnType<typeof matterContext>>,
-) {
+function dynamicMessage(context: {
+  readonly conversation: ConversationContext | undefined;
+  readonly attachedTextSnapshots: ReadonlyArray<MaterialMetadata>;
+  readonly recalledUnderstanding?: ReadonlyArray<AliceRecall> | undefined;
+  readonly recalledMemories?: ReadonlyArray<MemoryRecall> | undefined;
+  readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
+  readonly ownerContextTruncated?: true | undefined;
+  readonly continuingPartialReply?: true | undefined;
+}) {
   return {
     role: "system",
-    content: JSON.stringify({
-      conversation,
-      attachedTextSnapshots: materials,
-      recalledUnderstanding: recalled,
-      recalledMemories: memories,
-      activeMatters: matters,
-      continuingPartialReply,
-    }),
+    content: JSON.stringify(context),
   } as const;
 }
 
@@ -108,7 +118,11 @@ export function fitsAliceInput(
   conversation: ConversationContext,
   system = defaultAlicePrompts.system,
 ) {
-  const dynamic = dynamicMessage(materials, conversation);
+  const dynamic = dynamicMessage({
+    conversation,
+    attachedTextSnapshots: materials,
+    ownerContextTruncated: true,
+  });
   return (
     estimateAliceInput([system, dynamic, { role: "user", content: input }], tools) <=
     aliceBaseBudget(window)
@@ -117,11 +131,13 @@ export function fitsAliceInput(
 
 export function estimateAliceExchange(exchange: ReadonlyArray<AliceModelMessage>) {
   // An appended message includes its separator from the preceding base message.
-  return exchange.length === 0 ? 0 : estimateAliceInput(exchange) - estimateAliceInput([]) + 1;
+  return exchange.length === 0 ? 0 : estimateAliceInput(exchange) - estimateAliceInput([]) + 0.25;
 }
 
-function contextReply({ text, interrupted }: AliceContextTurn) {
-  return interrupted && text !== null ? `[Interrupted response]\n${text}` : text;
+function contextReply({ text, interrupted, truncated }: AliceContextTurn) {
+  if (text === null) return null;
+  if (interrupted) return `[Interrupted response]\n${text}`;
+  return truncated ? `${text}\n[Response truncated at the output limit]` : text;
 }
 
 function turnMessages(turn: AliceContextTurn): ReadonlyArray<AliceModelMessage> {
@@ -144,24 +160,32 @@ export function compileAliceContext(options: {
   readonly recalled?: ReadonlyArray<AliceRecall>;
   readonly recalledMemories?: ReadonlyArray<MemoryRecall>;
   readonly matters?: ReadonlyArray<AliceMatter>;
+  readonly ownerUnderstanding?: ReadonlyArray<AliceRecall>;
+  readonly ownerMatters?: ReadonlyArray<AliceMatter>;
 }) {
   const tail = [{ role: "user", content: options.input }, ...options.exchange] as const;
+  const ownerUnderstanding = options.ownerUnderstanding ?? [];
+  const ownerMatters = options.ownerMatters?.filter(({ status }) => status === "active") ?? [];
   let continuingPartialReply: true | undefined;
+  let ownerContextTruncated: true | undefined =
+    ownerUnderstanding.length || ownerMatters.length ? true : undefined;
   const matters: Array<ReturnType<typeof matterContext>> = [];
   const dynamic = (recalled?: ReadonlyArray<AliceRecall>, memories?: ReadonlyArray<MemoryRecall>) =>
-    dynamicMessage(
-      options.materials,
-      options.conversation,
-      recalled,
+    dynamicMessage({
+      conversation: options.conversation,
+      attachedTextSnapshots: options.materials,
+      recalledUnderstanding: recalled,
+      recalledMemories: memories,
+      activeMatters: matters.length ? matters : undefined,
+      ownerContextTruncated,
       continuingPartialReply,
-      memories,
-      matters.length ? matters : undefined,
-    );
+    });
   const window = options.window ?? ALICE_DEFAULT_WINDOW;
   const base = aliceBaseBudget(window);
   const exchangeSize = estimateAliceExchange(options.exchange);
-  const continuationRoom = options.partialReply ? ALICE_OUTPUT_TOKENS : 0;
-  const budget = Math.min(window - ALICE_OUTPUT_TOKENS, base + exchangeSize + continuationRoom);
+  const output = aliceOutputBudget(window);
+  const continuationRoom = options.partialReply ? output : 0;
+  const budget = Math.min(window - output, base + exchangeSize + continuationRoom);
 
   const prefix: AliceModelMessage[] = [options.system ?? defaultAlicePrompts.system, dynamic()];
   let active: ReadonlyArray<AliceModelMessage> = tail;
@@ -191,6 +215,60 @@ export function compileAliceContext(options: {
     }
   }
 
+  const recalled: AliceRecall[] = [];
+  const memories: MemoryRecall[] = [];
+  const refreshRecall = () =>
+    dynamic(recalled.length ? recalled : undefined, memories.length ? memories : undefined);
+  const available = budget - estimate([]);
+  const dynamicSize = estimateAliceInput([refreshRecall()]);
+  const add = <Entry>(entries: Entry[], entry: Entry, limit: number) => {
+    entries.push(entry);
+    if (estimateAliceInput([refreshRecall()]) - dynamicSize <= limit) return true;
+    entries.pop();
+    return false;
+  };
+  const ownerBudget = Math.min(available, OWNER_CONTEXT_BUDGET);
+  if (ownerContextTruncated) {
+    let moreUnderstanding = true;
+    let moreMatters = true;
+    for (let index = 0; moreUnderstanding || moreMatters; index += 1) {
+      const understanding = ownerUnderstanding[index];
+      const matter = ownerMatters[index];
+      if (moreUnderstanding) {
+        moreUnderstanding =
+          understanding !== undefined && add(recalled, understanding, ownerBudget);
+      }
+      if (moreMatters) {
+        moreMatters = matter !== undefined && add(matters, matterContext(matter), ownerBudget);
+      }
+    }
+    if (recalled.length === ownerUnderstanding.length && matters.length === ownerMatters.length) {
+      ownerContextTruncated = undefined;
+    }
+  }
+  const recallBudget = Math.min(
+    available,
+    estimateAliceInput([refreshRecall()]) - dynamicSize + RECALL_BUDGET,
+  );
+  const recalledIds = new Set(recalled.map(({ id }) => id));
+  const matterIds = new Set(matters.map(({ matterId }) => matterId));
+  for (const matter of options.matters ?? []) {
+    if (matter.status === "active" && !matterIds.has(matter.id)) {
+      if (add(matters, matterContext(matter), recallBudget)) matterIds.add(matter.id);
+    }
+  }
+  const memoryCandidates = options.recalledMemories ?? [];
+  const understandingCandidates = options.recalled ?? [];
+  for (let i = 0; i < Math.max(memoryCandidates.length, understandingCandidates.length); i += 1) {
+    const understanding = understandingCandidates[i];
+    if (understanding && !recalledIds.has(understanding.id)) {
+      if (add(recalled, understanding, recallBudget)) recalledIds.add(understanding.id);
+    }
+    const memory = memoryCandidates[i];
+    if (memory) add(memories, memory, recallBudget);
+  }
+  prefix[1] = refreshRecall();
+
   const anchors: AliceAnchor[] = [];
   const anchorMessage = (values: ReadonlyArray<AliceAnchor>) =>
     ({
@@ -202,54 +280,31 @@ export function compileAliceContext(options: {
   }
   if (anchors.length > 0) prefix.push(anchorMessage(anchors));
 
-  const recallBudget = Math.min(budget, estimate([]) + 1_600);
-  const recalled: AliceRecall[] = [];
-  const memories: MemoryRecall[] = [];
-  const refreshRecall = () =>
-    dynamic(recalled.length ? recalled : undefined, memories.length ? memories : undefined);
-  for (const matter of options.matters ?? []) {
-    if (matter.status !== "active") continue;
-    matters.push(matterContext(matter));
-    prefix[1] = refreshRecall();
-    if (estimate([]) > recallBudget) matters.pop();
-  }
-  const memoryCandidates = options.recalledMemories ?? [];
-  const understandingCandidates = options.recalled ?? [];
-  for (let i = 0; i < Math.max(memoryCandidates.length, understandingCandidates.length); i += 1) {
-    const understanding = understandingCandidates[i];
-    if (understanding) {
-      recalled.push(understanding);
-      prefix[1] = refreshRecall();
-      if (estimate([]) > recallBudget) recalled.pop();
-    }
-    const memory = memoryCandidates[i];
-    if (memory) {
-      memories.push(memory);
-      prefix[1] = refreshRecall();
-      if (estimate([]) > recallBudget) memories.pop();
-    }
-  }
-  prefix[1] = refreshRecall();
-
   let history: ReadonlyArray<AliceModelMessage> = [];
+  const baseSize = estimate([]);
+  let estimatedInput = baseSize;
   const candidates = options.recent.filter(
     ({ ordinal }) => ordinal > (options.checkpoint?.through ?? 0),
   );
   let compact = candidates.length === RECENT_TURN_LIMIT;
   for (const turn of candidates) {
-    const next = [...turnMessages(turn), ...history];
-    const size = estimate(next);
+    const messages = turnMessages(turn);
+    const size = estimatedInput + estimateAliceExchange(messages);
     compact ||= size - exchangeSize >= base * 0.75;
     if (size > budget) {
-      if (history.length === 0) history = latestRawTurn(turn, budget, estimate);
+      if (history.length === 0) {
+        history = latestRawTurn(turn, budget, estimate);
+        estimatedInput = estimate(history);
+      }
       break;
     }
-    history = next;
+    history = [...messages, ...history];
+    estimatedInput = size;
   }
 
   return {
     messages: [...prefix, ...history, ...active],
-    estimatedInput: estimate(history),
+    estimatedInput,
     compact,
   };
 }
@@ -281,7 +336,7 @@ function fitSuffix(
   const buffer = utf8.encode(input);
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let low = 1;
-  let high = Math.min(buffer.length, budget);
+  let high = Math.min(buffer.length, Math.floor(budget * 4));
   let best: ReadonlyArray<AliceModelMessage> = [];
   while (low <= high) {
     const length = Math.floor((low + high) / 2);
@@ -316,7 +371,7 @@ const decodeSummary = Schema.decodeUnknownOption(Summary);
 function boundedAnchors(anchors: ReadonlyArray<AliceAnchor>) {
   const kept: AliceAnchor[] = [];
   for (const anchor of anchors) {
-    if (bytes(JSON.stringify([...kept, anchor])) <= ANCHOR_BUDGET) kept.push(anchor);
+    if (tokenUnits(JSON.stringify([...kept, anchor])) / 4 <= ANCHOR_BUDGET) kept.push(anchor);
   }
   return kept;
 }

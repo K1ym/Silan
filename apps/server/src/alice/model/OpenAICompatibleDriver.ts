@@ -174,7 +174,9 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
   const finish = Effect.gen(function* () {
     // A JSON object prefix can still be followed by more bytes before the stream terminates.
     const events: AliceModelStreamEvent[] = [];
-    for (const [index, call] of [...calls].sort(([a], [b]) => a - b)) {
+    for (const [index, call] of finishReason === "length"
+      ? []
+      : [...calls].sort(([a], [b]) => a - b)) {
       const args = decodeArguments(call.fragments.join(""));
       if (Result.isFailure(args)) {
         return yield* new AliceModelError({ reason: "invalidToolCallArguments", toolIndex: index });

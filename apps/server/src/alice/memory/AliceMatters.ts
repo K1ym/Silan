@@ -112,6 +112,17 @@ const make = Effect.gen(function* () {
     (effect) => sql.withTransaction(effect).pipe(Effect.orDie),
   );
 
+  const activeForContext = Effect.fn("AliceMatters.activeForContext")(function* (
+    scope: AliceRunScope,
+    limit: number,
+  ) {
+    const rows = yield* sql<Row>`
+      SELECT ${columns} FROM alice_matters WHERE ${scoped(scope)} AND status = 'active'
+      ORDER BY updated_at DESC, position DESC LIMIT ${limit}
+    `.pipe(Effect.orDie);
+    return rows.map(fromRow);
+  });
+
   const capture = Effect.fn("AliceMatters.capture")(function* (
     owner: AliceOwner,
     { conversationId }: AliceMutateMatterInput,
@@ -230,7 +241,7 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return { list, forContext, mutate };
+  return { list, forContext, activeForContext, mutate };
 });
 
 export class AliceMatters extends Context.Service<AliceMatters, Effect.Success<typeof make>>()(

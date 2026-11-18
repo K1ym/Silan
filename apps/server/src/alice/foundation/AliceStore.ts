@@ -263,7 +263,6 @@ export class AliceStore extends Context.Service<
       Committed<AliceMutateUnderstandingResult>,
       AliceUnderstandingError | AliceReadError | AliceCommandConflictError
     >;
-    readonly checkRunEpoch: (owner: AliceOwner, epoch: number) => Effect.Effect<boolean>;
     readonly readConversation: (
       owner: AliceOwner,
       id: AliceConversationId,
@@ -278,8 +277,7 @@ export class AliceStore extends Context.Service<
         readonly after: number;
         readonly before: number;
         readonly limit: number;
-        readonly oldest?: boolean;
-        readonly epoch: number;
+        readonly forSummary?: boolean;
       },
     ) => Effect.Effect<ReadonlyArray<AliceContextTurn>>;
     readonly saveContextCheckpoint: (
@@ -394,13 +392,6 @@ const make = Effect.gen(function* () {
     return AliceScopeContextEpoch.make(row?.epoch ?? 0);
   });
 
-  const checkRunEpoch = Effect.fn("AliceStore.checkRunEpoch")(function* (
-    owner: AliceOwner,
-    epoch: number,
-  ) {
-    return (yield* readEpoch(owner)) === epoch;
-  });
-
   const readMessageEvidence = Effect.fn("AliceStore.readMessageEvidence")(function* (
     scope: AliceRunScope,
     messageId: AliceMessageId,
@@ -436,24 +427,21 @@ const make = Effect.gen(function* () {
       readonly after: number;
       readonly before: number;
       readonly limit: number;
-      readonly oldest?: boolean;
-      readonly epoch: number;
+      readonly forSummary?: boolean;
     },
   ) {
-    const excluded = yield* runs.otherEpochInputMessageIds(scope, options.epoch);
     const messages = yield* sql<Omit<AliceContextTurn, "text">>`
       SELECT message_id AS messageId, ordinal, revision, content AS input
       FROM alice_conversation_messages
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
         AND conversation_id = ${scope.conversationId} AND lifecycle = 'active'
         AND ordinal > ${options.after} AND ordinal < ${options.before}
-        ${excluded.length > 0 ? sql`AND message_id NOT IN ${sql.in(excluded)}` : sql``}
-      ORDER BY ordinal ${options.oldest ? sql`ASC` : sql`DESC`} LIMIT ${options.limit}
+      ORDER BY ordinal ${options.forSummary ? sql`ASC` : sql`DESC`} LIMIT ${options.limit}
     `;
     const outputs = yield* runs.contextOutputs(
       scope,
-      options.epoch,
       messages.map(({ messageId }) => messageId),
+      options.forSummary,
     );
     return messages.map((message): AliceContextTurn => ({
       ...message,
@@ -475,8 +463,7 @@ const make = Effect.gen(function* () {
           after: previous,
           before: next.through + 1,
           limit: sources.length + 1,
-          oldest: true,
-          epoch,
+          forSummary: true,
         });
         return yield* runs.saveCheckpoint(scope, epoch, previous, sources, existing, next);
       }),
@@ -510,7 +497,10 @@ const make = Effect.gen(function* () {
       }
       references.push(found.material);
     }
-    return { ...(yield* prepareRun(message, request.value, references)), epoch };
+    return {
+      ...(yield* prepareRun(message, request.value, references)),
+      referenceEpoch: references.length > 0 ? epoch : undefined,
+    };
   });
 
   const queueRun = Effect.fn("AliceStore.queueRun")(function* (
@@ -526,13 +516,14 @@ const make = Effect.gen(function* () {
     }
     if (!caller) return yield* new AliceAccessDeniedError({});
     yield* resolveRunOwner(caller.sessionId);
-    if (!(yield* checkRunEpoch(owner, prepared.epoch))) {
+    const epoch = yield* readEpoch(owner);
+    if (prepared.referenceEpoch !== undefined && prepared.referenceEpoch !== epoch) {
       return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
     }
     const id = yield* runs.insert(
       message,
       caller.sessionId,
-      prepared.epoch,
+      epoch,
       prepared.binding,
       prepared.materials,
     );
@@ -1337,7 +1328,6 @@ const make = Effect.gen(function* () {
   return AliceStore.of({
     resolveOwnerPrincipal,
     resolveRunOwner,
-    checkRunEpoch,
     readEpoch,
     advanceEpoch,
     readMessageEvidence,
