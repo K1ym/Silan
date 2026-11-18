@@ -1,0 +1,379 @@
+/* oxlint-disable shadcn/no-unknown-classes -- The fixture exercises Notes classes supplied by its scoped stylesheet. */
+import { Modal } from "@t3tools/notes/components/Modal";
+import { Popover, rectOf, type AnchorRect } from "@t3tools/notes/components/Popover";
+import { ToastStack, type ToastMessage } from "@t3tools/notes/components/Toast";
+import { Tooltip } from "@t3tools/notes/components/Tooltip";
+import { useCaretListbox } from "@t3tools/notes/hooks/useCaretListbox";
+import { useRovingFocus } from "@t3tools/notes/hooks/useRovingFocus";
+import { page, userEvent } from "vite-plus/test/browser";
+import { expect, it, vi } from "vite-plus/test";
+import { useRef, useState } from "react";
+
+import "~/index.css";
+import { getThemeSnapshot, setAppearanceMode } from "~/hooks/useTheme";
+import { act, render } from "../../../test/render";
+import { NotesSurface } from "./NotesSurface";
+import { pageFontFamily } from "@t3tools/notes/platform/fonts";
+
+const PORTALS = "[data-alice-notes-portal]";
+
+function ThemeFixture() {
+  const [anchor, setAnchor] = useState<AnchorRect | null>(null);
+  return (
+    <NotesSurface>
+      <button
+        type="button"
+        className="menu__item"
+        onClick={(event) => setAnchor(rectOf(event.currentTarget))}
+      >
+        Open paper
+      </button>
+      <span data-testid="code" style={{ fontFamily: pageFontFamily("mono") }}>
+        Notes code
+      </span>
+      <Popover
+        open={anchor !== null}
+        anchor={anchor}
+        role="menu"
+        label="Paper"
+        onDismiss={() => setAnchor(null)}
+      >
+        <button type="button" role="menuitem" className="menu__item">
+          Copy
+        </button>
+      </Popover>
+    </NotesSurface>
+  );
+}
+
+function outsideStyles(element: Element) {
+  const style = getComputedStyle(element);
+  return {
+    display: style.display,
+    overflow: style.overflow,
+    background: style.backgroundColor,
+    font: style.fontFamily,
+    colorScheme: style.colorScheme,
+    paper: style.getPropertyValue("--paper"),
+    notesFont: style.getPropertyValue("--notes-font-sans"),
+  };
+}
+
+it("scopes Notes styles and follows the live T3 appearance through a body portal", async () => {
+  const previousAppearance = getThemeSnapshot().appearanceMode;
+  const outside = document.createElement("button");
+  outside.className = "menu__item";
+  outside.style.fontFamily = "var(--font-mono)";
+  document.body.append(outside);
+  try {
+    setAppearanceMode("light");
+    const bodyBefore = outsideStyles(document.body);
+    const outsideBefore = outsideStyles(outside);
+    expect(outsideBefore.display).not.toBe("flex");
+    expect(bodyBefore.notesFont).toBe("");
+    expect(outsideBefore.paper).toBe("");
+    await using screen = await render(<ThemeFixture />);
+    await screen.getByRole("button", { name: "Open paper" }).click();
+
+    const surface = screen.container.querySelector("[data-alice-notes-surface]")!;
+    const menu = page.getByRole("menu", { name: "Paper" });
+    await expect.element(menu).toHaveAttribute("data-theme", "light");
+    const portal = menu.element();
+    expect(portal.parentElement).toBe(document.body);
+    expect(portal.matches(PORTALS)).toBe(true);
+    expect(getComputedStyle(surface).backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(getComputedStyle(portal).backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(getComputedStyle(portal).fontFamily).toBe(getComputedStyle(surface).fontFamily);
+    expect(getComputedStyle(surface).fontFamily).toBe(getComputedStyle(document.body).fontFamily);
+    expect(getComputedStyle(screen.getByTestId("code").element()).fontFamily).toBe(
+      outsideBefore.font,
+    );
+    expect(getComputedStyle(menu.getByRole("menuitem").element()).display).toBe("flex");
+    expect(outsideStyles(document.body)).toEqual(bodyBefore);
+    expect(outsideStyles(outside)).toEqual(outsideBefore);
+
+    await act(() => {
+      setAppearanceMode("dark");
+    });
+
+    await expect.element(menu).toHaveAttribute("data-theme", "dark");
+    expect(surface.getAttribute("data-theme")).toBe("dark");
+    expect(getComputedStyle(surface).backgroundColor).toBe("rgb(25, 25, 25)");
+    expect(getComputedStyle(portal).backgroundColor).toBe("rgb(37, 37, 37)");
+    expect(getComputedStyle(portal).colorScheme).toBe("dark");
+    expect(outsideStyles(document.body).paper).toBe("");
+    expect(outsideStyles(outside).notesFont).toBe("");
+  } finally {
+    outside.remove();
+    setAppearanceMode(previousAppearance);
+  }
+});
+
+function Choices({ onCommit }: { onCommit(value: string): void }) {
+  const [details, setDetails] = useState<AnchorRect | null>(null);
+  const focus = useRovingFocus<HTMLDivElement>({ orientation: "vertical" });
+  return (
+    <div {...focus} className="menu">
+      <button
+        type="button"
+        role="option"
+        aria-selected={false}
+        className="menu__item"
+        onClick={() => onCommit("First")}
+      >
+        First
+      </button>
+      <button
+        type="button"
+        role="option"
+        aria-selected={false}
+        className="menu__item"
+        onClick={() => onCommit("Second")}
+      >
+        Second
+      </button>
+      <button
+        type="button"
+        role="option"
+        aria-selected={false}
+        aria-haspopup="menu"
+        className="menu__item"
+        onClick={(event) => setDetails(rectOf(event.currentTarget))}
+      >
+        More styles
+      </button>
+      <Popover
+        open={details !== null}
+        anchor={details}
+        group="styles"
+        placement="right-start"
+        role="menu"
+        label="More styles"
+        onDismiss={() => setDetails(null)}
+      >
+        <button type="button" role="menuitem" className="menu__item">
+          Compact
+        </button>
+      </Popover>
+    </div>
+  );
+}
+
+function CaretChoice({ onCommit }: { onCommit(value: string): void }) {
+  useCaretListbox("caret-options", "caret-option", () => onCommit("研究"));
+  return (
+    <div id="caret-options" role="listbox" aria-label="References" className="menu">
+      <button
+        id="caret-option"
+        type="button"
+        role="option"
+        aria-selected="true"
+        className="menu__item"
+        onClick={() => onCommit("研究")}
+      >
+        研究
+      </button>
+    </div>
+  );
+}
+
+function DialogFixture({
+  onCommit,
+  onDismiss,
+}: {
+  onCommit(value: string): void;
+  onDismiss?(): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState<AnchorRect | null>(null);
+  const [caret, setCaret] = useState<AnchorRect | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const line = useRef<HTMLDivElement>(null);
+  const commit = (value: string) => {
+    onCommit(value);
+    setMenu(null);
+    setCaret(null);
+  };
+  return (
+    <NotesSurface>
+      <button className="btn" type="button" onClick={() => setOpen(true)}>
+        Open note
+      </button>
+      <Modal
+        open={open}
+        label="Note"
+        onClose={() => {
+          setOpen(false);
+          setMenu(null);
+          setCaret(null);
+        }}
+      >
+        <Tooltip label="Choose a note style">
+          <button
+            data-autofocus=""
+            className="btn"
+            type="button"
+            onClick={(event) => setMenu(rectOf(event.currentTarget))}
+          >
+            Styles
+          </button>
+        </Tooltip>
+        <div
+          ref={line}
+          role="textbox"
+          aria-label="Note text"
+          contentEditable
+          onKeyDown={(event) => {
+            if (event.key === "@" && line.current) setCaret(rectOf(line.current));
+          }}
+        />
+        <button
+          className="btn"
+          type="button"
+          onClick={() => setToasts([{ id: "saved", message: "Draft saved", tone: "success" }])}
+        >
+          Save draft
+        </button>
+        <Popover
+          open={menu !== null}
+          anchor={menu}
+          role="listbox"
+          label="Note styles"
+          group="styles"
+          onDismiss={() => {
+            onDismiss?.();
+            setMenu(null);
+          }}
+        >
+          <Choices onCommit={commit} />
+        </Popover>
+        <Popover open={caret !== null} anchor={caret} keepFocus onDismiss={() => setCaret(null)}>
+          <CaretChoice onCommit={commit} />
+        </Popover>
+      </Modal>
+      <ToastStack
+        toasts={toasts}
+        onDismiss={(id) => setToasts((messages) => messages.filter((toast) => toast.id !== id))}
+        dismissLabel="Dismiss notification"
+      />
+    </NotesSurface>
+  );
+}
+
+async function composingKey(
+  element: Element,
+  key: string,
+  flags: KeyboardEventInit & { keyCode?: number },
+) {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...flags });
+  await act(() => element.dispatchEvent(event));
+  return event.defaultPrevented;
+}
+
+it("keeps nested controls interactive, guards IME keys, and restores focus one layer at a time", async () => {
+  const onCommit = vi.fn();
+  await using screen = await render(<DialogFixture onCommit={onCommit} />);
+  const trigger = screen.getByRole("button", { name: "Open note" });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Note" });
+  const styles = dialog.getByRole("button", { name: "Styles" });
+  await expect.element(styles).toHaveFocus();
+
+  await styles.click();
+  const menu = dialog.getByRole("listbox", { name: "Note styles" });
+  const first = menu.getByRole("option", { name: "First" });
+  const second = menu.getByRole("option", { name: "Second" });
+  await expect.element(first).toHaveFocus();
+  expect(menu.element().parentElement).toBe(dialog.element());
+  expect(menu.element().getAttribute("data-theme")).toBe(
+    dialog.element().getAttribute("data-theme"),
+  );
+  await second.click();
+  expect(onCommit).toHaveBeenLastCalledWith("Second");
+  await expect.element(styles).toHaveFocus();
+
+  await styles.click();
+  await expect.element(first).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(second).toHaveFocus();
+  await composingKey(second.element(), "Escape", { isComposing: true });
+  expect(await composingKey(second.element(), "Enter", { keyCode: 229 })).toBe(true);
+  await expect.element(second).toHaveFocus();
+  expect(onCommit).toHaveBeenCalledTimes(1);
+  await userEvent.keyboard("{Enter}");
+  expect(onCommit).toHaveBeenCalledTimes(2);
+  await expect.element(styles).toHaveFocus();
+
+  const editor = dialog.getByRole("textbox", { name: "Note text" });
+  await editor.click();
+  await userEvent.keyboard("@");
+  const references = dialog.getByRole("listbox", { name: "References" });
+  await expect.element(references).toBeVisible();
+  await expect.element(editor).toHaveFocus();
+  await expect.element(editor).toHaveAttribute("aria-controls", "caret-options");
+  await expect.element(editor).toHaveAttribute("aria-activedescendant", "caret-option");
+  expect(await composingKey(editor.element(), "Enter", { isComposing: true })).toBe(false);
+  expect(await composingKey(editor.element(), "Escape", { keyCode: 229 })).toBe(true);
+  expect(onCommit).toHaveBeenCalledTimes(2);
+  await expect.element(references).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  expect(onCommit).toHaveBeenLastCalledWith("研究");
+  await expect.element(editor).not.toHaveAttribute("aria-activedescendant");
+
+  await styles.click();
+  await expect.element(first).toHaveFocus();
+  const more = menu.getByRole("option", { name: "More styles" });
+  await more.click();
+  const submenu = dialog.getByRole("menu", { name: "More styles" });
+  await expect.element(submenu.getByRole("menuitem", { name: "Compact" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(submenu).not.toBeInTheDocument();
+  await expect.element(more).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
+  await expect.element(dialog).toBeVisible();
+  await expect.element(styles).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(trigger).toHaveFocus();
+});
+
+it("shows toasts in the native top layer without taking focus and removes portal listeners", async () => {
+  const dismissMenu = vi.fn();
+  await using screen = await render(<DialogFixture onCommit={vi.fn()} onDismiss={dismissMenu} />);
+  using added = vi.spyOn(window, "addEventListener");
+  using removed = vi.spyOn(window, "removeEventListener");
+  await screen.getByRole("button", { name: "Open note" }).click();
+  const dialog = page.getByRole("dialog", { name: "Note" });
+  const styles = dialog.getByRole("button", { name: "Styles" });
+  const tooltip = dialog.getByRole("tooltip", { name: "Choose a note style" });
+  await expect.element(tooltip).toHaveAttribute("data-alice-notes-portal");
+  await expect.element(styles).toHaveFocus();
+
+  const save = dialog.getByRole("button", { name: "Save draft" });
+  await save.click();
+  const toast = dialog.getByRole("status");
+  await expect.element(toast).toHaveTextContent("Draft saved");
+  await expect.element(save).toHaveFocus();
+  expect(dialog.element().matches(":modal")).toBe(true);
+  expect(toast.element().parentElement).toBe(dialog.element());
+  expect(toast.element().matches(PORTALS)).toBe(true);
+  const closeToast = toast.getByRole("button", { name: "Dismiss notification" }).element();
+  const { x, y, width, height } = closeToast.getBoundingClientRect();
+  expect(closeToast.contains(document.elementFromPoint(x + width / 2, y + height / 2))).toBe(true);
+
+  await styles.click();
+  await expect.element(dialog.getByRole("listbox", { name: "Note styles" })).toBeVisible();
+  const overlayListeners = added.mock.calls.filter(([type]) =>
+    ["keydown", "pointerdown", "scroll", "resize"].includes(type),
+  );
+  expect(overlayListeners.map(([type]) => type)).toEqual(
+    expect.arrayContaining(["keydown", "pointerdown", "scroll", "resize"]),
+  );
+
+  await screen.unmount();
+  expect(document.querySelectorAll(PORTALS)).toHaveLength(0);
+  for (const args of overlayListeners) expect(removed).toHaveBeenCalledWith(...args);
+  await userEvent.keyboard("{Escape}");
+  expect(dismissMenu).not.toHaveBeenCalled();
+});

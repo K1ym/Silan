@@ -151,6 +151,43 @@
     "./schema": {
       "types": "./schema.ts",
       "import": "./schema.ts"
+    },
+    "./styles/index.css": "./src/styles/index.css",
+    "./platform/fonts": {
+      "types": "./src/platform/fonts.ts",
+      "import": "./src/platform/fonts.ts"
+    },
+    "./layer": {
+      "types": "./src/layer.ts",
+      "import": "./src/layer.ts"
+    },
+    "./hooks/useReturnFocus": {
+      "types": "./src/hooks/useReturnFocus.ts",
+      "import": "./src/hooks/useReturnFocus.ts"
+    },
+    "./hooks/useCaretListbox": {
+      "types": "./src/hooks/useCaretListbox.ts",
+      "import": "./src/hooks/useCaretListbox.ts"
+    },
+    "./hooks/useRovingFocus": {
+      "types": "./src/hooks/useRovingFocus.ts",
+      "import": "./src/hooks/useRovingFocus.ts"
+    },
+    "./components/Modal": {
+      "types": "./src/components/Modal.tsx",
+      "import": "./src/components/Modal.tsx"
+    },
+    "./components/Popover": {
+      "types": "./src/components/Popover.tsx",
+      "import": "./src/components/Popover.tsx"
+    },
+    "./components/Tooltip": {
+      "types": "./src/components/Tooltip.tsx",
+      "import": "./src/components/Tooltip.tsx"
+    },
+    "./components/Toast": {
+      "types": "./src/components/Toast.tsx",
+      "import": "./src/components/Toast.tsx"
     }
   },
   "scripts": {
@@ -158,10 +195,17 @@
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "lucide-react": "^0.564.0"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:"
   }
 }

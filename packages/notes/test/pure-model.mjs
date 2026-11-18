@@ -19,7 +19,21 @@ NodeModule.registerHooks({
   },
 });
 
-const specifiers = Object.keys(manifest.exports).map((key) => `${manifest.name}${key.slice(1)}`);
+const uiExports = new Set([
+  "./styles/index.css",
+  "./platform/fonts",
+  "./layer",
+  "./hooks/useReturnFocus",
+  "./hooks/useCaretListbox",
+  "./hooks/useRovingFocus",
+  "./components/Modal",
+  "./components/Popover",
+  "./components/Tooltip",
+  "./components/Toast",
+]);
+const specifiers = Object.keys(manifest.exports)
+  .filter((key) => !uiExports.has(key))
+  .map((key) => `${manifest.name}${key.slice(1)}`);
 await Promise.all(specifiers.map((specifier) => import(specifier)));
 
 const { applyMutations, emptyWorkspace } = await import("@t3tools/notes/core/workspace-state");
