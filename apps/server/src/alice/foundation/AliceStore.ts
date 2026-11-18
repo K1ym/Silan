@@ -54,12 +54,19 @@ import {
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 
 import { AliceOutbox } from "./AliceOutbox.ts";
-import { AliceRunStore, type AliceModelBinding } from "./AliceRunStore.ts";
+import { AliceRunStore, type AliceMaterial, type AliceModelBinding } from "./AliceRunStore.ts";
 
 type PrepareRun = (
   message: UserMessage,
   request: AliceRunRequest,
-) => Effect.Effect<AliceModelBinding, AliceRunRequestError>;
+  references: ReadonlyArray<AliceMaterial>,
+) => Effect.Effect<
+  {
+    readonly binding: AliceModelBinding;
+    readonly materials: ReadonlyArray<AliceMaterial>;
+  },
+  AliceRunRequestError
+>;
 
 const principalId = AlicePrincipalId.make("local-owner");
 const ownerScope = AliceScopeId.make("personal:local-owner");
@@ -82,7 +89,7 @@ type Committed<A> = {
 type UserMessage = Pick<AliceConversationMessage, "content" | "clientMetadata"> & {
   readonly runRequest?: AliceRunRequest;
 };
-const isRunRequest = Schema.is(AliceRunRequest);
+const decodeRunRequest = Schema.decodeUnknownOption(AliceRunRequest, { onExcessProperty: "error" });
 
 const conversationFromRow = Schema.decodeUnknownSync(AliceConversation);
 const messageFromRow = Schema.decodeUnknownSync(AliceConversationMessage);
@@ -102,9 +109,24 @@ const decodeProvenance = Schema.decodeSync(
 function messageFingerprint(message: UserMessage) {
   const metadata = message.clientMetadata;
   const legacy = [message.content, metadata && [metadata.clientMessageId, metadata.surface]];
-  return message.runRequest
-    ? [...legacy, ["generate", message.runRequest.materials.map(({ name, text }) => [name, text])]]
-    : legacy;
+  if (!message.runRequest) return legacy;
+  const { materials, workspaceFiles, materialReferences } = message.runRequest;
+  const run = ["generate", materials.map(({ name, text }) => [name, text])];
+  if (!workspaceFiles?.length && !materialReferences?.length) return [...legacy, run];
+  return [
+    ...legacy,
+    [
+      ...run,
+      [
+        workspaceFiles?.map(({ directory, relativePath }) => [directory, relativePath]) ?? [],
+        materialReferences?.map(({ runId, materialId, revision }) => [
+          runId,
+          materialId,
+          revision,
+        ]) ?? [],
+      ],
+    ],
+  ];
 }
 
 function isRestrictedSubject(subject: string) {
@@ -235,24 +257,28 @@ const make = Effect.gen(function* () {
   });
 
   const prepare = Effect.fn("AliceStore.prepare")(function* (
+    owner: AliceOwner,
+    conversationId: AliceConversationId | undefined,
     message: UserMessage | undefined,
     prepareRun: PrepareRun,
   ) {
     if (!message?.runRequest) return undefined;
-    if (!isRunRequest(message.runRequest))
+    const request = decodeRunRequest(message.runRequest);
+    if (Option.isNone(request))
       return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
-    const binding = yield* prepareRun(message, message.runRequest);
-    const materials = yield* Effect.forEach(message.runRequest.materials, (material) =>
-      Effect.gen(function* () {
-        return {
-          ...material,
-          revision: 1 as const,
-          materialId: yield* random.uuidV4(),
-          digest: yield* digest.digestHex(Digest.sha256, encoder.encode(material.text)),
-        };
-      }),
-    );
-    return { binding, materials };
+    const epoch = yield* readEpoch(owner);
+    const references: AliceMaterial[] = [];
+    for (const reference of request.value.materialReferences ?? []) {
+      if (!conversationId) return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
+      const snapshot = yield* runs
+        .referenceMaterial({ ...owner, conversationId }, epoch, reference)
+        .pipe(Effect.mapError(() => new AliceRunRequestError({ reason: "invalidMaterials" })));
+      if (!snapshot || references.some(({ materialId }) => materialId === snapshot.materialId)) {
+        return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
+      }
+      references.push(snapshot);
+    }
+    return { ...(yield* prepareRun(message, request.value, references)), epoch };
   });
 
   const queueRun = Effect.fn("AliceStore.queueRun")(function* (
@@ -264,10 +290,13 @@ const make = Effect.gen(function* () {
     if (!prepared) return {};
     if (!caller) return yield* new AliceAccessDeniedError({});
     yield* resolveRunOwner(caller.sessionId);
+    if (!(yield* checkRunEpoch(owner, prepared.epoch))) {
+      return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
+    }
     const id = yield* runs.insert(
       message,
       caller.sessionId,
-      yield* readEpoch(owner),
+      prepared.epoch,
       prepared.binding,
       prepared.materials,
     );
@@ -477,7 +506,7 @@ const make = Effect.gen(function* () {
           input.initialMessage && messageFingerprint(input.initialMessage),
         ],
         createReceiptJson,
-        prepare(input.initialMessage, prepareRun),
+        prepare(owner, undefined, input.initialMessage, prepareRun),
         (now, sequence, prepared) =>
           Effect.gen(function* () {
             const conversation: AliceConversation = {
@@ -542,7 +571,7 @@ const make = Effect.gen(function* () {
         input.commandId,
         [input.conversationId, input.expectedRevision, messageFingerprint(input)],
         appendReceiptJson,
-        prepare(input, prepareRun),
+        prepare(owner, input.conversationId, input, prepareRun),
         (now, sequence, prepared) =>
           Effect.gen(function* () {
             const current = yield* readConversation(owner, input.conversationId);
@@ -711,7 +740,11 @@ const make = Effect.gen(function* () {
             const runScope = { ...owner, conversationId: conversation.id };
             const runPage = input.includeRuns
               ? {
-                  runs: yield* runs.page(runScope, messages),
+                  runs: yield* runs.page(
+                    runScope,
+                    messages,
+                    input.includeMaterialReferences ?? false,
+                  ),
                   runSequence: yield* runs.position(runScope),
                 }
               : {};

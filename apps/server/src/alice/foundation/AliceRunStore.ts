@@ -10,8 +10,9 @@ import {
   AliceRunEvent,
   AliceMaterialInput,
   AliceModelSelection,
+  AliceRunProjection,
+  type AliceMaterialReference,
   type AliceRunFailure,
-  type AliceRunProjection,
   type AliceRunStatus,
   type AliceRunSummary,
 } from "@t3tools/contracts/alice/protocol";
@@ -27,7 +28,11 @@ const REPLAY_LIMIT = 256;
 const eventJson = Schema.fromJsonString(AliceRunEvent);
 const decodeEvent = Schema.decodeUnknownSync(eventJson);
 const encodeEvent = Schema.encodeSync(eventJson);
-const Binding = Schema.Struct({ selection: AliceModelSelection, endpointDigest: Schema.String });
+const Binding = Schema.Struct({
+  selection: AliceModelSelection,
+  endpointDigest: Schema.String,
+  contextWindowTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+});
 const bindingJson = Schema.fromJsonString(Binding);
 const encodeBinding = Schema.encodeSync(bindingJson);
 const decodeBinding = Schema.decodeSync(bindingJson);
@@ -39,18 +44,23 @@ const Material = Schema.Struct({
 });
 const materialsJson = Schema.fromJsonString(Schema.Array(Material));
 const encodeMaterials = Schema.encodeSync(materialsJson);
-const decodeMaterials = Schema.decodeSync(materialsJson);
+const decodeMaterials = Schema.decodeEffect(materialsJson);
+const decodeMaterialReferences = Schema.decodeOption(
+  Schema.fromJsonString(AliceRunProjection.fields.materials.schema),
+);
 const namesJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const encodeNames = Schema.encodeSync(namesJson);
 const decodeNames = Schema.decodeSync(namesJson);
 const Anchor = Schema.Struct({
-  kind: Schema.Literals(["decision", "correction", "openQuestion", "excerpt"]),
+  kind: Schema.Literals(["decision", "correction", "openQuestion"]),
   text: Schema.String,
   sources: Schema.Array(Schema.Struct({ messageId: AliceMessageId, revision: Schema.Number })),
 });
-const anchorsJson = Schema.fromJsonString(Schema.Array(Anchor));
+const anchorsJson = Schema.fromJsonString(
+  Schema.Struct({ version: Schema.Literal(2), anchors: Schema.Array(Anchor) }),
+);
 const encodeAnchors = Schema.encodeSync(anchorsJson);
-const decodeAnchors = Schema.decodeSync(anchorsJson);
+const decodeAnchors = Schema.decodeEffect(anchorsJson);
 
 export interface AliceRunScope {
   readonly environmentId: EnvironmentId;
@@ -273,26 +283,68 @@ const make = Effect.gen(function* () {
   const page = Effect.fn("AliceRunStore.page")(function* (
     scope: AliceRunScope,
     messages: ReadonlyArray<AliceConversationMessage>,
+    includeMaterialReferences: boolean,
   ) {
     if (messages.length === 0) return [];
-    const rows = yield* sql<RunRow>`
-      SELECT ${columns} FROM alice_runs r
+    const references = includeMaterialReferences
+      ? sql`(
+      SELECT json_group_array(json_object(
+        'materialId', json_extract(value, '$.materialId'),
+        'name', json_extract(value, '$.name'),
+        'revision', json_extract(value, '$.revision')
+      )) FROM json_each(CASE WHEN json_valid(r.materials_json) THEN r.materials_json ELSE '[]' END)
+      WHERE type = 'object'
+    )`
+      : sql`NULL`;
+    const rows = yield* sql<RunRow & { readonly materialReferencesJson: string | null }>`
+      SELECT ${columns}, ${references} AS materialReferencesJson FROM alice_runs r
       WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
       AND r.conversation_id = ${scope.conversationId}
       AND r.input_message_id IN ${sql.in(messages.map(({ id }) => id))}
     `;
-    return rows.map((row): AliceRunProjection => ({
-      ...summaryFromRow(row),
-      sequence: row.sequence,
-      text: row.text,
-    }));
+    return rows.map((row): AliceRunProjection => {
+      const materials =
+        row.materialReferencesJson === null
+          ? undefined
+          : decodeMaterialReferences(row.materialReferencesJson);
+      return {
+        ...summaryFromRow(row),
+        ...(materials?._tag === "Some" && materials.value.length > 0
+          ? { materials: materials.value }
+          : {}),
+        sequence: row.sequence,
+        text: row.text,
+      };
+    });
   });
 
   const materials = Effect.fn("AliceRunStore.materials")(function* (id: AliceRunId) {
     const [row] = yield* sql<{ readonly materialJson: string }>`
       SELECT materials_json AS materialJson FROM alice_runs WHERE run_id = ${id}
     `;
-    return row ? decodeMaterials(row.materialJson) : [];
+    return row ? yield* decodeMaterials(row.materialJson) : [];
+  });
+
+  const referenceMaterial = Effect.fn("AliceRunStore.referenceMaterial")(function* (
+    scope: AliceRunScope,
+    epoch: number,
+    reference: AliceMaterialReference,
+  ) {
+    const [row] = yield* sql<{ readonly materialJson: string }>`
+      SELECT r.materials_json AS materialJson FROM alice_runs r
+      JOIN alice_conversation_messages m ON m.environment_id = r.environment_id
+        AND m.owner_scope = r.owner_scope AND m.conversation_id = r.conversation_id
+        AND m.message_id = r.input_message_id
+      WHERE r.run_id = ${reference.runId} AND r.environment_id = ${scope.environmentId}
+        AND r.owner_scope = ${scope.ownerScope} AND r.conversation_id = ${scope.conversationId}
+        AND r.scope_context_epoch = ${epoch} AND m.lifecycle = 'active'
+    `;
+    if (!row) return undefined;
+    const materials = yield* decodeMaterials(row.materialJson);
+    return materials.find(
+      ({ materialId, revision }) =>
+        materialId === reference.materialId && revision === reference.revision,
+    );
   });
 
   const recent = Effect.fn("AliceRunStore.recent")(function* (
@@ -306,14 +358,15 @@ const make = Effect.gen(function* () {
     },
   ) {
     return yield* sql<AliceContextTurn>`
-      SELECT m.message_id AS messageId, m.ordinal, m.revision, m.content AS input, r.text
+      SELECT m.message_id AS messageId, m.ordinal, m.revision, m.content AS input,
+        CASE WHEN r.status = 'completed' THEN r.text ELSE NULL END AS text
       FROM alice_conversation_messages m
       LEFT JOIN alice_runs r ON r.environment_id = m.environment_id AND r.conversation_id = m.conversation_id
         AND r.input_message_id = m.message_id
       WHERE m.environment_id = ${scope.environmentId} AND m.owner_scope = ${scope.ownerScope}
         AND m.conversation_id = ${scope.conversationId} AND m.lifecycle = 'active'
         AND m.ordinal > ${options.after} AND m.ordinal < ${options.before}
-        AND (r.run_id IS NULL OR (r.status = 'completed' AND r.scope_context_epoch = ${options.epoch}))
+        AND (r.run_id IS NULL OR r.scope_context_epoch = ${options.epoch})
       ORDER BY m.ordinal ${options.oldest ? sql`ASC` : sql`DESC`} LIMIT ${options.limit}
     `;
   });
@@ -326,7 +379,12 @@ const make = Effect.gen(function* () {
       SELECT through_ordinal AS "through", anchors_json AS anchors FROM alice_context_checkpoints
       WHERE ${scoped(scope)} AND scope_context_epoch = ${epoch}
     `;
-    return row ? { through: row.through, anchors: decodeAnchors(row.anchors) } : undefined;
+    if (!row) return undefined;
+    // Legacy checkpoints could advance over excerpts. Rebuild them from the durable dialogue.
+    const decoded = yield* decodeAnchors(row.anchors).pipe(Effect.option);
+    return decoded._tag === "Some"
+      ? { through: row.through, anchors: decoded.value.anchors }
+      : undefined;
   });
 
   const saveCheckpoint = Effect.fn("AliceRunStore.saveCheckpoint")(function* (
@@ -350,7 +408,9 @@ const make = Effect.gen(function* () {
       existing.some(
         (source, index) =>
           source.messageId !== sources[index]?.messageId ||
-          source.revision !== sources[index]?.revision,
+          source.revision !== sources[index]?.revision ||
+          source.input !== sources[index]?.input ||
+          source.text !== sources[index]?.text,
       )
     )
       return false;
@@ -358,7 +418,7 @@ const make = Effect.gen(function* () {
       INSERT INTO alice_context_checkpoints (environment_id, owner_scope, conversation_id,
         scope_context_epoch, through_ordinal, anchors_json)
       VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${epoch}, ${next.through},
-        ${encodeAnchors(next.anchors)})
+        ${encodeAnchors({ version: 2, anchors: next.anchors })})
       ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET
         scope_context_epoch = excluded.scope_context_epoch, through_ordinal = excluded.through_ordinal,
         anchors_json = excluded.anchors_json
@@ -378,6 +438,7 @@ const make = Effect.gen(function* () {
     replay,
     page,
     materials,
+    referenceMaterial,
     recent,
     checkpoint,
     saveCheckpoint,

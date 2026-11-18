@@ -970,6 +970,9 @@ export const TextGeneratorConfig = Schema.Struct({
   label: Schema.optional(TrimmedNonEmptyString),
   baseUrl: TextGeneratorBaseUrl,
   apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
+  modelContextWindows: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.Int.check(Schema.isGreaterThan(0))),
+  ),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type TextGeneratorConfig = typeof TextGeneratorConfig.Type;

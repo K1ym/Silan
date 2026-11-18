@@ -16,6 +16,7 @@ const generator = {
   enabled: true,
   apiKey: "",
   baseUrl: "http://localhost:1/v1",
+  modelContextWindows: { [selection.model]: 8_192, other: 4_096 },
 } as const;
 const settingsLayer = ServerSettings.layerTest({
   textGenerationModelSelection: selection,
@@ -30,6 +31,7 @@ it.effect(
       const model = yield* AliceModelDriver;
       const binding = yield* model.binding;
       assert.deepEqual(binding.selection, selection);
+      assert.equal(binding.contextWindowTokens, 8_192);
 
       yield* settings.updateSettings({
         textGenerators: { [instanceId]: { ...generator, baseUrl: "http://localhost:2/v1" } },

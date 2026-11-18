@@ -30,12 +30,15 @@ export function utf8Prefix(text: string, maxBytes: number) {
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(0, end));
 }
 
-const WINDOW = 12_288;
+// OpenAI-compatible endpoints need not report a window. Use an Alice admission
+// ceiling for an unconfigured model, and cap larger configured windows at the same ceiling.
+export const ALICE_DEFAULT_WINDOW = 12_288;
 export const ALICE_OUTPUT_TOKENS = 1_024;
-const TOOL_RESERVE = 3_072;
-export const ALICE_INPUT_BUDGET = WINDOW - ALICE_OUTPUT_TOKENS - TOOL_RESERVE;
-const COMPACT_AT = ALICE_INPUT_BUDGET * 0.75;
-const TARGET = ALICE_INPUT_BUDGET * 0.5;
+export const ALICE_TOOL_RESULT_BUDGET = 4_096;
+// Leave room beyond the tool bodies for serialization and assistant tool-call frames.
+export const ALICE_EXCHANGE_BUDGET = ALICE_TOOL_RESULT_BUDGET + 2_048;
+export const aliceBaseBudget = (window = ALICE_DEFAULT_WINDOW) =>
+  Math.min(window, ALICE_DEFAULT_WINDOW) - ALICE_OUTPUT_TOKENS - ALICE_EXCHANGE_BUDGET;
 const ANCHOR_BUDGET = 1_400;
 const SUMMARY_INPUT_BUDGET = 5_000;
 export const SUMMARY_OUTPUT_TOKENS = 512;
@@ -72,21 +75,19 @@ function mandatoryMessages(
 
 export function fitsAliceInput(
   input: string,
-  materials: ReadonlyArray<{ readonly name: string; readonly text: string }>,
+  materials: ReadonlyArray<MaterialMetadata>,
   tools: ReadonlyArray<AliceModelToolDefinition>,
+  window: number,
 ) {
-  const { dynamic, tail } = mandatoryMessages(
-    input,
-    materials.map(({ name, text }) => ({
-      name,
-      materialId: "0".repeat(36),
-      revision: 1,
-      digest: "0".repeat(64),
-      sizeBytes: bytes(text),
-    })),
-    [],
+  const { dynamic, tail } = mandatoryMessages(input, materials, []);
+  return (
+    estimateAliceInput([ALICE_SYSTEM_PREFIX, dynamic, ...tail], tools) <= aliceBaseBudget(window)
   );
-  return estimateAliceInput([ALICE_SYSTEM_PREFIX, dynamic, ...tail], tools) <= ALICE_INPUT_BUDGET;
+}
+
+export function estimateAliceExchange(exchange: ReadonlyArray<AliceModelMessage>) {
+  // An appended message includes its separator from the preceding base message.
+  return exchange.length === 0 ? 0 : estimateAliceInput(exchange) - estimateAliceInput([]) + 1;
 }
 
 function turnMessages(turn: AliceContextTurn): ReadonlyArray<AliceModelMessage> {
@@ -101,32 +102,31 @@ export function compileAliceContext(options: {
   readonly checkpoint: AliceCheckpoint | undefined;
   readonly recent: ReadonlyArray<AliceContextTurn>;
   readonly exchange: ReadonlyArray<AliceModelMessage>;
+  readonly window?: number;
 }) {
   const { dynamic, tail } = mandatoryMessages(options.input, options.materials, options.exchange);
-  const mandatory = [ALICE_SYSTEM_PREFIX, dynamic, ...tail];
-  if (estimateAliceInput(mandatory, options.tools) > ALICE_INPUT_BUDGET) return undefined;
+  const base = aliceBaseBudget(options.window);
+  const exchangeSize = estimateAliceExchange(options.exchange);
+  if (exchangeSize > ALICE_EXCHANGE_BUDGET) return undefined;
+  const budget = base + exchangeSize;
 
   const prefix: AliceModelMessage[] = [ALICE_SYSTEM_PREFIX, dynamic];
   const estimate = (history: ReadonlyArray<AliceModelMessage>) =>
     estimateAliceInput([...prefix, ...history, ...tail], options.tools);
+  if (estimate([]) > budget) return undefined;
 
   const anchors: AliceAnchor[] = [];
+  const anchorMessage = (values: ReadonlyArray<AliceAnchor>) =>
+    ({
+      role: "system",
+      content: JSON.stringify({ conversationAnchors: values }),
+    }) as const;
   for (const anchor of options.checkpoint?.anchors ?? []) {
-    const candidate = {
-      role: "system",
-      content: JSON.stringify({ conversationAnchors: [...anchors, anchor] }),
-    } as const;
-    if (estimate([candidate]) > ALICE_INPUT_BUDGET) break;
-    anchors.push(anchor);
+    if (estimate([anchorMessage([...anchors, anchor])]) <= budget) anchors.push(anchor);
   }
-  if (anchors.length > 0)
-    prefix.push({
-      role: "system",
-      content: JSON.stringify({ conversationAnchors: anchors }),
-    });
+  if (anchors.length > 0) prefix.push(anchorMessage(anchors));
 
   let history: ReadonlyArray<AliceModelMessage> = [];
-  let targetHistory = history;
   const candidates = options.recent.filter(
     ({ ordinal }) => ordinal > (options.checkpoint?.through ?? 0),
   );
@@ -134,18 +134,47 @@ export function compileAliceContext(options: {
   for (const turn of candidates) {
     const next = [...turnMessages(turn), ...history];
     const size = estimate(next);
-    compact ||= size >= COMPACT_AT;
-    if (size > ALICE_INPUT_BUDGET) break;
+    compact ||= size - exchangeSize >= base * 0.75;
+    if (size > budget) {
+      if (history.length === 0) history = latestRawInput(turn.input, budget, estimate);
+      break;
+    }
     history = next;
-    if (size <= TARGET) targetHistory = next;
   }
-  if (compact && options.checkpoint) history = targetHistory;
 
   return {
     messages: [...prefix, ...history, ...tail],
     estimatedInput: estimate(history),
     compact,
   };
+}
+
+function latestRawInput(
+  input: string,
+  budget: number,
+  estimate: (messages: ReadonlyArray<AliceModelMessage>) => number,
+): ReadonlyArray<AliceModelMessage> {
+  const message = (content: string) => ({ role: "user", content }) as const;
+  const full = [message(input)];
+  if (estimate(full) <= budget) return full;
+
+  const buffer = utf8.encode(input);
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  let low = 1;
+  let high = Math.min(buffer.length, budget);
+  let best: ReadonlyArray<AliceModelMessage> = [];
+  while (low <= high) {
+    const length = Math.floor((low + high) / 2);
+    let start = buffer.length - length;
+    while (((buffer[start] ?? 0) & 0xc0) === 0x80) start += 1;
+    const suffix = decoder.decode(buffer.subarray(start));
+    const candidate = [message(`[… earlier text omitted …]\n${suffix}`)];
+    if (estimate(candidate) <= budget) {
+      if (suffix.length > 0) best = candidate;
+      low = length + 1;
+    } else high = length - 1;
+  }
+  return best;
 }
 
 const SUMMARY_PREFIX = {
@@ -181,36 +210,33 @@ function boundedAnchors(anchors: ReadonlyArray<AliceAnchor>) {
 export function planAliceSummary(
   checkpoint: AliceCheckpoint | undefined,
   candidates: ReadonlyArray<AliceContextTurn>,
+  window = ALICE_DEFAULT_WINDOW,
 ) {
   const previous = checkpoint?.anchors ?? [];
   const sources: AliceContextTurn[] = [];
-  const excerpts: AliceAnchor[] = [];
-  const excerptsForPrompt: Array<{
+  const dialogue: Array<{
     messageId: AliceMessageId;
     revision: number;
     input: string;
-    reply: string;
+    reply: string | null;
   }> = [];
-  const messages = (turns: typeof excerptsForPrompt) => [
+  const messages = (turns: typeof dialogue) => [
     SUMMARY_PREFIX,
     { role: "user", content: JSON.stringify({ previous, turns }) } as const,
   ];
-
-  for (const turn of candidates) {
-    const excerpt = {
-      messageId: turn.messageId,
-      revision: turn.revision,
-      input: utf8Prefix(turn.input, 460),
-      reply: utf8Prefix(turn.text ?? "", 400),
-    };
-    if (estimateAliceInput(messages([...excerptsForPrompt, excerpt])) > SUMMARY_INPUT_BUDGET) break;
+  const base = aliceBaseBudget(window);
+  const summaryBudget = Math.min(SUMMARY_INPUT_BUDGET, window - SUMMARY_OUTPUT_TOKENS);
+  // Compact the oldest complete prefix, aiming to free the 75% to 50% gap and anchor space.
+  const target = base * (0.75 - 0.5) + ANCHOR_BUDGET;
+  let sourceSize = 0;
+  for (const { ordinal, messageId, revision, input, text } of candidates) {
+    const evidence = { messageId, revision, input, reply: text };
+    if (estimateAliceInput(messages([...dialogue, evidence])) > summaryBudget) break;
+    const turn = { messageId, revision, input, text, ordinal };
     sources.push(turn);
-    excerptsForPrompt.push(excerpt);
-    excerpts.unshift({
-      kind: "excerpt",
-      text: utf8Prefix(turn.input, 140),
-      sources: [{ messageId: turn.messageId, revision: turn.revision }],
-    });
+    dialogue.push(evidence);
+    sourceSize += estimateAliceExchange(turnMessages(turn));
+    if (sourceSize >= target) break;
   }
 
   const last = sources.at(-1);
@@ -222,30 +248,42 @@ export function planAliceSummary(
       { messageId: source.messageId, revision: source.revision },
     ]),
   );
+  const positions = new Map(sources.map(({ messageId, ordinal }) => [messageId, ordinal]));
   return {
-    messages: messages(excerptsForPrompt),
+    messages: messages(dialogue),
     previous: checkpoint?.through ?? 0,
     through: last.ordinal,
     sources,
     anchors: (output: string) => {
       const parsed = decodeSummary(output);
-      if (Option.isSome(parsed) && parsed.value.anchors.length > 0) {
-        const anchors: AliceAnchor[] = [];
-        for (const { kind, text, messageIds } of parsed.value.anchors) {
-          const references = messageIds.flatMap((id) => {
-            const found = knownSources.get(id);
-            return found ? [found] : [];
-          });
-          if (references.length !== messageIds.length) break;
-          anchors.push({ kind, text, sources: references });
-        }
-        if (anchors.length === parsed.value.anchors.length) return boundedAnchors(anchors);
+      if (Option.isNone(parsed)) return undefined;
+      const fresh: Array<{ anchor: AliceAnchor; ordinal: number }> = [];
+      for (const { kind, text, messageIds } of parsed.value.anchors) {
+        const references = messageIds.flatMap((id) => {
+          const found = knownSources.get(id);
+          return found ? [found] : [];
+        });
+        if (references.length !== messageIds.length) return undefined;
+        const ordinal = Math.max(0, ...messageIds.map((id) => positions.get(id) ?? 0));
+        if (ordinal > 0) fresh.push({ anchor: { kind, text, sources: references }, ordinal });
       }
-      return boundedAnchors([
-        ...previous.filter(({ kind }) => kind !== "excerpt"),
-        ...excerpts,
-        ...previous.filter(({ kind }) => kind === "excerpt"),
-      ]);
+      if (fresh.length === 0) return undefined;
+      const newest = fresh.sort((a, b) => b.ordinal - a.ordinal).map(({ anchor }) => anchor);
+      const ordered = [
+        ...newest.filter(({ kind }) => kind === "correction"),
+        ...previous,
+        ...newest.filter(({ kind }) => kind !== "correction"),
+      ];
+      const seen = new Set<string>();
+      const anchors = boundedAnchors(
+        ordered.filter((anchor) => {
+          const key = JSON.stringify(anchor);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        }),
+      );
+      return anchors.some((anchor) => newest.includes(anchor)) ? anchors : undefined;
     },
   };
 }

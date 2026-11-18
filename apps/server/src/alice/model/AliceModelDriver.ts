@@ -70,12 +70,16 @@ const make = Effect.gen(function* () {
     if (apiKey === SECRET_REDACTED) {
       return yield* new AliceModelError({ reason: "unconfigured" });
     }
+    const windows = generator.modelContextWindows;
+    const contextWindowTokens =
+      windows && Object.hasOwn(windows, selected.model) ? windows[selected.model] : undefined;
     return {
       baseUrl: generator.baseUrl,
       apiKey,
       binding: {
         selection: { instanceId: selected.instanceId, model: selected.model },
         endpointDigest,
+        ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
       },
     };
   });

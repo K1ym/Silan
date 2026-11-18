@@ -87,9 +87,38 @@ export const AliceMaterialInput = Schema.Struct({
 );
 export type AliceMaterialInput = typeof AliceMaterialInput.Type;
 
+const AliceMaterialIdentity = Schema.Struct({
+  materialId: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+
+const AliceMaterialReference = Schema.Struct({
+  ...AliceMaterialIdentity.fields,
+  runId: AliceRunId,
+});
+export type AliceMaterialReference = typeof AliceMaterialReference.Type;
+
+const AliceWorkspaceFileGrant = Schema.Struct({
+  directory: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
+  relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(1024)),
+});
+export type AliceWorkspaceFileGrant = typeof AliceWorkspaceFileGrant.Type;
+
 export const AliceRunRequest = Schema.Struct({
   materials: Schema.Array(AliceMaterialInput).check(Schema.isMaxLength(ALICE_MATERIAL_MAX_COUNT)),
-});
+  materialReferences: Schema.optionalKey(
+    Schema.Array(AliceMaterialReference).check(Schema.isMaxLength(ALICE_MATERIAL_MAX_COUNT)),
+  ),
+  workspaceFiles: Schema.optionalKey(
+    Schema.Array(AliceWorkspaceFileGrant).check(Schema.isMaxLength(ALICE_MATERIAL_MAX_COUNT)),
+  ),
+}).check(
+  Schema.makeFilter(
+    ({ materials, materialReferences, workspaceFiles }) =>
+      materials.length + (materialReferences?.length ?? 0) + (workspaceFiles?.length ?? 0) <=
+        ALICE_MATERIAL_MAX_COUNT || "Too many inspection materials",
+  ),
+);
 export type AliceRunRequest = typeof AliceRunRequest.Type;
 
 export const AliceRunStatus = Schema.Literals([
@@ -121,6 +150,14 @@ export type AliceRunSummary = typeof AliceRunSummary.Type;
 
 export const AliceRunProjection = Schema.Struct({
   ...AliceRunSummary.fields,
+  materials: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        ...AliceMaterialIdentity.fields,
+        name: Schema.String,
+      }),
+    ),
+  ),
   text: Schema.String,
   sequence: NonNegativeInt,
 });
@@ -258,6 +295,7 @@ export const AliceListMessagesInput = Schema.Struct({
   limit: pageLimit,
   cursor: Schema.optionalKey(AliceMessageCursor),
   includeRuns: Schema.optionalKey(Schema.Boolean),
+  includeMaterialReferences: Schema.optionalKey(Schema.Boolean),
 });
 export type AliceListMessagesInput = typeof AliceListMessagesInput.Type;
 

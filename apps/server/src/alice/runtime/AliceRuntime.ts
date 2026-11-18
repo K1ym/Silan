@@ -5,16 +5,20 @@ import type {
   AliceModelToolCall,
   AliceRunFailure,
 } from "@t3tools/contracts/alice/protocol";
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import {
+  ALICE_EXCHANGE_BUDGET,
   ALICE_OUTPUT_TOKENS,
+  ALICE_TOOL_RESULT_BUDGET,
+  estimateAliceExchange,
   bytes,
   compileAliceContext,
   planAliceSummary,
@@ -31,7 +35,6 @@ import { ALICE_TOOLS, executeAliceTool, materialMetadata } from "./AliceTools.ts
 const MAX_MODEL_ROUNDS = 4;
 const MAX_TOOL_CALLS = 8;
 const MAX_ROUND_CALLS = 4;
-const MAX_TOOL_RESULT_BYTES = 4_096;
 const MAX_ANSWER_BYTES = 12_288;
 const MAX_MODEL_EVENTS = 4_096;
 const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
@@ -43,6 +46,13 @@ const make = Effect.gen(function* () {
   const model = yield* AliceModelDriver;
 
   type Run = NonNullable<Effect.Success<ReturnType<typeof runs.get>>>;
+  type PendingTerminal = {
+    readonly job: AliceJob;
+    readonly run: Run;
+    readonly status: "completed" | "failed" | "interrupted";
+    readonly failure: AliceRunFailure | null;
+  };
+  const pending = new Map<string, PendingTerminal>();
 
   const authorize = Effect.fn("AliceRuntime.authorize")(function* (run: Run) {
     const owner = yield* store
@@ -175,6 +185,9 @@ const make = Effect.gen(function* () {
         input: run.input,
         tools: ALICE_TOOLS,
         exchange,
+        ...(run.binding.contextWindowTokens === undefined
+          ? {}
+          : { window: run.binding.contextWindowTokens }),
       });
       const contextAssembledAt = yield* Clock.currentTimeMillis;
       if (!context) return yield* Effect.fail("budgetExceeded" as const);
@@ -236,6 +249,8 @@ const make = Effect.gen(function* () {
         return yield* Effect.fail("budgetExceeded" as const);
       }
       exchange.push({ role: "assistant", content: result.text || null, toolCalls: result.calls });
+      if (estimateAliceExchange(exchange) > ALICE_EXCHANGE_BUDGET)
+        return yield* Effect.fail("budgetExceeded" as const);
       for (const call of result.calls) {
         const response = yield* executeAliceTool(call, (id) =>
           outbox
@@ -258,9 +273,11 @@ const make = Effect.gen(function* () {
             ),
         );
         resultBytes += bytes(response.content);
-        if (resultBytes > MAX_TOOL_RESULT_BYTES)
+        if (resultBytes > ALICE_TOOL_RESULT_BUDGET)
           return yield* Effect.fail("budgetExceeded" as const);
         exchange.push(response);
+        if (estimateAliceExchange(exchange) > ALICE_EXCHANGE_BUDGET)
+          return yield* Effect.fail("budgetExceeded" as const);
       }
     }
   });
@@ -277,7 +294,7 @@ const make = Effect.gen(function* () {
           oldest: true,
           epoch: run.epoch,
         });
-        return planAliceSummary(checkpoint, candidates);
+        return planAliceSummary(checkpoint, candidates, run.binding.contextWindowTokens);
       }),
     );
     if (!plan) return;
@@ -302,81 +319,100 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => ({ text: "" })),
     );
 
+    const anchors = plan.anchors(summary.text);
+    if (!anchors) return;
     yield* outbox.transaction(
       Effect.gen(function* () {
         yield* fence(job, run);
         yield* runs.saveCheckpoint(run, run.epoch, plan.previous, plan.sources, {
           through: plan.through,
-          anchors: plan.anchors(summary.text),
+          anchors,
         });
       }),
     );
   });
 
-  const executeOne = Effect.fn("AliceRuntime.executeOne")(function* (channel: AliceChannel) {
-    const claim = yield* outbox
-      .transaction(
-        Effect.gen(function* () {
-          const job = yield* outbox.claim(channel);
-          if (!job) return undefined;
-          const run = yield* runs.get(job.runId);
-          if (!run) return yield* Effect.die("Missing Alice outbox run");
-          if (channel === "foreground" && !(yield* runs.start(run.id, job.lease))) {
-            return yield* Effect.die("Alice queued run has already started");
-          }
-          return { job, run };
-        }),
-      )
-      .pipe(
-        Effect.tap((claim) =>
-          claim && channel === "foreground" ? runs.publish(claim.run.conversationId) : Effect.void,
-        ),
-        Effect.uninterruptible,
-      );
-    if (!claim) return false;
-    const { job, run } = claim;
-
-    if (channel === "summary") {
-      yield* summarize(job, run).pipe(Effect.ignore);
-      yield* outbox.finish(job);
-      return true;
-    }
-
-    const result = yield* foreground(job, run).pipe(
-      Effect.timeoutOrElse({
-        duration: "2 minutes",
-        orElse: () => Effect.fail("modelFailed" as const),
+  const commitTerminal = Effect.fn("AliceRuntime.commitTerminal")(function* (
+    terminal: PendingTerminal,
+  ) {
+    const { job, run, status, failure } = terminal;
+    yield* outbox.transaction(
+      Effect.gen(function* () {
+        if (!(yield* outbox.owns(job))) return;
+        const authorized = yield* authorize(run).pipe(Effect.isSuccess);
+        yield* runs.settle(
+          run.id,
+          job.lease,
+          authorized ? status : "failed",
+          authorized ? failure : "accessChanged",
+        );
+        yield* outbox.finish(job);
       }),
-      Effect.result,
     );
-    yield* outbox
-      .transaction(
-        Effect.gen(function* () {
-          if (!(yield* outbox.owns(job))) return false;
-          const authorized = yield* authorize(run).pipe(Effect.isSuccess);
-          const failure = !authorized
-            ? "accessChanged"
-            : Result.isSuccess(result)
-              ? null
-              : typeof result.failure === "string"
-                ? result.failure
-                : "modelFailed";
-          const changed = yield* runs.settle(
-            run.id,
-            job.lease,
-            failure ? "failed" : "completed",
-            failure,
-          );
+    pending.delete(job.lease);
+    yield* runs.publish(run.conversationId);
+  }, Effect.uninterruptible);
+
+  const executeOne = Effect.fn("AliceRuntime.executeOne")((channel: AliceChannel) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const pendingTerminal =
+          channel === "foreground" ? pending.values().next().value : undefined;
+        if (pendingTerminal) {
+          yield* commitTerminal(pendingTerminal);
+          return true;
+        }
+        const claim = yield* outbox.transaction(
+          Effect.gen(function* () {
+            const job = yield* outbox.claim(channel);
+            if (!job) return undefined;
+            const run = yield* runs.get(job.runId);
+            if (!run) return yield* Effect.die("Missing Alice outbox run");
+            if (channel === "foreground" && !(yield* runs.start(run.id, job.lease))) {
+              return yield* Effect.die("Alice queued run has already started");
+            }
+            return { job, run };
+          }),
+        );
+        if (!claim) return false;
+        const { job, run } = claim;
+
+        if (channel === "summary") {
+          yield* restore(summarize(job, run)).pipe(Effect.exit);
           yield* outbox.finish(job);
-          return changed;
-        }),
-      )
-      .pipe(
-        Effect.tap((changed) => (changed ? runs.publish(run.conversationId) : Effect.void)),
-        Effect.uninterruptible,
-      );
-    return true;
-  });
+          return true;
+        }
+
+        yield* runs.publish(run.conversationId);
+        const exit = yield* restore(
+          foreground(job, run).pipe(
+            Effect.timeoutOrElse({
+              duration: "2 minutes",
+              orElse: () => Effect.fail("modelFailed" as const),
+            }),
+          ),
+        ).pipe(Effect.exit);
+        const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+        const error = Exit.findErrorOption(exit);
+        const failure =
+          Exit.isSuccess(exit) || interrupted
+            ? null
+            : error._tag === "Some" && typeof error.value === "string"
+              ? error.value
+              : "modelFailed";
+        const terminal: PendingTerminal = {
+          job,
+          run,
+          status: interrupted ? "interrupted" : failure === null ? "completed" : "failed",
+          failure,
+        };
+        // Keep the finished outcome until its fenced transaction commits.
+        pending.set(job.lease, terminal);
+        yield* commitTerminal(terminal);
+        return true;
+      }),
+    ),
+  );
 
   const drain = Effect.fn("AliceRuntime.drain")(function* (channel: AliceChannel) {
     let pending = yield* executeOne(channel);
@@ -386,10 +422,12 @@ const make = Effect.gen(function* () {
   const work = (channel: AliceChannel) =>
     Effect.forever(
       drain(channel).pipe(
-        Effect.catch(() =>
-          Effect.logError("Alice outbox could not process pending work", { channel }),
-        ),
         Effect.andThen(outbox.awaitWork(channel)),
+        Effect.catchCause(() =>
+          Effect.logError("Alice outbox could not process pending work", { channel }).pipe(
+            Effect.andThen(Effect.sleep("1 second")),
+          ),
+        ),
       ),
     );
 

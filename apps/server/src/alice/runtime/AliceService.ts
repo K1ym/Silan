@@ -13,6 +13,9 @@ import {
   type AliceStreamEvent,
   type AliceSubscribeInput,
 } from "@t3tools/contracts/alice/protocol";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Digest from "effect/crypto/Digest";
+import * as Option from "effect/Option";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -21,11 +24,12 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { fitsAliceInput } from "../context/AliceContext.ts";
+import { ALICE_DEFAULT_WINDOW, fitsAliceInput } from "../context/AliceContext.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
-import { AliceRunStore } from "../foundation/AliceRunStore.ts";
+import * as ServerConfig from "../../config.ts";
+import { AliceRunStore, type AliceMaterial } from "../foundation/AliceRunStore.ts";
 import { AliceModelDriver } from "../model/AliceModelDriver.ts";
-import { ALICE_TOOLS } from "./AliceTools.ts";
+import { ALICE_TOOLS, materialMetadata, snapshotWorkspaceFile } from "./AliceTools.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
 
 const REPLAY_BUFFER_CAPACITY = 256;
@@ -63,16 +67,46 @@ const make = Effect.gen(function* () {
   const runs = yield* AliceRunStore;
   const outbox = yield* AliceOutbox;
   const model = yield* AliceModelDriver;
+  const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
+  const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
+  const encoder = new TextEncoder();
   const prepareRun = Effect.fn("AliceService.prepareRun")(function* (
     message: { readonly content: string },
     request: AliceRunRequest,
+    references: ReadonlyArray<AliceMaterial>,
   ) {
-    if (!fitsAliceInput(message.content, request.materials, ALICE_TOOLS)) {
-      return yield* new AliceRunRequestError({ reason: "oversizedInput" });
-    }
-    return yield* model.binding.pipe(
+    const modelBinding = yield* model.binding.pipe(
       Effect.mapError(() => new AliceRunRequestError({ reason: "unconfigured" })),
     );
+    const contextWindowTokens = Math.min(
+      modelBinding.contextWindowTokens ?? ALICE_DEFAULT_WINDOW,
+      ALICE_DEFAULT_WINDOW,
+    );
+    const files = yield* Effect.forEach(request.workspaceFiles ?? [], (grant) =>
+      snapshotWorkspaceFile(grant, config),
+    );
+    const snapshots = yield* Effect.forEach([...request.materials, ...files], (snapshot) =>
+      Effect.gen(function* () {
+        return {
+          ...snapshot,
+          revision: 1 as const,
+          materialId: yield* random.uuidV4(),
+          digest: yield* digest.digestHex(Digest.sha256, encoder.encode(snapshot.text)),
+        };
+      }),
+    );
+    const materials = [...snapshots, ...references];
+    if (
+      !fitsAliceInput(
+        message.content,
+        materials.map(materialMetadata),
+        ALICE_TOOLS,
+        contextWindowTokens,
+      )
+    )
+      return yield* new AliceRunRequestError({ reason: "oversizedInput" });
+    return { binding: { ...modelBinding, contextWindowTokens }, materials };
   });
   // The store binds this service instance to one environment and its single owner scope.
   const events = yield* Effect.acquireRelease(

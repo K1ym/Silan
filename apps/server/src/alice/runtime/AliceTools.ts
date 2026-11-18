@@ -1,4 +1,19 @@
+// @effect-diagnostics nodeBuiltinImport:off - the snapshot must inspect and read the same no-follow file descriptor.
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
+import { isWellFormedUnicode } from "@t3tools/contracts/alice/domain";
+import {
+  ALICE_MATERIAL_MAX_BYTES,
+  AliceMaterialInput,
+  AliceRunRequestError,
+} from "@t3tools/contracts/alice/protocol";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isNetworkPath, isWindowsDrivePath } from "@t3tools/shared/path";
+import type * as ServerConfig from "../../config.ts";
 import type {
+  AliceWorkspaceFileGrant,
   AliceModelToolCall,
   AliceModelToolDefinition,
 } from "@t3tools/contracts/alice/protocol";
@@ -38,6 +53,142 @@ const Arguments = Schema.Struct({
 const decode = Schema.decodeUnknownResult(Arguments, { onExcessProperty: "error" });
 const encodeText = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const encodeToolResult = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const protectedSegment =
+  /^(?:\.env(?:\.|$)|\.t3code$|\.git$|\.ssh$|\.gnupg$|\.aws$|\.azure$|\.kube$|\.codex$|\.claude$|\.config$|\.docker$|\.npmrc$|\.netrc$|_netrc$|\.git-credentials$)|\.(?:pem|key|p12|pfx)$/i;
+const reservedSegment =
+  /[<>:"|?*\u0000-\u001f]|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
+const isMaterialInput = Schema.is(AliceMaterialInput);
+
+function withinRoot(path: string, root: string) {
+  const relative = NodePath.relative(root, path);
+  return (
+    relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative)
+  );
+}
+
+export const snapshotWorkspaceFile = Effect.fn("AliceTools.snapshotWorkspaceFile")(function* (
+  grant: AliceWorkspaceFileGrant,
+  config:
+    | Pick<
+        ServerConfig.ServerConfig["Service"],
+        "stateDir" | "secretsDir" | "providerStatusCacheDir"
+      >
+    | undefined,
+) {
+  const invalid = () => new AliceRunRequestError({ reason: "invalidMaterials" });
+  const platform = yield* HostProcess.Platform;
+  const { directory, relativePath } = grant;
+  const segments = relativePath.split(/[/\\]/u);
+  if (
+    !config ||
+    !NodePath.isAbsolute(directory) ||
+    (platform === "win32" && !isWindowsDrivePath(directory)) ||
+    isNetworkPath(directory) ||
+    !isWellFormedUnicode(directory) ||
+    !isWellFormedUnicode(relativePath) ||
+    directory.slice(NodePath.parse(directory).root.length).includes(":") ||
+    directory.split(/[/\\]/u).includes("..") ||
+    segments.some(
+      (segment) => !segment || segment === "." || segment === ".." || reservedSegment.test(segment),
+    )
+  )
+    return yield* invalid();
+
+  const selected = NodePath.resolve(directory);
+  const candidate = NodePath.join(selected, ...segments);
+  const deniedRoots = [
+    config.stateDir,
+    config.secretsDir,
+    config.providerStatusCacheDir,
+    "/dev",
+    "/proc",
+    "/sys",
+    "/etc",
+    "/run",
+    "/var/run",
+    "/private/etc",
+    "/private/var/run",
+  ];
+  const isProtected = (path: string) =>
+    path.split(/[/\\]/u).some((segment) => protectedSegment.test(segment)) ||
+    /(?:^|[/\\])\.t3[/\\](?!(?:projects|worktrees)[/\\])/i.test(path) ||
+    deniedRoots.some((root) => withinRoot(path, root));
+
+  if (isProtected(candidate)) return yield* invalid();
+
+  return yield* Effect.tryPromise({
+    try: async () => {
+      const { root } = NodePath.parse(candidate);
+      let named = root;
+      const components = NodePath.relative(root, candidate).split(NodePath.sep);
+      for (const component of components.slice(0, -1)) {
+        named = NodePath.join(named, component);
+        if (!(await NodeFSP.lstat(named)).isDirectory()) throw invalid();
+      }
+      const before = await NodeFSP.lstat(candidate, { bigint: true });
+      if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(ALICE_MATERIAL_MAX_BYTES))
+        throw invalid();
+      const resolved = await NodeFSP.realpath(candidate);
+      if (
+        isNetworkPath(resolved) ||
+        isProtected(resolved) ||
+        NodePath.relative(resolved, candidate) !== ""
+      )
+        throw invalid();
+      const handle = await NodeFSP.open(
+        candidate,
+        NodeFS.constants.O_RDONLY |
+          (NodeFS.constants.O_NONBLOCK ?? 0) |
+          (NodeFS.constants.O_NOFOLLOW ?? 0),
+      );
+      try {
+        const stat = await handle.stat({ bigint: true });
+        const current = await NodeFSP.lstat(candidate, { bigint: true });
+        const openedPath = await NodeFSP.realpath(
+          platform === "linux" ? `/proc/self/fd/${handle.fd}` : candidate,
+        );
+        // Linux resolves the descriptor itself, closing the gap if a parent is replaced.
+        if (
+          !stat.isFile() ||
+          stat.dev !== before.dev ||
+          stat.ino !== before.ino ||
+          stat.nlink !== 1n ||
+          stat.size > BigInt(ALICE_MATERIAL_MAX_BYTES) ||
+          !current.isFile() ||
+          current.dev !== stat.dev ||
+          current.ino !== stat.ino ||
+          NodePath.relative(openedPath, resolved) !== ""
+        )
+          throw invalid();
+        const content = Buffer.alloc(Number(stat.size) + 1);
+        let offset = 0;
+        while (offset < content.length) {
+          const { bytesRead } = await handle.read(content, offset, content.length - offset, offset);
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+        }
+        const after = await handle.stat({ bigint: true });
+        if (
+          offset !== Number(stat.size) ||
+          after.size !== stat.size ||
+          after.mtimeNs !== stat.mtimeNs ||
+          after.ctimeNs !== stat.ctimeNs
+        )
+          throw invalid();
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+          content.subarray(0, offset),
+        );
+        const snapshot = { name: segments.at(-1) ?? "", text };
+        if (!isMaterialInput(snapshot)) throw invalid();
+        return snapshot;
+      } finally {
+        await handle.close();
+      }
+    },
+    catch: invalid,
+  });
+});
 
 export function materialMetadata({ materialId, name, revision, digest, text }: AliceMaterial) {
   return { materialId, name, revision, digest, sizeBytes: bytes(text) };

@@ -2,9 +2,10 @@ import { AliceMessageId } from "@t3tools/contracts/alice/domain";
 import { expect, it } from "vite-plus/test";
 
 import {
-  ALICE_INPUT_BUDGET,
+  aliceBaseBudget,
   ALICE_SYSTEM_PREFIX,
   compileAliceContext,
+  estimateAliceExchange,
   estimateAliceInput,
   planAliceSummary,
 } from "./AliceContext.ts";
@@ -17,8 +18,8 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     input: "x".repeat(length),
     text: "reply",
   });
-  const older = turn(1, 3_000);
-  const recent = turn(2, 2_800);
+  const older = turn(1, 2_100);
+  const recent = turn(2, 1_400);
   const first = compileAliceContext({
     input: "What did we decide?",
     materials: [],
@@ -29,7 +30,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   });
   expect(first?.compact).toBe(true);
   expect(first?.messages[0]).toBe(ALICE_SYSTEM_PREFIX);
-  expect(first?.estimatedInput).toBeGreaterThan(ALICE_INPUT_BUDGET * 0.75);
+  expect(first?.estimatedInput).toBeGreaterThan(aliceBaseBudget() * 0.75);
   const summary = planAliceSummary(undefined, [older]);
   const anchors = summary?.anchors(
     '{"anchors":[{"kind":"decision","text":"Use the main hall","messageIds":["1"]}]}',
@@ -60,10 +61,12 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   expect(next?.messages[0]).toBe(first?.messages[0]);
   expect(next?.messages.at(1)).not.toEqual(first?.messages.at(1));
   expect(next?.messages.slice(-2)).toEqual(exchange);
-  expect(estimateAliceInput(next?.messages ?? [])).toBeLessThanOrEqual(ALICE_INPUT_BUDGET * 0.5);
+  expect(
+    estimateAliceInput(next?.messages ?? []) - estimateAliceExchange(exchange),
+  ).toBeLessThanOrEqual(aliceBaseBudget() * 0.5);
   expect(
     compileAliceContext({
-      input: "中".repeat(ALICE_INPUT_BUDGET),
+      input: "中".repeat(aliceBaseBudget()),
       materials: [],
       tools: [],
       checkpoint: undefined,
@@ -71,4 +74,50 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
       exchange,
     }),
   ).toBeUndefined();
+});
+
+it("summarizes complete corrections, preserves sourced anchors, and leaves oversized sources raw", () => {
+  const priorId = AliceMessageId.make("prior");
+  const currentId = AliceMessageId.make("correction");
+  const checkpoint = {
+    through: 1,
+    anchors: [
+      {
+        kind: "decision" as const,
+        text: "Meet in the west hall",
+        sources: [{ messageId: priorId, revision: 1 }],
+      },
+    ],
+  };
+  const correction = {
+    messageId: currentId,
+    revision: 3,
+    ordinal: 2,
+    input: `${"background ".repeat(60)}Correction: meet in the east hall.`,
+    text: "Understood.",
+  };
+  const plan = planAliceSummary(checkpoint, [correction]);
+  expect(plan?.messages[1]?.content).toContain(correction.input);
+  const anchors = plan?.anchors(
+    '{"anchors":[{"kind":"correction","text":"Meet in the east hall","messageIds":["correction"]}]}',
+  );
+  expect(anchors?.map(({ text }) => text)).toEqual([
+    "Meet in the east hall",
+    "Meet in the west hall",
+  ]);
+  expect(anchors?.[0]?.sources).toEqual([{ messageId: currentId, revision: 3 }]);
+  expect(plan?.anchors("malformed")).toBeUndefined();
+  expect(plan?.anchors('{"anchors":[]}')).toBeUndefined();
+  const oversized = { ...correction, input: "中".repeat(3_000) + correction.input };
+  expect(planAliceSummary(checkpoint, [oversized])).toBeUndefined();
+  const context = compileAliceContext({
+    input: "Where are we meeting?",
+    materials: [],
+    tools: [],
+    checkpoint,
+    recent: [oversized],
+    exchange: [],
+  });
+  expect(context?.messages.at(-2)?.content).toContain("Correction: meet in the east hall.");
+  expect(context?.estimatedInput).toBeLessThanOrEqual(aliceBaseBudget());
 });
