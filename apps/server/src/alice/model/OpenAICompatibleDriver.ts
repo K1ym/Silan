@@ -16,8 +16,8 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-const HEADERS_TIMEOUT = "30 seconds";
-const IDLE_TIMEOUT = "60 seconds";
+const HEADERS_TIMEOUT = "2 minutes";
+const IDLE_TIMEOUT = "2 minutes";
 const MAX_FRAME_BYTES = 32_768;
 const MAX_ARGUMENT_BYTES = 2_048;
 const MAX_TOOL_CALLS = 4;

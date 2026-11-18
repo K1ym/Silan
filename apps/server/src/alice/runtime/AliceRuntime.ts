@@ -512,7 +512,7 @@ const make = Effect.gen(function* () {
         const exit = yield* restore(
           Effect.scoped(foreground(job, run)).pipe(
             Effect.timeoutOrElse({
-              duration: "2 minutes",
+              duration: "5 minutes",
               orElse: () => Effect.fail("modelFailed" as const),
             }),
           ),
