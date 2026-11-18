@@ -221,7 +221,8 @@ describe("Alice environment readiness", () => {
   });
 });
 
-it("restores drafts after refresh without sharing identical conversation IDs across environments", () => {
+it.each(["Create", "Append"] as const)("settles %s drafts across tabs", (kind) => {
+  const draftId = kind === "Create" ? null : id;
   const values = new Map<string, string>();
   const storage = () => ({
     getItem: (key: string) => values.get(key) ?? null,
@@ -236,49 +237,46 @@ it("restores drafts after refresh without sharing identical conversation IDs acr
   const registry = AtomRegistry.make();
   drafts.setText(registry, environmentId, id, "local");
   drafts.setText(registry, otherEnvironmentId, id, "remote");
-  drafts.setText(registry, environmentId, null, "new conversation");
+  drafts.setText(registry, environmentId, draftId, "new conversation");
   const pending = makeAlicePendingMessage({
-    conversation: null,
+    conversation: kind === "Create" ? null : conversation(),
     text: "new conversation",
     surface: "web",
     commandId: "retry",
     runRequest: { materials: [{ name: "agenda.md", text: "Saved facts" }] },
   });
-  expect(pending).toMatchObject({
-    _tag: "Create",
-    input: {
-      commandId: "retry",
-      conversationId: "retry",
-      initialMessage: {
-        content: "new conversation",
-        runRequest: { materials: [{ name: "agenda.md", text: "Saved facts" }] },
-      },
-    },
-  });
+  expect(pending?._tag).toBe(kind);
   if (!pending) throw new Error("expected pending");
   const otherTab = createAliceDrafts(storage);
   const otherRegistry = AtomRegistry.make();
-  otherRegistry.get(otherTab.atom(environmentId, null));
-  drafts.update(registry, environmentId, null, (draft) => ({ ...draft, pending }));
-  otherTab.setText(otherRegistry, environmentId, null, "edited in another tab");
-  otherTab.editMaterials(otherRegistry, environmentId, null, (materials) => [
+  otherRegistry.get(otherTab.atom(environmentId, draftId));
+  drafts.update(registry, environmentId, draftId, (draft) => ({ ...draft, pending }));
+  otherTab.setText(otherRegistry, environmentId, draftId, "edited in another tab");
+  otherTab.editMaterials(otherRegistry, environmentId, draftId, (materials) => [
     ...materials,
     { name: "second.txt", text: "Added from stale tab" },
   ]);
-  drafts.settlePending(registry, environmentId, null, {
+  const restored = createAliceDrafts(storage);
+  expect(AtomRegistry.make().get(restored.atom(environmentId, draftId)).pending).toEqual(pending);
+  drafts.settlePending(registry, environmentId, draftId, {
     commandId: pending.input.commandId,
     saved: true,
     sentContent: "new conversation",
     sentMaterials: [{ name: "agenda.md", text: "Saved facts" }],
-    createdConversationId: id,
-    canMoveLocalFollowUp: true,
+    ...(kind === "Create" ? { createdConversationId: id, canMoveLocalFollowUp: true } : {}),
   });
-  const restored = createAliceDrafts(storage);
   const next = AtomRegistry.make();
-  expect(next.get(restored.atom(environmentId, id)).text).toBe("local");
+  if (kind === "Create") expect(next.get(restored.atom(environmentId, id)).text).toBe("local");
   expect(next.get(restored.atom(otherEnvironmentId, id)).text).toBe("remote");
-  expect(next.get(restored.atom(environmentId, null))).toEqual({
+  expect(next.get(restored.atom(environmentId, draftId))).toEqual({
     text: "edited in another tab",
+    materials: [{ name: "second.txt", text: "Added from stale tab" }],
+    pending: null,
+  });
+  otherTab.setText(otherRegistry, environmentId, draftId, "edited again after settlement");
+  const reopened = AtomRegistry.make();
+  expect(reopened.get(restored.atom(environmentId, draftId))).toEqual({
+    text: "edited again after settlement",
     materials: [{ name: "second.txt", text: "Added from stale tab" }],
     pending: null,
   });

@@ -369,6 +369,7 @@ interface AliceDraftStorage {
 }
 
 export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
+  const unpersisted = new Set<string>();
   const family = Atom.family((key: string) =>
     Atom.writable(
       () => {
@@ -399,17 +400,29 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
     if (next === previous) return;
     registry.set(target, next);
     try {
+      const store = storage();
+      if (store === null) {
+        unpersisted.add(key);
+        return;
+      }
       if (next.text === "" && next.pending === null && !next.materials?.length)
-        storage()?.removeItem(key);
-      else storage()?.setItem(key, JSON.stringify(next));
+        store.removeItem(key);
+      else store.setItem(key, JSON.stringify(next));
+      unpersisted.delete(key);
     } catch {
-      // The current window can keep editing when browser storage is unavailable.
+      unpersisted.add(key);
     }
   }
 
   function readStored(key: string, fallback: typeof AliceDraft.Type) {
+    if (unpersisted.has(key)) return fallback;
     try {
-      return Option.getOrElse(decodeStoredDraft(storage()?.getItem(key)), () => fallback);
+      const store = storage();
+      if (store === null) return fallback;
+      const stored = store.getItem(key);
+      return stored === null
+        ? emptyDraft
+        : Option.getOrElse(decodeStoredDraft(stored), () => fallback);
     } catch {
       return fallback;
     }
@@ -435,7 +448,7 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
   ) {
     update(registry, environmentId, id, (draft) => {
       const persisted = readStored(keyFor(environmentId, id), draft);
-      return change({ ...draft, pending: persisted.pending ?? draft.pending });
+      return change({ ...draft, pending: persisted.pending });
     });
   }
 
