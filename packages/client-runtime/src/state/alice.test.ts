@@ -1,0 +1,275 @@
+import { EnvironmentId, DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  AliceConversationId,
+  AliceMessageId,
+  AlicePrincipalId,
+  AliceRevision,
+  AliceScopeId,
+  type AliceConversation,
+  type AliceConversationMessage,
+} from "@t3tools/contracts/alice/domain";
+import { AliceAccessDeniedError } from "@t3tools/contracts/alice/protocol";
+import { describe, expect, it } from "vite-plus/test";
+import { AtomRegistry } from "effect/reactivity";
+import { makeAlicePendingMessage } from "../operations/alice.ts";
+
+import {
+  aliceModelConfigured,
+  applyAliceEvent as applyEvent,
+  beginAliceDetail,
+  createAliceDrafts,
+  emptyAliceState,
+  isAliceAccessDenied,
+  mergeAliceConversationPage,
+  mergeAliceDetail,
+  mergeAliceMessagePage,
+  resolveAliceEnvironment,
+  resolveAliceReadiness,
+} from "./alice.ts";
+
+const environmentId = EnvironmentId.make("local");
+const otherEnvironmentId = EnvironmentId.make("remote");
+const ownerScope = AliceScopeId.make("owner");
+const id = AliceConversationId.make("conversation");
+const now = "2026-11-18T12:00:00.000Z";
+const applyAliceEvent = (
+  state: Parameters<typeof applyEvent>[0],
+  event: Parameters<typeof applyEvent>[1],
+  target = environmentId,
+) => applyEvent(state, event, target);
+const snapshot = { type: "snapshot", environmentId, ownerScope } as const;
+
+function conversation(revision = 1): AliceConversation {
+  return {
+    id,
+    environmentId,
+    ownerScope,
+    title: null,
+    revision: AliceRevision.make(revision),
+    messageCount: revision,
+    lastMessageAt: now,
+    createdAt: now,
+    updatedAt: now,
+    createdByPrincipalId: AlicePrincipalId.make("owner"),
+    lifecycle: "active",
+  };
+}
+
+function message(ordinal: number): AliceConversationMessage {
+  return {
+    id: AliceMessageId.make(`message-${ordinal}`),
+    conversationId: id,
+    environmentId,
+    ownerScope,
+    ordinal,
+    revision: AliceRevision.make(1),
+    kind: "user",
+    content: `Message ${ordinal}`,
+    createdAt: now,
+    updatedAt: now,
+    authorPrincipalId: AlicePrincipalId.make("owner"),
+    lifecycle: "active",
+  };
+}
+
+function append(sequence: number) {
+  return {
+    type: "messageAppended",
+    sequence,
+    environmentId,
+    ownerScope,
+    conversation: conversation(sequence),
+    message: message(sequence),
+  } as const;
+}
+
+describe("Alice state", () => {
+  it("replays from the last applied event and merges an older in-flight detail without duplicates", () => {
+    let state = applyAliceEvent(emptyAliceState, { ...snapshot, reset: true, sequence: 1 });
+    state = beginAliceDetail(state, id);
+    state = applyAliceEvent(state, { ...snapshot, reset: false, sequence: 3 });
+    expect(state.afterSequence).toBe(1);
+    state = applyAliceEvent(state, append(2));
+    state = applyAliceEvent(state, append(3));
+    expect(applyAliceEvent(state, append(2))).toBe(state);
+    expect(
+      applyAliceEvent(state, { ...append(4), environmentId: otherEnvironmentId }, environmentId),
+    ).toBe(state);
+    state = mergeAliceDetail(state, {
+      conversation: conversation(2),
+      messages: [message(2), message(1)],
+      nextCursor: null,
+      sequence: 2,
+    });
+    expect(state.afterSequence).toBe(3);
+    expect(state.details.get(id)?.conversation?.revision).toBe(3);
+    expect(state.details.get(id)?.messages.map((entry) => entry.ordinal)).toEqual([1, 2, 3]);
+  });
+
+  it("discards stale pages on a reset, including when the server watermark moves backward", () => {
+    const state = mergeAliceConversationPage(
+      applyAliceEvent(emptyAliceState, { ...snapshot, reset: true, sequence: 9 }),
+      { conversations: [conversation()], sequence: 9, nextCursor: null },
+      true,
+    );
+    const reset = applyAliceEvent(state, { ...snapshot, reset: true, sequence: 2 });
+    expect(reset).toMatchObject({ afterSequence: 2, generation: 2, conversations: [] });
+    expect(reset.details.size).toBe(0);
+    expect(reset.conversationCursor).toBeUndefined();
+  });
+
+  it("keeps message and conversation cursors independent of the live watermark", () => {
+    let state = applyAliceEvent(emptyAliceState, { ...snapshot, reset: true, sequence: 2 });
+    const cursor = { conversationId: id, updatedAt: now, sequence: 2 };
+    state = mergeAliceConversationPage(
+      state,
+      {
+        conversations: [conversation(3)],
+        sequence: 3,
+        nextCursor: cursor,
+      },
+      true,
+    );
+    state = mergeAliceDetail(state, {
+      conversation: conversation(3),
+      messages: [message(3)],
+      nextCursor: { ordinal: 3, messageId: message(3).id },
+      sequence: 3,
+    });
+    state = applyAliceEvent(state, append(3));
+    state = mergeAliceMessagePage(state, id, {
+      messages: [message(2)],
+      nextCursor: { ordinal: 2, messageId: message(2).id },
+    });
+    expect(state.afterSequence).toBe(3);
+    expect(state.conversationCursor).toEqual(cursor);
+    expect(state.details.get(id)?.messages.map((entry) => entry.ordinal)).toEqual([2, 3]);
+    expect(state.details.get(id)?.cursor?.ordinal).toBe(2);
+    state = mergeAliceConversationPage(
+      state,
+      {
+        conversations: [conversation(2)],
+        sequence: 4,
+        nextCursor: null,
+      },
+      false,
+    );
+    expect(state.conversations.map((entry) => entry.revision)).toEqual([3]);
+    expect(state.afterSequence).toBe(3);
+  });
+
+  it("keeps a resumed stream dense after a gap by asking for fresh pages", () => {
+    const initial = applyAliceEvent(emptyAliceState, { ...snapshot, reset: true, sequence: 1 });
+    const state = applyAliceEvent(initial, append(4));
+    expect(state).toMatchObject({ generation: 2, afterSequence: 4 });
+    expect(state.conversationCursor).toBeUndefined();
+  });
+});
+
+describe("Alice environment readiness", () => {
+  it("distinguishes config loading, disconnects, unsupported servers, and denied access", () => {
+    expect(resolveAliceReadiness("connected", null, "allowed")).toBe("loading");
+    expect(resolveAliceReadiness("reconnecting", { aliceConversations: true }, "allowed")).toBe(
+      "offline",
+    );
+    expect(resolveAliceReadiness("connected", {}, "allowed")).toBe("unsupported");
+    expect(resolveAliceReadiness("connected", { aliceConversations: true }, "loading")).toBe(
+      "loading",
+    );
+    expect(resolveAliceReadiness("connected", { aliceConversations: true }, "denied")).toBe(
+      "access-denied",
+    );
+    expect(resolveAliceReadiness("connected", { aliceConversations: true }, "allowed")).toBe(
+      "ready",
+    );
+    expect(isAliceAccessDenied(new AliceAccessDeniedError())).toBe(true);
+    expect(isAliceAccessDenied({ _tag: "EnvironmentAuthorizationError" })).toBe(true);
+  });
+
+  it("prefers explicit selections, then an eligible primary or the sole eligible remote", () => {
+    const third = EnvironmentId.make("remote-2");
+    const ready = { status: "ready", modelConfigured: false } as const;
+    const offline = { status: "offline" } as const;
+    const environments = new Map<EnvironmentId, typeof ready | typeof offline>([
+      [environmentId, ready],
+      [otherEnvironmentId, offline],
+      [third, ready],
+    ]);
+    const resolve = (explicit: EnvironmentId | undefined, primary: EnvironmentId | null) =>
+      resolveAliceEnvironment({ explicit, primary, environments, catalogReady: true });
+    expect(resolve(otherEnvironmentId, environmentId)).toEqual({
+      environmentId: otherEnvironmentId,
+      ...offline,
+    });
+    expect(resolve(undefined, environmentId)).toEqual({ environmentId, ...ready });
+    expect(resolve(undefined, otherEnvironmentId)).toEqual({ status: "select-environment" });
+    environments.delete(third);
+    expect(resolve(undefined, otherEnvironmentId)).toEqual({ environmentId, ...ready });
+    environments.clear();
+    expect(resolve(undefined, null)).toEqual({ status: "offline", environmentId: null });
+  });
+
+  it("reports an empty provider catalog honestly and only counts the selected generator", () => {
+    const instanceId = ProviderInstanceId.make("alice-model");
+    expect(aliceModelConfigured({ settings: DEFAULT_SERVER_SETTINGS, providers: [] })).toBe(false);
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      textGenerators: {
+        [instanceId]: {
+          kind: "openaiCompatible",
+          baseUrl: "https://example.com",
+          apiKey: "",
+          enabled: true,
+        },
+      },
+    } as const;
+    expect(aliceModelConfigured({ settings, providers: [] })).toBe(false);
+    expect(
+      aliceModelConfigured({
+        settings: { ...settings, textGenerationModelSelection: { instanceId, model: "model" } },
+        providers: [],
+      }),
+    ).toBe(true);
+  });
+});
+
+it("restores drafts after refresh without sharing identical conversation IDs across environments", () => {
+  const values = new Map<string, string>();
+  const storage = () => ({
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+  });
+  const drafts = createAliceDrafts(storage);
+  const registry = AtomRegistry.make();
+  drafts.setText(registry, environmentId, id, "local");
+  drafts.setText(registry, otherEnvironmentId, id, "remote");
+  drafts.setText(registry, environmentId, null, "new conversation");
+  const pending = makeAlicePendingMessage({
+    conversation: null,
+    text: "new conversation",
+    surface: "web",
+    commandId: "retry",
+  });
+  expect(pending).toMatchObject({
+    _tag: "Create",
+    input: {
+      commandId: "retry",
+      conversationId: "retry",
+      initialMessage: { content: "new conversation" },
+    },
+  });
+  drafts.update(registry, environmentId, null, (draft) => ({ ...draft, pending }));
+  const restored = createAliceDrafts(storage);
+  const next = AtomRegistry.make();
+  expect(next.get(restored.atom(environmentId, id)).text).toBe("local");
+  expect(next.get(restored.atom(otherEnvironmentId, id)).text).toBe("remote");
+  expect(next.get(restored.atom(environmentId, null))).toEqual({
+    text: "new conversation",
+    pending,
+  });
+});

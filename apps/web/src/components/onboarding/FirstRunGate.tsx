@@ -1,6 +1,6 @@
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useEffect, useState } from "react";
 
@@ -25,8 +25,7 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../../state/s
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { Button } from "../ui/button";
-
-/** Pending blocks all rendering, including EventRouter welcome navigation. */
+import { isAliceEntryPath } from "../alice/AliceConversation.logic";
 
 const FIRST_RUN_DECISION_TIMEOUT_MS = 4_000;
 
@@ -73,7 +72,6 @@ export function FirstRunGate({
   readonly hostedStatic: boolean;
   readonly children: React.ReactNode;
 }) {
-  const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const hydrationStatus = useClientSettingsHydrationStatus();
   const hydrated = hydrationStatus === "ready";
@@ -158,20 +156,11 @@ export function FirstRunGate({
     return () => window.clearTimeout(timer);
   }, [decision, enabled, hydrated]);
 
-  // Setup opens by itself only from the home route. A direct link, such as
-  // Settings, opens as asked so setup can never lock a user out of the app.
-  const wizardOwnsRoute = pathname === "/";
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- navigates from the home route to /welcome when the gate decides on the wizard
-  useEffect(() => {
-    if (decision === "wizard" && wizardOwnsRoute) {
-      void navigate({ to: "/welcome", replace: true });
-    }
-  }, [decision, navigate, wizardOwnsRoute]);
-
+  if (isAliceEntryPath(pathname)) return children;
   if (settingsReadFailed) {
     return <FirstRunRecovery reason="settings" retrying={hydrationStatus === "retrying"} />;
   }
-  if (decision === "wizard" && !wizardOwnsRoute) {
+  if (decision === "wizard") {
     return children;
   }
   if (decision !== "app") {

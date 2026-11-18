@@ -5,6 +5,7 @@ import {
   isCommandPaletteMounted,
   useCommandPaletteStore,
 } from "../commandPaletteStore";
+import { aliceShortcutSearch } from "../components/alice/AliceConversation.logic";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
@@ -59,6 +60,18 @@ export function installCommandPaletteCommands(
     },
   );
 
+  const openAlice =
+    (action: "open" | "new"): CommandHandler =>
+    (event) => {
+      consume(event);
+      if (event.repeat) return;
+      dispatchCommandPalette({ _tag: "SetOpen", open: false });
+      void router.navigate({
+        to: "/alice",
+        search: aliceShortcutSearch(router.state.location, action),
+      });
+    };
+
   const disposeCommands = registerCommands(
     {
       "appearance.cycle": (event) => {
@@ -87,6 +100,8 @@ export function installCommandPaletteCommands(
         const { theme, themeHalves, resolvedTheme } = getThemeSnapshot();
         toggleThemeEditorForTheme({ theme, themeHalves, initialAppearance: resolvedTheme });
       },
+      "alice.open": openAlice("open"),
+      "alice.new": openAlice("new"),
       "usage.open": (event) => {
         consume(event);
         dispatchCommandPalette({ _tag: "SetOpen", open: false });

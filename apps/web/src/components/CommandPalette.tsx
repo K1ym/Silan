@@ -55,7 +55,7 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
   BugIcon,
@@ -95,6 +95,8 @@ import {
   type ReactNode,
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
+import { useGT } from "gt-react";
+import { aliceShortcutSearch } from "./alice/AliceConversation.logic";
 import { useAtomValue } from "@effect/atom-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
@@ -418,6 +420,8 @@ function OpenCommandPaletteDialog(props: {
   readonly initialContext: CommandPaletteReturnContext | undefined;
 }) {
   const navigate = useNavigate();
+  const router = useRouter();
+  const gt = useGT();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
   // Keyed by palette session: the intent and restored search only seed this
@@ -1351,6 +1355,29 @@ function OpenCommandPaletteDialog(props: {
       run: () => startScratchThread(scratchTargetEnvironmentId),
     });
   }
+
+  actionItems.push(
+    {
+      kind: "action",
+      value: "action:open-alice",
+      searchTerms: ["alice", "conversation"],
+      title: gt("Open Alice"),
+      icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "alice.open",
+      run: () =>
+        navigate({ to: "/alice", search: aliceShortcutSearch(router.state.location, "open") }),
+    },
+    {
+      kind: "action",
+      value: "action:new-alice-conversation",
+      searchTerms: ["alice", "conversation", "new"],
+      title: gt("New Alice conversation"),
+      icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "alice.new",
+      run: () =>
+        navigate({ to: "/alice", search: aliceShortcutSearch(router.state.location, "new") }),
+    },
+  );
 
   if (triageEnvironmentId !== null && canTriage) {
     actionItems.push({

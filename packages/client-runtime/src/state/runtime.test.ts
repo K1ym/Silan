@@ -4,6 +4,9 @@ import * as NodeVM from "node:vm";
 import { vi } from "vite-plus/test";
 import {
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
+  DEFAULT_SERVER_SETTINGS,
+  type AuthSessionState,
+  type ServerConfig,
   EnvironmentId,
   type FilesystemBrowseEntry,
   ORCHESTRATION_V2_WS_METHODS,
@@ -18,6 +21,18 @@ import {
   type TerminalSummary,
   WS_METHODS,
 } from "@t3tools/contracts";
+import {
+  AliceConversationId,
+  AlicePrincipalId,
+  AliceRevision,
+  AliceScopeId,
+  type AliceConversation,
+} from "@t3tools/contracts/alice/domain";
+import {
+  ALICE_OWNER_CLIENT_SCOPES,
+  type AliceStreamEvent,
+  type AliceSubscribeInput,
+} from "@t3tools/contracts/alice/protocol";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -48,6 +63,8 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type * as RpcSession from "../rpc/session.ts";
+import { createAliceOperations } from "../operations/alice.ts";
+import * as RpcHttp from "../rpc/http.ts";
 import { createOrchestrationEnvironmentAtoms } from "./orchestration.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
 import { createPreviewEnvironmentAtoms } from "./preview.ts";
@@ -115,6 +132,8 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     idleTtlMs,
     persistence,
     initialState,
+    prepared,
+    sessionReply,
     rpcSession,
     isFinal,
     onAnswer,
@@ -125,6 +144,8 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     readonly idleTtlMs?: number;
     readonly persistence?: QueryPersistence<A>;
     readonly initialState?: SupervisorConnectionState;
+    readonly prepared?: PreparedConnection;
+    readonly sessionReply?: AuthSessionState;
     readonly rpcSession?: RpcSession.RpcSession;
   } = {},
 ) {
@@ -137,7 +158,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     target: QUERY_ENVIRONMENT,
     state: supervisorState,
     session: supervisorSession,
-    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+    prepared: yield* SubscriptionRef.make(Option.fromNullishOr(prepared)),
     connect: Effect.void,
     disconnect: Effect.void,
     retryNow: Effect.void,
@@ -159,7 +180,12 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     stateChanges: () => SubscriptionRef.changes(supervisorState),
   } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
   const runtime = Atom.runtime(
-    Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+    Layer.mergeAll(
+      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+      sessionReply === undefined
+        ? Layer.empty
+        : RpcHttp.layerRemoteHttpClient(async () => Response.json(sessionReply)),
+    ),
   );
   const family = createEnvironmentQueryAtomFamily(runtime, {
     label: "test.environment-query",
@@ -260,6 +286,146 @@ it.effect("keeps complete review metadata visible while a refresh is held", () =
       expect(value?.sources[0]!.files).toHaveLength(2);
     }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
     expect((yield* readEnvironmentQuery(registry, atom)).sources[0]!.diffHash).toBe("2");
+  }),
+);
+
+it.effect("resumes Alice from its applied sequence and refreshes paged reads after a reset", () =>
+  Effect.gen(function* () {
+    const environmentId = QUERY_ENVIRONMENT.environmentId;
+    const ownerScope = AliceScopeId.make("local-owner");
+    const conversationId = AliceConversationId.make("conversation");
+    const config = {
+      aliceConversations: true,
+      settings: DEFAULT_SERVER_SETTINGS,
+      providers: [],
+    } as unknown as ServerConfig;
+    const access = {
+      authenticated: true,
+      scopes: ALICE_OWNER_CLIENT_SCOPES,
+      auth: {
+        policy: "remote-reachable",
+        bootstrapMethods: [],
+        sessionMethods: [],
+        sessionCookieName: "t3_session",
+      },
+    } satisfies AuthSessionState;
+    const conversation = (revision: number, title: string): AliceConversation => ({
+      id: conversationId,
+      environmentId,
+      ownerScope,
+      title,
+      lifecycle: "active",
+      revision: AliceRevision.make(revision),
+      createdAt: DateTime.formatIso(v2Now),
+      updatedAt: DateTime.formatIso(v2Now),
+      messageCount: 0,
+      lastMessageAt: null,
+      createdByPrincipalId: AlicePrincipalId.make("local-owner"),
+    });
+    const subscribeInput = yield* Queue.unbounded<AliceSubscribeInput>();
+    const rpcSession = (
+      sequence: number,
+      reset: boolean,
+      current: AliceConversation,
+      replay?: AliceConversation,
+    ): RpcSession.RpcSession =>
+      ({
+        initialConfig: Effect.succeed(config),
+        client: {
+          [WS_METHODS.aliceSubscribe]: (input: AliceSubscribeInput) => {
+            const events: AliceStreamEvent[] = [
+              { type: "snapshot", environmentId, ownerScope, sequence, reset },
+            ];
+            if (replay) {
+              events.push({
+                type: "conversationCreated",
+                environmentId,
+                ownerScope,
+                sequence,
+                conversation: replay,
+              });
+            }
+            return Stream.fromEffect(Queue.offer(subscribeInput, input)).pipe(
+              Stream.drain,
+              Stream.concat(Stream.fromIterable(events)),
+              Stream.concat(Stream.never),
+            );
+          },
+          [WS_METHODS.aliceListConversations]: () =>
+            Effect.succeed({ conversations: [current], nextCursor: null, sequence }),
+          [WS_METHODS.aliceGetConversation]: () =>
+            Effect.succeed({ conversation: current, messages: [], nextCursor: null, sequence }),
+        },
+      }) as unknown as RpcSession.RpcSession;
+
+    const initial = conversation(1, "First page");
+    const { runtime, supervisorSession } = yield* makeEnvironmentQueryHarness(Effect.void, {
+      rpcSession: rpcSession(4, true, initial),
+      sessionReply: access,
+      prepared: {
+        target: QUERY_ENVIRONMENT,
+        environmentId,
+        label: QUERY_ENVIRONMENT.label,
+        httpBaseUrl: QUERY_ENVIRONMENT.httpBaseUrl,
+        socketUrl: QUERY_ENVIRONMENT.wsBaseUrl,
+        httpAuthorization: { _tag: "Bearer", token: "owner-session" },
+      },
+    });
+    const registry = AtomRegistry.make();
+    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+    const phase = Atom.make<"connected" | "offline">("connected");
+    const operations = createAliceOperations(runtime, {
+      configAtom: () => Atom.make(config),
+      phaseAtom: () => phase,
+    });
+    registry.mount(operations.streamErrorAtom(environmentId));
+    registry.mount(operations.listAtom(environmentId));
+    registry.mount(operations.detailAtom(environmentId, conversationId));
+    const state = operations.stateAtom(environmentId);
+    const states = AtomRegistry.toStream(registry, state);
+    expect(yield* Queue.take(subscribeInput)).toEqual({});
+    yield* states.pipe(
+      Stream.filter(
+        (value) =>
+          value.conversationCursor === null && value.details.get(conversationId)?.cursor === null,
+      ),
+      Stream.runHead,
+    );
+    expect(registry.get(state).details.get(conversationId)?.conversation).toEqual(initial);
+
+    expect(registry.get(operations.readinessAtom(environmentId))).toEqual({
+      status: "ready",
+      modelConfigured: false,
+    });
+    const replay = conversation(2, "Replayed");
+    registry.set(phase, "offline");
+    yield* SubscriptionRef.set(
+      supervisorSession,
+      Option.some(rpcSession(5, false, initial, replay)),
+    );
+    registry.set(phase, "connected");
+    expect(yield* Queue.take(subscribeInput)).toEqual({ afterSequence: 4 });
+    yield* states.pipe(
+      Stream.filter((value) => value.afterSequence === 5),
+      Stream.runHead,
+    );
+    expect(registry.get(state).generation).toBe(1);
+    expect(registry.get(state).details.get(conversationId)?.conversation).toEqual(replay);
+
+    const fromRestart = conversation(1, "Restored history");
+    registry.set(phase, "offline");
+    yield* SubscriptionRef.set(supervisorSession, Option.some(rpcSession(1, true, fromRestart)));
+    registry.set(phase, "connected");
+    expect(yield* Queue.take(subscribeInput)).toEqual({ afterSequence: 5 });
+    yield* states.pipe(
+      Stream.filter(
+        (value) =>
+          value.conversations[0]?.title === fromRestart.title &&
+          value.details.get(conversationId)?.conversation?.title === fromRestart.title,
+      ),
+      Stream.runHead,
+    );
+    expect(registry.get(state)).toMatchObject({ generation: 2, afterSequence: 1 });
   }),
 );
 
