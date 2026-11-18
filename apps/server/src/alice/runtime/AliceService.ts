@@ -1,7 +1,12 @@
 import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import {
   AliceRunRequestError,
-  type AliceAccessDeniedError,
+  AliceAccessDeniedError,
+  type AliceListUnderstandingInput,
+  type AliceListUnderstandingResult,
+  type AliceMutateUnderstandingInput,
+  type AliceMutateUnderstandingResult,
+  type AliceUnderstandingMutationError,
   type AliceStopRunInput,
   type AliceStopRunResult,
   type AliceSetConversationTitleInput,
@@ -30,6 +35,8 @@ import * as Stream from "effect/Stream";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ALICE_DEFAULT_WINDOW, fitsAliceInput } from "../context/AliceContext.ts";
+import { AlicePrompts } from "../context/AlicePrompts.ts";
+import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import * as ServerConfig from "../../config.ts";
 import { AliceRunStore, type AliceMaterial } from "../foundation/AliceRunStore.ts";
@@ -69,6 +76,19 @@ export class AliceService extends Context.Service<
       run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
       input: Omit<AliceSetConversationTitleInput, "conversationId">,
     ) => Effect.Effect<AliceSetConversationTitleResult, AliceMutationError>;
+    readonly listUnderstanding: (
+      caller: AliceStore.AliceCaller,
+      input: AliceListUnderstandingInput,
+    ) => Effect.Effect<AliceListUnderstandingResult, AliceReadError>;
+    readonly mutateUnderstanding: (
+      caller: AliceStore.AliceCaller,
+      input: AliceMutateUnderstandingInput,
+    ) => Effect.Effect<AliceMutateUnderstandingResult, AliceUnderstandingMutationError>;
+    readonly mutateRunUnderstanding: (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      input: Omit<AliceMutateUnderstandingInput, "conversationId">,
+    ) => Effect.Effect<AliceMutateUnderstandingResult, AliceUnderstandingMutationError>;
     readonly modelConfigured: Effect.Effect<boolean>;
     readonly subscribeRuns: (
       caller: AliceStore.AliceCaller,
@@ -90,6 +110,8 @@ const make = Effect.gen(function* () {
   const actions = yield* AliceActionGate.AliceActionGate;
   const control = yield* AliceRunControl.AliceRunControl;
   const model = yield* AliceModelDriver;
+  const prompts = yield* AlicePrompts;
+  const understanding = yield* AliceUnderstandingStore;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
@@ -125,11 +147,18 @@ const make = Effect.gen(function* () {
       binding: { ...modelBinding, contextWindowTokens },
       materials,
       fitsInput: ({ id, title, revision }: Pick<AliceConversation, "id" | "title" | "revision">) =>
-        fitsAliceInput(message.content, metadata, ALICE_TOOLS, contextWindowTokens, {
-          conversationId: id,
-          title,
-          revision,
-        }),
+        fitsAliceInput(
+          message.content,
+          metadata,
+          ALICE_TOOLS,
+          contextWindowTokens,
+          {
+            conversationId: id,
+            title,
+            revision,
+          },
+          prompts.system,
+        ),
     };
   });
   // The store binds this service instance to one environment and its single owner scope.
@@ -247,6 +276,66 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const listUnderstanding = Effect.fn("AliceService.listUnderstanding")(function* (
+    caller: AliceStore.AliceCaller,
+    input: AliceListUnderstandingInput,
+  ) {
+    const owner = yield* store.resolveOwnerPrincipal(caller);
+    return yield* understanding.list(owner, input);
+  });
+
+  const publishUnderstanding = Effect.fn("AliceService.publishUnderstanding")(function* (
+    committed: Effect.Success<ReturnType<typeof understanding.mutate>>,
+  ) {
+    const { result, replayed, sequence } = committed;
+    if (!replayed) {
+      yield* publishLiveEvent({
+        type: "understandingChanged",
+        environmentId: result.understanding.environmentId,
+        ownerScope: result.understanding.ownerScope,
+        sequence,
+      });
+    }
+    return result;
+  });
+
+  const mutateUnderstanding = Effect.fn("AliceService.mutateUnderstanding")(
+    (caller: AliceStore.AliceCaller, input: AliceMutateUnderstandingInput) =>
+      understanding
+        .mutate(actions.authorizeClient(caller), input, "client")
+        .pipe(Effect.flatMap(publishUnderstanding)),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateRunUnderstanding = Effect.fn("AliceService.mutateRunUnderstanding")(
+    (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      input: Omit<AliceMutateUnderstandingInput, "conversationId">,
+    ) =>
+      outbox
+        .transaction(
+          Effect.gen(function* () {
+            const committed = yield* understanding.mutate(
+              control.fenceRunning(job, run).pipe(Effect.catchTags({ SqlError: Effect.die })),
+              { ...input, conversationId: run.conversationId },
+              "alice",
+            );
+            const epoch = committed.result.scopeContextEpoch;
+            if (
+              !committed.replayed &&
+              epoch !== run.epoch &&
+              !(yield* runs.advanceContextEpoch(run, job.lease, epoch))
+            ) {
+              return yield* new AliceAccessDeniedError({});
+            }
+            return committed;
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: Effect.die }), Effect.flatMap(publishUnderstanding)),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
   const openSubscription = Effect.fn("AliceService.subscribe")(function* (
     caller: AliceStore.AliceCaller,
     input: AliceSubscribeInput = {},
@@ -291,7 +380,12 @@ const make = Effect.gen(function* () {
           Stream.filter((event) => event.sequence > sequence),
           Stream.mapEffect((event) => store.resolveOwnerPrincipal(caller).pipe(Effect.as(event))),
         );
-        return Stream.concat(Stream.fromIterable([marker, ...replayedEvents]), liveStream);
+        return Stream.concat(Stream.fromIterable([marker, ...replayedEvents]), liveStream).pipe(
+          Stream.map((event): AliceStreamEvent => {
+            if (input.includeUnderstanding || event.type !== "understandingChanged") return event;
+            return { ...event, type: "snapshot", reset: true };
+          }),
+        );
       }),
     );
   });
@@ -345,6 +439,9 @@ const make = Effect.gen(function* () {
     stopRun: control.stopRun,
     setConversationTitle,
     setRunConversationTitle,
+    listUnderstanding,
+    mutateUnderstanding,
+    mutateRunUnderstanding,
     getConversation: Effect.fn("AliceService.getConversation")(store.getConversation),
     listConversations: Effect.fn("AliceService.listConversations")(store.listConversations),
     listMessages: Effect.fn("AliceService.listMessages")(store.listMessages),

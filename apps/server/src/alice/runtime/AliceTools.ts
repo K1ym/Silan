@@ -3,10 +3,19 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import { isWellFormedUnicode } from "@t3tools/contracts/alice/domain";
+import {
+  isWellFormedUnicode,
+  type AliceMessageId,
+  type AliceUnderstanding,
+} from "@t3tools/contracts/alice/domain";
 import {
   ALICE_MATERIAL_MAX_BYTES,
   AliceMaterialInput,
+  AliceListUnderstandingInput,
+  AliceUnderstandingChange,
+  type AliceMutateUnderstandingResult,
+  type AliceUnderstandingMutationError,
+  type AliceReadError,
   AliceSetConversationTitleInput,
   type AliceSetConversationTitleResult,
   type AliceMutationError,
@@ -31,8 +40,6 @@ const MAX_PAGE_BYTES = 512;
 export const ALICE_TOOLS = [
   {
     name: "inspectMaterial",
-    description:
-      "Read a saved text attachment from the current input. Use only a listed materialId. Omit limit for metadata. Supply limit and optional offset for a UTF-8 byte page. Continue from nextOffset until it is null.",
     parameters: {
       type: "object",
       properties: {
@@ -46,8 +53,6 @@ export const ALICE_TOOLS = [
   },
   {
     name: "setConversationTitle",
-    description:
-      "Rename the current conversation only when the user directly requests it. Use the current revision from the conversation context. Report success only when the tool confirms it.",
     parameters: {
       type: "object",
       properties: {
@@ -55,6 +60,31 @@ export const ALICE_TOOLS = [
         expectedRevision: { type: "integer", minimum: 1 },
       },
       required: ["title", "expectedRevision"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "listUnderstanding",
+    parameters: {
+      type: "object",
+      properties: { before: { type: "integer", minimum: 1 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "changeUnderstanding",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["record", "revise", "retract"] },
+        quote: { type: "string", minLength: 1, maxLength: 240 },
+        text: { type: "string", minLength: 1, maxLength: 400 },
+        scope: { enum: ["conversation", "owner"] },
+        origin: { enum: ["userStated", "aliceInferred", "thirdPartyClaim"] },
+        understandingId: { type: "string" },
+        expectedRevision: { type: "integer", minimum: 1 },
+      },
+      required: ["action", "quote"],
       additionalProperties: false,
     },
   },
@@ -73,6 +103,13 @@ const TitleArguments = Schema.Struct({
   expectedRevision: AliceSetConversationTitleInput.fields.expectedRevision,
 });
 const decodeTitle = Schema.decodeUnknownResult(TitleArguments, { onExcessProperty: "error" });
+const decodeList = Schema.decodeUnknownResult(
+  Schema.Struct({ before: AliceListUnderstandingInput.fields.before }),
+  { onExcessProperty: "error" },
+);
+const decodeChange = Schema.decodeUnknownResult(AliceUnderstandingChange, {
+  onExcessProperty: "error",
+});
 const encodeText = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const encodeToolResult = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -219,6 +256,17 @@ export function materialMetadata({ materialId, name, revision, digest, text }: A
 export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
   actions: {
+    readonly understandingEvidence: { readonly id: AliceMessageId; readonly text: string };
+    readonly listUnderstanding: (before: number | undefined) => Effect.Effect<
+      {
+        readonly understandings: ReadonlyArray<AliceUnderstanding>;
+        readonly nextCursor: number | null;
+      },
+      AliceReadError
+    >;
+    readonly changeUnderstanding: (
+      change: AliceUnderstandingChange,
+    ) => Effect.Effect<AliceMutateUnderstandingResult, AliceUnderstandingMutationError>;
     readonly loadMaterial: (
       id: string,
     ) => Effect.Effect<AliceMaterial | undefined, "denied" | "failed">;
@@ -250,6 +298,56 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     }
     const { title, revision } = result.success.conversation;
     return respond({ title, revision });
+  }
+  if (call.toolName === "listUnderstanding") {
+    const decoded = decodeList(call.arguments);
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.listUnderstanding(decoded.success.before));
+    if (Result.isFailure(result)) return respond({ error: result.failure._tag });
+    return respond({
+      entries: result.success.understandings.map(
+        ({ id, revision, text, scope, origin, status }) => ({
+          id,
+          revision,
+          text: utf8Prefix(text, 240),
+          scope,
+          origin,
+          status,
+        }),
+      ),
+      nextCursor: result.success.nextCursor,
+    });
+  }
+  if (call.toolName === "changeUnderstanding") {
+    const { quote, ...args } = call.arguments;
+    if (
+      typeof quote !== "string" ||
+      quote.trim().length === 0 ||
+      quote.length > 240 ||
+      !actions.understandingEvidence.text.includes(quote) ||
+      "confirm" in args ||
+      "sourceMessageId" in args
+    ) {
+      return respond({ error: "invalidArguments" });
+    }
+    const decoded = decodeChange(
+      args.action === "retract"
+        ? args
+        : {
+            ...args,
+            sourceMessageId: actions.understandingEvidence.id,
+          },
+    );
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.changeUnderstanding(decoded.success));
+    if (Result.isFailure(result)) {
+      const { failure } = result;
+      return respond({
+        error: failure._tag === "AliceUnderstandingError" ? failure.reason : failure._tag,
+      });
+    }
+    const { id, revision, status } = result.success.understanding;
+    return respond({ id, revision, status });
   }
   if (call.toolName !== "inspectMaterial") return respond({ error: "unknownTool" });
   const decoded = decode(call.arguments);

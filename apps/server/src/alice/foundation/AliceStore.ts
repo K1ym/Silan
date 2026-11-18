@@ -14,6 +14,8 @@ import {
   ALICE_OWNER_CLIENT_SCOPES,
   ALICE_PAGE_MAX_LIMIT,
   AliceRunRequest,
+  AliceMutateUnderstandingInput,
+  AliceMutateUnderstandingResult,
   AliceRunRequestError,
   AliceAccessDeniedError,
   AliceAppendUserMessageResult,
@@ -37,6 +39,7 @@ import {
   type AliceMutationError,
   type AliceOperation,
   type AliceReadError,
+  type AliceUnderstandingError,
 } from "@t3tools/contracts/alice/protocol";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -164,6 +167,33 @@ export class AliceStore extends Context.Service<
     readonly resolveRunOwner: (
       sessionId: AuthSessionId,
     ) => Effect.Effect<AliceOwner, AliceAccessDeniedError>;
+    readonly readEpoch: (owner: AliceOwner) => Effect.Effect<AliceScopeContextEpoch>;
+    readonly advanceEpoch: (
+      owner: AliceOwner,
+      now: string,
+    ) => Effect.Effect<AliceScopeContextEpoch>;
+    readonly readMessageEvidence: (
+      scope: AliceRunScope,
+      messageId: AliceMessageId,
+    ) => Effect.Effect<
+      | Pick<AliceConversationMessage, "authorPrincipalId" | "createdAt" | "revision" | "content">
+      | undefined
+    >;
+    readonly commitUnderstanding: (
+      authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+      input: AliceMutateUnderstandingInput,
+      actor: "client" | "alice",
+      mutate: (
+        owner: AliceOwner,
+        now: string,
+      ) => Effect.Effect<
+        Omit<AliceMutateUnderstandingResult, "receipt">,
+        AliceUnderstandingError | AliceReadError
+      >,
+    ) => Effect.Effect<
+      Committed<AliceMutateUnderstandingResult>,
+      AliceUnderstandingError | AliceReadError | AliceCommandConflictError
+    >;
     readonly checkRunEpoch: (owner: AliceOwner, epoch: number) => Effect.Effect<boolean>;
     readonly readConversation: (
       owner: AliceOwner,
@@ -284,7 +314,9 @@ const make = Effect.gen(function* () {
     return { environmentId, principalId, ownerScope };
   });
 
-  const readEpoch = Effect.fn("AliceStore.readEpoch")(function* (owner: AliceOwner) {
+  const readEpoch = Effect.fn("AliceStore.readEpoch")(function* (
+    owner: Pick<AliceOwner, "environmentId" | "ownerScope">,
+  ) {
     const [row] = yield* sql<{ readonly epoch: number }>`
       SELECT scope_context_epoch AS epoch FROM alice_scope_states
       WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
@@ -297,6 +329,22 @@ const make = Effect.gen(function* () {
     epoch: number,
   ) {
     return (yield* readEpoch(owner)) === epoch;
+  });
+
+  const readMessageEvidence = Effect.fn("AliceStore.readMessageEvidence")(function* (
+    scope: AliceRunScope,
+    messageId: AliceMessageId,
+  ) {
+    const [row] = yield* sql<
+      Pick<AliceConversationMessage, "authorPrincipalId" | "createdAt" | "revision" | "content">
+    >`
+      SELECT author_principal_id AS authorPrincipalId, created_at AS createdAt, revision, content
+      FROM alice_conversation_messages
+      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+        AND conversation_id = ${scope.conversationId} AND message_id = ${messageId}
+        AND lifecycle = 'active'
+    `.pipe(Effect.orDie);
+    return row;
   });
 
   const readRunInput = Effect.fn("AliceStore.readRunInput")(function* (
@@ -350,14 +398,19 @@ const make = Effect.gen(function* () {
     sources: ReadonlyArray<AliceContextTurn>,
     next: AliceCheckpoint,
   ) {
-    const existing = yield* recentContextTurns(scope, {
-      after: previous,
-      before: next.through + 1,
-      limit: sources.length + 1,
-      oldest: true,
-      epoch,
-    });
-    return yield* runs.saveCheckpoint(scope, epoch, previous, sources, existing, next);
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        if ((yield* readEpoch(scope)) !== epoch) return false;
+        const existing = yield* recentContextTurns(scope, {
+          after: previous,
+          before: next.through + 1,
+          limit: sources.length + 1,
+          oldest: true,
+          epoch,
+        });
+        return yield* runs.saveCheckpoint(scope, epoch, previous, sources, existing, next);
+      }),
+    );
   });
 
   const prepare = Effect.fn("AliceStore.prepare")(function* (
@@ -515,7 +568,7 @@ const make = Effect.gen(function* () {
   });
 
   const withReceipt = Effect.fn("AliceStore.withReceipt")(function* <
-    A extends Pick<AliceCreateConversationResult, "conversation" | "receipt">,
+    A extends Pick<AliceCreateConversationResult, "receipt">,
     E,
     P,
     PE,
@@ -526,6 +579,7 @@ const make = Effect.gen(function* () {
     commandId: CommandId,
     fingerprint: ReadonlyArray<unknown>,
     codec: Schema.Codec<A, string>,
+    revisionOf: (result: Omit<A, "receipt">) => AliceRevision,
     prepareMutation: Effect.Effect<P, PE> | undefined,
     mutate: (
       now: string,
@@ -580,7 +634,7 @@ const make = Effect.gen(function* () {
             targetScope: owner.ownerScope,
             operation,
             committedAt: now,
-            revision: result.conversation.revision,
+            revision: revisionOf(result),
           },
         };
         const encoded = yield* Schema.encodeUnknownEffect(codec)(committed).pipe(Effect.orDie);
@@ -600,6 +654,45 @@ const make = Effect.gen(function* () {
       }),
     );
   });
+
+  const commitUnderstanding = Effect.fn("AliceStore.commitUnderstanding")(
+    function* (
+      authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+      input: AliceMutateUnderstandingInput,
+      actor: "client" | "alice",
+      mutate: (
+        owner: AliceOwner,
+        now: string,
+      ) => Effect.Effect<
+        Omit<AliceMutateUnderstandingResult, "receipt">,
+        AliceUnderstandingError | AliceReadError
+      >,
+    ) {
+      const owner = yield* authorize;
+      const { change } = input;
+      return yield* withReceipt(
+        owner,
+        authorize,
+        "mutateUnderstanding",
+        input.commandId,
+        [
+          input.conversationId,
+          actor,
+          change.action,
+          "understandingId" in change ? [change.understandingId, change.expectedRevision] : null,
+          "sourceMessageId" in change
+            ? [change.sourceMessageId, change.text, change.scope, change.origin]
+            : null,
+          "confirm" in change,
+        ],
+        Schema.fromJsonString(AliceMutateUnderstandingResult),
+        (result) => result.understanding.revision,
+        undefined,
+        (now) => mutate(owner, now),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
 
   const createConversation = Effect.fn("AliceStore.createConversation")(
     function* (caller: AliceCaller, input: AliceCreateConversationInput, prepareRun: PrepareRun) {
@@ -622,6 +715,7 @@ const make = Effect.gen(function* () {
           input.initialMessage && messageFingerprint(input.initialMessage),
         ],
         createReceiptJson,
+        (result) => result.conversation.revision,
         prepare(owner, undefined, input.initialMessage, prepareRun),
         (now, sequence, prepared) =>
           Effect.gen(function* () {
@@ -687,6 +781,7 @@ const make = Effect.gen(function* () {
         input.commandId,
         [input.conversationId, input.expectedRevision, messageFingerprint(input)],
         appendReceiptJson,
+        (result) => result.conversation.revision,
         prepare(owner, input.conversationId, input, prepareRun),
         (now, sequence, prepared) =>
           Effect.gen(function* () {
@@ -752,6 +847,7 @@ const make = Effect.gen(function* () {
         input.commandId,
         [input.conversationId, input.runId],
         stopReceiptJson,
+        (result) => result.conversation.revision,
         undefined,
         () =>
           Effect.gen(function* () {
@@ -779,6 +875,7 @@ const make = Effect.gen(function* () {
         input.commandId,
         [input.conversationId, input.expectedRevision, input.title],
         titleReceiptJson,
+        (result) => result.conversation.revision,
         undefined,
         (now) =>
           Effect.gen(function* () {
@@ -983,28 +1080,38 @@ const make = Effect.gen(function* () {
     return yield* readEpoch(yield* resolveOwnerPrincipal(caller));
   });
 
-  const bumpScopeContextEpoch = Effect.fn("AliceStore.bumpScopeContextEpoch")(
-    function* (caller: AliceCaller) {
-      const owner = yield* resolveOwnerPrincipal(caller);
-      const now = DateTime.formatIso(yield* DateTime.now);
-      const [row] = yield* sql.withTransaction(sql<{ readonly epoch: number }>`
+  const advanceEpoch = Effect.fn("AliceStore.advanceEpoch")(
+    function* (owner: AliceOwner, now: string) {
+      const [row] = yield* sql<{ readonly epoch: number }>`
       INSERT INTO alice_scope_states (
         environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
       ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 1, 0, ${now}, ${now})
       ON CONFLICT (environment_id, owner_scope) DO UPDATE
       SET scope_context_epoch = scope_context_epoch + 1, updated_at = max(updated_at, excluded.updated_at)
       RETURNING scope_context_epoch AS epoch
-    `);
+    `;
       if (!row) return yield* Effect.die(new Error("Alice scope epoch update returned no row."));
       return AliceScopeContextEpoch.make(row.epoch);
     },
     Effect.catchTags({ SqlError: Effect.die }),
   );
 
+  const bumpScopeContextEpoch = Effect.fn("AliceStore.bumpScopeContextEpoch")(function* (
+    caller: AliceCaller,
+  ) {
+    const owner = yield* resolveOwnerPrincipal(caller);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    return yield* sql.withTransaction(advanceEpoch(owner, now)).pipe(Effect.orDie);
+  });
+
   return AliceStore.of({
     resolveOwnerPrincipal,
     resolveRunOwner,
     checkRunEpoch,
+    readEpoch,
+    advanceEpoch,
+    readMessageEvidence,
+    commitUnderstanding,
     readConversation: Effect.fn("AliceStore.requireConversation")(
       readConversation,
       Effect.catchTags({ SqlError: Effect.die }),

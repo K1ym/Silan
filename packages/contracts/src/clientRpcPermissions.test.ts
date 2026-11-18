@@ -9,7 +9,9 @@ it.each([
   WS_METHODS.aliceAppendUserMessage,
   WS_METHODS.aliceStopRun,
   WS_METHODS.aliceSetConversationTitle,
+  WS_METHODS.aliceListUnderstanding,
+  WS_METHODS.aliceMutateUnderstanding,
   WS_METHODS.aliceSubscribeRuns,
-])("guards Alice mutation %s with owner client scopes", (method) => {
+])("guards Alice RPC %s with owner client scopes", (method) => {
   expect(clientRpcRequiredScopes(method, undefined)).toEqual(ALICE_OWNER_CLIENT_SCOPES);
 });

@@ -27,6 +27,13 @@ import {
 } from "../baseSchemas.ts";
 import {
   AliceConversation,
+  AliceExperience,
+  AliceScopeContextEpoch,
+  AliceUnderstanding,
+  AliceUnderstandingId,
+  AliceUnderstandingOrigin,
+  AliceUnderstandingScope,
+  AliceUnderstandingText,
   AliceConversationId,
   AliceConversationMessage,
   AliceConversationTitle,
@@ -49,6 +56,8 @@ export const ALICE_WS_METHODS = {
   aliceGetConversation: "alice.getConversation",
   aliceListConversations: "alice.listConversations",
   aliceListMessages: "alice.listMessages",
+  aliceListUnderstanding: "alice.listUnderstanding",
+  aliceMutateUnderstanding: "alice.mutateUnderstanding",
   aliceSubscribe: "alice.subscribe",
   aliceSubscribeRuns: "alice.subscribeRuns",
 } as const;
@@ -243,6 +252,7 @@ export const AliceOperation = Schema.Literals([
   "appendUserMessage",
   "stopRun",
   "setConversationTitle",
+  "mutateUnderstanding",
 ]);
 export type AliceOperation = typeof AliceOperation.Type;
 
@@ -255,6 +265,61 @@ const AliceReceipt = Schema.Struct({
   committedAt: IsoDateTime,
   revision: AliceRevision,
 });
+
+const understandingFields = {
+  sourceMessageId: AliceMessageId,
+  text: AliceUnderstandingText,
+  scope: AliceUnderstandingScope,
+  origin: AliceUnderstandingOrigin,
+};
+const understandingTarget = {
+  understandingId: AliceUnderstandingId,
+  expectedRevision: AliceRevision,
+};
+
+export const AliceUnderstandingChange = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("record"), ...understandingFields }),
+  Schema.Struct({
+    action: Schema.Literal("revise"),
+    ...understandingTarget,
+    ...understandingFields,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("revise"),
+    confirm: Schema.Literal(true),
+    ...understandingTarget,
+  }),
+  Schema.Struct({ action: Schema.Literal("retract"), ...understandingTarget }),
+]);
+export type AliceUnderstandingChange = typeof AliceUnderstandingChange.Type;
+
+export const AliceMutateUnderstandingInput = Schema.Struct({
+  conversationId: AliceConversationId,
+  commandId: AliceCommandId,
+  change: AliceUnderstandingChange,
+});
+export type AliceMutateUnderstandingInput = typeof AliceMutateUnderstandingInput.Type;
+
+export const AliceMutateUnderstandingResult = Schema.Struct({
+  understanding: AliceUnderstanding,
+  receipt: AliceReceipt,
+  scopeContextEpoch: AliceScopeContextEpoch,
+});
+export type AliceMutateUnderstandingResult = typeof AliceMutateUnderstandingResult.Type;
+
+export const AliceListUnderstandingInput = Schema.Struct({
+  conversationId: AliceConversationId,
+  before: Schema.optionalKey(PositiveInt),
+});
+export type AliceListUnderstandingInput = typeof AliceListUnderstandingInput.Type;
+
+export const AliceListUnderstandingResult = Schema.Struct({
+  entries: Schema.Array(
+    Schema.Struct({ understanding: AliceUnderstanding, experience: AliceExperience }),
+  ),
+  nextCursor: Schema.NullOr(PositiveInt),
+});
+export type AliceListUnderstandingResult = typeof AliceListUnderstandingResult.Type;
 
 const mutationResultFields = {
   conversation: AliceConversation,
@@ -354,6 +419,7 @@ export type AliceGetConversationResult = typeof AliceGetConversationResult.Type;
 
 export const AliceSubscribeInput = Schema.Struct({
   afterSequence: Schema.optionalKey(NonNegativeInt),
+  includeUnderstanding: Schema.optionalKey(Schema.Boolean),
 });
 export type AliceSubscribeInput = typeof AliceSubscribeInput.Type;
 
@@ -365,6 +431,10 @@ const streamPosition = {
 };
 
 export const AliceStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("understandingChanged"),
+    ...streamPosition,
+  }),
   Schema.Struct({
     type: Schema.Literal("snapshot"),
     ...streamPosition,
@@ -467,6 +537,18 @@ export const AliceReadError = Schema.Union([
   AliceValidationError,
 ]);
 export type AliceReadError = typeof AliceReadError.Type;
+
+export class AliceUnderstandingError extends Schema.TaggedError<AliceUnderstandingError>()(
+  "AliceUnderstandingError",
+  { reason: Schema.Literals(["sourceNotFound", "notFound", "revisionConflict", "invalidChange"]) },
+) {}
+
+export const AliceUnderstandingMutationError = Schema.Union([
+  ...AliceReadError.members,
+  AliceUnderstandingError,
+  AliceCommandConflictError,
+]);
+export type AliceUnderstandingMutationError = typeof AliceUnderstandingMutationError.Type;
 
 export const AliceMutationError = Schema.Union([
   ...AliceReadError.members,

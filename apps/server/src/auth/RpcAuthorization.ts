@@ -43,6 +43,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.aliceGetConversation]: AuthOrchestrationReadScope,
   [WS_METHODS.aliceListConversations]: AuthOrchestrationReadScope,
   [WS_METHODS.aliceListMessages]: AuthOrchestrationReadScope,
+  [WS_METHODS.aliceListUnderstanding]: AuthOrchestrationReadScope,
   [WS_METHODS.aliceSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.aliceSubscribeRuns]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,

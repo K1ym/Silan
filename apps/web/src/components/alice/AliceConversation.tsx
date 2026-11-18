@@ -19,7 +19,7 @@ import { ALICE_MATERIAL_MAX_COUNT } from "@t3tools/contracts/alice/protocol";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
-import { Code2Icon, HistoryIcon, PlusIcon } from "lucide-react";
+import { BookOpenIcon, Code2Icon, HistoryIcon, PlusIcon } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 
 import { openCommandPalette } from "../../commandPaletteBus";
@@ -49,6 +49,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { readAliceTextAttachment, type AliceSearch } from "./AliceConversation.logic";
+import { UnderstandingPanel } from "./UnderstandingPanel";
 
 const selectionAtom = Atom.family((environmentId: EnvironmentId | undefined) =>
   Atom.make((get) => {
@@ -68,6 +69,7 @@ type EnvironmentSelection = Extract<Selection, { environmentId: EnvironmentId | 
 const emptyRunStream = Atom.make(null);
 const notBusy = Atom.make(false);
 const noRun = Atom.make(undefined);
+const noUnderstanding = Atom.make(false);
 
 const emptyMessages: ReadonlyArray<AliceConversationMessage> = [];
 
@@ -109,6 +111,10 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
     });
 
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [understandingOpen, setUnderstandingOpen] = useState(false);
+  const canViewUnderstanding = useAtomValue(
+    id === null ? noUnderstanding : alice.understandingCapability(id),
+  );
   return (
     <SidebarInset
       {...workspaceAreaProps("home", 1, "Alice")}
@@ -154,6 +160,17 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
         </div>
         {id !== null && selection.status === "ready" ? (
           <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
+            {canViewUnderstanding && search.conversationId ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt("Current understanding")}
+                title={gt("Current understanding")}
+                onClick={() => setUnderstandingOpen(true)}
+              >
+                <BookOpenIcon />
+              </Button>
+            ) : null}
             <Button
               size="icon-sm"
               variant="ghost"
@@ -186,6 +203,9 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
           select={select}
           historyOpen={historyOpen}
           setHistoryOpen={setHistoryOpen}
+          understandingSupported={canViewUnderstanding}
+          understandingOpen={understandingOpen}
+          setUnderstandingOpen={setUnderstandingOpen}
         />
       )}
     </SidebarInset>
@@ -199,6 +219,9 @@ function AliceEnvironmentView({
   select,
   historyOpen,
   setHistoryOpen,
+  understandingSupported,
+  understandingOpen,
+  setUnderstandingOpen,
 }: {
   readonly selection: EnvironmentSelection;
   readonly environmentId: EnvironmentId;
@@ -206,6 +229,9 @@ function AliceEnvironmentView({
   readonly select: (id: EnvironmentId, conversationId?: AliceConversationId) => Promise<void>;
   readonly historyOpen: boolean;
   readonly setHistoryOpen: (open: boolean) => void;
+  readonly understandingSupported: boolean;
+  readonly understandingOpen: boolean;
+  readonly setUnderstandingOpen: (open: boolean) => void;
 }) {
   const gt = useGT();
   const streamAtom = alice.streamErrorAtom(environmentId);
@@ -309,6 +335,16 @@ function AliceEnvironmentView({
             pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
           />
         </div>
+      ) : null}
+      {status === "ready" && conversationId && understandingSupported ? (
+        <UnderstandingPanel
+          open={understandingOpen}
+          environmentId={environmentId}
+          conversationId={conversationId}
+          messages={active?.messages ?? emptyMessages}
+          editable={active?.conversation?.lifecycle === "active"}
+          onOpenChange={setUnderstandingOpen}
+        />
       ) : null}
       {status === "ready" ? (
         <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>

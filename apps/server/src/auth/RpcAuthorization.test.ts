@@ -46,6 +46,8 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.aliceGetConversation, AuthOrchestrationReadScope],
     [WS_METHODS.aliceListConversations, AuthOrchestrationReadScope],
     [WS_METHODS.aliceListMessages, AuthOrchestrationReadScope],
+    [WS_METHODS.aliceListUnderstanding, AuthOrchestrationReadScope],
+    [WS_METHODS.aliceMutateUnderstanding, AuthOrchestrationOperateScope],
     [WS_METHODS.aliceSubscribe, AuthOrchestrationReadScope],
     [WS_METHODS.aliceSubscribeRuns, AuthOrchestrationReadScope],
   ])("requires the expected scope for %s", (method, scope) => {

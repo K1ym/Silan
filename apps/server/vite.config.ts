@@ -1,4 +1,6 @@
 import "vite-plus/test/config";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- embed the Markdown defaults in both bundled entry points.
+import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
@@ -145,6 +147,12 @@ export default mergeConfig(
         js: "#!/usr/bin/env node\n",
       },
       define: {
+        __ALICE_SYSTEM_PROMPT__: JSON.stringify(
+          NodeFS.readFileSync(new URL("./prompts/alice/system.md", import.meta.url), "utf8"),
+        ),
+        __ALICE_COMPACTION_PROMPT__: JSON.stringify(
+          NodeFS.readFileSync(new URL("./prompts/alice/compaction.md", import.meta.url), "utf8"),
+        ),
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
         __T3CODE_BUILD_RELAY_URL__: JSON.stringify(repoEnv.T3CODE_RELAY_URL?.trim() ?? ""),

@@ -90,3 +90,58 @@ export const AliceConversationMessage = Schema.Struct({
   clientMetadata: Schema.optionalKey(AliceMessageClientMetadata),
 });
 export type AliceConversationMessage = typeof AliceConversationMessage.Type;
+
+export const AliceExperienceId = AliceId.pipe(Schema.brand("AliceExperienceId"));
+export type AliceExperienceId = typeof AliceExperienceId.Type;
+export const AliceUnderstandingId = AliceId.pipe(Schema.brand("AliceUnderstandingId"));
+export type AliceUnderstandingId = typeof AliceUnderstandingId.Type;
+
+export const AliceUnderstandingScope = Schema.Literals(["conversation", "owner"]);
+export type AliceUnderstandingScope = typeof AliceUnderstandingScope.Type;
+export const AliceUnderstandingOrigin = Schema.Literals([
+  "userStated",
+  "aliceInferred",
+  "thirdPartyClaim",
+]);
+export const AliceUnderstandingText = TrimmedNonEmptyString.check(
+  wellFormedUnicode,
+  Schema.isMaxLength(400),
+);
+
+export const AliceExperienceRef = Schema.Struct({
+  experienceId: AliceExperienceId,
+  experienceRevision: AliceRevision,
+});
+export type AliceExperienceRef = typeof AliceExperienceRef.Type;
+
+export const AliceExperience = Schema.Struct({
+  ...aliceRecordFields,
+  id: AliceExperienceId,
+  kind: Schema.Literal("userMessage"),
+  conversationId: AliceConversationId,
+  messageId: AliceMessageId,
+  messageRevision: AliceRevision,
+  authorPrincipalId: AlicePrincipalId,
+  occurredAt: IsoDateTime,
+  excerpt: Schema.String,
+});
+export type AliceExperience = typeof AliceExperience.Type;
+
+export const AliceUnderstanding = Schema.Struct({
+  id: AliceUnderstandingId,
+  environmentId: EnvironmentId,
+  ownerScope: AliceScopeId,
+  conversationId: AliceConversationId,
+  authorPrincipalId: AlicePrincipalId,
+  revision: AliceRevision,
+  text: AliceUnderstandingText,
+  scope: AliceUnderstandingScope,
+  origin: AliceUnderstandingOrigin,
+  status: Schema.Literals(["active", "candidate", "superseded", "retracted", "paused"]),
+  confirmed: Schema.Boolean,
+  source: AliceExperienceRef,
+  supersededBy: Schema.NullOr(AliceUnderstandingId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type AliceUnderstanding = typeof AliceUnderstanding.Type;

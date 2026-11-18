@@ -1,9 +1,14 @@
-import { AliceMessageId } from "@t3tools/contracts/alice/domain";
+import { defaultAlicePrompts } from "./AlicePrompts.ts";
+import {
+  AliceExperienceId,
+  AliceMessageId,
+  AliceRevision,
+  AliceUnderstandingId,
+} from "@t3tools/contracts/alice/domain";
 import { expect, it } from "vite-plus/test";
 
 import {
   aliceBaseBudget,
-  ALICE_SYSTEM_PREFIX,
   compileAliceContext,
   estimateAliceExchange,
   estimateAliceInput,
@@ -19,7 +24,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     text: "reply",
   });
   const older = turn(1, 2_100);
-  const recent = turn(2, 1_400);
+  const recent = turn(2, 1_000);
   const first = compileAliceContext({
     input: "What did we decide?",
     materials: [],
@@ -29,7 +34,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     exchange: [],
   });
   expect(first?.compact).toBe(true);
-  expect(first?.messages[0]).toBe(ALICE_SYSTEM_PREFIX);
+  expect(first?.messages[0]).toBe(defaultAlicePrompts.system);
   expect(first?.estimatedInput).toBeGreaterThan(aliceBaseBudget() * 0.75);
   const summary = planAliceSummary(undefined, [older]);
   const anchors = summary?.anchors(
@@ -61,6 +66,31 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   expect(next?.messages[0]).toBe(first?.messages[0]);
   expect(next?.messages.at(1)).not.toEqual(first?.messages.at(1));
   expect(next?.messages.slice(-2)).toEqual(exchange);
+  const withRecall = compileAliceContext({
+    input: "What about the material?",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+    recalled: [
+      {
+        id: AliceUnderstandingId.make("memory"),
+        revision: AliceRevision.make(1),
+        scope: "owner",
+        origin: "userStated",
+        confirmed: false,
+        source: {
+          experienceId: AliceExperienceId.make("source"),
+          experienceRevision: AliceRevision.make(1),
+        },
+        text: "Prefer the east hall",
+      },
+    ],
+  });
+  expect(withRecall?.messages[0]).toBe(first?.messages[0]);
+  expect(withRecall?.messages[1]?.content).toContain("Prefer the east hall");
+  expect(withRecall?.messages.at(-1)?.content).toBe("What about the material?");
   expect(
     estimateAliceInput(next?.messages ?? []) - estimateAliceExchange(exchange),
   ).toBeLessThanOrEqual(aliceBaseBudget() * 0.5);

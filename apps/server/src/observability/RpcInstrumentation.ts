@@ -19,6 +19,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.aliceGetConversation]: "alice",
   [WS_METHODS.aliceListConversations]: "alice",
   [WS_METHODS.aliceListMessages]: "alice",
+  [WS_METHODS.aliceListUnderstanding]: "alice",
+  [WS_METHODS.aliceMutateUnderstanding]: "alice",
   [WS_METHODS.aliceSubscribe]: "alice",
   [WS_METHODS.aliceSubscribeRuns]: "alice",
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: "orchestrationV2",

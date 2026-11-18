@@ -106,6 +106,7 @@ interface AliceDetail {
 export interface AliceState {
   readonly afterSequence: number | undefined;
   readonly generation: number;
+  readonly understandingSequence: number | undefined;
   readonly conversations: ReadonlyArray<AliceConversation>;
   readonly conversationCursor: AliceListConversationsResult["nextCursor"] | undefined;
   readonly details: ReadonlyMap<AliceConversationId, AliceDetail>;
@@ -114,6 +115,7 @@ export interface AliceState {
 export const emptyAliceState: AliceState = {
   afterSequence: undefined,
   generation: 0,
+  understandingSequence: undefined,
   conversations: [],
   conversationCursor: undefined,
   details: new Map(),
@@ -246,6 +248,9 @@ export function applyAliceEvent(
   if (state.afterSequence !== undefined && event.sequence <= state.afterSequence) return state;
   // The server's bounded subscriber can drop events if the reader falls behind.
   const next = event.sequence === (state.afterSequence ?? -1) + 1 ? state : reset();
+  if (event.type === "understandingChanged") {
+    return { ...next, afterSequence: event.sequence, understandingSequence: event.sequence };
+  }
   const updated = applyAliceMutation(next, {
     conversation: event.conversation,
     ...(event.type !== "conversationUpdated" && event.message ? { message: event.message } : {}),

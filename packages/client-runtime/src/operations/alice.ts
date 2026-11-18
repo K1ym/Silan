@@ -216,6 +216,9 @@ export function createAliceOperations<R, E>(
   const runCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.aliceRuns !== undefined),
   );
+  const understandingCapability = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => get(options.configAtom(id))?.aliceUnderstanding === true),
+  );
   const sessions = createEnvironmentSessionAtoms(runtime);
   function update(
     registry: AtomRegistry.AtomRegistry,
@@ -257,6 +260,12 @@ export function createAliceOperations<R, E>(
     execute: (input, _registry, id) =>
       requestAlice(id, WS_METHODS.aliceSetConversationTitle, input),
     onSuccess: onMutation,
+  });
+
+  const mutateUnderstanding = createEnvironmentRpcCommand(runtime, {
+    label: "alice-mutate-understanding",
+    tag: WS_METHODS.aliceMutateUnderstanding,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceMutateUnderstanding, input),
   });
 
   const stopRun = createEnvironmentRpcCommand(runtime, {
@@ -329,7 +338,12 @@ export function createAliceOperations<R, E>(
           () =>
             Effect.sync(() => {
               const afterSequence = get.registry.get(stateAtom(id)).afterSequence;
-              return afterSequence === undefined ? {} : { afterSequence };
+              return {
+                ...(get.registry.get(understandingCapability(id))
+                  ? { includeUnderstanding: true }
+                  : {}),
+                ...(afterSequence === undefined ? {} : { afterSequence }),
+              };
             }),
           {
             whenSession: (session) =>
@@ -468,6 +482,29 @@ export function createAliceOperations<R, E>(
     });
   });
 
+  const understandingSequence = Atom.family((id: EnvironmentId) =>
+    Atom.map(stateAtom(id), (state) => state.understandingSequence),
+  );
+  const understandingFamily = Atom.family((key: string) => {
+    const [id, conversationId, before] = JSON.parse(key) as [
+      EnvironmentId,
+      AliceConversationId,
+      number | null,
+    ];
+    return runtime.atom((get) => {
+      get(generationAtom(id));
+      get(understandingSequence(id));
+      if (!get(understandingCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runInEnvironment(
+        id,
+        requestAlice(id, WS_METHODS.aliceListUnderstanding, {
+          conversationId,
+          ...(before === null ? {} : { before }),
+        }),
+      );
+    });
+  });
+
   const loadMoreConversations = createEnvironmentCommand(runtime, {
     label: "alice-load-more-conversations",
     execute: (_input: undefined, registry, id) =>
@@ -534,6 +571,13 @@ export function createAliceOperations<R, E>(
     listAtom,
     detailAtom: (id: EnvironmentId, conversationId: AliceConversationId) =>
       detailsFamily(conversationKey(id, conversationId)),
+    understandingCapability,
+    understandingAtom: (
+      id: EnvironmentId,
+      conversationId: AliceConversationId,
+      before: number | null,
+    ) => understandingFamily(JSON.stringify([id, conversationId, before])),
+    mutateUnderstanding,
     createConversation,
     appendUserMessage,
     setConversationTitle,

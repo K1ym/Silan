@@ -14,6 +14,7 @@ import {
   AliceConversationId,
   AliceMessageId,
   AliceRevision,
+  type AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
 import {
   ALICE_OWNER_CLIENT_SCOPES,
@@ -26,6 +27,7 @@ import {
   AliceListConversationsInput,
   AliceListMessagesInput,
   type AliceMutationError,
+  type AliceUnderstandingMutationError,
 } from "@t3tools/contracts/alice/protocol";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -57,6 +59,7 @@ import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
+import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceModelDriver } from "../model/AliceModelDriver.ts";
 import { AliceRuntime } from "./AliceRuntime.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
@@ -336,10 +339,24 @@ it.effect(
         { ...otherOwner, subject: `${MCP_APPROVAL_SUBJECT_PREFIX}auto` },
       ];
       for (const caller of restrictedCallers) {
-        const requests: ReadonlyArray<Effect.Effect<unknown, AliceMutationError>> = [
+        const requests: ReadonlyArray<
+          Effect.Effect<unknown, AliceMutationError | AliceUnderstandingMutationError>
+        > = [
           service.getConversation(caller, { conversationId: createInput.conversationId }),
           service.listConversations(caller, {}),
           service.listMessages(caller, { conversationId: createInput.conversationId }),
+          service.listUnderstanding(caller, { conversationId: createInput.conversationId }),
+          service.mutateUnderstanding(caller, {
+            conversationId: createInput.conversationId,
+            commandId: CommandId.make("restricted write"),
+            change: {
+              action: "record",
+              origin: "userStated",
+              scope: "owner",
+              sourceMessageId: AliceMessageId.make("unknown"),
+              text: "Restricted",
+            },
+          }),
           service.subscribe(caller).pipe(Stream.take(1), Stream.runCollect),
           service
             .subscribeRuns(caller, { conversationId: createInput.conversationId })
@@ -479,7 +496,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 101);
+      assert.equal(BUILD_MIGRATION_HEAD, 102);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -581,8 +598,8 @@ it.effect(
         });
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 101,
-        name: "AliceRunSequences",
+        id: 102,
+        name: "AliceExperiencesAndUnderstanding",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -1114,6 +1131,220 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect(
+  "records scoped evidence, supersedes interpretations, and retracts recall atomically",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const index = yield* AliceMemoryIndex;
+      yield* registerOwner();
+      const first = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: {
+          content: "Lavender tea for this conversation. I prefer the window seat.",
+        },
+      });
+      const second = yield* service.createConversation(owner, {
+        commandId: CommandId.make("second conversation"),
+        initialMessage: { content: "I changed my mind. I prefer the aisle seat." },
+      });
+      assert.ok(first.message);
+      assert.ok(second.message);
+      const firstScope = { ...first.conversation, conversationId: first.conversation.id };
+      const secondScope = { ...second.conversation, conversationId: second.conversation.id };
+      const record = {
+        conversationId: firstScope.conversationId,
+        commandId: CommandId.make("record preference"),
+        change: {
+          action: "record",
+          origin: "userStated",
+          scope: "owner",
+          sourceMessageId: first.message.id,
+          text: "Prefers the window seat",
+        },
+      } as const;
+      const initial = yield* service.mutateUnderstanding(owner, record);
+      assert.deepEqual(yield* service.mutateUnderstanding(owner, record), initial);
+      for (const includeUnderstanding of [true, false]) {
+        const events = yield* service
+          .subscribe(owner, { afterSequence: 2, includeUnderstanding })
+          .pipe(Stream.take(2), Stream.runCollect);
+        const change = events[1];
+        assert.equal(change?.sequence, 3);
+        assert.equal(change?.type, includeUnderstanding ? "understandingChanged" : "snapshot");
+        if (change?.type === "snapshot") assert.isTrue(change.reset);
+      }
+      assert.equal((yield* index.retrieve(secondScope, "window"))[0]?.id, initial.understanding.id);
+
+      const local = yield* service.mutateUnderstanding(owner, {
+        ...record,
+        commandId: CommandId.make("local preference"),
+        change: { ...record.change, scope: "conversation", text: "Lavender tea" },
+      });
+      assert.equal((yield* index.retrieve(firstScope, "lavender"))[0]?.id, local.understanding.id);
+      assert.deepEqual(yield* index.retrieve(secondScope, "lavender"), []);
+      const candidate = yield* service.mutateUnderstanding(owner, {
+        ...record,
+        commandId: CommandId.make("inferred preference"),
+        change: { ...record.change, origin: "aliceInferred", text: "Prefers silence" },
+      });
+      assert.equal(candidate.understanding.status, "candidate");
+      assert.deepEqual(yield* index.retrieve(firstScope, "silence"), []);
+      const listed = yield* service.listUnderstanding(owner, secondScope);
+      const original = listed.entries.find(
+        ({ understanding }) => understanding.id === initial.understanding.id,
+      );
+      assert.ok(original);
+      assert.deepEqual(
+        [
+          original.experience.messageId,
+          original.experience.messageRevision,
+          original.experience.authorPrincipalId,
+          original.experience.occurredAt,
+          original.experience.excerpt,
+        ],
+        [
+          first.message.id,
+          first.message.revision,
+          first.message.authorPrincipalId,
+          first.message.createdAt,
+          first.message.content,
+        ],
+      );
+
+      const revise = {
+        conversationId: secondScope.conversationId,
+        commandId: CommandId.make("revise preference"),
+        change: {
+          ...record.change,
+          action: "revise",
+          understandingId: initial.understanding.id,
+          expectedRevision: initial.understanding.revision,
+          sourceMessageId: second.message.id,
+          text: "Prefers the aisle seat",
+        },
+      } as const;
+      const revised = yield* service.mutateUnderstanding(owner, revise);
+      assert.equal(revised.scopeContextEpoch, 1);
+      const after = yield* service.listUnderstanding(owner, firstScope);
+      const old = after.entries.find(
+        ({ understanding }) => understanding.id === initial.understanding.id,
+      );
+      assert.equal(old?.understanding.status, "superseded");
+      assert.equal(old?.understanding.supersededBy, revised.understanding.id);
+      assert.deepEqual(old?.experience, original.experience);
+      assert.deepEqual(yield* index.retrieve(firstScope, "window"), []);
+      assert.equal((yield* index.retrieve(firstScope, "aisle"))[0]?.id, revised.understanding.id);
+
+      const retract = {
+        conversationId: firstScope.conversationId,
+        commandId: CommandId.make("retract preference"),
+        change: {
+          action: "retract",
+          understandingId: revised.understanding.id,
+          expectedRevision: initial.understanding.revision,
+        },
+      } as const;
+      const conflict = yield* service.mutateUnderstanding(owner, retract).pipe(Effect.flip);
+      assert.equal(conflict._tag, "AliceUnderstandingError");
+      if (conflict._tag === "AliceUnderstandingError")
+        assert.equal(conflict.reason, "revisionConflict");
+      const retracted = yield* service.mutateUnderstanding(owner, {
+        ...retract,
+        change: { ...retract.change, expectedRevision: revised.understanding.revision },
+      });
+      assert.equal(retracted.scopeContextEpoch, 2);
+      assert.equal(retracted.understanding.status, "retracted");
+      assert.deepEqual(yield* index.retrieve(secondScope, "aisle"), []);
+
+      const confirmed = yield* service.mutateUnderstanding(owner, {
+        conversationId: firstScope.conversationId,
+        commandId: CommandId.make("confirm inference"),
+        change: {
+          action: "revise",
+          confirm: true,
+          understandingId: candidate.understanding.id,
+          expectedRevision: candidate.understanding.revision,
+        },
+      });
+      assert.equal(confirmed.understanding.status, "active");
+      assert.equal(confirmed.understanding.origin, "aliceInferred");
+      assert.isTrue(confirmed.understanding.confirmed);
+      assert.deepEqual(confirmed.understanding.source, candidate.understanding.source);
+    }).pipe(Effect.provide(memoryLayer)),
+);
+
+it.effect("rebuilds model context after an in-turn retraction", () => {
+  const preference = "window seat";
+  const quote = "Forget my window seat preference.";
+  let recorded: AliceUnderstanding | undefined;
+  const driver = makeAliceLayer((request) => {
+    const tool = request.messages.find(({ role }) => role === "tool");
+    if (tool) {
+      assert.include(tool.content, '"status":"retracted"');
+      assert.notInclude(request.messages[1]?.content, preference);
+      assert.isFalse(request.messages.some(({ content }) => content?.includes("Outdated draft")));
+      return reply("I removed that preference.");
+    }
+    assert.ok(recorded);
+    assert.include(request.messages[1]?.content, preference);
+    return Stream.fromIterable<AliceModelStreamEvent>([
+      started,
+      { type: "textDelta", text: "Outdated draft 🪟. " },
+      {
+        type: "toolCallCompleted",
+        index: 0,
+        toolCallId: "retract",
+        toolName: "changeUnderstanding",
+        arguments: {
+          action: "retract",
+          quote,
+          understandingId: recorded.id,
+          expectedRevision: recorded.revision,
+        },
+      },
+      { type: "completed", finishReason: "tool_calls" },
+    ]);
+  });
+  return Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    const runs = yield* AliceRunStore;
+    yield* registerOwner();
+    const first = yield* service.createConversation(owner, {
+      ...createInput,
+      initialMessage: { content: "I prefer a window seat." },
+    });
+    assert.ok(first.message);
+    recorded = (yield* service.mutateUnderstanding(owner, {
+      conversationId: first.conversation.id,
+      commandId: CommandId.make("record seat"),
+      change: {
+        action: "record",
+        text: preference,
+        origin: "userStated",
+        scope: "owner",
+        sourceMessageId: first.message.id,
+      },
+    })).understanding;
+    const next = yield* service.createConversation(owner, {
+      commandId: CommandId.make("forget seat"),
+      initialMessage: { content: quote, runRequest: { materials: [] } },
+    });
+    assert.ok(next.runId);
+    assert.ok(next.message);
+    yield* runtime.drain("foreground");
+    const run = yield* runs.get(next.runId);
+    assert.equal(run?.status, "completed");
+    assert.equal(run?.epoch, 1);
+    const scope = { ...next.conversation, conversationId: next.conversation.id };
+    assert.equal(
+      (yield* runs.contextOutputs(scope, 1, [next.message.id])).get(next.message.id)?.text,
+      "I removed that preference.",
+    );
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
+
 it.effect.each(["timeout", "epoch"] as const)(
   "keeps foreground progress independent of summary work under %s",
   (scenario) =>
@@ -1155,6 +1386,20 @@ it.effect.each(["timeout", "epoch"] as const)(
         });
         assert.ok(first.message);
         const scope = { ...first.conversation, conversationId: first.conversation.id };
+        const recorded =
+          scenario === "epoch"
+            ? yield* service.mutateUnderstanding(owner, {
+                conversationId: scope.conversationId,
+                commandId: CommandId.make("record meeting"),
+                change: {
+                  action: "record",
+                  origin: "userStated",
+                  scope: "conversation",
+                  text: first.message.content,
+                  sourceMessageId: first.message.id,
+                },
+              })
+            : undefined;
         const checkpoint = {
           through: 1,
           anchors: [
@@ -1181,7 +1426,7 @@ it.effect.each(["timeout", "epoch"] as const)(
           ...appendInput,
           expectedRevision: second.conversation.revision,
           commandId: CommandId.make("east hall correction"),
-          content: "B".repeat(2_500) + correction,
+          content: "B".repeat(1_850) + correction,
         });
         const generate = (revision: AliceRevision, command: string) =>
           service.appendUserMessage(owner, {
@@ -1200,7 +1445,17 @@ it.effect.each(["timeout", "epoch"] as const)(
 
         if (scenario === "timeout") yield* TestClock.adjust("15 seconds");
         else {
-          yield* store.bumpScopeContextEpoch(owner);
+          assert.ok(recorded);
+          const retracted = yield* service.mutateUnderstanding(owner, {
+            conversationId: scope.conversationId,
+            commandId: CommandId.make("retract meeting"),
+            change: {
+              action: "retract",
+              understandingId: recorded.understanding.id,
+              expectedRevision: recorded.understanding.revision,
+            },
+          });
+          assert.equal(retracted.scopeContextEpoch, 1);
           yield* Deferred.succeed(finishSummary, undefined);
         }
         assert.isTrue(yield* Fiber.join(summarizing));
@@ -1384,7 +1639,7 @@ it.effect.each(["nearLimit", "continuation", "rounds", "results", "materialRead"
               scenario === "nearLimit"
                 ? "q".repeat(6_200)
                 : scenario === "continuation"
-                  ? "q".repeat(3_000)
+                  ? "q".repeat(2_750)
                   : "Inspect the material.",
             runRequest: { materials: [{ name: "material.txt", text: "M".repeat(512) }] },
           })

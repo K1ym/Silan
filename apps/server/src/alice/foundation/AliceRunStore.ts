@@ -271,6 +271,20 @@ const make = Effect.gen(function* () {
     return row !== undefined;
   });
 
+  const advanceContextEpoch = Effect.fn("AliceRunStore.advanceContextEpoch")(function* (
+    run: AliceRunScope & { readonly id: AliceRunId },
+    lease: string,
+    epoch: number,
+  ) {
+    const rows = yield* sql`
+      UPDATE alice_runs
+      SET scope_context_epoch = ${epoch}, context_text_offset = length(CAST(text AS BLOB))
+      WHERE ${scoped(run)} AND run_id = ${run.id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id
+    `;
+    return rows.length === 1;
+  });
+
   const recordInterruptions = Effect.fn("AliceRunStore.recordInterruptions")(function* (
     rows: ReadonlyArray<RunRow>,
   ) {
@@ -418,10 +432,10 @@ const make = Effect.gen(function* () {
       readonly text: string;
       readonly status: AliceRunStatus;
     }>`
-      SELECT input_message_id AS messageId, text, status FROM alice_runs
+      SELECT input_message_id AS messageId, CAST(substr(CAST(text AS BLOB), context_text_offset + 1) AS TEXT) AS text, status FROM alice_runs
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
         AND conversation_id = ${scope.conversationId} AND scope_context_epoch = ${epoch}
-        AND status IN ('completed', 'interrupted') AND text != '' AND input_message_id IN ${sql.in(messageIds)}
+        AND status IN ('completed', 'interrupted') AND length(CAST(text AS BLOB)) > context_text_offset AND input_message_id IN ${sql.in(messageIds)}
     `;
     return new Map(
       rows.map(({ messageId, text, status }) => [
@@ -489,6 +503,7 @@ const make = Effect.gen(function* () {
     append,
     settle,
     isRunning,
+    advanceContextEpoch,
     stop,
     recover,
     position,

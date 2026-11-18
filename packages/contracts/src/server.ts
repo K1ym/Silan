@@ -691,6 +691,7 @@ export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 export const ServerConfig = Schema.Struct({
   aliceConversations: Schema.optionalKey(Schema.Boolean),
   aliceRuns: Schema.optionalKey(Schema.Struct({ modelConfigured: Schema.Boolean })),
+  aliceUnderstanding: Schema.optionalKey(Schema.Literal(true)),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,

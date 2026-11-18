@@ -27,6 +27,9 @@ import {
   SUMMARY_OUTPUT_TOKENS,
   SUMMARY_SOURCE_LIMIT,
 } from "../context/AliceContext.ts";
+import { AlicePrompts } from "../context/AlicePrompts.ts";
+import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
+import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
 import { AliceOutbox, type AliceChannel, type AliceJob } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore, type AliceModelBinding } from "../foundation/AliceRunStore.ts";
 import { AliceStore } from "../foundation/AliceStore.ts";
@@ -44,6 +47,9 @@ const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObjec
 
 const make = Effect.gen(function* () {
   const outbox = yield* AliceOutbox;
+  const prompts = yield* AlicePrompts;
+  const memoryIndex = yield* AliceMemoryIndex;
+  const understanding = yield* AliceUnderstandingStore;
   const runs = yield* AliceRunStore;
   const store = yield* AliceStore;
   const model = yield* AliceModelDriver;
@@ -156,9 +162,8 @@ const make = Effect.gen(function* () {
     return { text, calls };
   });
 
-  const foreground = Effect.fn("AliceRuntime.foreground")(function* (job: AliceJob, run: Run) {
-    const signal = yield* control.signal(run.id);
-    const basis = yield* outbox.transaction(
+  const loadBasis = Effect.fn("AliceRuntime.loadBasis")((job: AliceJob, run: Run) =>
+    outbox.transaction(
       Effect.gen(function* () {
         yield* fenceRunning(job, run);
         const runInput = yield* store.readRunInput(run, run.inputMessageId);
@@ -173,27 +178,38 @@ const make = Effect.gen(function* () {
         const materials = (yield* runs.materials(run.id)).map(materialMetadata);
         return { checkpoint, recent, materials, input: runInput.input };
       }),
-    );
+    ),
+  );
+
+  const foreground = Effect.fn("AliceRuntime.foreground")(function* (job: AliceJob, initial: Run) {
+    let epoch = initial.epoch;
+    const signal = yield* control.signal(initial.id);
+    let basis = yield* loadBasis(job, initial);
     let outputBytes = 0;
+    let outputAtEpochStart = 0;
     let toolCalls = 0;
     let resultBytes = 0;
     const exchange: AliceModelMessage[] = [];
 
     for (let iteration = 0; iteration < MAX_MODEL_ROUNDS; iteration += 1) {
-      const {
-        id: conversationId,
-        title,
-        revision,
-      } = yield* outbox.transaction(
+      const run = { ...initial, epoch };
+      const { conversation, recalled } = yield* outbox.transaction(
         Effect.gen(function* () {
           const owner = yield* fenceRunning(job, run);
-          return yield* store.readConversation(owner, run.conversationId);
+          const conversation = yield* store.readConversation(owner, run.conversationId);
+          return { conversation, recalled: yield* memoryIndex.retrieve(run, basis.input) };
         }),
       );
       const contextStartedAt = yield* Clock.currentTimeMillis;
       const context = compileAliceContext({
         ...basis,
-        conversation: { conversationId, title, revision },
+        conversation: {
+          conversationId: conversation.id,
+          title: conversation.title,
+          revision: conversation.revision,
+        },
+        system: prompts.system,
+        recalled,
         tools: ALICE_TOOLS,
         exchange,
         ...(run.binding.contextWindowTokens === undefined
@@ -253,7 +269,8 @@ const make = Effect.gen(function* () {
         }),
       );
       if (result.calls.length === 0) {
-        if (outputBytes === 0) return yield* Effect.fail("invalidResponse" as const);
+        if (outputBytes === outputAtEpochStart)
+          return yield* Effect.fail("invalidResponse" as const);
         return;
       }
       toolCalls += result.calls.length;
@@ -264,11 +281,34 @@ const make = Effect.gen(function* () {
       if (estimateAliceExchange(exchange) > ALICE_EXCHANGE_BUDGET)
         return yield* Effect.fail("budgetExceeded" as const);
       for (const call of result.calls) {
+        let nextEpoch = run.epoch;
+        const commandId = CommandId.make(`alice:${run.id}:${iteration}:${call.index}`);
         const response = yield* executeAliceTool(call, {
+          understandingEvidence: { id: run.inputMessageId, text: basis.input },
+          listUnderstanding: (before) =>
+            outbox
+              .transaction(
+                Effect.gen(function* () {
+                  const owner = yield* control.fenceRunning(job, run);
+                  return yield* understanding.listForRun(owner, {
+                    conversationId: run.conversationId,
+                    ...(before === undefined ? {} : { before }),
+                  });
+                }),
+              )
+              .pipe(Effect.catchTags({ SqlError: Effect.die })),
+          changeUnderstanding: (change) =>
+            service.mutateRunUnderstanding(job, run, { commandId, change }).pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);
+                }),
+              ),
+            ),
           setConversationTitle: (input) =>
             service.setRunConversationTitle(job, run, {
               ...input,
-              commandId: CommandId.make(`alice:${run.id}:${iteration}:${call.index}`),
+              commandId,
             }),
           loadMaterial: (id) =>
             outbox
@@ -289,6 +329,14 @@ const make = Effect.gen(function* () {
         resultBytes += bytes(response.content);
         if (resultBytes > ALICE_TOOL_RESULT_BUDGET)
           return yield* Effect.fail("budgetExceeded" as const);
+        if (nextEpoch !== run.epoch) {
+          epoch = nextEpoch;
+          outputAtEpochStart = outputBytes;
+          basis = yield* loadBasis(job, { ...initial, epoch });
+          exchange.length = 0;
+          exchange.push({ role: "assistant", content: null, toolCalls: [call] }, response);
+          break;
+        }
         exchange.push(response);
         if (estimateAliceExchange(exchange) > ALICE_EXCHANGE_BUDGET)
           return yield* Effect.fail("budgetExceeded" as const);
@@ -311,7 +359,12 @@ const make = Effect.gen(function* () {
           oldest: true,
           epoch: run.epoch,
         });
-        return planAliceSummary(checkpoint, candidates, run.binding.contextWindowTokens);
+        return planAliceSummary(
+          checkpoint,
+          candidates,
+          run.binding.contextWindowTokens,
+          prompts.compaction,
+        );
       }),
     );
     if (!plan) return;
@@ -357,7 +410,9 @@ const make = Effect.gen(function* () {
     yield* outbox.transaction(
       Effect.gen(function* () {
         if (!(yield* outbox.owns(job))) return;
-        const authorized = yield* fence(job, run).pipe(Effect.isSuccess);
+        const current = yield* runs.get(run.id);
+        const authorized =
+          current !== undefined && (yield* fence(job, current).pipe(Effect.isSuccess));
         yield* runs.settle(
           run.id,
           job.lease,
