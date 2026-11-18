@@ -1605,7 +1605,7 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
   }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
 });
 
-it.effect("ranks only active in-scope memories and restores paused recall", () =>
+it.effect("ranks active in-scope memories and restores paused memory recall", () =>
   Effect.gen(function* () {
     const service = yield* AliceService.AliceService;
     const memory = yield* AliceMemoryStore;
@@ -1646,13 +1646,13 @@ it.effect("ranks only active in-scope memories and restores paused recall", () =
     yield* TestClock.adjust("1 second");
     const newer = yield* record("Lantern two");
     const pauseTarget = yield* record("Stones three");
-    const changeRecall = (action: "pause" | "resume", expectedRevision: AliceRevision) =>
+    const changeRecall = (action: "pause" | "resume", target: typeof pauseTarget) =>
       service.mutateMemory(owner, {
         conversationId: scope.conversationId,
         commandId: CommandId.make(action),
-        change: { action, memoryId: pauseTarget.memoryId, expectedRevision },
+        change: { action, memoryId: target.memoryId, expectedRevision: target.revision },
       });
-    const paused = yield* changeRecall("pause", pauseTarget.revision);
+    const paused = yield* changeRecall("pause", pauseTarget);
 
     const retrieveIds = (query: string) =>
       memory
@@ -1688,8 +1688,22 @@ it.effect("ranks only active in-scope memories and restores paused recall", () =
       preferred.memoryId,
       newer.memoryId,
     ]);
-    yield* changeRecall("resume", paused.revision);
-    assert.deepEqual(yield* retrieveIds("stones"), [pauseTarget.memoryId, rare.memoryId]);
+    const revised = yield* service.mutateMemory(owner, {
+      conversationId: scope.conversationId,
+      commandId: CommandId.make("revise paused stones"),
+      change: {
+        action: "revise",
+        memoryId: paused.memoryId,
+        expectedRevision: paused.revision,
+        kind: "practical",
+        text: "Stones revised",
+      },
+    });
+    const revisedEntries = (yield* service.listMemories(owner, {})).entries;
+    assert.equal(revisedEntries.find(({ id }) => id === revised.memoryId)?.status, "paused");
+    assert.deepEqual(yield* retrieveIds("revised"), []);
+    yield* changeRecall("resume", revised);
+    assert.deepEqual(yield* retrieveIds("stones"), [revised.memoryId, rare.memoryId]);
   }).pipe(Effect.provide(memoryLayer)),
 );
 

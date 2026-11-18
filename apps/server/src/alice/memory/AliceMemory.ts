@@ -251,7 +251,12 @@ const make = Effect.gen(function* () {
                 text: change.text,
                 kind: change.kind,
                 origin,
-                status: origin === "userStated" ? "active" : "candidate",
+                status:
+                  previous?.status === "paused"
+                    ? "paused"
+                    : origin === "userStated"
+                      ? "active"
+                      : "candidate",
                 source,
                 reference: previous
                   ? fromRow(previous).reference
