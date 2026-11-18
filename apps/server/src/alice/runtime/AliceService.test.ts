@@ -904,8 +904,13 @@ it.effect.each(["timeout", "epoch"] as const)(
             },
           ],
         };
-        const source = yield* runs.recent(scope, { after: 0, before: 2, limit: 1, epoch: 0 });
-        assert.isTrue(yield* runs.saveCheckpoint(scope, 0, 0, source, checkpoint));
+        const source = yield* store.recentContextTurns(scope, {
+          after: 0,
+          before: 2,
+          limit: 1,
+          epoch: 0,
+        });
+        assert.isTrue(yield* store.saveContextCheckpoint(scope, 0, 0, source, checkpoint));
         const second = yield* service.appendUserMessage(owner, {
           ...appendInput,
           content: "A".repeat(2_900),

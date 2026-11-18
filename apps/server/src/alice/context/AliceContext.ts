@@ -40,7 +40,6 @@ export const ALICE_EXCHANGE_BUDGET = ALICE_TOOL_RESULT_BUDGET + 2_048;
 export const aliceBaseBudget = (window = ALICE_DEFAULT_WINDOW) =>
   Math.min(window, ALICE_DEFAULT_WINDOW) - ALICE_OUTPUT_TOKENS - ALICE_EXCHANGE_BUDGET;
 const ANCHOR_BUDGET = 1_400;
-const SUMMARY_INPUT_BUDGET = 5_000;
 export const SUMMARY_OUTPUT_TOKENS = 512;
 export const SUMMARY_SOURCE_LIMIT = 12;
 export const RECENT_TURN_LIMIT = 32;
@@ -207,6 +206,57 @@ function boundedAnchors(anchors: ReadonlyArray<AliceAnchor>) {
   return kept;
 }
 
+function utf8Suffix(text: string, maxBytes: number) {
+  const buffer = utf8.encode(text);
+  if (buffer.length <= maxBytes) return text;
+  let start = buffer.length - maxBytes;
+  while (start < buffer.length && ((buffer[start] ?? 0) & 0xc0) === 0x80) start += 1;
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(start));
+}
+
+function fitFirstSummaryEvidence<
+  E extends { readonly input: string; readonly reply: string | null },
+>(evidence: E, allowInputExcerpt: boolean, fits: (candidate: E) => boolean): E | undefined {
+  if (fits(evidence)) return evidence;
+  if (evidence.reply !== null && fits({ ...evidence, reply: null })) {
+    const marker = "\n[… assistant reply truncated …]";
+    let low = 0;
+    let high = bytes(evidence.reply);
+    let best: E = { ...evidence, reply: null };
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const prefix = utf8Prefix(evidence.reply, mid);
+      const candidate = {
+        ...evidence,
+        reply: prefix.length > 0 ? `${prefix}${marker}` : null,
+      };
+      if (fits(candidate)) {
+        best = candidate;
+        low = mid + 1;
+      } else high = mid - 1;
+    }
+    return best;
+  }
+  if (!allowInputExcerpt) return undefined;
+  const separator = "\n[… middle text omitted …]\n";
+  const totalBytes = bytes(evidence.input);
+  let low = 2;
+  let high = totalBytes;
+  let best: E | undefined;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const half = Math.floor(mid / 2);
+    const head = utf8Prefix(evidence.input, half);
+    const tail = utf8Suffix(evidence.input, mid - half);
+    const candidate = { ...evidence, input: `${head}${separator}${tail}`, reply: null };
+    if (fits(candidate)) {
+      if (head.length > 0 || tail.length > 0) best = candidate;
+      low = mid + 1;
+    } else high = mid - 1;
+  }
+  return best;
+}
+
 export function planAliceSummary(
   checkpoint: AliceCheckpoint | undefined,
   candidates: ReadonlyArray<AliceContextTurn>,
@@ -225,13 +275,23 @@ export function planAliceSummary(
     { role: "user", content: JSON.stringify({ previous, turns }) } as const,
   ];
   const base = aliceBaseBudget(window);
-  const summaryBudget = Math.min(SUMMARY_INPUT_BUDGET, window - SUMMARY_OUTPUT_TOKENS);
+  const summaryBudget = Math.min(ALICE_DEFAULT_WINDOW, window) - SUMMARY_OUTPUT_TOKENS;
   // Compact the oldest complete prefix, aiming to free the 75% to 50% gap and anchor space.
   const target = base * (0.75 - 0.5) + ANCHOR_BUDGET;
   let sourceSize = 0;
   for (const { ordinal, messageId, revision, input, text } of candidates) {
-    const evidence = { messageId, revision, input, reply: text };
-    if (estimateAliceInput(messages([...dialogue, evidence])) > summaryBudget) break;
+    const rawEvidence = { messageId, revision, input, reply: text };
+    const evidence =
+      dialogue.length === 0
+        ? fitFirstSummaryEvidence(
+            rawEvidence,
+            candidates.length > 1,
+            (candidate) => estimateAliceInput(messages([candidate])) <= summaryBudget,
+          )
+        : estimateAliceInput(messages([...dialogue, rawEvidence])) <= summaryBudget
+          ? rawEvidence
+          : undefined;
+    if (!evidence) break;
     const turn = { messageId, revision, input, text, ordinal };
     sources.push(turn);
     dialogue.push(evidence);

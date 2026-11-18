@@ -54,7 +54,14 @@ import {
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 
 import { AliceOutbox } from "./AliceOutbox.ts";
-import { AliceRunStore, type AliceMaterial, type AliceModelBinding } from "./AliceRunStore.ts";
+import {
+  AliceRunStore,
+  type AliceCheckpoint,
+  type AliceContextTurn,
+  type AliceMaterial,
+  type AliceModelBinding,
+  type AliceRunScope,
+} from "./AliceRunStore.ts";
 
 type PrepareRun = (
   message: UserMessage,
@@ -155,6 +162,27 @@ export class AliceStore extends Context.Service<
       owner: AliceOwner,
       id: AliceConversationId,
     ) => Effect.Effect<AliceConversation, AliceConversationNotFoundError>;
+    readonly readRunInput: (
+      scope: AliceRunScope,
+      messageId: AliceMessageId,
+    ) => Effect.Effect<{ readonly ordinal: number; readonly input: string } | undefined>;
+    readonly recentContextTurns: (
+      scope: AliceRunScope,
+      options: {
+        readonly after: number;
+        readonly before: number;
+        readonly limit: number;
+        readonly oldest?: boolean;
+        readonly epoch: number;
+      },
+    ) => Effect.Effect<ReadonlyArray<AliceContextTurn>>;
+    readonly saveContextCheckpoint: (
+      scope: AliceRunScope,
+      epoch: number,
+      previous: number,
+      sources: ReadonlyArray<AliceContextTurn>,
+      next: AliceCheckpoint,
+    ) => Effect.Effect<boolean>;
     readonly createConversation: (
       caller: AliceCaller,
       input: AliceCreateConversationInput,
@@ -256,6 +284,67 @@ const make = Effect.gen(function* () {
     return (yield* readEpoch(owner)) === epoch;
   });
 
+  const readRunInput = Effect.fn("AliceStore.readRunInput")(function* (
+    scope: AliceRunScope,
+    messageId: AliceMessageId,
+  ) {
+    const [row] = yield* sql<{ readonly ordinal: number; readonly input: string }>`
+      SELECT ordinal, content AS input FROM alice_conversation_messages
+      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+        AND conversation_id = ${scope.conversationId} AND message_id = ${messageId}
+        AND lifecycle = 'active'
+    `;
+    return row;
+  });
+
+  const recentContextTurns = Effect.fn("AliceStore.recentContextTurns")(function* (
+    scope: AliceRunScope,
+    options: {
+      readonly after: number;
+      readonly before: number;
+      readonly limit: number;
+      readonly oldest?: boolean;
+      readonly epoch: number;
+    },
+  ) {
+    const excluded = yield* runs.otherEpochInputMessageIds(scope, options.epoch);
+    const messages = yield* sql<Omit<AliceContextTurn, "text">>`
+      SELECT message_id AS messageId, ordinal, revision, content AS input
+      FROM alice_conversation_messages
+      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+        AND conversation_id = ${scope.conversationId} AND lifecycle = 'active'
+        AND ordinal > ${options.after} AND ordinal < ${options.before}
+        ${excluded.length > 0 ? sql`AND message_id NOT IN ${sql.in(excluded)}` : sql``}
+      ORDER BY ordinal ${options.oldest ? sql`ASC` : sql`DESC`} LIMIT ${options.limit}
+    `;
+    const outputs = yield* runs.completedOutputs(
+      scope,
+      options.epoch,
+      messages.map(({ messageId }) => messageId),
+    );
+    return messages.map((message): AliceContextTurn => ({
+      ...message,
+      text: outputs.get(message.messageId) ?? null,
+    }));
+  });
+
+  const saveContextCheckpoint = Effect.fn("AliceStore.saveContextCheckpoint")(function* (
+    scope: AliceRunScope,
+    epoch: number,
+    previous: number,
+    sources: ReadonlyArray<AliceContextTurn>,
+    next: AliceCheckpoint,
+  ) {
+    const existing = yield* recentContextTurns(scope, {
+      after: previous,
+      before: next.through + 1,
+      limit: sources.length + 1,
+      oldest: true,
+      epoch,
+    });
+    return yield* runs.saveCheckpoint(scope, epoch, previous, sources, existing, next);
+  });
+
   const prepare = Effect.fn("AliceStore.prepare")(function* (
     owner: AliceOwner,
     conversationId: AliceConversationId | undefined,
@@ -270,13 +359,18 @@ const make = Effect.gen(function* () {
     const references: AliceMaterial[] = [];
     for (const reference of request.value.materialReferences ?? []) {
       if (!conversationId) return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
-      const snapshot = yield* runs
-        .referenceMaterial({ ...owner, conversationId }, epoch, reference)
+      const runScope = { ...owner, conversationId };
+      const found = yield* runs
+        .referenceMaterial(runScope, epoch, reference)
         .pipe(Effect.mapError(() => new AliceRunRequestError({ reason: "invalidMaterials" })));
-      if (!snapshot || references.some(({ materialId }) => materialId === snapshot.materialId)) {
+      if (
+        !found ||
+        !(yield* readRunInput(runScope, found.inputMessageId)) ||
+        references.some(({ materialId }) => materialId === found.material.materialId)
+      ) {
         return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
       }
-      references.push(snapshot);
+      references.push(found.material);
     }
     return { ...(yield* prepareRun(message, request.value, references)), epoch };
   });
@@ -818,6 +912,18 @@ const make = Effect.gen(function* () {
     checkRunEpoch,
     readConversation: Effect.fn("AliceStore.requireConversation")(
       readConversation,
+      Effect.catchTags({ SqlError: Effect.die }),
+    ),
+    readRunInput: Effect.fn("AliceStore.readRunInputPublic")(
+      readRunInput,
+      Effect.catchTags({ SqlError: Effect.die }),
+    ),
+    recentContextTurns: Effect.fn("AliceStore.recentContextTurnsPublic")(
+      recentContextTurns,
+      Effect.catchTags({ SqlError: Effect.die }),
+    ),
+    saveContextCheckpoint: Effect.fn("AliceStore.saveContextCheckpointPublic")(
+      saveContextCheckpoint,
       Effect.catchTags({ SqlError: Effect.die }),
     ),
     createConversation,

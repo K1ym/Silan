@@ -698,28 +698,14 @@ function AliceComposer({
     setSaving(true);
     setError(null);
 
-    const settleDraft = (saved: boolean) => {
-      aliceDrafts.update(registry, environmentId, conversationId, (draft) => {
-        if (draft.pending?.input.commandId !== pending.input.commandId) return draft;
-        const sentMaterials = sent?.runRequest?.materials;
-        const materialsUnchanged =
-          sentMaterials !== undefined &&
-          sentMaterials.length === (draft.materials?.length ?? 0) &&
-          sentMaterials.every(
-            (material, index) =>
-              material.name === draft.materials?.[index]?.name &&
-              material.text === draft.materials[index]?.text,
-          );
-        const clearText =
-          saved &&
-          draft.text === sent?.content &&
-          (sentMaterials === undefined || materialsUnchanged);
-        return {
-          ...draft,
-          text: clearText ? "" : draft.text,
-          ...(saved && materialsUnchanged ? { materials: [] } : {}),
-          pending: null,
-        };
+    const settleDraft = (saved: boolean, createdConversationId?: AliceConversationId) => {
+      aliceDrafts.settlePending(registry, environmentId, conversationId, {
+        commandId: pending.input.commandId,
+        saved,
+        sentContent: sent?.content,
+        sentMaterials: sent?.runRequest?.materials,
+        ...(createdConversationId === undefined ? {} : { createdConversationId }),
+        canMoveLocalFollowUp: router.state.location === location,
       });
     };
 
@@ -729,20 +715,8 @@ function AliceComposer({
     isSaving.current = false;
     setSaving(false);
     if (result._tag === "Success") {
-      settleDraft(true);
+      settleDraft(true, pending._tag === "Create" ? result.value.conversation.id : undefined);
       if (pending._tag === "Create" && router.state.location === location) {
-        aliceDrafts.update(registry, environmentId, result.value.conversation.id, (target) => ({
-          ...target,
-          text: registry.get(draftAtom).text || target.text,
-          materials: registry.get(draftAtom).materials?.length
-            ? (registry.get(draftAtom).materials ?? [])
-            : (target.materials ?? []),
-        }));
-        aliceDrafts.update(registry, environmentId, conversationId, (draft) => ({
-          ...draft,
-          text: "",
-          materials: [],
-        }));
         await onCreated(result.value.conversation.id);
       }
       return;

@@ -78,8 +78,6 @@ interface RunRow extends AliceRunScope, Omit<AliceRunProjection, "materialNames"
   readonly bindingJson: string;
   readonly materialNamesJson: string;
   readonly lease: string | null;
-  readonly ordinal: number;
-  readonly input: string;
 }
 
 export interface AliceContextTurn {
@@ -203,9 +201,7 @@ const make = Effect.gen(function* () {
 
   const get = Effect.fn("AliceRunStore.get")(function* (id: AliceRunId) {
     const [row] = yield* sql<RunRow>`
-      SELECT ${columns}, m.ordinal, m.content AS input FROM alice_runs r
-      JOIN alice_conversation_messages m ON m.environment_id = r.environment_id
-        AND m.conversation_id = r.conversation_id AND m.message_id = r.input_message_id
+      SELECT ${columns} FROM alice_runs r
       WHERE r.run_id = ${id}
     `;
     if (!row) return undefined;
@@ -330,45 +326,50 @@ const make = Effect.gen(function* () {
     epoch: number,
     reference: AliceMaterialReference,
   ) {
-    const [row] = yield* sql<{ readonly materialJson: string }>`
-      SELECT r.materials_json AS materialJson FROM alice_runs r
-      JOIN alice_conversation_messages m ON m.environment_id = r.environment_id
-        AND m.owner_scope = r.owner_scope AND m.conversation_id = r.conversation_id
-        AND m.message_id = r.input_message_id
+    const [row] = yield* sql<{
+      readonly inputMessageId: AliceMessageId;
+      readonly materialJson: string;
+    }>`
+      SELECT r.input_message_id AS inputMessageId, r.materials_json AS materialJson
+      FROM alice_runs r
       WHERE r.run_id = ${reference.runId} AND r.environment_id = ${scope.environmentId}
         AND r.owner_scope = ${scope.ownerScope} AND r.conversation_id = ${scope.conversationId}
-        AND r.scope_context_epoch = ${epoch} AND m.lifecycle = 'active'
+        AND r.scope_context_epoch = ${epoch}
     `;
     if (!row) return undefined;
     const materials = yield* decodeMaterials(row.materialJson);
-    return materials.find(
+    const material = materials.find(
       ({ materialId, revision }) =>
         materialId === reference.materialId && revision === reference.revision,
     );
+    return material ? { inputMessageId: row.inputMessageId, material } : undefined;
   });
 
-  const recent = Effect.fn("AliceRunStore.recent")(function* (
+  const otherEpochInputMessageIds = Effect.fn("AliceRunStore.otherEpochInputMessageIds")(function* (
     scope: AliceRunScope,
-    options: {
-      readonly after: number;
-      readonly before: number;
-      readonly limit: number;
-      readonly oldest?: boolean;
-      readonly epoch: number;
-    },
+    epoch: number,
   ) {
-    return yield* sql<AliceContextTurn>`
-      SELECT m.message_id AS messageId, m.ordinal, m.revision, m.content AS input,
-        CASE WHEN r.status = 'completed' THEN r.text ELSE NULL END AS text
-      FROM alice_conversation_messages m
-      LEFT JOIN alice_runs r ON r.environment_id = m.environment_id AND r.conversation_id = m.conversation_id
-        AND r.input_message_id = m.message_id
-      WHERE m.environment_id = ${scope.environmentId} AND m.owner_scope = ${scope.ownerScope}
-        AND m.conversation_id = ${scope.conversationId} AND m.lifecycle = 'active'
-        AND m.ordinal > ${options.after} AND m.ordinal < ${options.before}
-        AND (r.run_id IS NULL OR r.scope_context_epoch = ${options.epoch})
-      ORDER BY m.ordinal ${options.oldest ? sql`ASC` : sql`DESC`} LIMIT ${options.limit}
+    const rows = yield* sql<{ readonly messageId: AliceMessageId }>`
+      SELECT input_message_id AS messageId FROM alice_runs
+      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+        AND conversation_id = ${scope.conversationId} AND scope_context_epoch != ${epoch}
     `;
+    return rows.map(({ messageId }) => messageId);
+  });
+
+  const completedOutputs = Effect.fn("AliceRunStore.completedOutputs")(function* (
+    scope: AliceRunScope,
+    epoch: number,
+    messageIds: ReadonlyArray<AliceMessageId>,
+  ) {
+    if (messageIds.length === 0) return new Map<AliceMessageId, string>();
+    const rows = yield* sql<{ readonly messageId: AliceMessageId; readonly text: string }>`
+      SELECT input_message_id AS messageId, text FROM alice_runs
+      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+        AND conversation_id = ${scope.conversationId} AND scope_context_epoch = ${epoch}
+        AND status = 'completed' AND input_message_id IN ${sql.in(messageIds)}
+    `;
+    return new Map(rows.map(({ messageId, text }) => [messageId, text]));
   });
 
   const checkpoint = Effect.fn("AliceRunStore.checkpoint")(function* (
@@ -392,17 +393,11 @@ const make = Effect.gen(function* () {
     epoch: number,
     previous: number,
     sources: ReadonlyArray<AliceContextTurn>,
+    existing: ReadonlyArray<AliceContextTurn>,
     next: AliceCheckpoint,
   ) {
     const current = yield* checkpoint(scope, epoch);
     if ((current?.through ?? 0) !== previous || next.through <= previous) return false;
-    const existing = yield* recent(scope, {
-      after: previous,
-      before: next.through + 1,
-      limit: sources.length + 1,
-      oldest: true,
-      epoch,
-    });
     if (
       existing.length !== sources.length ||
       existing.some(
@@ -439,7 +434,8 @@ const make = Effect.gen(function* () {
     page,
     materials,
     referenceMaterial,
-    recent,
+    otherEpochInputMessageIds,
+    completedOutputs,
     checkpoint,
     saveCheckpoint,
     subscribe,

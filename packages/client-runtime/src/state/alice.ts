@@ -168,18 +168,36 @@ export function mergeAliceConversationPage(
   };
 }
 
+export type AlicePageResetMode = "backward" | "gap";
+
 export function mergeAliceDetail(
   state: AliceState,
   result: AliceGetConversationResult,
+  resetMode?: AlicePageResetMode,
 ): AliceState {
   const detail = state.details.get(result.conversation.id) ?? emptyDetail;
+  if (resetMode === "backward") {
+    return setDetail(state, result.conversation.id, {
+      conversation: result.conversation,
+      messages: [...result.messages].sort(messageOrder),
+      cursor: result.nextCursor,
+    });
+  }
+  const newestFromServer =
+    resetMode === "gap" ? [...result.messages].sort(messageOrder).at(-1) : undefined;
+  const baseMessages =
+    resetMode === "gap"
+      ? newestFromServer
+        ? detail.messages.filter((message) => messageOrder(newestFromServer, message) < 0)
+        : []
+      : detail.messages;
   return setDetail(state, result.conversation.id, {
     conversation:
       detail.conversation && detail.conversation.revision >= result.conversation.revision
         ? detail.conversation
         : result.conversation,
-    messages: mergeByRevision(detail.messages, result.messages, messageOrder),
-    cursor: detail.cursor === undefined ? result.nextCursor : detail.cursor,
+    messages: mergeByRevision(baseMessages, result.messages, messageOrder),
+    cursor: resetMode === "gap" || detail.cursor === undefined ? result.nextCursor : detail.cursor,
   });
 }
 
@@ -241,6 +259,7 @@ export interface AliceRunsState {
   readonly afterSequence: number | undefined;
   readonly runs: ReadonlyMap<AliceMessageId, AliceRunSummary>;
   readonly text: ReadonlyMap<AliceRunId, RunText>;
+  readonly needsPageReset?: AlicePageResetMode;
 }
 
 export const emptyAliceRuns: AliceRunsState = {
@@ -268,9 +287,14 @@ export function mergeAliceRunsPage(
     text.set(run.id, { text: content, sequence });
   }
   const afterSequence = state.afterSequence ?? (baseline ? page.runSequence : undefined);
-  if (!changed && afterSequence === state.afterSequence) return state;
+  const nextReset = baseline ? undefined : state.needsPageReset;
+  if (!changed && afterSequence === state.afterSequence && nextReset === state.needsPageReset) {
+    return state;
+  }
+  const { needsPageReset: _cleared, ...rest } = state;
   return {
-    ...state,
+    ...rest,
+    ...(nextReset ? { needsPageReset: nextReset } : {}),
     afterSequence,
     runs: changed ? runs : state.runs,
     text: changed ? text : state.text,
@@ -291,10 +315,12 @@ export function applyAliceRunEvent(
   ) {
     return state;
   }
-  const reset = {
-    ...(event.sequence < after ? emptyAliceRuns : state),
+  const backward = event.sequence < after;
+  const reset: AliceRunsState = {
+    ...(backward ? emptyAliceRuns : state),
     afterSequence: undefined,
     generation: state.generation + 1,
+    needsPageReset: backward ? "backward" : "gap",
   };
   if (event.type === "snapshot") return event.reset ? reset : state;
   if (event.sequence <= after) return state;
@@ -381,6 +407,26 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
     }
   }
 
+  function readStored(key: string, fallback: typeof AliceDraft.Type) {
+    try {
+      return Option.getOrElse(decodeStoredDraft(storage()?.getItem(key)), () => fallback);
+    } catch {
+      return fallback;
+    }
+  }
+
+  function sameMaterials(
+    left: typeof AliceDraft.Type.materials,
+    right: typeof AliceDraft.Type.materials,
+  ) {
+    const a = left ?? [];
+    const b = right ?? [];
+    return (
+      a.length === b.length &&
+      a.every((item, index) => item.name === b[index]?.name && item.text === b[index]?.text)
+    );
+  }
+
   function editWithPersistedPending(
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
@@ -388,22 +434,83 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
     change: (draft: typeof AliceDraft.Type) => typeof AliceDraft.Type,
   ) {
     update(registry, environmentId, id, (draft) => {
-      let persisted = draft;
-      try {
-        persisted = Option.getOrElse(
-          decodeStoredDraft(storage()?.getItem(keyFor(environmentId, id))),
-          () => draft,
-        );
-      } catch {
-        // Preserve this window's unresolved command when storage cannot be read.
-      }
+      const persisted = readStored(keyFor(environmentId, id), draft);
       return change({ ...draft, pending: persisted.pending ?? draft.pending });
+    });
+  }
+
+  function settlePending(
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    id: AliceConversationId | null,
+    options: {
+      readonly commandId: string;
+      readonly saved: boolean;
+      readonly sentContent: string | undefined;
+      readonly sentMaterials: typeof AliceDraft.Type.materials;
+      readonly createdConversationId?: AliceConversationId;
+      readonly canMoveLocalFollowUp?: boolean;
+    },
+  ) {
+    const key = keyFor(environmentId, id);
+    const localDraft = registry.get(family(key));
+    const persisted = readStored(key, localDraft);
+    const matchesPersisted = persisted.pending?.input.commandId === options.commandId;
+    const matchesLocal = localDraft.pending?.input.commandId === options.commandId;
+    if (!matchesPersisted && !matchesLocal) return;
+
+    const sentText = options.sentContent ?? "";
+    const localEditedText = options.saved && localDraft.text !== sentText ? localDraft.text : "";
+    const localEditedMaterials =
+      options.saved && !sameMaterials(localDraft.materials, options.sentMaterials)
+        ? (localDraft.materials ?? [])
+        : [];
+    const moveLocal = Boolean(
+      options.saved &&
+      options.createdConversationId &&
+      options.canMoveLocalFollowUp &&
+      (localEditedText !== "" || localEditedMaterials.length > 0),
+    );
+    if (moveLocal && options.createdConversationId) {
+      const targetKey = keyFor(environmentId, options.createdConversationId);
+      update(registry, environmentId, options.createdConversationId, (target) => {
+        const storedTarget = readStored(targetKey, target);
+        const nextMaterials =
+          localEditedMaterials.length > 0
+            ? localEditedMaterials
+            : (storedTarget.materials ?? target.materials ?? []);
+        return {
+          ...storedTarget,
+          text: localEditedText || storedTarget.text || target.text,
+          ...(nextMaterials.length > 0 ? { materials: nextMaterials } : {}),
+        };
+      });
+    }
+
+    update(registry, environmentId, id, (current) => {
+      const base = readStored(key, current);
+      if (base.pending && base.pending.input.commandId !== options.commandId) return base;
+      const clearText =
+        options.saved && (base.text === sentText || (moveLocal && base.text === localDraft.text));
+      const clearMaterials =
+        options.saved &&
+        (sameMaterials(base.materials, options.sentMaterials) ||
+          (moveLocal && sameMaterials(base.materials, localDraft.materials)));
+      const nextMaterials = clearMaterials ? [] : (base.materials ?? []);
+      const { materials: _prevMaterials, ...rest } = base;
+      return {
+        ...rest,
+        text: clearText ? "" : base.text,
+        ...(nextMaterials.length > 0 ? { materials: nextMaterials } : {}),
+        pending: null,
+      };
     });
   }
 
   return {
     atom,
     update,
+    settlePending,
     setText: (
       registry: AtomRegistry.AtomRegistry,
       environmentId: EnvironmentId,

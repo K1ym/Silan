@@ -161,15 +161,17 @@ const make = Effect.gen(function* () {
     const basis = yield* outbox.transaction(
       Effect.gen(function* () {
         yield* fence(job, run);
+        const runInput = yield* store.readRunInput(run, run.inputMessageId);
+        if (!runInput) return yield* Effect.fail("accessChanged" as const);
         const checkpoint = yield* runs.checkpoint(run, run.epoch);
-        const recent = yield* runs.recent(run, {
+        const recent = yield* store.recentContextTurns(run, {
           after: checkpoint?.through ?? 0,
-          before: run.ordinal,
+          before: runInput.ordinal,
           limit: RECENT_TURN_LIMIT,
           epoch: run.epoch,
         });
         const materials = (yield* runs.materials(run.id)).map(materialMetadata);
-        return { checkpoint, recent, materials };
+        return { checkpoint, recent, materials, input: runInput.input };
       }),
     );
     let outputBytes = 0;
@@ -182,7 +184,6 @@ const make = Effect.gen(function* () {
       const contextStartedAt = yield* Clock.currentTimeMillis;
       const context = compileAliceContext({
         ...basis,
-        input: run.input,
         tools: ALICE_TOOLS,
         exchange,
         ...(run.binding.contextWindowTokens === undefined
@@ -286,10 +287,12 @@ const make = Effect.gen(function* () {
     const plan = yield* outbox.transaction(
       Effect.gen(function* () {
         yield* fence(job, run);
+        const runInput = yield* store.readRunInput(run, run.inputMessageId);
+        if (!runInput) return yield* Effect.fail("accessChanged" as const);
         const checkpoint = yield* runs.checkpoint(run, run.epoch);
-        const candidates = yield* runs.recent(run, {
+        const candidates = yield* store.recentContextTurns(run, {
           after: checkpoint?.through ?? 0,
-          before: run.ordinal,
+          before: runInput.ordinal,
           limit: SUMMARY_SOURCE_LIMIT,
           oldest: true,
           epoch: run.epoch,
@@ -324,7 +327,7 @@ const make = Effect.gen(function* () {
     yield* outbox.transaction(
       Effect.gen(function* () {
         yield* fence(job, run);
-        yield* runs.saveCheckpoint(run, run.epoch, plan.previous, plan.sources, {
+        yield* store.saveContextCheckpoint(run, run.epoch, plan.previous, plan.sources, {
           through: plan.through,
           anchors,
         });

@@ -108,7 +108,7 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
   expect(anchors?.[0]?.sources).toEqual([{ messageId: currentId, revision: 3 }]);
   expect(plan?.anchors("malformed")).toBeUndefined();
   expect(plan?.anchors('{"anchors":[]}')).toBeUndefined();
-  const oversized = { ...correction, input: "中".repeat(3_000) + correction.input };
+  const oversized = { ...correction, input: "中".repeat(4_000) + correction.input };
   expect(planAliceSummary(checkpoint, [oversized])).toBeUndefined();
   const context = compileAliceContext({
     input: "Where are we meeting?",
@@ -120,4 +120,25 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
   });
   expect(context?.messages.at(-2)?.content).toContain("Correction: meet in the east hall.");
   expect(context?.estimatedInput).toBeLessThanOrEqual(aliceBaseBudget());
+
+  const admittedLargeTurn = {
+    messageId: AliceMessageId.make("admitted-large"),
+    revision: 1,
+    ordinal: 2,
+    input: `${"a".repeat(3_380)} Initial decision: hall A.`,
+    text: "r".repeat(12_288),
+  };
+  const followUpCorrection = {
+    messageId: AliceMessageId.make("followup-correction"),
+    revision: 1,
+    ordinal: 3,
+    input: "Correction: switch to hall B.",
+    text: "Switched to hall B.",
+  };
+  const firstStep = planAliceSummary(checkpoint, [admittedLargeTurn, followUpCorrection]);
+  expect(firstStep?.through).toBeGreaterThanOrEqual(2);
+  expect(firstStep?.messages[1]?.content).toContain("Initial decision: hall A.");
+  const afterOversized = planAliceSummary(checkpoint, [oversized, followUpCorrection]);
+  expect(afterOversized?.through).toBe(2);
+  expect(afterOversized?.messages[1]?.content).toContain("Correction: meet in the east hall.");
 });

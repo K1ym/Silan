@@ -417,10 +417,11 @@ export function createAliceOperations<R, E>(
           });
           const current = get.registry.get(runAtom);
           if (get.registry.get(stateAtom(id)).generation !== generation) return;
+          const resetMode = current.generation === runGen ? current.needsPageReset : undefined;
           const next = mergeAliceRunsPage(current, result, runGen, true);
           if (next !== current) get.registry.set(runAtom, next);
           update(get.registry, id, (state) =>
-            state.generation === generation ? mergeAliceDetail(state, result) : state,
+            state.generation === generation ? mergeAliceDetail(state, result, resetMode) : state,
           );
         }),
       );

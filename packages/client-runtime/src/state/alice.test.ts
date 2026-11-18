@@ -17,6 +17,7 @@ import { makeAlicePendingMessage } from "../operations/alice.ts";
 import {
   aliceModelConfigured,
   applyAliceEvent as applyEvent,
+  applyAliceMutation,
   applyAliceRunEvent,
   emptyAliceRuns,
   mergeAliceRunsPage,
@@ -254,6 +255,7 @@ it("restores drafts after refresh without sharing identical conversation IDs acr
       },
     },
   });
+  if (!pending) throw new Error("expected pending");
   const otherTab = createAliceDrafts(storage);
   const otherRegistry = AtomRegistry.make();
   otherRegistry.get(otherTab.atom(environmentId, null));
@@ -263,6 +265,14 @@ it("restores drafts after refresh without sharing identical conversation IDs acr
     ...materials,
     { name: "second.txt", text: "Added from stale tab" },
   ]);
+  drafts.settlePending(registry, environmentId, null, {
+    commandId: pending.input.commandId,
+    saved: true,
+    sentContent: "new conversation",
+    sentMaterials: [{ name: "agenda.md", text: "Saved facts" }],
+    createdConversationId: id,
+    canMoveLocalFollowUp: true,
+  });
   const restored = createAliceDrafts(storage);
   const next = AtomRegistry.make();
   expect(next.get(restored.atom(environmentId, id)).text).toBe("local");
@@ -270,7 +280,7 @@ it("restores drafts after refresh without sharing identical conversation IDs acr
   expect(next.get(restored.atom(environmentId, null))).toEqual({
     text: "edited in another tab",
     materials: [{ name: "second.txt", text: "Added from stale tab" }],
-    pending,
+    pending: null,
   });
 });
 
@@ -332,6 +342,61 @@ it("merges run deltas without replacing the structure and resets gaps with a new
       { ...delta, type: "snapshot", reset: true, sequence: 1 },
       environmentId,
       conversationId,
-    ).runs.size,
-  ).toBe(0);
+    ),
+  ).toMatchObject({
+    runs: new Map(),
+    needsPageReset: "backward",
+  });
+
+  const olderMsg = message(1);
+  const newerMsg = message(2);
+  const liveMsg = message(3);
+  const detailWithOlderPage = applyAliceMutation(
+    mergeAliceMessagePage(
+      mergeAliceDetail(emptyAliceState, {
+        conversation: conversation(2),
+        messages: [newerMsg],
+        nextCursor: { ordinal: 2, messageId: newerMsg.id },
+        sequence: 4,
+      }),
+      id,
+      { messages: [olderMsg], nextCursor: null },
+    ),
+    { conversation: conversation(3), message: liveMsg },
+  );
+  expect(detailWithOlderPage.details.get(id)?.messages).toEqual([olderMsg, newerMsg, liveMsg]);
+  expect(detailWithOlderPage.details.get(id)?.cursor).toBeNull();
+
+  const gapRebaselined = mergeAliceDetail(
+    detailWithOlderPage,
+    {
+      conversation: conversation(2),
+      messages: [newerMsg],
+      nextCursor: { ordinal: 2, messageId: newerMsg.id },
+      sequence: 4,
+    },
+    "gap",
+  );
+  expect(gapRebaselined.details.get(id)?.messages).toEqual([newerMsg, liveMsg]);
+  expect(gapRebaselined.details.get(id)?.cursor).toEqual({
+    ordinal: 2,
+    messageId: newerMsg.id,
+  });
+
+  const backwardRebaselined = mergeAliceDetail(
+    detailWithOlderPage,
+    {
+      conversation: conversation(1),
+      messages: [newerMsg],
+      nextCursor: { ordinal: 2, messageId: newerMsg.id },
+      sequence: 2,
+    },
+    "backward",
+  );
+  expect(backwardRebaselined.details.get(id)?.conversation?.revision).toBe(1);
+  expect(backwardRebaselined.details.get(id)?.messages).toEqual([newerMsg]);
+  expect(backwardRebaselined.details.get(id)?.cursor).toEqual({
+    ordinal: 2,
+    messageId: newerMsg.id,
+  });
 });
