@@ -19,7 +19,7 @@ import { ALICE_MATERIAL_MAX_COUNT } from "@t3tools/contracts/alice/protocol";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
-import { BookOpenIcon, Code2Icon, HistoryIcon, PlusIcon } from "lucide-react";
+import { BookmarkIcon, BookOpenIcon, Code2Icon, HistoryIcon, PlusIcon } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 
 import { openCommandPalette } from "../../commandPaletteBus";
@@ -49,6 +49,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { readAliceTextAttachment, type AliceSearch } from "./AliceConversation.logic";
+import { MemoryPanel } from "./MemoryPanel";
 import { UnderstandingPanel } from "./UnderstandingPanel";
 
 const selectionAtom = Atom.family((environmentId: EnvironmentId | undefined) =>
@@ -69,7 +70,7 @@ type EnvironmentSelection = Extract<Selection, { environmentId: EnvironmentId | 
 const emptyRunStream = Atom.make(null);
 const notBusy = Atom.make(false);
 const noRun = Atom.make(undefined);
-const noUnderstanding = Atom.make(false);
+const noCapability = Atom.make(false);
 
 const emptyMessages: ReadonlyArray<AliceConversationMessage> = [];
 
@@ -112,8 +113,10 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [understandingOpen, setUnderstandingOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const canViewMemory = useAtomValue(id === null ? noCapability : alice.memoryCapability(id));
   const canViewUnderstanding = useAtomValue(
-    id === null ? noUnderstanding : alice.understandingCapability(id),
+    id === null ? noCapability : alice.understandingCapability(id),
   );
   return (
     <SidebarInset
@@ -160,6 +163,17 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
         </div>
         {id !== null && selection.status === "ready" ? (
           <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
+            {canViewMemory && search.conversationId ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt("Memory")}
+                title={gt("Memory")}
+                onClick={() => setMemoryOpen(true)}
+              >
+                <BookmarkIcon />
+              </Button>
+            ) : null}
             {canViewUnderstanding && search.conversationId ? (
               <Button
                 size="icon-sm"
@@ -203,6 +217,9 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
           select={select}
           historyOpen={historyOpen}
           setHistoryOpen={setHistoryOpen}
+          memorySupported={canViewMemory}
+          memoryOpen={memoryOpen}
+          setMemoryOpen={setMemoryOpen}
           understandingSupported={canViewUnderstanding}
           understandingOpen={understandingOpen}
           setUnderstandingOpen={setUnderstandingOpen}
@@ -219,6 +236,9 @@ function AliceEnvironmentView({
   select,
   historyOpen,
   setHistoryOpen,
+  memorySupported,
+  memoryOpen,
+  setMemoryOpen,
   understandingSupported,
   understandingOpen,
   setUnderstandingOpen,
@@ -229,6 +249,9 @@ function AliceEnvironmentView({
   readonly select: (id: EnvironmentId, conversationId?: AliceConversationId) => Promise<void>;
   readonly historyOpen: boolean;
   readonly setHistoryOpen: (open: boolean) => void;
+  readonly memorySupported: boolean;
+  readonly memoryOpen: boolean;
+  readonly setMemoryOpen: (open: boolean) => void;
   readonly understandingSupported: boolean;
   readonly understandingOpen: boolean;
   readonly setUnderstandingOpen: (open: boolean) => void;
@@ -335,6 +358,16 @@ function AliceEnvironmentView({
             pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
           />
         </div>
+      ) : null}
+      {status === "ready" && conversationId && memorySupported ? (
+        <MemoryPanel
+          open={memoryOpen}
+          environmentId={environmentId}
+          conversationId={conversationId}
+          messages={active?.messages ?? emptyMessages}
+          canRecord={active?.conversation?.lifecycle === "active"}
+          onOpenChange={setMemoryOpen}
+        />
       ) : null}
       {status === "ready" && conversationId && understandingSupported ? (
         <UnderstandingPanel

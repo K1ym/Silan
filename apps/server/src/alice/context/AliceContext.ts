@@ -1,4 +1,8 @@
-import type { AliceConversation, AliceUnderstanding } from "@t3tools/contracts/alice/domain";
+import type {
+  AliceConversation,
+  AliceMemory,
+  AliceUnderstanding,
+} from "@t3tools/contracts/alice/domain";
 import { AliceMessageId } from "@t3tools/contracts/alice/domain";
 import {
   ALICE_MATERIAL_MAX_BYTES,
@@ -64,11 +68,17 @@ export type AliceRecall = Pick<
   "id" | "revision" | "text" | "origin" | "scope" | "source" | "confirmed"
 >;
 
+type MemoryRecall = Pick<
+  AliceMemory,
+  "id" | "revision" | "text" | "kind" | "origin" | "source" | "reference"
+>;
+
 function dynamicMessage(
   materials: ReadonlyArray<MaterialMetadata>,
   conversation?: ConversationContext,
   recalled?: ReadonlyArray<AliceRecall>,
   continuingPartialReply?: true,
+  memories?: ReadonlyArray<MemoryRecall>,
 ) {
   return {
     role: "system",
@@ -76,6 +86,7 @@ function dynamicMessage(
       conversation,
       attachedTextSnapshots: materials,
       recalledUnderstanding: recalled,
+      recalledMemories: memories,
       continuingPartialReply,
     }),
   } as const;
@@ -123,11 +134,18 @@ export function compileAliceContext(options: {
   readonly window?: number;
   readonly system?: typeof defaultAlicePrompts.system;
   readonly recalled?: ReadonlyArray<AliceRecall>;
+  readonly recalledMemories?: ReadonlyArray<MemoryRecall>;
 }) {
   const tail = [{ role: "user", content: options.input }, ...options.exchange] as const;
   let continuingPartialReply: true | undefined;
-  const dynamic = (recalled?: ReadonlyArray<AliceRecall>) =>
-    dynamicMessage(options.materials, options.conversation, recalled, continuingPartialReply);
+  const dynamic = (recalled?: ReadonlyArray<AliceRecall>, memories?: ReadonlyArray<MemoryRecall>) =>
+    dynamicMessage(
+      options.materials,
+      options.conversation,
+      recalled,
+      continuingPartialReply,
+      memories,
+    );
   const window = options.window ?? ALICE_DEFAULT_WINDOW;
   const base = aliceBaseBudget(window);
   const exchangeSize = estimateAliceExchange(options.exchange);
@@ -175,14 +193,26 @@ export function compileAliceContext(options: {
 
   const recallBudget = Math.min(budget, estimate([]) + 1_600);
   const recalled: AliceRecall[] = [];
-  for (const entry of options.recalled ?? []) {
-    prefix[1] = dynamic([...recalled, entry]);
-    if (estimate([]) <= recallBudget) recalled.push(entry);
-    else {
-      prefix[1] = dynamic(recalled.length > 0 ? recalled : undefined);
-      break;
+  const memories: MemoryRecall[] = [];
+  const refreshRecall = () =>
+    dynamic(recalled.length ? recalled : undefined, memories.length ? memories : undefined);
+  const memoryCandidates = options.recalledMemories ?? [];
+  const understandingCandidates = options.recalled ?? [];
+  for (let i = 0; i < Math.max(memoryCandidates.length, understandingCandidates.length); i += 1) {
+    const understanding = understandingCandidates[i];
+    if (understanding) {
+      recalled.push(understanding);
+      prefix[1] = refreshRecall();
+      if (estimate([]) > recallBudget) recalled.pop();
+    }
+    const memory = memoryCandidates[i];
+    if (memory) {
+      memories.push(memory);
+      prefix[1] = refreshRecall();
+      if (estimate([]) > recallBudget) memories.pop();
     }
   }
+  prefix[1] = refreshRecall();
 
   let history: ReadonlyArray<AliceModelMessage> = [];
   const candidates = options.recent.filter(

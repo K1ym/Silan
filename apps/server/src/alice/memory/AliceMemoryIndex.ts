@@ -1,4 +1,8 @@
-import type { AliceUnderstanding } from "@t3tools/contracts/alice/domain";
+import type {
+  AliceMemory,
+  AliceMemoryReference,
+  AliceUnderstanding,
+} from "@t3tools/contracts/alice/domain";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -6,13 +10,16 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { AliceRunScope } from "../foundation/AliceRunStore.ts";
 
-type Recall = Pick<
+type UnderstandingRecall = Pick<
   AliceUnderstanding,
   "id" | "revision" | "text" | "scope" | "origin" | "source" | "confirmed"
 >;
 
 export interface MemoryRetriever<Entry> {
-  readonly retrieve: (scope: AliceRunScope, query: string) => Effect.Effect<ReadonlyArray<Entry>>;
+  readonly retrieve: (
+    scope: AliceRunScope & { readonly reference?: AliceMemoryReference },
+    query: string,
+  ) => Effect.Effect<ReadonlyArray<Entry>>;
 }
 
 const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
@@ -24,6 +31,13 @@ const terms = (text: string) =>
 const encodeTerms = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 const quoteFtsLiteral = (term: string) => `"${term.replaceAll('"', '""')}"`;
+
+function literalQuery(query: string) {
+  const tokens = [...new Set(terms(query))].slice(0, 32);
+  return tokens.length === 0
+    ? undefined
+    : { match: tokens.map(quoteFtsLiteral).join(" OR "), encoded: encodeTerms(tokens) };
+}
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -54,18 +68,18 @@ const make = Effect.gen(function* () {
     scope: AliceRunScope,
     query: string,
   ) {
-    const queryTerms = [...new Set(terms(query))].slice(0, 32);
-    if (queryTerms.length === 0) return [];
-    const match = queryTerms.map(quoteFtsLiteral).join(" OR ");
+    const literal = literalQuery(query);
+    if (!literal) return [];
     const rows = yield* sql<
-      Omit<Recall, "source" | "confirmed"> & Recall["source"] & { confirmed: number }
+      Omit<UnderstandingRecall, "source" | "confirmed"> &
+        UnderstandingRecall["source"] & { confirmed: number }
     >`
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
         FROM alice_understanding_fts fts
-        JOIN json_each(${encodeTerms(queryTerms)}) q
+        JOIN json_each(${literal.encoded}) q
           ON instr(' ' || fts.tokens || ' ', ' ' || q.value || ' ') > 0
-        WHERE alice_understanding_fts MATCH ${match}
+        WHERE alice_understanding_fts MATCH ${literal.match}
           AND fts.environment_id = ${scope.environmentId} AND fts.owner_scope = ${scope.ownerScope}
           AND (fts.scope = 'owner' OR fts.conversation_id = ${scope.conversationId})
       ),
@@ -81,16 +95,80 @@ const make = Effect.gen(function* () {
         (fts.origin = 'userStated') DESC, fts.updated_at DESC, ranked.position DESC
       LIMIT 4
     `.pipe(Effect.orDie);
-    return rows.map(({ experienceId, experienceRevision, confirmed, ...entry }): Recall => ({
-      ...entry,
-      confirmed: confirmed === 1,
-      source: { experienceId, experienceRevision },
-    }));
+    return rows.map(
+      ({ experienceId, experienceRevision, confirmed, ...entry }): UnderstandingRecall => ({
+        ...entry,
+        confirmed: confirmed === 1,
+        source: { experienceId, experienceRevision },
+      }),
+    );
   });
 
-  return { add, remove, retrieve } satisfies MemoryRetriever<Recall> & {
+  const addMemory = Effect.fn("AliceMemoryIndex.addMemory")(function* (
+    position: number,
+    entry: AliceMemory,
+  ) {
+    if (entry.status !== "active") return;
+    yield* sql`
+      INSERT INTO alice_memory_fts (
+        rowid, tokens, environment_id, owner_scope, conversation_id, reference_kind, reference_id,
+        origin, updated_at
+      ) VALUES (
+        ${position}, ${terms(entry.text).join(" ")}, ${entry.environmentId}, ${entry.ownerScope},
+        ${entry.conversationId}, ${entry.reference?.kind ?? null}, ${entry.reference?.id ?? null},
+        ${entry.origin}, ${entry.updatedAt}
+      )
+    `.pipe(Effect.orDie);
+  });
+
+  const removeMemory = Effect.fn("AliceMemoryIndex.removeMemory")((position: number) =>
+    sql`DELETE FROM alice_memory_fts WHERE rowid = ${position}`.pipe(Effect.orDie),
+  );
+
+  const retrieveMemoryPositions = Effect.fn("AliceMemoryIndex.retrieveMemoryPositions")(function* (
+    scope: AliceRunScope & { readonly reference?: AliceMemoryReference },
+    query: string,
+  ) {
+    const literal = literalQuery(query);
+    if (!literal) return [];
+    const rows = yield* sql<{ position: number }>`
+      WITH visible_hits AS MATERIALIZED (
+        SELECT fts.rowid AS position, q.value AS term
+        FROM alice_memory_fts fts
+        JOIN json_each(${literal.encoded}) q
+          ON instr(' ' || fts.tokens || ' ', ' ' || q.value || ' ') > 0
+        WHERE alice_memory_fts MATCH ${literal.match}
+          AND fts.environment_id = ${scope.environmentId} AND fts.owner_scope = ${scope.ownerScope}
+      ),
+      frequencies AS (SELECT term, count(*) AS documents FROM visible_hits GROUP BY term),
+      ranked AS (
+        SELECT position, sum(1.0 / documents) AS relevance FROM visible_hits
+        JOIN frequencies USING (term) GROUP BY position
+      )
+      SELECT ranked.position FROM ranked JOIN alice_memory_fts fts ON fts.rowid = ranked.position
+      ORDER BY round(relevance, 12) DESC,
+        coalesce(fts.reference_kind = ${scope.reference?.kind ?? null}
+          AND fts.reference_id = ${scope.reference?.id ?? null}, 0) DESC,
+        (fts.conversation_id = ${scope.conversationId}) DESC,
+        (fts.origin = 'userStated') DESC, fts.updated_at DESC, ranked.position DESC
+      LIMIT 4
+    `.pipe(Effect.orDie);
+    return rows.map(({ position }) => position);
+  });
+
+  return {
+    add,
+    remove,
+    retrieve,
+    addMemory,
+    removeMemory,
+    retrieveMemoryPositions,
+  } satisfies MemoryRetriever<UnderstandingRecall> & {
     add: typeof add;
     remove: typeof remove;
+    addMemory: typeof addMemory;
+    removeMemory: typeof removeMemory;
+    retrieveMemoryPositions: typeof retrieveMemoryPositions;
   };
 });
 

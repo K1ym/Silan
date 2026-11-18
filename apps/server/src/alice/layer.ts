@@ -13,13 +13,14 @@ import * as AliceService from "./runtime/AliceService.ts";
 import * as AlicePrompts from "./context/AlicePrompts.ts";
 import * as AliceExperiences from "./memory/AliceExperiences.ts";
 import * as AliceUnderstanding from "./memory/AliceUnderstanding.ts";
+import * as AliceMemory from "./memory/AliceMemory.ts";
 import * as AliceMemoryIndex from "./memory/AliceMemoryIndex.ts";
 
 export const layerServices = AliceRuntime.layer.pipe(
   Layer.provideMerge(AliceService.layer),
   Layer.provideMerge(AliceRunControl.layer),
   Layer.provideMerge(AliceActionGate.layer),
-  Layer.provideMerge(AliceUnderstanding.layer),
+  Layer.provideMerge(Layer.merge(AliceUnderstanding.layer, AliceMemory.layer)),
   Layer.provideMerge(Layer.merge(AliceExperiences.layer, AliceMemoryIndex.layer)),
   Layer.provide(AlicePrompts.layer),
   Layer.provideMerge(AliceStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),

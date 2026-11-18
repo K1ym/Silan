@@ -1858,6 +1858,7 @@ export const layerWsRpc = (
           environment,
           aliceConversations: true,
           aliceUnderstanding: true as const,
+          aliceMemory: true as const,
           aliceRuns: { modelConfigured: yield* alice.modelConfigured },
           auth,
           cwd: config.cwd,
@@ -1985,6 +1986,9 @@ export const layerWsRpc = (
         [WS_METHODS.aliceStopRun]: (input) => alice.stopRun(currentSession, input),
         [WS_METHODS.aliceSetConversationTitle]: (input) =>
           alice.setConversationTitle(currentSession, input),
+        [WS_METHODS.aliceListMemories]: (input) => alice.listMemories(currentSession, input),
+        [WS_METHODS.aliceInspectMemory]: (input) => alice.inspectMemory(currentSession, input),
+        [WS_METHODS.aliceMutateMemory]: (input) => alice.mutateMemory(currentSession, input),
         [WS_METHODS.aliceListUnderstanding]: (input) =>
           alice.listUnderstanding(currentSession, input),
         [WS_METHODS.aliceMutateUnderstanding]: (input) =>

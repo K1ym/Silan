@@ -23,8 +23,8 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     input: "x".repeat(length),
     text: "reply",
   });
-  const older = turn(1, 2_100);
-  const recent = turn(2, 1_000);
+  const older = turn(1, 2_300);
+  const recent = turn(2, 800);
   const first = compileAliceContext({
     input: "What did we decide?",
     materials: [],
@@ -184,7 +184,7 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
     messageId: AliceMessageId.make("admitted-large"),
     revision: 1,
     ordinal: 2,
-    input: `${"a".repeat(3_380)} Initial decision: hall A.`,
+    input: `${"a".repeat(3_050)} Initial decision: hall A.`,
     text: "r".repeat(12_288),
   };
   const interrupted = compileAliceContext({

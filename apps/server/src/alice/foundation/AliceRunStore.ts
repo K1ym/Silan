@@ -480,6 +480,14 @@ const make = Effect.gen(function* () {
       : undefined;
   });
 
+  const clearScopeCheckpoints = Effect.fn("AliceRunStore.clearScopeCheckpoints")(
+    (scope: Pick<AliceRunScope, "environmentId" | "ownerScope">) =>
+      sql`
+        DELETE FROM alice_context_checkpoints
+        WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+      `.pipe(Effect.orDie),
+  );
+
   const saveCheckpoint = Effect.fn("AliceRunStore.saveCheckpoint")(function* (
     scope: AliceRunScope,
     epoch: number,
@@ -535,6 +543,7 @@ const make = Effect.gen(function* () {
     contextOutputs,
     checkpoint,
     saveCheckpoint,
+    clearScopeCheckpoints,
     subscribe,
     publish: (id: AliceConversationId) =>
       Effect.suspend(() =>

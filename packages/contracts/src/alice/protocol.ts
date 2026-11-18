@@ -28,6 +28,13 @@ import {
 import {
   AliceConversation,
   AliceExperience,
+  AliceExperienceRef,
+  AliceMemory,
+  AliceMemoryId,
+  AliceMemoryKind,
+  AliceMemoryOrigin,
+  AliceMemoryReference,
+  AliceMemoryText,
   AliceScopeContextEpoch,
   AliceUnderstanding,
   AliceUnderstandingId,
@@ -56,6 +63,9 @@ export const ALICE_WS_METHODS = {
   aliceGetConversation: "alice.getConversation",
   aliceListConversations: "alice.listConversations",
   aliceListMessages: "alice.listMessages",
+  aliceListMemories: "alice.listMemories",
+  aliceInspectMemory: "alice.inspectMemory",
+  aliceMutateMemory: "alice.mutateMemory",
   aliceListUnderstanding: "alice.listUnderstanding",
   aliceMutateUnderstanding: "alice.mutateUnderstanding",
   aliceSubscribe: "alice.subscribe",
@@ -264,6 +274,7 @@ export const AliceOperation = Schema.Literals([
   "stopRun",
   "setConversationTitle",
   "mutateUnderstanding",
+  "mutateMemory",
 ]);
 export type AliceOperation = typeof AliceOperation.Type;
 
@@ -331,6 +342,80 @@ export const AliceListUnderstandingResult = Schema.Struct({
   nextCursor: Schema.NullOr(PositiveInt),
 });
 export type AliceListUnderstandingResult = typeof AliceListUnderstandingResult.Type;
+
+const memoryTarget = {
+  memoryId: AliceMemoryId,
+  expectedRevision: AliceRevision,
+};
+const memoryDetails = {
+  text: AliceMemoryText,
+  kind: AliceMemoryKind,
+};
+export const AliceMemoryChange = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("record"),
+    ...memoryDetails,
+    origin: AliceMemoryOrigin,
+    sourceMessageId: AliceMessageId,
+    reference: Schema.optionalKey(AliceMemoryReference),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("revise"),
+    ...memoryTarget,
+    ...memoryDetails,
+    sourceMessageId: Schema.optionalKey(AliceMessageId),
+  }),
+  Schema.Struct({
+    action: Schema.Literals(["confirm", "pause", "resume", "forget"]),
+    ...memoryTarget,
+  }),
+]);
+export type AliceMemoryChange = typeof AliceMemoryChange.Type;
+
+export const AliceListMemoriesInput = Schema.Struct({
+  before: Schema.optionalKey(PositiveInt),
+});
+export type AliceListMemoriesInput = typeof AliceListMemoriesInput.Type;
+
+export const AliceListMemoriesResult = Schema.Struct({
+  entries: Schema.Array(AliceMemory),
+  nextCursor: Schema.NullOr(PositiveInt),
+});
+export type AliceListMemoriesResult = typeof AliceListMemoriesResult.Type;
+
+export const AliceInspectMemoryInput = Schema.Struct(memoryTarget);
+export type AliceInspectMemoryInput = typeof AliceInspectMemoryInput.Type;
+
+export const AliceInspectMemoryResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  ownerScope: AliceScopeId,
+  revisions: Schema.Array(
+    Schema.Struct({
+      memoryId: AliceMemoryId,
+      revision: AliceRevision,
+      conversationId: AliceConversationId,
+      source: AliceExperienceRef,
+      reference: Schema.NullOr(AliceMemoryReference),
+    }),
+  ),
+});
+export type AliceInspectMemoryResult = typeof AliceInspectMemoryResult.Type;
+
+export const AliceMutateMemoryInput = Schema.Struct({
+  conversationId: AliceConversationId,
+  commandId: AliceCommandId,
+  change: AliceMemoryChange,
+});
+export type AliceMutateMemoryInput = typeof AliceMutateMemoryInput.Type;
+
+export const AliceMutateMemoryResult = Schema.Struct({
+  memoryId: AliceMemoryId,
+  revision: AliceRevision,
+  deleted: Schema.Boolean,
+  receipt: AliceReceipt,
+  scopeContextEpoch: AliceScopeContextEpoch,
+});
+export type AliceMutateMemoryResult = typeof AliceMutateMemoryResult.Type;
 
 const mutationResultFields = {
   conversation: AliceConversation,
@@ -431,6 +516,7 @@ export type AliceGetConversationResult = typeof AliceGetConversationResult.Type;
 export const AliceSubscribeInput = Schema.Struct({
   afterSequence: Schema.optionalKey(NonNegativeInt),
   includeUnderstanding: Schema.optionalKey(Schema.Boolean),
+  includeMemory: Schema.optionalKey(Schema.Boolean),
 });
 export type AliceSubscribeInput = typeof AliceSubscribeInput.Type;
 
@@ -442,6 +528,10 @@ const streamPosition = {
 };
 
 export const AliceStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("memoryChanged"),
+    ...streamPosition,
+  }),
   Schema.Struct({
     type: Schema.Literal("understandingChanged"),
     ...streamPosition,
@@ -563,6 +653,19 @@ export const AliceUnderstandingMutationError = Schema.Union([
   AliceCommandConflictError,
 ]);
 export type AliceUnderstandingMutationError = typeof AliceUnderstandingMutationError.Type;
+
+export class AliceMemoryError extends Schema.TaggedError<AliceMemoryError>()("AliceMemoryError", {
+  reason: Schema.Literals(["sourceNotFound", "notFound", "revisionConflict", "invalidChange"]),
+}) {}
+
+export const AliceInspectMemoryError = Schema.Union([AliceAccessDeniedError, AliceMemoryError]);
+
+export const AliceMemoryMutationError = Schema.Union([
+  ...AliceReadError.members,
+  AliceMemoryError,
+  AliceCommandConflictError,
+]);
+export type AliceMemoryMutationError = typeof AliceMemoryMutationError.Type;
 
 export const AliceMutationError = Schema.Union([
   ...AliceReadError.members,

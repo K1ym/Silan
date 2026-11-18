@@ -145,3 +145,40 @@ export const AliceUnderstanding = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type AliceUnderstanding = typeof AliceUnderstanding.Type;
+
+export const AliceMemoryId = AliceId.pipe(Schema.brand("AliceMemoryId"));
+export type AliceMemoryId = typeof AliceMemoryId.Type;
+
+export const AliceMemoryKind = Schema.Literals(["practical", "commemorative", "witness"]);
+export type AliceMemoryKind = typeof AliceMemoryKind.Type;
+export const AliceMemoryOrigin = Schema.Literals(["userStated", "aliceInferred"]);
+export const AliceMemoryText = TrimmedNonEmptyString.check(
+  wellFormedUnicode,
+  Schema.isMaxLength(400),
+);
+
+export const AliceMemoryReference = Schema.Struct({
+  kind: Schema.Literals(["matter", "object"]),
+  id: AliceId,
+  revision: AliceRevision,
+});
+export type AliceMemoryReference = typeof AliceMemoryReference.Type;
+
+export const AliceMemory = Schema.Struct({
+  id: AliceMemoryId,
+  environmentId: EnvironmentId,
+  ownerScope: AliceScopeId,
+  conversationId: AliceConversationId,
+  authorPrincipalId: AlicePrincipalId,
+  revision: AliceRevision,
+  text: AliceMemoryText,
+  kind: AliceMemoryKind,
+  origin: AliceMemoryOrigin,
+  status: Schema.Literals(["active", "candidate", "paused", "superseded"]),
+  source: AliceExperienceRef,
+  reference: Schema.NullOr(AliceMemoryReference),
+  supersededBy: Schema.NullOr(AliceMemoryId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type AliceMemory = typeof AliceMemory.Type;

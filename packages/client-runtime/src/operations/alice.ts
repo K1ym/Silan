@@ -3,6 +3,7 @@ import {
   AliceConversationId,
   AliceMessageContent,
   type AliceRevision,
+  type AliceMemoryId,
   type AliceMessageId,
   type AliceRunId,
 } from "@t3tools/contracts/alice/domain";
@@ -219,6 +220,9 @@ export function createAliceOperations<R, E>(
   const understandingCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.aliceUnderstanding === true),
   );
+  const memoryCapability = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => get(options.configAtom(id))?.aliceMemory === true),
+  );
   const sessions = createEnvironmentSessionAtoms(runtime);
   function update(
     registry: AtomRegistry.AtomRegistry,
@@ -260,6 +264,12 @@ export function createAliceOperations<R, E>(
     execute: (input, _registry, id) =>
       requestAlice(id, WS_METHODS.aliceSetConversationTitle, input),
     onSuccess: onMutation,
+  });
+
+  const mutateMemory = createEnvironmentRpcCommand(runtime, {
+    label: "alice-mutate-memory",
+    tag: WS_METHODS.aliceMutateMemory,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceMutateMemory, input),
   });
 
   const mutateUnderstanding = createEnvironmentRpcCommand(runtime, {
@@ -342,6 +352,7 @@ export function createAliceOperations<R, E>(
                 ...(get.registry.get(understandingCapability(id))
                   ? { includeUnderstanding: true }
                   : {}),
+                ...(get.registry.get(memoryCapability(id)) ? { includeMemory: true } : {}),
                 ...(afterSequence === undefined ? {} : { afterSequence }),
               };
             }),
@@ -506,6 +517,38 @@ export function createAliceOperations<R, E>(
     });
   });
 
+  const memorySequence = Atom.family((id: EnvironmentId) =>
+    Atom.map(stateAtom(id), (state) => state.memorySequence),
+  );
+  const memoryFamily = Atom.family((key: string) => {
+    const [id, before] = JSON.parse(key) as [EnvironmentId, number | null];
+    return runtime.atom((get) => {
+      get(generationAtom(id));
+      get(memorySequence(id));
+      if (!get(memoryCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runInEnvironment(
+        id,
+        requestAlice(id, WS_METHODS.aliceListMemories, before === null ? {} : { before }),
+      );
+    });
+  });
+  const memoryReferencesFamily = Atom.family((key: string) => {
+    const [id, memoryId, expectedRevision] = JSON.parse(key) as [
+      EnvironmentId,
+      AliceMemoryId,
+      AliceRevision,
+    ];
+    return runtime.atom((get) => {
+      get(generationAtom(id));
+      get(memorySequence(id));
+      if (!get(memoryCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runInEnvironment(
+        id,
+        requestAlice(id, WS_METHODS.aliceInspectMemory, { memoryId, expectedRevision }),
+      );
+    });
+  });
+
   const loadMoreConversations = createEnvironmentCommand(runtime, {
     label: "alice-load-more-conversations",
     execute: (_input: undefined, registry, id) =>
@@ -579,6 +622,12 @@ export function createAliceOperations<R, E>(
       before: number | null,
     ) => understandingFamily(JSON.stringify([id, conversationId, before])),
     mutateUnderstanding,
+    memoryCapability,
+    memoryAtom: (id: EnvironmentId, before: number | null) =>
+      memoryFamily(JSON.stringify([id, before])),
+    memoryReferencesAtom: (id: EnvironmentId, memoryId: AliceMemoryId, revision: AliceRevision) =>
+      memoryReferencesFamily(JSON.stringify([id, memoryId, revision])),
+    mutateMemory,
     createConversation,
     appendUserMessage,
     setConversationTitle,

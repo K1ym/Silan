@@ -2,6 +2,14 @@ import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import {
   AliceRunRequestError,
   AliceAccessDeniedError,
+  type AliceInspectMemoryInput,
+  type AliceInspectMemoryResult,
+  type AliceListMemoriesInput,
+  type AliceListMemoriesResult,
+  type AliceMemoryError,
+  type AliceMemoryMutationError,
+  type AliceMutateMemoryInput,
+  type AliceMutateMemoryResult,
   type AliceListUnderstandingInput,
   type AliceListUnderstandingResult,
   type AliceMutateUnderstandingInput,
@@ -36,6 +44,7 @@ import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ALICE_DEFAULT_WINDOW, fitsAliceInput } from "../context/AliceContext.ts";
 import { AlicePrompts } from "../context/AlicePrompts.ts";
+import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import * as ServerConfig from "../../config.ts";
@@ -76,6 +85,23 @@ export class AliceService extends Context.Service<
       run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
       input: Omit<AliceSetConversationTitleInput, "conversationId">,
     ) => Effect.Effect<AliceSetConversationTitleResult, AliceMutationError>;
+    readonly listMemories: (
+      caller: AliceStore.AliceCaller,
+      input: AliceListMemoriesInput,
+    ) => Effect.Effect<AliceListMemoriesResult, AliceAccessDeniedError>;
+    readonly inspectMemory: (
+      caller: AliceStore.AliceCaller,
+      input: AliceInspectMemoryInput,
+    ) => Effect.Effect<AliceInspectMemoryResult, AliceAccessDeniedError | AliceMemoryError>;
+    readonly mutateMemory: (
+      caller: AliceStore.AliceCaller,
+      input: AliceMutateMemoryInput,
+    ) => Effect.Effect<AliceMutateMemoryResult, AliceMemoryMutationError>;
+    readonly mutateRunMemory: (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      input: Omit<AliceMutateMemoryInput, "conversationId">,
+    ) => Effect.Effect<AliceMutateMemoryResult, AliceMemoryMutationError>;
     readonly listUnderstanding: (
       caller: AliceStore.AliceCaller,
       input: AliceListUnderstandingInput,
@@ -111,6 +137,7 @@ const make = Effect.gen(function* () {
   const control = yield* AliceRunControl.AliceRunControl;
   const model = yield* AliceModelDriver;
   const prompts = yield* AlicePrompts;
+  const memory = yield* AliceMemoryStore;
   const understanding = yield* AliceUnderstandingStore;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const random = yield* SecureRandom.SecureRandom;
@@ -287,26 +314,99 @@ const make = Effect.gen(function* () {
     return yield* understanding.list(owner, input);
   });
 
-  const publishUnderstanding = Effect.fn("AliceService.publishUnderstanding")(function* (
-    committed: Effect.Success<ReturnType<typeof understanding.mutate>>,
+  const listMemories = Effect.fn("AliceService.listMemories")(function* (
+    caller: AliceStore.AliceCaller,
+    input: AliceListMemoriesInput,
   ) {
-    const { result, replayed, sequence } = committed;
+    return yield* memory.list(yield* actions.authorizeClient(caller), input);
+  });
+
+  const inspectMemory = Effect.fn("AliceService.inspectMemory")(function* (
+    caller: AliceStore.AliceCaller,
+    input: AliceInspectMemoryInput,
+  ) {
+    return yield* memory.inspect(yield* actions.authorizeClient(caller), input);
+  });
+
+  const publishContextChange = Effect.fn("AliceService.publishContextChange")(function* <
+    A extends Pick<AliceMutateMemoryResult, "receipt">,
+  >(
+    type: "understandingChanged" | "memoryChanged",
+    { result, replayed, sequence }: { result: A; replayed: boolean; sequence: number },
+  ) {
     if (!replayed) {
       yield* publishLiveEvent({
-        type: "understandingChanged",
-        environmentId: result.understanding.environmentId,
-        ownerScope: result.understanding.ownerScope,
+        type,
+        environmentId: result.receipt.environmentId,
+        ownerScope: result.receipt.targetScope,
         sequence,
       });
     }
     return result;
   });
 
+  const commitRunContextChange = Effect.fn("AliceService.commitRunContextChange")(
+    <
+      C extends {
+        readonly result: Pick<AliceMutateMemoryResult, "scopeContextEpoch">;
+        readonly replayed: boolean;
+      },
+      E,
+    >(
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      mutate: (
+        authorize: Effect.Effect<AliceStore.AliceOwner, AliceAccessDeniedError>,
+      ) => Effect.Effect<C, E>,
+    ) =>
+      outbox.transaction(
+        Effect.gen(function* () {
+          const committed = yield* mutate(
+            control.fenceRunning(job, run).pipe(Effect.catchTags({ SqlError: Effect.die })),
+          );
+          const epoch = committed.result.scopeContextEpoch;
+          if (
+            !committed.replayed &&
+            epoch !== run.epoch &&
+            !(yield* runs.advanceContextEpoch(run, job.lease, epoch))
+          ) {
+            return yield* new AliceAccessDeniedError({});
+          }
+          return committed;
+        }),
+      ),
+  );
+
+  const mutateMemory = Effect.fn("AliceService.mutateMemory")(
+    (caller: AliceStore.AliceCaller, input: AliceMutateMemoryInput) =>
+      memory
+        .mutate(actions.authorizeClient(caller), input, "client")
+        .pipe(Effect.flatMap((committed) => publishContextChange("memoryChanged", committed))),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateRunMemory = Effect.fn("AliceService.mutateRunMemory")(
+    (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      input: Omit<AliceMutateMemoryInput, "conversationId">,
+    ) =>
+      commitRunContextChange(job, run, (authorize) =>
+        memory.mutate(authorize, { ...input, conversationId: run.conversationId }, "alice"),
+      ).pipe(
+        Effect.catchTags({ SqlError: Effect.die }),
+        Effect.flatMap((committed) => publishContextChange("memoryChanged", committed)),
+      ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
   const mutateUnderstanding = Effect.fn("AliceService.mutateUnderstanding")(
     (caller: AliceStore.AliceCaller, input: AliceMutateUnderstandingInput) =>
       understanding
         .mutate(actions.authorizeClient(caller), input, "client")
-        .pipe(Effect.flatMap(publishUnderstanding)),
+        .pipe(
+          Effect.flatMap((committed) => publishContextChange("understandingChanged", committed)),
+        ),
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
@@ -316,26 +416,12 @@ const make = Effect.gen(function* () {
       run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
       input: Omit<AliceMutateUnderstandingInput, "conversationId">,
     ) =>
-      outbox
-        .transaction(
-          Effect.gen(function* () {
-            const committed = yield* understanding.mutate(
-              control.fenceRunning(job, run).pipe(Effect.catchTags({ SqlError: Effect.die })),
-              { ...input, conversationId: run.conversationId },
-              "alice",
-            );
-            const epoch = committed.result.scopeContextEpoch;
-            if (
-              !committed.replayed &&
-              epoch !== run.epoch &&
-              !(yield* runs.advanceContextEpoch(run, job.lease, epoch))
-            ) {
-              return yield* new AliceAccessDeniedError({});
-            }
-            return committed;
-          }),
-        )
-        .pipe(Effect.catchTags({ SqlError: Effect.die }), Effect.flatMap(publishUnderstanding)),
+      commitRunContextChange(job, run, (authorize) =>
+        understanding.mutate(authorize, { ...input, conversationId: run.conversationId }, "alice"),
+      ).pipe(
+        Effect.catchTags({ SqlError: Effect.die }),
+        Effect.flatMap((committed) => publishContextChange("understandingChanged", committed)),
+      ),
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
@@ -385,8 +471,13 @@ const make = Effect.gen(function* () {
         );
         return Stream.concat(Stream.fromIterable([marker, ...replayedEvents]), liveStream).pipe(
           Stream.map((event): AliceStreamEvent => {
-            if (input.includeUnderstanding || event.type !== "understandingChanged") return event;
-            return { ...event, type: "snapshot", reset: true };
+            if (
+              (event.type === "understandingChanged" && !input.includeUnderstanding) ||
+              (event.type === "memoryChanged" && !input.includeMemory)
+            ) {
+              return { ...event, type: "snapshot", reset: true };
+            }
+            return event;
           }),
         );
       }),
@@ -442,6 +533,10 @@ const make = Effect.gen(function* () {
     stopRun: Effect.fn("AliceService.stopRun")(control.stopRun, gate.withPermit),
     setConversationTitle,
     setRunConversationTitle,
+    listMemories,
+    inspectMemory,
+    mutateMemory,
+    mutateRunMemory,
     listUnderstanding,
     mutateUnderstanding,
     mutateRunUnderstanding,

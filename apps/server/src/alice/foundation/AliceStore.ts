@@ -14,6 +14,9 @@ import {
   ALICE_OWNER_CLIENT_SCOPES,
   ALICE_PAGE_MAX_LIMIT,
   AliceRunRequest,
+  type AliceMutateMemoryInput,
+  AliceMutateMemoryResult,
+  type AliceMemoryError,
   AliceMutateUnderstandingInput,
   AliceMutateUnderstandingResult,
   AliceRunRequestError,
@@ -193,6 +196,21 @@ export class AliceStore extends Context.Service<
     ) => Effect.Effect<
       | Pick<AliceConversationMessage, "authorPrincipalId" | "createdAt" | "revision" | "content">
       | undefined
+    >;
+    readonly commitMemory: (
+      authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+      input: AliceMutateMemoryInput,
+      actor: "client" | "alice",
+      mutate: (
+        owner: AliceOwner,
+        now: string,
+      ) => Effect.Effect<
+        Omit<AliceMutateMemoryResult, "receipt">,
+        AliceMemoryError | AliceReadError
+      >,
+    ) => Effect.Effect<
+      Committed<AliceMutateMemoryResult>,
+      AliceMemoryError | AliceReadError | AliceCommandConflictError
     >;
     readonly commitUnderstanding: (
       authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
@@ -710,6 +728,45 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: Effect.die }),
   );
 
+  const commitMemory = Effect.fn("AliceStore.commitMemory")(
+    function* (
+      authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+      input: AliceMutateMemoryInput,
+      actor: "client" | "alice",
+      mutate: (
+        owner: AliceOwner,
+        now: string,
+      ) => Effect.Effect<
+        Omit<AliceMutateMemoryResult, "receipt">,
+        AliceMemoryError | AliceReadError
+      >,
+    ) {
+      const owner = yield* authorize;
+      const { change } = input;
+      const reference = "reference" in change ? change.reference : undefined;
+      return yield* withReceipt(
+        owner,
+        authorize,
+        "mutateMemory",
+        input.commandId,
+        [
+          input.conversationId,
+          actor,
+          change.action,
+          "memoryId" in change ? [change.memoryId, change.expectedRevision] : null,
+          "text" in change ? [change.text, change.kind, change.sourceMessageId] : null,
+          "origin" in change ? change.origin : null,
+          reference ? [reference.kind, reference.id, reference.revision] : null,
+        ],
+        Schema.fromJsonString(AliceMutateMemoryResult),
+        (result) => result.revision,
+        undefined,
+        (now) => mutate(owner, now),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
   const createConversation = Effect.fn("AliceStore.createConversation")(
     function* (caller: AliceCaller, input: AliceCreateConversationInput, prepareRun: PrepareRun) {
       const owner = yield* resolveOwnerPrincipal(caller);
@@ -1159,6 +1216,7 @@ const make = Effect.gen(function* () {
     readEpoch,
     advanceEpoch,
     readMessageEvidence,
+    commitMemory,
     commitUnderstanding,
     readConversation: Effect.fn("AliceStore.requireConversation")(
       readConversation,

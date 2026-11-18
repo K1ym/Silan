@@ -13,6 +13,9 @@ import {
 import {
   AliceConversationId,
   AliceMessageId,
+  AliceMemoryId,
+  AliceScopeId,
+  type AliceMemoryReference,
   AliceRevision,
   type AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
@@ -26,6 +29,8 @@ import {
   type AliceModelStreamEvent,
   AliceListConversationsInput,
   AliceListMessagesInput,
+  type AliceMemoryChange,
+  type AliceMemoryMutationError,
   type AliceMutationError,
   type AliceUnderstandingMutationError,
 } from "@t3tools/contracts/alice/protocol";
@@ -59,6 +64,7 @@ import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
+import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceModelDriver } from "../model/AliceModelDriver.ts";
 import { AliceRuntime } from "./AliceRuntime.ts";
@@ -347,11 +353,28 @@ it.effect(
       ];
       for (const caller of restrictedCallers) {
         const requests: ReadonlyArray<
-          Effect.Effect<unknown, AliceMutationError | AliceUnderstandingMutationError>
+          Effect.Effect<
+            unknown,
+            AliceMutationError | AliceUnderstandingMutationError | AliceMemoryMutationError
+          >
         > = [
           service.getConversation(caller, { conversationId: createInput.conversationId }),
           service.listConversations(caller, {}),
           service.listMessages(caller, { conversationId: createInput.conversationId }),
+          service.listMemories(caller, {}),
+          service.inspectMemory(caller, {
+            memoryId: AliceMemoryId.make("private"),
+            expectedRevision: AliceRevision.make(1),
+          }),
+          service.mutateMemory(caller, {
+            conversationId: createInput.conversationId,
+            commandId: CommandId.make("restricted memory write"),
+            change: {
+              action: "forget",
+              memoryId: AliceMemoryId.make("private"),
+              expectedRevision: AliceRevision.make(1),
+            },
+          }),
           service.listUnderstanding(caller, { conversationId: createInput.conversationId }),
           service.mutateUnderstanding(caller, {
             conversationId: createInput.conversationId,
@@ -503,7 +526,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 102);
+      assert.equal(BUILD_MIGRATION_HEAD, 103);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -574,7 +597,7 @@ it.effect(
         yield* runMigrations({ toMigrationInclusive: 100 });
         yield* sql`UPDATE alice_conversations SET run_sequence = 7`;
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: db })));
-      yield* Effect.gen(function* () {
+      const remembered = yield* Effect.gen(function* () {
         const store = yield* AliceStore.AliceStore;
         const service = yield* AliceService.AliceService;
         assert.equal(yield* store.readScopeContextEpoch(otherOwner), 2);
@@ -603,10 +626,37 @@ it.effect(
           sequence: 2,
           reset: true,
         });
+        return yield* service.mutateMemory(owner, {
+          conversationId: appended.conversation.id,
+          commandId: CommandId.make("remember after upgrade"),
+          change: {
+            action: "record",
+            origin: "userStated",
+            kind: "commemorative",
+            sourceMessageId: appended.message.id,
+            text: "The first conversation together",
+          },
+        });
+      }).pipe(Effect.provide(fromDisk()));
+      yield* Effect.gen(function* () {
+        const service = yield* AliceService.AliceService;
+        const memory = yield* AliceMemoryStore;
+        const [entry] = (yield* service.listMemories(owner, {})).entries;
+        assert.ok(entry);
+        assert.equal(entry.id, remembered.memoryId);
+        const recalled = yield* memory.retrieve(
+          {
+            environmentId: entry.environmentId,
+            ownerScope: entry.ownerScope,
+            conversationId: entry.conversationId,
+          },
+          "first conversation",
+        );
+        assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 102,
-        name: "AliceExperiencesAndUnderstanding",
+        id: 103,
+        name: "AliceMemory",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -1369,6 +1419,254 @@ it.effect(
     }).pipe(Effect.provide(memoryLayer)),
 );
 
+it.effect("keeps an independent remembrance and forgets its full revision chain", () => {
+  const source = "I sat by the harbor at dusk. I'd like to remember it.";
+  const original = "Harbor lanterns glowed in the fog.";
+  const corrected = "Harbor lanterns glowed beneath an indigo sky.";
+  const requests: AliceModelRequest[] = [];
+  const driver = makeAliceLayer((request) => {
+    requests.push(request);
+    if (requests.length !== 1) return reply("I hear you.");
+    return Stream.fromIterable<AliceModelStreamEvent>([
+      started,
+      {
+        type: "toolCallCompleted",
+        index: 0,
+        toolCallId: "record-memory",
+        toolName: "changeMemory",
+        arguments: {
+          action: "record",
+          origin: "aliceInferred",
+          kind: "commemorative",
+          quote: source,
+          text: original,
+        },
+      },
+      { type: "completed", finishReason: "tool_calls" },
+    ]);
+  });
+
+  return Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    const store = yield* AliceStore.AliceStore;
+    const runs = yield* AliceRunStore;
+    const memory = yield* AliceMemoryStore;
+    const sql = yield* SqlClient.SqlClient;
+    yield* registerOwner();
+    yield* registerOwner(otherOwner);
+    const first = yield* service.createConversation(owner, {
+      ...createInput,
+      initialMessage: { content: source, runRequest: { materials: [] } },
+    });
+    const scope = { ...first.conversation, conversationId: first.conversation.id };
+    yield* runtime.drain("foreground");
+
+    const [candidate] = (yield* service.listMemories(otherOwner, {})).entries;
+    assert.ok(candidate);
+    assert.include(candidate, {
+      status: "candidate",
+      origin: "aliceInferred",
+      kind: "commemorative",
+      text: original,
+    });
+    assert.deepEqual(yield* memory.retrieve(scope, "Harbor lanterns"), []);
+    const [marker, event] = yield* service
+      .subscribe(otherOwner, {
+        afterSequence: 1,
+        includeMemory: true,
+      })
+      .pipe(Stream.take(2), Stream.runCollect);
+    assert.equal(marker?.type, "snapshot");
+    assert.deepEqual(event, {
+      type: "memoryChanged",
+      environmentId,
+      ownerScope: scope.ownerScope,
+      sequence: 2,
+    });
+
+    const mutate = (command: string, change: AliceMemoryChange) =>
+      service.mutateMemory(owner, {
+        conversationId: scope.conversationId,
+        commandId: CommandId.make(command),
+        change,
+      });
+    const unconfirmedEdit = yield* mutate("revise unconfirmed memory", {
+      action: "revise",
+      memoryId: candidate.id,
+      expectedRevision: candidate.revision,
+      kind: "commemorative",
+      text: corrected,
+    }).pipe(Effect.flip);
+    assert.include(unconfirmedEdit, { _tag: "AliceMemoryError", reason: "invalidChange" });
+    const confirmed = yield* mutate("confirm memory", {
+      action: "confirm",
+      memoryId: candidate.id,
+      expectedRevision: candidate.revision,
+    });
+    const [recalled] = yield* memory.retrieve(scope, "Harbor lanterns");
+    assert.include(recalled, { id: candidate.id, origin: "aliceInferred", text: original });
+
+    const revised = yield* mutate("revise memory", {
+      action: "revise",
+      memoryId: confirmed.memoryId,
+      expectedRevision: confirmed.revision,
+      kind: "witness",
+      text: corrected,
+    });
+    const [current, prior] = (yield* service.listMemories(owner, {})).entries;
+    assert.ok(current);
+    assert.ok(prior);
+    assert.include(current, {
+      id: revised.memoryId,
+      status: "active",
+      kind: "witness",
+      text: corrected,
+    });
+    assert.include(prior, { id: candidate.id, status: "superseded", supersededBy: current.id });
+    assert.equal(current.revision, prior.revision + 1);
+    assert.deepEqual(current.source, candidate.source);
+    assert.deepEqual(yield* memory.retrieve(scope, "fog"), []);
+
+    const previewTarget = { memoryId: current.id, expectedRevision: current.revision };
+    const preview = yield* service.inspectMemory(owner, previewTarget);
+    assert.equal(preview.ownerScope, scope.ownerScope);
+    assert.deepEqual(
+      preview.revisions.map(({ memoryId, source }) => [memoryId, source]),
+      [
+        [prior.id, candidate.source],
+        [current.id, candidate.source],
+      ],
+    );
+
+    const generate = (command: string) =>
+      service.createConversation(owner, {
+        commandId: CommandId.make(command),
+        initialMessage: {
+          content: "What do you remember about the harbor lanterns?",
+          runRequest: { materials: [] },
+        },
+      });
+    yield* generate("recall before forget");
+    yield* runtime.drain("foreground");
+    const beforeForget = requests.at(-1);
+    assert.include(beforeForget?.messages[1]?.content, corrected);
+
+    const epoch = yield* store.readScopeContextEpoch(owner);
+    yield* sql`
+      INSERT INTO alice_context_checkpoints (
+        environment_id, owner_scope, conversation_id, scope_context_epoch, through_ordinal,
+        anchors_json
+      ) VALUES (
+        ${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${epoch}, 1,
+        ${JSON.stringify({ version: 2, anchors: [{ kind: "decision", text: corrected }] })}
+      )
+    `;
+
+    const forget = mutate("forget memory", { action: "forget", ...previewTarget });
+    const deleted = yield* forget;
+    assert.include(deleted, { memoryId: current.id, deleted: true });
+    assert.equal(deleted.scopeContextEpoch, epoch + 1);
+    assert.deepEqual(yield* forget, deleted);
+    assert.deepEqual((yield* service.listMemories(owner, {})).entries, []);
+    assert.deepEqual(yield* sql`SELECT * FROM alice_memory_fts_content`, []);
+    assert.deepEqual(yield* sql`SELECT * FROM alice_context_checkpoints`, []);
+    assert.deepEqual(yield* sql`SELECT content FROM alice_experiences`, [{ content: source }]);
+    assert.isFalse(
+      yield* store.saveContextCheckpoint(scope, epoch, 0, [], { through: 1, anchors: [] }),
+    );
+    const receipts = JSON.stringify(yield* sql`SELECT result_json FROM alice_command_receipts`);
+    assert.notInclude(receipts, original);
+    assert.notInclude(receipts, corrected);
+
+    const next = yield* generate("recall after forget");
+    yield* runtime.drain("foreground");
+    assert.ok(next.runId);
+    assert.equal((yield* runs.get(next.runId))?.status, "completed");
+    assert.notInclude(requests.at(-1)?.messages[1]?.content, "recalledMemories");
+    assert.notInclude(JSON.stringify(requests.at(-1)?.messages), corrected);
+    assert.deepEqual(requests.at(-1)?.messages[0], beforeForget?.messages[0]);
+    assert.deepEqual(requests.at(-1)?.tools, beforeForget?.tools);
+  }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+});
+
+it.effect("ranks only active in-scope memories and restores paused recall", () =>
+  Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const memory = yield* AliceMemoryStore;
+    const index = yield* AliceMemoryIndex;
+    yield* registerOwner();
+    const created = yield* service.createConversation(owner, createInput);
+    assert.ok(created.message);
+    const scope = { ...created.conversation, conversationId: created.conversation.id };
+    const sourceMessageId = created.message.id;
+    const reference = { kind: "matter", id: "harbor", revision: AliceRevision.make(1) } as const;
+    const record = (text: string, reference?: AliceMemoryReference) =>
+      service.mutateMemory(owner, {
+        conversationId: scope.conversationId,
+        commandId: CommandId.make(text),
+        change: {
+          action: "record",
+          origin: "userStated",
+          kind: "practical",
+          text,
+          sourceMessageId,
+          ...(reference ? { reference } : {}),
+        },
+      });
+
+    const rare = yield* record('Stones, v2.10, and "记忆".');
+    const preferred = yield* record("Lantern one", reference);
+    yield* TestClock.adjust("1 second");
+    const newer = yield* record("Lantern two");
+    const pauseTarget = yield* record("Stones three");
+    const changeRecall = (action: "pause" | "resume", expectedRevision: AliceRevision) =>
+      service.mutateMemory(owner, {
+        conversationId: scope.conversationId,
+        commandId: CommandId.make(action),
+        change: { action, memoryId: pauseTarget.memoryId, expectedRevision },
+      });
+    const paused = yield* changeRecall("pause", pauseTarget.revision);
+
+    const retrieveIds = (query: string) =>
+      memory
+        .retrieve({ ...scope, reference }, query)
+        .pipe(Effect.map((hits) => hits.map(({ id }) => id)));
+    assert.deepEqual(yield* retrieveIds("stones lantern"), [
+      rare.memoryId,
+      preferred.memoryId,
+      newer.memoryId,
+    ]);
+    assert.deepEqual(yield* retrieveIds('"记忆" OR v2.10 NOT'), [rare.memoryId]);
+    assert.deepEqual(yield* retrieveIds("?!"), []);
+
+    const entries = (yield* service.listMemories(owner, {})).entries;
+    const pausedEntry = entries.find(({ id }) => id === paused.memoryId);
+    assert.include(pausedEntry, { status: "paused", text: "Stones three" });
+    const [template] = entries;
+    assert.ok(template);
+    yield* index.addMemory(100, {
+      ...template,
+      status: "active",
+      text: "stones",
+      ownerScope: AliceScopeId.make("personal:other"),
+    });
+    yield* index.addMemory(101, {
+      ...template,
+      status: "active",
+      text: "stones",
+      environmentId: EnvironmentId.make("other"),
+    });
+    assert.deepEqual(yield* retrieveIds("stones lantern"), [
+      rare.memoryId,
+      preferred.memoryId,
+      newer.memoryId,
+    ]);
+    yield* changeRecall("resume", paused.revision);
+    assert.deepEqual(yield* retrieveIds("stones"), [pauseTarget.memoryId, rare.memoryId]);
+  }).pipe(Effect.provide(memoryLayer)),
+);
+
 it.effect("rebuilds model context after an in-turn retraction", () => {
   const preference = "window seat";
   const quote = "Forget my window seat preference.";
@@ -1521,7 +1819,7 @@ it.effect.each(["timeout", "epoch"] as const)(
           ...appendInput,
           expectedRevision: second.conversation.revision,
           commandId: CommandId.make("east hall correction"),
-          content: "B".repeat(1_850) + correction,
+          content: "B".repeat(900) + correction,
         });
         const generate = (revision: AliceRevision, command: string) =>
           service.appendUserMessage(owner, {

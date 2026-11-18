@@ -3,6 +3,14 @@ import {
   AliceAccessDeniedError,
   AliceMutationError,
   AliceReadError,
+  AliceListMemoriesInput,
+  AliceListMemoriesResult,
+  AliceInspectMemoryError,
+  AliceInspectMemoryInput,
+  AliceInspectMemoryResult,
+  AliceMemoryMutationError,
+  AliceMutateMemoryInput,
+  AliceMutateMemoryResult,
   AliceListUnderstandingInput,
   AliceListUnderstandingResult,
   AliceMutateUnderstandingInput,
@@ -2299,6 +2307,24 @@ const WsAliceSetConversationTitleRpc = Rpc.make(WS_METHODS.aliceSetConversationT
   error: AliceMutationError,
 });
 
+const WsAliceListMemoriesRpc = Rpc.make(WS_METHODS.aliceListMemories, {
+  payload: AliceListMemoriesInput,
+  success: AliceListMemoriesResult,
+  error: AliceAccessDeniedError,
+});
+
+const WsAliceInspectMemoryRpc = Rpc.make(WS_METHODS.aliceInspectMemory, {
+  payload: AliceInspectMemoryInput,
+  success: AliceInspectMemoryResult,
+  error: AliceInspectMemoryError,
+});
+
+const WsAliceMutateMemoryRpc = Rpc.make(WS_METHODS.aliceMutateMemory, {
+  payload: AliceMutateMemoryInput,
+  success: AliceMutateMemoryResult,
+  error: AliceMemoryMutationError,
+});
+
 const WsAliceListUnderstandingRpc = Rpc.make(WS_METHODS.aliceListUnderstanding, {
   payload: AliceListUnderstandingInput,
   success: AliceListUnderstandingResult,
@@ -2348,6 +2374,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsAliceAppendUserMessageRpc,
   WsAliceStopRunRpc,
   WsAliceSetConversationTitleRpc,
+  WsAliceListMemoriesRpc,
+  WsAliceInspectMemoryRpc,
+  WsAliceMutateMemoryRpc,
   WsAliceListUnderstandingRpc,
   WsAliceMutateUnderstandingRpc,
   WsAliceGetConversationRpc,

@@ -27,6 +27,7 @@ import {
   SUMMARY_SOURCE_LIMIT,
 } from "../context/AliceContext.ts";
 import { AlicePrompts } from "../context/AlicePrompts.ts";
+import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
 import { AliceOutbox, type AliceChannel, type AliceJob } from "../foundation/AliceOutbox.ts";
@@ -46,6 +47,7 @@ const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObjec
 const make = Effect.gen(function* () {
   const outbox = yield* AliceOutbox;
   const prompts = yield* AlicePrompts;
+  const memory = yield* AliceMemoryStore;
   const memoryIndex = yield* AliceMemoryIndex;
   const understanding = yield* AliceUnderstandingStore;
   const runs = yield* AliceRunStore;
@@ -197,11 +199,15 @@ const make = Effect.gen(function* () {
 
     for (let iteration = 0; iteration < MAX_MODEL_ROUNDS; iteration += 1) {
       const run = { ...initial, epoch };
-      const { conversation, recalled } = yield* outbox.transaction(
+      const { conversation, recalled, recalledMemories } = yield* outbox.transaction(
         Effect.gen(function* () {
           const owner = yield* fenceRunning(job, run);
           const conversation = yield* store.readConversation(owner, run.conversationId);
-          return { conversation, recalled: yield* memoryIndex.retrieve(run, basis.input) };
+          return {
+            conversation,
+            recalled: yield* memoryIndex.retrieve(run, basis.input),
+            recalledMemories: yield* memory.retrieve(run, basis.input),
+          };
         }),
       );
       const contextStartedAt = yield* Clock.currentTimeMillis;
@@ -214,6 +220,7 @@ const make = Effect.gen(function* () {
         },
         system: prompts.system,
         recalled,
+        recalledMemories,
         tools: ALICE_TOOLS,
         exchange,
         ...(run.binding.contextWindowTokens === undefined
@@ -288,7 +295,7 @@ const make = Effect.gen(function* () {
           `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
         );
         const response = yield* executeAliceTool(call, {
-          understandingEvidence: { id: run.inputMessageId, text: basis.input },
+          userEvidence: { id: run.inputMessageId, text: basis.input },
           listUnderstanding: (before) =>
             outbox
               .transaction(
@@ -303,6 +310,14 @@ const make = Effect.gen(function* () {
               .pipe(Effect.catchTags({ SqlError: Effect.die })),
           changeUnderstanding: (change) =>
             service.mutateRunUnderstanding(job, run, { commandId, change }).pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);
+                }),
+              ),
+            ),
+          changeMemory: (change) =>
+            service.mutateRunMemory(job, run, { commandId, change }).pipe(
               Effect.tap((result) =>
                 Effect.sync(() => {
                   nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);

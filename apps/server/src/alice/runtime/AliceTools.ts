@@ -13,6 +13,9 @@ import {
   AliceMaterialInput,
   AliceListUnderstandingInput,
   AliceUnderstandingChange,
+  AliceMemoryChange,
+  type AliceMemoryMutationError,
+  type AliceMutateMemoryResult,
   type AliceMutateUnderstandingResult,
   type AliceUnderstandingMutationError,
   type AliceReadError,
@@ -88,6 +91,23 @@ export const ALICE_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "changeMemory",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["record", "revise"] },
+        quote: { type: "string", minLength: 1, maxLength: 240 },
+        text: { type: "string", minLength: 1, maxLength: 400 },
+        kind: { enum: ["practical", "commemorative", "witness"] },
+        origin: { enum: ["userStated", "aliceInferred"] },
+        memoryId: { type: "string" },
+        expectedRevision: { type: "integer", minimum: 1 },
+      },
+      required: ["action", "quote", "text", "kind"],
+      additionalProperties: false,
+    },
+  },
 ] as const satisfies ReadonlyArray<AliceModelToolDefinition>;
 
 const Arguments = Schema.Struct({
@@ -108,6 +128,9 @@ const decodeList = Schema.decodeUnknownResult(
   { onExcessProperty: "error" },
 );
 const decodeChange = Schema.decodeUnknownResult(AliceUnderstandingChange, {
+  onExcessProperty: "error",
+});
+const decodeMemoryChange = Schema.decodeUnknownResult(AliceMemoryChange, {
   onExcessProperty: "error",
 });
 const encodeToolResult = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -233,7 +256,7 @@ export function materialMetadata({ materialId, name, revision, digest, text }: A
 export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
   actions: {
-    readonly understandingEvidence: { readonly id: AliceMessageId; readonly text: string };
+    readonly userEvidence: { readonly id: AliceMessageId; readonly text: string };
     readonly listUnderstanding: (before: number | undefined) => Effect.Effect<
       {
         readonly understandings: ReadonlyArray<AliceUnderstanding>;
@@ -244,6 +267,9 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     readonly changeUnderstanding: (
       change: AliceUnderstandingChange,
     ) => Effect.Effect<AliceMutateUnderstandingResult, AliceUnderstandingMutationError>;
+    readonly changeMemory: (
+      change: AliceMemoryChange,
+    ) => Effect.Effect<AliceMutateMemoryResult, AliceMemoryMutationError>;
     readonly loadMaterial: (
       id: string,
     ) => Effect.Effect<AliceMaterial | undefined, "denied" | "failed">;
@@ -303,7 +329,7 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       typeof quote !== "string" ||
       quote.trim().length === 0 ||
       quote.length > 240 ||
-      !actions.understandingEvidence.text.includes(quote) ||
+      !actions.userEvidence.text.includes(quote) ||
       "confirm" in args ||
       "sourceMessageId" in args
     ) {
@@ -314,7 +340,7 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
         ? args
         : {
             ...args,
-            sourceMessageId: actions.understandingEvidence.id,
+            sourceMessageId: actions.userEvidence.id,
           },
     );
     if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
@@ -327,6 +353,31 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     }
     const { id, revision, status } = result.success.understanding;
     return respond({ id, revision, status });
+  }
+  if (call.toolName === "changeMemory") {
+    const { quote, ...args } = call.arguments;
+    if (
+      typeof quote !== "string" ||
+      quote.trim().length === 0 ||
+      quote.length > 240 ||
+      !actions.userEvidence.text.includes(quote) ||
+      "sourceMessageId" in args ||
+      "reference" in args ||
+      (args.action !== "record" && args.action !== "revise")
+    ) {
+      return respond({ error: "invalidArguments" });
+    }
+    const decoded = decodeMemoryChange({ ...args, sourceMessageId: actions.userEvidence.id });
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.changeMemory(decoded.success));
+    if (Result.isFailure(result)) {
+      const { failure } = result;
+      return respond({
+        error: failure._tag === "AliceMemoryError" ? failure.reason : failure._tag,
+      });
+    }
+    const { memoryId, revision } = result.success;
+    return respond({ memoryId, revision });
   }
   if (call.toolName !== "inspectMaterial") return respond({ error: "unknownTool" });
   const decoded = decode(call.arguments);
