@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   aliceShortcutSearch,
   isAliceEntryPath,
+  readAliceTextAttachment,
   validateAliceSearch,
 } from "./AliceConversation.logic";
 
@@ -33,4 +34,15 @@ describe("Alice routes", () => {
       expect(isAliceEntryPath(path)).toBe(false);
     }
   });
+});
+
+it("preserves UTF-8 file contents and rejects binary or oversized input", async () => {
+  const text = "\uFEFFMira 🎉 opens the meeting.\r\n";
+  expect(await readAliceTextAttachment(new File([text], "agenda.md"))).toEqual({
+    name: "agenda.md",
+    text,
+  });
+  for (const contents of [new Uint8Array([0xff]), "abc\0", "中".repeat(11_000)]) {
+    expect(await readAliceTextAttachment(new File([contents], "invalid.txt"))).toBeNull();
+  }
 });

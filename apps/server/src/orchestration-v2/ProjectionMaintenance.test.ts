@@ -28,7 +28,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
+import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
 import * as Alice from "../alice/layer.ts";
+import { AliceModelError } from "@t3tools/contracts/alice/protocol";
+import { AliceModelDriver } from "../alice/model/AliceModelDriver.ts";
 import * as AliceService from "../alice/runtime/AliceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
@@ -293,8 +296,26 @@ it.effect("prunes events the projections cover once the retained day has passed"
 
     const beforeMigration = yield* projections.getThreadProjection(threadId);
     assert.ok(beforeMigration);
-    assert.deepEqual(yield* runMigrations(), [[99, "AliceFoundation"]]);
+    assert.deepEqual(yield* runMigrations(), [
+      [99, "AliceFoundation"],
+      [100, "AliceRuns"],
+    ]);
     assert.deepEqual(yield* projections.getThreadProjection(threadId), beforeMigration);
+    const sessions = yield* AuthSessionRepository;
+    yield* sessions.create({
+      ...owner,
+      scopes: [...owner.scopes],
+      issuedAt: now,
+      expiresAt: DateTime.add(now, { days: 2 }),
+      client: {
+        label: null,
+        ipAddress: null,
+        userAgent: null,
+        deviceType: "desktop",
+        os: null,
+        browser: null,
+      },
+    });
     const created = yield* alice.createConversation(owner, input);
     assert.ok(created.message);
 
@@ -347,7 +368,13 @@ it.effect("prunes events the projections cover once the retained day has passed"
     );
   }).pipe(
     Effect.provide(
-      Alice.layer.pipe(
+      Alice.layerServices.pipe(
+        Layer.provide(
+          Layer.succeed(AliceModelDriver, {
+            binding: Effect.fail(new AliceModelError({ reason: "unconfigured" })),
+            stream: () => Stream.empty,
+          }),
+        ),
         Layer.provideMerge(makeLayerTest(layerBeforeAliceMigration)),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(

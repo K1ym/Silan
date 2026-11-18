@@ -3,12 +3,15 @@ import {
   AliceConversationId,
   AliceMessageContent,
   type AliceRevision,
+  type AliceMessageId,
+  type AliceRunId,
 } from "@t3tools/contracts/alice/domain";
 import {
   ALICE_OWNER_CLIENT_SCOPES,
   type AliceCreateConversationResult,
   type AliceListConversationsInput,
   type AliceListMessagesInput,
+  type AliceRunRequest,
 } from "@t3tools/contracts/alice/protocol";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -28,6 +31,9 @@ import {
 import {
   aliceModelConfigured,
   applyAliceEvent,
+  applyAliceRunEvent,
+  emptyAliceRuns,
+  mergeAliceRunsPage,
   applyAliceMutation,
   beginAliceDetail,
   emptyAliceState,
@@ -85,10 +91,15 @@ export function makeAlicePendingMessage(input: {
   readonly text: string;
   readonly surface: "web" | "desktop" | "mobile";
   readonly commandId: string;
+  readonly runRequest?: AliceRunRequest;
 }): AlicePendingMessage | null {
   if (!isMessageContent(input.text)) return null;
   const commandId = CommandId.make(input.commandId);
-  const message = { content: input.text, clientMetadata: { surface: input.surface } };
+  const message = {
+    content: input.text,
+    clientMetadata: { surface: input.surface },
+    ...(input.runRequest ? { runRequest: input.runRequest } : {}),
+  };
   const title = Array.from(input.text.trim().split(/[\r\n]/u, 1)[0] ?? "")
     .slice(0, 64)
     .join("")
@@ -126,6 +137,50 @@ export function createAliceOperations<R, E>(
   );
   const generationAtom = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.generation),
+  );
+  const runsFor = Atom.family((_: EnvironmentId) =>
+    Atom.family((_: AliceConversationId) =>
+      Atom.make(emptyAliceRuns).pipe(Atom.setIdleTTL(5 * 60_000)),
+    ),
+  );
+  const runGeneration = Atom.family((id: EnvironmentId) =>
+    Atom.family((conversationId: AliceConversationId) =>
+      Atom.map(runsFor(id)(conversationId), (state) => state.generation),
+    ),
+  );
+  const runBaseline = Atom.family((id: EnvironmentId) =>
+    Atom.family((conversationId: AliceConversationId) =>
+      Atom.map(runsFor(id)(conversationId), (state) => state.afterSequence !== undefined),
+    ),
+  );
+  const runStructure = Atom.family((id: EnvironmentId) =>
+    Atom.family((conversationId: AliceConversationId) =>
+      Atom.map(runsFor(id)(conversationId), (state) => state.runs),
+    ),
+  );
+  const runSummary = Atom.family((id: EnvironmentId) =>
+    Atom.family((conversationId: AliceConversationId) =>
+      Atom.family((messageId: AliceMessageId) =>
+        Atom.map(runStructure(id)(conversationId), (runs) => runs.get(messageId)),
+      ),
+    ),
+  );
+  const runText = Atom.family((id: EnvironmentId) =>
+    Atom.family((conversationId: AliceConversationId) =>
+      Atom.family((runId: AliceRunId) =>
+        Atom.map(runsFor(id)(conversationId), (state) => state.text.get(runId)?.text ?? ""),
+      ),
+    ),
+  );
+  const runBusy = Atom.family((id: EnvironmentId) =>
+    Atom.family((conversationId: AliceConversationId) =>
+      Atom.map(runStructure(id)(conversationId), (runs) =>
+        [...runs.values()].some((run) => run.status === "queued" || run.status === "running"),
+      ),
+    ),
+  );
+  const runCapability = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => get(options.configAtom(id))?.aliceRuns !== undefined),
   );
   const sessions = createEnvironmentSessionAtoms(runtime);
   function update(
@@ -232,6 +287,68 @@ export function createAliceOperations<R, E>(
     }),
   );
 
+  const runUpdates = Atom.family((id: EnvironmentId) =>
+    Atom.family((conversationId: AliceConversationId) =>
+      runtime.atom<unknown, never>((get) => {
+        const generation = get(runGeneration(id)(conversationId));
+        if (
+          !get(runCapability(id)) ||
+          get(accessAtom(id)) !== "ready" ||
+          !get(runBaseline(id)(conversationId))
+        )
+          return Stream.empty;
+        const atom = runsFor(id)(conversationId);
+        const report = (cause: Cause.Cause<unknown>) =>
+          Effect.sync(() => get.setSelf(AsyncResult.success(Cause.squash(cause))));
+        return followStreamInEnvironment(
+          id,
+          subscribeDynamic(
+            WS_METHODS.aliceSubscribeRuns,
+            () =>
+              Effect.sync(() => {
+                const { afterSequence } = get.registry.get(atom);
+                return {
+                  conversationId,
+                  ...(afterSequence === undefined ? {} : { afterSequence }),
+                };
+              }),
+            {
+              whenSession: (session) =>
+                session.initialConfig.pipe(
+                  Effect.map((config) => config.aliceRuns !== undefined),
+                  Effect.orElseSucceed(() => false),
+                ),
+              onExpectedFailure: report,
+              onDefect: report,
+            },
+          ).pipe(
+            Stream.map((event) => {
+              const state = get.registry.get(atom);
+              if (state.generation === generation) {
+                const next = applyAliceRunEvent(state, event, id, conversationId);
+                if (next !== state) get.registry.set(atom, next);
+              }
+              return null;
+            }),
+            Stream.catchCause((cause) => Stream.succeed(Cause.squash(cause))),
+          ),
+        );
+      }),
+    ),
+  );
+
+  const runStreamError = Atom.family((id: EnvironmentId) =>
+    Atom.family((conversationId: AliceConversationId) =>
+      Atom.readable(
+        (get) => {
+          const error = AsyncResult.getOrElse(get(runUpdates(id)(conversationId)), () => null);
+          return isAliceAccessDenied(error) ? "access-denied" : error === null ? null : "failed";
+        },
+        (refresh) => refresh(runUpdates(id)(conversationId)),
+      ),
+    ),
+  );
+
   const list = Effect.fn("AliceClient.listConversations")(function* (
     id: EnvironmentId,
     generation: number,
@@ -263,6 +380,9 @@ export function createAliceOperations<R, E>(
     Atom.family((conversationId: AliceConversationId) =>
       runtime.atom((get) => {
         const generation = get(generationAtom(id));
+        const includeRuns = get(runCapability(id));
+        const runAtom = runsFor(id)(conversationId);
+        const runGen = get(runGeneration(id)(conversationId));
         if (generation === 0 || get(accessAtom(id)) !== "ready") return Effect.never;
         return runInEnvironment(
           id,
@@ -270,7 +390,12 @@ export function createAliceOperations<R, E>(
             update(get.registry, id, (state) => beginAliceDetail(state, conversationId));
             const result = yield* requestAlice(id, WS_METHODS.aliceGetConversation, {
               conversationId,
+              ...(includeRuns ? { includeRuns: true } : {}),
             });
+            const current = get.registry.get(runAtom);
+            if (get.registry.get(stateAtom(id)).generation !== generation) return;
+            const next = mergeAliceRunsPage(current, result, runGen, true);
+            if (next !== current) get.registry.set(runAtom, next);
             update(get.registry, id, (state) =>
               state.generation === generation ? mergeAliceDetail(state, result) : state,
             );
@@ -299,10 +424,18 @@ export function createAliceOperations<R, E>(
       const state = registry.get(stateAtom(id));
       const cursor = state.details.get(conversationId)?.cursor;
       if (!cursor) return;
+      const runAtom = runsFor(id)(conversationId);
+      const runGen = registry.get(runAtom).generation;
       const page = yield* requestAlice(id, WS_METHODS.aliceListMessages, {
         conversationId,
         cursor,
+        ...(registry.get(runCapability(id)) ? { includeRuns: true } : {}),
       });
+      if (registry.get(stateAtom(id)).generation === state.generation) {
+        const current = registry.get(runAtom);
+        const next = mergeAliceRunsPage(current, page, runGen, false);
+        if (next !== current) registry.set(runAtom, next);
+      }
       update(registry, id, (latest) =>
         latest.generation === state.generation &&
         latest.details.get(conversationId)?.cursor === cursor
@@ -325,6 +458,10 @@ export function createAliceOperations<R, E>(
   return {
     stateAtom,
     readinessAtom,
+    runBusy,
+    runSummary,
+    runText,
+    runStreamError,
     sessionAtom: sessions.sessionStateValueAtom,
     streamErrorAtom,
     listAtom,

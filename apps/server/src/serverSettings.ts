@@ -262,6 +262,10 @@ export class ServerSettingsService extends Context.Service<
     readonly managedPolicy?: ManagedPolicySummary | undefined;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+    readonly getSettingsWithoutTextGenerationFallback?: Effect.Effect<
+      ServerSettings,
+      ServerSettingsError
+    >;
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
@@ -325,6 +329,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    getSettingsWithoutTextGenerationFallback: Ref.get(currentSettingsRef),
     updateSettings: (patch) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
@@ -680,11 +685,15 @@ const make = Effect.gen(function* () {
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
-  const toEffective = (settings: ServerSettings) =>
-    resolveTextGenerationProvider(
-      managedProviders.applyLimits(managed.applyLocks(settings)),
-      managedProviders.isDriverAllowed,
-    );
+  const applyPolicy = (settings: ServerSettings) =>
+    managedProviders.applyLimits(managed.applyLocks(settings));
+  const withFallback = (settings: ServerSettings) =>
+    resolveTextGenerationProvider(settings, managedProviders.isDriverAllowed);
+  const toEffective = (settings: ServerSettings) => withFallback(applyPolicy(settings));
+  const settingsViews = (settings: ServerSettings) => {
+    const explicit = applyPolicy(settings);
+    return { explicit, value: withFallback(explicit) };
+  };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
@@ -982,27 +991,29 @@ const make = Effect.gen(function* () {
   // Background sweeps read settings every few seconds; reading secret files each time is wasted.
   // Every secret write rewrites the settings file, so a new cached object implies fresh secrets.
   // A read that overlaps a secret write may see files a rollback then restores, so it is not kept.
-  let materialized: { readonly source: ServerSettings; readonly value: ServerSettings } | null =
-    null;
+  let materialized:
+    | ({ readonly source: ServerSettings } & ReturnType<typeof settingsViews>)
+    | null = null;
   let secretWriteGeneration = 0;
   const invalidateMaterialized = Effect.sync(() => {
     secretWriteGeneration++;
     materialized = null;
   });
-  const getMaterializedSettings = getSettingsFromCache.pipe(
+  const getMaterializedViews = getSettingsFromCache.pipe(
     Effect.flatMap((source) => {
-      if (materialized?.source === source) return Effect.succeed(materialized.value);
+      if (materialized?.source === source) return Effect.succeed(materialized);
       const generation = secretWriteGeneration;
       return materializeSettingsSecrets(source).pipe(
-        Effect.map(toEffective),
-        Effect.tap((value) =>
+        Effect.map((settings) => ({ source, ...settingsViews(settings) })),
+        Effect.tap((view) =>
           Effect.sync(() => {
-            if (generation === secretWriteGeneration) materialized = { source, value };
+            if (generation === secretWriteGeneration) materialized = view;
           }),
         ),
       );
     }),
   );
+  const getMaterializedSettings = getMaterializedViews.pipe(Effect.map(({ value }) => value));
 
   const materializeChanges = (changes: Stream.Stream<ServerSettings>) =>
     changes.pipe(
@@ -1260,10 +1271,10 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.ensuring(invalidateMaterialized)),
         );
         yield* Cache.set(settingsCache, cacheKey, { settings: next, parseFailure: Option.none() });
-        const resolved = toEffective(materializedNext);
-        materialized = { source: next, value: resolved };
+        const views = settingsViews(materializedNext);
+        materialized = { source: next, ...views };
         yield* emitChange(next);
-        return resolved;
+        return views.value;
       }),
     );
 
@@ -1375,6 +1386,9 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    getSettingsWithoutTextGenerationFallback: getMaterializedViews.pipe(
+      Effect.map(({ explicit }) => explicit),
+    ),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(

@@ -690,6 +690,7 @@ export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 
 export const ServerConfig = Schema.Struct({
   aliceConversations: Schema.optionalKey(Schema.Boolean),
+  aliceRuns: Schema.optionalKey(Schema.Struct({ modelConfigured: Schema.Boolean })),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,
@@ -820,6 +821,7 @@ export type ServerConfigProviderStatusDeltasPayload =
 
 export const ServerConfigSettingsUpdatedPayload = Schema.Struct({
   settings: ServerSettings,
+  aliceRuns: ServerConfig.fields.aliceRuns,
 });
 export type ServerConfigSettingsUpdatedPayload = typeof ServerConfigSettingsUpdatedPayload.Type;
 

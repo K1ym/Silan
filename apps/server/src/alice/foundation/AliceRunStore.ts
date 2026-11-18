@@ -1,0 +1,398 @@
+import type { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
+import {
+  AliceRunId,
+  AliceMessageId,
+  type AliceConversationId,
+  type AliceConversationMessage,
+  type AliceScopeId,
+} from "@t3tools/contracts/alice/domain";
+import {
+  AliceRunEvent,
+  AliceMaterialInput,
+  AliceModelSelection,
+  type AliceRunFailure,
+  type AliceRunProjection,
+  type AliceRunStatus,
+  type AliceRunSummary,
+} from "@t3tools/contracts/alice/protocol";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+const REPLAY_LIMIT = 256;
+const eventJson = Schema.fromJsonString(AliceRunEvent);
+const decodeEvent = Schema.decodeUnknownSync(eventJson);
+const encodeEvent = Schema.encodeSync(eventJson);
+const Binding = Schema.Struct({ selection: AliceModelSelection, endpointDigest: Schema.String });
+const bindingJson = Schema.fromJsonString(Binding);
+const encodeBinding = Schema.encodeSync(bindingJson);
+const decodeBinding = Schema.decodeSync(bindingJson);
+const Material = Schema.Struct({
+  ...AliceMaterialInput.fields,
+  materialId: Schema.String,
+  digest: Schema.String,
+  revision: Schema.Literal(1),
+});
+const materialsJson = Schema.fromJsonString(Schema.Array(Material));
+const encodeMaterials = Schema.encodeSync(materialsJson);
+const decodeMaterials = Schema.decodeSync(materialsJson);
+const namesJson = Schema.fromJsonString(Schema.Array(Schema.String));
+const encodeNames = Schema.encodeSync(namesJson);
+const decodeNames = Schema.decodeSync(namesJson);
+const Anchor = Schema.Struct({
+  kind: Schema.Literals(["decision", "correction", "openQuestion", "excerpt"]),
+  text: Schema.String,
+  sources: Schema.Array(Schema.Struct({ messageId: AliceMessageId, revision: Schema.Number })),
+});
+const anchorsJson = Schema.fromJsonString(Schema.Array(Anchor));
+const encodeAnchors = Schema.encodeSync(anchorsJson);
+const decodeAnchors = Schema.decodeSync(anchorsJson);
+
+export interface AliceRunScope {
+  readonly environmentId: EnvironmentId;
+  readonly ownerScope: AliceScopeId;
+  readonly conversationId: AliceConversationId;
+}
+
+export type AliceModelBinding = typeof Binding.Type;
+export type AliceMaterial = typeof Material.Type;
+export type AliceAnchor = typeof Anchor.Type;
+
+interface RunRow extends AliceRunScope, Omit<AliceRunProjection, "materialNames"> {
+  readonly sessionId: AuthSessionId;
+  readonly epoch: number;
+  readonly bindingJson: string;
+  readonly materialNamesJson: string;
+  readonly lease: string | null;
+  readonly ordinal: number;
+  readonly input: string;
+}
+
+export interface AliceContextTurn {
+  readonly messageId: AliceMessageId;
+  readonly revision: number;
+  readonly ordinal: number;
+  readonly input: string;
+  readonly text: string | null;
+}
+
+export interface AliceCheckpoint {
+  readonly through: number;
+  readonly anchors: ReadonlyArray<AliceAnchor>;
+}
+
+type RunChange =
+  | { readonly type: "runUpdated"; readonly run: AliceRunSummary }
+  | { readonly type: "textDelta"; readonly runId: AliceRunId; readonly text: string };
+
+const summaryFromRow = (row: RunRow): AliceRunSummary => ({
+  id: row.id,
+  inputMessageId: row.inputMessageId,
+  status: row.status,
+  failure: row.failure,
+  materialNames: decodeNames(row.materialNamesJson),
+});
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
+  const listeners = new Map<AliceConversationId, Set<Queue.Queue<void>>>();
+  const subscribe = Effect.fn("AliceRunStore.subscribe")(function* (id: AliceConversationId) {
+    const queue = yield* Queue.sliding<void>(1);
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const existing = listeners.get(id);
+        if (existing) existing.add(queue);
+        else listeners.set(id, new Set([queue]));
+      }),
+      () =>
+        Effect.sync(() => {
+          const existing = listeners.get(id);
+          existing?.delete(queue);
+          if (existing?.size === 0) listeners.delete(id);
+        }).pipe(Effect.andThen(Queue.shutdown(queue))),
+    );
+    return queue;
+  });
+  const columns = sql`
+    r.run_id AS id, r.environment_id AS environmentId, r.owner_scope AS ownerScope,
+    r.conversation_id AS conversationId, r.input_message_id AS inputMessageId,
+    r.session_id AS sessionId, r.scope_context_epoch AS epoch, r.binding_json AS bindingJson,
+    r.material_names_json AS materialNamesJson,
+    r.status, r.text, r.failure, r.sequence, r.lease
+  `;
+  const scoped = (scope: AliceRunScope) => sql`
+    environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+    AND conversation_id = ${scope.conversationId}
+  `;
+
+  const record = Effect.fn("AliceRunStore.record")(function* (
+    scope: AliceRunScope,
+    runId: AliceRunId,
+    change: RunChange,
+  ) {
+    const [position] = yield* sql<{ readonly sequence: number }>`
+      UPDATE alice_conversations SET run_sequence = run_sequence + 1 WHERE ${scoped(scope)}
+      RETURNING run_sequence AS sequence
+    `;
+    if (!position) return yield* Effect.die("Missing Alice run conversation");
+    const { sequence } = position;
+    const event = {
+      environmentId: scope.environmentId,
+      ownerScope: scope.ownerScope,
+      conversationId: scope.conversationId,
+      sequence,
+      ...change,
+    };
+    yield* sql`
+      UPDATE alice_runs SET sequence = ${sequence} WHERE run_id = ${runId}
+    `;
+    yield* sql`
+      INSERT INTO alice_run_events (environment_id, owner_scope, conversation_id, sequence, event_json)
+      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${sequence}, ${encodeEvent(event)})
+    `;
+    yield* sql`DELETE FROM alice_run_events WHERE ${scoped(scope)} AND sequence <= ${sequence - REPLAY_LIMIT}`;
+  });
+
+  const active = Effect.fn("AliceRunStore.active")(function* (scope: AliceRunScope) {
+    const [row] = yield* sql`
+      SELECT 1 FROM alice_runs WHERE ${scoped(scope)} AND status IN ('queued', 'running')
+    `;
+    return row !== undefined;
+  });
+
+  const insert = Effect.fn("AliceRunStore.insert")(function* (
+    message: AliceConversationMessage,
+    sessionId: AuthSessionId,
+    epoch: number,
+    binding: AliceModelBinding,
+    materials: ReadonlyArray<AliceMaterial>,
+  ) {
+    const id = AliceRunId.make(yield* random.uuidV4());
+    const materialNames = materials.map(({ name }) => name);
+    yield* sql`
+      INSERT INTO alice_runs (
+        run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
+        scope_context_epoch, binding_json, materials_json, material_names_json, status, created_at
+      ) VALUES (
+        ${id}, ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
+        ${sessionId}, ${epoch}, ${encodeBinding(binding)}, ${encodeMaterials(materials)},
+        ${encodeNames(materialNames)}, 'queued', ${message.createdAt}
+      )
+    `;
+    yield* record(message, id, {
+      type: "runUpdated",
+      run: { id, inputMessageId: message.id, status: "queued", failure: null, materialNames },
+    });
+    return id;
+  });
+
+  const get = Effect.fn("AliceRunStore.get")(function* (id: AliceRunId) {
+    const [row] = yield* sql<RunRow>`
+      SELECT ${columns}, m.ordinal, m.content AS input FROM alice_runs r
+      JOIN alice_conversation_messages m ON m.environment_id = r.environment_id
+        AND m.conversation_id = r.conversation_id AND m.message_id = r.input_message_id
+      WHERE r.run_id = ${id}
+    `;
+    if (!row) return undefined;
+    const { bindingJson, materialNamesJson: _materialNamesJson, ...fields } = row;
+    return { ...fields, binding: decodeBinding(bindingJson) };
+  });
+
+  const start = Effect.fn("AliceRunStore.start")(function* (id: AliceRunId, lease: string) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE alice_runs AS r SET status = 'running', lease = ${lease}
+      WHERE run_id = ${id} AND status = 'queued'
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson
+    `;
+    if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    return row !== undefined;
+  });
+
+  const append = Effect.fn("AliceRunStore.append")(function* (
+    id: AliceRunId,
+    lease: string,
+    text: string,
+  ) {
+    const [row] = yield* sql<AliceRunScope>`
+      UPDATE alice_runs SET text = text || ${text}
+      WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
+      RETURNING environment_id AS environmentId, owner_scope AS ownerScope, conversation_id AS conversationId
+    `;
+    if (row) yield* record(row, id, { type: "textDelta", runId: id, text });
+    return row !== undefined;
+  });
+
+  const settle = Effect.fn("AliceRunStore.settle")(function* (
+    id: AliceRunId,
+    lease: string,
+    status: Exclude<AliceRunStatus, "queued" | "running">,
+    failure: AliceRunFailure | null,
+  ) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE alice_runs SET status = ${status}, failure = ${failure}, lease = NULL
+      WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson
+    `;
+    if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    return row !== undefined;
+  });
+
+  const recover = Effect.fn("AliceRunStore.recover")(function* () {
+    const claimed = yield* sql<{ readonly id: AliceRunId; readonly lease: string }>`
+      SELECT run_id AS id, lease FROM alice_runs WHERE status = 'running'
+    `;
+    yield* Effect.forEach(claimed, (run) => settle(run.id, run.lease, "interrupted", null), {
+      discard: true,
+    });
+  });
+
+  const position = Effect.fn("AliceRunStore.position")(function* (scope: AliceRunScope) {
+    const [row] = yield* sql<{ readonly sequence: number }>`
+      SELECT run_sequence AS sequence FROM alice_conversations WHERE ${scoped(scope)}
+    `;
+    return row?.sequence ?? 0;
+  });
+
+  const replay = Effect.fn("AliceRunStore.replay")(function* (scope: AliceRunScope, after: number) {
+    const rows = yield* sql<{ readonly eventJson: string }>`
+      SELECT event_json AS eventJson FROM alice_run_events WHERE ${scoped(scope)} AND sequence > ${after}
+      ORDER BY sequence LIMIT ${REPLAY_LIMIT}
+    `;
+    return rows.map(({ eventJson }) => decodeEvent(eventJson));
+  });
+
+  const page = Effect.fn("AliceRunStore.page")(function* (
+    scope: AliceRunScope,
+    messages: ReadonlyArray<AliceConversationMessage>,
+  ) {
+    if (messages.length === 0) return [];
+    const rows = yield* sql<RunRow>`
+      SELECT ${columns} FROM alice_runs r
+      WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+      AND r.conversation_id = ${scope.conversationId}
+      AND r.input_message_id IN ${sql.in(messages.map(({ id }) => id))}
+    `;
+    return rows.map((row): AliceRunProjection => ({
+      ...summaryFromRow(row),
+      sequence: row.sequence,
+      text: row.text,
+    }));
+  });
+
+  const materials = Effect.fn("AliceRunStore.materials")(function* (id: AliceRunId) {
+    const [row] = yield* sql<{ readonly materialJson: string }>`
+      SELECT materials_json AS materialJson FROM alice_runs WHERE run_id = ${id}
+    `;
+    return row ? decodeMaterials(row.materialJson) : [];
+  });
+
+  const recent = Effect.fn("AliceRunStore.recent")(function* (
+    scope: AliceRunScope,
+    options: {
+      readonly after: number;
+      readonly before: number;
+      readonly limit: number;
+      readonly oldest?: boolean;
+      readonly epoch: number;
+    },
+  ) {
+    return yield* sql<AliceContextTurn>`
+      SELECT m.message_id AS messageId, m.ordinal, m.revision, m.content AS input, r.text
+      FROM alice_conversation_messages m
+      LEFT JOIN alice_runs r ON r.environment_id = m.environment_id AND r.conversation_id = m.conversation_id
+        AND r.input_message_id = m.message_id
+      WHERE m.environment_id = ${scope.environmentId} AND m.owner_scope = ${scope.ownerScope}
+        AND m.conversation_id = ${scope.conversationId} AND m.lifecycle = 'active'
+        AND m.ordinal > ${options.after} AND m.ordinal < ${options.before}
+        AND (r.run_id IS NULL OR (r.status = 'completed' AND r.scope_context_epoch = ${options.epoch}))
+      ORDER BY m.ordinal ${options.oldest ? sql`ASC` : sql`DESC`} LIMIT ${options.limit}
+    `;
+  });
+
+  const checkpoint = Effect.fn("AliceRunStore.checkpoint")(function* (
+    scope: AliceRunScope,
+    epoch: number,
+  ) {
+    const [row] = yield* sql<{ readonly through: number; readonly anchors: string }>`
+      SELECT through_ordinal AS "through", anchors_json AS anchors FROM alice_context_checkpoints
+      WHERE ${scoped(scope)} AND scope_context_epoch = ${epoch}
+    `;
+    return row ? { through: row.through, anchors: decodeAnchors(row.anchors) } : undefined;
+  });
+
+  const saveCheckpoint = Effect.fn("AliceRunStore.saveCheckpoint")(function* (
+    scope: AliceRunScope,
+    epoch: number,
+    previous: number,
+    sources: ReadonlyArray<AliceContextTurn>,
+    next: AliceCheckpoint,
+  ) {
+    const current = yield* checkpoint(scope, epoch);
+    if ((current?.through ?? 0) !== previous || next.through <= previous) return false;
+    const existing = yield* recent(scope, {
+      after: previous,
+      before: next.through + 1,
+      limit: sources.length + 1,
+      oldest: true,
+      epoch,
+    });
+    if (
+      existing.length !== sources.length ||
+      existing.some(
+        (source, index) =>
+          source.messageId !== sources[index]?.messageId ||
+          source.revision !== sources[index]?.revision,
+      )
+    )
+      return false;
+    yield* sql`
+      INSERT INTO alice_context_checkpoints (environment_id, owner_scope, conversation_id,
+        scope_context_epoch, through_ordinal, anchors_json)
+      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${epoch}, ${next.through},
+        ${encodeAnchors(next.anchors)})
+      ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET
+        scope_context_epoch = excluded.scope_context_epoch, through_ordinal = excluded.through_ordinal,
+        anchors_json = excluded.anchors_json
+    `;
+    return true;
+  });
+
+  return {
+    active,
+    insert,
+    get,
+    start,
+    append,
+    settle,
+    recover,
+    position,
+    replay,
+    page,
+    materials,
+    recent,
+    checkpoint,
+    saveCheckpoint,
+    subscribe,
+    publish: (id: AliceConversationId) =>
+      Effect.suspend(() =>
+        Effect.forEach(listeners.get(id) ?? [], (queue) => Queue.offer(queue, undefined), {
+          discard: true,
+        }),
+      ),
+  };
+});
+
+export class AliceRunStore extends Context.Service<AliceRunStore, Effect.Success<typeof make>>()(
+  "t3/alice/foundation/AliceRunStore",
+) {}
+
+export const layer = Layer.effect(AliceRunStore, make);

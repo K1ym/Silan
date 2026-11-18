@@ -1,12 +1,17 @@
-import type {
-  AliceAppendUserMessageInput,
-  AliceAppendUserMessageResult,
-  AliceCreateConversationInput,
-  AliceCreateConversationResult,
-  AliceAccessDeniedError,
-  AliceMutationError,
-  AliceStreamEvent,
-  AliceSubscribeInput,
+import {
+  AliceRunRequestError,
+  type AliceRunRequest,
+  type AliceReadError,
+  type AliceRunEvent,
+  type AliceSubscribeRunsInput,
+  type AliceAppendUserMessageInput,
+  type AliceAppendUserMessageResult,
+  type AliceCreateConversationInput,
+  type AliceCreateConversationResult,
+  type AliceAccessDeniedError,
+  type AliceMutationError,
+  type AliceStreamEvent,
+  type AliceSubscribeInput,
 } from "@t3tools/contracts/alice/protocol";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -15,6 +20,12 @@ import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { fitsAliceInput } from "../context/AliceContext.ts";
+import { AliceOutbox } from "../foundation/AliceOutbox.ts";
+import { AliceRunStore } from "../foundation/AliceRunStore.ts";
+import { AliceModelDriver } from "../model/AliceModelDriver.ts";
+import { ALICE_TOOLS } from "./AliceTools.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
 
 const REPLAY_BUFFER_CAPACITY = 256;
@@ -33,6 +44,11 @@ export class AliceService extends Context.Service<
       caller: AliceStore.AliceCaller,
       input: AliceAppendUserMessageInput,
     ) => Effect.Effect<AliceAppendUserMessageResult, AliceMutationError>;
+    readonly modelConfigured: Effect.Effect<boolean>;
+    readonly subscribeRuns: (
+      caller: AliceStore.AliceCaller,
+      input: AliceSubscribeRunsInput,
+    ) => Stream.Stream<AliceRunEvent, AliceReadError>;
     readonly subscribe: (
       caller: AliceStore.AliceCaller,
       input?: AliceSubscribeInput,
@@ -44,6 +60,20 @@ type AliceLiveEvent = Exclude<AliceStreamEvent, { readonly type: "snapshot" }>;
 
 const make = Effect.gen(function* () {
   const store = yield* AliceStore.AliceStore;
+  const runs = yield* AliceRunStore;
+  const outbox = yield* AliceOutbox;
+  const model = yield* AliceModelDriver;
+  const prepareRun = Effect.fn("AliceService.prepareRun")(function* (
+    message: { readonly content: string },
+    request: AliceRunRequest,
+  ) {
+    if (!fitsAliceInput(message.content, request.materials, ALICE_TOOLS)) {
+      return yield* new AliceRunRequestError({ reason: "oversizedInput" });
+    }
+    return yield* model.binding.pipe(
+      Effect.mapError(() => new AliceRunRequestError({ reason: "unconfigured" })),
+    );
+  });
   // The store binds this service instance to one environment and its single owner scope.
   const events = yield* Effect.acquireRelease(
     PubSub.sliding<AliceLiveEvent>(REPLAY_BUFFER_CAPACITY),
@@ -64,7 +94,11 @@ const make = Effect.gen(function* () {
 
   const createConversation = Effect.fn("AliceService.createConversation")(
     function* (caller: AliceStore.AliceCaller, input: AliceCreateConversationInput) {
-      const { result, replayed, sequence } = yield* store.createConversation(caller, input);
+      const { result, replayed, sequence } = yield* store.createConversation(
+        caller,
+        input,
+        prepareRun,
+      );
       if (!replayed) {
         yield* publishLiveEvent({
           type: "conversationCreated",
@@ -75,6 +109,10 @@ const make = Effect.gen(function* () {
           ...(result.message ? { message: result.message } : {}),
         });
       }
+      if (!replayed && result.runId) {
+        yield* runs.publish(result.conversation.id);
+        yield* outbox.wake("foreground");
+      }
       return result;
     },
     // Keep commit and publication ordered even if the originating socket disconnects.
@@ -83,7 +121,11 @@ const make = Effect.gen(function* () {
 
   const appendUserMessage = Effect.fn("AliceService.appendUserMessage")(
     function* (caller: AliceStore.AliceCaller, input: AliceAppendUserMessageInput) {
-      const { result, replayed, sequence } = yield* store.appendUserMessage(caller, input);
+      const { result, replayed, sequence } = yield* store.appendUserMessage(
+        caller,
+        input,
+        prepareRun,
+      );
       if (!replayed) {
         yield* publishLiveEvent({
           type: "messageAppended",
@@ -93,6 +135,10 @@ const make = Effect.gen(function* () {
           conversation: result.conversation,
           message: result.message,
         });
+      }
+      if (!replayed && result.runId) {
+        yield* runs.publish(result.conversation.id);
+        yield* outbox.wake("foreground");
       }
       return result;
     },
@@ -148,7 +194,50 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const openRunSubscription = Effect.fn("AliceService.subscribeRuns")(function* (
+    caller: AliceStore.AliceCaller,
+    input: AliceSubscribeRunsInput,
+  ) {
+    const { conversationId } = input;
+    const owner = yield* store.resolveOwnerPrincipal(caller);
+    yield* store.readConversation(owner, conversationId);
+    const queue = yield* runs.subscribe(conversationId);
+    const scope = {
+      environmentId: owner.environmentId,
+      ownerScope: owner.ownerScope,
+      conversationId,
+    };
+    let after = input.afterSequence;
+    const read = (first: boolean) =>
+      NodeSqliteClient.readOnly(
+        outbox.transaction(
+          Effect.gen(function* () {
+            yield* store.resolveOwnerPrincipal(caller);
+            const sequence = yield* runs.position(scope);
+            const events = after === undefined ? [] : yield* runs.replay(scope, after);
+            const reset =
+              after === undefined ||
+              sequence - after !== events.length ||
+              (events.length > 0 && events[0]?.sequence !== (after ?? 0) + 1);
+            after = sequence;
+            const marker: AliceRunEvent = { type: "snapshot", ...scope, sequence, reset };
+            return reset ? [marker] : first ? [marker, ...events] : events;
+          }),
+        ),
+      ).pipe(Effect.catchTags({ SqlError: Effect.die }));
+
+    return Stream.concat(
+      Stream.fromEffect(read(true)),
+      Stream.fromQueue(queue).pipe(Stream.mapEffect(() => read(false))),
+    ).pipe(
+      Stream.flattenIterable,
+      Stream.mapEffect((event) => store.resolveOwnerPrincipal(caller).pipe(Effect.as(event))),
+    );
+  });
+
   return AliceService.of({
+    modelConfigured: Effect.isSuccess(model.binding),
+    subscribeRuns: (caller, input) => Stream.unwrap(openRunSubscription(caller, input)),
     createConversation,
     appendUserMessage,
     getConversation: Effect.fn("AliceService.getConversation")(store.getConversation),

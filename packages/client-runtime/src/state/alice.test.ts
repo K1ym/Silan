@@ -1,7 +1,8 @@
-import { EnvironmentId, DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
 import {
   AliceConversationId,
   AliceMessageId,
+  AliceRunId,
   AlicePrincipalId,
   AliceRevision,
   AliceScopeId,
@@ -16,6 +17,9 @@ import { makeAlicePendingMessage } from "../operations/alice.ts";
 import {
   aliceModelConfigured,
   applyAliceEvent as applyEvent,
+  applyAliceRunEvent,
+  emptyAliceRuns,
+  mergeAliceRunsPage,
   beginAliceDetail,
   createAliceDrafts,
   emptyAliceState,
@@ -209,27 +213,10 @@ describe("Alice environment readiness", () => {
     expect(resolve(undefined, null)).toEqual({ status: "offline", environmentId: null });
   });
 
-  it("reports an empty provider catalog honestly and only counts the selected generator", () => {
-    const instanceId = ProviderInstanceId.make("alice-model");
-    expect(aliceModelConfigured({ settings: DEFAULT_SERVER_SETTINGS, providers: [] })).toBe(false);
-    const settings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      textGenerators: {
-        [instanceId]: {
-          kind: "openaiCompatible",
-          baseUrl: "https://example.com",
-          apiKey: "",
-          enabled: true,
-        },
-      },
-    } as const;
-    expect(aliceModelConfigured({ settings, providers: [] })).toBe(false);
-    expect(
-      aliceModelConfigured({
-        settings: { ...settings, textGenerationModelSelection: { instanceId, model: "model" } },
-        providers: [],
-      }),
-    ).toBe(false);
+  it("uses the server's Alice model readiness", () => {
+    expect(aliceModelConfigured({})).toBe(false);
+    expect(aliceModelConfigured({ aliceRuns: { modelConfigured: false } })).toBe(false);
+    expect(aliceModelConfigured({ aliceRuns: { modelConfigured: true } })).toBe(true);
   });
 });
 
@@ -254,13 +241,17 @@ it("restores drafts after refresh without sharing identical conversation IDs acr
     text: "new conversation",
     surface: "web",
     commandId: "retry",
+    runRequest: { materials: [{ name: "agenda.md", text: "Saved facts" }] },
   });
   expect(pending).toMatchObject({
     _tag: "Create",
     input: {
       commandId: "retry",
       conversationId: "retry",
-      initialMessage: { content: "new conversation" },
+      initialMessage: {
+        content: "new conversation",
+        runRequest: { materials: [{ name: "agenda.md", text: "Saved facts" }] },
+      },
     },
   });
   const otherTab = createAliceDrafts(storage);
@@ -276,4 +267,66 @@ it("restores drafts after refresh without sharing identical conversation IDs acr
     text: "edited in another tab",
     pending,
   });
+});
+
+it("merges run deltas without replacing the structure and resets gaps with a new baseline", () => {
+  const conversationId = AliceConversationId.make("run-conversation");
+  const runId = AliceRunId.make("run-1");
+  const run = {
+    id: runId,
+    inputMessageId: AliceMessageId.make("run-input"),
+    status: "running" as const,
+    failure: null,
+    materialNames: ["notes.md"],
+    sequence: 2,
+    text: "First",
+  };
+  const page = { runSequence: 2, runs: [run] };
+  const state = mergeAliceRunsPage(emptyAliceRuns, page, 0, true);
+  const delta = {
+    environmentId,
+    ownerScope: AliceScopeId.make("personal:local-owner"),
+    conversationId,
+    type: "textDelta" as const,
+    sequence: 3,
+    runId,
+    text: " word",
+  };
+  const next = applyAliceRunEvent(state, delta, environmentId, conversationId);
+  expect(next.runs).toBe(state.runs);
+  expect(next.text.get(runId)?.text).toBe("First word");
+  expect(applyAliceRunEvent(next, delta, environmentId, conversationId)).toBe(next);
+  expect(
+    applyAliceRunEvent(
+      next,
+      { ...delta, environmentId: otherEnvironmentId },
+      environmentId,
+      conversationId,
+    ),
+  ).toBe(next);
+  expect(mergeAliceRunsPage(next, page, 0, false)).toBe(next);
+
+  const gap = applyAliceRunEvent(next, { ...delta, sequence: 5 }, environmentId, conversationId);
+  expect(gap.generation).toBe(1);
+  expect(gap.afterSequence).toBeUndefined();
+  expect(mergeAliceRunsPage(gap, page, 0, true)).toBe(gap);
+  const fresh = mergeAliceRunsPage(
+    gap,
+    {
+      runSequence: 6,
+      runs: [{ ...run, text: "Recovered", sequence: 6, status: "completed" }],
+    },
+    1,
+    true,
+  );
+  expect(fresh.text.get(runId)?.text).toBe("Recovered");
+  expect(fresh.runs.get(run.inputMessageId)?.status).toBe("completed");
+  expect(
+    applyAliceRunEvent(
+      fresh,
+      { ...delta, type: "snapshot", reset: true, sequence: 1 },
+      environmentId,
+      conversationId,
+    ).runs.size,
+  ).toBe(0);
 });

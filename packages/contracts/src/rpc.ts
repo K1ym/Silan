@@ -4,6 +4,8 @@ import {
   AliceMutationError,
   AliceReadError,
   AliceSubscribeInput,
+  AliceSubscribeRunsInput,
+  AliceRunEvent,
   AliceStreamEvent,
   AliceCreateConversationInput,
   AliceCreateConversationResult,
@@ -2301,6 +2303,13 @@ const WsAliceSubscribeRpc = Rpc.make(WS_METHODS.aliceSubscribe, {
   stream: true,
 });
 
+const WsAliceSubscribeRunsRpc = Rpc.make(WS_METHODS.aliceSubscribeRuns, {
+  payload: AliceSubscribeRunsInput,
+  success: AliceRunEvent,
+  error: AliceReadError,
+  stream: true,
+});
+
 export const WsRpcGroup = RpcGroup.make(
   WsAliceCreateConversationRpc,
   WsAliceAppendUserMessageRpc,
@@ -2308,6 +2317,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsAliceListConversationsRpc,
   WsAliceListMessagesRpc,
   WsAliceSubscribeRpc,
+  WsAliceSubscribeRunsRpc,
   WsIssuesListRpc,
   WsIssuesDetailRpc,
   WsIssuesCommentsRpc,

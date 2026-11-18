@@ -153,11 +153,14 @@ export function applyServerConfigProjection(
     case "settingsUpdated":
       return Option.map(current, (projection) => {
         const settings = reuseUnchanged(projection.config.settings, event.payload.settings);
+        const aliceRuns = event.payload.aliceRuns
+          ? reuseUnchanged(projection.config.aliceRuns, event.payload.aliceRuns)
+          : projection.config.aliceRuns;
         return {
           config:
-            settings === projection.config.settings
+            settings === projection.config.settings && aliceRuns === projection.config.aliceRuns
               ? projection.config
-              : { ...projection.config, settings },
+              : { ...projection.config, settings, ...(aliceRuns ? { aliceRuns } : {}) },
           latestEvent: event,
           source: "live",
         };

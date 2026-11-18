@@ -251,6 +251,7 @@ interface ChatMarkdownProps {
   className?: string;
   lineBreaks?: boolean;
   parseRawHtml?: boolean;
+  embedMedia?: boolean;
   onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
   onRunShellCommand?: ((command: string) => void) | undefined;
   imageBaseDir?: string | undefined;
@@ -522,6 +523,7 @@ function useChatMarkdownState({
   onUseArtifactTemplate,
   onRunShellCommand,
   imageBaseDir,
+  embedMedia = true,
   workspaceMutationId,
   onImageExpand,
   renderContextReference,
@@ -981,6 +983,7 @@ function useChatMarkdownState({
     cwd,
     diffThemeName,
     environmentId,
+    embedMedia,
     expandMedia,
     fileLinkChip,
     sourceControlMedia,
@@ -1489,6 +1492,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
   },
   img: function MarkdownImage({ node, title, src, alt, ...props }) {
     const {
+      embedMedia,
       expandMedia,
       cwd,
       environmentId,
@@ -1502,6 +1506,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       resolvedTheme,
     } = use(ChatMarkdownRendererContext);
     const imageExpand = use(MarkdownLinkContext) ? undefined : expandMedia;
+    if (!embedMedia) return alt ? <span>{alt}</span> : null;
     const contextReference = typeof src === "string" ? parseComposerContextHref(src) : null;
     if (contextReference) {
       const label = alt || contextReference.contextId;

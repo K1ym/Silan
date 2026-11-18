@@ -1,0 +1,83 @@
+import type { AliceRunId } from "@t3tools/contracts/alice/domain";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
+
+export type AliceChannel = "foreground" | "summary";
+
+export interface AliceJob {
+  readonly channel: AliceChannel;
+  readonly key: string;
+  readonly runId: AliceRunId;
+  readonly lease: string;
+}
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
+  const foreground = yield* Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown);
+  const summary = yield* Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown);
+  const queue = (channel: AliceChannel) => (channel === "foreground" ? foreground : summary);
+
+  const enqueue = Effect.fn("AliceOutbox.enqueue")(function* (
+    channel: AliceChannel,
+    key: string,
+    runId: AliceRunId,
+  ) {
+    yield* sql`
+      INSERT INTO alice_outbox (channel, job_key, run_id) VALUES (${channel}, ${key}, ${runId})
+      ON CONFLICT (channel, job_key) DO NOTHING
+    `;
+  });
+
+  const claim = Effect.fn("AliceOutbox.claim")(function* (channel: AliceChannel) {
+    const lease = yield* random.uuidV4();
+    const [job] = yield* sql<AliceJob>`
+      UPDATE alice_outbox SET lease = ${lease}
+      WHERE rowid = (
+        SELECT rowid FROM alice_outbox WHERE channel = ${channel} AND lease IS NULL ORDER BY rowid LIMIT 1
+      )
+      RETURNING channel, job_key AS key, run_id AS runId, lease
+    `;
+    return job;
+  });
+
+  const owns = Effect.fn("AliceOutbox.owns")(function* (job: AliceJob) {
+    const [row] = yield* sql`
+      SELECT 1 FROM alice_outbox WHERE channel = ${job.channel} AND job_key = ${job.key}
+        AND run_id = ${job.runId} AND lease = ${job.lease}
+    `;
+    return row !== undefined;
+  });
+
+  const finish = Effect.fn("AliceOutbox.finish")(function* (job: AliceJob) {
+    yield* sql`
+      DELETE FROM alice_outbox WHERE channel = ${job.channel} AND job_key = ${job.key}
+        AND run_id = ${job.runId} AND lease = ${job.lease}
+    `;
+  });
+
+  const recover = Effect.fn("AliceOutbox.recover")(function* () {
+    yield* sql`DELETE FROM alice_outbox WHERE lease IS NOT NULL OR channel = 'summary'`;
+  });
+
+  return {
+    enqueue,
+    claim,
+    owns,
+    finish,
+    recover,
+    wake: (channel: AliceChannel) => Queue.offer(queue(channel), undefined),
+    awaitWork: (channel: AliceChannel) => Queue.take(queue(channel)),
+    transaction: sql.withTransaction,
+  };
+});
+
+export class AliceOutbox extends Context.Service<AliceOutbox, Effect.Success<typeof make>>()(
+  "t3/alice/foundation/AliceOutbox",
+) {}
+
+export const layer = Layer.effect(AliceOutbox, make);

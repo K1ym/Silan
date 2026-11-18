@@ -1857,6 +1857,7 @@ export const layerWsRpc = (
         return {
           environment,
           aliceConversations: true,
+          aliceRuns: { modelConfigured: yield* alice.modelConfigured },
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
@@ -1985,6 +1986,7 @@ export const layerWsRpc = (
           alice.listConversations(currentSession, input),
         [WS_METHODS.aliceListMessages]: (input) => alice.listMessages(currentSession, input),
         [WS_METHODS.aliceSubscribe]: (input) => alice.subscribe(currentSession, input),
+        [WS_METHODS.aliceSubscribeRuns]: (input) => alice.subscribeRuns(currentSession, input),
         [WS_METHODS.issuesList]: (input) => issues.list(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
         [WS_METHODS.issuesComments]: (input) => issues.comments(input),
@@ -3463,11 +3465,13 @@ export const layerWsRpc = (
                 Stream.map((settings) =>
                   ServerSettings.redactServerSettingsForClient(settings, settingsClient),
                 ),
-                Stream.map((settings) => ({
-                  version: 1 as const,
-                  type: "settingsUpdated" as const,
-                  payload: { settings },
-                })),
+                Stream.mapEffect((settings) =>
+                  Effect.map(alice.modelConfigured, (modelConfigured) => ({
+                    version: 1 as const,
+                    type: "settingsUpdated" as const,
+                    payload: { settings, aliceRuns: { modelConfigured } },
+                  })),
+                ),
               );
 
               const liveUpdates = Stream.merge(

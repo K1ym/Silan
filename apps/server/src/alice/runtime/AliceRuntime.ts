@@ -1,0 +1,410 @@
+import { isWellFormedUnicode } from "@t3tools/contracts/alice/domain";
+import type {
+  AliceModelMessage,
+  AliceModelRequest,
+  AliceModelToolCall,
+  AliceRunFailure,
+} from "@t3tools/contracts/alice/protocol";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import {
+  ALICE_OUTPUT_TOKENS,
+  bytes,
+  compileAliceContext,
+  planAliceSummary,
+  RECENT_TURN_LIMIT,
+  SUMMARY_OUTPUT_TOKENS,
+  SUMMARY_SOURCE_LIMIT,
+} from "../context/AliceContext.ts";
+import { AliceOutbox, type AliceChannel, type AliceJob } from "../foundation/AliceOutbox.ts";
+import { AliceRunStore, type AliceModelBinding } from "../foundation/AliceRunStore.ts";
+import { AliceStore } from "../foundation/AliceStore.ts";
+import { AliceModelDriver } from "../model/AliceModelDriver.ts";
+import { ALICE_TOOLS, executeAliceTool, materialMetadata } from "./AliceTools.ts";
+
+const MAX_MODEL_ROUNDS = 4;
+const MAX_TOOL_CALLS = 8;
+const MAX_ROUND_CALLS = 4;
+const MAX_TOOL_RESULT_BYTES = 4_096;
+const MAX_ANSWER_BYTES = 12_288;
+const MAX_MODEL_EVENTS = 4_096;
+const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
+
+const make = Effect.gen(function* () {
+  const outbox = yield* AliceOutbox;
+  const runs = yield* AliceRunStore;
+  const store = yield* AliceStore;
+  const model = yield* AliceModelDriver;
+
+  type Run = NonNullable<Effect.Success<ReturnType<typeof runs.get>>>;
+
+  const authorize = Effect.fn("AliceRuntime.authorize")(function* (run: Run) {
+    const owner = yield* store
+      .resolveRunOwner(run.sessionId)
+      .pipe(Effect.mapError(() => "accessChanged" as const));
+    if (
+      owner.environmentId !== run.environmentId ||
+      owner.ownerScope !== run.ownerScope ||
+      !(yield* store.checkRunEpoch(owner, run.epoch))
+    )
+      return yield* Effect.fail("accessChanged" as const);
+  });
+
+  const fence = Effect.fn("AliceRuntime.fence")(function* (job: AliceJob, run: Run) {
+    if (!(yield* outbox.owns(job))) return yield* Effect.fail("accessChanged" as const);
+    yield* authorize(run);
+  });
+
+  const round = Effect.fn("AliceRuntime.round")(function* (
+    request: AliceModelRequest,
+    binding: AliceModelBinding,
+    onText: (delta: string) => Effect.Effect<void, AliceRunFailure>,
+  ) {
+    const requestedAt = yield* Clock.currentTimeMillis;
+    let eventCount = 0;
+    let text = "";
+    let started = false;
+    let stop: string | undefined;
+    const calls: AliceModelToolCall[] = [];
+    const ids = new Set<string>();
+    const indexes = new Set<number>();
+    yield* model.stream(request, { binding }).pipe(
+      Stream.mapError((error): AliceRunFailure => {
+        switch (error.reason) {
+          case "unconfigured":
+            return "modelUnavailable";
+          case "protocolError":
+          case "invalidToolCallArguments":
+            return "invalidResponse";
+          default:
+            return "modelFailed";
+        }
+      }),
+      Stream.runForEach((event) =>
+        Effect.gen(function* () {
+          eventCount += 1;
+          if (eventCount > MAX_MODEL_EVENTS) return yield* Effect.fail("budgetExceeded" as const);
+          if (stop !== undefined || (event.type === "responseStarted" ? started : !started)) {
+            return yield* Effect.fail("invalidResponse" as const);
+          }
+          switch (event.type) {
+            case "responseStarted":
+              started = true;
+              break;
+            case "textDelta":
+              if (!isWellFormedUnicode(event.text))
+                return yield* Effect.fail("invalidResponse" as const);
+              if (text === "") {
+                const firstTextAt = yield* Clock.currentTimeMillis;
+                yield* Effect.annotateCurrentSpan("alice.first_text_ms", firstTextAt - requestedAt);
+              }
+              yield* onText(event.text);
+              text += event.text;
+              break;
+            case "toolCallDelta":
+              break;
+            case "toolCallCompleted": {
+              const { type: _type, ...call } = event;
+              if (
+                !request.tools?.length ||
+                ids.has(call.toolCallId) ||
+                indexes.has(call.index) ||
+                call.toolCallId.length > 128 ||
+                call.toolName.length > 128 ||
+                bytes(encodeArguments(call.arguments)) > 2_048 ||
+                calls.length === MAX_ROUND_CALLS
+              )
+                return yield* Effect.fail("invalidResponse" as const);
+              ids.add(call.toolCallId);
+              indexes.add(call.index);
+              calls.push(call);
+              break;
+            }
+            case "completed":
+              if (
+                event.usage &&
+                event.usage.outputTokens > (request.maxTokens ?? ALICE_OUTPUT_TOKENS)
+              ) {
+                return yield* Effect.fail("budgetExceeded" as const);
+              }
+              stop = event.finishReason;
+              break;
+          }
+        }),
+      ),
+      Effect.scoped,
+    );
+    if (stop === "length") return yield* Effect.fail("budgetExceeded" as const);
+    if (!((stop === "stop" && calls.length === 0) || (stop === "tool_calls" && calls.length > 0))) {
+      return yield* Effect.fail("invalidResponse" as const);
+    }
+    return { text, calls };
+  });
+
+  const foreground = Effect.fn("AliceRuntime.foreground")(function* (job: AliceJob, run: Run) {
+    const basis = yield* outbox.transaction(
+      Effect.gen(function* () {
+        yield* fence(job, run);
+        const checkpoint = yield* runs.checkpoint(run, run.epoch);
+        const recent = yield* runs.recent(run, {
+          after: checkpoint?.through ?? 0,
+          before: run.ordinal,
+          limit: RECENT_TURN_LIMIT,
+          epoch: run.epoch,
+        });
+        const materials = (yield* runs.materials(run.id)).map(materialMetadata);
+        return { checkpoint, recent, materials };
+      }),
+    );
+    let outputBytes = 0;
+    let toolCalls = 0;
+    let resultBytes = 0;
+    const exchange: AliceModelMessage[] = [];
+
+    for (let iteration = 0; iteration < MAX_MODEL_ROUNDS; iteration += 1) {
+      yield* outbox.transaction(fence(job, run));
+      const contextStartedAt = yield* Clock.currentTimeMillis;
+      const context = compileAliceContext({
+        ...basis,
+        input: run.input,
+        tools: ALICE_TOOLS,
+        exchange,
+      });
+      const contextAssembledAt = yield* Clock.currentTimeMillis;
+      if (!context) return yield* Effect.fail("budgetExceeded" as const);
+      if (iteration === 0 && context.compact) {
+        yield* outbox
+          .transaction(
+            Effect.gen(function* () {
+              yield* fence(job, run);
+              yield* outbox.enqueue("summary", run.conversationId, run.id);
+            }),
+          )
+          .pipe(Effect.andThen(outbox.wake("summary")), Effect.uninterruptible);
+      }
+      const result = yield* round(
+        {
+          selection: run.binding.selection,
+          messages: context.messages,
+          tools: ALICE_TOOLS,
+          maxTokens: ALICE_OUTPUT_TOKENS,
+        },
+        run.binding,
+        (delta) =>
+          Effect.gen(function* () {
+            outputBytes += bytes(delta);
+            if (outputBytes > MAX_ANSWER_BYTES)
+              return yield* Effect.fail("budgetExceeded" as const);
+            yield* outbox
+              .transaction(
+                Effect.gen(function* () {
+                  yield* fence(job, run);
+                  if (!(yield* runs.append(run.id, job.lease, delta))) {
+                    return yield* Effect.fail("accessChanged" as const);
+                  }
+                }),
+              )
+              .pipe(
+                Effect.mapError((error) =>
+                  typeof error === "string" ? error : ("modelFailed" as const),
+                ),
+                Effect.andThen(runs.publish(run.conversationId)),
+                Effect.uninterruptible,
+              );
+          }),
+      ).pipe(
+        Effect.withSpan("AliceRuntime.generate", {
+          attributes: {
+            "alice.input_bytes_estimate": context.estimatedInput,
+            "alice.context_ms": contextAssembledAt - contextStartedAt,
+            "alice.round": iteration + 1,
+          },
+        }),
+      );
+      if (result.calls.length === 0) {
+        if (outputBytes === 0) return yield* Effect.fail("invalidResponse" as const);
+        return;
+      }
+      toolCalls += result.calls.length;
+      if (iteration + 1 === MAX_MODEL_ROUNDS || toolCalls > MAX_TOOL_CALLS) {
+        return yield* Effect.fail("budgetExceeded" as const);
+      }
+      exchange.push({ role: "assistant", content: result.text || null, toolCalls: result.calls });
+      for (const call of result.calls) {
+        const response = yield* executeAliceTool(call, (id) =>
+          outbox
+            .transaction(
+              Effect.gen(function* () {
+                yield* fence(job, run);
+                const current = yield* runs.get(run.id);
+                if (current?.status !== "running" || current.lease !== job.lease) {
+                  return yield* Effect.fail("accessChanged" as const);
+                }
+                return (yield* runs.materials(run.id)).find(
+                  (material) => material.materialId === id,
+                );
+              }),
+            )
+            .pipe(
+              Effect.mapError((error) =>
+                error === "accessChanged" ? ("denied" as const) : ("failed" as const),
+              ),
+            ),
+        );
+        resultBytes += bytes(response.content);
+        if (resultBytes > MAX_TOOL_RESULT_BYTES)
+          return yield* Effect.fail("budgetExceeded" as const);
+        exchange.push(response);
+      }
+    }
+  });
+
+  const summarize = Effect.fn("AliceRuntime.summarize")(function* (job: AliceJob, run: Run) {
+    const plan = yield* outbox.transaction(
+      Effect.gen(function* () {
+        yield* fence(job, run);
+        const checkpoint = yield* runs.checkpoint(run, run.epoch);
+        const candidates = yield* runs.recent(run, {
+          after: checkpoint?.through ?? 0,
+          before: run.ordinal,
+          limit: SUMMARY_SOURCE_LIMIT,
+          oldest: true,
+          epoch: run.epoch,
+        });
+        return planAliceSummary(checkpoint, candidates);
+      }),
+    );
+    if (!plan) return;
+
+    let outputBytes = 0;
+    const summary = yield* round(
+      {
+        selection: run.binding.selection,
+        messages: plan.messages,
+        maxTokens: SUMMARY_OUTPUT_TOKENS,
+      },
+      run.binding,
+      (delta) => {
+        outputBytes += bytes(delta);
+        return outputBytes <= 2_048 ? Effect.void : Effect.fail("budgetExceeded" as const);
+      },
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: "15 seconds",
+        orElse: () => Effect.fail("modelFailed" as const),
+      }),
+      Effect.orElseSucceed(() => ({ text: "" })),
+    );
+
+    yield* outbox.transaction(
+      Effect.gen(function* () {
+        yield* fence(job, run);
+        yield* runs.saveCheckpoint(run, run.epoch, plan.previous, plan.sources, {
+          through: plan.through,
+          anchors: plan.anchors(summary.text),
+        });
+      }),
+    );
+  });
+
+  const executeOne = Effect.fn("AliceRuntime.executeOne")(function* (channel: AliceChannel) {
+    const claim = yield* outbox
+      .transaction(
+        Effect.gen(function* () {
+          const job = yield* outbox.claim(channel);
+          if (!job) return undefined;
+          const run = yield* runs.get(job.runId);
+          if (!run) return yield* Effect.die("Missing Alice outbox run");
+          if (channel === "foreground" && !(yield* runs.start(run.id, job.lease))) {
+            return yield* Effect.die("Alice queued run has already started");
+          }
+          return { job, run };
+        }),
+      )
+      .pipe(
+        Effect.tap((claim) =>
+          claim && channel === "foreground" ? runs.publish(claim.run.conversationId) : Effect.void,
+        ),
+        Effect.uninterruptible,
+      );
+    if (!claim) return false;
+    const { job, run } = claim;
+
+    if (channel === "summary") {
+      yield* summarize(job, run).pipe(Effect.ignore);
+      yield* outbox.finish(job);
+      return true;
+    }
+
+    const result = yield* foreground(job, run).pipe(
+      Effect.timeoutOrElse({
+        duration: "2 minutes",
+        orElse: () => Effect.fail("modelFailed" as const),
+      }),
+      Effect.result,
+    );
+    yield* outbox
+      .transaction(
+        Effect.gen(function* () {
+          if (!(yield* outbox.owns(job))) return false;
+          const authorized = yield* authorize(run).pipe(Effect.isSuccess);
+          const failure = !authorized
+            ? "accessChanged"
+            : Result.isSuccess(result)
+              ? null
+              : typeof result.failure === "string"
+                ? result.failure
+                : "modelFailed";
+          const changed = yield* runs.settle(
+            run.id,
+            job.lease,
+            failure ? "failed" : "completed",
+            failure,
+          );
+          yield* outbox.finish(job);
+          return changed;
+        }),
+      )
+      .pipe(
+        Effect.tap((changed) => (changed ? runs.publish(run.conversationId) : Effect.void)),
+        Effect.uninterruptible,
+      );
+    return true;
+  });
+
+  const drain = Effect.fn("AliceRuntime.drain")(function* (channel: AliceChannel) {
+    let pending = yield* executeOne(channel);
+    while (pending) pending = yield* executeOne(channel);
+  });
+
+  const work = (channel: AliceChannel) =>
+    Effect.forever(
+      drain(channel).pipe(
+        Effect.catch(() =>
+          Effect.logError("Alice outbox could not process pending work", { channel }),
+        ),
+        Effect.andThen(outbox.awaitWork(channel)),
+      ),
+    );
+
+  const recover = outbox.transaction(
+    Effect.gen(function* () {
+      yield* runs.recover();
+      yield* outbox.recover();
+    }),
+  );
+
+  return { executeOne, drain, recover, work };
+});
+
+export class AliceRuntime extends Context.Service<AliceRuntime, Effect.Success<typeof make>>()(
+  "t3/alice/runtime/AliceRuntime",
+) {}
+
+export const layer = Layer.effect(AliceRuntime, make);

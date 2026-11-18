@@ -3,10 +3,16 @@ import type {
   AliceConversation,
   AliceConversationId,
   AliceConversationMessage,
+  AliceMessageId,
+  AliceRunId,
 } from "@t3tools/contracts/alice/domain";
 import {
   AliceAppendUserMessageInput,
   AliceCreateConversationInput,
+  type AliceRunEvent,
+  type AliceRunSummary,
+  type AliceRunProjection,
+  AliceRunRequest,
   type AliceCreateConversationResult,
   type AliceGetConversationResult,
   type AliceListConversationsResult,
@@ -38,9 +44,8 @@ export function resolveAliceReadiness(
   return access === "denied" ? "access-denied" : "ready";
 }
 
-export function aliceModelConfigured(_config: Pick<ServerConfig, "settings" | "providers">) {
-  // Text-generation settings alone do not connect the Alice conversation service to a model.
-  return false;
+export function aliceModelConfigured(config: Pick<ServerConfig, "aliceRuns">) {
+  return config.aliceRuns?.modelConfigured === true;
 }
 
 export function isAliceAccessDenied(error: unknown): boolean {
@@ -226,6 +231,97 @@ export function applyAliceEvent(
   return { ...applyAliceMutation(next, event), afterSequence: event.sequence };
 }
 
+interface RunText {
+  readonly text: string;
+  readonly sequence: number;
+}
+
+export interface AliceRunsState {
+  readonly generation: number;
+  readonly afterSequence: number | undefined;
+  readonly runs: ReadonlyMap<AliceMessageId, AliceRunSummary>;
+  readonly text: ReadonlyMap<AliceRunId, RunText>;
+}
+
+export const emptyAliceRuns: AliceRunsState = {
+  generation: 0,
+  afterSequence: undefined,
+  runs: new Map(),
+  text: new Map(),
+};
+
+export function mergeAliceRunsPage(
+  state: AliceRunsState,
+  page: { readonly runs?: ReadonlyArray<AliceRunProjection>; readonly runSequence?: number },
+  generation: number,
+  baseline: boolean,
+): AliceRunsState {
+  if (page.runSequence === undefined || state.generation !== generation) return state;
+  const runs = new Map(state.runs);
+  const text = new Map(state.text);
+  let changed = false;
+  for (const { text: content, sequence, ...run } of page.runs ?? []) {
+    const previous = text.get(run.id);
+    if (previous && previous.sequence >= sequence) continue;
+    changed = true;
+    runs.set(run.inputMessageId, run);
+    text.set(run.id, { text: content, sequence });
+  }
+  const afterSequence = state.afterSequence ?? (baseline ? page.runSequence : undefined);
+  if (!changed && afterSequence === state.afterSequence) return state;
+  return {
+    ...state,
+    afterSequence,
+    runs: changed ? runs : state.runs,
+    text: changed ? text : state.text,
+  };
+}
+
+export function applyAliceRunEvent(
+  state: AliceRunsState,
+  event: AliceRunEvent,
+  environmentId: EnvironmentId,
+  conversationId: AliceConversationId,
+): AliceRunsState {
+  const after = state.afterSequence;
+  if (
+    event.environmentId !== environmentId ||
+    event.conversationId !== conversationId ||
+    after === undefined
+  ) {
+    return state;
+  }
+  const reset = {
+    ...(event.sequence < after ? emptyAliceRuns : state),
+    afterSequence: undefined,
+    generation: state.generation + 1,
+  };
+  if (event.type === "snapshot") return event.reset ? reset : state;
+  if (event.sequence <= after) return state;
+  if (event.sequence !== after + 1) return reset;
+
+  const next = { ...state, afterSequence: event.sequence };
+  const id = event.type === "runUpdated" ? event.run.id : event.runId;
+  const previous = state.text.get(id);
+  if (previous && previous.sequence >= event.sequence) return next;
+  if (event.type === "textDelta") {
+    if (!previous) return reset;
+    return {
+      ...next,
+      text: new Map(state.text).set(id, {
+        text: previous.text + event.text,
+        sequence: event.sequence,
+      }),
+    };
+  }
+
+  return {
+    ...next,
+    runs: new Map(state.runs).set(event.run.inputMessageId, event.run),
+    text: new Map(state.text).set(id, { text: previous?.text ?? "", sequence: event.sequence }),
+  };
+}
+
 const AlicePendingMessage = Schema.Union([
   Schema.TaggedStruct("Create", { input: AliceCreateConversationInput }),
   Schema.TaggedStruct("Append", { input: AliceAppendUserMessageInput }),
@@ -235,6 +331,7 @@ export type AlicePendingMessage = typeof AlicePendingMessage.Type;
 const AliceDraft = Schema.Struct({
   text: Schema.String,
   pending: Schema.NullOr(AlicePendingMessage),
+  materials: Schema.optionalKey(AliceRunRequest.fields.materials),
 });
 const decodeStoredDraft = Schema.decodeUnknownOption(Schema.fromJsonString(AliceDraft));
 const emptyDraft: typeof AliceDraft.Type = { text: "", pending: null };
@@ -276,7 +373,8 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
     if (next === previous) return;
     registry.set(target, next);
     try {
-      if (next.text === "" && next.pending === null) storage()?.removeItem(key);
+      if (next.text === "" && next.pending === null && !next.materials?.length)
+        storage()?.removeItem(key);
       else storage()?.setItem(key, JSON.stringify(next));
     } catch {
       // The current window can keep editing when browser storage is unavailable.
@@ -302,7 +400,7 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
         } catch {
           // Preserve this window's unresolved command when storage cannot be read.
         }
-        return { text, pending: persisted.pending ?? draft.pending };
+        return { ...draft, text, pending: persisted.pending ?? draft.pending };
       }),
   };
 }

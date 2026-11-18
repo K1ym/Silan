@@ -1,3 +1,4 @@
+import { ALICE_MATERIAL_MAX_BYTES, AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
 import { EnvironmentId } from "@t3tools/contracts";
 import { AliceConversationId } from "@t3tools/contracts/alice/domain";
 import * as Option from "effect/Option";
@@ -32,4 +33,21 @@ export function aliceShortcutSearch(
   const search = validateAliceSearch(location.search);
   if (action === "open") return search;
   return search.environmentId === undefined ? {} : { environmentId: search.environmentId };
+}
+
+const isMaterial = Schema.is(AliceMaterialInput);
+
+export async function readAliceTextAttachment(file: File): Promise<AliceMaterialInput | null> {
+  if (file.size > ALICE_MATERIAL_MAX_BYTES) return null;
+  try {
+    const material = {
+      name: file.name,
+      text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        await file.arrayBuffer(),
+      ),
+    };
+    return isMaterial(material) ? material : null;
+  } catch {
+    return null;
+  }
 }

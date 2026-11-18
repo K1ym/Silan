@@ -11,7 +11,10 @@ import type {
   AliceConversation as Conversation,
   AliceConversationId,
   AliceConversationMessage,
+  AliceMessageId,
+  AliceRunId,
 } from "@t3tools/contracts/alice/domain";
+import { ALICE_MATERIAL_MAX_COUNT } from "@t3tools/contracts/alice/protocol";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
@@ -23,6 +26,7 @@ import { environmentCatalog } from "../../connection/catalog";
 import { isElectron } from "../../env";
 import { useScratchProject } from "../../hooks/useScratchProject";
 import { useClientSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { alice, aliceDrafts } from "../../state/alice";
@@ -32,6 +36,7 @@ import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import ChatMarkdown from "../ChatMarkdown";
 import { ComposerSurface } from "../chat/ComposerSurface";
 import { MessageAuthorHeading, TimelineRowTimestamp } from "../chat/TimelineRowParts";
 import { Button } from "../ui/button";
@@ -42,7 +47,7 @@ import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import type { AliceSearch } from "./AliceConversation.logic";
+import { readAliceTextAttachment, type AliceSearch } from "./AliceConversation.logic";
 
 const selectionAtom = Atom.family((environmentId: EnvironmentId | undefined) =>
   Atom.make((get) => {
@@ -59,6 +64,9 @@ const selectionAtom = Atom.family((environmentId: EnvironmentId | undefined) =>
 );
 type Selection = ReturnType<typeof resolveAliceEnvironment>;
 type EnvironmentSelection = Extract<Selection, { environmentId: EnvironmentId | null }>;
+const emptyRunStream = Atom.make(null);
+const notBusy = Atom.make(false);
+
 const emptyMessages: ReadonlyArray<AliceConversationMessage> = [];
 
 function AliceStatus({ status }: { readonly status: Exclude<Selection["status"], "ready"> }) {
@@ -201,8 +209,17 @@ function AliceEnvironmentView({
   const streamAtom = alice.streamErrorAtom(environmentId);
   const streamError = useAtomValue(streamAtom);
   const retryStream = useAtomRefresh(streamAtom);
+  const runStreamAtom = conversationId
+    ? alice.runStreamError(environmentId)(conversationId)
+    : emptyRunStream;
+  const runError = useAtomValue(runStreamAtom);
+  const retryRunStream = useAtomRefresh(runStreamAtom);
+  const busy = useAtomValue(
+    conversationId ? alice.runBusy(environmentId)(conversationId) : notBusy,
+  );
   const status =
-    selection.status === "ready" && streamError === "access-denied"
+    selection.status === "ready" &&
+    (streamError === "access-denied" || runError === "access-denied")
       ? "access-denied"
       : selection.status;
   const state = useAtomValue(alice.stateAtom(environmentId));
@@ -229,6 +246,8 @@ function AliceEnvironmentView({
         <AliceStatus status={status} />
       ) : (
         <AliceTimeline
+          environmentId={environmentId}
+          conversationId={conversationId}
           messages={active?.messages ?? emptyMessages}
           title={active?.conversation?.title ?? null}
           detailFailure={detail.failure}
@@ -244,13 +263,20 @@ function AliceEnvironmentView({
       {status === "ready" || status === "offline" ? (
         <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
           <div className="mx-auto w-full max-w-(--chat-content-max-width)">
-            {streamError === "failed" && status === "ready" ? (
+            {(streamError === "failed" || runError === "failed") && status === "ready" ? (
               <div
                 className="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground"
                 role="status"
               >
                 <T>Could not sync Alice.</T>
-                <Button size="sm" variant="ghost" onClick={retryStream}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    if (streamError === "failed") retryStream();
+                    if (runError === "failed") retryRunStream();
+                  }}
+                >
                   <T>Try again</T>
                 </Button>
               </div>
@@ -265,6 +291,8 @@ function AliceEnvironmentView({
             environmentId={environmentId}
             conversationId={conversationId}
             conversation={active?.conversation ?? null}
+            modelConfigured={selection.status === "ready" && selection.modelConfigured}
+            busy={busy}
             canSave={
               status === "ready" &&
               state.afterSequence !== undefined &&
@@ -344,6 +372,8 @@ function ConversationLabel({ conversation }: { readonly conversation: Conversati
 }
 
 function AliceTimeline({
+  environmentId,
+  conversationId,
   messages,
   title,
   detailFailure,
@@ -353,6 +383,8 @@ function AliceTimeline({
   pending,
   more,
 }: {
+  readonly environmentId: EnvironmentId;
+  readonly conversationId: AliceConversationId | null;
   readonly messages: ReadonlyArray<AliceConversationMessage>;
   readonly title: string | null;
   readonly detailFailure: unknown;
@@ -370,11 +402,12 @@ function AliceTimeline({
   const viewport = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const newest = messages.at(-1)?.id;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows new messages while the scroll viewport is already at the bottom
-  useLayoutEffect(() => {
+  const followEnd = useStableCallback(() => {
     const element = viewport.current;
-    if (newest && element && follow.current) element.scrollTop = element.scrollHeight;
-  }, [newest]);
+    if (element && follow.current) element.scrollTop = element.scrollHeight;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows new messages while the viewport is at the bottom
+  useLayoutEffect(followEnd, [newest, followEnd]);
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-both"
@@ -423,23 +456,117 @@ function AliceTimeline({
           </Empty>
         ) : null}
         {messages.map((message) => (
-          <article
-            key={message.id}
-            className="group/timeline-row flex items-center justify-end gap-2"
-          >
-            <MessageAuthorHeading>{gt("You")}</MessageAuthorHeading>
-            <TimelineRowTimestamp timestampFormat={timestampFormat} createdAt={message.createdAt} />
-            <div
-              dir="auto"
-              className="max-w-4/5 rounded-2xl bg-muted px-4 py-2 text-sm wrap-anywhere whitespace-pre-wrap"
-            >
-              {message.content}
-            </div>
-          </article>
+          <div key={message.id} className="flex flex-col gap-3">
+            <article className="group/timeline-row flex items-center justify-end gap-2">
+              <MessageAuthorHeading>{gt("You")}</MessageAuthorHeading>
+              <TimelineRowTimestamp
+                timestampFormat={timestampFormat}
+                createdAt={message.createdAt}
+              />
+              <div
+                dir="auto"
+                className="max-w-4/5 rounded-2xl bg-muted px-4 py-2 text-sm wrap-anywhere whitespace-pre-wrap"
+              >
+                {message.content}
+              </div>
+            </article>
+            {conversationId ? (
+              <AliceResponse
+                environmentId={environmentId}
+                conversationId={conversationId}
+                messageId={message.id}
+                followEnd={followEnd}
+              />
+            ) : null}
+          </div>
         ))}
       </div>
     </div>
   );
+}
+
+function AliceResponse({
+  environmentId,
+  conversationId,
+  messageId,
+  followEnd,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly conversationId: AliceConversationId;
+  readonly messageId: AliceMessageId;
+  readonly followEnd: () => void;
+}) {
+  const gt = useGT();
+  const run = useAtomValue(alice.runSummary(environmentId)(conversationId)(messageId));
+  if (!run) return null;
+  const status = {
+    queued: gt("Response queued"),
+    running: gt("Responding…"),
+    completed: gt("Response complete"),
+    failed: gt("Response failed"),
+    interrupted: gt("Response interrupted"),
+  }[run.status];
+  const failure =
+    run.failure === "modelUnavailable"
+      ? gt("The selected model is unavailable.")
+      : run.failure === "budgetExceeded"
+        ? gt("The response reached its generation limit.")
+        : run.failure === "accessChanged"
+          ? gt("Access changed during this response.")
+          : null;
+  return (
+    <article className="min-w-0 space-y-1">
+      {run.materialNames.length ? (
+        <p className="text-xs text-muted-foreground">
+          <T>Saved text attachments</T>
+          {" · "}
+          {run.materialNames.join(", ")}
+        </p>
+      ) : null}
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-sm font-medium">Alice</h3>
+        <span className="text-xs text-muted-foreground" role="status">
+          {status}
+        </span>
+      </div>
+      {failure ? <p className="text-xs text-muted-foreground">{failure}</p> : null}
+      <AliceResponseText
+        environmentId={environmentId}
+        conversationId={conversationId}
+        runId={run.id}
+        streaming={run.status === "running"}
+        followEnd={followEnd}
+      />
+    </article>
+  );
+}
+
+function AliceResponseText({
+  environmentId,
+  conversationId,
+  runId,
+  streaming,
+  followEnd,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly conversationId: AliceConversationId;
+  readonly runId: AliceRunId;
+  readonly streaming: boolean;
+  readonly followEnd: () => void;
+}) {
+  const text = useAtomValue(alice.runText(environmentId)(conversationId)(runId));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a streamed reply while the viewport is at the bottom
+  useLayoutEffect(followEnd, [text, followEnd]);
+  return text ? (
+    <ChatMarkdown
+      text={text}
+      cwd={undefined}
+      isStreaming={streaming}
+      parseRawHtml={false}
+      embedMedia={false}
+      headingLevelOffset={3}
+    />
+  ) : null;
 }
 
 function LoadMore(
@@ -496,6 +623,8 @@ function AliceComposer({
   environmentId,
   conversationId,
   conversation,
+  modelConfigured,
+  busy,
   canSave,
   onCreated,
   onConflict,
@@ -505,6 +634,8 @@ function AliceComposer({
   readonly environmentId: EnvironmentId;
   readonly conversationId: AliceConversationId | null;
   readonly conversation: Conversation | null;
+  readonly modelConfigured: boolean;
+  readonly busy: boolean;
   readonly canSave: boolean;
   readonly onCreated: (id: AliceConversationId) => Promise<void>;
   readonly onConflict: () => void;
@@ -523,8 +654,31 @@ function AliceComposer({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const form = useRef<HTMLFormElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const isSaving = useRef(false);
-  const canSubmit = canSave && (conversationId === null ? canCreate : canAppend);
+  const pendingMessage =
+    draft.pending?._tag === "Create" ? draft.pending.input.initialMessage : draft.pending?.input;
+  const pendingMaterialNames = pendingMessage?.runRequest?.materials.map(({ name }) => name);
+  const canSubmit =
+    canSave &&
+    (conversationId === null ? canCreate : canAppend) &&
+    (!busy || draft.pending !== null);
+
+  async function attach(file: File) {
+    setError(null);
+    const location = router.state.location;
+    const material = await readAliceTextAttachment(file);
+    if (!material) {
+      setError(gt("Choose a UTF-8 text file up to 32 KB."));
+      return;
+    }
+    aliceDrafts.update(registry, environmentId, conversationId, (draft) =>
+      (draft.materials?.length ?? 0) < ALICE_MATERIAL_MAX_COUNT
+        ? { ...draft, materials: [...(draft.materials ?? []), material] }
+        : draft,
+    );
+    if (router.state.location === location) await pinEnvironment();
+  }
 
   async function save() {
     if (!canSubmit || isSaving.current) return;
@@ -536,22 +690,39 @@ function AliceComposer({
         text: current.text,
         surface: isElectron ? "desktop" : "web",
         commandId: randomUUID(),
+        ...(modelConfigured ? { runRequest: { materials: current.materials ?? [] } } : {}),
       });
     if (pending === null) return;
     const location = router.state.location;
-    const sent =
-      pending._tag === "Create" ? pending.input.initialMessage?.content : pending.input.content;
+    const sent = pending._tag === "Create" ? pending.input.initialMessage : pending.input;
     aliceDrafts.update(registry, environmentId, conversationId, (draft) => ({ ...draft, pending }));
     isSaving.current = true;
     setSaving(true);
     setError(null);
 
     const settleDraft = (saved: boolean) => {
-      aliceDrafts.update(registry, environmentId, conversationId, (draft) =>
-        draft.pending?.input.commandId !== pending.input.commandId
-          ? draft
-          : { text: saved && draft.text === sent ? "" : draft.text, pending: null },
-      );
+      aliceDrafts.update(registry, environmentId, conversationId, (draft) => {
+        if (draft.pending?.input.commandId !== pending.input.commandId) return draft;
+        const sentMaterials = sent?.runRequest?.materials;
+        const materialsUnchanged =
+          sentMaterials !== undefined &&
+          sentMaterials.length === (draft.materials?.length ?? 0) &&
+          sentMaterials.every(
+            (material, index) =>
+              material.name === draft.materials?.[index]?.name &&
+              material.text === draft.materials[index]?.text,
+          );
+        const clearText =
+          saved &&
+          draft.text === sent?.content &&
+          (sentMaterials === undefined || materialsUnchanged);
+        return {
+          ...draft,
+          text: clearText ? "" : draft.text,
+          ...(saved && materialsUnchanged ? { materials: [] } : {}),
+          pending: null,
+        };
+      });
     };
 
     const result = await (pending._tag === "Create"
@@ -565,10 +736,14 @@ function AliceComposer({
         aliceDrafts.update(registry, environmentId, result.value.conversation.id, (target) => ({
           ...target,
           text: registry.get(draftAtom).text || target.text,
+          materials: registry.get(draftAtom).materials?.length
+            ? (registry.get(draftAtom).materials ?? [])
+            : (target.materials ?? []),
         }));
         aliceDrafts.update(registry, environmentId, conversationId, (draft) => ({
           ...draft,
           text: "",
+          materials: [],
         }));
         await onCreated(result.value.conversation.id);
       }
@@ -583,6 +758,26 @@ function AliceComposer({
       settleDraft(false);
       onConflict();
       setError(gt("The conversation changed. Try saving again."));
+    } else if (
+      hasAliceErrorTag(failure, "AliceRunRequestError") &&
+      failure &&
+      typeof failure === "object" &&
+      "reason" in failure
+    ) {
+      settleDraft(false);
+      switch (failure.reason) {
+        case "busy":
+          setError(gt("Wait for the current response before sending another message."));
+          break;
+        case "oversizedInput":
+          setError(gt("Shorten the message to send it to the model."));
+          break;
+        case "unconfigured":
+          setError(gt("The selected model is unavailable."));
+          break;
+        default:
+          setError(gt("Choose a UTF-8 text file up to 32 KB."));
+      }
     } else {
       if (
         [
@@ -614,11 +809,12 @@ function AliceComposer({
                 A previous message is awaiting confirmation. Retry confirms that exact message; your
                 edits below are kept separately.
               </T>
-              <p className="mt-1 whitespace-pre-wrap">
-                {draft.pending._tag === "Create"
-                  ? draft.pending.input.initialMessage?.content
-                  : draft.pending.input.content}
-              </p>
+              <p className="mt-1 whitespace-pre-wrap">{pendingMessage?.content}</p>
+              {pendingMaterialNames?.length ? (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {pendingMaterialNames.join(", ")}
+                </p>
+              ) : null}
             </div>
           ) : null}
           <Textarea
@@ -644,7 +840,58 @@ function AliceComposer({
               }
             }}
           />
-          <div className="mt-1 flex items-center justify-end gap-2">
+          {draft.materials?.length ? (
+            <ul className="mt-1 flex flex-wrap gap-2">
+              {draft.materials.map((material, index) => (
+                // oxlint-disable-next-line react/no-array-index-key -- bounded attachment list can contain duplicate filenames
+                <li key={index} className="flex min-w-0 items-center gap-1 text-xs">
+                  <span className="truncate">{material.name}</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      aliceDrafts.update(registry, environmentId, conversationId, (draft) => ({
+                        ...draft,
+                        materials:
+                          draft.materials?.filter((_, position) => position !== index) ?? [],
+                      }))
+                    }
+                  >
+                    <T>Remove</T>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
+            {modelConfigured ? (
+              <>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  className="hidden"
+                  accept=".txt,.md,.csv,.tsv,.json,.log,text/plain,text/markdown,text/csv"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    if (file) void attach(file);
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={(draft.materials?.length ?? 0) >= ALICE_MATERIAL_MAX_COUNT}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <T>Attach text</T>
+                </Button>
+                <span className="me-auto text-xs text-muted-foreground">
+                  <T>Attachments are sent as saved copies.</T>
+                </span>
+              </>
+            ) : null}
             {error ? (
               <p className="me-auto text-sm text-muted-foreground" role="status">
                 {error}
@@ -656,9 +903,15 @@ function AliceComposer({
               disabled={saving || !canSubmit || (!draft.pending && !draft.text.trim())}
             >
               {saving ? (
-                <T>Saving…</T>
+                modelConfigured ? (
+                  <T>Sending…</T>
+                ) : (
+                  <T>Saving…</T>
+                )
               ) : draft.pending ? (
                 <T>Confirm previous message</T>
+              ) : modelConfigured ? (
+                <T>Send message</T>
               ) : (
                 <T>Save message</T>
               )}

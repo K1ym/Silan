@@ -18,6 +18,10 @@ import * as Stream from "effect/Stream";
 
 const HEADERS_TIMEOUT = "30 seconds";
 const IDLE_TIMEOUT = "60 seconds";
+const MAX_FRAME_BYTES = 32_768;
+const MAX_ARGUMENT_BYTES = 2_048;
+const MAX_TOOL_CALLS = 4;
+const utf8 = new TextEncoder();
 
 const ToolCallDelta = Schema.Struct({
   index: NonNegativeInt,
@@ -65,6 +69,7 @@ interface PendingToolCall {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly fragments: string[];
+  bytes: number;
 }
 
 const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedModel: string) => {
@@ -83,6 +88,9 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
       return events;
     }
 
+    if (utf8.encode(frame.data).byteLength > MAX_FRAME_BYTES) {
+      return yield* new AliceModelError({ reason: "protocolError" });
+    }
     const decoded = decodeChunk(frame.data);
     if (frame.event === "error" || Result.isFailure(decoded)) {
       return yield* new AliceModelError({ reason: "protocolError" });
@@ -126,10 +134,17 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
       const name = delta.function?.name?.trim() || undefined;
       let call = calls.get(index);
       if (call === undefined) {
-        if (id === undefined || name === undefined || callIds.has(id)) {
+        if (
+          id === undefined ||
+          name === undefined ||
+          id.length > 128 ||
+          name.length > 128 ||
+          callIds.has(id) ||
+          calls.size >= MAX_TOOL_CALLS
+        ) {
           return yield* new AliceModelError({ reason: "protocolError", toolIndex: index });
         }
-        call = { toolCallId: id, toolName: name, fragments: [] };
+        call = { toolCallId: id, toolName: name, fragments: [], bytes: 0 };
         calls.set(index, call);
         callIds.add(id);
       } else if (
@@ -140,6 +155,10 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
       }
 
       const argumentsDelta = delta.function?.arguments ?? "";
+      call.bytes += utf8.encode(argumentsDelta).byteLength;
+      if (call.bytes > MAX_ARGUMENT_BYTES) {
+        return yield* new AliceModelError({ reason: "invalidToolCallArguments", toolIndex: index });
+      }
       if (argumentsDelta !== "") call.fragments.push(argumentsDelta);
       events.push({
         type: "toolCallDelta",
@@ -182,7 +201,7 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
       orElse: () => Stream.fail(new AliceModelError({ reason: "transportError" })),
     }),
     Stream.decodeText({ encoding: "utf-8" }),
-    Stream.pipeThroughChannel(Sse.decode()),
+    Stream.pipeThroughChannel(Sse.decode({ maxEventSize: MAX_FRAME_BYTES })),
     Stream.mapError((error) =>
       error._tag === "AliceModelError" ? error : new AliceModelError({ reason: "protocolError" }),
     ),

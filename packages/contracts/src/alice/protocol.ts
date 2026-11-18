@@ -37,6 +37,8 @@ import {
   AlicePrincipalId,
   AliceRevision,
   AliceScopeId,
+  AliceRunId,
+  isWellFormedUnicode,
 } from "./domain.ts";
 
 export const ALICE_WS_METHODS = {
@@ -46,6 +48,7 @@ export const ALICE_WS_METHODS = {
   aliceListConversations: "alice.listConversations",
   aliceListMessages: "alice.listMessages",
   aliceSubscribe: "alice.subscribe",
+  aliceSubscribeRuns: "alice.subscribeRuns",
 } as const;
 
 // Core owner client scopes present on both current and pre-19108aa7b4 standard pairing grants.
@@ -65,9 +68,102 @@ export const ALICE_OWNER_CLIENT_SCOPES = [
   AuthRelayReadScope,
 ] as const satisfies ReadonlyArray<AuthEnvironmentScope>;
 
+export const ALICE_MATERIAL_MAX_BYTES = 32_768;
+export const ALICE_MATERIAL_MAX_COUNT = 2;
+const utf8 = new TextEncoder();
+
+export const AliceMaterialInput = Schema.Struct({
+  name: Schema.NonEmptyString.check(Schema.isMaxLength(160)),
+  text: Schema.String.check(Schema.isMaxLength(ALICE_MATERIAL_MAX_BYTES)),
+}).check(
+  Schema.makeFilter(
+    ({ name, text }) =>
+      (isWellFormedUnicode(name) &&
+        isWellFormedUnicode(text) &&
+        !text.includes("\0") &&
+        utf8.encode(text).byteLength <= ALICE_MATERIAL_MAX_BYTES) ||
+      "Expected a bounded UTF-8 text attachment",
+  ),
+);
+export type AliceMaterialInput = typeof AliceMaterialInput.Type;
+
+export const AliceRunRequest = Schema.Struct({
+  materials: Schema.Array(AliceMaterialInput).check(Schema.isMaxLength(ALICE_MATERIAL_MAX_COUNT)),
+});
+export type AliceRunRequest = typeof AliceRunRequest.Type;
+
+export const AliceRunStatus = Schema.Literals([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "interrupted",
+]);
+export type AliceRunStatus = typeof AliceRunStatus.Type;
+
+export const AliceRunFailure = Schema.Literals([
+  "modelUnavailable",
+  "modelFailed",
+  "budgetExceeded",
+  "invalidResponse",
+  "accessChanged",
+]);
+export type AliceRunFailure = typeof AliceRunFailure.Type;
+
+export const AliceRunSummary = Schema.Struct({
+  id: AliceRunId,
+  inputMessageId: AliceMessageId,
+  status: AliceRunStatus,
+  failure: Schema.NullOr(AliceRunFailure),
+  materialNames: Schema.Array(Schema.String),
+});
+export type AliceRunSummary = typeof AliceRunSummary.Type;
+
+export const AliceRunProjection = Schema.Struct({
+  ...AliceRunSummary.fields,
+  text: Schema.String,
+  sequence: NonNegativeInt,
+});
+export type AliceRunProjection = typeof AliceRunProjection.Type;
+
+export const AliceSubscribeRunsInput = Schema.Struct({
+  conversationId: AliceConversationId,
+  afterSequence: Schema.optionalKey(NonNegativeInt),
+});
+export type AliceSubscribeRunsInput = typeof AliceSubscribeRunsInput.Type;
+
+const runPosition = {
+  environmentId: EnvironmentId,
+  ownerScope: AliceScopeId,
+  conversationId: AliceConversationId,
+  sequence: NonNegativeInt,
+};
+
+export const AliceRunEvent = Schema.Union([
+  Schema.Struct({ ...runPosition, type: Schema.Literal("snapshot"), reset: Schema.Boolean }),
+  Schema.Struct({ ...runPosition, type: Schema.Literal("runUpdated"), run: AliceRunSummary }),
+  Schema.Struct({
+    ...runPosition,
+    type: Schema.Literal("textDelta"),
+    runId: AliceRunId,
+    text: Schema.String,
+  }),
+]);
+export type AliceRunEvent = typeof AliceRunEvent.Type;
+
+export class AliceRunRequestError extends Schema.TaggedError<AliceRunRequestError>()(
+  "AliceRunRequestError",
+  { reason: Schema.Literals(["busy", "unconfigured", "oversizedInput", "invalidMaterials"]) },
+) {
+  override get message() {
+    return "Alice could not queue this response.";
+  }
+}
+
 const userMessageFields = {
   content: AliceMessageContent,
   clientMetadata: Schema.optionalKey(AliceMessageClientMetadata),
+  runRequest: Schema.optionalKey(AliceRunRequest),
 };
 
 const AliceCommandId = CommandId.check(Schema.isMaxLength(128));
@@ -101,7 +197,11 @@ const AliceReceipt = Schema.Struct({
   revision: AliceRevision,
 });
 
-const mutationResultFields = { conversation: AliceConversation, receipt: AliceReceipt };
+const mutationResultFields = {
+  conversation: AliceConversation,
+  receipt: AliceReceipt,
+  runId: Schema.optionalKey(AliceRunId),
+};
 
 export const AliceCreateConversationResult = Schema.Struct({
   ...mutationResultFields,
@@ -157,12 +257,15 @@ export const AliceListMessagesInput = Schema.Struct({
   conversationId: AliceConversationId,
   limit: pageLimit,
   cursor: Schema.optionalKey(AliceMessageCursor),
+  includeRuns: Schema.optionalKey(Schema.Boolean),
 });
 export type AliceListMessagesInput = typeof AliceListMessagesInput.Type;
 
 export const AliceListMessagesResult = Schema.Struct({
   messages: Schema.Array(AliceConversationMessage),
   nextCursor: Schema.NullOr(AliceMessageCursor),
+  runs: Schema.optionalKey(Schema.Array(AliceRunProjection)),
+  runSequence: Schema.optionalKey(NonNegativeInt),
 });
 export type AliceListMessagesResult = typeof AliceListMessagesResult.Type;
 
@@ -288,6 +391,7 @@ export const AliceMutationError = Schema.Union([
   ...AliceReadError.members,
   AliceRevisionConflictError,
   AliceCommandConflictError,
+  AliceRunRequestError,
 ]);
 export type AliceMutationError = typeof AliceMutationError.Type;
 

@@ -55,6 +55,7 @@ import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as Alice from "./alice/layer.ts";
+import { AliceRuntime } from "./alice/runtime/AliceRuntime.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
@@ -809,7 +810,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+const layerRuntimeDependencies = Alice.layer.pipe(
+  Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(layerBackground),
   Layer.provideMerge(layerResourceDiagnostics),
@@ -879,7 +881,6 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),
   Layer.provide(layerIssueService),
-  Layer.provide(Alice.layer),
   // The same activity instance RunExecutionService reports to, by layer memoization.
   Layer.provide(
     ServerBrowser.layer.pipe(
@@ -1323,19 +1324,36 @@ const layerMakeServer = Layer.unwrap(
       }),
     );
 
-    const layerRuntimeServices = ServerRuntimeStartup.layerWithOptions({
-      activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
-      abort: (error) => Deferred.die(activation, error).pipe(Effect.asVoid),
-      awaitAuxiliaryParked: Effect.all(
-        [
-          Deferred.await(runtimeStateParked),
-          Deferred.await(cloudLinkParked),
-          Deferred.await(routesReady),
-          ...(config.tailscaleServeEnabled ? [Deferred.await(tailscaleParked)] : []),
-        ],
-        { concurrency: "unbounded" },
-      ).pipe(Effect.asVoid),
-    }).pipe(Layer.provideMerge(layerRuntimeDependencies), Layer.provide(layerLauncher));
+    const layerAliceWorkers = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const alice = yield* AliceRuntime;
+        yield* awaitActivation.pipe(Effect.andThen(alice.work("foreground")), Effect.forkScoped);
+        yield* awaitActivation.pipe(Effect.andThen(alice.work("summary")), Effect.forkScoped);
+      }),
+    );
+
+    const layerRuntimeServices = Layer.unwrap(
+      Effect.gen(function* () {
+        const alice = yield* AliceRuntime;
+        return ServerRuntimeStartup.layerWithOptions({
+          activate: alice.recover.pipe(
+            Effect.orDie,
+            Effect.andThen(Deferred.succeed(activation, undefined)),
+            Effect.asVoid,
+          ),
+          abort: (error) => Deferred.die(activation, error).pipe(Effect.asVoid),
+          awaitAuxiliaryParked: Effect.all(
+            [
+              Deferred.await(runtimeStateParked),
+              Deferred.await(cloudLinkParked),
+              Deferred.await(routesReady),
+              ...(config.tailscaleServeEnabled ? [Deferred.await(tailscaleParked)] : []),
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(Effect.asVoid),
+        });
+      }),
+    ).pipe(Layer.provideMerge(layerRuntimeDependencies), Layer.provide(layerLauncher));
 
     const layerRoutes = HttpRouter.serve(layerMakeRoutes.pipe(Layer.provide(layerLauncher)), {
       disableLogger: !config.logWebSocketEvents,
@@ -1347,6 +1365,7 @@ const layerMakeServer = Layer.unwrap(
     );
     const layerServerApplication = Layer.mergeAll(
       layerRoutes,
+      layerAliceWorkers,
       layerHttpListening,
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
