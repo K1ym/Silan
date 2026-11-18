@@ -44,6 +44,8 @@ import {
 export const ALICE_WS_METHODS = {
   aliceCreateConversation: "alice.createConversation",
   aliceAppendUserMessage: "alice.appendUserMessage",
+  aliceStopRun: "alice.stopRun",
+  aliceSetConversationTitle: "alice.setConversationTitle",
   aliceGetConversation: "alice.getConversation",
   aliceListConversations: "alice.listConversations",
   aliceListMessages: "alice.listMessages",
@@ -221,7 +223,27 @@ export const AliceAppendUserMessageInput = Schema.Struct({
 });
 export type AliceAppendUserMessageInput = typeof AliceAppendUserMessageInput.Type;
 
-export const AliceOperation = Schema.Literals(["createConversation", "appendUserMessage"]);
+export const AliceStopRunInput = Schema.Struct({
+  commandId: AliceCommandId,
+  conversationId: AliceConversationId,
+  runId: AliceRunId,
+});
+export type AliceStopRunInput = typeof AliceStopRunInput.Type;
+
+export const AliceSetConversationTitleInput = Schema.Struct({
+  commandId: AliceCommandId,
+  conversationId: AliceConversationId,
+  expectedRevision: AliceRevision,
+  title: AliceConversationTitle,
+});
+export type AliceSetConversationTitleInput = typeof AliceSetConversationTitleInput.Type;
+
+export const AliceOperation = Schema.Literals([
+  "createConversation",
+  "appendUserMessage",
+  "stopRun",
+  "setConversationTitle",
+]);
 export type AliceOperation = typeof AliceOperation.Type;
 
 const AliceReceipt = Schema.Struct({
@@ -251,6 +273,19 @@ export const AliceAppendUserMessageResult = Schema.Struct({
   message: AliceConversationMessage,
 });
 export type AliceAppendUserMessageResult = typeof AliceAppendUserMessageResult.Type;
+
+export const AliceStopRunResult = Schema.Struct({
+  conversation: AliceConversation,
+  receipt: AliceReceipt,
+  run: AliceRunProjection,
+});
+export type AliceStopRunResult = typeof AliceStopRunResult.Type;
+
+export const AliceSetConversationTitleResult = Schema.Struct({
+  conversation: AliceConversation,
+  receipt: AliceReceipt,
+});
+export type AliceSetConversationTitleResult = typeof AliceSetConversationTitleResult.Type;
 
 export const ALICE_PAGE_MAX_LIMIT = 100;
 const pageLimit = Schema.optionalKey(
@@ -342,6 +377,11 @@ export const AliceStreamEvent = Schema.Union([
     message: Schema.optionalKey(AliceConversationMessage),
   }),
   Schema.Struct({
+    type: Schema.Literal("conversationUpdated"),
+    ...streamPosition,
+    conversation: AliceConversation,
+  }),
+  Schema.Struct({
     type: Schema.Literal("messageAppended"),
     ...streamPosition,
     conversation: AliceConversation,
@@ -396,6 +436,7 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
     reason: Schema.Literals([
       "conversationExists",
       "conversationArchived",
+      "runNotFound",
       "invalidPageLimit",
       "invalidUnicode",
       "invalidCursor",
@@ -408,6 +449,8 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
         return "The Alice conversation ID already exists.";
       case "conversationArchived":
         return "The Alice conversation is archived.";
+      case "runNotFound":
+        return "The Alice run was not found in this conversation.";
       case "invalidPageLimit":
         return "The Alice page limit is outside the supported range.";
       case "invalidUnicode":

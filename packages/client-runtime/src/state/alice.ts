@@ -246,7 +246,11 @@ export function applyAliceEvent(
   if (state.afterSequence !== undefined && event.sequence <= state.afterSequence) return state;
   // The server's bounded subscriber can drop events if the reader falls behind.
   const next = event.sequence === (state.afterSequence ?? -1) + 1 ? state : reset();
-  return { ...applyAliceMutation(next, event), afterSequence: event.sequence };
+  const updated = applyAliceMutation(next, {
+    conversation: event.conversation,
+    ...(event.type !== "conversationUpdated" && event.message ? { message: event.message } : {}),
+  });
+  return { ...updated, afterSequence: event.sequence };
 }
 
 interface RunText {

@@ -1,5 +1,11 @@
+import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import {
   AliceRunRequestError,
+  type AliceAccessDeniedError,
+  type AliceStopRunInput,
+  type AliceStopRunResult,
+  type AliceSetConversationTitleInput,
+  type AliceSetConversationTitleResult,
   type AliceRunRequest,
   type AliceReadError,
   type AliceRunEvent,
@@ -8,7 +14,6 @@ import {
   type AliceAppendUserMessageResult,
   type AliceCreateConversationInput,
   type AliceCreateConversationResult,
-  type AliceAccessDeniedError,
   type AliceMutationError,
   type AliceStreamEvent,
   type AliceSubscribeInput,
@@ -30,6 +35,9 @@ import * as ServerConfig from "../../config.ts";
 import { AliceRunStore, type AliceMaterial } from "../foundation/AliceRunStore.ts";
 import { AliceModelDriver } from "../model/AliceModelDriver.ts";
 import { ALICE_TOOLS, materialMetadata, snapshotWorkspaceFile } from "./AliceTools.ts";
+import * as AliceActionGate from "../execution/AliceActionGate.ts";
+import * as AliceRunControl from "./AliceRunControl.ts";
+import type { AliceJob } from "../foundation/AliceOutbox.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
 
 const REPLAY_BUFFER_CAPACITY = 256;
@@ -48,6 +56,19 @@ export class AliceService extends Context.Service<
       caller: AliceStore.AliceCaller,
       input: AliceAppendUserMessageInput,
     ) => Effect.Effect<AliceAppendUserMessageResult, AliceMutationError>;
+    readonly stopRun: (
+      caller: AliceStore.AliceCaller,
+      input: AliceStopRunInput,
+    ) => Effect.Effect<AliceStopRunResult, AliceMutationError>;
+    readonly setConversationTitle: (
+      caller: AliceStore.AliceCaller,
+      input: AliceSetConversationTitleInput,
+    ) => Effect.Effect<AliceSetConversationTitleResult, AliceMutationError>;
+    readonly setRunConversationTitle: (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      input: Omit<AliceSetConversationTitleInput, "conversationId">,
+    ) => Effect.Effect<AliceSetConversationTitleResult, AliceMutationError>;
     readonly modelConfigured: Effect.Effect<boolean>;
     readonly subscribeRuns: (
       caller: AliceStore.AliceCaller,
@@ -66,6 +87,8 @@ const make = Effect.gen(function* () {
   const store = yield* AliceStore.AliceStore;
   const runs = yield* AliceRunStore;
   const outbox = yield* AliceOutbox;
+  const actions = yield* AliceActionGate.AliceActionGate;
+  const control = yield* AliceRunControl.AliceRunControl;
   const model = yield* AliceModelDriver;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const random = yield* SecureRandom.SecureRandom;
@@ -97,16 +120,17 @@ const make = Effect.gen(function* () {
       }),
     );
     const materials = [...snapshots, ...references];
-    if (
-      !fitsAliceInput(
-        message.content,
-        materials.map(materialMetadata),
-        ALICE_TOOLS,
-        contextWindowTokens,
-      )
-    )
-      return yield* new AliceRunRequestError({ reason: "oversizedInput" });
-    return { binding: { ...modelBinding, contextWindowTokens }, materials };
+    const metadata = materials.map(materialMetadata);
+    return {
+      binding: { ...modelBinding, contextWindowTokens },
+      materials,
+      fitsInput: ({ id, title, revision }: Pick<AliceConversation, "id" | "title" | "revision">) =>
+        fitsAliceInput(message.content, metadata, ALICE_TOOLS, contextWindowTokens, {
+          conversationId: id,
+          title,
+          revision,
+        }),
+    };
   });
   // The store binds this service instance to one environment and its single owner scope.
   const events = yield* Effect.acquireRelease(
@@ -178,6 +202,50 @@ const make = Effect.gen(function* () {
     },
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
+
+  const writeTitle = Effect.fn("AliceService.writeTitle")(
+    function* (
+      authorize: ReturnType<typeof control.fenceRunning>,
+      input: AliceSetConversationTitleInput,
+    ) {
+      const { result, replayed, sequence } = yield* outbox
+        .transaction(
+          Effect.gen(function* () {
+            const owner = yield* authorize;
+            return yield* store.setConversationTitle(owner, input);
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      if (!replayed) {
+        const { conversation } = result;
+        yield* publishLiveEvent({
+          type: "conversationUpdated",
+          environmentId: conversation.environmentId,
+          ownerScope: conversation.ownerScope,
+          sequence,
+          conversation,
+        });
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const setConversationTitle = Effect.fn("AliceService.setConversationTitle")(
+    (caller: AliceStore.AliceCaller, input: AliceSetConversationTitleInput) =>
+      writeTitle(actions.authorizeClient(caller), input),
+  );
+
+  const setRunConversationTitle = Effect.fn("AliceService.setRunConversationTitle")(function* (
+    job: AliceJob,
+    run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+    input: Omit<AliceSetConversationTitleInput, "conversationId">,
+  ) {
+    return yield* writeTitle(control.fenceRunning(job, run), {
+      ...input,
+      conversationId: run.conversationId,
+    });
+  });
 
   const openSubscription = Effect.fn("AliceService.subscribe")(function* (
     caller: AliceStore.AliceCaller,
@@ -274,6 +342,9 @@ const make = Effect.gen(function* () {
     subscribeRuns: (caller, input) => Stream.unwrap(openRunSubscription(caller, input)),
     createConversation,
     appendUserMessage,
+    stopRun: control.stopRun,
+    setConversationTitle,
+    setRunConversationTitle,
     getConversation: Effect.fn("AliceService.getConversation")(store.getConversation),
     listConversations: Effect.fn("AliceService.listConversations")(store.listConversations),
     listMessages: Effect.fn("AliceService.listMessages")(store.listMessages),

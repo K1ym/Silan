@@ -27,6 +27,7 @@ import {
   requestInSession,
   subscribeDynamic,
   type EnvironmentRpcInput,
+  type AliceUnaryRpcTag,
 } from "../rpc/client.ts";
 import {
   aliceModelConfigured,
@@ -52,13 +53,6 @@ import {
   runInEnvironment,
 } from "../state/runtime.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "../state/session.ts";
-
-type AliceUnaryRpcTag =
-  | typeof WS_METHODS.aliceCreateConversation
-  | typeof WS_METHODS.aliceAppendUserMessage
-  | typeof WS_METHODS.aliceListConversations
-  | typeof WS_METHODS.aliceGetConversation
-  | typeof WS_METHODS.aliceListMessages;
 
 const hasCapability = (config: ServerConfig) => config.aliceConversations === true;
 
@@ -196,13 +190,29 @@ export function createAliceOperations<R, E>(
     (id: EnvironmentId) => (conversationId: AliceConversationId) => (runId: AliceRunId) =>
       runTextFamily(scopedItemKey(id, conversationId, runId));
 
-  const runBusyFamily = Atom.family((key: string) =>
+  const activeRunFamily = Atom.family((key: string) =>
     Atom.map(runStructureFamily(key), (runs) =>
-      [...runs.values()].some((run) => run.status === "queued" || run.status === "running"),
+      [...runs.values()].find((run) => run.status === "queued" || run.status === "running"),
     ),
+  );
+  const activeRun = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
+    activeRunFamily(conversationKey(id, conversationId));
+  const runBusyFamily = Atom.family((key: string) =>
+    Atom.map(activeRunFamily(key), (run) => run !== undefined),
   );
   const runBusy = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
     runBusyFamily(conversationKey(id, conversationId));
+  const latestRunFamily = Atom.family((key: string) => {
+    const [id, conversationId] = JSON.parse(key) as [EnvironmentId, AliceConversationId];
+    return Atom.make((get) => {
+      const runs = get(runStructureFamily(key));
+      const messages = get(stateAtom(id)).details.get(conversationId)?.messages;
+      const latestInput = messages?.findLast(({ id }) => runs.has(id));
+      return latestInput && runs.get(latestInput.id);
+    });
+  });
+  const latestRun = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
+    latestRunFamily(conversationKey(id, conversationId));
   const runCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.aliceRuns !== undefined),
   );
@@ -239,6 +249,36 @@ export function createAliceOperations<R, E>(
     tag: WS_METHODS.aliceAppendUserMessage,
     execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceAppendUserMessage, input),
     onSuccess: onMutation,
+  });
+
+  const setConversationTitle = createEnvironmentRpcCommand(runtime, {
+    label: "alice-set-conversation-title",
+    tag: WS_METHODS.aliceSetConversationTitle,
+    execute: (input, _registry, id) =>
+      requestAlice(id, WS_METHODS.aliceSetConversationTitle, input),
+    onSuccess: onMutation,
+  });
+
+  const stopRun = createEnvironmentRpcCommand(runtime, {
+    label: "alice-stop-run",
+    tag: WS_METHODS.aliceStopRun,
+    onStart: ({ environmentId, input }, registry) =>
+      registry.get(runsFor(environmentId)(input.conversationId)).generation,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceStopRun, input),
+    onSuccess: (target, registry, result, generation) =>
+      Effect.sync(() => {
+        update(registry, target.environmentId, (state) => applyAliceMutation(state, result));
+        if (generation === undefined) return;
+        const atom = runsFor(target.environmentId)(result.conversation.id);
+        registry.update(atom, (state) =>
+          mergeAliceRunsPage(
+            state,
+            { runs: [result.run], runSequence: result.run.sequence },
+            generation,
+            false,
+          ),
+        );
+      }),
   });
 
   const accessAtom = Atom.family((id: EnvironmentId) =>
@@ -483,6 +523,8 @@ export function createAliceOperations<R, E>(
   return {
     stateAtom,
     readinessAtom,
+    activeRun,
+    latestRun,
     runBusy,
     runSummary,
     runText,
@@ -494,6 +536,8 @@ export function createAliceOperations<R, E>(
       detailsFamily(conversationKey(id, conversationId)),
     createConversation,
     appendUserMessage,
+    setConversationTitle,
+    stopRun,
     loadMoreConversations,
     loadMoreMessages,
   };

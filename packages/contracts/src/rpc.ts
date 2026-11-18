@@ -11,6 +11,10 @@ import {
   AliceCreateConversationResult,
   AliceAppendUserMessageInput,
   AliceAppendUserMessageResult,
+  AliceStopRunInput,
+  AliceStopRunResult,
+  AliceSetConversationTitleInput,
+  AliceSetConversationTitleResult,
   AliceGetConversationInput,
   AliceGetConversationResult,
   AliceListConversationsInput,
@@ -2278,6 +2282,18 @@ const WsAliceAppendUserMessageRpc = Rpc.make(WS_METHODS.aliceAppendUserMessage, 
   error: AliceMutationError,
 });
 
+const WsAliceStopRunRpc = Rpc.make(WS_METHODS.aliceStopRun, {
+  payload: AliceStopRunInput,
+  success: AliceStopRunResult,
+  error: AliceMutationError,
+});
+
+const WsAliceSetConversationTitleRpc = Rpc.make(WS_METHODS.aliceSetConversationTitle, {
+  payload: AliceSetConversationTitleInput,
+  success: AliceSetConversationTitleResult,
+  error: AliceMutationError,
+});
+
 const WsAliceGetConversationRpc = Rpc.make(WS_METHODS.aliceGetConversation, {
   payload: AliceGetConversationInput,
   success: AliceGetConversationResult,
@@ -2313,6 +2329,8 @@ const WsAliceSubscribeRunsRpc = Rpc.make(WS_METHODS.aliceSubscribeRuns, {
 export const WsRpcGroup = RpcGroup.make(
   WsAliceCreateConversationRpc,
   WsAliceAppendUserMessageRpc,
+  WsAliceStopRunRpc,
+  WsAliceSetConversationTitleRpc,
   WsAliceGetConversationRpc,
   WsAliceListConversationsRpc,
   WsAliceListMessagesRpc,

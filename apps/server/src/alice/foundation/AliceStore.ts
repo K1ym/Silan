@@ -20,6 +20,10 @@ import {
   AliceCommandConflictError,
   AliceConversationNotFoundError,
   AliceCreateConversationResult,
+  AliceSetConversationTitleResult,
+  AliceStopRunResult,
+  type AliceSetConversationTitleInput,
+  type AliceStopRunInput,
   AliceRevisionConflictError,
   AliceValidationError,
   type AliceAppendUserMessageInput,
@@ -71,6 +75,7 @@ type PrepareRun = (
   {
     readonly binding: AliceModelBinding;
     readonly materials: ReadonlyArray<AliceMaterial>;
+    readonly fitsInput: (conversation: AliceConversation) => boolean;
   },
   AliceRunRequestError
 >;
@@ -82,7 +87,7 @@ const CURSOR_ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$
 
 export type AliceCaller = AuthenticatedSession | undefined;
 
-type AliceOwner = {
+export type AliceOwner = {
   readonly environmentId: EnvironmentId;
   readonly principalId: AlicePrincipalId;
   readonly ownerScope: AliceScopeId;
@@ -102,6 +107,8 @@ const conversationFromRow = Schema.decodeUnknownSync(AliceConversation);
 const messageFromRow = Schema.decodeUnknownSync(AliceConversationMessage);
 const encodeFingerprint = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const createReceiptJson = Schema.fromJsonString(AliceCreateConversationResult);
+const stopReceiptJson = Schema.fromJsonString(AliceStopRunResult);
+const titleReceiptJson = Schema.fromJsonString(AliceSetConversationTitleResult);
 const appendReceiptJson = Schema.fromJsonString(AliceAppendUserMessageResult);
 const encodeClientMetadata = Schema.encodeSync(
   Schema.fromJsonString(AliceConversationMessage.fields.clientMetadata.schema),
@@ -193,6 +200,14 @@ export class AliceStore extends Context.Service<
       input: AliceAppendUserMessageInput,
       prepareRun: PrepareRun,
     ) => Effect.Effect<Committed<AliceAppendUserMessageResult>, AliceMutationError>;
+    readonly stopRun: (
+      caller: AliceCaller,
+      input: AliceStopRunInput,
+    ) => Effect.Effect<Committed<AliceStopRunResult>, AliceMutationError>;
+    readonly setConversationTitle: (
+      owner: AliceOwner,
+      input: AliceSetConversationTitleInput,
+    ) => Effect.Effect<Committed<AliceSetConversationTitleResult>, AliceMutationError>;
     readonly getConversation: (
       caller: AliceCaller,
       input: AliceGetConversationInput,
@@ -317,14 +332,14 @@ const make = Effect.gen(function* () {
         ${excluded.length > 0 ? sql`AND message_id NOT IN ${sql.in(excluded)}` : sql``}
       ORDER BY ordinal ${options.oldest ? sql`ASC` : sql`DESC`} LIMIT ${options.limit}
     `;
-    const outputs = yield* runs.completedOutputs(
+    const outputs = yield* runs.contextOutputs(
       scope,
       options.epoch,
       messages.map(({ messageId }) => messageId),
     );
     return messages.map((message): AliceContextTurn => ({
       ...message,
-      text: outputs.get(message.messageId) ?? null,
+      ...(outputs.get(message.messageId) ?? { text: null }),
     }));
   });
 
@@ -379,9 +394,13 @@ const make = Effect.gen(function* () {
     owner: AliceOwner,
     caller: AliceCaller,
     message: AliceConversationMessage,
+    conversation: AliceConversation,
     prepared: Effect.Success<ReturnType<typeof prepare>>,
   ) {
     if (!prepared) return {};
+    if (!prepared.fitsInput(conversation)) {
+      return yield* new AliceRunRequestError({ reason: "oversizedInput" });
+    }
     if (!caller) return yield* new AliceAccessDeniedError({});
     yield* resolveRunOwner(caller.sessionId);
     if (!(yield* checkRunEpoch(owner, prepared.epoch))) {
@@ -496,22 +515,22 @@ const make = Effect.gen(function* () {
   });
 
   const withReceipt = Effect.fn("AliceStore.withReceipt")(function* <
-    A extends AliceCreateConversationResult,
+    A extends Pick<AliceCreateConversationResult, "conversation" | "receipt">,
     E,
     P,
     PE,
   >(
     owner: AliceOwner,
-    caller: AliceCaller,
+    authorize: Effect.Effect<unknown, AliceAccessDeniedError>,
     operation: AliceOperation,
     commandId: CommandId,
     fingerprint: ReadonlyArray<unknown>,
     codec: Schema.Codec<A, string>,
-    prepareMutation: Effect.Effect<P, PE>,
+    prepareMutation: Effect.Effect<P, PE> | undefined,
     mutate: (
       now: string,
       sequence: number,
-      prepared: Effect.Effect<P, PE>,
+      prepared: Effect.Effect<P | undefined, PE>,
     ) => Effect.Effect<Omit<A, "receipt">, E>,
   ) {
     const payload = yield* encodeFingerprint(fingerprint).pipe(Effect.orDie);
@@ -535,20 +554,23 @@ const make = Effect.gen(function* () {
       const result = yield* Schema.decodeEffect(codec)(existing.result).pipe(Effect.orDie);
       return { result, replayed: true, sequence: 0 };
     });
-    const existing = yield* NodeSqliteClient.readOnly(
-      sql.withTransaction(resolveOwnerPrincipal(caller).pipe(Effect.andThen(readReceipt))),
-    );
-    if (existing) return existing;
-    const prepared = yield* Effect.result(prepareMutation);
+    let prepared: Effect.Effect<P | undefined, PE> = Effect.undefined;
+    if (prepareMutation) {
+      const existing = yield* NodeSqliteClient.readOnly(
+        sql.withTransaction(authorize.pipe(Effect.andThen(readReceipt))),
+      );
+      if (existing) return existing;
+      prepared = Effect.fromResult(yield* Effect.result(prepareMutation));
+    }
 
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        yield* resolveOwnerPrincipal(caller);
+        yield* authorize;
         const replay = yield* readReceipt;
         if (replay) return replay;
         const now = DateTime.formatIso(yield* DateTime.now);
-        const sequence = yield* nextScopeEventSequence(owner, now);
-        const result = yield* mutate(now, sequence, Effect.fromResult(prepared));
+        const sequence = operation === "stopRun" ? 0 : yield* nextScopeEventSequence(owner, now);
+        const result = yield* mutate(now, sequence, prepared);
         const committed = {
           ...result,
           receipt: {
@@ -591,7 +613,7 @@ const make = Effect.gen(function* () {
       ]);
       return yield* withReceipt(
         owner,
-        caller,
+        resolveOwnerPrincipal(caller),
         "createConversation",
         input.commandId,
         [
@@ -641,7 +663,7 @@ const make = Effect.gen(function* () {
             return {
               conversation,
               message,
-              ...(yield* queueRun(owner, caller, message, yield* prepared)),
+              ...(yield* queueRun(owner, caller, message, conversation, yield* prepared)),
             };
           }),
       );
@@ -660,7 +682,7 @@ const make = Effect.gen(function* () {
       ]);
       return yield* withReceipt(
         owner,
-        caller,
+        resolveOwnerPrincipal(caller),
         "appendUserMessage",
         input.commandId,
         [input.conversationId, input.expectedRevision, messageFingerprint(input)],
@@ -710,8 +732,81 @@ const make = Effect.gen(function* () {
             return {
               conversation,
               message,
-              ...(yield* queueRun(owner, caller, message, yield* prepared)),
+              ...(yield* queueRun(owner, caller, message, conversation, yield* prepared)),
             };
+          }),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const stopRun = Effect.fn("AliceStore.stopRun")(
+    function* (caller: AliceCaller, input: AliceStopRunInput) {
+      const authorize = resolveOwnerPrincipal(caller);
+      const owner = yield* authorize;
+      yield* validateWellFormed([input.commandId, input.conversationId, input.runId]);
+      return yield* withReceipt(
+        owner,
+        authorize,
+        "stopRun",
+        input.commandId,
+        [input.conversationId, input.runId],
+        stopReceiptJson,
+        undefined,
+        () =>
+          Effect.gen(function* () {
+            const conversation = yield* readConversation(owner, input.conversationId);
+            const stopped = yield* runs.stop(
+              { ...owner, conversationId: conversation.id },
+              input.runId,
+            );
+            if (!stopped) return yield* new AliceValidationError({ reason: "runNotFound" });
+            if (stopped.changed) yield* outbox.retireRun(input.runId);
+            return { conversation, run: stopped.run };
+          }),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const setConversationTitle = Effect.fn("AliceStore.setConversationTitle")(
+    function* (owner: AliceOwner, input: AliceSetConversationTitleInput) {
+      yield* validateWellFormed([input.commandId, input.conversationId, input.title]);
+      return yield* withReceipt(
+        owner,
+        Effect.void,
+        "setConversationTitle",
+        input.commandId,
+        [input.conversationId, input.expectedRevision, input.title],
+        titleReceiptJson,
+        undefined,
+        (now) =>
+          Effect.gen(function* () {
+            const current = yield* readConversation(owner, input.conversationId);
+            if (current.revision !== input.expectedRevision) {
+              return yield* new AliceRevisionConflictError({
+                conversationId: current.id,
+                expectedRevision: input.expectedRevision,
+                actualRevision: current.revision,
+              });
+            }
+            if (current.lifecycle === "archived") {
+              return yield* new AliceValidationError({ reason: "conversationArchived" });
+            }
+            const conversation = {
+              ...current,
+              title: input.title,
+              revision: AliceRevision.make(current.revision + 1),
+              updatedAt: now < current.updatedAt ? current.updatedAt : now,
+            };
+            yield* sql`
+              UPDATE alice_conversations
+              SET title = ${conversation.title}, revision = ${conversation.revision},
+                updated_at = ${conversation.updatedAt}
+              WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                AND conversation_id = ${conversation.id}
+            `;
+            return { conversation };
           }),
       );
     },
@@ -928,6 +1023,8 @@ const make = Effect.gen(function* () {
     ),
     createConversation,
     appendUserMessage,
+    stopRun,
+    setConversationTitle,
     getConversation,
     listConversations,
     listMessages,

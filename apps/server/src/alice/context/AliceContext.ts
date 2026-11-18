@@ -1,3 +1,4 @@
+import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import { AliceMessageId } from "@t3tools/contracts/alice/domain";
 import type {
   AliceModelMessage,
@@ -58,15 +59,20 @@ export type MaterialMetadata = Pick<
   readonly sizeBytes: number;
 };
 
+type ConversationContext = Pick<AliceConversation, "title" | "revision"> & {
+  readonly conversationId: AliceConversation["id"];
+};
+
 function mandatoryMessages(
   input: string,
   materials: ReadonlyArray<MaterialMetadata>,
   exchange: ReadonlyArray<AliceModelMessage>,
+  conversation?: ConversationContext,
 ) {
   return {
     dynamic: {
       role: "system",
-      content: JSON.stringify({ attachedTextSnapshots: materials }),
+      content: JSON.stringify({ conversation, attachedTextSnapshots: materials }),
     } as const,
     tail: [{ role: "user", content: input } as const, ...exchange],
   };
@@ -77,8 +83,9 @@ export function fitsAliceInput(
   materials: ReadonlyArray<MaterialMetadata>,
   tools: ReadonlyArray<AliceModelToolDefinition>,
   window: number,
+  conversation: ConversationContext,
 ) {
-  const { dynamic, tail } = mandatoryMessages(input, materials, []);
+  const { dynamic, tail } = mandatoryMessages(input, materials, [], conversation);
   return (
     estimateAliceInput([ALICE_SYSTEM_PREFIX, dynamic, ...tail], tools) <= aliceBaseBudget(window)
   );
@@ -89,13 +96,19 @@ export function estimateAliceExchange(exchange: ReadonlyArray<AliceModelMessage>
   return exchange.length === 0 ? 0 : estimateAliceInput(exchange) - estimateAliceInput([]) + 1;
 }
 
+function contextReply({ text, interrupted }: AliceContextTurn) {
+  return interrupted && text !== null ? `[Interrupted response]\n${text}` : text;
+}
+
 function turnMessages(turn: AliceContextTurn): ReadonlyArray<AliceModelMessage> {
   const user = { role: "user", content: turn.input } as const;
-  return turn.text === null ? [user] : [user, { role: "assistant", content: turn.text }];
+  const content = contextReply(turn);
+  return content === null ? [user] : [user, { role: "assistant", content }];
 }
 
 export function compileAliceContext(options: {
   readonly input: string;
+  readonly conversation?: ConversationContext;
   readonly materials: ReadonlyArray<MaterialMetadata>;
   readonly tools: ReadonlyArray<AliceModelToolDefinition>;
   readonly checkpoint: AliceCheckpoint | undefined;
@@ -103,7 +116,12 @@ export function compileAliceContext(options: {
   readonly exchange: ReadonlyArray<AliceModelMessage>;
   readonly window?: number;
 }) {
-  const { dynamic, tail } = mandatoryMessages(options.input, options.materials, options.exchange);
+  const { dynamic, tail } = mandatoryMessages(
+    options.input,
+    options.materials,
+    options.exchange,
+    options.conversation,
+  );
   const base = aliceBaseBudget(options.window);
   const exchangeSize = estimateAliceExchange(options.exchange);
   if (exchangeSize > ALICE_EXCHANGE_BUDGET) return undefined;
@@ -135,7 +153,7 @@ export function compileAliceContext(options: {
     const size = estimate(next);
     compact ||= size - exchangeSize >= base * 0.75;
     if (size > budget) {
-      if (history.length === 0) history = latestRawInput(turn.input, budget, estimate);
+      if (history.length === 0) history = latestRawTurn(turn, budget, estimate);
       break;
     }
     history = next;
@@ -148,15 +166,30 @@ export function compileAliceContext(options: {
   };
 }
 
-function latestRawInput(
-  input: string,
+function latestRawTurn(
+  turn: AliceContextTurn,
   budget: number,
   estimate: (messages: ReadonlyArray<AliceModelMessage>) => number,
 ): ReadonlyArray<AliceModelMessage> {
-  const message = (content: string) => ({ role: "user", content }) as const;
-  const full = [message(input)];
-  if (estimate(full) <= budget) return full;
+  if (turn.interrupted && turn.text) {
+    const excerpt = fitSuffix(turn.text, budget, estimate, (suffix) =>
+      turnMessages({ ...turn, text: suffix }),
+    );
+    if (excerpt.length > 0) return excerpt;
+  }
+  const user = (content: string): AliceModelMessage => ({ role: "user", content });
+  const full = [user(turn.input)];
+  return estimate(full) <= budget
+    ? full
+    : fitSuffix(turn.input, budget, estimate, (suffix) => [user(suffix)]);
+}
 
+function fitSuffix(
+  input: string,
+  budget: number,
+  estimate: (messages: ReadonlyArray<AliceModelMessage>) => number,
+  render: (suffix: string) => ReadonlyArray<AliceModelMessage>,
+) {
   const buffer = utf8.encode(input);
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let low = 1;
@@ -167,7 +200,7 @@ function latestRawInput(
     let start = buffer.length - length;
     while (((buffer[start] ?? 0) & 0xc0) === 0x80) start += 1;
     const suffix = decoder.decode(buffer.subarray(start));
-    const candidate = [message(`[… earlier text omitted …]\n${suffix}`)];
+    const candidate = render(`[… earlier text omitted …]\n${suffix}`);
     if (estimate(candidate) <= budget) {
       if (suffix.length > 0) best = candidate;
       low = length + 1;
@@ -279,8 +312,9 @@ export function planAliceSummary(
   // Compact the oldest complete prefix, aiming to free the 75% to 50% gap and anchor space.
   const target = base * (0.75 - 0.5) + ANCHOR_BUDGET;
   let sourceSize = 0;
-  for (const { ordinal, messageId, revision, input, text } of candidates) {
-    const rawEvidence = { messageId, revision, input, reply: text };
+  for (const turn of candidates) {
+    const { messageId, revision, input } = turn;
+    const rawEvidence = { messageId, revision, input, reply: contextReply(turn) };
     const evidence =
       dialogue.length === 0
         ? fitFirstSummaryEvidence(
@@ -292,7 +326,6 @@ export function planAliceSummary(
           ? rawEvidence
           : undefined;
     if (!evidence) break;
-    const turn = { messageId, revision, input, text, ordinal };
     sources.push(turn);
     dialogue.push(evidence);
     sourceSize += estimateAliceExchange(turnMessages(turn));

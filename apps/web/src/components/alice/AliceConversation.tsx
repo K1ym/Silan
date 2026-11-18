@@ -1,3 +1,4 @@
+import { CommandId } from "@t3tools/contracts";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { makeAlicePendingMessage } from "@t3tools/client-runtime/operations/alice";
 import {
@@ -66,6 +67,7 @@ type Selection = ReturnType<typeof resolveAliceEnvironment>;
 type EnvironmentSelection = Extract<Selection, { environmentId: EnvironmentId | null }>;
 const emptyRunStream = Atom.make(null);
 const notBusy = Atom.make(false);
+const noRun = Atom.make(undefined);
 
 const emptyMessages: ReadonlyArray<AliceConversationMessage> = [];
 
@@ -649,6 +651,15 @@ function AliceComposer({
   const draft = useAtomValue(draftAtom);
   const canCreate = useAtomValue(alice.createConversation.permissionAtom(environmentId));
   const canAppend = useAtomValue(alice.appendUserMessage.permissionAtom(environmentId));
+  const canStop = useAtomValue(alice.stopRun.permissionAtom(environmentId));
+  const activeRun = useAtomValue(
+    conversationId ? alice.activeRun(environmentId)(conversationId) : noRun,
+  );
+  const latestRun = useAtomValue(
+    conversationId ? alice.latestRun(environmentId)(conversationId) : noRun,
+  );
+  const stopRun = useAtomCommand(alice.stopRun);
+  const [stopping, setStopping] = useState(false);
   const createConversation = useAtomCommand(alice.createConversation, { reportFailure: false });
   const appendUserMessage = useAtomCommand(alice.appendUserMessage, { reportFailure: false });
   const [saving, setSaving] = useState(false);
@@ -678,17 +689,32 @@ function AliceComposer({
     if (router.state.location === location) await pinEnvironment();
   }
 
-  async function save() {
+  async function stop() {
+    if (!conversationId || !activeRun || !canStop || stopping) return;
+    setStopping(true);
+    const result = await stopRun({
+      environmentId,
+      input: { conversationId, runId: activeRun.id, commandId: CommandId.make(randomUUID()) },
+    });
+    setStopping(false);
+    if (result._tag === "Failure" && isAliceAccessDenied(squashAtomCommandFailure(result))) {
+      onDenied();
+    }
+  }
+
+  async function save(continuation?: string) {
     if (!canSubmit || isSaving.current) return;
     const current = registry.get(draftAtom);
     const pending =
       current.pending ??
       makeAlicePendingMessage({
         conversation,
-        text: current.text,
+        text: continuation ?? current.text,
         surface: isElectron ? "desktop" : "web",
         commandId: randomUUID(),
-        ...(modelConfigured ? { runRequest: { materials: current.materials ?? [] } } : {}),
+        ...(modelConfigured
+          ? { runRequest: { materials: continuation ? [] : (current.materials ?? []) } }
+          : {}),
       });
     if (pending === null) return;
     const location = router.state.location;
@@ -869,6 +895,27 @@ function AliceComposer({
               <p className="me-auto text-sm text-muted-foreground" role="status">
                 {error}
               </p>
+            ) : null}
+            {activeRun ? (
+              <Button
+                size="sm"
+                variant="outline"
+                type="button"
+                disabled={!canStop || stopping}
+                onClick={() => void stop()}
+              >
+                <T>Stop</T>
+              </Button>
+            ) : latestRun?.status === "interrupted" && modelConfigured ? (
+              <Button
+                size="sm"
+                variant="outline"
+                type="button"
+                disabled={!canSubmit || saving || draft.pending !== null}
+                onClick={() => void save(gt("Please continue the interrupted response."))}
+              >
+                <T>Continue</T>
+              </Button>
             ) : null}
             <Button
               size="sm"

@@ -14,6 +14,8 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 const RPC_AGGREGATES = {
   [WS_METHODS.aliceCreateConversation]: "alice",
   [WS_METHODS.aliceAppendUserMessage]: "alice",
+  [WS_METHODS.aliceStopRun]: "alice",
+  [WS_METHODS.aliceSetConversationTitle]: "alice",
   [WS_METHODS.aliceGetConversation]: "alice",
   [WS_METHODS.aliceListConversations]: "alice",
   [WS_METHODS.aliceListMessages]: "alice",

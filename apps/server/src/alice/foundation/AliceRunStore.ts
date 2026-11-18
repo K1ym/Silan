@@ -86,6 +86,7 @@ export interface AliceContextTurn {
   readonly ordinal: number;
   readonly input: string;
   readonly text: string | null;
+  readonly interrupted?: boolean;
 }
 
 export interface AliceCheckpoint {
@@ -144,10 +145,12 @@ const make = Effect.gen(function* () {
     change: RunChange,
   ) {
     const [position] = yield* sql<{ readonly sequence: number }>`
-      UPDATE alice_conversations SET run_sequence = run_sequence + 1 WHERE ${scoped(scope)}
-      RETURNING run_sequence AS sequence
+      INSERT INTO alice_run_sequences (environment_id, owner_scope, conversation_id, sequence)
+      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, 1)
+      ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET sequence = sequence + 1
+      RETURNING sequence
     `;
-    if (!position) return yield* Effect.die("Missing Alice run conversation");
+    if (!position) return yield* Effect.die("Missing Alice run sequence");
     const { sequence } = position;
     const event = {
       environmentId: scope.environmentId,
@@ -252,18 +255,64 @@ const make = Effect.gen(function* () {
     return row !== undefined;
   });
 
-  const recover = Effect.fn("AliceRunStore.recover")(function* () {
-    const claimed = yield* sql<{ readonly id: AliceRunId; readonly lease: string }>`
-      SELECT run_id AS id, lease FROM alice_runs WHERE status = 'running'
+  const isRunning = Effect.fn("AliceRunStore.isRunning")(function* (
+    run: AliceRunScope & {
+      readonly id: AliceRunId;
+      readonly epoch: number;
+      readonly sessionId: AuthSessionId;
+    },
+    lease: string,
+  ) {
+    const [row] = yield* sql`
+      SELECT 1 FROM alice_runs WHERE ${scoped(run)} AND run_id = ${run.id}
+        AND scope_context_epoch = ${run.epoch} AND session_id = ${run.sessionId}
+        AND status = 'running' AND lease = ${lease}
     `;
-    yield* Effect.forEach(claimed, (run) => settle(run.id, run.lease, "interrupted", null), {
-      discard: true,
-    });
+    return row !== undefined;
+  });
+
+  const recordInterruptions = Effect.fn("AliceRunStore.recordInterruptions")(function* (
+    rows: ReadonlyArray<RunRow>,
+  ) {
+    for (const row of rows) {
+      yield* record(row, row.id, { type: "runUpdated", run: summaryFromRow(row) });
+    }
+  });
+
+  const stop = Effect.fn("AliceRunStore.stop")(function* (scope: AliceRunScope, id: AliceRunId) {
+    const changed = yield* sql<RunRow>`
+      UPDATE alice_runs SET status = 'interrupted', failure = NULL, lease = NULL
+      WHERE ${scoped(scope)} AND run_id = ${id} AND status IN ('queued', 'running')
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId,
+        status, failure, material_names_json AS materialNamesJson
+    `;
+    yield* recordInterruptions(changed);
+    const [row] = yield* sql<RunRow>`
+      SELECT ${columns} FROM alice_runs r WHERE ${scoped(scope)} AND run_id = ${id}
+    `;
+    return (
+      row && {
+        changed: changed.length > 0,
+        run: { ...summaryFromRow(row), text: row.text, sequence: row.sequence },
+      }
+    );
+  });
+
+  const recover = Effect.fn("AliceRunStore.recover")(function* () {
+    const rows = yield* sql<RunRow>`
+      UPDATE alice_runs SET status = 'interrupted', failure = NULL, lease = NULL
+      WHERE status IN ('queued', 'running')
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId,
+        status, failure, material_names_json AS materialNamesJson
+    `;
+    yield* recordInterruptions(rows);
   });
 
   const position = Effect.fn("AliceRunStore.position")(function* (scope: AliceRunScope) {
     const [row] = yield* sql<{ readonly sequence: number }>`
-      SELECT run_sequence AS sequence FROM alice_conversations WHERE ${scoped(scope)}
+      SELECT sequence FROM alice_run_sequences WHERE ${scoped(scope)}
     `;
     return row?.sequence ?? 0;
   });
@@ -357,19 +406,29 @@ const make = Effect.gen(function* () {
     return rows.map(({ messageId }) => messageId);
   });
 
-  const completedOutputs = Effect.fn("AliceRunStore.completedOutputs")(function* (
+  const contextOutputs = Effect.fn("AliceRunStore.contextOutputs")(function* (
     scope: AliceRunScope,
     epoch: number,
     messageIds: ReadonlyArray<AliceMessageId>,
   ) {
-    if (messageIds.length === 0) return new Map<AliceMessageId, string>();
-    const rows = yield* sql<{ readonly messageId: AliceMessageId; readonly text: string }>`
-      SELECT input_message_id AS messageId, text FROM alice_runs
+    if (messageIds.length === 0)
+      return new Map<AliceMessageId, { readonly text: string; readonly interrupted: boolean }>();
+    const rows = yield* sql<{
+      readonly messageId: AliceMessageId;
+      readonly text: string;
+      readonly status: AliceRunStatus;
+    }>`
+      SELECT input_message_id AS messageId, text, status FROM alice_runs
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
         AND conversation_id = ${scope.conversationId} AND scope_context_epoch = ${epoch}
-        AND status = 'completed' AND input_message_id IN ${sql.in(messageIds)}
+        AND status IN ('completed', 'interrupted') AND text != '' AND input_message_id IN ${sql.in(messageIds)}
     `;
-    return new Map(rows.map(({ messageId, text }) => [messageId, text]));
+    return new Map(
+      rows.map(({ messageId, text, status }) => [
+        messageId,
+        { text, interrupted: status === "interrupted" },
+      ]),
+    );
   });
 
   const checkpoint = Effect.fn("AliceRunStore.checkpoint")(function* (
@@ -405,7 +464,8 @@ const make = Effect.gen(function* () {
           source.messageId !== sources[index]?.messageId ||
           source.revision !== sources[index]?.revision ||
           source.input !== sources[index]?.input ||
-          source.text !== sources[index]?.text,
+          source.text !== sources[index]?.text ||
+          source.interrupted !== sources[index]?.interrupted,
       )
     )
       return false;
@@ -428,6 +488,8 @@ const make = Effect.gen(function* () {
     start,
     append,
     settle,
+    isRunning,
+    stop,
     recover,
     position,
     replay,
@@ -435,7 +497,7 @@ const make = Effect.gen(function* () {
     materials,
     referenceMaterial,
     otherEpochInputMessageIds,
-    completedOutputs,
+    contextOutputs,
     checkpoint,
     saveCheckpoint,
     subscribe,

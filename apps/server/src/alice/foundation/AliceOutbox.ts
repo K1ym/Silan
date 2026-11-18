@@ -60,8 +60,12 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  const retireRun = Effect.fn("AliceOutbox.retireRun")(function* (runId: AliceRunId) {
+    yield* sql`DELETE FROM alice_outbox WHERE run_id = ${runId}`;
+  });
+
   const recover = Effect.fn("AliceOutbox.recover")(function* () {
-    yield* sql`DELETE FROM alice_outbox WHERE lease IS NOT NULL OR channel = 'summary'`;
+    yield* sql`DELETE FROM alice_outbox`;
   });
 
   return {
@@ -70,6 +74,7 @@ const make = Effect.gen(function* () {
     owns,
     finish,
     recover,
+    retireRun,
     wake: (channel: AliceChannel) => Queue.offer(queue(channel), undefined),
     awaitWork: (channel: AliceChannel) => Queue.take(queue(channel)),
     transaction: sql.withTransaction,

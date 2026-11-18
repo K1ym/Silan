@@ -21,6 +21,7 @@ import {
   AliceAppendUserMessageInput,
   type AliceAppendUserMessageResult,
   AliceModelError,
+  type AliceModelRequest,
   type AliceModelStreamEvent,
   AliceListConversationsInput,
   AliceListMessagesInput,
@@ -478,7 +479,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 100);
+      assert.equal(BUILD_MIGRATION_HEAD, 101);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -545,6 +546,11 @@ it.effect(
 
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), { id: 99, name: "AliceFoundation" });
       yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 100 });
+        yield* sql`UPDATE alice_conversations SET run_sequence = 7`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: db })));
+      yield* Effect.gen(function* () {
         const store = yield* AliceStore.AliceStore;
         const service = yield* AliceService.AliceService;
         assert.equal(yield* store.readScopeContextEpoch(otherOwner), 2);
@@ -554,8 +560,10 @@ it.effect(
         assert.deepStrictEqual(yield* service.appendUserMessage(otherOwner, appendInput), appended);
         const detail = yield* service.getConversation(otherOwner, {
           conversationId: createInput.conversationId,
+          includeRuns: true,
         });
         assert.equal(detail.sequence, 2);
+        assert.equal(detail.runSequence, 7);
         assert.deepStrictEqual(detail.conversation, appended.conversation);
         assert.deepStrictEqual(
           detail.messages.map(({ content }) => content),
@@ -572,7 +580,10 @@ it.effect(
           reset: true,
         });
       }).pipe(Effect.provide(fromDisk()));
-      assert.deepStrictEqual(recordedMigrations(db)?.at(-1), { id: 100, name: "AliceRuns" });
+      assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
+        id: 101,
+        name: "AliceRunSequences",
+      });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -773,84 +784,334 @@ it.effect(
     }),
 );
 
-it.effect("reopens queued work and fences a claimed run after its partial reply", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alice-runs-reopen-" });
-    const db = path.join(directory, "alice.sqlite");
-    const storage = () =>
-      makeAliceLayer(() => reply("Done")).pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
-    const { job, queuedRunId } = yield* Effect.gen(function* () {
-      const service = yield* AliceService.AliceService;
-      const outbox = yield* AliceOutbox;
-      const runs = yield* AliceRunStore;
-      yield* registerOwner();
-      yield* service.createConversation(owner, createInput);
-      yield* registerOwner(otherOwner);
-      const first = yield* service.appendUserMessage(owner, generatingInput);
-      const queued = yield* service.createConversation(owner, {
-        commandId: CommandId.make("queued retry"),
-        initialMessage: { content: "A separate conversation", runRequest: { materials: [] } },
+it.effect.each(["text", "title"] as const)(
+  "fences and commits the stop before aborting a stream with late %s",
+  (late) =>
+    Effect.gen(function* () {
+      const savedPartial = yield* Deferred.make<AbortSignal>();
+      const aborted = yield* Deferred.make<void>();
+      const driver = makeAliceLayer((_request, options) => {
+        const signal = options?.signal;
+        assert.ok(signal);
+        signal.addEventListener("abort", () => Deferred.doneUnsafe(aborted, Effect.void), {
+          once: true,
+        });
+        const lateEvents: ReadonlyArray<AliceModelStreamEvent> =
+          late === "text"
+            ? [{ type: "textDelta", text: " too late" }, completed]
+            : [
+                {
+                  type: "toolCallCompleted",
+                  toolCallId: "late-title",
+                  toolName: "setConversationTitle",
+                  index: 0,
+                  arguments: { title: "Too late", expectedRevision: 2 },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ];
+        return Stream.concat(
+          Stream.make<ReadonlyArray<AliceModelStreamEvent>>(started, {
+            type: "textDelta",
+            text: "Saved partial",
+          }),
+          Stream.fromEffect(
+            Deferred.succeed(savedPartial, signal).pipe(Effect.andThen(Deferred.await(aborted))),
+          ).pipe(Stream.flatMap(() => Stream.fromIterable(lateEvents))),
+        );
       });
-      const job = yield* outbox.transaction(
-        Effect.gen(function* () {
-          const job = yield* outbox.claim("foreground");
-          assert.ok(job);
-          assert.equal(job.runId, first.runId);
-          assert.isTrue(yield* runs.start(job.runId, job.lease));
-          assert.isTrue(yield* runs.append(job.runId, job.lease, "Kept partial text"));
-          return job;
-        }),
-      );
-      return { job, queuedRunId: queued.runId };
-    }).pipe(Effect.provide(storage()));
+      yield* Effect.gen(function* () {
+        const service = yield* AliceService.AliceService;
+        const runtime = yield* AliceRuntime;
+        const outbox = yield* AliceOutbox;
+        const sql = yield* SqlClient.SqlClient;
+        yield* registerOwner();
+        yield* registerOwner(otherOwner);
+        yield* service.createConversation(owner, createInput);
+        const accepted = yield* service.appendUserMessage(owner, generatingInput);
+        assert.ok(accepted.runId);
+        const stop = {
+          conversationId: accepted.conversation.id,
+          runId: accepted.runId,
+          commandId: CommandId.make("stop partial"),
+        };
+        const worker = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
+        const signal = yield* Deferred.await(savedPartial);
+        yield* outbox.enqueue("summary", stop.runId, stop.runId);
+        yield* sql`
+          CREATE TEMP TRIGGER reject_alice_stop BEFORE INSERT ON alice_command_receipts
+          WHEN NEW.operation = 'stopRun'
+          BEGIN SELECT RAISE(ABORT, 'test stop rollback'); END
+        `;
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(service.stopRun(owner, stop))));
+        assert.isFalse(signal.aborted);
+        yield* sql`DROP TRIGGER reject_alice_stop`;
 
+        const outcomes = yield* Effect.all(
+          [
+            service.stopRun(owner, stop),
+            service.stopRun(otherOwner, stop),
+            service.stopRun(otherOwner, { ...stop, commandId: CommandId.make("new stop command") }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.isTrue(signal.aborted);
+        assert.isTrue(yield* Fiber.join(worker));
+        assert.deepEqual(outcomes[0], outcomes[1]);
+        assert.deepEqual(outcomes[0].run, outcomes[2].run);
+        assert.include(outcomes[0].run, {
+          status: "interrupted",
+          failure: null,
+          text: "Saved partial",
+          sequence: 4,
+        });
+        assert.isFalse(yield* runtime.executeOne("summary"));
+        assert.isFalse(yield* runtime.executeOne("foreground"));
+        const detail = yield* service.getConversation(otherOwner, {
+          conversationId: stop.conversationId,
+          includeRuns: true,
+        });
+        assert.deepEqual(detail.conversation, accepted.conversation);
+        assert.equal(detail.sequence, 2);
+        assert.equal(detail.runSequence, 4);
+        assert.deepEqual(detail.runs, [outcomes[0].run]);
+      }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "commits one title receipt, streams the revision, and rejects stale or reused commands",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      yield* registerOwner();
+      yield* registerOwner(otherOwner);
+      const { conversation } = yield* service.createConversation(owner, createInput);
+      const ready = yield* Deferred.make<void>();
+      const subscription = yield* service.subscribe(otherOwner, { afterSequence: 1 }).pipe(
+        Stream.tap((event) =>
+          event.type === "snapshot" ? Deferred.succeed(ready, undefined) : Effect.void,
+        ),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      const title = {
+        commandId: CommandId.make("rename"),
+        conversationId: conversation.id,
+        expectedRevision: conversation.revision,
+        title: "A verified title",
+      };
+      yield* Deferred.await(ready);
+      yield* service.setConversationTitle(owner, title);
+      const observed = yield* service.getConversation(otherOwner, {
+        conversationId: conversation.id,
+      });
+      assert.equal(observed.conversation.title, title.title);
+      assert.equal(observed.conversation.revision, 2);
+      assert.equal(observed.sequence, 2);
+      const [, event] = yield* Fiber.join(subscription);
+      assert.include(event, { type: "conversationUpdated", sequence: 2 });
+      assert.deepEqual(
+        event?.type === "conversationUpdated" && event.conversation,
+        observed.conversation,
+      );
+      const replay = yield* service.setConversationTitle(otherOwner, title);
+      assert.deepEqual(replay.conversation, observed.conversation);
+      assert.equal(replay.receipt.operation, "setConversationTitle");
+      const conflict = yield* service
+        .setConversationTitle(owner, {
+          ...title,
+          commandId: CommandId.make("stale rename"),
+          title: "Stale",
+        })
+        .pipe(Effect.flip);
+      assert.include(conflict, {
+        _tag: "AliceRevisionConflictError",
+        expectedRevision: AliceRevision.make(1),
+        actualRevision: AliceRevision.make(2),
+      });
+      const reused = yield* service
+        .setConversationTitle(owner, {
+          ...title,
+          title: "Different request",
+        })
+        .pipe(Effect.flip);
+      assert.equal(reused._tag, "AliceCommandConflictError");
+      assert.deepEqual(
+        yield* service.getConversation(otherOwner, { conversationId: conversation.id }),
+        observed,
+      );
+    }).pipe(Effect.provide(memoryLayer)),
+);
+
+it.effect("gives the model current title metadata and returns a structured revision conflict", () =>
+  Effect.gen(function* () {
+    const requests: AliceModelRequest[] = [];
+    const driver = makeAliceLayer((request) => {
+      requests.push(request);
+      if (requests.length === 2) return reply("The conversation was renamed.");
+      return Stream.make<ReadonlyArray<AliceModelStreamEvent>>(
+        started,
+        {
+          type: "toolCallCompleted",
+          toolCallId: "rename",
+          toolName: "setConversationTitle",
+          index: 0,
+          arguments: { title: "Renamed by Alice", expectedRevision: 2 },
+        },
+        {
+          type: "toolCallCompleted",
+          toolCallId: "stale",
+          toolName: "setConversationTitle",
+          index: 1,
+          arguments: { title: "Stale title", expectedRevision: 2 },
+        },
+        { type: "completed", finishReason: "tool_calls" },
+      );
+    });
     yield* Effect.gen(function* () {
       const service = yield* AliceService.AliceService;
       const runtime = yield* AliceRuntime;
-      const runs = yield* AliceRunStore;
-      const outbox = yield* AliceOutbox;
-      yield* runtime.recover;
-      yield* runtime.recover;
-      assert.isFalse(yield* outbox.owns(job));
-      assert.isFalse(yield* runs.append(job.runId, job.lease, "Late"));
-      assert.isFalse(yield* runs.settle(job.runId, job.lease, "completed", null));
-      const reopened = yield* service.getConversation(otherOwner, {
-        conversationId: createInput.conversationId,
+      yield* registerOwner();
+      yield* service.createConversation(owner, createInput);
+      const accepted = yield* service.appendUserMessage(owner, {
+        ...appendInput,
+        content: "Rename this conversation to Renamed by Alice.",
+        runRequest: { materials: [] },
+      });
+      assert.isTrue(yield* runtime.executeOne("foreground"));
+      const observed = yield* service.getConversation(owner, {
+        conversationId: accepted.conversation.id,
         includeRuns: true,
       });
-      assert.equal(reopened.runs?.[0]?.text, "Kept partial text");
-      assert.equal(reopened.runs?.[0]?.status, "interrupted");
-      assert.equal(reopened.runSequence, 4);
-      const events = yield* service
-        .subscribeRuns(otherOwner, {
-          conversationId: createInput.conversationId,
-          afterSequence: 2,
-        })
-        .pipe(Stream.take(3), Stream.runCollect);
+      assert.equal(observed.conversation.title, "Renamed by Alice");
+      assert.equal(observed.conversation.revision, 3);
+      assert.equal(observed.runs?.[0]?.status, "completed");
+      const [first, second] = requests;
+      assert.ok(first && second);
+      assert.deepEqual(first.tools, second.tools);
+      assert.deepEqual(first.messages[0], second.messages[0]);
+      assert.deepEqual(JSON.parse(first.messages[1]?.content ?? "{}").conversation, {
+        conversationId: accepted.conversation.id,
+        title: createInput.title,
+        revision: 2,
+      });
+      assert.deepEqual(JSON.parse(second.messages[1]?.content ?? "{}").conversation, {
+        conversationId: accepted.conversation.id,
+        title: "Renamed by Alice",
+        revision: 3,
+      });
       assert.deepEqual(
-        events.map(({ type, sequence }) => [type, sequence]),
+        second.messages.flatMap((message) =>
+          message.role === "tool" ? [JSON.parse(message.content)] : [],
+        ),
         [
-          ["snapshot", 4],
-          ["textDelta", 3],
-          ["runUpdated", 4],
+          { title: "Renamed by Alice", revision: 3 },
+          { error: "AliceRevisionConflictError", expectedRevision: 2, actualRevision: 3 },
         ],
       );
-      assert.isTrue(yield* runtime.executeOne("foreground"));
-      const reset = yield* service
-        .subscribeRuns(otherOwner, {
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  }),
+);
+
+it.effect(
+  "interrupts queued and running work on restart and continues from the saved partial reply",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alice-runs-reopen-" });
+      const db = path.join(directory, "alice.sqlite");
+      const requests: AliceModelRequest[] = [];
+      const storage = () =>
+        makeAliceLayer((request) => {
+          requests.push(request);
+          return reply("Done");
+        }).pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
+      const { job, queuedRunId } = yield* Effect.gen(function* () {
+        const service = yield* AliceService.AliceService;
+        const outbox = yield* AliceOutbox;
+        const runs = yield* AliceRunStore;
+        yield* registerOwner();
+        yield* service.createConversation(owner, createInput);
+        yield* registerOwner(otherOwner);
+        const first = yield* service.appendUserMessage(owner, generatingInput);
+        const queued = yield* service.createConversation(owner, {
+          commandId: CommandId.make("queued retry"),
+          initialMessage: { content: "A separate conversation", runRequest: { materials: [] } },
+        });
+        const job = yield* outbox.transaction(
+          Effect.gen(function* () {
+            const job = yield* outbox.claim("foreground");
+            assert.ok(job);
+            assert.equal(job.runId, first.runId);
+            assert.isTrue(yield* runs.start(job.runId, job.lease));
+            assert.isTrue(yield* runs.append(job.runId, job.lease, "Kept partial text"));
+            return job;
+          }),
+        );
+        return { job, queuedRunId: queued.runId };
+      }).pipe(Effect.provide(storage()));
+
+      yield* Effect.gen(function* () {
+        const service = yield* AliceService.AliceService;
+        const runtime = yield* AliceRuntime;
+        const runs = yield* AliceRunStore;
+        const outbox = yield* AliceOutbox;
+        yield* runtime.recover;
+        yield* runtime.recover;
+        assert.isFalse(yield* outbox.owns(job));
+        assert.isFalse(yield* runs.append(job.runId, job.lease, "Late"));
+        assert.isFalse(yield* runs.settle(job.runId, job.lease, "completed", null));
+        const reopened = yield* service.getConversation(otherOwner, {
           conversationId: createInput.conversationId,
-          afterSequence: 90,
-        })
-        .pipe(Stream.take(1), Stream.runCollect);
-      assert.equal(reset[0]?.type, "snapshot");
-      assert.isTrue(reset[0]?.type === "snapshot" && reset[0].reset);
-      assert.ok(queuedRunId);
-      assert.equal((yield* runs.get(queuedRunId))?.status, "completed");
-      assert.isFalse(yield* runtime.executeOne("foreground"));
-    }).pipe(Effect.provide(storage()));
-  }).pipe(Effect.provide(NodeServices.layer)),
+          includeRuns: true,
+        });
+        assert.equal(reopened.runs?.[0]?.text, "Kept partial text");
+        assert.equal(reopened.runs?.[0]?.status, "interrupted");
+        assert.equal(reopened.runSequence, 4);
+        const events = yield* service
+          .subscribeRuns(otherOwner, {
+            conversationId: createInput.conversationId,
+            afterSequence: 2,
+          })
+          .pipe(Stream.take(3), Stream.runCollect);
+        assert.deepEqual(
+          events.map(({ type, sequence }) => [type, sequence]),
+          [
+            ["snapshot", 4],
+            ["textDelta", 3],
+            ["runUpdated", 4],
+          ],
+        );
+        assert.isFalse(yield* runtime.executeOne("foreground"));
+        assert.lengthOf(requests, 0);
+        const reset = yield* service
+          .subscribeRuns(otherOwner, {
+            conversationId: createInput.conversationId,
+            afterSequence: 90,
+          })
+          .pipe(Stream.take(1), Stream.runCollect);
+        assert.equal(reset[0]?.type, "snapshot");
+        assert.isTrue(reset[0]?.type === "snapshot" && reset[0].reset);
+        assert.ok(queuedRunId);
+        assert.equal((yield* runs.get(queuedRunId))?.status, "interrupted");
+        const continuation = yield* service.appendUserMessage(otherOwner, {
+          ...appendInput,
+          commandId: CommandId.make("continue after restart"),
+          expectedRevision: reopened.conversation.revision,
+          content: "Please continue.",
+          runRequest: { materials: [] },
+        });
+        assert.ok(continuation.runId);
+        assert.isTrue(yield* runtime.executeOne("foreground"));
+        assert.equal((yield* runs.get(continuation.runId))?.status, "completed");
+        assert.includeDeepMembers(Array.from(requests[0]?.messages ?? []), [
+          { role: "assistant", content: "[Interrupted response]\nKept partial text" },
+        ]);
+        assert.isFalse(yield* runtime.executeOne("foreground"));
+      }).pipe(Effect.provide(storage()));
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect.each(["timeout", "epoch"] as const)(
@@ -913,14 +1174,14 @@ it.effect.each(["timeout", "epoch"] as const)(
         assert.isTrue(yield* store.saveContextCheckpoint(scope, 0, 0, source, checkpoint));
         const second = yield* service.appendUserMessage(owner, {
           ...appendInput,
-          content: "A".repeat(2_900),
+          content: "A".repeat(2_500),
         });
         summarizedId = second.message.id;
         const corrected = yield* service.appendUserMessage(owner, {
           ...appendInput,
           expectedRevision: second.conversation.revision,
           commandId: CommandId.make("east hall correction"),
-          content: "B".repeat(2_900) + correction,
+          content: "B".repeat(2_500) + correction,
         });
         const generate = (revision: AliceRevision, command: string) =>
           service.appendUserMessage(owner, {
@@ -1123,7 +1384,7 @@ it.effect.each(["nearLimit", "continuation", "rounds", "results", "materialRead"
               scenario === "nearLimit"
                 ? "q".repeat(6_200)
                 : scenario === "continuation"
-                  ? "q".repeat(3_750)
+                  ? "q".repeat(3_000)
                   : "Inspect the material.",
             runRequest: { materials: [{ name: "material.txt", text: "M".repeat(512) }] },
           })

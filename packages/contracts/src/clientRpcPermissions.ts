@@ -20,6 +20,8 @@ import { WS_METHODS } from "./rpc.ts";
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.aliceCreateConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.aliceAppendUserMessage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.aliceStopRun]: AuthOrchestrationOperateScope,
+  [WS_METHODS.aliceSetConversationTitle]: AuthOrchestrationOperateScope,
   [WS_METHODS.aliceSubscribeRuns]: AuthOrchestrationReadScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
@@ -103,6 +105,8 @@ export function clientRpcRequiredScopes(
   if (
     method === WS_METHODS.aliceCreateConversation ||
     method === WS_METHODS.aliceAppendUserMessage ||
+    method === WS_METHODS.aliceStopRun ||
+    method === WS_METHODS.aliceSetConversationTitle ||
     method === WS_METHODS.aliceSubscribeRuns
   ) {
     return ALICE_OWNER_CLIENT_SCOPES;

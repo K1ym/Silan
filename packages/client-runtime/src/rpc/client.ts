@@ -1,3 +1,4 @@
+import type { ALICE_WS_METHODS } from "@t3tools/contracts/alice/protocol";
 import {
   EnvironmentAuthorizationError,
   clientRpcRequiredScopes,
@@ -89,6 +90,11 @@ export type EnvironmentStreamRpcTag =
   | EnvironmentStreamCommandRpcTag;
 
 export type EnvironmentUnaryRpcTag = Exclude<EnvironmentRpcTag, EnvironmentStreamRpcTag>;
+
+export type AliceUnaryRpcTag = Extract<
+  EnvironmentUnaryRpcTag,
+  (typeof ALICE_WS_METHODS)[keyof typeof ALICE_WS_METHODS]
+>;
 
 export interface EnvironmentRpcSubscriptionObservation {
   readonly environmentId: string;

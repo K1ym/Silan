@@ -41,6 +41,8 @@ describe("RPC authorization scopes", () => {
   it.each([
     [WS_METHODS.aliceCreateConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.aliceAppendUserMessage, AuthOrchestrationOperateScope],
+    [WS_METHODS.aliceStopRun, AuthOrchestrationOperateScope],
+    [WS_METHODS.aliceSetConversationTitle, AuthOrchestrationOperateScope],
     [WS_METHODS.aliceGetConversation, AuthOrchestrationReadScope],
     [WS_METHODS.aliceListConversations, AuthOrchestrationReadScope],
     [WS_METHODS.aliceListMessages, AuthOrchestrationReadScope],

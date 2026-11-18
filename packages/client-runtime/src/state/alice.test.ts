@@ -123,6 +123,25 @@ describe("Alice state", () => {
     expect(reset.conversationCursor).toBeUndefined();
   });
 
+  it("applies title updates to list and detail without replacing messages", () => {
+    const state = mergeAliceDetail(
+      applyAliceEvent(emptyAliceState, { ...snapshot, reset: true, sequence: 1 }),
+      { conversation: conversation(1), messages: [message(1)], nextCursor: null, sequence: 1 },
+    );
+    const renamed = { ...conversation(2), title: "New title" };
+    const event = {
+      ...snapshot,
+      type: "conversationUpdated" as const,
+      sequence: 2,
+      conversation: renamed,
+    };
+    const updated = applyAliceEvent(state, event);
+    expect(updated.conversations).toEqual([renamed]);
+    expect(updated.details.get(id)?.conversation).toBe(renamed);
+    expect(updated.details.get(id)?.messages).toBe(state.details.get(id)?.messages);
+    expect(applyAliceEvent(updated, event)).toBe(updated);
+  });
+
   it("keeps message and conversation cursors independent of the live watermark", () => {
     let state = applyAliceEvent(emptyAliceState, { ...snapshot, reset: true, sequence: 2 });
     const cursor = { conversationId: id, updatedAt: now, sequence: 2 };
@@ -397,4 +416,43 @@ it("merges run deltas without replacing the structure and resets gaps with a new
     ordinal: 2,
     messageId: newerMsg.id,
   });
+});
+
+it("retains the interrupted reply when a fresh continuation run is queued", () => {
+  const runId = AliceRunId.make("interrupted");
+  const run = {
+    id: runId,
+    inputMessageId: message(1).id,
+    status: "running" as const,
+    failure: null,
+    materialNames: [],
+    text: "Saved partial",
+    sequence: 3,
+  };
+  const state = mergeAliceRunsPage(emptyAliceRuns, { runSequence: 3, runs: [run] }, 0, true);
+  const stop = { ...run, status: "interrupted" as const, sequence: 4 };
+  const stopped = mergeAliceRunsPage(state, { runSequence: 4, runs: [stop] }, 0, false);
+  const event = { environmentId, ownerScope, conversationId: id, type: "runUpdated" as const };
+  const streamed = applyAliceRunEvent(
+    stopped,
+    { ...event, sequence: 4, run: stop },
+    environmentId,
+    id,
+  );
+  const continuation = {
+    ...run,
+    id: AliceRunId.make("continuation"),
+    status: "queued" as const,
+    inputMessageId: message(2).id,
+  };
+  const continued = applyAliceRunEvent(
+    streamed,
+    { ...event, sequence: 5, run: continuation },
+    environmentId,
+    id,
+  );
+  expect(continued.runs.get(run.inputMessageId)?.status).toBe("interrupted");
+  expect(continued.text.get(runId)?.text).toBe("Saved partial");
+  expect(continued.runs.get(continuation.inputMessageId)?.status).toBe("queued");
+  expect(continued.text.get(continuation.id)?.text).toBe("");
 });

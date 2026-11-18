@@ -128,6 +128,24 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
     input: `${"a".repeat(3_380)} Initial decision: hall A.`,
     text: "r".repeat(12_288),
   };
+  const interrupted = compileAliceContext({
+    input: "Please continue.",
+    materials: [],
+    tools: [],
+    checkpoint,
+    recent: [
+      {
+        ...admittedLargeTurn,
+        interrupted: true,
+        text: "中".repeat(4000) + " Last saved sentence.",
+      },
+    ],
+    exchange: [],
+  });
+  const partial = interrupted?.messages.at(-2);
+  expect(partial?.role).toBe("assistant");
+  expect(partial?.content).toMatch(/^\[Interrupted response\][\s\S]*Last saved sentence\.$/u);
+  expect(interrupted?.estimatedInput).toBeLessThanOrEqual(aliceBaseBudget());
   const followUpCorrection = {
     messageId: AliceMessageId.make("followup-correction"),
     revision: 1,

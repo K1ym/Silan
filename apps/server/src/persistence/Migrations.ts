@@ -108,6 +108,7 @@ import Migration0097 from "./Migrations/097_IssueTrackerBindings.ts";
 import Migration0098 from "./Migrations/098_ActiveShellIndexIndexes.ts";
 import Migration0099 from "./Migrations/099_AliceFoundation.ts";
 import Migration0100 from "./Migrations/100_AliceRuns.ts";
+import Migration0101 from "./Migrations/101_AliceRunSequences.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -211,6 +212,7 @@ const migrationEntries = [
   [98, "ActiveShellIndexIndexes", Migration0098],
   [99, "AliceFoundation", Migration0099],
   [100, "AliceRuns", Migration0100],
+  [101, "AliceRunSequences", Migration0101],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

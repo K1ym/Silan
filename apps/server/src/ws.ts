@@ -1981,6 +1981,9 @@ export const layerWsRpc = (
           alice.createConversation(currentSession, input),
         [WS_METHODS.aliceAppendUserMessage]: (input) =>
           alice.appendUserMessage(currentSession, input),
+        [WS_METHODS.aliceStopRun]: (input) => alice.stopRun(currentSession, input),
+        [WS_METHODS.aliceSetConversationTitle]: (input) =>
+          alice.setConversationTitle(currentSession, input),
         [WS_METHODS.aliceGetConversation]: (input) => alice.getConversation(currentSession, input),
         [WS_METHODS.aliceListConversations]: (input) =>
           alice.listConversations(currentSession, input),

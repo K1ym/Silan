@@ -7,6 +7,9 @@ import { isWellFormedUnicode } from "@t3tools/contracts/alice/domain";
 import {
   ALICE_MATERIAL_MAX_BYTES,
   AliceMaterialInput,
+  AliceSetConversationTitleInput,
+  type AliceSetConversationTitleResult,
+  type AliceMutationError,
   AliceRunRequestError,
 } from "@t3tools/contracts/alice/protocol";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -41,6 +44,20 @@ export const ALICE_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "setConversationTitle",
+    description:
+      "Rename the current conversation only when the user directly requests it. Use the current revision from the conversation context. Report success only when the tool confirms it.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 256 },
+        expectedRevision: { type: "integer", minimum: 1 },
+      },
+      required: ["title", "expectedRevision"],
+      additionalProperties: false,
+    },
+  },
 ] as const satisfies ReadonlyArray<AliceModelToolDefinition>;
 
 const Arguments = Schema.Struct({
@@ -51,6 +68,11 @@ const Arguments = Schema.Struct({
   ),
 });
 const decode = Schema.decodeUnknownResult(Arguments, { onExcessProperty: "error" });
+const TitleArguments = Schema.Struct({
+  title: AliceSetConversationTitleInput.fields.title,
+  expectedRevision: AliceSetConversationTitleInput.fields.expectedRevision,
+});
+const decodeTitle = Schema.decodeUnknownResult(TitleArguments, { onExcessProperty: "error" });
 const encodeText = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const encodeToolResult = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -196,18 +218,44 @@ export function materialMetadata({ materialId, name, revision, digest, text }: A
 
 export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
-  loadMaterial: (id: string) => Effect.Effect<AliceMaterial | undefined, "denied" | "failed">,
+  actions: {
+    readonly loadMaterial: (
+      id: string,
+    ) => Effect.Effect<AliceMaterial | undefined, "denied" | "failed">;
+    readonly setConversationTitle: (
+      input: typeof TitleArguments.Type,
+    ) => Effect.Effect<AliceSetConversationTitleResult, AliceMutationError>;
+  },
 ) {
   const respond = (body: Record<string, unknown>) => ({
     role: "tool" as const,
     toolCallId: call.toolCallId,
     content: encodeToolResult(body),
   });
-  if (call.toolName !== ALICE_TOOLS[0].name) return respond({ error: "unknownTool" });
+  if (call.toolName === "setConversationTitle") {
+    const decoded = decodeTitle(call.arguments);
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.setConversationTitle(decoded.success));
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      return respond(
+        error._tag === "AliceRevisionConflictError"
+          ? {
+              error: error._tag,
+              expectedRevision: error.expectedRevision,
+              actualRevision: error.actualRevision,
+            }
+          : { error: error._tag },
+      );
+    }
+    const { title, revision } = result.success.conversation;
+    return respond({ title, revision });
+  }
+  if (call.toolName !== "inspectMaterial") return respond({ error: "unknownTool" });
   const decoded = decode(call.arguments);
   if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
   const { materialId, offset = 0, limit } = decoded.success;
-  const loaded = yield* Effect.result(loadMaterial(materialId));
+  const loaded = yield* Effect.result(actions.loadMaterial(materialId));
   if (Result.isFailure(loaded)) return respond({ error: loaded.failure });
   const material = loaded.success;
   if (!material) return respond({ error: "materialNotFound" });
