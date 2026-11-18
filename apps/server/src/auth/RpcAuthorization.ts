@@ -40,6 +40,10 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 export const RPC_REQUIRED_SCOPES = {
   ...CLIENT_GUARDED_RPC_SCOPES,
+  [WS_METHODS.aliceGetConversation]: AuthOrchestrationReadScope,
+  [WS_METHODS.aliceListConversations]: AuthOrchestrationReadScope,
+  [WS_METHODS.aliceListMessages]: AuthOrchestrationReadScope,
+  [WS_METHODS.aliceSubscribe]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: AuthOrchestrationReadScope,

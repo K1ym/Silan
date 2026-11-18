@@ -1,5 +1,10 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
+  AuthSessionId,
+  AuthStandardClientScopes,
+  CommandId,
+  EnvironmentId,
   EventId,
   NodeId,
   PlanId,
@@ -12,6 +17,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -22,6 +28,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
+import * as Alice from "../alice/layer.ts";
+import * as AliceService from "../alice/runtime/AliceService.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -29,16 +39,24 @@ import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 
-const database = SqlitePersistence.layerMemory;
-const eventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(database));
-const projectionStoreProvided = ProjectionStore.layer.pipe(Layer.provideMerge(database));
-const stores = Layer.mergeAll(database, eventStoreProvided, projectionStoreProvided);
-const layerTest = Layer.mergeAll(
-  stores,
-  OrchestrationEventStore.layer.pipe(Layer.provide(database)),
-  EventSink.layer.pipe(Layer.provide(stores)),
-  ProjectionMaintenance.layer.pipe(Layer.provide(stores)),
-);
+function makeLayerTest<E>(database: Layer.Layer<SqlClient.SqlClient, E>) {
+  const stores = Layer.mergeAll(
+    database,
+    EventStore.layer.pipe(Layer.provide(database)),
+    ProjectionStore.layer.pipe(Layer.provide(database)),
+  );
+  return Layer.mergeAll(
+    stores,
+    OrchestrationEventStore.layer.pipe(Layer.provide(database)),
+    EventSink.layer.pipe(Layer.provide(stores)),
+    ProjectionMaintenance.layer.pipe(Layer.provide(stores)),
+  );
+}
+
+const layerTest = makeLayerTest(SqlitePersistence.layerMemory);
+const layerBeforeAliceMigration = Layer.effectDiscard(
+  runMigrations({ toMigrationInclusive: 98 }),
+).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 
 const providerInstanceId = ProviderInstanceId.make("codex");
 const providerDriver = ProviderDriverKind.make("codex");
@@ -252,6 +270,17 @@ it.effect("prunes events the projections cover once the retained day has passed"
     const events = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const alice = yield* AliceService.AliceService;
+    const owner = {
+      sessionId: AuthSessionId.make("owner"),
+      subject: "one-time-token",
+      method: "bearer-access-token",
+      scopes: AuthStandardClientScopes,
+    } as const;
+    const input = {
+      commandId: CommandId.make("create-alice-conversation"),
+      initialMessage: { content: "Keep this Alice conversation" },
+    };
     const now = yield* DateTime.now;
     const threadId = ThreadId.make("thread:prune");
     yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
@@ -261,6 +290,13 @@ it.effect("prunes events the projections cover once the retained day has passed"
     yield* sink.write({ events: subagentEvents(threadId, now, 0) });
     yield* insertRunningRunUpdate(threadId);
     yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[1], 0)] });
+
+    const beforeMigration = yield* projections.getThreadProjection(threadId);
+    assert.ok(beforeMigration);
+    assert.deepEqual(yield* runMigrations(), [[99, "AliceFoundation"]]);
+    assert.deepEqual(yield* projections.getThreadProjection(threadId), beforeMigration);
+    const created = yield* alice.createConversation(owner, input);
+    assert.ok(created.message);
 
     // The first pass only marks the head; nothing is a day old yet.
     assert.equal((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
@@ -290,6 +326,16 @@ it.effect("prunes events the projections cover once the retained day has passed"
     assert.equal(yield* eventStore.latestSequence(), highWater);
     assert.equal(yield* eventStore.latestSequence({ threadId }), highWater);
     assert.deepEqual(yield* projections.getThreadProjection(threadId), projection);
+    assert.deepEqual(
+      yield* alice.getConversation(owner, { conversationId: created.conversation.id }),
+      {
+        conversation: created.conversation,
+        messages: [created.message],
+        nextCursor: null,
+        sequence: 1,
+      },
+    );
+    assert.deepEqual(yield* alice.createConversation(owner, input), created);
     const repeated = yield* eventStore
       .read({ threadId, eventType: "subagent.updated", afterSequence: markedThrough })
       .pipe(Stream.runCollect);
@@ -299,7 +345,19 @@ it.effect("prunes events the projections cover once the retained day has passed"
       ),
       ["Review prompt A. ".repeat(40)],
     );
-  }).pipe(Effect.provide(layerTest)),
+  }).pipe(
+    Effect.provide(
+      Alice.layer.pipe(
+        Layer.provideMerge(makeLayerTest(layerBeforeAliceMigration)),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("projection-maintenance-test")),
+          }),
+        ),
+      ),
+    ),
+  ),
 );
 
 it.effect("keeps the anchor a retained stream head borrows from", () =>

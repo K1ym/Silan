@@ -1,0 +1,90 @@
+import * as Schema from "effect/Schema";
+
+import {
+  EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
+  PositiveInt,
+  TrimmedNonEmptyString,
+} from "../baseSchemas.ts";
+
+const LONE_SURROGATE_PATTERN = /[\uD800-\uDFFF]/u;
+
+export function isWellFormedUnicode(value: string): boolean {
+  return !LONE_SURROGATE_PATTERN.test(value);
+}
+
+const wellFormedUnicode = Schema.makeFilter<string>(
+  (value) => isWellFormedUnicode(value) || "Expected well-formed Unicode",
+);
+
+const AliceId = TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(128));
+
+export const AlicePrincipalId = AliceId.pipe(Schema.brand("AlicePrincipalId"));
+export type AlicePrincipalId = typeof AlicePrincipalId.Type;
+export const AliceScopeId = AliceId.pipe(Schema.brand("AliceScopeId"));
+export type AliceScopeId = typeof AliceScopeId.Type;
+export const AliceConversationId = AliceId.pipe(Schema.brand("AliceConversationId"));
+export type AliceConversationId = typeof AliceConversationId.Type;
+export const AliceMessageId = AliceId.pipe(Schema.brand("AliceMessageId"));
+export type AliceMessageId = typeof AliceMessageId.Type;
+export const AliceRevision = PositiveInt.pipe(Schema.brand("AliceRevision"));
+export type AliceRevision = typeof AliceRevision.Type;
+export const AliceScopeContextEpoch = NonNegativeInt.pipe(Schema.brand("AliceScopeContextEpoch"));
+export type AliceScopeContextEpoch = typeof AliceScopeContextEpoch.Type;
+
+export const AliceLifecycle = Schema.Literals(["active", "archived"]);
+
+const AliceProvenance = Schema.Struct({
+  sourceKind: AliceId,
+  sourceId: AliceId,
+  sourceRevision: AliceRevision,
+});
+
+const aliceRecordFields = {
+  environmentId: EnvironmentId,
+  ownerScope: AliceScopeId,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  revision: AliceRevision,
+  lifecycle: AliceLifecycle,
+  provenance: Schema.optionalKey(AliceProvenance),
+};
+
+export const AliceConversationTitle = TrimmedNonEmptyString.check(
+  wellFormedUnicode,
+  Schema.isMaxLength(256),
+);
+
+export const AliceConversation = Schema.Struct({
+  ...aliceRecordFields,
+  id: AliceConversationId,
+  createdByPrincipalId: AlicePrincipalId,
+  title: Schema.NullOr(AliceConversationTitle),
+  messageCount: NonNegativeInt,
+  lastMessageAt: Schema.NullOr(IsoDateTime),
+});
+export type AliceConversation = typeof AliceConversation.Type;
+
+export const AliceMessageContent = Schema.String.check(
+  wellFormedUnicode,
+  Schema.isPattern(/\S/u),
+  Schema.isMaxLength(32_000),
+);
+
+export const AliceMessageClientMetadata = Schema.Struct({
+  clientMessageId: Schema.optionalKey(AliceId),
+  surface: Schema.optionalKey(Schema.Literals(["web", "desktop", "mobile"])),
+});
+
+export const AliceConversationMessage = Schema.Struct({
+  ...aliceRecordFields,
+  id: AliceMessageId,
+  conversationId: AliceConversationId,
+  authorPrincipalId: AlicePrincipalId,
+  kind: Schema.Literal("user"),
+  ordinal: PositiveInt,
+  content: AliceMessageContent,
+  clientMetadata: Schema.optionalKey(AliceMessageClientMetadata),
+});
+export type AliceConversationMessage = typeof AliceConversationMessage.Type;

@@ -1,0 +1,664 @@
+import { type CommandId, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AliceConversation,
+  AliceConversationId,
+  AliceConversationMessage,
+  AliceMessageId,
+  AlicePrincipalId,
+  AliceRevision,
+  AliceScopeContextEpoch,
+  AliceScopeId,
+  isWellFormedUnicode,
+} from "@t3tools/contracts/alice/domain";
+import {
+  ALICE_OWNER_CLIENT_SCOPES,
+  ALICE_PAGE_MAX_LIMIT,
+  AliceAccessDeniedError,
+  AliceAppendUserMessageResult,
+  AliceCommandConflictError,
+  AliceConversationNotFoundError,
+  AliceCreateConversationResult,
+  AliceRevisionConflictError,
+  AliceValidationError,
+  type AliceAppendUserMessageInput,
+  type AliceCreateConversationInput,
+  type AliceGetConversationInput,
+  type AliceGetConversationResult,
+  type AliceListConversationsInput,
+  type AliceListConversationsResult,
+  type AliceListMessagesInput,
+  type AliceListMessagesResult,
+  type AliceMutationError,
+  type AliceOperation,
+  type AliceReadError,
+} from "@t3tools/contracts/alice/protocol";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import {
+  MCP_APPROVAL_SUBJECT_PREFIX,
+  PEER_LINK_PAIRING_SUBJECT_PREFIX,
+} from "../../persistence/AuthPairingLinks.ts";
+import * as AuthSessions from "../../persistence/AuthSessions.ts";
+
+const principalId = AlicePrincipalId.make("local-owner");
+const ownerScope = AliceScopeId.make("personal:local-owner");
+const DEFAULT_PAGE_LIMIT = 30;
+const CURSOR_ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+export type AliceCaller = AuthenticatedSession | undefined;
+
+type AliceOwner = {
+  readonly environmentId: EnvironmentId;
+  readonly principalId: AlicePrincipalId;
+  readonly ownerScope: AliceScopeId;
+};
+
+type Committed<A> = {
+  readonly result: A;
+  readonly replayed: boolean;
+  readonly sequence: number;
+};
+type UserMessage = Pick<AliceConversationMessage, "content" | "clientMetadata">;
+
+const conversationFromRow = Schema.decodeUnknownSync(AliceConversation);
+const messageFromRow = Schema.decodeUnknownSync(AliceConversationMessage);
+const encodeFingerprint = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const createReceiptJson = Schema.fromJsonString(AliceCreateConversationResult);
+const appendReceiptJson = Schema.fromJsonString(AliceAppendUserMessageResult);
+const encodeClientMetadata = Schema.encodeSync(
+  Schema.fromJsonString(AliceConversationMessage.fields.clientMetadata.schema),
+);
+const decodeClientMetadata = Schema.decodeSync(
+  Schema.fromJsonString(AliceConversationMessage.fields.clientMetadata.schema),
+);
+const decodeProvenance = Schema.decodeSync(
+  Schema.fromJsonString(AliceConversation.fields.provenance.schema),
+);
+
+function messageFingerprint(message: UserMessage) {
+  const metadata = message.clientMetadata;
+  return [message.content, metadata && [metadata.clientMessageId, metadata.surface]];
+}
+
+function isRestrictedSubject(subject: string) {
+  return (
+    subject === "mcp-client" ||
+    subject.startsWith(MCP_APPROVAL_SUBJECT_PREFIX) ||
+    subject.startsWith(PEER_LINK_PAIRING_SUBJECT_PREFIX)
+  );
+}
+
+function hasOwnerScopes(scopes: ReadonlyArray<string>) {
+  return ALICE_OWNER_CLIENT_SCOPES.every((scope) => scopes.includes(scope));
+}
+
+export class AliceStore extends Context.Service<
+  AliceStore,
+  {
+    readonly resolveOwnerPrincipal: (
+      caller: AliceCaller,
+    ) => Effect.Effect<AliceOwner, AliceAccessDeniedError>;
+    readonly createConversation: (
+      caller: AliceCaller,
+      input: AliceCreateConversationInput,
+    ) => Effect.Effect<Committed<AliceCreateConversationResult>, AliceMutationError>;
+    readonly appendUserMessage: (
+      caller: AliceCaller,
+      input: AliceAppendUserMessageInput,
+    ) => Effect.Effect<Committed<AliceAppendUserMessageResult>, AliceMutationError>;
+    readonly getConversation: (
+      caller: AliceCaller,
+      input: AliceGetConversationInput,
+    ) => Effect.Effect<AliceGetConversationResult, AliceReadError>;
+    readonly listConversations: (
+      caller: AliceCaller,
+      input: AliceListConversationsInput,
+    ) => Effect.Effect<AliceListConversationsResult, AliceReadError>;
+    readonly listMessages: (
+      caller: AliceCaller,
+      input: AliceListMessagesInput,
+    ) => Effect.Effect<AliceListMessagesResult, AliceReadError>;
+    readonly readScopeStreamPosition: (caller: AliceCaller) => Effect.Effect<
+      {
+        readonly environmentId: EnvironmentId;
+        readonly ownerScope: AliceScopeId;
+        readonly sequence: number;
+      },
+      AliceAccessDeniedError
+    >;
+    readonly readScopeContextEpoch: (
+      caller: AliceCaller,
+    ) => Effect.Effect<AliceScopeContextEpoch, AliceAccessDeniedError>;
+    readonly bumpScopeContextEpoch: (
+      caller: AliceCaller,
+    ) => Effect.Effect<AliceScopeContextEpoch, AliceAccessDeniedError>;
+  }
+>()("t3/alice/foundation/AliceStore") {}
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const authSessions = yield* AuthSessions.AuthSessionRepository;
+  const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+  const environmentId = yield* identity.getEnvironmentId;
+  const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
+  const encoder = new TextEncoder();
+
+  const resolveOwnerPrincipal = Effect.fn("AliceStore.resolveOwnerPrincipal")(function* (
+    caller: AliceCaller,
+  ) {
+    if (
+      !caller ||
+      caller.peerLink === true ||
+      isRestrictedSubject(caller.subject) ||
+      !hasOwnerScopes(caller.scopes)
+    ) {
+      return yield* new AliceAccessDeniedError({});
+    }
+    const persisted = yield* authSessions
+      .getById({ sessionId: caller.sessionId })
+      .pipe(Effect.orDie);
+    if (Option.isSome(persisted)) {
+      const now = yield* DateTime.now;
+      if (
+        persisted.value.revokedAt !== null ||
+        DateTime.toEpochMillis(persisted.value.expiresAt) <= DateTime.toEpochMillis(now) ||
+        isRestrictedSubject(persisted.value.subject) ||
+        !hasOwnerScopes(persisted.value.scopes)
+      ) {
+        return yield* new AliceAccessDeniedError({});
+      }
+    }
+    return { environmentId, principalId, ownerScope };
+  });
+
+  const validateWellFormed = Effect.fn("AliceStore.validateWellFormed")(function* (
+    values: ReadonlyArray<string | undefined>,
+  ) {
+    if (values.some((value) => value !== undefined && !isWellFormedUnicode(value))) {
+      return yield* new AliceValidationError({ reason: "invalidUnicode" });
+    }
+  });
+
+  const conversationColumns = sql`
+    c.environment_id AS environmentId, c.owner_scope AS ownerScope, c.conversation_id AS id,
+    c.created_by_principal_id AS createdByPrincipalId, c.title AS title, c.lifecycle AS lifecycle,
+    c.revision AS revision, c.message_count AS messageCount, c.last_message_at AS lastMessageAt,
+    c.created_at AS createdAt, c.updated_at AS updatedAt, c.provenance_json AS provenanceJson
+  `;
+  const messageColumns = sql`
+    environment_id AS environmentId, owner_scope AS ownerScope, conversation_id AS conversationId,
+    message_id AS id, author_principal_id AS authorPrincipalId, kind, ordinal, content, lifecycle,
+    revision, created_at AS createdAt, updated_at AS updatedAt,
+    client_metadata_json AS clientMetadataJson, provenance_json AS provenanceJson
+  `;
+
+  const readSequence = Effect.fn("AliceStore.readSequence")(function* (owner: AliceOwner) {
+    const [row] = yield* sql<{ readonly sequence: number }>`
+      SELECT event_sequence AS sequence FROM alice_scope_states
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+    `;
+    return row?.sequence ?? 0;
+  });
+
+  const nextScopeEventSequence = Effect.fn("AliceStore.nextScopeEventSequence")(function* (
+    owner: AliceOwner,
+    now: string,
+  ) {
+    const [row] = yield* sql<{ readonly sequence: number }>`
+      INSERT INTO alice_scope_states (
+        environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
+      ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 0, 1, ${now}, ${now})
+      ON CONFLICT (environment_id, owner_scope) DO UPDATE
+      SET event_sequence = event_sequence + 1, updated_at = max(updated_at, excluded.updated_at)
+      RETURNING event_sequence AS sequence
+    `;
+    if (!row) return yield* Effect.die(new Error("Alice scope sequence update returned no row."));
+    return row.sequence;
+  });
+
+  const readConversation = Effect.fn("AliceStore.readConversation")(function* (
+    owner: AliceOwner,
+    conversationId: AliceConversationId,
+  ) {
+    const [row] = yield* sql<{ readonly provenanceJson: string | null }>`
+      SELECT ${conversationColumns} FROM alice_conversations c
+      WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
+        AND c.conversation_id = ${conversationId}
+    `;
+    if (!row) return yield* new AliceConversationNotFoundError({ conversationId });
+    return conversationFromRow({
+      ...row,
+      ...(row.provenanceJson === null ? {} : { provenance: decodeProvenance(row.provenanceJson) }),
+    });
+  });
+
+  const insertMessage = Effect.fn("AliceStore.insertMessage")(function* (
+    owner: AliceOwner,
+    conversation: AliceConversation,
+    input: UserMessage,
+    now: string,
+    sequence: number,
+  ) {
+    const message: AliceConversationMessage = {
+      ...input,
+      id: AliceMessageId.make(yield* random.uuidV4()),
+      conversationId: conversation.id,
+      environmentId: owner.environmentId,
+      ownerScope: owner.ownerScope,
+      authorPrincipalId: owner.principalId,
+      kind: "user",
+      ordinal: conversation.messageCount,
+      lifecycle: "active",
+      revision: AliceRevision.make(1),
+      createdAt: now,
+      updatedAt: now,
+    };
+    yield* sql`
+      INSERT INTO alice_conversation_messages (
+        environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+        kind, ordinal, sequence, content, client_metadata_json, lifecycle, revision, created_at, updated_at
+      ) VALUES (
+        ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
+        ${message.authorPrincipalId}, ${message.kind}, ${message.ordinal}, ${sequence}, ${message.content},
+        ${message.clientMetadata ? encodeClientMetadata(message.clientMetadata) : null},
+        ${message.lifecycle}, ${message.revision}, ${now}, ${now}
+      )
+    `;
+    return message;
+  });
+
+  const withReceipt = Effect.fn("AliceStore.withReceipt")(function* <
+    A extends AliceCreateConversationResult,
+    E,
+  >(
+    owner: AliceOwner,
+    operation: AliceOperation,
+    commandId: CommandId,
+    fingerprint: ReadonlyArray<unknown>,
+    codec: Schema.Codec<A, string>,
+    mutate: (now: string, sequence: number) => Effect.Effect<Omit<A, "receipt">, E>,
+  ) {
+    const payload = yield* encodeFingerprint(fingerprint).pipe(Effect.orDie);
+    const payloadDigest = yield* digest.digestHex(Digest.sha256, encoder.encode(payload));
+
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const [existing] = yield* sql<{
+          readonly operation: string;
+          readonly payloadDigest: string;
+          readonly result: string;
+        }>`
+          SELECT operation, payload_digest AS payloadDigest, result_json AS result
+          FROM alice_command_receipts
+          WHERE environment_id = ${owner.environmentId} AND principal_id = ${owner.principalId}
+            AND target_scope = ${owner.ownerScope} AND command_id = ${commandId}
+        `;
+        if (existing) {
+          if (existing.operation !== operation || existing.payloadDigest !== payloadDigest) {
+            return yield* new AliceCommandConflictError({ commandId });
+          }
+          const result = yield* Schema.decodeEffect(codec)(existing.result).pipe(Effect.orDie);
+          return { result, replayed: true, sequence: 0 };
+        }
+
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const sequence = yield* nextScopeEventSequence(owner, now);
+        const result = yield* mutate(now, sequence);
+        const committed = {
+          ...result,
+          receipt: {
+            commandId,
+            environmentId: owner.environmentId,
+            principalId: owner.principalId,
+            targetScope: owner.ownerScope,
+            operation,
+            committedAt: now,
+            revision: result.conversation.revision,
+          },
+        };
+        const encoded = yield* Schema.encodeUnknownEffect(codec)(committed).pipe(Effect.orDie);
+        yield* sql`
+          INSERT INTO alice_command_receipts (
+            environment_id, principal_id, target_scope, command_id, operation, payload_digest, result_json
+          ) VALUES (
+            ${owner.environmentId}, ${owner.principalId}, ${owner.ownerScope}, ${commandId},
+            ${operation}, ${payloadDigest}, ${encoded}
+          )
+        `;
+        return {
+          result: yield* Schema.decodeEffect(codec)(encoded).pipe(Effect.orDie),
+          replayed: false,
+          sequence,
+        };
+      }),
+    );
+  });
+
+  const createConversation = Effect.fn("AliceStore.createConversation")(
+    function* (caller: AliceCaller, input: AliceCreateConversationInput) {
+      const owner = yield* resolveOwnerPrincipal(caller);
+      yield* validateWellFormed([
+        input.commandId,
+        input.conversationId,
+        input.title,
+        input.initialMessage?.content,
+        input.initialMessage?.clientMetadata?.clientMessageId,
+      ]);
+      return yield* withReceipt(
+        owner,
+        "createConversation",
+        input.commandId,
+        [
+          input.conversationId,
+          input.title,
+          input.initialMessage && messageFingerprint(input.initialMessage),
+        ],
+        createReceiptJson,
+        (now, sequence) =>
+          Effect.gen(function* () {
+            const conversation: AliceConversation = {
+              id: input.conversationId ?? AliceConversationId.make(yield* random.uuidV4()),
+              environmentId: owner.environmentId,
+              ownerScope: owner.ownerScope,
+              createdByPrincipalId: owner.principalId,
+              title: input.title ?? null,
+              lifecycle: "active",
+              revision: AliceRevision.make(1),
+              messageCount: input.initialMessage ? 1 : 0,
+              lastMessageAt: input.initialMessage ? now : null,
+              createdAt: now,
+              updatedAt: now,
+            };
+            const [inserted] = yield* sql`
+          INSERT INTO alice_conversations (
+            environment_id, owner_scope, conversation_id, created_by_principal_id, title, lifecycle,
+            revision, message_count, last_message_at, created_sequence, created_at, updated_at
+          ) VALUES (
+            ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
+            ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
+            ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
+            ${sequence}, ${now}, ${now}
+          )
+          ON CONFLICT (environment_id, conversation_id) DO NOTHING
+          RETURNING conversation_id
+        `;
+            if (!inserted) return yield* new AliceValidationError({ reason: "conversationExists" });
+            if (!input.initialMessage) return { conversation };
+            const message = yield* insertMessage(
+              owner,
+              conversation,
+              input.initialMessage,
+              now,
+              sequence,
+            );
+            return { conversation, message };
+          }),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const appendUserMessage = Effect.fn("AliceStore.appendUserMessage")(
+    function* (caller: AliceCaller, input: AliceAppendUserMessageInput) {
+      const owner = yield* resolveOwnerPrincipal(caller);
+      yield* validateWellFormed([
+        input.commandId,
+        input.conversationId,
+        input.content,
+        input.clientMetadata?.clientMessageId,
+      ]);
+      return yield* withReceipt(
+        owner,
+        "appendUserMessage",
+        input.commandId,
+        [input.conversationId, input.expectedRevision, messageFingerprint(input)],
+        appendReceiptJson,
+        (now, sequence) =>
+          Effect.gen(function* () {
+            const current = yield* readConversation(owner, input.conversationId);
+            if (current.revision !== input.expectedRevision) {
+              return yield* new AliceRevisionConflictError({
+                conversationId: current.id,
+                expectedRevision: input.expectedRevision,
+                actualRevision: current.revision,
+              });
+            }
+            if (current.lifecycle === "archived") {
+              return yield* new AliceValidationError({ reason: "conversationArchived" });
+            }
+            const updatedAt = now < current.updatedAt ? current.updatedAt : now;
+            const conversation: AliceConversation = {
+              ...current,
+              revision: AliceRevision.make(current.revision + 1),
+              messageCount: current.messageCount + 1,
+              lastMessageAt: updatedAt,
+              updatedAt,
+            };
+            yield* sql`
+          UPDATE alice_conversations
+          SET revision = ${conversation.revision}, message_count = ${conversation.messageCount},
+            last_message_at = ${updatedAt}, updated_at = ${updatedAt}
+          WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+            AND conversation_id = ${conversation.id}
+        `;
+            const message = yield* insertMessage(
+              owner,
+              conversation,
+              {
+                content: input.content,
+                ...(input.clientMetadata ? { clientMetadata: input.clientMetadata } : {}),
+              },
+              updatedAt,
+              sequence,
+            );
+            return { conversation, message };
+          }),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const pageLimit = Effect.fn("AliceStore.pageLimit")(function* (limit = DEFAULT_PAGE_LIMIT) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > ALICE_PAGE_MAX_LIMIT) {
+      return yield* new AliceValidationError({ reason: "invalidPageLimit" });
+    }
+    return limit;
+  });
+
+  const listConversations = Effect.fn("AliceStore.listConversations")(
+    function* (caller: AliceCaller, input: AliceListConversationsInput) {
+      const owner = yield* resolveOwnerPrincipal(caller);
+      const limit = yield* pageLimit(input.limit);
+      const lifecycle = input.lifecycle ?? "active";
+      const cursor = input.cursor;
+      if (cursor) {
+        if (
+          !isWellFormedUnicode(cursor.updatedAt) ||
+          !isWellFormedUnicode(cursor.conversationId) ||
+          !CURSOR_ISO_UTC_PATTERN.test(cursor.updatedAt) ||
+          Option.isNone(DateTime.make(cursor.updatedAt)) ||
+          (cursor.sequence !== undefined &&
+            (!Number.isInteger(cursor.sequence) || cursor.sequence < 0))
+        ) {
+          return yield* new AliceValidationError({ reason: "invalidCursor" });
+        }
+      }
+      return yield* NodeSqliteClient.readOnly(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const sequence = yield* readSequence(owner);
+            const snapshotSequence = cursor?.sequence ?? sequence;
+            const snapshotUpdatedAt = sql`COALESCE((
+              SELECT MAX(m.created_at) FROM alice_conversation_messages m
+              WHERE m.environment_id = c.environment_id
+                AND m.owner_scope = c.owner_scope
+                AND m.conversation_id = c.conversation_id
+                AND m.sequence <= ${snapshotSequence}
+            ), c.created_at)`;
+            const rows = yield* sql<{
+              readonly id: AliceConversationId;
+              readonly provenanceJson: string | null;
+              readonly snapshotUpdatedAt: string;
+            }>`
+              SELECT ${conversationColumns}, ${snapshotUpdatedAt} AS snapshotUpdatedAt
+              FROM alice_conversations c
+              WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
+                AND c.lifecycle = ${lifecycle}
+                AND c.created_sequence <= ${snapshotSequence}
+                ${cursor ? sql`AND (${snapshotUpdatedAt}, c.conversation_id) < (${cursor.updatedAt}, ${cursor.conversationId})` : sql``}
+              ORDER BY snapshotUpdatedAt DESC, c.conversation_id DESC LIMIT ${limit + 1}
+            `;
+            const pageRows = rows.slice(0, limit);
+            const conversations = pageRows.map(({ snapshotUpdatedAt: _ignored, ...row }) =>
+              conversationFromRow({
+                ...row,
+                ...(row.provenanceJson === null
+                  ? {}
+                  : { provenance: decodeProvenance(row.provenanceJson) }),
+              }),
+            );
+            const lastRow = pageRows.at(-1);
+            return {
+              conversations,
+              nextCursor:
+                rows.length > limit && lastRow
+                  ? {
+                      updatedAt: lastRow.snapshotUpdatedAt,
+                      conversationId: lastRow.id,
+                      sequence: snapshotSequence,
+                    }
+                  : null,
+              sequence,
+            };
+          }),
+        ),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const getConversation = Effect.fn("AliceStore.getConversation")(
+    function* (caller: AliceCaller, input: AliceGetConversationInput) {
+      const owner = yield* resolveOwnerPrincipal(caller);
+      const limit = yield* pageLimit(input.limit);
+      const cursor = input.cursor;
+      return yield* NodeSqliteClient.readOnly(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const sequence = yield* readSequence(owner);
+            const conversation = yield* readConversation(owner, input.conversationId);
+            const rows = yield* sql<{
+              readonly clientMetadataJson: string | null;
+              readonly provenanceJson: string | null;
+            }>`
+        SELECT ${messageColumns} FROM alice_conversation_messages
+        WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+          AND conversation_id = ${conversation.id}
+          ${cursor ? sql`AND (ordinal, message_id) < (${cursor.ordinal}, ${cursor.messageId})` : sql``}
+        ORDER BY ordinal DESC, message_id DESC LIMIT ${limit + 1}
+      `;
+            const messages = rows.slice(0, limit).map((row) =>
+              messageFromRow({
+                ...row,
+                ...(row.clientMetadataJson === null
+                  ? {}
+                  : { clientMetadata: decodeClientMetadata(row.clientMetadataJson) }),
+                ...(row.provenanceJson === null
+                  ? {}
+                  : { provenance: decodeProvenance(row.provenanceJson) }),
+              }),
+            );
+            const last = messages.at(-1);
+            return {
+              conversation,
+              messages,
+              nextCursor:
+                rows.length > limit && last ? { ordinal: last.ordinal, messageId: last.id } : null,
+              sequence,
+            };
+          }),
+        ),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const listMessages = Effect.fn("AliceStore.listMessages")(function* (
+    caller: AliceCaller,
+    input: AliceListMessagesInput,
+  ) {
+    const { messages, nextCursor } = yield* getConversation(caller, input);
+    return { messages, nextCursor };
+  });
+
+  const readScopeStreamPosition = Effect.fn("AliceStore.readScopeStreamPosition")(
+    function* (caller: AliceCaller) {
+      const owner = yield* resolveOwnerPrincipal(caller);
+      const sequence = yield* NodeSqliteClient.readOnly(sql.withTransaction(readSequence(owner)));
+      return {
+        environmentId: owner.environmentId,
+        ownerScope: owner.ownerScope,
+        sequence,
+      };
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const readScopeContextEpoch = Effect.fn("AliceStore.readScopeContextEpoch")(
+    function* (caller: AliceCaller) {
+      const owner = yield* resolveOwnerPrincipal(caller);
+      const [row] = yield* NodeSqliteClient.readOnly(
+        sql.withTransaction(sql<{ readonly epoch: number }>`
+      SELECT scope_context_epoch AS epoch FROM alice_scope_states
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+    `),
+      );
+      return AliceScopeContextEpoch.make(row?.epoch ?? 0);
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  const bumpScopeContextEpoch = Effect.fn("AliceStore.bumpScopeContextEpoch")(
+    function* (caller: AliceCaller) {
+      const owner = yield* resolveOwnerPrincipal(caller);
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const [row] = yield* sql.withTransaction(sql<{ readonly epoch: number }>`
+      INSERT INTO alice_scope_states (
+        environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
+      ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 1, 0, ${now}, ${now})
+      ON CONFLICT (environment_id, owner_scope) DO UPDATE
+      SET scope_context_epoch = scope_context_epoch + 1, updated_at = max(updated_at, excluded.updated_at)
+      RETURNING scope_context_epoch AS epoch
+    `);
+      if (!row) return yield* Effect.die(new Error("Alice scope epoch update returned no row."));
+      return AliceScopeContextEpoch.make(row.epoch);
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
+  return AliceStore.of({
+    resolveOwnerPrincipal,
+    createConversation,
+    appendUserMessage,
+    getConversation,
+    listConversations,
+    listMessages,
+    readScopeStreamPosition,
+    readScopeContextEpoch,
+    bumpScopeContextEpoch,
+  });
+});
+
+export const layer = Layer.effect(AliceStore, make);

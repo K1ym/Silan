@@ -38,6 +38,17 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it.each([
+    [WS_METHODS.aliceCreateConversation, AuthOrchestrationOperateScope],
+    [WS_METHODS.aliceAppendUserMessage, AuthOrchestrationOperateScope],
+    [WS_METHODS.aliceGetConversation, AuthOrchestrationReadScope],
+    [WS_METHODS.aliceListConversations, AuthOrchestrationReadScope],
+    [WS_METHODS.aliceListMessages, AuthOrchestrationReadScope],
+    [WS_METHODS.aliceSubscribe, AuthOrchestrationReadScope],
+  ])("requires the expected scope for %s", (method, scope) => {
+    expect(requiredScopeForRpcMethod(method)).toBe(scope);
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,

@@ -99,6 +99,7 @@ export interface AuthenticatedSession {
   readonly method: ServerAuthSessionMethod;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly proofKeyThumbprint?: string;
+  readonly peerLink?: true;
   readonly expiresAt?: DateTime.DateTime;
 }
 
@@ -812,6 +813,7 @@ export const make = Effect.gen(function* () {
         subject: session.subject,
         method: session.method,
         scopes: session.scopes,
+        ...(session.peerLink ? { peerLink: true as const } : {}),
         ...(session.proofKeyThumbprint ? { proofKeyThumbprint: session.proofKeyThumbprint } : {}),
         ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
       })),
@@ -1517,6 +1519,7 @@ export const make = Effect.gen(function* () {
             subject: session.subject,
             method: session.method,
             scopes: session.scopes,
+            ...(session.peerLink ? { peerLink: true as const } : {}),
             ...(session.proofKeyThumbprint
               ? { proofKeyThumbprint: session.proofKeyThumbprint }
               : {}),

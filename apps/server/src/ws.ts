@@ -249,6 +249,7 @@ import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
+import * as AliceService from "./alice/runtime/AliceService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
@@ -1484,6 +1485,7 @@ export const layerWsRpc = (
       const guestShares = yield* GuestShareService.GuestShareService;
       const pullRequests = yield* PullRequestService.PullRequestService;
       const issues = yield* IssueService.IssueService;
+      const alice = yield* AliceService.AliceService;
       const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
       const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
       const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
@@ -1854,6 +1856,7 @@ export const layerWsRpc = (
 
         return {
           environment,
+          aliceConversations: true,
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
@@ -1973,6 +1976,15 @@ export const layerWsRpc = (
       });
 
       const handlers = ServerWsRpcGroup.of({
+        [WS_METHODS.aliceCreateConversation]: (input) =>
+          alice.createConversation(currentSession, input),
+        [WS_METHODS.aliceAppendUserMessage]: (input) =>
+          alice.appendUserMessage(currentSession, input),
+        [WS_METHODS.aliceGetConversation]: (input) => alice.getConversation(currentSession, input),
+        [WS_METHODS.aliceListConversations]: (input) =>
+          alice.listConversations(currentSession, input),
+        [WS_METHODS.aliceListMessages]: (input) => alice.listMessages(currentSession, input),
+        [WS_METHODS.aliceSubscribe]: (input) => alice.subscribe(currentSession, input),
         [WS_METHODS.issuesList]: (input) => issues.list(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
         [WS_METHODS.issuesComments]: (input) => issues.comments(input),
@@ -3602,6 +3614,7 @@ export const layer = Layer.unwrap(
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
+    const alice = yield* AliceService.AliceService;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
@@ -3692,6 +3705,7 @@ export const layer = Layer.unwrap(
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
               Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
+              Layer.provide(Layer.succeed(AliceService.AliceService, alice)),
               Layer.provide(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
               ),

@@ -11,6 +11,14 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./alice/domain": {
+      "types": "./src/alice/domain.ts",
+      "import": "./src/alice/domain.ts"
+    },
+    "./alice/protocol": {
+      "types": "./src/alice/protocol.ts",
+      "import": "./src/alice/protocol.ts"
+    },
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"

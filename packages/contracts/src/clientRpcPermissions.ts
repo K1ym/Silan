@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { ALICE_OWNER_CLIENT_SCOPES } from "./alice/protocol.ts";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
@@ -17,6 +18,8 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.aliceCreateConversation]: AuthOrchestrationOperateScope,
+  [WS_METHODS.aliceAppendUserMessage]: AuthOrchestrationOperateScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
   // Stopping a server signals its processes, as closing a terminal does.
@@ -96,6 +99,12 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.aliceCreateConversation ||
+    method === WS_METHODS.aliceAppendUserMessage
+  ) {
+    return ALICE_OWNER_CLIENT_SCOPES;
+  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

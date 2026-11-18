@@ -1,4 +1,22 @@
 import {
+  ALICE_WS_METHODS,
+  AliceAccessDeniedError,
+  AliceMutationError,
+  AliceReadError,
+  AliceSubscribeInput,
+  AliceStreamEvent,
+  AliceCreateConversationInput,
+  AliceCreateConversationResult,
+  AliceAppendUserMessageInput,
+  AliceAppendUserMessageResult,
+  AliceGetConversationInput,
+  AliceGetConversationResult,
+  AliceListConversationsInput,
+  AliceListConversationsResult,
+  AliceListMessagesInput,
+  AliceListMessagesResult,
+} from "./alice/protocol.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -439,6 +457,7 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  ...ALICE_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -2245,7 +2264,50 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   { error: EnvironmentAuthorizationError },
 ) {}
 
+const WsAliceCreateConversationRpc = Rpc.make(WS_METHODS.aliceCreateConversation, {
+  payload: AliceCreateConversationInput,
+  success: AliceCreateConversationResult,
+  error: AliceMutationError,
+});
+
+const WsAliceAppendUserMessageRpc = Rpc.make(WS_METHODS.aliceAppendUserMessage, {
+  payload: AliceAppendUserMessageInput,
+  success: AliceAppendUserMessageResult,
+  error: AliceMutationError,
+});
+
+const WsAliceGetConversationRpc = Rpc.make(WS_METHODS.aliceGetConversation, {
+  payload: AliceGetConversationInput,
+  success: AliceGetConversationResult,
+  error: AliceReadError,
+});
+
+const WsAliceListConversationsRpc = Rpc.make(WS_METHODS.aliceListConversations, {
+  payload: AliceListConversationsInput,
+  success: AliceListConversationsResult,
+  error: AliceReadError,
+});
+
+const WsAliceListMessagesRpc = Rpc.make(WS_METHODS.aliceListMessages, {
+  payload: AliceListMessagesInput,
+  success: AliceListMessagesResult,
+  error: AliceReadError,
+});
+
+const WsAliceSubscribeRpc = Rpc.make(WS_METHODS.aliceSubscribe, {
+  payload: AliceSubscribeInput,
+  success: AliceStreamEvent,
+  error: AliceAccessDeniedError,
+  stream: true,
+});
+
 export const WsRpcGroup = RpcGroup.make(
+  WsAliceCreateConversationRpc,
+  WsAliceAppendUserMessageRpc,
+  WsAliceGetConversationRpc,
+  WsAliceListConversationsRpc,
+  WsAliceListMessagesRpc,
+  WsAliceSubscribeRpc,
   WsIssuesListRpc,
   WsIssuesDetailRpc,
   WsIssuesCommentsRpc,
