@@ -1,0 +1,411 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import { ProviderInstanceId, SecretProviderId, type TextGeneratorConfig } from "@t3tools/contracts";
+import type { AliceModelRequest, AliceModelStreamEvent } from "@t3tools/contracts/alice/protocol";
+import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import { expect } from "vite-plus/test";
+
+import * as ServerSettings from "../../serverSettings.ts";
+import * as AliceModelDriver from "./AliceModelDriver.ts";
+
+const instanceId = ProviderInstanceId.make("fixture");
+const config = {
+  kind: "openaiCompatible",
+  baseUrl: "https://fixture.test/v1/",
+  apiKey: "fixture-key",
+  enabled: true,
+} satisfies TextGeneratorConfig;
+const request = {
+  selection: { instanceId, model: "fixture-model" },
+  messages: [{ role: "user", content: "Hello" }],
+} satisfies AliceModelRequest;
+
+const driver = (generator: TextGeneratorConfig | null = config) =>
+  AliceModelDriver.AliceModelDriver.pipe(
+    Effect.provide(
+      AliceModelDriver.layer.pipe(
+        Layer.provide(
+          ServerSettings.layerTest({
+            textGenerators: {
+              [ProviderInstanceId.make("other")]: { ...config, baseUrl: "https://other.test" },
+              ...(generator === null ? {} : { [instanceId]: generator }),
+            },
+          }),
+        ),
+        Layer.provide([NodeServices.layer, NodeCrypto.layer]),
+      ),
+    ),
+  );
+
+const encoder = new TextEncoder();
+const frame = (data: unknown) => `data: ${JSON.stringify(data)}\r\n\r\n`;
+const chunk = (delta: object, finishReason: string | null = null) =>
+  frame({
+    id: "response-1",
+    model: "fixture-model",
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  });
+const done = "data: [DONE]\r\n\r\n";
+const response = (body: ReadableStream<Uint8Array>) =>
+  new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+const reply =
+  (data: string): typeof fetch =>
+  async () =>
+    response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(data));
+          controller.close();
+        },
+      }),
+    );
+
+it.effect("streams split UTF-8 text before the finish frame and reads trailing usage", () =>
+  Effect.gen(function* () {
+    const first = encoder.encode(chunk({ content: "你🙂" }));
+    const chinese = first.indexOf(0xe4);
+    const emoji = first.indexOf(0xf0);
+    const body = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const upstream: typeof fetch = async (url, init) => {
+      expect(String(url)).toBe("https://fixture.test/v1/chat/completions");
+      expect(init?.method).toBe("POST");
+      expect(init?.redirect).toBe("error");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("authorization")).toBe("Bearer fixture-key");
+      expect(headers.get("accept")).toBe("text/event-stream");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model: request.selection.model,
+        messages: request.messages,
+        stream: true,
+        stream_options: { include_usage: true },
+        temperature: 0,
+        max_tokens: 32,
+      });
+
+      return response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(first.slice(0, chinese + 1));
+            controller.enqueue(first.slice(chinese + 1, emoji + 2));
+            controller.enqueue(first.slice(emoji + 2));
+            body.resolve(controller);
+          },
+        }),
+      );
+    };
+
+    const service = yield* driver();
+    const events = yield* service.stream({ ...request, temperature: 0, maxTokens: 32 }).pipe(
+      Stream.tap((event) =>
+        event.type === "textDelta" && event.text === "你🙂"
+          ? Effect.promise(() => body.promise).pipe(
+              Effect.tap((controller) =>
+                Effect.sync(() => {
+                  controller.enqueue(encoder.encode(chunk({ content: "好" })));
+                  controller.enqueue(encoder.encode(chunk({}, "stop")));
+                  controller.enqueue(
+                    encoder.encode(
+                      frame({
+                        choices: [],
+                        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+                      }) + done,
+                    ),
+                  );
+                  controller.close();
+                }),
+              ),
+            )
+          : Effect.void,
+      ),
+      Stream.runCollect,
+      Effect.provideService(FetchHttpClient.Fetch, upstream),
+    );
+    expect(events).toEqual([
+      { type: "responseStarted", responseId: "response-1", model: "fixture-model" },
+      { type: "textDelta", text: "你🙂" },
+      { type: "textDelta", text: "好" },
+      {
+        type: "completed",
+        finishReason: "stop",
+        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+      },
+    ]);
+  }),
+);
+
+it.effect("correlates interleaved tool call fragments and emits validated objects", () =>
+  Effect.gen(function* () {
+    const upstream = reply(
+      chunk({
+        tool_calls: [
+          {
+            index: 0,
+            id: "call-a",
+            type: "function",
+            function: { name: "search", arguments: '{"q":' },
+          },
+          {
+            index: 1,
+            id: "call-b",
+            type: "function",
+            function: { name: "read", arguments: '{"id":' },
+          },
+        ],
+      }) +
+        chunk({ tool_calls: [{ index: 1, function: { arguments: "7}" } }] }) +
+        chunk({ tool_calls: [{ index: 0, function: { arguments: '"猫"}' } }] }) +
+        chunk({}, "tool_calls") +
+        done,
+    );
+    const service = yield* driver();
+    const events = yield* service
+      .stream(request)
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(events.slice(1)).toEqual([
+      {
+        type: "toolCallDelta",
+        index: 0,
+        toolCallId: "call-a",
+        toolName: "search",
+        argumentsDelta: '{"q":',
+      },
+      {
+        type: "toolCallDelta",
+        index: 1,
+        toolCallId: "call-b",
+        toolName: "read",
+        argumentsDelta: '{"id":',
+      },
+      {
+        type: "toolCallDelta",
+        index: 1,
+        toolCallId: "call-b",
+        toolName: "read",
+        argumentsDelta: "7}",
+      },
+      {
+        type: "toolCallDelta",
+        index: 0,
+        toolCallId: "call-a",
+        toolName: "search",
+        argumentsDelta: '"猫"}',
+      },
+      {
+        type: "toolCallCompleted",
+        index: 0,
+        toolCallId: "call-a",
+        toolName: "search",
+        arguments: { q: "猫" },
+      },
+      {
+        type: "toolCallCompleted",
+        index: 1,
+        toolCallId: "call-b",
+        toolName: "read",
+        arguments: { id: 7 },
+      },
+      { type: "completed", finishReason: "tool_calls" },
+    ]);
+  }),
+);
+
+it.effect.each([
+  { name: "truncated at DONE", arguments: '{"q":', suffix: done },
+  { name: "truncated at EOF", arguments: '{"q":', suffix: "" },
+  { name: "array", arguments: "[]", suffix: chunk({}, "tool_calls") + done },
+  {
+    name: "malformed after a valid prefix",
+    arguments: "{}!",
+    suffix: chunk({}, "tool_calls") + done,
+  },
+])("rejects $name tool arguments without publishing a completed call", (test) =>
+  Effect.gen(function* () {
+    const upstream = reply(
+      chunk({
+        tool_calls: [
+          { index: 0, id: "valid", function: { name: "search", arguments: "{}" } },
+          {
+            index: 1,
+            id: "invalid",
+            function: { name: "search", arguments: test.arguments.slice(0, 2) },
+          },
+        ],
+      }) +
+        chunk({ tool_calls: [{ index: 1, function: { arguments: test.arguments.slice(2) } }] }) +
+        test.suffix,
+    );
+    const service = yield* driver();
+    const events: AliceModelStreamEvent[] = [];
+    const error = yield* service.stream(request).pipe(
+      Stream.runForEach((event) => Effect.sync(() => events.push(event))),
+      Effect.provideService(FetchHttpClient.Fetch, upstream),
+      Effect.flip,
+    );
+    expect(error).toMatchObject({ reason: "invalidToolCallArguments", toolIndex: 1 });
+    expect(events.some(({ type }) => type === "toolCallCompleted" || type === "completed")).toBe(
+      false,
+    );
+  }),
+);
+
+it.effect.each([
+  { name: "clean EOF after finish reason", suffix: chunk({}, "stop"), reason: undefined },
+  { name: "premature EOF", suffix: "", reason: "prematureEof" },
+  { name: "DONE without a finish reason", suffix: done, reason: "protocolError" },
+  { name: "invalid frame", suffix: "data: {bad json}\n\n", reason: "protocolError" },
+])("handles $name", ({ suffix, reason }) =>
+  Effect.gen(function* () {
+    const service = yield* driver();
+    const result = yield* service
+      .stream(request)
+      .pipe(
+        Stream.runCollect,
+        Effect.provideService(FetchHttpClient.Fetch, reply(chunk({ content: "Hello" }) + suffix)),
+        Effect.result,
+      );
+    if (reason !== undefined) {
+      expect(result).toMatchObject({ _tag: "Failure", failure: { reason } });
+    } else {
+      expect(result).toMatchObject({ _tag: "Success" });
+      if (result._tag === "Success") {
+        expect(result.success.at(-1)).toEqual({ type: "completed", finishReason: "stop" });
+      }
+    }
+  }),
+);
+
+it.effect.each([
+  { status: 401, reason: "authenticationFailed" },
+  { status: 403, reason: "authenticationFailed" },
+  { status: 404, reason: "modelNotFound" },
+  { status: 429, reason: "rateLimited" },
+])("classifies HTTP $status", ({ status, reason }) =>
+  Effect.gen(function* () {
+    const service = yield* driver();
+    const error = yield* service.stream(request).pipe(
+      Stream.runDrain,
+      Effect.provideService(FetchHttpClient.Fetch, async () => new Response(null, { status })),
+      Effect.flip,
+    );
+    expect(error).toMatchObject({ reason, status });
+  }),
+);
+
+it.effect("surfaces a body disconnect after a delta as a transport failure", () =>
+  Effect.gen(function* () {
+    const body = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const service = yield* driver();
+    const events: AliceModelStreamEvent[] = [];
+    const upstream: typeof fetch = async () =>
+      response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(chunk({ content: "first" })));
+            body.resolve(controller);
+          },
+        }),
+      );
+    const error = yield* service.stream(request).pipe(
+      Stream.runForEach((event) =>
+        Effect.gen(function* () {
+          events.push(event);
+          if (event.type === "textDelta") {
+            const controller = yield* Effect.promise(() => body.promise);
+            controller.error(new Error("connection reset"));
+          }
+        }),
+      ),
+      Effect.provideService(FetchHttpClient.Fetch, upstream),
+      Effect.flip,
+    );
+    expect(events.map(({ type }) => type)).toEqual(["responseStarted", "textDelta"]);
+    expect(error.reason).toBe("transportError");
+  }),
+);
+
+it.effect.each(["caller signal", "fiber interruption"] as const)(
+  "cancels the HTTP body on %s after the first delta",
+  (mode) => {
+    const caller = new AbortController();
+    return Effect.gen(function* () {
+      const firstDelta = yield* Deferred.make<void>();
+      const bodyCancelled = Promise.withResolvers<void>();
+      let fetchSignal: AbortSignal | undefined;
+      const upstream: typeof fetch = async (_url, init) => {
+        fetchSignal = init?.signal ?? undefined;
+        return response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(chunk({ content: "first" })));
+            },
+            cancel() {
+              bodyCancelled.resolve();
+            },
+          }),
+        );
+      };
+
+      const service = yield* driver();
+      const events: AliceModelStreamEvent[] = [];
+      const run = service
+        .stream(request, mode === "caller signal" ? { signal: caller.signal } : undefined)
+        .pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => events.push(event)).pipe(
+              Effect.andThen(
+                event.type === "textDelta" ? Deferred.succeed(firstDelta, undefined) : Effect.void,
+              ),
+            ),
+          ),
+          Effect.provideService(FetchHttpClient.Fetch, upstream),
+        );
+      const fiber = yield* Effect.forkChild(run);
+      yield* Deferred.await(firstDelta);
+      if (mode === "caller signal") {
+        caller.abort();
+        expect(fetchSignal?.aborted).toBe(true);
+        expect(yield* Effect.flip(Fiber.join(fiber))).toMatchObject({ reason: "aborted" });
+      } else {
+        yield* Fiber.interrupt(fiber);
+        const exit = yield* Fiber.await(fiber);
+        expect(exit._tag === "Failure" && Cause.hasInterrupts(exit.cause)).toBe(true);
+        expect(fetchSignal?.aborted).toBe(true);
+      }
+      yield* Effect.promise(() => bodyCancelled.promise);
+      expect(events.map(({ type }) => type)).toEqual(["responseStarted", "textDelta"]);
+    });
+  },
+);
+
+it.effect.each([
+  { name: "missing instance", config: null },
+  { name: "disabled instance", config: { ...config, enabled: false } },
+  { name: "wrong driver kind", config: { ...config, kind: "anthropic" as const } },
+  { name: "missing API key", config: { ...config, apiKey: "" } },
+  {
+    name: "unresolved secret",
+    config: {
+      ...config,
+      apiKey: { provider: SecretProviderId.make("missing"), reference: "missing" },
+    },
+  },
+])("reports $name without falling back to another generator", (test) =>
+  Effect.gen(function* () {
+    const service = yield* driver(test.config);
+    const error = yield* service.stream(request).pipe(
+      Stream.runDrain,
+      Effect.provideService(FetchHttpClient.Fetch, async () => {
+        expect.unreachable("Configured model must fail before issuing a request");
+      }),
+      Effect.flip,
+    );
+    expect(error.reason).toBe("unconfigured");
+  }),
+);

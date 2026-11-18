@@ -290,3 +290,139 @@ export const AliceMutationError = Schema.Union([
   AliceCommandConflictError,
 ]);
 export type AliceMutationError = typeof AliceMutationError.Type;
+
+import { TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { ProviderInstanceId } from "../providerInstance.ts";
+
+export const AliceModelSelection = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+});
+export type AliceModelSelection = typeof AliceModelSelection.Type;
+
+const modelToolIdentity = {
+  toolCallId: TrimmedNonEmptyString,
+  toolName: TrimmedNonEmptyString,
+};
+
+export const AliceModelToolCall = Schema.Struct({
+  index: NonNegativeInt,
+  ...modelToolIdentity,
+  arguments: Schema.JsonObject,
+});
+export type AliceModelToolCall = typeof AliceModelToolCall.Type;
+
+export const AliceModelToolCallFragment = Schema.Struct({
+  index: NonNegativeInt,
+  ...modelToolIdentity,
+  argumentsDelta: Schema.String,
+});
+export type AliceModelToolCallFragment = typeof AliceModelToolCallFragment.Type;
+
+export const AliceModelMessage = Schema.Union([
+  Schema.Struct({
+    role: Schema.Literals(["system", "user"]),
+    content: Schema.String,
+  }),
+  Schema.Struct({
+    role: Schema.Literal("assistant"),
+    content: Schema.NullOr(Schema.String),
+    toolCalls: Schema.optionalKey(Schema.Array(AliceModelToolCall)),
+  }),
+  Schema.Struct({
+    role: Schema.Literal("tool"),
+    toolCallId: TrimmedNonEmptyString,
+    content: Schema.String,
+  }),
+]);
+export type AliceModelMessage = typeof AliceModelMessage.Type;
+
+export const AliceModelToolDefinition = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  description: Schema.optionalKey(Schema.String),
+  parameters: Schema.JsonObject,
+});
+export type AliceModelToolDefinition = typeof AliceModelToolDefinition.Type;
+
+export const AliceModelRequest = Schema.Struct({
+  selection: AliceModelSelection,
+  messages: Schema.Array(AliceModelMessage).check(Schema.isMinLength(1)),
+  tools: Schema.optionalKey(Schema.Array(AliceModelToolDefinition)),
+  temperature: Schema.optionalKey(
+    Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
+  ),
+  maxTokens: Schema.optionalKey(PositiveInt),
+});
+export type AliceModelRequest = typeof AliceModelRequest.Type;
+
+export const AliceModelTokenUsage = Schema.Struct({
+  inputTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  totalTokens: NonNegativeInt,
+});
+export type AliceModelTokenUsage = typeof AliceModelTokenUsage.Type;
+
+export const AliceModelStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("responseStarted"),
+    model: TrimmedNonEmptyString,
+    responseId: Schema.optionalKey(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("textDelta"),
+    text: Schema.NonEmptyString,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("toolCallDelta"),
+    ...AliceModelToolCallFragment.fields,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("toolCallCompleted"),
+    ...AliceModelToolCall.fields,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("completed"),
+    finishReason: TrimmedNonEmptyString,
+    usage: Schema.optionalKey(AliceModelTokenUsage),
+  }),
+]);
+export type AliceModelStreamEvent = typeof AliceModelStreamEvent.Type;
+
+export class AliceModelError extends Schema.TaggedError<AliceModelError>()("AliceModelError", {
+  reason: Schema.Literals([
+    "unconfigured",
+    "authenticationFailed",
+    "modelNotFound",
+    "rateLimited",
+    "protocolError",
+    "invalidToolCallArguments",
+    "prematureEof",
+    "aborted",
+    "transportError",
+  ]),
+  status: Schema.optionalKey(PositiveInt),
+  toolIndex: Schema.optionalKey(NonNegativeInt),
+}) {
+  override get message(): string {
+    switch (this.reason) {
+      case "unconfigured":
+        return "The selected Alice model requires an enabled OpenAI-compatible generator and API key.";
+      case "authenticationFailed":
+        return "The model API rejected the credentials.";
+      case "modelNotFound":
+        return "The requested model or endpoint was not found.";
+      case "rateLimited":
+        return "The model API is rate-limiting requests.";
+      case "protocolError":
+        return "The model API returned an invalid streaming response.";
+      case "invalidToolCallArguments":
+        return "The model returned invalid or incomplete JSON object arguments for a tool call.";
+      case "prematureEof":
+        return "The model stream ended before reporting a finish reason.";
+      case "aborted":
+        return "The model request was aborted.";
+      case "transportError":
+        return "The model API request failed.";
+    }
+  }
+}
