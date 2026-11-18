@@ -23,6 +23,7 @@ import {
 } from "@t3tools/contracts";
 import {
   AliceConversationId,
+  AliceMemoryId,
   AliceMessageId,
   AlicePrincipalId,
   AliceRevision,
@@ -50,6 +51,7 @@ import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -303,6 +305,9 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
     const conversationId = AliceConversationId.make("conversation");
     const config = {
       aliceConversations: true,
+      aliceUnderstanding: true,
+      aliceMemory: true,
+      aliceMatters: true,
       settings: DEFAULT_SERVER_SETTINGS,
       providers: [],
     } as unknown as ServerConfig;
@@ -330,6 +335,13 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
       createdByPrincipalId: AlicePrincipalId.make("local-owner"),
     });
     const subscribeInput = yield* Queue.unbounded<AliceSubscribeInput>();
+    const includePanels = {
+      includeUnderstanding: true,
+      includeMemory: true,
+      includeMatters: true,
+    };
+    const emptyPage = { entries: [], nextCursor: null };
+    const references = { environmentId, ownerScope, revisions: [] };
     const rpcSession = (
       sequence: number,
       reset: boolean,
@@ -362,6 +374,10 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
             Effect.succeed({ conversations: [current], nextCursor: null, sequence }),
           [WS_METHODS.aliceGetConversation]: () =>
             Effect.succeed({ conversation: current, messages: [], nextCursor: null, sequence }),
+          [WS_METHODS.aliceListUnderstanding]: () => Effect.succeed(emptyPage),
+          [WS_METHODS.aliceListMemories]: () => Effect.succeed(emptyPage),
+          [WS_METHODS.aliceListMatters]: () => Effect.succeed(emptyPage),
+          [WS_METHODS.aliceInspectMemory]: () => Effect.succeed(references),
         },
       }) as unknown as RpcSession.RpcSession;
 
@@ -390,7 +406,7 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
     registry.mount(operations.detailAtom(environmentId, conversationId));
     const state = operations.stateAtom(environmentId);
     const states = AtomRegistry.toStream(registry, state);
-    expect(yield* Queue.take(subscribeInput)).toEqual({});
+    expect(yield* Queue.take(subscribeInput)).toEqual(includePanels);
     yield* states.pipe(
       Stream.filter(
         (value) =>
@@ -404,6 +420,33 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
       status: "ready",
       modelConfigured: false,
     });
+    expect(
+      yield* Effect.all(
+        {
+          understanding: readEnvironmentQuery(
+            registry,
+            operations.understandingAtom(environmentId, conversationId, null),
+          ),
+          memory: readEnvironmentQuery(registry, operations.memoryAtom(environmentId, null)),
+          matters: readEnvironmentQuery(registry, operations.mattersAtom(environmentId, null)),
+          references: readEnvironmentQuery(
+            registry,
+            operations.memoryReferencesAtom(
+              environmentId,
+              AliceMemoryId.make("memory"),
+              AliceRevision.make(1),
+            ),
+          ),
+        },
+        { mode: "result" },
+      ),
+    ).toEqual({
+      understanding: Result.succeed(emptyPage),
+      memory: Result.succeed(emptyPage),
+      matters: Result.succeed(emptyPage),
+      references: Result.succeed(references),
+    });
+
     const replay = conversation(2, "Replayed");
     registry.set(phase, "offline");
     yield* SubscriptionRef.set(
@@ -411,7 +454,7 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
       Option.some(rpcSession(5, false, initial, replay)),
     );
     registry.set(phase, "connected");
-    expect(yield* Queue.take(subscribeInput)).toEqual({ afterSequence: 4 });
+    expect(yield* Queue.take(subscribeInput)).toEqual({ ...includePanels, afterSequence: 4 });
     yield* states.pipe(
       Stream.filter((value) => value.afterSequence === 5),
       Stream.runHead,
@@ -423,7 +466,7 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
     registry.set(phase, "offline");
     yield* SubscriptionRef.set(supervisorSession, Option.some(rpcSession(1, true, fromRestart)));
     registry.set(phase, "connected");
-    expect(yield* Queue.take(subscribeInput)).toEqual({ afterSequence: 5 });
+    expect(yield* Queue.take(subscribeInput)).toEqual({ ...includePanels, afterSequence: 5 });
     yield* states.pipe(
       Stream.filter(
         (value) =>

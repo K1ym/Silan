@@ -52,6 +52,7 @@ import {
   createEnvironmentRpcCommand,
   followStreamInEnvironment,
   runInEnvironment,
+  withEnvironmentRpcPermissions,
 } from "../state/runtime.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "../state/session.ts";
 import { createAliceNotesOperations } from "./aliceNotes.ts";
@@ -527,6 +528,17 @@ export function createAliceOperations<R, E>(
     });
   });
 
+  const runPanelQuery = <T extends AliceUnaryRpcTag>(
+    registry: AtomRegistry.AtomRegistry,
+    id: EnvironmentId,
+    tag: T,
+    input: EnvironmentRpcInput<T>,
+  ) =>
+    runInEnvironment(
+      id,
+      requestAlice(id, tag, input).pipe(withEnvironmentRpcPermissions(runtime, registry)),
+    );
+
   const understandingSequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.understandingSequence),
   );
@@ -540,13 +552,10 @@ export function createAliceOperations<R, E>(
       get(generationAtom(id));
       get(understandingSequence(id));
       if (!get(understandingCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runInEnvironment(
-        id,
-        requestAlice(id, WS_METHODS.aliceListUnderstanding, {
-          conversationId,
-          ...(before === null ? {} : { before }),
-        }),
-      );
+      return runPanelQuery(get.registry, id, WS_METHODS.aliceListUnderstanding, {
+        conversationId,
+        ...(before === null ? {} : { before }),
+      });
     });
   });
 
@@ -559,9 +568,11 @@ export function createAliceOperations<R, E>(
       get(generationAtom(id));
       get(matterSequence(id));
       if (!get(mattersCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runInEnvironment(
+      return runPanelQuery(
+        get.registry,
         id,
-        requestAlice(id, WS_METHODS.aliceListMatters, before === null ? {} : { before }),
+        WS_METHODS.aliceListMatters,
+        before === null ? {} : { before },
       );
     });
   });
@@ -575,9 +586,11 @@ export function createAliceOperations<R, E>(
       get(generationAtom(id));
       get(memorySequence(id));
       if (!get(memoryCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runInEnvironment(
+      return runPanelQuery(
+        get.registry,
         id,
-        requestAlice(id, WS_METHODS.aliceListMemories, before === null ? {} : { before }),
+        WS_METHODS.aliceListMemories,
+        before === null ? {} : { before },
       );
     });
   });
@@ -591,10 +604,10 @@ export function createAliceOperations<R, E>(
       get(generationAtom(id));
       get(memorySequence(id));
       if (!get(memoryCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runInEnvironment(
-        id,
-        requestAlice(id, WS_METHODS.aliceInspectMemory, { memoryId, expectedRevision }),
-      );
+      return runPanelQuery(get.registry, id, WS_METHODS.aliceInspectMemory, {
+        memoryId,
+        expectedRevision,
+      });
     });
   });
 

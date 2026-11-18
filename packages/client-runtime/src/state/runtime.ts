@@ -514,6 +514,17 @@ export function runInEnvironment<A, E, R>(
   );
 }
 
+export const withEnvironmentRpcPermissions =
+  <R, ER>(
+    runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+  <A, E, Requirements>(effect: Effect.Effect<A, E, Requirements>) =>
+    Effect.provideService(effect, RpcPermissionGuard, {
+      authorize: (id, method, payload) =>
+        createCommandPermissions(runtime, method).authorize(registry, id, payload),
+    });
+
 /**
  * `Atom.makeRefreshOnSignal` subscribes to the signal, so a query that outlives its view on an
  * idle TTL still re-runs on every change. Reading the signal as a dependency instead lets the
@@ -1104,10 +1115,7 @@ export function createEnvironmentRpcCommand<
             options.execute?.(input, registry, environmentId) ?? requestGuarded(options.tag, input)
           );
         }),
-        Effect.provideService(RpcPermissionGuard, {
-          authorize: (id, method, payload) =>
-            createCommandPermissions(runtime, method).authorize(registry, id, payload),
-        }),
+        withEnvironmentRpcPermissions(runtime, registry),
         Effect.tap(
           (result) => options.onSuccess?.(target, registry, result, started) ?? Effect.void,
         ),
