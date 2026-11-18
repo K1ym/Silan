@@ -67,7 +67,11 @@ const reply =
       }),
     );
 
-it.effect("streams split UTF-8 text before the finish frame and reads trailing usage", () =>
+it.effect.each([
+  [],
+  [{ index: 0, delta: {}, finish_reason: null }],
+  [{ index: 0, delta: { content: "" }, finish_reason: null }],
+])("streams split UTF-8 text before the finish frame and reads trailing usage with %j", (choices) =>
   Effect.gen(function* () {
     const first = encoder.encode(chunk({ content: "你🙂" }));
     const chinese = first.indexOf(0xe4);
@@ -113,7 +117,7 @@ it.effect("streams split UTF-8 text before the finish frame and reads trailing u
                   controller.enqueue(
                     encoder.encode(
                       frame({
-                        choices: [],
+                        choices,
                         usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
                       }) + done,
                     ),
@@ -140,80 +144,88 @@ it.effect("streams split UTF-8 text before the finish frame and reads trailing u
   }),
 );
 
-it.effect("correlates interleaved tool call fragments and emits validated objects", () =>
-  Effect.gen(function* () {
-    const upstream = reply(
-      chunk({
-        tool_calls: [
-          {
-            index: 0,
-            id: "call-a",
-            type: "function",
-            function: { name: "search", arguments: '{"q":' },
-          },
-          {
-            index: 1,
-            id: "call-b",
-            type: "function",
-            function: { name: "read", arguments: '{"id":' },
-          },
-        ],
-      }) +
-        chunk({ tool_calls: [{ index: 1, function: { arguments: "7}" } }] }) +
-        chunk({ tool_calls: [{ index: 0, function: { arguments: '"猫"}' } }] }) +
-        chunk({}, "tool_calls") +
-        done,
-    );
-    const service = yield* driver();
-    const events = yield* service
-      .stream(request)
-      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
-    expect(events.slice(1)).toEqual([
-      {
-        type: "toolCallDelta",
-        index: 0,
-        toolCallId: "call-a",
-        toolName: "search",
-        argumentsDelta: '{"q":',
-      },
-      {
-        type: "toolCallDelta",
-        index: 1,
-        toolCallId: "call-b",
-        toolName: "read",
-        argumentsDelta: '{"id":',
-      },
-      {
-        type: "toolCallDelta",
-        index: 1,
-        toolCallId: "call-b",
-        toolName: "read",
-        argumentsDelta: "7}",
-      },
-      {
-        type: "toolCallDelta",
-        index: 0,
-        toolCallId: "call-a",
-        toolName: "search",
-        argumentsDelta: '"猫"}',
-      },
-      {
-        type: "toolCallCompleted",
-        index: 0,
-        toolCallId: "call-a",
-        toolName: "search",
-        arguments: { q: "猫" },
-      },
-      {
-        type: "toolCallCompleted",
-        index: 1,
-        toolCallId: "call-b",
-        toolName: "read",
-        arguments: { id: 7 },
-      },
-      { type: "completed", finishReason: "tool_calls" },
-    ]);
-  }),
+it.effect.each([undefined, "", null])(
+  "correlates interleaved tool calls with continuation identity %j",
+  (identity) =>
+    Effect.gen(function* () {
+      const upstream = reply(
+        chunk({
+          tool_calls: [
+            {
+              index: 1,
+              id: "call-b",
+              type: "function",
+              function: { name: "read", arguments: '{"id":' },
+            },
+            {
+              index: 0,
+              id: "call-a",
+              type: "function",
+              function: { name: "search", arguments: '{"q":' },
+            },
+          ],
+        }) +
+          chunk({
+            tool_calls: [{ index: 1, id: identity, function: { name: identity, arguments: "7}" } }],
+          }) +
+          chunk({
+            tool_calls: [
+              { index: 0, id: identity, function: { name: identity, arguments: '"猫"}' } },
+            ],
+          }) +
+          chunk({}, "tool_calls") +
+          done,
+      );
+      const service = yield* driver();
+      const events = yield* service
+        .stream(request)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(events.slice(1)).toEqual([
+        {
+          type: "toolCallDelta",
+          index: 1,
+          toolCallId: "call-b",
+          toolName: "read",
+          argumentsDelta: '{"id":',
+        },
+        {
+          type: "toolCallDelta",
+          index: 0,
+          toolCallId: "call-a",
+          toolName: "search",
+          argumentsDelta: '{"q":',
+        },
+        {
+          type: "toolCallDelta",
+          index: 1,
+          toolCallId: "call-b",
+          toolName: "read",
+          argumentsDelta: "7}",
+        },
+        {
+          type: "toolCallDelta",
+          index: 0,
+          toolCallId: "call-a",
+          toolName: "search",
+          argumentsDelta: '"猫"}',
+        },
+        {
+          type: "toolCallCompleted",
+          index: 0,
+          toolCallId: "call-a",
+          toolName: "search",
+          arguments: { q: "猫" },
+        },
+        {
+          type: "toolCallCompleted",
+          index: 1,
+          toolCallId: "call-b",
+          toolName: "read",
+          arguments: { id: 7 },
+        },
+        { type: "completed", finishReason: "tool_calls" },
+      ]);
+    }),
 );
 
 it.effect.each([
@@ -384,11 +396,27 @@ it.effect.each(["caller signal", "fiber interruption"] as const)(
   },
 );
 
+it.effect.each(["", "   "])(
+  "allows keyless endpoints without an authorization header (%j)",
+  (apiKey) =>
+    Effect.gen(function* () {
+      const service = yield* driver({ ...config, apiKey });
+      const events = yield* service.stream(request).pipe(
+        Stream.runCollect,
+        Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+          expect(new Headers(init?.headers).has("authorization")).toBe(false);
+          return reply(chunk({ content: "hello" }) + chunk({}, "stop") + done)(url, init);
+        }),
+      );
+      expect(events.at(-1)).toEqual({ type: "completed", finishReason: "stop" });
+    }),
+);
+
 it.effect.each([
   { name: "missing instance", config: null },
   { name: "disabled instance", config: { ...config, enabled: false } },
   { name: "wrong driver kind", config: { ...config, kind: "anthropic" as const } },
-  { name: "missing API key", config: { ...config, apiKey: "" } },
+
   {
     name: "unresolved secret",
     config: {

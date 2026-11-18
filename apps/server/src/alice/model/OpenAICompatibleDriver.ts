@@ -21,11 +21,11 @@ const IDLE_TIMEOUT = "60 seconds";
 
 const ToolCallDelta = Schema.Struct({
   index: NonNegativeInt,
-  id: Schema.optionalKey(TrimmedNonEmptyString),
+  id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   type: Schema.optionalKey(Schema.Literal("function")),
   function: Schema.optionalKey(
     Schema.Struct({
-      name: Schema.optionalKey(TrimmedNonEmptyString),
+      name: Schema.optionalKey(Schema.NullOr(Schema.String)),
       arguments: Schema.optionalKey(Schema.String),
     }),
   ),
@@ -106,14 +106,24 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
 
     const choice = chunk.choices[0];
     if (choice === undefined) return events;
-    if (finishReason !== undefined) return yield* new AliceModelError({ reason: "protocolError" });
+    if (finishReason !== undefined) {
+      if (
+        choice.finish_reason != null ||
+        choice.delta?.content ||
+        choice.delta?.tool_calls?.length
+      ) {
+        return yield* new AliceModelError({ reason: "protocolError" });
+      }
+      return events;
+    }
     finishReason = choice.finish_reason ?? undefined;
 
     const text = choice.delta?.content;
     if (text) events.push({ type: "textDelta", text });
     for (const delta of choice.delta?.tool_calls ?? []) {
-      const { index, id } = delta;
-      const name = delta.function?.name;
+      const { index } = delta;
+      const id = delta.id?.trim() || undefined;
+      const name = delta.function?.name?.trim() || undefined;
       let call = calls.get(index);
       if (call === undefined) {
         if (id === undefined || name === undefined || callIds.has(id)) {
@@ -145,7 +155,7 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
   const finish = Effect.gen(function* () {
     // A JSON object prefix can still be followed by more bytes before the stream terminates.
     const events: AliceModelStreamEvent[] = [];
-    for (const [index, call] of calls) {
+    for (const [index, call] of [...calls].sort(([a], [b]) => a - b)) {
       const args = decodeArguments(call.fragments.join(""));
       if (Result.isFailure(args)) {
         return yield* new AliceModelError({ reason: "invalidToolCallArguments", toolIndex: index });
@@ -232,7 +242,10 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
     `${connection.baseUrl.replace(/\/+$/, "")}/chat/completions`,
   ).pipe(
     HttpClientRequest.accept("text/event-stream"),
-    HttpClientRequest.bearerToken(connection.apiKey),
+    (request) =>
+      connection.apiKey.trim() === ""
+        ? request
+        : HttpClientRequest.bearerToken(request, connection.apiKey),
     HttpClientRequest.bodyJsonUnsafe({
       model: input.selection.model,
       messages: input.messages.map(toChatMessage),

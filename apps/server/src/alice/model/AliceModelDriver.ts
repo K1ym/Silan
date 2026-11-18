@@ -45,7 +45,7 @@ const make = Effect.gen(function* () {
     const apiKey = yield* requireSettingsSecret(secrets, generator.apiKey).pipe(
       Effect.mapError(() => new AliceModelError({ reason: "unconfigured" })),
     );
-    if (apiKey.trim() === "" || apiKey === SECRET_REDACTED) {
+    if (apiKey === SECRET_REDACTED) {
       return yield* new AliceModelError({ reason: "unconfigured" });
     }
     return { baseUrl: generator.baseUrl, apiKey };
