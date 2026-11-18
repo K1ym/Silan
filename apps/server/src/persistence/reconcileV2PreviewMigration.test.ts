@@ -89,6 +89,7 @@ describe("V2 preview upgrade", () => {
         [107, "AliceRunTruncation"],
         [108, "AliceLiveText"],
         [109, "AliceRunModelBinding"],
+        [110, "AliceInferencePolicy"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -221,6 +222,7 @@ describe("V2 preview upgrade", () => {
         [107, "AliceRunTruncation"],
         [108, "AliceLiveText"],
         [109, "AliceRunModelBinding"],
+        [110, "AliceInferencePolicy"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -239,3 +241,85 @@ describe("V2 preview upgrade", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });
+
+it.effect(
+  "preserves client matter adoptions while removing legacy model activations from recall",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 109 });
+      yield* sql`INSERT INTO alice_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
+      yield* sql`
+      INSERT INTO alice_conversations (
+        environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+        revision, message_count, created_sequence, created_at, updated_at
+      ) VALUES ('env', 'chat', 'owner', 'owner', 'active', 1, 0, 1, 'now', 'now')
+    `;
+      yield* sql`
+      INSERT INTO alice_experiences VALUES ('env', 'owner', 'experience', 1, 'chat', 'message', 1, 'owner', 'now', 'now', 'Source')
+    `;
+      yield* sql`
+      INSERT INTO alice_matters (
+        position, environment_id, owner_scope, matter_id, author_principal_id, revision,
+        title, summary, origin, status, experience_id, experience_revision, created_at, updated_at
+      ) VALUES
+        (1, 'env', 'owner', 'client', 'alice', 2, 'Client', 'Client adoption', 'aliceInferred', 'active', 'experience', 1, 'now', 'now'),
+        (2, 'env', 'owner', 'model', 'alice', 2, 'Model', 'Model activation', 'aliceInferred', 'active', 'experience', 1, 'now', 'now'),
+        (3, 'env', 'owner', 'reopened', 'alice', 3, 'Reopened', 'Skipped adoption', 'aliceInferred', 'active', 'experience', 1, 'now', 'now')
+    `;
+      for (const [matter, actions] of [
+        [
+          "client",
+          [
+            ["new-client", "candidate"],
+            ["client-confirm", "active"],
+          ],
+        ],
+        [
+          "model",
+          [
+            ["new-model", "candidate"],
+            ["alice:old-run:1:0:0", "active"],
+          ],
+        ],
+        [
+          "reopened",
+          [
+            ["new-lead", "candidate"],
+            ["abandon", "abandoned"],
+            ["reopen", "active"],
+          ],
+        ],
+      ] as const) {
+        for (const [index, [command, status]] of actions.entries()) {
+          const receipt = JSON.stringify({ matter: { id: matter, revision: index + 1, status } });
+          yield* sql`
+          INSERT INTO alice_command_receipts VALUES ('env', 'owner', 'owner', ${command}, 'mutateMatter', 'digest', ${receipt})
+        `;
+        }
+      }
+      yield* sql`
+      INSERT INTO alice_matter_fts (rowid, tokens)
+      SELECT position, title FROM alice_matters
+    `;
+      yield* sql`
+      INSERT INTO alice_matter_recall_links SELECT environment_id, owner_scope, matter_id FROM alice_matters
+    `;
+      assert.deepEqual(yield* runMigrations(), [[110, "AliceInferencePolicy"]]);
+      assert.deepEqual(
+        yield* sql`SELECT matter_id, adopted, revision, status FROM alice_matters ORDER BY position`,
+        [
+          { matter_id: "client", adopted: 1, revision: 2, status: "active" },
+          { matter_id: "model", adopted: 0, revision: 3, status: "candidate" },
+          { matter_id: "reopened", adopted: 0, revision: 4, status: "candidate" },
+        ],
+      );
+      assert.deepEqual(yield* sql`SELECT rowid FROM alice_matter_fts`, [{ rowid: 1 }]);
+      assert.deepEqual(yield* sql`SELECT matter_id FROM alice_matter_recall_links`, [
+        { matter_id: "client" },
+      ]);
+      assert.deepEqual(yield* sql`SELECT scope_context_epoch FROM alice_scope_states`, [
+        { scope_context_epoch: 4 },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);

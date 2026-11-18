@@ -35,6 +35,7 @@ import {
   type AliceAppendUserMessageResult,
   AliceModelError,
   type AliceModelRequest,
+  type AliceModelToolCall,
   type AliceModelStreamEvent,
   AliceListConversationsInput,
   AliceListMessagesInput,
@@ -161,6 +162,7 @@ const generatingInput = {
 };
 const registerOwner = Effect.fn("AliceTest.registerOwner")(function* (
   caller: AuthenticatedSession = owner,
+  hours = 1,
 ) {
   const sessions = yield* AuthSessions.AuthSessionRepository;
   const issuedAt = yield* DateTime.now;
@@ -168,7 +170,7 @@ const registerOwner = Effect.fn("AliceTest.registerOwner")(function* (
     ...caller,
     scopes: [...caller.scopes],
     issuedAt,
-    expiresAt: DateTime.add(issuedAt, { hours: 1 }),
+    expiresAt: DateTime.add(issuedAt, { hours }),
     client: {
       label: null,
       ipAddress: null,
@@ -545,7 +547,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 109);
+      assert.equal(BUILD_MIGRATION_HEAD, 110);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -674,8 +676,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 109,
-        name: "AliceRunModelBinding",
+        id: 110,
+        name: "AliceInferencePolicy",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -1976,6 +1978,8 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
       text: original,
     });
     assert.deepEqual(yield* memory.retrieve(scope, "Harbor lanterns"), []);
+    assert.notInclude(JSON.stringify(requests[1]?.messages), candidate.id);
+    assert.notInclude(JSON.stringify(requests[1]?.messages), original);
     const [marker, event] = yield* service
       .subscribe(otherOwner, {
         afterSequence: 1,
@@ -3236,6 +3240,236 @@ it.effect("recalls active owner context across conversations without a lexical m
     assert.notInclude(context, "Local context only");
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
+
+const toolReply = (toolName: string, args: AliceModelToolCall["arguments"]) =>
+  Stream.fromIterable<AliceModelStreamEvent>([
+    started,
+    { type: "toolCallCompleted", index: 0, toolCallId: toolName, toolName, arguments: args },
+    { type: "completed", finishReason: "tool_calls" },
+  ]);
+
+it.effect.each(["listUnderstanding", "listMatters", "confirm", "reopen"] as const)(
+  "keeps unadopted suggestions private through %s",
+  (operation) => {
+    const requests: AliceModelRequest[] = [];
+    let args: AliceModelToolCall["arguments"] = {};
+    const driver = makeAliceLayer((request) => {
+      requests.push(request);
+      if (request.messages.some(({ role }) => role === "tool")) return reply("Done.");
+      return operation.startsWith("list")
+        ? toolReply(operation, {})
+        : toolReply("changeMatter", args);
+    });
+    return Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* registerOwner();
+      const { conversation, message } = yield* service.createConversation(owner, createInput);
+      assert.ok(message);
+      const { understanding } = yield* service.mutateUnderstanding(owner, {
+        conversationId: conversation.id,
+        commandId: CommandId.make("private-understanding"),
+        change: {
+          action: "record",
+          sourceMessageId: message.id,
+          scope: "owner",
+          origin: "aliceInferred",
+          text: "Private cedar inference",
+        },
+      });
+      const { matter } = yield* service.mutateMatter(owner, {
+        conversationId: conversation.id,
+        commandId: CommandId.make("private-matter"),
+        change: {
+          action: "create",
+          origin: "aliceInferred",
+          title: "Private cedar matter",
+          summary: "Private lead",
+          sourceMessageId: message.id,
+        },
+      });
+      const quote = "Handle the private cedar suggestion.";
+      const target = { matterId: matter.id, expectedRevision: matter.revision };
+      if (operation === "reopen") {
+        const abandoned = yield* service.mutateMatter(owner, {
+          commandId: CommandId.make("abandon-candidate"),
+          change: { ...target, action: "abandon" },
+        });
+        const rejected = yield* Effect.result(
+          service.mutateMatter(owner, {
+            commandId: CommandId.make("reopen-candidate"),
+            change: { ...target, expectedRevision: abandoned.matter.revision, action: "reopen" },
+          }),
+        );
+        assert.equal(rejected._tag, "Failure");
+        return;
+      }
+      args = { ...target, action: operation, quote };
+      yield* service.appendUserMessage(owner, {
+        ...appendInput,
+        conversationId: conversation.id,
+        content: quote,
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      const result = requests[1]?.messages.find(({ role }) => role === "tool")?.content;
+      assert.isString(result);
+      assert.notInclude(result, understanding.id);
+      assert.notInclude(result, matter.id);
+      assert.notInclude(result, "Private cedar");
+      if (operation === "confirm") {
+        assert.include(result, "invalidArguments");
+        assert.equal((yield* service.listMatters(owner, {})).entries[0]?.status, "candidate");
+      }
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
+);
+
+it.effect(
+  "learns working defaults across conversations, expires them and suppresses older evidence",
+  () => {
+    const requests: AliceModelRequest[] = [];
+    let proposal: AliceModelToolCall["arguments"] | undefined;
+    const driver = makeAliceLayer((request) => {
+      requests.push(request);
+      if (proposal && !request.messages.some(({ role }) => role === "tool")) {
+        return toolReply("proposeWorkingRule", proposal);
+      }
+      return reply("Here is the draft.");
+    });
+    return Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* registerOwner(owner, 24 * 100);
+      const key = "statusDraft.format";
+      let next = 0;
+      const work = Effect.fn("AliceTest.work")(function* (
+        quote: string,
+        value?: string,
+        origin: "aliceInferred" | "userStated" = "aliceInferred",
+      ) {
+        const id = ++next;
+        const { conversation, message } = yield* service.createConversation(owner, {
+          commandId: CommandId.make(`rule-conversation-${id}`),
+          initialMessage: { content: quote },
+        });
+        assert.ok(message);
+        proposal = value
+          ? {
+              ruleKey: key,
+              ruleValue: value,
+              sourceMessageId: message.id,
+              quote,
+              origin,
+            }
+          : undefined;
+        const first = requests.length;
+        const appended = yield* service.appendUserMessage(owner, {
+          commandId: CommandId.make(`rule-generation-${id}`),
+          conversationId: conversation.id,
+          expectedRevision: conversation.revision,
+          content: origin === "userStated" ? quote : "Draft a status update.",
+          runRequest: { materials: [] },
+        });
+        if (proposal && origin === "userStated")
+          proposal = { ...proposal, sourceMessageId: appended.message.id };
+        yield* runtime.drain("foreground");
+        yield* runtime.drain("summary");
+        return { conversation, context: requests[first]?.messages[1]?.content ?? "" };
+      });
+      const a = yield* work("Use bullets for the deployment update.", "bullets");
+      const panel = () => service.listUnderstanding(owner, { conversationId: a.conversation.id });
+      assert.equal(
+        (yield* panel()).entries.find(({ understanding }) => understanding.scope === "conversation")
+          ?.understanding.status,
+        "active",
+      );
+      assert.notInclude((yield* work("Write a new status draft.")).context, "workingDefaults");
+      yield* work("Use bullets for the deployment update.", "bullets");
+      assert.notInclude((yield* work("Draft another update.")).context, "workingDefaults");
+      yield* work("The migration update should be a bulleted list.", "bullets");
+      yield* work("Only this time, use paragraphs for the update.", "paragraphs");
+      assert.include(
+        (yield* work("Write a fresh progress update.")).context,
+        '"workingDefaults":[{"artifact":"statusDraft","dimension":"format","value":"bullets","basis":"inferred"}]',
+      );
+      yield* TestClock.adjust("30 days");
+      assert.notInclude((yield* work("Write another progress update.")).context, "workingDefaults");
+      yield* work("Give the launch update in bullets.", "bullets");
+      yield* work("Make bullets for the rollout update.", "bullets");
+      const promoted = (yield* panel()).entries.find(
+        ({ understanding }) => understanding.scope === "owner" && understanding.status === "active",
+      )?.understanding;
+      assert.ok(promoted);
+      yield* service.mutateUnderstanding(owner, {
+        conversationId: a.conversation.id,
+        commandId: CommandId.make("retract-policy"),
+        change: {
+          action: "retract",
+          understandingId: promoted.id,
+          expectedRevision: promoted.revision,
+        },
+      });
+      yield* work("Bullets suit this infrastructure update.", "bullets");
+      assert.notInclude(
+        (yield* work("Prepare an unrelated progress update.")).context,
+        "workingDefaults",
+      );
+      yield* work("The incident report should use bullets.", "bullets");
+      const replacement = (yield* panel()).entries.find(
+        ({ understanding }) => understanding.scope === "owner" && understanding.status === "active",
+      )?.understanding;
+      assert.ok(replacement);
+      const blocked = yield* service.mutateUnderstanding(owner, {
+        conversationId: a.conversation.id,
+        commandId: CommandId.make("block-policy"),
+        change: {
+          action: "block",
+          understandingId: replacement.id,
+          expectedRevision: replacement.revision,
+        },
+      });
+      assert.isAbove(blocked.scopeContextEpoch, 0);
+      yield* work("Organize the next update as bullet points.", "bullets");
+      yield* work("Use a list for the upgrade report.", "bullets");
+      assert.notInclude(
+        (yield* work("Use bullets for this status update.")).context,
+        "workingDefaults",
+      );
+      assert.equal(
+        (yield* panel()).entries.find(({ blocked }) => blocked)?.understanding.id,
+        replacement.id,
+      );
+      yield* service.mutateUnderstanding(owner, {
+        conversationId: a.conversation.id,
+        commandId: CommandId.make("unblock-policy"),
+        change: {
+          action: "unblock",
+          understandingId: blocked.understanding.id,
+          expectedRevision: blocked.understanding.revision,
+        },
+      });
+      yield* work("Use bullet points for the report on the outage.", "bullets");
+      assert.notInclude((yield* work("Draft today's update.")).context, "workingDefaults");
+      yield* work("Use a bulleted list in the final release report.", "bullets");
+      const previous = (yield* panel()).entries.find(
+        ({ understanding }) => understanding.scope === "owner" && understanding.status === "active",
+      )?.understanding;
+      assert.ok(previous);
+      yield* work("From now on, write status updates in paragraphs.", "paragraphs", "userStated");
+      const written = (yield* panel()).entries.map(({ understanding }) => understanding);
+      const stated = written.find((entry) => entry.scope === "owner" && entry.status === "active");
+      assert.equal(stated?.origin, "userStated");
+      assert.isUndefined(stated?.expiresAt);
+      assert.equal(written.find(({ id }) => id === previous.id)?.supersededBy, stated?.id);
+      yield* TestClock.adjust("31 days");
+      assert.include(
+        (yield* work("Write a status update for the release.")).context,
+        '"workingDefaults":[{"artifact":"statusDraft","dimension":"format","value":"paragraphs","basis":"stated"}]',
+      );
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
+);
 
 const isNoteMutation = Schema.is(AliceMutateNotesInput);
 const decodeNoteMutation = Schema.decodeUnknownSync(AliceMutateNotesInput);

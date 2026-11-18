@@ -34,7 +34,12 @@ import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
-import { AliceOutbox, type AliceChannel, type AliceJob } from "../foundation/AliceOutbox.ts";
+import {
+  AliceOutbox,
+  WORKING_RULE_JOB_PREFIX,
+  type AliceChannel,
+  type AliceJob,
+} from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
 import { AliceStore } from "../foundation/AliceStore.ts";
 import { AliceModelDriver, type AliceModelBinding } from "../model/AliceModelDriver.ts";
@@ -185,9 +190,17 @@ const make = Effect.gen(function* () {
       after: checkpoint?.through ?? 0,
       before: runInput.ordinal,
       limit: RECENT_TURN_LIMIT,
+      minEpoch: yield* understanding.inferenceEpoch(run),
     });
     const materials = (yield* runs.materials(run.id)).map(materialMetadata);
-    return { epoch, checkpoint, recent, materials, input: runInput.input };
+    return {
+      epoch,
+      checkpoint,
+      recent,
+      materials,
+      input: runInput.input,
+      inputMessageId: run.inputMessageId,
+    };
   });
 
   const foreground = Effect.fn("AliceRuntime.foreground")(function* (
@@ -216,11 +229,12 @@ const make = Effect.gen(function* () {
         activeMatters,
         ownerUnderstanding,
         ownerMatters,
+        workingDefaults,
         sequence,
       } = yield* outbox.transaction(
         Effect.gen(function* () {
           const owner = yield* fenceRunning(job, initial);
-          const currentEpoch = yield* store.readEpoch(owner);
+          const currentEpoch = yield* understanding.expireRules(owner);
           if (
             epoch !== currentEpoch &&
             !(yield* runs.advanceContextEpoch(initial, job.lease, currentEpoch))
@@ -246,6 +260,7 @@ const make = Effect.gen(function* () {
               OWNER_CONTEXT_CANDIDATE_LIMIT,
             ),
             ownerMatters: yield* matters.activeForContext(initial, OWNER_CONTEXT_CANDIDATE_LIMIT),
+            workingDefaults: yield* understanding.workingDefaults(initial),
             recalled: yield* memoryIndex.retrieve(recallScope, contextBasis.input),
             recalledMemories: yield* memory.retrieve(recallScope, contextBasis.input),
             sequence: yield* runs.position(initial),
@@ -277,6 +292,7 @@ const make = Effect.gen(function* () {
         matters: activeMatters,
         ownerUnderstanding,
         ownerMatters,
+        workingDefaults,
         tools: ALICE_TOOLS,
         exchange,
         ...(binding.contextWindowTokens === undefined
@@ -350,7 +366,7 @@ const make = Effect.gen(function* () {
         const commandId = CommandId.make(
           `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
         );
-        const { response, activity } = yield* executeAliceTool(call, {
+        const { response, activity, redactCall } = yield* executeAliceTool(call, {
           userEvidence: { id: run.inputMessageId, text: contextBasis.input },
           listUnderstanding: (before) =>
             outbox
@@ -377,7 +393,7 @@ const make = Effect.gen(function* () {
               .transaction(
                 Effect.gen(function* () {
                   const owner = yield* control.fenceRunning(job, run);
-                  return yield* matters.list(owner, before === undefined ? {} : { before }, 4);
+                  return yield* matters.list(owner, before === undefined ? {} : { before }, true);
                 }),
               )
               .pipe(Effect.catchTags({ SqlError: Effect.die })),
@@ -418,6 +434,18 @@ const make = Effect.gen(function* () {
                 ),
               ),
         });
+        const echoedCall = redactCall ? { ...call, arguments: {} } : call;
+        if (redactCall) {
+          const assistantIndex = exchange.findLastIndex(({ role }) => role === "assistant");
+          const assistant = exchange[assistantIndex];
+          if (assistant?.role === "assistant" && assistant.toolCalls) {
+            exchange[assistantIndex] = {
+              role: "assistant",
+              content: null,
+              toolCalls: assistant.toolCalls.map((entry) => (entry === call ? echoedCall : entry)),
+            };
+          }
+        }
         if (activity) {
           yield* outbox
             .transaction(runs.recordActivity(run.id, job.lease, activity))
@@ -431,7 +459,7 @@ const make = Effect.gen(function* () {
           partialReply = visibleText;
           exchangeEpoch = nextEpoch;
           exchange.length = 0;
-          exchange.push({ role: "assistant", content: null, toolCalls: [call] }, response);
+          exchange.push({ role: "assistant", content: null, toolCalls: [echoedCall] }, response);
           break;
         }
         exchange.push(response);
@@ -445,21 +473,24 @@ const make = Effect.gen(function* () {
     binding: AliceModelBinding,
   ) {
     const signal = yield* control.signal(run.id);
-    const { plan, epoch } = yield* outbox.transaction(
+    const { plan, epoch, minEpoch } = yield* outbox.transaction(
       Effect.gen(function* () {
         const owner = yield* fence(job, run);
-        const epoch = yield* store.readEpoch(owner);
+        const epoch = yield* understanding.expireRules(owner);
         const runInput = yield* store.readRunInput(run, run.inputMessageId);
         if (!runInput) return yield* Effect.fail("accessChanged" as const);
         const checkpoint = yield* runs.checkpoint(run, epoch);
+        const minEpoch = yield* understanding.inferenceEpoch(run);
         const candidates = yield* store.recentContextTurns(run, {
           after: checkpoint?.through ?? 0,
           before: runInput.ordinal,
           limit: SUMMARY_SOURCE_LIMIT,
           forSummary: true,
+          minEpoch,
         });
         return {
           epoch,
+          minEpoch,
           plan: planAliceSummary(
             checkpoint,
             candidates,
@@ -467,6 +498,12 @@ const make = Effect.gen(function* () {
             prompts.compaction,
             yield* matters.forContext(run, runInput.input, checkpoint?.matters),
             binding.maxOutputTokens,
+            yield* understanding.policyEvidenceMessages(run, [
+              ...candidates.map(({ messageId }) => messageId),
+              ...(checkpoint?.anchors.flatMap(({ sources }) =>
+                sources.map(({ messageId }) => messageId),
+              ) ?? []),
+            ]),
           ),
         };
       }),
@@ -502,12 +539,20 @@ const make = Effect.gen(function* () {
     if (!anchors) return;
     yield* outbox.transaction(
       Effect.gen(function* () {
-        yield* fence(job, run);
-        yield* store.saveContextCheckpoint(run, epoch, plan.previous, plan.sources, {
-          through: plan.through,
-          anchors,
-          matters: plan.matterAnchors,
-        });
+        const owner = yield* fence(job, run);
+        if ((yield* understanding.expireRules(owner)) !== epoch) return;
+        yield* store.saveContextCheckpoint(
+          run,
+          epoch,
+          plan.previous,
+          plan.sources,
+          {
+            through: plan.through,
+            anchors,
+            matters: plan.matterAnchors,
+          },
+          minEpoch,
+        );
       }),
     );
   });
@@ -585,6 +630,10 @@ const make = Effect.gen(function* () {
         if (channel === "summary") {
           const next = yield* claim(channel);
           if (!next) return false;
+          if (next.job.key.startsWith(WORKING_RULE_JOB_PREFIX)) {
+            yield* service.mergeRunWorkingRule(next.job, next.run);
+            return true;
+          }
           yield* restore(
             model.binding.pipe(
               Effect.flatMap((binding) => Effect.scoped(summarize(next.job, next.run, binding))),

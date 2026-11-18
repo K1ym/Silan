@@ -23,9 +23,9 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     input: "x".repeat(length),
     text: "reply",
   });
-  const older = turn(1, 2_300);
-  const recent = turn(2, 340);
-  const window = 2_600;
+  const older = turn(1, 2_400);
+  const recent = turn(2, 240);
+  const window = 3_700;
   const first = compileAliceContext({
     input: "What did we decide?",
     materials: [],
@@ -40,6 +40,21 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   expect(first?.messages[1]?.content).not.toContain("continuingPartialReply");
   expect(first?.estimatedInput).toBeGreaterThan(aliceBaseBudget(window) * 0.75);
   const summary = planAliceSummary(undefined, [older]);
+  const policyEvidence = planAliceSummary(
+    undefined,
+    [older],
+    window,
+    undefined,
+    [],
+    undefined,
+    new Set([older.messageId]),
+  );
+  expect(
+    policyEvidence?.anchors(
+      '{"anchors":[{"kind":"decision","text":"Use bullets","messageIds":["1"]}]}',
+    ),
+  ).toEqual([]);
+
   const anchors = summary?.anchors(
     '{"anchors":[{"kind":"decision","text":"Use the main hall","messageIds":["1"]}]}',
   );

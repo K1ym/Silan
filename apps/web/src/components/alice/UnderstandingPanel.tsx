@@ -7,7 +7,11 @@ import type {
   AliceUnderstanding,
   AliceUnderstandingScope,
 } from "@t3tools/contracts/alice/domain";
-import type { AliceUnderstandingChange } from "@t3tools/contracts/alice/protocol";
+import { workingRuleParts } from "@t3tools/contracts/alice/domain";
+import type {
+  AliceUnderstandingChange,
+  AliceListUnderstandingResult,
+} from "@t3tools/contracts/alice/protocol";
 import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
 
@@ -126,6 +130,46 @@ function UnderstandingEntries({
       label: message.content.length > 90 ? message.content.slice(0, 90) + "…" : message.content,
     }));
 
+  const artifacts = {
+    reply: gt("Reply"),
+    document: gt("Document"),
+    statusDraft: gt("Status draft"),
+    code: gt("Code"),
+  };
+  const dimensions = { format: gt("Format"), length: gt("Length"), language: gt("Language") };
+  const values = {
+    bullets: gt("Bullets"),
+    paragraphs: gt("Paragraphs"),
+    table: gt("Table"),
+    brief: gt("Brief"),
+    standard: gt("Standard"),
+    detailed: gt("Detailed"),
+    zh: gt("Chinese"),
+    en: gt("English"),
+    match: gt("Match the conversation"),
+  };
+  const sections: {
+    key: string;
+    title: string | null;
+    entries: AliceListUnderstandingResult["entries"][number][];
+  }[] = [
+    { key: "working", title: gt("Working defaults"), entries: [] },
+    { key: "review", title: gt("Needs your review"), entries: [] },
+    { key: "blocked", title: gt("Blocked inferences"), entries: [] },
+    { key: "understanding", title: null, entries: [] },
+  ];
+  const [working, review, blocked, understanding] = sections;
+  for (const entry of query.data?.entries ?? []) {
+    const entrySection = entry.blocked
+      ? blocked
+      : entry.understanding.ruleKey
+        ? working
+        : entry.understanding.status === "candidate"
+          ? review
+          : understanding;
+    entrySection?.entries.push(entry);
+  }
+
   return (
     <ScrollArea className="min-h-0 flex-1">
       <div className="space-y-4 px-4 pb-4">
@@ -239,62 +283,148 @@ function UnderstandingEntries({
             <T>No understandings on this page.</T>
           </p>
         ) : null}
-        <ul className="space-y-3">
-          {query.data?.entries.map(({ understanding, experience }) => {
-            const { id, revision, text, scope, origin, status } = understanding;
-            const target = { understandingId: id, expectedRevision: revision };
-            return (
-              <li key={id} className="space-y-2 rounded-lg border border-border p-3 text-sm">
-                <p className="wrap-break-word whitespace-pre-wrap">{text}</p>
-                <p className="text-xs text-muted-foreground">
-                  {scopes[scope]} · {origins[origin]} · {statuses[status]}
-                </p>
-                <details className="text-xs text-muted-foreground">
-                  <summary className="cursor-pointer">
-                    <T>Source message</T>
-                  </summary>
-                  <blockquote className="mt-1 wrap-break-word whitespace-pre-wrap">
-                    {experience.excerpt}
-                  </blockquote>
-                  <time dateTime={experience.occurredAt}>
-                    {formatDayAwareTimestamp(experience.occurredAt, timestampFormat)}
-                  </time>
-                </details>
-                {canEdit &&
-                (status === "active" || status === "candidate" || status === "paused") ? (
-                  <div className="flex flex-wrap gap-1">
-                    {status === "candidate" ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={submitting || draft !== null}
-                        onClick={() => void submit({ action: "revise", confirm: true, ...target })}
+        {sections.map(({ key, title, entries }) =>
+          entries.length ? (
+            <section key={key} className="space-y-2">
+              {title ? <h3 className="text-sm font-medium">{title}</h3> : null}
+              <ul className="space-y-2">
+                {entries.map(
+                  ({ understanding, experience, supportingExperience, blocked, expired }) => {
+                    const {
+                      id,
+                      revision,
+                      text,
+                      scope,
+                      origin,
+                      status,
+                      confirmed,
+                      expiresAt,
+                      ruleKey,
+                      ruleValue,
+                    } = understanding;
+                    const target = { understandingId: id, expectedRevision: revision };
+                    const rule = ruleKey && ruleValue ? workingRuleParts(ruleKey) : undefined;
+                    const actionsDisabled = submitting || draft !== null;
+                    const canCorrect = status !== "superseded" && status !== "retracted";
+                    const canAdopt =
+                      status === "candidate" ||
+                      (rule &&
+                        status === "active" &&
+                        !confirmed &&
+                        origin === "aliceInferred" &&
+                        !expired);
+                    return (
+                      <li
+                        key={id}
+                        className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
                       >
-                        <T>Confirm</T>
-                      </Button>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={submitting || draft !== null || sources.length === 0}
-                      onClick={() => edit(understanding)}
-                    >
-                      <T>Revise</T>
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={submitting || draft !== null}
-                      onClick={() => void submit({ action: "retract", ...target })}
-                    >
-                      <T>Retract</T>
-                    </Button>
-                  </div>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+                        <p className="wrap-break-word whitespace-pre-wrap">
+                          {rule && ruleValue ? (
+                            <>
+                              {artifacts[rule.artifact]} · {dimensions[rule.dimension]} ·{" "}
+                              {values[ruleValue]}
+                            </>
+                          ) : (
+                            text
+                          )}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {scopes[scope]} · {confirmed ? gt("Adopted by you") : origins[origin]} ·{" "}
+                          {blocked ? gt("Blocked") : expired ? gt("Expired") : statuses[status]}
+                        </p>
+                        {expiresAt && !expired && status === "active" && !blocked ? (
+                          <p className="text-xs text-muted-foreground">
+                            <T>Expires</T>{" "}
+                            <time dateTime={expiresAt}>
+                              {formatDayAwareTimestamp(expiresAt, timestampFormat)}
+                            </time>
+                          </p>
+                        ) : null}
+                        <details className="text-xs text-muted-foreground">
+                          <summary className="cursor-pointer">
+                            <T>Source message</T>
+                          </summary>
+                          {(supportingExperience
+                            ? [experience, supportingExperience]
+                            : [experience]
+                          ).map((source) => (
+                            <div key={source.id} className="mt-1">
+                              <blockquote className="wrap-break-word whitespace-pre-wrap">
+                                {source.excerpt}
+                              </blockquote>
+                              <time dateTime={source.occurredAt}>
+                                {formatDayAwareTimestamp(source.occurredAt, timestampFormat)}
+                              </time>
+                            </div>
+                          ))}
+                        </details>
+                        {canEdit && (canCorrect || blocked) ? (
+                          <div className="flex flex-wrap gap-1">
+                            {blocked ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={actionsDisabled}
+                                onClick={() => void submit({ action: "unblock", ...target })}
+                              >
+                                <T>Unblock</T>
+                              </Button>
+                            ) : (
+                              <>
+                                {canAdopt ? (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={actionsDisabled}
+                                    onClick={() =>
+                                      void submit({ action: "revise", confirm: true, ...target })
+                                    }
+                                  >
+                                    <T>Adopt</T>
+                                  </Button>
+                                ) : null}
+                                {!rule && status !== "candidate" ? (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={actionsDisabled || sources.length === 0}
+                                    onClick={() => edit(understanding)}
+                                  >
+                                    <T>Revise</T>
+                                  </Button>
+                                ) : null}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={actionsDisabled}
+                                  onClick={() => void submit({ action: "retract", ...target })}
+                                >
+                                  <T>Retract</T>
+                                </Button>
+                                {rule ||
+                                understanding.inferenceCategory ||
+                                status === "candidate" ? (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={actionsDisabled}
+                                    onClick={() => void submit({ action: "block", ...target })}
+                                  >
+                                    <T>Don’t infer this</T>
+                                  </Button>
+                                ) : null}
+                              </>
+                            )}
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  },
+                )}
+              </ul>
+            </section>
+          ) : null,
+        )}
         {before !== null || query.data?.nextCursor ? (
           <div className="flex justify-between gap-2">
             {before !== null ? (

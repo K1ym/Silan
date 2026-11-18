@@ -6,6 +6,8 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 
+export const WORKING_RULE_JOB_PREFIX = "working-rule:";
+
 export type AliceChannel = "foreground" | "summary";
 
 export interface AliceJob {
@@ -93,8 +95,9 @@ const make = Effect.gen(function* () {
 
   const recover = Effect.fn("AliceOutbox.recover")(function* () {
     yield* sql`
-      DELETE FROM alice_outbox WHERE channel = 'summary'
-        OR run_id NOT IN (SELECT run_id FROM alice_runs WHERE status = 'queued')
+      DELETE FROM alice_outbox
+      WHERE (channel = 'summary' AND job_key NOT LIKE ${WORKING_RULE_JOB_PREFIX + "%"})
+        OR (channel = 'foreground' AND run_id NOT IN (SELECT run_id FROM alice_runs WHERE status = 'queued'))
     `;
     yield* sql`UPDATE alice_outbox SET lease = NULL WHERE lease IS NOT NULL`;
     yield* sql`

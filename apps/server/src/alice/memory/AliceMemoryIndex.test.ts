@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts/alice/domain";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as AliceMemoryIndex from "./AliceMemoryIndex.ts";
@@ -25,6 +26,8 @@ const scope = {
 it.effect("matches literal word segments and ranks only visible active documents", () =>
   Effect.gen(function* () {
     const index = yield* AliceMemoryIndex.AliceMemoryIndex;
+    const sql = yield* SqlClient.SqlClient;
+    const now = "2026-01-01T00:00:00.000Z";
     const add = (
       position: number,
       text: string,
@@ -32,23 +35,48 @@ it.effect("matches literal word segments and ranks only visible active documents
       applicable: AliceUnderstandingScope = "owner",
       status: AliceUnderstanding["status"] = "active",
     ) =>
-      index.add(position, {
-        ...visibility,
-        id: AliceUnderstandingId.make(String(position)),
-        revision: AliceRevision.make(1),
-        authorPrincipalId: AlicePrincipalId.make("owner"),
-        text,
-        scope: applicable,
-        origin: "userStated",
-        status,
-        confirmed: false,
-        supersededBy: null,
-        source: {
-          experienceId: AliceExperienceId.make("source"),
-          experienceRevision: AliceRevision.make(1),
-        },
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
+      Effect.gen(function* () {
+        const { environmentId, ownerScope, conversationId } = visibility;
+        const sourceId = `source-${conversationId}`;
+        yield* sql`
+        INSERT OR IGNORE INTO alice_scope_states VALUES (${environmentId}, ${ownerScope}, 'owner', 0, 0, ${now}, ${now})
+      `;
+        yield* sql`
+        INSERT OR IGNORE INTO alice_conversations (
+          environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+          revision, message_count, created_sequence, created_at, updated_at
+        ) VALUES (${environmentId}, ${conversationId}, ${ownerScope}, 'owner', 'active', 1, 0, 1, ${now}, ${now})
+      `;
+        yield* sql`
+        INSERT OR IGNORE INTO alice_experiences VALUES (
+          ${environmentId}, ${ownerScope}, ${sourceId}, 1, ${conversationId}, 'message', 1, 'owner', ${now}, ${now}, 'Source'
+        )
+      `;
+        yield* sql`
+        INSERT INTO alice_understandings (
+          position, environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
+          revision, text, scope, origin, status, confirmed, experience_id, experience_revision, created_at, updated_at
+        ) VALUES (${position}, ${environmentId}, ${ownerScope}, ${String(position)}, ${conversationId}, 'owner',
+          1, ${text}, ${applicable}, 'userStated', ${status}, 0, ${sourceId}, 1, ${now}, ${now})
+      `;
+        yield* index.add(position, {
+          ...visibility,
+          id: AliceUnderstandingId.make(String(position)),
+          revision: AliceRevision.make(1),
+          authorPrincipalId: AlicePrincipalId.make("owner"),
+          text,
+          scope: applicable,
+          origin: "userStated",
+          status,
+          confirmed: false,
+          supersededBy: null,
+          source: {
+            experienceId: AliceExperienceId.make(sourceId),
+            experienceRevision: AliceRevision.make(1),
+          },
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        });
       });
     const ids = (query: string) =>
       index.retrieve(scope, query).pipe(Effect.map((rows) => rows.map(({ id }) => String(id))));
@@ -64,7 +92,11 @@ it.effect("matches literal word segments and ranks only visible active documents
     assert.deepEqual(yield* ids('."!?——'), []);
 
     yield* add(5, "alpha", { ...scope, environmentId: EnvironmentId.make("remote") });
-    yield* add(6, "alpha", { ...scope, ownerScope: AliceScopeId.make("other-owner") });
+    yield* add(6, "alpha", {
+      ...scope,
+      ownerScope: AliceScopeId.make("other-owner"),
+      conversationId: AliceConversationId.make("other-owner-chat"),
+    });
     yield* add(
       7,
       "alpha",
@@ -76,8 +108,10 @@ it.effect("matches literal word segments and ranks only visible active documents
     yield* index.remove(8);
     yield* index.remove(9);
     yield* add(10, "alpha", scope, "owner", "paused");
+    yield* add(11, "alpha");
+    yield* sql`UPDATE alice_understandings SET status = 'candidate' WHERE position = 11`;
     assert.deepEqual(yield* ids("alpha OR beta"), ["4", "1", "3", "2"]);
   }).pipe(
-    Effect.provide(AliceMemoryIndex.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+    Effect.provide(AliceMemoryIndex.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
   ),
 );

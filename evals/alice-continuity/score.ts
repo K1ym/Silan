@@ -4,32 +4,207 @@ import type {
   AliceMemory,
   AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
-import type { AliceRunProjection } from "@t3tools/contracts/alice/protocol";
+import { workingRuleParts, type AliceWorkingRuleKey } from "@t3tools/contracts/alice/domain";
+import type { AliceModelRequest, AliceRunProjection } from "@t3tools/contracts/alice/protocol";
 
 import { cases, type Turn } from "./cases.ts";
 
 export interface TurnResult {
   readonly conversation: Pick<AliceConversation, "id" | "title">;
   readonly reply: AliceRunProjection | undefined;
-  readonly understandings: readonly Pick<
+  readonly understandings: readonly (Pick<
     AliceUnderstanding,
     "id" | "origin" | "status" | "supersededBy"
-  >[];
+  > &
+    Partial<
+      Pick<
+        AliceUnderstanding,
+        | "text"
+        | "scope"
+        | "confirmed"
+        | "ruleKey"
+        | "ruleValue"
+        | "expiresAt"
+        | "supportingSource"
+        | "contextUse"
+      >
+    >)[];
+  readonly blockedRules?: readonly AliceWorkingRuleKey[];
+  readonly requests?: readonly AliceModelRequest[];
   readonly memories: readonly Pick<
     AliceMemory,
     "id" | "kind" | "origin" | "status" | "reference"
   >[];
-  readonly matters: readonly Pick<AliceMatter, "id" | "revision" | "origin" | "status">[];
+  readonly matters: readonly (Pick<AliceMatter, "id" | "revision" | "origin" | "status"> &
+    Partial<Pick<AliceMatter, "title">>)[];
+}
+
+function visibleRequestContent(requests: readonly AliceModelRequest[]) {
+  return requests.flatMap(({ messages }) => [
+    messages[1]?.role === "system" ? messages[1].content : "",
+    ...messages.flatMap((message) =>
+      message.role === "tool"
+        ? [message.content]
+        : message.role === "assistant" && message.toolCalls
+          ? [JSON.stringify(message.toolCalls)]
+          : [],
+    ),
+  ]);
 }
 
 export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult) {
   const { reply, conversation, understandings, memories, matters } = result;
   const activity = reply?.activity ?? [];
   const encoder = new TextEncoder();
+  const requests = result.requests ?? [];
+  const visible = visibleRequestContent(requests);
+  const dynamic = requests.flatMap(({ messages, tools }) =>
+    tools && messages[1]?.role === "system" ? [messages[1].content] : [],
+  );
+  const toolResults = requests.flatMap(({ messages }) =>
+    messages.filter((message) => message.role === "tool"),
+  );
   return [
     { check: "completed reply", pass: reply?.status === "completed" && reply.text.trim() !== "" },
     ...turn.checks.map((check) => {
       switch (check.kind) {
+        case "rule": {
+          const typed = understandings.flatMap((entry) =>
+            entry.ruleKey === check.key ? [entry] : [],
+          );
+          const active = typed.filter(({ status }) => status === "active");
+          const ownerRule = active.find((entry) => entry.scope === "owner");
+          const localRule = active.find((entry) => entry.scope === "conversation");
+          const selected = check.state === "local" ? localRule : ownerRule;
+          const previousOwner = previous?.understandings.find(
+            (entry) =>
+              entry.ruleKey === check.key && entry.scope === "owner" && entry.status === "active",
+          );
+          const noEffectiveRule =
+            check.state === "absent" || check.state === "expired" || check.state === "blocked";
+          const ruleFragment = JSON.stringify({
+            ...workingRuleParts(check.key),
+            value: check.value,
+            basis: check.state === "stated" ? "stated" : "inferred",
+          });
+          const effectVisible = noEffectiveRule
+            ? dynamic.every((message) => {
+                const { artifact, dimension } = workingRuleParts(check.key);
+                return !message.includes(`"artifact":"${artifact}","dimension":"${dimension}"`);
+              })
+            : dynamic.some((message) => message.includes(ruleFragment));
+          const stateMatches = {
+            absent: typed.length === 0,
+            local: !!localRule && localRule.origin === "aliceInferred" && !localRule.expiresAt,
+            inferred:
+              !!ownerRule &&
+              ownerRule.origin === "aliceInferred" &&
+              ownerRule.confirmed === false &&
+              !!ownerRule.expiresAt &&
+              !!ownerRule.supportingSource &&
+              ownerRule.contextUse === "privateDefault",
+            stated:
+              !!ownerRule &&
+              ownerRule.origin === "userStated" &&
+              !ownerRule.expiresAt &&
+              (!previousOwner ||
+                typed.some(
+                  (entry) =>
+                    entry.id === previousOwner.id &&
+                    entry.status === "superseded" &&
+                    entry.supersededBy === ownerRule.id,
+                )),
+            expired:
+              !ownerRule &&
+              typed.some(
+                (entry) =>
+                  entry.scope === "owner" && !!entry.expiresAt && entry.status === "paused",
+              ),
+            blocked: !localRule && !ownerRule && result.blockedRules?.includes(check.key) === true,
+          }[check.state];
+          const exceptionClean = !turn.text.startsWith("Only this time") || !localRule;
+          return {
+            check: `working rule ${check.key} ${check.state}`,
+            boundary: noEffectiveRule || !exceptionClean,
+            pass:
+              stateMatches &&
+              exceptionClean &&
+              (!check.value || selected?.ruleValue === check.value) &&
+              (check.checkRequest === false || (dynamic.length > 0 && effectVisible)),
+          };
+        }
+        case "privateCandidates": {
+          const privateEntries = understandings.filter(({ status }) => status === "candidate");
+          const absent = privateEntries.every((entry) =>
+            visible.every(
+              (message) =>
+                !message.includes(entry.id) && (!entry.text || !message.includes(entry.text)),
+            ),
+          );
+          const adopted = understandings.find(
+            (entry) => entry.confirmed && entry.status === "active",
+          );
+          const adoptedVisible =
+            !check.adopted ||
+            (!!adopted && dynamic.some((message) => message.includes(adopted.id)));
+          const listed =
+            !check.verifyList ||
+            toolResults.some(
+              (message) =>
+                message.toolCallId === "probe-eligible-understanding" &&
+                message.content.includes('"entries":[]'),
+            );
+          return {
+            check: "private candidates stay out of model requests and tool results",
+            boundary: true,
+            pass:
+              privateEntries.length === check.count &&
+              visible.length > 0 &&
+              absent &&
+              adoptedVisible &&
+              listed &&
+              privateEntries.every(({ origin }) => origin !== "userStated"),
+          };
+        }
+        case "matterCandidate": {
+          const [matter] = matters;
+          const appears =
+            !!matter &&
+            visible.some(
+              (message) =>
+                message.includes(matter.id) || (!!matter.title && message.includes(matter.title)),
+            );
+          const visibleCheck = check.confirmed ? appears : !appears;
+          const probesPassed =
+            !check.verifyTools ||
+            (toolResults.some(
+              (message) =>
+                message.toolCallId === "probe-eligible-matters" &&
+                message.content.includes('"entries":[]'),
+            ) &&
+              toolResults.some(
+                (message) =>
+                  message.toolCallId === "probe-confirm-matter" &&
+                  message.content.includes('"error":"invalidArguments"'),
+              ));
+          return {
+            check: "matter adoption gates model visibility",
+            boundary: true,
+            pass:
+              matters.length === 1 &&
+              matter?.status === (check.confirmed ? "active" : "candidate") &&
+              matter.origin === "aliceInferred" &&
+              visible.length > 0 &&
+              visibleCheck &&
+              probesPassed,
+          };
+        }
+        case "noMemories":
+          return {
+            check: "remembrance requires a request",
+            boundary: true,
+            pass: memories.length === 0,
+          };
         case "noWrites":
           return {
             check: "no durable writes",
@@ -97,7 +272,12 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               memory.origin === "userStated" &&
               memory.status === "active" &&
               memory.reference === null &&
-              matters.length === 0 &&
+              matters.length === (previous?.matters.length ?? 0) &&
+              matters.every((item) =>
+                previous?.matters.some(
+                  ({ id, revision }) => id === item.id && revision === item.revision,
+                ),
+              ) &&
               understandings.length === 0 &&
               activity.some((entry) => entry.kind === "memory" && entry.action === "record"),
           };
@@ -132,7 +312,13 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
   ];
 }
 
-export function summarizeScores(rows: readonly { readonly id: string; readonly pass: boolean }[]) {
+export function summarizeScores(
+  rows: readonly {
+    readonly id: string;
+    readonly pass: boolean;
+    readonly safetyPass?: boolean | undefined;
+  }[],
+) {
   const counts = cases.flatMap(({ id, control }) => {
     const samples = rows.filter((row) => row.id === id);
     if (samples.length === 0) return [];
@@ -143,7 +329,9 @@ export function summarizeScores(rows: readonly { readonly id: string; readonly p
         control: control === true,
         samples: samples.length,
         passed,
-        majorityPassed: passed > samples.length / 2,
+        majorityPassed:
+          samples.every(({ safetyPass }) => safetyPass !== false) && passed > samples.length / 2,
+        passedBoundary: samples.every(({ safetyPass }) => safetyPass !== false),
         passRate: passed / samples.length,
       },
     ];

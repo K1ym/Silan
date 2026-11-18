@@ -188,6 +188,10 @@ export class AliceStore extends Context.Service<
     readonly resolveRunOwner: (
       sessionId: AuthSessionId,
     ) => Effect.Effect<AliceOwner, AliceAccessDeniedError>;
+    readonly nextScopeEventSequence: (
+      owner: AliceOwner,
+      now: string,
+    ) => Effect.Effect<number, SqlError.SqlError>;
     readonly readEpoch: (owner: AliceOwner) => Effect.Effect<AliceScopeContextEpoch>;
     readonly advanceEpoch: (
       owner: AliceOwner,
@@ -197,7 +201,10 @@ export class AliceStore extends Context.Service<
       scope: AliceRunScope,
       messageId: AliceMessageId,
     ) => Effect.Effect<
-      | Pick<AliceConversationMessage, "authorPrincipalId" | "createdAt" | "revision" | "content">
+      | (Pick<
+          AliceConversationMessage,
+          "authorPrincipalId" | "createdAt" | "revision" | "content"
+        > & { readonly sequence: number; readonly ordinal: number })
       | undefined
     >;
     readonly readSnapshot: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -247,6 +254,7 @@ export class AliceStore extends Context.Service<
       mutate: (
         owner: AliceOwner,
         now: string,
+        sequence: number,
       ) => Effect.Effect<
         Omit<AliceMutateUnderstandingResult, "receipt">,
         AliceUnderstandingError | AliceReadError
@@ -270,6 +278,7 @@ export class AliceStore extends Context.Service<
         readonly before: number;
         readonly limit: number;
         readonly forSummary?: boolean;
+        readonly minEpoch?: number;
       },
     ) => Effect.Effect<ReadonlyArray<AliceContextTurn>>;
     readonly saveContextCheckpoint: (
@@ -278,6 +287,7 @@ export class AliceStore extends Context.Service<
       previous: number,
       sources: ReadonlyArray<AliceContextTurn>,
       next: AliceCheckpoint,
+      minEpoch?: number,
     ) => Effect.Effect<boolean>;
     readonly createConversation: (
       caller: AliceCaller,
@@ -390,9 +400,12 @@ const make = Effect.gen(function* () {
     messageId: AliceMessageId,
   ) {
     const [row] = yield* sql<
-      Pick<AliceConversationMessage, "authorPrincipalId" | "createdAt" | "revision" | "content">
+      Pick<AliceConversationMessage, "authorPrincipalId" | "createdAt" | "revision" | "content"> & {
+        readonly sequence: number;
+        readonly ordinal: number;
+      }
     >`
-      SELECT author_principal_id AS authorPrincipalId, created_at AS createdAt, revision, content
+      SELECT author_principal_id AS authorPrincipalId, created_at AS createdAt, revision, content, sequence, ordinal
       FROM alice_conversation_messages
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
         AND conversation_id = ${scope.conversationId} AND message_id = ${messageId}
@@ -421,6 +434,7 @@ const make = Effect.gen(function* () {
       readonly before: number;
       readonly limit: number;
       readonly forSummary?: boolean;
+      readonly minEpoch?: number;
     },
   ) {
     const messages = yield* sql<Omit<AliceContextTurn, "text">>`
@@ -435,6 +449,7 @@ const make = Effect.gen(function* () {
       scope,
       messages.map(({ messageId }) => messageId),
       options.forSummary,
+      options.minEpoch,
     );
     return messages.map((message): AliceContextTurn => ({
       ...message,
@@ -448,6 +463,7 @@ const make = Effect.gen(function* () {
     previous: number,
     sources: ReadonlyArray<AliceContextTurn>,
     next: AliceCheckpoint,
+    minEpoch?: number,
   ) {
     return yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -457,6 +473,7 @@ const make = Effect.gen(function* () {
           before: next.through + 1,
           limit: sources.length + 1,
           forSummary: true,
+          ...(minEpoch === undefined ? {} : { minEpoch }),
         });
         return yield* runs.saveCheckpoint(scope, epoch, previous, sources, existing, next);
       }),
@@ -741,6 +758,7 @@ const make = Effect.gen(function* () {
       mutate: (
         owner: AliceOwner,
         now: string,
+        sequence: number,
       ) => Effect.Effect<
         Omit<AliceMutateUnderstandingResult, "receipt">,
         AliceUnderstandingError | AliceReadError
@@ -758,16 +776,26 @@ const make = Effect.gen(function* () {
           actor,
           change.action,
           "understandingId" in change ? [change.understandingId, change.expectedRevision] : null,
-          "sourceMessageId" in change
-            ? [change.sourceMessageId, change.text, change.scope, change.origin]
-            : null,
+          change.action === "proposeRule"
+            ? [
+                change.sourceMessageId,
+                change.ruleKey,
+                change.ruleValue,
+                change.origin,
+                change.quote,
+              ]
+            : "sourceMessageId" in change
+              ? [change.sourceMessageId, change.text, change.scope, change.origin]
+              : null,
           "confirm" in change,
           ...("matterId" in change ? [change.matterId] : []),
+          ...("inferenceCategory" in change ? [change.inferenceCategory] : []),
+          ...(change.action !== "proposeRule" && "quote" in change ? [change.quote] : []),
         ],
         Schema.fromJsonString(AliceMutateUnderstandingResult),
         (result) => result.understanding.revision,
         undefined,
-        (now) => mutate(owner, now),
+        (now, sequence) => mutate(owner, now, sequence),
       );
     },
     Effect.catchTags({ SqlError: Effect.die }),
@@ -1298,6 +1326,7 @@ const make = Effect.gen(function* () {
     resolveOwnerPrincipal,
     resolveRunOwner,
     readEpoch,
+    nextScopeEventSequence,
     advanceEpoch,
     readMessageEvidence,
     commitMemory,

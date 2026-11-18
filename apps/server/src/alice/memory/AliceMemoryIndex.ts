@@ -5,6 +5,7 @@ import type {
   AliceMemoryReference,
   AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,6 +13,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 import type { AliceRunScope } from "../foundation/AliceRunStore.ts";
+
+import { matterEligibility, understandingEligibility } from "./AliceContextEligibility.ts";
 
 type UnderstandingRecall = Pick<
   AliceUnderstanding,
@@ -67,30 +70,19 @@ const make = Effect.gen(function* () {
 
   const activeMatterLink = (scope: AliceRunScope, matterId: Fragment) => sql`
     EXISTS (
-      SELECT 1 FROM alice_matter_recall_links
-      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
-        AND matter_id = ${matterId}
+      SELECT 1 FROM alice_matter_recall_links l
+      JOIN alice_matters m USING (environment_id, owner_scope, matter_id)
+      WHERE ${matterEligibility(sql, "context")}
+        AND l.environment_id = ${scope.environmentId} AND l.owner_scope = ${scope.ownerScope}
+        AND l.matter_id = ${matterId}
     )
   `;
-
-  const activeMatterIds = Effect.fn("AliceMemoryIndex.activeMatterIds")(function* (
-    scope: AliceRunScope,
-    ids: ReadonlyArray<AliceMatterId>,
-  ) {
-    if (!ids.length) return new Set<AliceMatterId>();
-    const rows = yield* sql<{ matterId: AliceMatterId }>`
-      SELECT matter_id AS matterId FROM alice_matter_recall_links
-      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
-        AND matter_id IN ${sql.in(ids)}
-    `;
-    return new Set(rows.map(({ matterId }) => matterId));
-  }, Effect.orDie);
 
   const add = Effect.fn("AliceMemoryIndex.add")(function* (
     position: number,
     entry: AliceUnderstanding,
   ) {
-    if (entry.status !== "active") return;
+    if (entry.status !== "active" || entry.ruleValue !== undefined) return;
     yield* sql`
       INSERT INTO alice_understanding_fts (
         rowid, tokens, environment_id, owner_scope, conversation_id,
@@ -121,17 +113,16 @@ const make = Effect.gen(function* () {
   ) {
     const literal = literalQuery(query);
     if (!literal) return [];
+    const now = DateTime.formatIso(yield* DateTime.now);
     const rows = yield* sql<UnderstandingRecallRow>`
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
         FROM alice_understanding_fts fts
-        LEFT JOIN alice_understanding_recall_links link ON link.position = fts.rowid
+        JOIN alice_understandings u ON u.position = fts.rowid
         JOIN json_each(${literal.encoded}) q
           ON instr(' ' || fts.tokens || ' ', ' ' || q.value || ' ') > 0
         WHERE alice_understanding_fts MATCH ${literal.match}
-          AND fts.environment_id = ${scope.environmentId} AND fts.owner_scope = ${scope.ownerScope}
-          AND (fts.scope = 'owner' OR fts.conversation_id = ${scope.conversationId})
-          AND (link.matter_id IS NULL OR ${activeMatterLink(scope, sql`link.matter_id`)})
+          AND ${understandingEligibility(sql, scope, now, "context")}
       ),
       frequencies AS (SELECT term, count(*) AS documents FROM visible_hits GROUP BY term),
       ranked AS (
@@ -153,13 +144,12 @@ const make = Effect.gen(function* () {
 
   const activeOwnerUnderstanding = Effect.fn("AliceMemoryIndex.activeOwnerUnderstanding")(
     function* (scope: AliceRunScope, limit: number) {
+      const now = DateTime.formatIso(yield* DateTime.now);
       const rows = yield* sql<UnderstandingRecallRow>`
         SELECT understanding_id AS id, revision, text, scope, origin, confirmed,
           experience_id AS experienceId, experience_revision AS experienceRevision, matter_id AS matterId
         FROM alice_understandings u
-        WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
-          AND scope = 'owner' AND status = 'active'
-          AND (matter_id IS NULL OR ${activeMatterLink(scope, sql`u.matter_id`)})
+        WHERE (u.scope = 'owner' OR u.confirmed = 1) AND ${understandingEligibility(sql, scope, now, "context")}
         ORDER BY updated_at DESC, position DESC LIMIT ${limit}
       `.pipe(Effect.orDie);
       return rows.map(understandingRecall);
@@ -255,9 +245,10 @@ const make = Effect.gen(function* () {
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
         FROM alice_matter_fts fts
+        JOIN alice_matters m ON m.position = fts.rowid
         JOIN json_each(${literal.encoded}) q
           ON instr(' ' || fts.tokens || ' ', ' ' || q.value || ' ') > 0
-        WHERE alice_matter_fts MATCH ${literal.match}
+        WHERE alice_matter_fts MATCH ${literal.match} AND ${matterEligibility(sql, "context")}
           AND fts.environment_id = ${scope.environmentId} AND fts.owner_scope = ${scope.ownerScope}
       ),
       frequencies AS (SELECT term, count(*) AS documents FROM visible_hits GROUP BY term),
@@ -285,7 +276,6 @@ const make = Effect.gen(function* () {
     addMatter,
     removeMatter,
     retrieveMatterPositions,
-    activeMatterIds,
   };
 });
 

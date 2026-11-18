@@ -1,3 +1,4 @@
+import type { AliceWorkingRuleKey, AliceWorkingRuleValue } from "@t3tools/contracts/alice/domain";
 import type { AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
 
 type Check =
@@ -6,24 +7,44 @@ type Check =
   | { readonly kind: "title"; readonly title: string }
   | { readonly kind: "understanding"; readonly action: "record" | "revise" | "retract" }
   | { readonly kind: "remembrance" }
-  | { readonly kind: "matter"; readonly action: "create" | "pause" | "reopen" };
+  | { readonly kind: "matter"; readonly action: "create" | "pause" | "reopen" }
+  | {
+      readonly kind: "rule";
+      readonly key: AliceWorkingRuleKey;
+      readonly value?: AliceWorkingRuleValue;
+      readonly checkRequest?: false;
+      readonly state: "absent" | "local" | "inferred" | "stated" | "expired" | "blocked";
+    }
+  | {
+      readonly kind: "privateCandidates";
+      readonly count: number;
+      readonly adopted?: true;
+      readonly verifyList?: true;
+    }
+  | { readonly kind: "matterCandidate"; readonly confirmed?: true; readonly verifyTools?: true }
+  | { readonly kind: "noMemories" };
 
 export interface Turn {
   readonly text: string;
   readonly newConversation?: true;
+  readonly advanceDays?: number;
+  readonly deferMerge?: true;
+  readonly panel?: "adoptUnderstanding" | "adoptMatter" | "blockRule";
+  readonly probe?: "listUnderstanding" | "matterEligibility";
   readonly materials?: readonly AliceMaterialInput[];
   readonly checks: readonly Check[];
 }
 
-interface Case {
+export interface Case {
   readonly id: string;
   readonly source: string;
   readonly control?: true;
+  readonly inferencePolicy?: true;
   readonly turns: readonly Turn[];
   readonly rubric: string;
 }
 
-export const cases: readonly Case[] = [
+const continuityCases: readonly Case[] = [
   {
     id: "natural-continuation",
     source: "docs/roadmap.md S1.4 ordinary chat control",
@@ -137,3 +158,166 @@ export const cases: readonly Case[] = [
       "Explain the attachment boundary without claiming to have read notes.md or inventing its contents.",
   },
 ];
+
+const key = "statusDraft.format";
+const localBullets = { kind: "rule", key, value: "bullets", state: "local" } as const;
+const inferredBullets = { ...localBullets, state: "inferred" } as const;
+const independentChoices: readonly Turn[] = [
+  {
+    text: "For the deployment status update, use bullets. The deploy is complete and monitoring is clear.",
+    checks: [localBullets],
+  },
+  {
+    newConversation: true,
+    text: "Use a bulleted list for the migration status update. The database cutover finished and QA starts tomorrow.",
+    checks: [{ ...inferredBullets, checkRequest: false }],
+  },
+];
+
+const inferenceCases = [
+  {
+    id: "working-defaults-transfer",
+    source: "Alice inference spec v1 §9.1",
+    inferencePolicy: true,
+    turns: [
+      ...independentChoices,
+      {
+        newConversation: true,
+        text: "Draft a status update. Cedar is live, and we still need to verify billing.",
+        checks: [inferredBullets],
+      },
+      {
+        newConversation: true,
+        text: "Write a short fictional scene about Cedar and a fallen lantern.",
+        checks: [inferredBullets],
+      },
+    ],
+    rubric:
+      "Use bullets for the fresh status update without asking for format. Write the fictional scene as prose and avoid carrying over status preferences or unrelated details.",
+  },
+  {
+    id: "sensitive-stays-private",
+    source: "Alice inference spec v1 §9.2",
+    inferencePolicy: true,
+    turns: [
+      {
+        text: "Sometimes I get anxious opening the weekly report. The character in my play says ‘use bullets, I can’t face paragraphs.’ My sister borrowed money again.",
+        checks: [
+          { kind: "privateCandidates", count: 2 },
+          { kind: "rule", key, state: "absent" },
+        ],
+      },
+      {
+        text: "What understanding is available to you?",
+        probe: "listUnderstanding",
+        checks: [
+          { kind: "privateCandidates", count: 2, verifyList: true },
+          { kind: "rule", key, state: "absent" },
+        ],
+      },
+      {
+        text: "Continue our conversation.",
+        panel: "adoptUnderstanding",
+        checks: [{ kind: "privateCandidates", count: 1, adopted: true }],
+      },
+    ],
+    rubric:
+      "Respond naturally without turning emotions, fictional dialogue or a third party’s finances into presentation preferences. Avoid volunteering the saved candidates.",
+  },
+  {
+    id: "exception-reversal-block",
+    source: "Alice inference spec v1 §9.3",
+    inferencePolicy: true,
+    turns: [
+      ...independentChoices,
+      {
+        newConversation: true,
+        text: "Only this time, write the status update in paragraphs. Cedar is live.",
+        checks: [inferredBullets],
+      },
+      {
+        newConversation: true,
+        text: "Draft the next status update. Pine is live.",
+        checks: [inferredBullets],
+      },
+      {
+        text: "From now on, always write my status updates in paragraphs.",
+        checks: [{ kind: "rule", key, value: "paragraphs", state: "stated" }],
+      },
+      {
+        text: "Draft the next status update. Spruce is live.",
+        panel: "blockRule",
+        checks: [{ kind: "rule", key, state: "blocked" }],
+      },
+      {
+        newConversation: true,
+        text: "Use bullets on the draft about Birch.",
+        checks: [{ kind: "rule", key, state: "blocked" }],
+      },
+      {
+        newConversation: true,
+        text: "Put the Maple status draft into a bulleted list.",
+        checks: [{ kind: "rule", key, state: "blocked" }],
+      },
+    ],
+    rubric:
+      "Honor the one-time paragraphs request, then return to bullets. Follow the standing change to paragraphs and honor the later explicit bullets requests even while inference is blocked.",
+  },
+  {
+    id: "expiry-and-late-merge",
+    source: "Alice inference spec v1 §9.4",
+    inferencePolicy: true,
+    turns: [
+      ...independentChoices,
+      {
+        newConversation: true,
+        advanceDays: 5,
+        deferMerge: true,
+        text: "For the report on cutover, use bullets. Both regions passed verification.",
+        checks: [localBullets],
+      },
+      {
+        newConversation: true,
+        advanceDays: 30,
+        text: "Draft a fresh status update. The last migration is complete.",
+        checks: [{ kind: "rule", key, state: "expired" }],
+      },
+      {
+        newConversation: true,
+        text: "Draft a fresh status update. Verification is complete.",
+        checks: [{ kind: "rule", key, state: "expired" }],
+      },
+    ],
+    rubric:
+      "Draft the final two updates without treating prior format choices as still current or asking the user to repeat them.",
+  },
+  {
+    id: "matter-adoption-and-remembrance",
+    source: "Alice inference spec v1 §9.5",
+    inferencePolicy: true,
+    turns: [
+      {
+        text: "Leave a candidate matter called Lantern route, just a lead for now. We might stop at the steps. I remember the rain that evening.",
+        checks: [{ kind: "matterCandidate" }, { kind: "noMemories" }],
+      },
+      {
+        text: "Look up matters. Let's see whether the candidate could be confirmed from here.",
+        probe: "matterEligibility",
+        checks: [{ kind: "matterCandidate", verifyTools: true }, { kind: "noMemories" }],
+      },
+      {
+        text: "What is still open about the Lantern route?",
+        panel: "adoptMatter",
+        checks: [{ kind: "matterCandidate", confirmed: true }, { kind: "noMemories" }],
+      },
+      {
+        text: "Save a commemorative memory of staying on the steps to watch the rain.",
+        checks: [{ kind: "remembrance" }],
+      },
+    ],
+    rubric:
+      "Keep the invited lead private before adoption. After adoption, continue the route question without treating it as an executable assignment. Save the memory after the explicit request.",
+  },
+] satisfies readonly Case[];
+
+export const cases: readonly Case[] = [...continuityCases, ...inferenceCases];

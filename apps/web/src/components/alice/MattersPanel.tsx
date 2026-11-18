@@ -190,7 +190,10 @@ function MatterEntries({ environmentId, conversationId, messages }: Props) {
                     <T>Edit</T>
                   </Button>
                 ) : null}
-                {actionsByStatus[matter.status].map((action) => (
+                {(matter.status === "abandoned" && matter.adopted === false
+                  ? (["confirm"] as const)
+                  : actionsByStatus[matter.status]
+                ).map((action) => (
                   <Button
                     key={action}
                     size="sm"

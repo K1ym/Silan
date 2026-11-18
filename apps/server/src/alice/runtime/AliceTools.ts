@@ -9,10 +9,16 @@ import {
   type AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
 import {
+  aliceInferenceCategories,
+  aliceWorkingRuleKeys,
+  aliceWorkingRuleValues,
+} from "@t3tools/contracts/alice/domain";
+import {
   ALICE_MATERIAL_MAX_BYTES,
   AliceMaterialInput,
   AliceListUnderstandingInput,
   AliceUnderstandingChange,
+  AliceWorkingRuleProposal,
   AliceMemoryChange,
   AliceMatterChange,
   AliceListMattersInput,
@@ -46,6 +52,14 @@ import { bytes, utf8Prefix } from "../context/AliceContext.ts";
 import type { AliceMaterial } from "../foundation/AliceRunStore.ts";
 
 const MAX_PAGE_BYTES = 4_096;
+const explicitCarryover =
+  /\b(?:remember|record|revise|update|save|keep|going forward|from now on|always)\b|记住|記住|记录|記錄|更新|以后|以後|从今|從今|今後|覚えて|기억|앞으로|recuerda|recuerde|en adelante|a partir|garde|désormais|merk|künftig|lembre|daqui em diante|запомни|впредь/i;
+const correctionRequest = {
+  retract:
+    /\b(?:retract|withdraw|forget|remove|delete|discard|drop|take back|no longer)\b|撤回|撤销|撤銷|删除|刪除|忘掉|不再保留/,
+  block:
+    /\b(?:stop inferring|never infer|do not infer|don't infer|don’t infer|stop learning|block|do not learn|don't learn|don’t learn)\b|别再推断|別再推斷|不要推断|不要推斷|禁止推断|禁止推斷/,
+};
 export const ALICE_TOOLS = [
   {
     name: "inspectMaterial",
@@ -85,16 +99,32 @@ export const ALICE_TOOLS = [
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["record", "revise", "retract"] },
+        action: { enum: ["record", "revise", "retract", "block"] },
         quote: { type: "string", minLength: 1, maxLength: 240 },
         text: { type: "string", minLength: 1, maxLength: 400 },
         scope: { enum: ["conversation", "owner"] },
         origin: { enum: ["userStated", "aliceInferred", "thirdPartyClaim"] },
         understandingId: { type: "string" },
         matterId: { type: "string" },
+        inferenceCategory: { enum: aliceInferenceCategories },
         expectedRevision: { type: "integer", minimum: 1 },
       },
       required: ["action", "quote"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "proposeWorkingRule",
+    parameters: {
+      type: "object",
+      properties: {
+        ruleKey: { enum: aliceWorkingRuleKeys },
+        ruleValue: { enum: aliceWorkingRuleValues },
+        sourceMessageId: { type: "string" },
+        quote: { type: "string", minLength: 1, maxLength: 240 },
+        origin: { enum: ["aliceInferred", "userStated"] },
+      },
+      required: ["ruleKey", "ruleValue", "sourceMessageId", "quote", "origin"],
       additionalProperties: false,
     },
   },
@@ -128,7 +158,7 @@ export const ALICE_TOOLS = [
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["create", "revise", "confirm", "pause", "complete", "abandon", "reopen"] },
+        action: { enum: ["create", "revise", "pause", "complete", "abandon", "reopen"] },
         quote: { type: "string", minLength: 1, maxLength: 240 },
         matterId: { type: "string" },
         expectedRevision: { type: "integer", minimum: 1 },
@@ -162,6 +192,9 @@ const decodeList = Schema.decodeUnknownResult(
   { onExcessProperty: "error" },
 );
 const decodeChange = Schema.decodeUnknownResult(AliceUnderstandingChange, {
+  onExcessProperty: "error",
+});
+const decodeWorkingRule = Schema.decodeUnknownResult(AliceWorkingRuleProposal, {
   onExcessProperty: "error",
 });
 const decodeMemoryChange = Schema.decodeUnknownResult(AliceMemoryChange, {
@@ -324,7 +357,12 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     ) => Effect.Effect<AliceSetConversationTitleResult, AliceMutationError>;
   },
 ) {
-  const respond = (body: Record<string, unknown>, activity?: AliceRunActivity) => ({
+  const respond = (
+    body: Record<string, unknown>,
+    activity?: AliceRunActivity,
+    redactCall = false,
+  ) => ({
+    redactCall,
     response: {
       role: "tool" as const,
       toolCallId: call.toolCallId,
@@ -378,6 +416,20 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       { kind: "tool", tool: call.toolName },
     );
   }
+  if (call.toolName === "proposeWorkingRule") {
+    const decoded = decodeWorkingRule(call.arguments);
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(
+      actions.changeUnderstanding({ action: "proposeRule", ...decoded.success }),
+    );
+    if (Result.isFailure(result)) {
+      const { failure } = result;
+      return respond({
+        error: failure._tag === "AliceUnderstandingError" ? failure.reason : failure._tag,
+      });
+    }
+    return respond({ saved: true });
+  }
   if (call.toolName === "changeUnderstanding") {
     const { quote, ...args } = call.arguments;
     if (
@@ -386,28 +438,54 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       quote.length > 240 ||
       !actions.userEvidence.text.includes(quote) ||
       "confirm" in args ||
+      args.action === "unblock" ||
+      args.action === "proposeRule" ||
       "sourceMessageId" in args
     ) {
       return respond({ error: "invalidArguments" });
     }
+    const correction =
+      args.action === "retract" || args.action === "block" ? args.action : undefined;
+    if (correction && !correctionRequest[correction].test(quote.toLowerCase())) {
+      return respond({ error: "invalidArguments" });
+    }
+    const privateRecord = args.origin === "aliceInferred" || args.origin === "thirdPartyClaim";
     const decoded = decodeChange(
-      args.action === "retract"
+      correction
         ? args
         : {
             ...args,
+            quote,
             sourceMessageId: actions.userEvidence.id,
           },
     );
-    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    if (Result.isFailure(decoded))
+      return respond({ error: "invalidArguments" }, undefined, privateRecord);
+    if (
+      args.origin === "userStated" &&
+      (!explicitCarryover.test(actions.userEvidence.text) ||
+        typeof args.text !== "string" ||
+        !actions.userEvidence.text
+          .toLowerCase()
+          .includes(args.text.toLowerCase().replace(/[.!?。！？]$/u, "")))
+    ) {
+      return respond({ error: "invalidArguments" });
+    }
     const result = yield* Effect.result(actions.changeUnderstanding(decoded.success));
     if (Result.isFailure(result)) {
       const { failure } = result;
-      return respond({
-        error: failure._tag === "AliceUnderstandingError" ? failure.reason : failure._tag,
-      });
+      return respond(
+        {
+          error: failure._tag === "AliceUnderstandingError" ? failure.reason : failure._tag,
+        },
+        undefined,
+        privateRecord,
+      );
     }
     const { id, revision, status } = result.success.understanding;
-    return respond({ id, revision, status });
+    return status === "candidate"
+      ? respond({ saved: true }, undefined, true)
+      : respond({ id, revision, status });
   }
   if (call.toolName === "listMatters") {
     const decoded = decodeListMatters(call.arguments);
@@ -434,9 +512,10 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       quote.trim().length === 0 ||
       quote.length > 240 ||
       !actions.userEvidence.text.includes(quote) ||
-      "sourceMessageId" in args
+      "sourceMessageId" in args ||
+      args.action === "confirm"
     ) {
-      return respond({ error: "invalidArguments" });
+      return respond({ error: "invalidArguments" }, undefined, args.action === "confirm");
     }
     const decoded = decodeMatterChange(
       args.action === "create" || args.action === "revise"
@@ -452,7 +531,9 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       });
     }
     const { id, revision, status } = result.success.matter;
-    return respond({ matterId: id, revision, status });
+    return status === "candidate"
+      ? respond({ saved: true }, undefined, true)
+      : respond({ matterId: id, revision, status });
   }
   if (call.toolName === "changeMemory") {
     const { quote, ...args } = call.arguments;
@@ -463,6 +544,7 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       !actions.userEvidence.text.includes(quote) ||
       "sourceMessageId" in args ||
       "reference" in args ||
+      !explicitCarryover.test(quote) ||
       (args.action !== "record" && args.action !== "revise")
     ) {
       return respond({ error: "invalidArguments" });
@@ -478,7 +560,9 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       });
     }
     const { memoryId, revision } = result.success;
-    return respond({ memoryId, revision });
+    return decoded.success.action === "record" && decoded.success.origin === "aliceInferred"
+      ? respond({ saved: true }, undefined, true)
+      : respond({ memoryId, revision });
   }
   if (call.toolName !== "inspectMaterial") return respond({ error: "unknownTool" });
   const decoded = decode(call.arguments);

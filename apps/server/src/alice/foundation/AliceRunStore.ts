@@ -525,10 +525,12 @@ const make = Effect.gen(function* () {
     scope: AliceRunScope,
     messageIds: ReadonlyArray<AliceMessageId>,
     forSummary = false,
+    minEpoch?: number,
   ) {
-    const output = forSummary
-      ? sql`CAST(substr(CAST(text AS BLOB), context_text_offset + 1) AS TEXT)`
-      : sql`text`;
+    const output =
+      forSummary || (minEpoch !== undefined && minEpoch > 0)
+        ? sql`CAST(substr(CAST(text AS BLOB), context_text_offset + 1) AS TEXT)`
+        : sql`text`;
     if (messageIds.length === 0)
       return new Map<AliceMessageId, { text: string; interrupted: boolean; truncated: boolean }>();
     const rows = yield* sql<{
@@ -540,6 +542,7 @@ const make = Effect.gen(function* () {
       SELECT input_message_id AS messageId, ${output} AS text, status, truncated FROM alice_runs
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
         AND conversation_id = ${scope.conversationId}
+        ${minEpoch ? sql`AND scope_context_epoch >= ${minEpoch}` : sql``}
         AND status IN ('completed', 'interrupted') AND ${output} != '' AND input_message_id IN ${sql.in(messageIds)}
     `;
     return new Map(

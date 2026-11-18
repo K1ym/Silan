@@ -5,6 +5,7 @@ import type {
   AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
 import { AliceMessageId } from "@t3tools/contracts/alice/domain";
+import type { AliceWorkingDefault } from "@t3tools/contracts/alice/domain";
 import {
   ALICE_MATERIAL_MAX_BYTES,
   type AliceModelMessage,
@@ -105,6 +106,10 @@ function dynamicMessage(context: {
   readonly recalledUnderstanding?: ReadonlyArray<AliceRecall> | undefined;
   readonly recalledMemories?: ReadonlyArray<MemoryRecall> | undefined;
   readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
+  readonly workingDefaults?: ReadonlyArray<AliceWorkingDefault> | undefined;
+  readonly userEvidence?:
+    | { readonly current: string; readonly recent: ReadonlyArray<string> }
+    | undefined;
   readonly ownerContextTruncated?: true | undefined;
   readonly continuingPartialReply?: true | undefined;
 }) {
@@ -133,6 +138,8 @@ function turnMessages(turn: AliceContextTurn): ReadonlyArray<AliceModelMessage> 
 
 export function compileAliceContext(options: {
   readonly input: string;
+  readonly inputMessageId?: string;
+  readonly workingDefaults?: ReadonlyArray<AliceWorkingDefault>;
   readonly conversation?: ConversationContext;
   readonly materials: ReadonlyArray<MaterialMetadata>;
   readonly tools: ReadonlyArray<AliceModelToolDefinition>;
@@ -163,6 +170,13 @@ export function compileAliceContext(options: {
       recalledUnderstanding: recalled,
       recalledMemories: memories,
       activeMatters: matters.length ? matters : undefined,
+      workingDefaults: options.workingDefaults?.length ? options.workingDefaults : undefined,
+      userEvidence: options.inputMessageId
+        ? {
+            current: options.inputMessageId,
+            recent: options.recent.map(({ messageId }) => messageId),
+          }
+        : undefined,
       ownerContextTruncated,
       continuingPartialReply,
     });
@@ -420,8 +434,11 @@ export function planAliceSummary(
   compaction = defaultAlicePrompts.compaction,
   matters: ReadonlyArray<AliceMatter> = [],
   maxOutputTokens?: number,
+  policyEvidence: ReadonlySet<AliceMessageId> = new Set(),
 ) {
-  const previous = checkpoint?.anchors ?? [];
+  const previous = (checkpoint?.anchors ?? []).filter(({ sources }) =>
+    sources.every(({ messageId }) => !policyEvidence.has(messageId)),
+  );
   const sources: AliceContextTurn[] = [];
   const dialogue: Array<{
     messageId: AliceMessageId;
@@ -484,7 +501,12 @@ export function planAliceSummary(
       const parsed = decodeSummary(output);
       if (Option.isNone(parsed)) return undefined;
       const fresh: Array<{ anchor: AliceAnchor; ordinal: number }> = [];
+      let droppedPolicyEvidence = false;
       for (const { kind, text, messageIds } of parsed.value.anchors) {
+        if (messageIds.some((id) => policyEvidence.has(id))) {
+          droppedPolicyEvidence = true;
+          continue;
+        }
         const references = messageIds.flatMap((id) => {
           const found = knownSources.get(id);
           return found ? [found] : [];
@@ -494,7 +516,10 @@ export function planAliceSummary(
         if (ordinal > 0) fresh.push({ anchor: { kind, text, sources: references }, ordinal });
       }
       if (fresh.length === 0) {
-        return parsed.value.anchors.length === 0 && matterAnchors.length > 0 ? previous : undefined;
+        return droppedPolicyEvidence ||
+          (parsed.value.anchors.length === 0 && matterAnchors.length > 0)
+          ? previous
+          : undefined;
       }
       const newest = fresh.sort((a, b) => b.ordinal - a.ordinal).map(({ anchor }) => anchor);
       const ordered = [

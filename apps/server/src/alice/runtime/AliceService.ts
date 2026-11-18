@@ -43,12 +43,15 @@ import {
   type AliceMutationError,
   type AliceStreamEvent,
   type AliceSubscribeInput,
+  type AliceRunProjection,
 } from "@t3tools/contracts/alice/protocol";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Digest from "effect/crypto/Digest";
 import * as Option from "effect/Option";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as Result from "effect/Result";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
@@ -58,7 +61,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
-import { AliceOutbox } from "../foundation/AliceOutbox.ts";
+import { AliceOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/AliceOutbox.ts";
 import * as ServerConfig from "../../config.ts";
 import { AliceRunStore, type AliceMaterial } from "../foundation/AliceRunStore.ts";
 import { AliceModelDriver } from "../model/AliceModelDriver.ts";
@@ -152,9 +155,13 @@ export class AliceService extends Context.Service<
     ) => Effect.Effect<AliceMutateUnderstandingResult, AliceUnderstandingMutationError>;
     readonly mutateRunUnderstanding: (
       job: AliceJob,
-      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      run: AliceActionGate.AliceRunAuthority & Pick<AliceRunProjection, "id" | "inputMessageId">,
       input: Omit<AliceMutateUnderstandingInput, "conversationId">,
     ) => Effect.Effect<AliceMutateUnderstandingResult, AliceUnderstandingMutationError>;
+    readonly mergeRunWorkingRule: (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & Pick<AliceRunProjection, "id">,
+    ) => Effect.Effect<void>;
     readonly modelConfigured: Effect.Effect<boolean>;
     readonly subscribeRuns: (
       caller: AliceStore.AliceCaller,
@@ -497,23 +504,80 @@ const make = Effect.gen(function* () {
   const mutateRunUnderstanding = Effect.fn("AliceService.mutateRunUnderstanding")(
     (
       job: AliceJob,
-      run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
+      run: AliceActionGate.AliceRunAuthority & Pick<AliceRunProjection, "id" | "inputMessageId">,
       input: Omit<AliceMutateUnderstandingInput, "conversationId">,
     ) =>
       commitRunContextChange(
         job,
         run,
         (authorize) =>
-          understanding.mutate(
-            authorize,
-            { ...input, conversationId: run.conversationId },
-            "alice",
-          ),
+          understanding
+            .mutate(
+              authorize,
+              { ...input, conversationId: run.conversationId },
+              "alice",
+              run.inputMessageId,
+            )
+            .pipe(
+              Effect.tap(({ result, replayed }) =>
+                !replayed &&
+                input.change.action === "proposeRule" &&
+                input.change.origin === "aliceInferred"
+                  ? outbox.enqueue(
+                      "summary",
+                      WORKING_RULE_JOB_PREFIX + result.understanding.id,
+                      run.id,
+                    )
+                  : Effect.void,
+              ),
+            ),
         () => ({ kind: "understanding", action: input.change.action }),
       ).pipe(
         Effect.catchTags({ SqlError: Effect.die }),
         Effect.flatMap((committed) => publishContextChange("understandingChanged", committed)),
+        Effect.tap(() =>
+          input.change.action === "proposeRule" && input.change.origin === "aliceInferred"
+            ? outbox.wake("summary")
+            : Effect.void,
+        ),
       ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mergeRunWorkingRule = Effect.fn("AliceService.mergeRunWorkingRule")(
+    function* (
+      job: AliceJob,
+      run: AliceActionGate.AliceRunAuthority & Pick<AliceRunProjection, "id">,
+    ) {
+      const event = yield* outbox
+        .transaction(
+          Effect.gen(function* () {
+            const authorized = yield* Effect.result(control.fence(job, run));
+            if (Result.isFailure(authorized)) {
+              if (authorized.failure._tag === "SqlError") return yield* authorized.failure;
+              yield* outbox.finish(job);
+              return;
+            }
+            const owner = authorized.success;
+            const now = DateTime.formatIso(yield* DateTime.now);
+            const changed = yield* understanding.mergeWorkingRule(
+              owner,
+              run,
+              job.key.slice(WORKING_RULE_JOB_PREFIX.length),
+            );
+            yield* outbox.finish(job);
+            if (!changed) return;
+            return {
+              type: "understandingChanged" as const,
+              environmentId: owner.environmentId,
+              ownerScope: owner.ownerScope,
+              sequence: yield* store.nextScopeEventSequence(owner, now),
+            };
+          }),
+        )
+        .pipe(Effect.orDie);
+      if (event) yield* publishLiveEvent(event);
+    },
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
@@ -718,6 +782,7 @@ const make = Effect.gen(function* () {
     listUnderstanding,
     mutateUnderstanding,
     mutateRunUnderstanding,
+    mergeRunWorkingRule,
     getConversation,
     listConversations: Effect.fn("AliceService.listConversations")(store.listConversations),
     listMessages,

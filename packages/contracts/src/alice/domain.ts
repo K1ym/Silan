@@ -1,3 +1,4 @@
+import { AliceInferenceCategory, AliceWorkingRuleKey, AliceWorkingRuleValue } from "./inference.ts";
 import * as Schema from "effect/Schema";
 
 import {
@@ -104,6 +105,20 @@ export type AliceConversationMessage = typeof AliceConversationMessage.Type;
 
 export const AliceExperienceId = AliceId.pipe(Schema.brand("AliceExperienceId"));
 export type AliceExperienceId = typeof AliceExperienceId.Type;
+export {
+  aliceInferenceCategories,
+  aliceWorkingRuleKeys,
+  aliceWorkingRuleValues,
+  isWorkingRuleValue,
+  workingRuleParts,
+  type AliceWorkingDefault,
+} from "./inference.ts";
+export type {
+  AliceWorkingRuleKey,
+  AliceWorkingRuleValue,
+  AliceInferenceCategory,
+} from "./inference.ts";
+
 export const AliceUnderstandingId = AliceId.pipe(Schema.brand("AliceUnderstandingId"));
 export type AliceUnderstandingId = typeof AliceUnderstandingId.Type;
 
@@ -153,6 +168,12 @@ export const AliceUnderstanding = Schema.Struct({
   origin: AliceUnderstandingOrigin,
   status: Schema.Literals(["active", "candidate", "superseded", "retracted", "paused"]),
   confirmed: Schema.Boolean,
+  ruleKey: Schema.optionalKey(AliceWorkingRuleKey),
+  ruleValue: Schema.optionalKey(AliceWorkingRuleValue),
+  inferenceCategory: Schema.optionalKey(AliceInferenceCategory),
+  expiresAt: Schema.optionalKey(IsoDateTime),
+  supportingSource: Schema.optionalKey(AliceExperienceRef),
+  contextUse: Schema.optionalKey(Schema.Literals(["onRequest", "privateDefault"])),
   matterId: Schema.optionalKey(AliceMatterId),
   source: AliceExperienceRef,
   supersededBy: Schema.NullOr(AliceUnderstandingId),
@@ -212,6 +233,7 @@ export const AliceMatter = Schema.Struct({
   ...AliceMatterFields,
   origin: AliceMemoryOrigin,
   status: Schema.Literals(["candidate", "active", "paused", "completed", "abandoned"]),
+  adopted: Schema.optionalKey(Schema.Boolean),
   source: AliceExperienceRef,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,

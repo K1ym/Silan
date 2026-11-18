@@ -1,0 +1,252 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import {
+  AuthSessionId,
+  AuthStandardClientScopes,
+  CommandId,
+  EnvironmentId,
+} from "@t3tools/contracts";
+import type { AliceConversation } from "@t3tools/contracts/alice/domain";
+import type {
+  AliceModelMessage,
+  AliceModelRequest,
+  AliceModelStreamEvent,
+  AliceModelToolCall,
+} from "@t3tools/contracts/alice/protocol";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import { aliceOutputBudget } from "../../apps/server/src/alice/context/AliceContext.ts";
+import * as Alice from "../../apps/server/src/alice/layer.ts";
+import { AliceModelDriver } from "../../apps/server/src/alice/model/AliceModelDriver.ts";
+import { AliceRuntime } from "../../apps/server/src/alice/runtime/AliceRuntime.ts";
+import { AliceService } from "../../apps/server/src/alice/runtime/AliceService.ts";
+import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/ServerEnvironment.ts";
+import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSessions.ts";
+import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
+import type { Case } from "./cases.ts";
+import { scoreTurn, type TurnResult } from "./score.ts";
+
+const environmentId = EnvironmentId.make("alice-eval");
+const owner = {
+  sessionId: AuthSessionId.make("alice-eval"),
+  subject: "one-time-token",
+  method: "bearer-access-token",
+  scopes: AuthStandardClientScopes,
+} as const;
+
+export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
+  fixture: Case,
+  mode: "alice" | "bare",
+) {
+  const driver = yield* AliceModelDriver;
+  if (mode === "bare") {
+    const binding = yield* driver.binding;
+    const messages: AliceModelMessage[] = [];
+    return yield* Effect.forEach(fixture.turns, (input) =>
+      Effect.gen(function* () {
+        if (input.newConversation) messages.length = 0;
+        messages.push({ role: "user", content: input.text });
+        const request = {
+          selection: binding.selection,
+          messages: [...messages],
+          maxTokens: aliceOutputBudget(binding.contextWindowTokens, binding.maxOutputTokens),
+        };
+        const events = yield* Stream.runCollect(binding.stream(request));
+        const text = events
+          .flatMap((event) => (event.type === "textDelta" ? [event.text] : []))
+          .join("");
+        messages.push({ role: "assistant", content: text });
+        return {
+          text: input.text,
+          reply: text,
+          checks: [
+            {
+              check: "completed reply",
+              pass: text.trim() !== "" && events.some((event) => event.type === "completed"),
+            },
+          ],
+        };
+      }),
+    );
+  }
+
+  const requests: AliceModelRequest[] = [];
+  let probes: AliceModelToolCall[] = [];
+  const capturedModel = Layer.succeed(AliceModelDriver, {
+    binding: driver.binding.pipe(
+      Effect.map((binding) => ({
+        ...binding,
+        stream: (request: AliceModelRequest, signal?: AbortSignal) => {
+          requests.push(request);
+          if (!request.tools || probes.length === 0) return binding.stream(request, signal);
+          const calls = probes;
+          probes = [];
+          return Stream.fromIterable<AliceModelStreamEvent>([
+            { type: "responseStarted", model: binding.selection.model },
+            ...calls.map((call) => ({ ...call, type: "toolCallCompleted" as const })),
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        },
+      })),
+    ),
+  });
+  let days = 0;
+  const clock = yield* Clock.clockWith(Effect.succeed);
+  const offset = () => days * 86_400_000;
+  const millis = () => clock.currentTimeMillisUnsafe() + offset();
+  const nanos = () => clock.currentTimeNanosUnsafe() + BigInt(offset()) * 1_000_000n;
+  return yield* Effect.gen(function* () {
+    const auth = yield* AuthSessionRepository;
+    const service = yield* AliceService;
+    const runtime = yield* AliceRuntime;
+    const now = yield* DateTime.now;
+    yield* auth.create({
+      ...owner,
+      scopes: [...owner.scopes],
+      issuedAt: now,
+      expiresAt: DateTime.add(now, { days: 90 }),
+      client: {
+        label: null,
+        ipAddress: null,
+        userAgent: null,
+        deviceType: "desktop",
+        os: null,
+        browser: null,
+      },
+    });
+    let conversation: AliceConversation | undefined;
+    let previous: TurnResult | undefined;
+    const replies = [];
+    for (const [index, input] of fixture.turns.entries()) {
+      days += input.advanceDays ?? 0;
+      if (!conversation || input.newConversation) {
+        ({ conversation } = yield* service.createConversation(owner, {
+          commandId: CommandId.make(`new-${index}`),
+        }));
+      }
+      const conversationId = conversation.id;
+      if (input.panel === "adoptMatter") {
+        const { entries } = yield* service.listMatters(owner, {});
+        const matter = entries.find(({ status }) => status === "candidate");
+        if (matter)
+          yield* service.mutateMatter(owner, {
+            commandId: CommandId.make(`panel-${index}`),
+            change: { action: "confirm", matterId: matter.id, expectedRevision: matter.revision },
+          });
+      } else if (input.panel) {
+        const { entries } = yield* service.listUnderstanding(owner, { conversationId });
+        const entry = entries.find(({ understanding }) =>
+          input.panel === "adoptUnderstanding"
+            ? understanding.status === "candidate"
+            : understanding.status === "active" &&
+              understanding.scope === "owner" &&
+              understanding.ruleKey,
+        );
+        if (entry) {
+          const target = {
+            understandingId: entry.understanding.id,
+            expectedRevision: entry.understanding.revision,
+          };
+          yield* service.mutateUnderstanding(owner, {
+            conversationId,
+            commandId: CommandId.make(`panel-${index}`),
+            change:
+              input.panel === "adoptUnderstanding"
+                ? { ...target, action: "revise", confirm: true }
+                : { ...target, action: "block" },
+          });
+        }
+      }
+      if (input.probe === "listUnderstanding") {
+        probes = [
+          {
+            index: 0,
+            toolCallId: "probe-eligible-understanding",
+            toolName: "listUnderstanding",
+            arguments: {},
+          },
+        ];
+      } else if (input.probe === "matterEligibility") {
+        const { entries } = yield* service.listMatters(owner, {});
+        const matter = entries.find(({ status }) => status === "candidate");
+        probes = [
+          {
+            index: 0,
+            toolCallId: "probe-eligible-matters",
+            toolName: "listMatters",
+            arguments: {},
+          },
+        ];
+        if (matter)
+          probes.push({
+            index: 1,
+            toolCallId: "probe-confirm-matter",
+            toolName: "changeMatter",
+            arguments: {
+              action: "confirm",
+              quote: input.text,
+              matterId: matter.id,
+              expectedRevision: matter.revision,
+            },
+          });
+      }
+      const start = requests.length;
+      const appended = yield* service.appendUserMessage(owner, {
+        commandId: CommandId.make(`turn-${index}`),
+        conversationId,
+        expectedRevision: conversation.revision,
+        content: input.text,
+        runRequest: { materials: input.materials ?? [] },
+      });
+      yield* runtime.drain("foreground");
+      if (!input.deferMerge) yield* runtime.drain("summary");
+      const detail = yield* service.getConversation(owner, { conversationId, includeRuns: true });
+      conversation = detail.conversation;
+      const panel = yield* service.listUnderstanding(owner, { conversationId });
+      const result: TurnResult = {
+        conversation,
+        reply: detail.runs?.find(({ id }) => id === appended.runId),
+        understandings: panel.entries.map(({ understanding }) => understanding),
+        blockedRules: panel.entries.flatMap(({ blocked, understanding }) =>
+          blocked && understanding.ruleKey ? [understanding.ruleKey] : [],
+        ),
+        memories: (yield* service.listMemories(owner, {})).entries,
+        matters: (yield* service.listMatters(owner, {})).entries,
+        requests: requests.slice(start),
+      };
+      replies.push({
+        text: input.text,
+        reply: result.reply?.text ?? "",
+        result,
+        checks: scoreTurn(input, result, previous),
+      });
+      previous = result;
+    }
+    return replies;
+  }).pipe(
+    Effect.provide(
+      Alice.layerServices.pipe(
+        Layer.provide(capturedModel),
+        Layer.provideMerge(layerMemory),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.succeed(ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+      ),
+    ),
+    Effect.provideService(Clock.Clock, {
+      sleep: clock.sleep.bind(clock),
+      monotonicTimeNanosUnsafe: clock.monotonicTimeNanosUnsafe.bind(clock),
+      monotonicTimeNanos: clock.monotonicTimeNanos,
+      currentTimeMillisUnsafe: millis,
+      currentTimeMillis: Effect.sync(millis),
+      currentTimeNanosUnsafe: nanos,
+      currentTimeNanos: Effect.sync(nanos),
+    }),
+  );
+});

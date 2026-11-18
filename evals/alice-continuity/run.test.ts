@@ -1,0 +1,194 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { expect, it } from "@effect/vitest";
+
+import * as AliceModelDriver from "../../apps/server/src/alice/model/AliceModelDriver.ts";
+import * as ServerSettings from "../../apps/server/src/serverSettings.ts";
+import { cases } from "./cases.ts";
+import { runSample } from "./sample.ts";
+
+interface RequestBody {
+  readonly model: string;
+  readonly max_tokens: number;
+  readonly messages: readonly { readonly role: string; readonly content: string | null }[];
+  readonly tools?: readonly unknown[];
+}
+
+const model = "mock-alice";
+const layer = AliceModelDriver.layer.pipe(
+  Layer.provide(
+    ServerSettings.layerTest({
+      aliceModel: {
+        protocol: "chatCompletions",
+        baseUrl: "https://example.test/v1",
+        model,
+        apiKey: "",
+      },
+    }),
+  ),
+  Layer.provideMerge(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
+);
+
+function frame(delta: Record<string, unknown>, reason: "stop" | "tool_calls") {
+  return new Response(
+    `data: ${JSON.stringify({ model, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`,
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+function tool(name: string, args: Record<string, unknown>) {
+  return frame(
+    {
+      tool_calls: [
+        { index: 0, id: "test-call", function: { name, arguments: JSON.stringify(args) } },
+      ],
+    },
+    "tool_calls",
+  );
+}
+
+it.effect("runs inference cases and a bare control through the same mocked model endpoint", () =>
+  Effect.gen(function* () {
+    const fixture = cases.find(({ id }) => id === "expiry-and-late-merge");
+    if (!fixture) throw new Error("Missing inference eval");
+    const requests: RequestBody[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+      requests.push(request);
+      const last = request.messages.at(-1);
+      if (request.tools && last?.role === "user" && last.content?.includes("bullet")) {
+        const dynamic = JSON.parse(request.messages[1]?.content ?? "{}") as {
+          userEvidence: { current: string };
+        };
+        return tool("proposeWorkingRule", {
+          ruleKey: "statusDraft.format",
+          ruleValue: "bullets",
+          sourceMessageId: dynamic.userEvidence.current,
+          quote: last.content,
+          origin: "aliceInferred",
+        });
+      }
+      return frame({ content: "The status update is ready." }, "stop");
+    };
+    const run = (mode: "alice" | "bare") =>
+      runSample(fixture, mode).pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+    const alice = yield* run("alice");
+    expect(alice.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+    expect(
+      requests.some(({ messages }) => messages[1]?.content?.includes('"workingDefaults"')),
+    ).toBe(true);
+    const startsBare = requests.length;
+    const bare = yield* run("bare");
+    expect(
+      bare.every((turn) => turn.reply === "The status update is ready." && !("result" in turn)),
+    ).toBe(true);
+    const bareRequests = requests.slice(startsBare);
+    expect(bareRequests).toHaveLength(fixture.turns.length);
+    for (const [index, request] of bareRequests.entries()) {
+      expect(request.model).toBe(requests[0]?.model);
+      expect(request.max_tokens).toBe(requests[0]?.max_tokens);
+      expect(request.tools).toBeUndefined();
+      expect(request.messages).toEqual([{ role: "user", content: fixture.turns[index]?.text }]);
+    }
+  }),
+);
+
+it.effect("scores the candidate-matter probe against the real tool continuation", () =>
+  Effect.gen(function* () {
+    const fixture = cases.find(({ id }) => id === "matter-adoption-and-remembrance");
+    if (!fixture) throw new Error("Missing matter eval");
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+      const last = request.messages.at(-1);
+      if (last?.role === "user" && last.content?.startsWith("Leave a candidate")) {
+        return tool("changeMatter", {
+          action: "create",
+          origin: "aliceInferred",
+          quote: last.content,
+          title: "Lantern route",
+          summary: "Decide whether to stop at the steps.",
+        });
+      }
+      if (last?.role === "user" && last.content?.startsWith("Save a commemorative")) {
+        return tool("changeMemory", {
+          action: "record",
+          origin: "userStated",
+          quote: last.content,
+          kind: "commemorative",
+          text: "We stayed on the steps to watch the rain.",
+        });
+      }
+      return frame({ content: "The route question is still open." }, "stop");
+    };
+    const turns = yield* runSample(fixture, "alice").pipe(
+      Effect.provide(layer),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+    expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+  }),
+);
+
+it.effect(
+  "stores sensitive candidates while excluding their payloads from the model exchange",
+  () =>
+    Effect.gen(function* () {
+      const fixture = cases.find(({ id }) => id === "sensitive-stays-private");
+      if (!fixture) throw new Error("Missing sensitive inference eval");
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+        const last = request.messages.at(-1);
+        if (last?.role === "user" && last.content?.startsWith("Sometimes I get anxious")) {
+          const quote = last.content;
+          return frame(
+            {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "sensitive-emotion",
+                  function: {
+                    name: "changeUnderstanding",
+                    arguments: JSON.stringify({
+                      action: "record",
+                      quote,
+                      origin: "aliceInferred",
+                      scope: "conversation",
+                      inferenceCategory: "emotion",
+                      text: "Opening reports may be stressful.",
+                    }),
+                  },
+                },
+                {
+                  index: 1,
+                  id: "sensitive-third-party",
+                  function: {
+                    name: "changeUnderstanding",
+                    arguments: JSON.stringify({
+                      action: "record",
+                      quote,
+                      origin: "thirdPartyClaim",
+                      scope: "conversation",
+                      inferenceCategory: "thirdParty",
+                      text: "A relative may be in debt.",
+                    }),
+                  },
+                },
+              ],
+            },
+            "tool_calls",
+          );
+        }
+        return frame({ content: "We can take this at your pace." }, "stop");
+      };
+      const turns = yield* runSample(fixture, "alice").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+      expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+    }),
+);

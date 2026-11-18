@@ -81,6 +81,9 @@ function ActivityOutcome({ entry }: { readonly entry: Exclude<Activity, { kind: 
         record: gt("Understanding recorded"),
         revise: gt("Understanding revised"),
         retract: gt("Understanding retracted"),
+        proposeRule: gt("Working default updated"),
+        block: gt("Inference blocked"),
+        unblock: gt("Inference unblocked"),
       }[entry.action];
     case "memory":
       if (entry.action === "revise") return <T>Memory revised</T>;

@@ -25,19 +25,21 @@ import {
   type AliceRunScope,
 } from "../foundation/AliceRunStore.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
+import { matterEligibility } from "./AliceContextEligibility.ts";
 import { AliceExperiences } from "./AliceExperiences.ts";
 import { AliceMemoryIndex } from "./AliceMemoryIndex.ts";
 
 const alice = AlicePrincipalId.make("alice");
 const decode = Schema.decodeUnknownSync(AliceMatter);
-type Row = Omit<AliceMatter, "source"> & AliceExperienceRef & { readonly position: number };
+type Row = Omit<AliceMatter, "source" | "adopted"> &
+  AliceExperienceRef & { readonly position: number; readonly adopted: number };
 
-function fromRow({ experienceId, experienceRevision, ...row }: Row) {
-  return decode({ ...row, source: { experienceId, experienceRevision } });
+function fromRow({ experienceId, experienceRevision, adopted, ...row }: Row) {
+  return decode({ ...row, adopted: adopted === 1, source: { experienceId, experienceRevision } });
 }
 
 const transitions = {
-  confirm: { from: ["candidate"], to: "active" },
+  confirm: { from: ["candidate", "abandoned"], to: "active" },
   pause: { from: ["active"], to: "paused" },
   complete: { from: ["active", "paused"], to: "completed" },
   abandon: { from: ["candidate", "active", "paused", "completed"], to: "abandoned" },
@@ -52,7 +54,7 @@ const make = Effect.gen(function* () {
   const experiences = yield* AliceExperiences;
   const index = yield* AliceMemoryIndex;
   const columns = sql`
-    position, matter_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+    position, adopted, matter_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
     author_principal_id AS authorPrincipalId, conversation_id AS conversationId, revision,
     title, summary, open_question AS openQuestion, origin, status,
     experience_id AS experienceId, experience_revision AS experienceRevision,
@@ -65,10 +67,12 @@ const make = Effect.gen(function* () {
   const list = Effect.fn("AliceMatters.list")(function* (
     owner: AliceOwner,
     { before }: AliceListMattersInput,
-    limit = 20,
+    modelOnly = false,
   ) {
+    const limit = modelOnly ? 4 : 20;
     const rows = yield* sql<Row>`
-      SELECT ${columns} FROM alice_matters WHERE ${scoped(owner)}
+      SELECT ${columns} FROM alice_matters m WHERE ${scoped(owner)}
+        ${modelOnly ? sql`AND ${matterEligibility(sql, "list")}` : sql``}
         ${before === undefined ? sql`` : sql`AND position < ${before}`}
       ORDER BY position DESC LIMIT ${limit + 1}
     `.pipe(Effect.orDie);
@@ -88,10 +92,10 @@ const make = Effect.gen(function* () {
       const positions = yield* index.retrieveMatterPositions(scope, query);
       const revisions = new Map(anchors.map(({ matterId, revision }) => [matterId, revision]));
       const rows = yield* sql<Row>`
-        SELECT ${columns} FROM alice_matters
-        WHERE ${scoped(scope)} AND status = 'active' AND (
+        SELECT ${columns} FROM alice_matters m
+        WHERE ${scoped(scope)} AND ${matterEligibility(sql, "context")} AND (
           position IN (
-            SELECT position FROM alice_matters WHERE ${scoped(scope)} AND status = 'active'
+            SELECT position FROM alice_matters m WHERE ${scoped(scope)} AND ${matterEligibility(sql, "context")}
               AND conversation_id = ${scope.conversationId}
             ORDER BY updated_at DESC, position DESC LIMIT 3
           )
@@ -117,7 +121,7 @@ const make = Effect.gen(function* () {
     limit: number,
   ) {
     const rows = yield* sql<Row>`
-      SELECT ${columns} FROM alice_matters WHERE ${scoped(scope)} AND status = 'active'
+      SELECT ${columns} FROM alice_matters m WHERE ${scoped(scope)} AND ${matterEligibility(sql, "context")}
       ORDER BY updated_at DESC, position DESC LIMIT ${limit}
     `.pipe(Effect.orDie);
     return rows.map(fromRow);
@@ -166,6 +170,7 @@ const make = Effect.gen(function* () {
               openQuestion: change.openQuestion ?? null,
               origin: change.origin,
               status: change.origin === "userStated" ? "active" : "candidate",
+              adopted: change.origin === "userStated",
               source,
               createdAt: now,
               updatedAt: now,
@@ -174,12 +179,12 @@ const make = Effect.gen(function* () {
               INSERT INTO alice_matters (
                 environment_id, owner_scope, matter_id, author_principal_id, conversation_id,
                 revision, title, summary, open_question, origin, status, experience_id,
-                experience_revision, created_at, updated_at
+                experience_revision, created_at, updated_at, adopted
               ) VALUES (
                 ${matter.environmentId}, ${matter.ownerScope}, ${matter.id}, ${matter.authorPrincipalId},
                 ${matter.conversationId}, ${matter.revision}, ${matter.title}, ${matter.summary},
                 ${matter.openQuestion}, ${matter.origin}, ${matter.status}, ${source.experienceId},
-                ${source.experienceRevision}, ${now}, ${now}
+                ${source.experienceRevision}, ${now}, ${now}, ${Number(matter.status === "active")}
               ) RETURNING position
             `.pipe(Effect.orDie);
             if (!row) return yield* Effect.die("Alice matter insert returned no position.");
@@ -191,7 +196,15 @@ const make = Effect.gen(function* () {
             SELECT ${columns} FROM alice_matters
             WHERE ${scoped(owner)} AND matter_id = ${change.matterId}
           `.pipe(Effect.orDie);
-          if (!row) return yield* new AliceMatterError({ reason: "notFound" });
+          if (!row || (actor === "alice" && !row.adopted)) {
+            return yield* new AliceMatterError({ reason: "notFound" });
+          }
+          if (
+            (change.action === "confirm" && (actor !== "client" || row.adopted === 1)) ||
+            (change.action === "reopen" && !row.adopted)
+          ) {
+            return yield* new AliceMatterError({ reason: "invalidChange" });
+          }
           if (row.revision !== change.expectedRevision) {
             return yield* new AliceMatterError({ reason: "revisionConflict" });
           }
@@ -219,13 +232,17 @@ const make = Effect.gen(function* () {
             if (!(from as ReadonlyArray<AliceMatter["status"]>).includes(row.status)) {
               return yield* new AliceMatterError({ reason: "invalidChange" });
             }
-            matter = { ...matter, status: to };
+            matter = {
+              ...matter,
+              status: to,
+              adopted: row.adopted === 1 || change.action === "confirm",
+            };
           }
           yield* sql`
             UPDATE alice_matters SET revision = ${matter.revision}, title = ${matter.title},
               summary = ${matter.summary}, open_question = ${matter.openQuestion}, status = ${matter.status},
               experience_id = ${matter.source.experienceId}, experience_revision = ${matter.source.experienceRevision},
-              updated_at = ${now}
+              updated_at = ${now}, adopted = ${Number(row.adopted === 1 || change.action === "confirm")}
             WHERE position = ${row.position}
           `.pipe(Effect.orDie);
 

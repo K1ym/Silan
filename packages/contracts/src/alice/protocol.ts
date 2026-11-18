@@ -1,3 +1,4 @@
+import { AliceInferenceCategory, AliceWorkingRuleKey, AliceWorkingRuleValue } from "./inference.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -176,7 +177,7 @@ const AliceRunActivity = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("title"), title: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("understanding"),
-    action: Schema.Literals(["record", "revise", "retract"]),
+    action: Schema.Literals(["record", "revise", "retract", "proposeRule", "block", "unblock"]),
   }),
   Schema.Struct({
     kind: Schema.Literal("memory"),
@@ -348,6 +349,8 @@ const understandingFields = {
   text: AliceUnderstandingText,
   scope: AliceUnderstandingScope,
   origin: AliceUnderstandingOrigin,
+  quote: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
+  inferenceCategory: Schema.optionalKey(AliceInferenceCategory),
   matterId: Schema.optionalKey(AliceMatterId),
 };
 const understandingTarget = {
@@ -355,7 +358,16 @@ const understandingTarget = {
   expectedRevision: AliceRevision,
 };
 
+export const AliceWorkingRuleProposal = Schema.Struct({
+  ruleKey: AliceWorkingRuleKey,
+  ruleValue: AliceWorkingRuleValue,
+  sourceMessageId: AliceMessageId,
+  quote: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  origin: Schema.Literals(["aliceInferred", "userStated"]),
+});
+
 export const AliceUnderstandingChange = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("proposeRule"), ...AliceWorkingRuleProposal.fields }),
   Schema.Struct({ action: Schema.Literal("record"), ...understandingFields }),
   Schema.Struct({
     action: Schema.Literal("revise"),
@@ -367,7 +379,10 @@ export const AliceUnderstandingChange = Schema.Union([
     confirm: Schema.Literal(true),
     ...understandingTarget,
   }),
-  Schema.Struct({ action: Schema.Literal("retract"), ...understandingTarget }),
+  Schema.Struct({
+    action: Schema.Literals(["retract", "block", "unblock"]),
+    ...understandingTarget,
+  }),
 ]);
 export type AliceUnderstandingChange = typeof AliceUnderstandingChange.Type;
 
@@ -393,7 +408,13 @@ export type AliceListUnderstandingInput = typeof AliceListUnderstandingInput.Typ
 
 export const AliceListUnderstandingResult = Schema.Struct({
   entries: Schema.Array(
-    Schema.Struct({ understanding: AliceUnderstanding, experience: AliceExperience }),
+    Schema.Struct({
+      understanding: AliceUnderstanding,
+      experience: AliceExperience,
+      supportingExperience: Schema.optionalKey(AliceExperience),
+      blocked: Schema.optionalKey(Schema.Boolean),
+      expired: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
   nextCursor: Schema.NullOr(PositiveInt),
 });

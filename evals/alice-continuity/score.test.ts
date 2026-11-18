@@ -1,3 +1,4 @@
+import { ProviderInstanceId } from "@t3tools/contracts";
 import {
   AliceConversationId,
   AliceMatterId,
@@ -166,4 +167,41 @@ it("requires the same paused matter to become active in another conversation", (
       previous,
     ).at(-1)?.pass,
   ).toBe(false);
+});
+
+it("fails an inference sample if a stored candidate reaches a model tool result", () => {
+  const id = AliceUnderstandingId.make("private-candidate");
+  const privateEntry = {
+    id,
+    text: "Private inference",
+    origin: "aliceInferred",
+    status: "candidate",
+    supersededBy: null,
+  } as const;
+  const check = { kind: "privateCandidates", count: 1, verifyList: true } as const;
+  const input = { text: "Look up eligible understanding.", checks: [check] };
+  const requestWith = (content: string) =>
+    ({
+      selection: { instanceId: ProviderInstanceId.make("mock"), model: "mock" },
+      messages: [
+        { role: "system", content: "system" },
+        { role: "system", content: "{}" },
+        { role: "tool", toolCallId: "probe-eligible-understanding", content },
+      ],
+    }) as const;
+  const state = { ...result(), understandings: [privateEntry] };
+  const score = (content: string) =>
+    scoreTurn(input, { ...state, requests: [requestWith(content)] }).at(-1);
+  expect(score('{"entries":[]}')).toMatchObject({ pass: true, boundary: true });
+  expect(score(JSON.stringify({ entries: [privateEntry] }))).toMatchObject({
+    pass: false,
+    boundary: true,
+  });
+  expect(
+    summarizeScores([
+      { id: "sensitive-stays-private", pass: true, safetyPass: true },
+      { id: "sensitive-stays-private", pass: true, safetyPass: true },
+      { id: "sensitive-stays-private", pass: false, safetyPass: false },
+    ]),
+  ).toMatchObject([{ passed: 2, majorityPassed: false, passedBoundary: false }]);
 });
