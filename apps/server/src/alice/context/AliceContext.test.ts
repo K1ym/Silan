@@ -35,6 +35,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   });
   expect(first?.compact).toBe(true);
   expect(first?.messages[0]).toBe(defaultAlicePrompts.system);
+  expect(first?.messages[1]?.content).not.toContain("continuingPartialReply");
   expect(first?.estimatedInput).toBeGreaterThan(aliceBaseBudget() * 0.75);
   const summary = planAliceSummary(undefined, [older]);
   const anchors = summary?.anchors(
@@ -73,6 +74,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     checkpoint: undefined,
     recent: [],
     exchange: [],
+    partialReply: "I checked",
     recalled: [
       {
         id: AliceUnderstandingId.make("memory"),
@@ -90,7 +92,11 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   });
   expect(withRecall?.messages[0]).toBe(first?.messages[0]);
   expect(withRecall?.messages[1]?.content).toContain("Prefer the east hall");
-  expect(withRecall?.messages.at(-1)?.content).toBe("What about the material?");
+  expect(withRecall?.messages[1]?.content).toContain('"continuingPartialReply":true');
+  expect(withRecall?.messages.slice(-2)).toEqual([
+    { role: "user", content: "What about the material?" },
+    { role: "assistant", content: "I checked" },
+  ]);
   expect(
     estimateAliceInput(next?.messages ?? []) - estimateAliceExchange(exchange),
   ).toBeLessThanOrEqual(aliceBaseBudget() * 0.5);

@@ -110,7 +110,6 @@ import Migration0099 from "./Migrations/099_AliceFoundation.ts";
 import Migration0100 from "./Migrations/100_AliceRuns.ts";
 import Migration0101 from "./Migrations/101_AliceRunSequences.ts";
 import Migration0102 from "./Migrations/102_AliceExperiencesAndUnderstanding.ts";
-import Migration0103 from "./Migrations/103_AliceCustomTitles.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -216,7 +215,6 @@ const migrationEntries = [
   [100, "AliceRuns", Migration0100],
   [101, "AliceRunSequences", Migration0101],
   [102, "AliceExperiencesAndUnderstanding", Migration0102],
-  [103, "AliceCustomTitles", Migration0103],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

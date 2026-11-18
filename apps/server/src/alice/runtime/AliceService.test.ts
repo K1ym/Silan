@@ -503,7 +503,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 103);
+      assert.equal(BUILD_MIGRATION_HEAD, 102);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -605,8 +605,8 @@ it.effect(
         });
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 103,
-        name: "AliceCustomTitles",
+        id: 102,
+        name: "AliceExperiencesAndUnderstanding",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -1181,12 +1181,27 @@ it.effect(
           .appendUserMessage(otherOwner, { ...request, continueFromRunId: queuedRunId })
           .pipe(Effect.flip);
         assert.equal(crossConversation._tag, "AliceRunRequestError");
+        yield* outbox.enqueue("summary", request.conversationId, job.runId);
         const continuation = yield* service.appendUserMessage(otherOwner, request);
-        assert.equal(continuation.runId, job.runId);
+        assert.ok(continuation.runId);
+        assert.notEqual(continuation.runId, job.runId);
+        assert.equal(continuation.message.id, reopened.runs?.[0]?.inputMessageId);
+        assert.isUndefined(yield* runs.get(job.runId));
         assert.equal(continuation.conversation.messageCount, reopened.conversation.messageCount);
         assert.deepEqual(yield* service.appendUserMessage(otherOwner, request), continuation);
+        assert.isFalse(yield* runtime.executeOne("summary"));
+        const queuedEvents = yield* runs.replay(
+          { ...reopened.conversation, conversationId: request.conversationId },
+          reopened.runSequence ?? 0,
+        );
+        assert.deepEqual(
+          queuedEvents.map(
+            (event) => event.type === "runUpdated" && [event.run.id, event.run.status],
+          ),
+          [[continuation.runId, "queued"]],
+        );
         assert.isTrue(yield* runtime.executeOne("foreground"));
-        const run = yield* runs.get(job.runId);
+        const run = yield* runs.get(continuation.runId);
         assert.equal(run?.status, "completed");
         assert.equal(run?.text, "Kept partial textDone");
         const messages = requests[0]?.messages ?? [];
@@ -1195,6 +1210,7 @@ it.effect(
           { role: "assistant", content: "Kept partial text" },
         ]);
         assert.include(messages[1]?.content, "plan.md");
+        assert.include(messages[1]?.content, '"continuingPartialReply":true');
         yield* store.bumpScopeContextEpoch(owner);
         const staleEpoch = yield* service
           .appendUserMessage(otherOwner, {

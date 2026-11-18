@@ -289,7 +289,8 @@ export function mergeAliceRunsPage(
   const text = new Map(state.text);
   let changed = false;
   for (const { text: content, sequence, ...run } of page.runs ?? []) {
-    const previous = text.get(run.id);
+    const previousRun = runs.get(run.inputMessageId);
+    const previous = previousRun && text.get(previousRun.id);
     if (previous && previous.sequence >= sequence) continue;
     changed = true;
     runs.set(run.inputMessageId, run);
@@ -348,6 +349,14 @@ export function applyAliceRunEvent(
         sequence: event.sequence,
       }),
     };
+  }
+
+  const previousRun = state.runs.get(event.run.inputMessageId);
+  if (previousRun && previousRun.id !== id) {
+    const previousText = state.text.get(previousRun.id);
+    if (previousText && previousText.sequence >= event.sequence) return next;
+    // The replacement run's saved text is only in the page projection.
+    return reset;
   }
 
   return {

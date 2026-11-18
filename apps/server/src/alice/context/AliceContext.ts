@@ -64,24 +64,21 @@ export type AliceRecall = Pick<
   "id" | "revision" | "text" | "origin" | "scope" | "source" | "confirmed"
 >;
 
-function mandatoryMessages(
-  input: string,
+function dynamicMessage(
   materials: ReadonlyArray<MaterialMetadata>,
-  exchange: ReadonlyArray<AliceModelMessage>,
   conversation?: ConversationContext,
   recalled?: ReadonlyArray<AliceRecall>,
+  continuingPartialReply?: true,
 ) {
   return {
-    dynamic: {
-      role: "system",
-      content: JSON.stringify({
-        conversation,
-        attachedTextSnapshots: materials,
-        recalledUnderstanding: recalled,
-      }),
-    } as const,
-    tail: [{ role: "user", content: input }, ...exchange] as const,
-  };
+    role: "system",
+    content: JSON.stringify({
+      conversation,
+      attachedTextSnapshots: materials,
+      recalledUnderstanding: recalled,
+      continuingPartialReply,
+    }),
+  } as const;
 }
 
 export function fitsAliceInput(
@@ -92,8 +89,11 @@ export function fitsAliceInput(
   conversation: ConversationContext,
   system = defaultAlicePrompts.system,
 ) {
-  const { dynamic, tail } = mandatoryMessages(input, materials, [], conversation);
-  return estimateAliceInput([system, dynamic, ...tail], tools) <= aliceBaseBudget(window);
+  const dynamic = dynamicMessage(materials, conversation);
+  return (
+    estimateAliceInput([system, dynamic, { role: "user", content: input }], tools) <=
+    aliceBaseBudget(window)
+  );
 }
 
 export function estimateAliceExchange(exchange: ReadonlyArray<AliceModelMessage>) {
@@ -124,30 +124,25 @@ export function compileAliceContext(options: {
   readonly system?: typeof defaultAlicePrompts.system;
   readonly recalled?: ReadonlyArray<AliceRecall>;
 }) {
-  const { dynamic, tail } = mandatoryMessages(
-    options.input,
-    options.materials,
-    options.exchange,
-    options.conversation,
-  );
+  const tail = [{ role: "user", content: options.input }, ...options.exchange] as const;
+  let continuingPartialReply: true | undefined;
+  const dynamic = (recalled?: ReadonlyArray<AliceRecall>) =>
+    dynamicMessage(options.materials, options.conversation, recalled, continuingPartialReply);
   const window = options.window ?? ALICE_DEFAULT_WINDOW;
   const base = aliceBaseBudget(window);
   const exchangeSize = estimateAliceExchange(options.exchange);
   const continuationRoom = options.partialReply ? ALICE_OUTPUT_TOKENS : 0;
   const budget = Math.min(window - ALICE_OUTPUT_TOKENS, base + exchangeSize + continuationRoom);
 
-  const prefix: AliceModelMessage[] = [options.system ?? defaultAlicePrompts.system, dynamic];
+  const prefix: AliceModelMessage[] = [options.system ?? defaultAlicePrompts.system, dynamic()];
   let active: ReadonlyArray<AliceModelMessage> = tail;
   const estimate = (history: ReadonlyArray<AliceModelMessage>) =>
     estimateAliceInput([...prefix, ...history, ...active], options.tools);
   if (estimate([]) > budget) return undefined;
 
   if (options.partialReply) {
-    prefix.push({
-      role: "system",
-      content:
-        "Continue the partial assistant reply to the current user message from where it stopped.",
-    });
+    continuingPartialReply = true;
+    prefix[1] = dynamic();
     const withReply = (content: string) =>
       [tail[0], { role: "assistant", content }, ...options.exchange] as const;
     active = withReply(options.partialReply);
@@ -160,7 +155,8 @@ export function compileAliceContext(options: {
       );
       if (excerpt.length > 0) active = excerpt;
       else {
-        prefix.pop();
+        continuingPartialReply = undefined;
+        prefix[1] = dynamic();
         active = tail;
       }
     }
@@ -180,23 +176,10 @@ export function compileAliceContext(options: {
   const recallBudget = Math.min(budget, estimate([]) + 1_600);
   const recalled: AliceRecall[] = [];
   for (const entry of options.recalled ?? []) {
-    const next = mandatoryMessages(
-      options.input,
-      options.materials,
-      options.exchange,
-      options.conversation,
-      [...recalled, entry],
-    ).dynamic;
-    prefix[1] = next;
+    prefix[1] = dynamic([...recalled, entry]);
     if (estimate([]) <= recallBudget) recalled.push(entry);
     else {
-      prefix[1] = mandatoryMessages(
-        options.input,
-        options.materials,
-        options.exchange,
-        options.conversation,
-        recalled.length > 0 ? recalled : undefined,
-      ).dynamic;
+      prefix[1] = dynamic(recalled.length > 0 ? recalled : undefined);
       break;
     }
   }

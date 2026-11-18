@@ -455,4 +455,19 @@ it("retains the interrupted reply when a fresh continuation run is queued", () =
   expect(continued.text.get(runId)?.text).toBe("Saved partial");
   expect(continued.runs.get(continuation.inputMessageId)?.status).toBe("queued");
   expect(continued.text.get(continuation.id)?.text).toBe("");
+
+  const replacement = { ...continuation, inputMessageId: run.inputMessageId };
+  const replaced = applyAliceRunEvent(
+    streamed,
+    { ...event, sequence: 5, run: replacement },
+    environmentId,
+    id,
+  );
+  expect(replaced.needsPageReset).toBe("gap");
+  expect(replaced.text.get(runId)?.text).toBe("Saved partial");
+  const page = { runSequence: 5, runs: [{ ...replacement, sequence: 5, text: run.text }] };
+  const refreshed = mergeAliceRunsPage(replaced, page, replaced.generation, true);
+  expect(refreshed.runs.get(run.inputMessageId)?.id).toBe(replacement.id);
+  expect(refreshed.text.get(replacement.id)?.text).toBe("Saved partial");
+  expect(mergeAliceRunsPage(refreshed, { runSequence: 4, runs: [stop] }, 1, false)).toBe(refreshed);
 });

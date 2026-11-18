@@ -218,16 +218,17 @@ const make = Effect.gen(function* () {
     sessionId: AuthSessionId,
     epoch: number,
   ) {
+    const newRunId = AliceRunId.make(yield* random.uuidV4());
     const [row] = yield* sql<RunRow>`
-      UPDATE alice_runs SET status = 'queued', session_id = ${sessionId}
+      UPDATE alice_runs SET run_id = ${newRunId}, status = 'queued', session_id = ${sessionId}
       WHERE ${scoped(scope)} AND run_id = ${id} AND scope_context_epoch = ${epoch}
         AND status = 'interrupted'
       RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
         material_names_json AS materialNamesJson
     `;
-    if (!row) return false;
-    yield* record(scope, id, { type: "runUpdated", run: summaryFromRow(row) });
-    return true;
+    if (!row) return undefined;
+    yield* record(scope, newRunId, { type: "runUpdated", run: summaryFromRow(row) });
+    return { runId: newRunId, inputMessageId: row.inputMessageId };
   });
 
   const start = Effect.fn("AliceRunStore.start")(function* (id: AliceRunId, lease: string) {

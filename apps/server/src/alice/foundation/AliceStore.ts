@@ -842,20 +842,22 @@ const make = Effect.gen(function* () {
               if (!caller) return yield* new AliceAccessDeniedError({});
               yield* resolveRunOwner(caller.sessionId);
               const epoch = yield* readEpoch(owner);
-              const runId = continuation;
-              if (!(yield* runs.requeue(scope, runId, caller.sessionId, epoch))) {
+              // Pending summary jobs reference the run ID that is about to change.
+              yield* outbox.retireRun(continuation);
+              const continued = yield* runs.requeue(scope, continuation, caller.sessionId, epoch);
+              if (!continued) {
                 return yield* new AliceRunRequestError({ reason: "invalidContinuation" });
               }
               const [row] = yield* sql<MessageRow>`
                 SELECT ${messageColumns} FROM alice_conversation_messages
                 WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
                   AND conversation_id = ${scope.conversationId}
-                  AND ordinal = ${current.messageCount} AND lifecycle = 'active'
-                  AND message_id = (SELECT input_message_id FROM alice_runs WHERE run_id = ${runId})
+                  AND message_id = ${continued.inputMessageId} AND ordinal = ${current.messageCount}
+                  AND lifecycle = 'active'
               `;
               if (!row) return yield* new AliceRunRequestError({ reason: "invalidContinuation" });
-              yield* outbox.enqueue("foreground", runId, runId);
-              return { conversation, message: decodeMessageRow(row), runId };
+              yield* outbox.enqueue("foreground", continued.runId, continued.runId);
+              return { conversation, message: decodeMessageRow(row), runId: continued.runId };
             }
             if (!userMessage) return yield* Effect.die("Missing Alice user message.");
             const message = yield* insertMessage(
