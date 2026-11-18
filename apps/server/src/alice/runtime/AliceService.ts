@@ -27,6 +27,8 @@ import {
   type AliceRunRequest,
   type AliceReadError,
   type AliceRunEvent,
+  type AliceRunActivity,
+  type AliceMemoryChange,
   type AliceSubscribeRunsInput,
   type AliceAppendUserMessageInput,
   type AliceAppendUserMessageResult,
@@ -63,6 +65,10 @@ import type { AliceJob } from "../foundation/AliceOutbox.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
 
 const REPLAY_BUFFER_CAPACITY = 256;
+type RunMemoryChange = Extract<AliceMemoryChange, { kind: string }>;
+type RunMemoryInput = Omit<AliceMutateMemoryInput, "conversationId" | "change"> & {
+  readonly change: RunMemoryChange;
+};
 
 export class AliceService extends Context.Service<
   AliceService,
@@ -119,7 +125,7 @@ export class AliceService extends Context.Service<
     readonly mutateRunMemory: (
       job: AliceJob,
       run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
-      input: Omit<AliceMutateMemoryInput, "conversationId">,
+      input: RunMemoryInput,
     ) => Effect.Effect<AliceMutateMemoryResult, AliceMemoryMutationError>;
     readonly listUnderstanding: (
       caller: AliceStore.AliceCaller,
@@ -281,17 +287,29 @@ const make = Effect.gen(function* () {
     function* (
       authorize: ReturnType<typeof control.fenceRunning>,
       input: AliceSetConversationTitleInput,
-      actor: "client" | "alice",
+      job?: AliceJob,
     ) {
       const { result, replayed, sequence } = yield* outbox
         .transaction(
           Effect.gen(function* () {
             const owner = yield* authorize;
-            return yield* store.setConversationTitle(owner, input, actor);
+            const committed = yield* store.setConversationTitle(
+              owner,
+              input,
+              job ? "alice" : "client",
+            );
+            const { title } = committed.result.conversation;
+            if (job && !committed.replayed && title !== null) {
+              if (!(yield* runs.recordActivity(job.runId, job.lease, { kind: "title", title }))) {
+                return yield* new AliceAccessDeniedError({});
+              }
+            }
+            return committed;
           }),
         )
         .pipe(Effect.catchTags({ SqlError: Effect.die }));
       if (!replayed) {
+        if (job) yield* runs.publish(input.conversationId);
         const { conversation } = result;
         yield* publishLiveEvent({
           type: "conversationUpdated",
@@ -308,7 +326,7 @@ const make = Effect.gen(function* () {
 
   const setConversationTitle = Effect.fn("AliceService.setConversationTitle")(
     (caller: AliceStore.AliceCaller, input: AliceSetConversationTitleInput) =>
-      writeTitle(actions.authorizeClient(caller), input, "client"),
+      writeTitle(actions.authorizeClient(caller), input),
   );
 
   const setRunConversationTitle = Effect.fn("AliceService.setRunConversationTitle")(function* (
@@ -322,7 +340,7 @@ const make = Effect.gen(function* () {
         ...input,
         conversationId: run.conversationId,
       },
-      "alice",
+      job,
     );
   });
 
@@ -378,23 +396,34 @@ const make = Effect.gen(function* () {
       mutate: (
         authorize: Effect.Effect<AliceStore.AliceOwner, AliceAccessDeniedError>,
       ) => Effect.Effect<C, E>,
+      activity: (result: C["result"]) => AliceRunActivity,
     ) =>
-      outbox.transaction(
-        Effect.gen(function* () {
-          const committed = yield* mutate(
-            control.fenceRunning(job, run).pipe(Effect.catchTags({ SqlError: Effect.die })),
-          );
-          const epoch = committed.result.scopeContextEpoch;
-          if (
-            !committed.replayed &&
-            epoch !== run.epoch &&
-            !(yield* runs.advanceContextEpoch(run, job.lease, epoch))
-          ) {
-            return yield* new AliceAccessDeniedError({});
-          }
-          return committed;
-        }),
-      ),
+      outbox
+        .transaction(
+          Effect.gen(function* () {
+            const committed = yield* mutate(
+              control.fenceRunning(job, run).pipe(Effect.catchTags({ SqlError: Effect.die })),
+            );
+            const epoch = committed.result.scopeContextEpoch;
+            if (
+              !committed.replayed &&
+              epoch !== run.epoch &&
+              !(yield* runs.advanceContextEpoch(run, job.lease, epoch))
+            ) {
+              return yield* new AliceAccessDeniedError({});
+            }
+            if (
+              !committed.replayed &&
+              !(yield* runs.recordActivity(run.id, job.lease, activity(committed.result)))
+            ) {
+              return yield* new AliceAccessDeniedError({});
+            }
+            return committed;
+          }),
+        )
+        .pipe(
+          Effect.tap(({ replayed }) => (replayed ? Effect.void : runs.publish(run.conversationId))),
+        ),
   );
 
   const listMatters = Effect.fn("AliceService.listMatters")(function* (
@@ -418,8 +447,17 @@ const make = Effect.gen(function* () {
       run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
       input: Omit<AliceMutateMatterInput, "conversationId">,
     ) =>
-      commitRunContextChange(job, run, (authorize) =>
-        matters.mutate(authorize, { ...input, conversationId: run.conversationId }, "alice"),
+      commitRunContextChange(
+        job,
+        run,
+        (authorize) =>
+          matters.mutate(authorize, { ...input, conversationId: run.conversationId }, "alice"),
+        ({ matter }) => ({
+          kind: "matter",
+          action: input.change.action,
+          title: matter.title,
+          status: matter.status,
+        }),
       ).pipe(
         Effect.catchTags({ SqlError: Effect.die }),
         Effect.flatMap((committed) => publishContextChange("matterChanged", committed)),
@@ -439,10 +477,14 @@ const make = Effect.gen(function* () {
     (
       job: AliceJob,
       run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
-      input: Omit<AliceMutateMemoryInput, "conversationId">,
+      input: RunMemoryInput,
     ) =>
-      commitRunContextChange(job, run, (authorize) =>
-        memory.mutate(authorize, { ...input, conversationId: run.conversationId }, "alice"),
+      commitRunContextChange(
+        job,
+        run,
+        (authorize) =>
+          memory.mutate(authorize, { ...input, conversationId: run.conversationId }, "alice"),
+        () => ({ kind: "memory", action: input.change.action, memoryKind: input.change.kind }),
       ).pipe(
         Effect.catchTags({ SqlError: Effect.die }),
         Effect.flatMap((committed) => publishContextChange("memoryChanged", committed)),
@@ -466,8 +508,16 @@ const make = Effect.gen(function* () {
       run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
       input: Omit<AliceMutateUnderstandingInput, "conversationId">,
     ) =>
-      commitRunContextChange(job, run, (authorize) =>
-        understanding.mutate(authorize, { ...input, conversationId: run.conversationId }, "alice"),
+      commitRunContextChange(
+        job,
+        run,
+        (authorize) =>
+          understanding.mutate(
+            authorize,
+            { ...input, conversationId: run.conversationId },
+            "alice",
+          ),
+        () => ({ kind: "understanding", action: input.change.action }),
       ).pipe(
         Effect.catchTags({ SqlError: Effect.die }),
         Effect.flatMap((committed) => publishContextChange("understandingChanged", committed)),

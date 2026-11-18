@@ -310,10 +310,19 @@ it("merges run deltas without replacing the structure and resets gaps with a new
     status: "running" as const,
     failure: null,
     materialNames: ["notes.md"],
+    activity: [{ kind: "inspection", name: "notes.md", range: { start: 0, end: 10 } }] as const,
     sequence: 2,
     text: "First",
   };
-  const page = { runSequence: 2, runs: [run] };
+  const completedRun = {
+    ...run,
+    id: AliceRunId.make("previous-run"),
+    inputMessageId: AliceMessageId.make("previous-input"),
+    status: "completed" as const,
+    text: "Previous reply",
+    sequence: 1,
+  };
+  const page = { runSequence: 2, runs: [completedRun, run] };
   const state = mergeAliceRunsPage(emptyAliceRuns, page, 0, true);
   const delta = {
     environmentId,
@@ -326,7 +335,11 @@ it("merges run deltas without replacing the structure and resets gaps with a new
   };
   const next = applyAliceRunEvent(state, delta, environmentId, conversationId);
   expect(next.runs).toBe(state.runs);
+  expect(next.runs.get(run.inputMessageId)?.activity).toBe(
+    state.runs.get(run.inputMessageId)?.activity,
+  );
   expect(next.text.get(runId)?.text).toBe("First word");
+  expect(next.text.get(completedRun.id)).toBe(state.text.get(completedRun.id));
   expect(applyAliceRunEvent(next, delta, environmentId, conversationId)).toBe(next);
   expect(
     applyAliceRunEvent(

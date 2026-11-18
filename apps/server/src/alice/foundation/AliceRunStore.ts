@@ -14,6 +14,7 @@ import {
   AliceModelSelection,
   AliceRunProjection,
   type AliceMaterialReference,
+  type AliceRunActivity,
   type AliceRunFailure,
   type AliceRunStatus,
   type AliceRunSummary,
@@ -50,6 +51,9 @@ const decodeMaterials = Schema.decodeEffect(materialsJson);
 const decodeMaterialReferences = Schema.decodeOption(
   Schema.fromJsonString(AliceRunProjection.fields.materials.schema),
 );
+const activityJson = Schema.fromJsonString(AliceRunProjection.fields.activity.schema);
+const decodeActivity = Schema.decodeSync(activityJson);
+const encodeActivity = Schema.encodeSync(activityJson);
 const namesJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const encodeNames = Schema.encodeSync(namesJson);
 const decodeNames = Schema.decodeSync(namesJson);
@@ -86,6 +90,7 @@ interface RunRow extends AliceRunScope, Omit<AliceRunProjection, "materialNames"
   readonly epoch: number;
   readonly bindingJson: string;
   readonly materialNamesJson: string;
+  readonly activityJson: string;
   readonly lease: string | null;
 }
 
@@ -108,13 +113,17 @@ type RunChange =
   | { readonly type: "runUpdated"; readonly run: AliceRunSummary }
   | { readonly type: "textDelta"; readonly runId: AliceRunId; readonly text: string };
 
-const summaryFromRow = (row: RunRow): AliceRunSummary => ({
-  id: row.id,
-  inputMessageId: row.inputMessageId,
-  status: row.status,
-  failure: row.failure,
-  materialNames: decodeNames(row.materialNamesJson),
-});
+const summaryFromRow = (row: RunRow): AliceRunSummary => {
+  const activity = decodeActivity(row.activityJson);
+  return {
+    id: row.id,
+    inputMessageId: row.inputMessageId,
+    status: row.status,
+    failure: row.failure,
+    materialNames: decodeNames(row.materialNamesJson),
+    ...(activity.length > 0 ? { activity } : {}),
+  };
+};
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -141,7 +150,7 @@ const make = Effect.gen(function* () {
     r.run_id AS id, r.environment_id AS environmentId, r.owner_scope AS ownerScope,
     r.conversation_id AS conversationId, r.input_message_id AS inputMessageId,
     r.session_id AS sessionId, r.scope_context_epoch AS epoch, r.binding_json AS bindingJson,
-    r.material_names_json AS materialNamesJson,
+    r.material_names_json AS materialNamesJson, r.activity_json AS activityJson,
     r.status, r.text, r.failure, r.sequence, r.lease
   `;
   const scoped = (scope: AliceRunScope) => sql`
@@ -218,7 +227,12 @@ const make = Effect.gen(function* () {
       FROM alice_runs r WHERE r.run_id = ${id}
     `;
     if (!row) return undefined;
-    const { bindingJson, materialNamesJson: _materialNamesJson, ...fields } = row;
+    const {
+      bindingJson,
+      materialNamesJson: _materialNamesJson,
+      activityJson: _activityJson,
+      ...fields
+    } = row;
     return { ...fields, binding: decodeBinding(bindingJson) };
   });
 
@@ -230,11 +244,19 @@ const make = Effect.gen(function* () {
   ) {
     const newRunId = AliceRunId.make(yield* random.uuidV4());
     const [row] = yield* sql<RunRow>`
-      UPDATE alice_runs SET run_id = ${newRunId}, status = 'queued', session_id = ${sessionId}
+      UPDATE alice_runs SET run_id = ${newRunId}, status = 'queued', session_id = ${sessionId}, failure = NULL
       WHERE ${scoped(scope)} AND run_id = ${id} AND scope_context_epoch = ${epoch}
-        AND status = 'interrupted'
+        AND (
+          status = 'interrupted' OR (
+            status = 'failed' AND failure IN ('modelFailed', 'modelUnavailable', 'invalidResponse')
+            AND NOT EXISTS (
+              SELECT 1 FROM json_each(activity_json)
+              WHERE json_extract(value, '$.kind') NOT IN ('inspection', 'tool')
+            )
+          )
+        )
       RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson
+        material_names_json AS materialNamesJson, activity_json AS activityJson
     `;
     if (!row) return undefined;
     yield* record(scope, newRunId, { type: "runUpdated", run: summaryFromRow(row) });
@@ -247,7 +269,7 @@ const make = Effect.gen(function* () {
       WHERE run_id = ${id} AND status = 'queued'
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson
+        material_names_json AS materialNamesJson, activity_json AS activityJson
     `;
     if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
     return row !== undefined;
@@ -267,6 +289,22 @@ const make = Effect.gen(function* () {
     return row !== undefined;
   });
 
+  const recordActivity = Effect.fn("AliceRunStore.recordActivity")(function* (
+    id: AliceRunId,
+    lease: string,
+    activity: AliceRunActivity,
+  ) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE alice_runs SET activity_json = json_insert(activity_json, '$[#]', json_extract(${encodeActivity([activity])}, '$[0]'))
+      WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson
+    `;
+    if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    return row !== undefined;
+  });
+
   const settle = Effect.fn("AliceRunStore.settle")(function* (
     id: AliceRunId,
     lease: string,
@@ -278,7 +316,7 @@ const make = Effect.gen(function* () {
       WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson
+        material_names_json AS materialNamesJson, activity_json AS activityJson
     `;
     if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
     return row !== undefined;
@@ -328,7 +366,7 @@ const make = Effect.gen(function* () {
       WHERE ${scoped(scope)} AND run_id = ${id} AND status IN ('queued', 'running')
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId,
-        status, failure, material_names_json AS materialNamesJson
+        status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson
     `;
     yield* recordInterruptions(changed);
     const [row] = yield* sql<RunRow>`
@@ -348,7 +386,7 @@ const make = Effect.gen(function* () {
       WHERE status IN ('queued', 'running')
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId,
-        status, failure, material_names_json AS materialNamesJson
+        status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson
     `;
     yield* recordInterruptions(rows);
   });
@@ -543,6 +581,7 @@ const make = Effect.gen(function* () {
     start,
     requeue,
     append,
+    recordActivity,
     settle,
     isRunning,
     advanceContextEpoch,

@@ -27,7 +27,7 @@ import {
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
+import { AliceWorkspacePanel } from "./AliceWorkspacePanel";
 import { Textarea } from "../ui/textarea";
 
 interface MemoryPanelProps {
@@ -48,25 +48,16 @@ type Editor =
   | { readonly mode: "forget"; readonly memory: AliceMemory };
 
 export function MemoryPanel({
-  open,
-  onOpenChange,
+  onClose,
   ...props
 }: MemoryPanelProps & {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
+  readonly onClose: () => void;
 }) {
   const gt = useGT();
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetPopup aria-label={gt("Memory")}>
-        <SheetHeader>
-          <SheetTitle>
-            <T>Memory</T>
-          </SheetTitle>
-        </SheetHeader>
-        {open ? <MemoryEntries {...props} /> : null}
-      </SheetPopup>
-    </Sheet>
+    <AliceWorkspacePanel title={gt("Memory")} onClose={onClose}>
+      <MemoryEntries {...props} />
+    </AliceWorkspacePanel>
   );
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   aliceShortcutSearch,
   isAliceEntryPath,
+  projectAliceActivity,
   readAliceTextAttachment,
   validateAliceSearch,
 } from "./AliceConversation.logic";
@@ -45,4 +46,33 @@ it("preserves UTF-8 file contents and rejects binary or oversized input", async 
   for (const contents of [new Uint8Array([0xff]), "abc\0", "中".repeat(11_000)]) {
     expect(await readAliceTextAttachment(new File([contents], "invalid.txt"))).toBeNull();
   }
+});
+
+it("keeps outcomes and failures visible while folding lookups and inspection pages", () => {
+  const title = { kind: "title", title: "Workshop decision" } as const;
+  const change = { kind: "understanding", action: "revise" } as const;
+  const memory = { kind: "memory", action: "record", memoryKind: "commemorative" } as const;
+  const matter = { kind: "matter", action: "reopen", title: "Workshop", status: "active" } as const;
+  const failure = { kind: "tool", tool: "inspectMaterial", error: "materialNotFound" } as const;
+  const lookup = { kind: "tool", tool: "listUnderstanding" } as const;
+  const metadata = { kind: "inspection", name: "other.md" } as const;
+  const page = { kind: "inspection", name: "notes.md", range: { start: 0, end: 26 } } as const;
+  const nextPage = { ...page, range: { start: 26, end: 42 } };
+  expect(
+    projectAliceActivity([
+      lookup,
+      title,
+      metadata,
+      page,
+      failure,
+      nextPage,
+      change,
+      memory,
+      matter,
+    ]),
+  ).toEqual({
+    outcomes: [title, failure, change, memory, matter],
+    inspected: ["notes.md"],
+    details: [lookup, metadata, page, nextPage],
+  });
 });

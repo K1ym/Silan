@@ -18,7 +18,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
+import { AliceWorkspacePanel } from "./AliceWorkspacePanel";
 import { Textarea } from "../ui/textarea";
 
 interface Props {
@@ -48,22 +48,16 @@ type Draft = {
 };
 
 export function MattersPanel({
-  open,
-  onOpenChange,
+  onClose,
   ...props
-}: Props & { readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+}: Props & {
+  readonly onClose: () => void;
+}) {
   const gt = useGT();
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetPopup aria-label={gt("Ongoing matters")}>
-        <SheetHeader>
-          <SheetTitle>
-            <T>Ongoing matters</T>
-          </SheetTitle>
-        </SheetHeader>
-        {open ? <MatterEntries {...props} /> : null}
-      </SheetPopup>
-    </Sheet>
+    <AliceWorkspacePanel title={gt("Ongoing matters")} onClose={onClose}>
+      <MatterEntries {...props} />
+    </AliceWorkspacePanel>
   );
 }
 

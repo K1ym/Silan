@@ -140,6 +140,16 @@ export function createAliceOperations<R, E>(
   const scopedItemKey = (id: EnvironmentId, conversationId: AliceConversationId, itemId: string) =>
     JSON.stringify([id, conversationId, itemId]);
 
+  const conversationTitleFamily = Atom.family((key: string) => {
+    const [id, conversationId] = JSON.parse(key) as [EnvironmentId, AliceConversationId];
+    return Atom.map(
+      stateAtom(id),
+      (state) => state.details.get(conversationId)?.conversation?.title ?? null,
+    );
+  });
+  const conversationTitle = (id: EnvironmentId, conversationId: AliceConversationId) =>
+    conversationTitleFamily(conversationKey(id, conversationId));
+
   const runsForFamily = Atom.family((_key: string) =>
     Atom.make(emptyAliceRuns).pipe(Atom.setIdleTTL(5 * 60_000)),
   );
@@ -635,6 +645,7 @@ export function createAliceOperations<R, E>(
     runBusy,
     runSummary,
     runText,
+    conversationTitle,
     runStreamError,
     sessionAtom: sessions.sessionStateValueAtom,
     streamErrorAtom,

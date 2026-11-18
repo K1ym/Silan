@@ -165,12 +165,51 @@ export const AliceRunFailure = Schema.Literals([
 ]);
 export type AliceRunFailure = typeof AliceRunFailure.Type;
 
+const AliceRunActivity = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("title"), title: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("understanding"),
+    action: Schema.Literals(["record", "revise", "retract"]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("memory"),
+    action: Schema.Literals(["record", "revise"]),
+    memoryKind: AliceMemoryKind,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("matter"),
+    action: Schema.Literals([
+      "create",
+      "revise",
+      "confirm",
+      "pause",
+      "complete",
+      "abandon",
+      "reopen",
+    ]),
+    title: Schema.String,
+    status: AliceMatter.fields.status,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("inspection"),
+    name: Schema.String,
+    range: Schema.optionalKey(Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt })),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("tool"),
+    tool: Schema.String,
+    error: Schema.optionalKey(Schema.String),
+  }),
+]);
+export type AliceRunActivity = typeof AliceRunActivity.Type;
+
 export const AliceRunSummary = Schema.Struct({
   id: AliceRunId,
   inputMessageId: AliceMessageId,
   status: AliceRunStatus,
   failure: Schema.NullOr(AliceRunFailure),
   materialNames: Schema.Array(Schema.String),
+  activity: Schema.optionalKey(Schema.Array(AliceRunActivity)),
 });
 export type AliceRunSummary = typeof AliceRunSummary.Type;
 

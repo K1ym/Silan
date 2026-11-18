@@ -20,7 +20,7 @@ import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
+import { AliceWorkspacePanel } from "./AliceWorkspacePanel";
 import { Textarea } from "../ui/textarea";
 
 interface UnderstandingPanelProps {
@@ -38,25 +38,16 @@ interface UnderstandingDraft {
 }
 
 export function UnderstandingPanel({
-  open,
-  onOpenChange,
+  onClose,
   ...props
 }: UnderstandingPanelProps & {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
+  readonly onClose: () => void;
 }) {
   const gt = useGT();
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetPopup aria-label={gt("Current understanding")}>
-        <SheetHeader>
-          <SheetTitle>
-            <T>Current understanding</T>
-          </SheetTitle>
-        </SheetHeader>
-        <UnderstandingEntries {...props} />
-      </SheetPopup>
-    </Sheet>
+    <AliceWorkspacePanel title={gt("Current understanding")} onClose={onClose}>
+      <UnderstandingEntries {...props} />
+    </AliceWorkspacePanel>
   );
 }
 

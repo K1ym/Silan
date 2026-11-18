@@ -24,6 +24,7 @@ import {
   type AliceMutateUnderstandingResult,
   type AliceUnderstandingMutationError,
   type AliceReadError,
+  type AliceRunActivity,
   AliceSetConversationTitleInput,
   type AliceSetConversationTitleResult,
   type AliceMutationError,
@@ -313,7 +314,7 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       change: AliceMatterChange,
     ) => Effect.Effect<AliceMutateMatterResult, AliceMatterMutationError>;
     readonly changeMemory: (
-      change: AliceMemoryChange,
+      change: Extract<AliceMemoryChange, { kind: string }>,
     ) => Effect.Effect<AliceMutateMemoryResult, AliceMemoryMutationError>;
     readonly loadMaterial: (
       id: string,
@@ -323,10 +324,16 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     ) => Effect.Effect<AliceSetConversationTitleResult, AliceMutationError>;
   },
 ) {
-  const respond = (body: Record<string, unknown>) => ({
-    role: "tool" as const,
-    toolCallId: call.toolCallId,
-    content: encodeToolResult(body),
+  const respond = (body: Record<string, unknown>, activity?: AliceRunActivity) => ({
+    response: {
+      role: "tool" as const,
+      toolCallId: call.toolCallId,
+      content: encodeToolResult(body),
+    },
+    activity:
+      typeof body.error === "string"
+        ? { kind: "tool" as const, tool: call.toolName, error: body.error }
+        : activity,
   });
   if (call.toolName === "setConversationTitle") {
     const decoded = decodeTitle(call.arguments);
@@ -354,19 +361,22 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
     const result = yield* Effect.result(actions.listUnderstanding(decoded.success.before));
     if (Result.isFailure(result)) return respond({ error: result.failure._tag });
-    return respond({
-      entries: result.success.understandings.map(
-        ({ id, revision, text, scope, origin, status }) => ({
-          id,
-          revision,
-          text: utf8Prefix(text, 240),
-          scope,
-          origin,
-          status,
-        }),
-      ),
-      nextCursor: result.success.nextCursor,
-    });
+    return respond(
+      {
+        entries: result.success.understandings.map(
+          ({ id, revision, text, scope, origin, status }) => ({
+            id,
+            revision,
+            text: utf8Prefix(text, 240),
+            scope,
+            origin,
+            status,
+          }),
+        ),
+        nextCursor: result.success.nextCursor,
+      },
+      { kind: "tool", tool: call.toolName },
+    );
   }
   if (call.toolName === "changeUnderstanding") {
     const { quote, ...args } = call.arguments;
@@ -404,15 +414,18 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
     const result = yield* Effect.result(actions.listMatters(decoded.success.before));
     if (Result.isFailure(result)) return respond({ error: result.failure._tag });
-    return respond({
-      entries: result.success.entries.map(({ id, revision, title, status }) => ({
-        matterId: id,
-        revision,
-        title,
-        status,
-      })),
-      nextCursor: result.success.nextCursor,
-    });
+    return respond(
+      {
+        entries: result.success.entries.map(({ id, revision, title, status }) => ({
+          matterId: id,
+          revision,
+          title,
+          status,
+        })),
+        nextCursor: result.success.nextCursor,
+      },
+      { kind: "tool", tool: call.toolName },
+    );
   }
   if (call.toolName === "changeMatter") {
     const { quote, ...args } = call.arguments;
@@ -455,7 +468,8 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       return respond({ error: "invalidArguments" });
     }
     const decoded = decodeMemoryChange({ ...args, sourceMessageId: actions.userEvidence.id });
-    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    if (Result.isFailure(decoded) || !("kind" in decoded.success))
+      return respond({ error: "invalidArguments" });
     const result = yield* Effect.result(actions.changeMemory(decoded.success));
     if (Result.isFailure(result)) {
       const { failure } = result;
@@ -475,7 +489,7 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   const material = loaded.success;
   if (!material) return respond({ error: "materialNotFound" });
   const metadata = materialMetadata(material);
-  if (limit === undefined) return respond(metadata);
+  if (limit === undefined) return respond(metadata, { kind: "inspection", name: material.name });
 
   const data = new TextEncoder().encode(material.text);
   if (offset > data.length || ((data[offset] ?? 0) & 0xc0) === 0x80) {
@@ -484,10 +498,13 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   let end = Math.min(offset + limit, data.length);
   while (((data[end] ?? 0) & 0xc0) === 0x80) end -= 1;
   const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(data.subarray(offset, end));
-  return respond({
-    ...metadata,
-    offset,
-    text,
-    nextOffset: end < data.length ? end : null,
-  });
+  return respond(
+    {
+      ...metadata,
+      offset,
+      text,
+      nextOffset: end < data.length ? end : null,
+    },
+    { kind: "inspection", name: material.name, range: { start: offset, end } },
+  );
 });

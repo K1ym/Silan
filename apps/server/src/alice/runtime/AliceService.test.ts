@@ -530,7 +530,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 104);
+      assert.equal(BUILD_MIGRATION_HEAD, 105);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -659,8 +659,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 104,
-        name: "AliceMatters",
+        id: 105,
+        name: "AliceRunActivity",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -856,8 +856,15 @@ it.effect(
         const final = yield* detail();
         assert.equal(final.runs?.[0]?.status, "completed");
         assert.equal(final.runs?.[0]?.text, "I’ll check. Mira chairs the meeting.");
-        assert.equal(final.runSequence, 5);
+        assert.equal(final.runSequence, 10);
         assert.equal(rounds, 3);
+        assert.deepEqual(final.runs?.[0]?.activity, [
+          { kind: "inspection", name: "plan.md", range: { start: 0, end: 5 } },
+          { kind: "tool", tool: "unknown", error: "unknownTool" },
+          { kind: "tool", tool: "inspectMaterial", error: "invalidArguments" },
+          { kind: "tool", tool: "inspectMaterial", error: "materialNotFound" },
+          { kind: "inspection", name: "plan.md", range: { start: 5, end: 29 } },
+        ]);
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
     }),
 );
@@ -1079,6 +1086,10 @@ it.effect("lets Alice rename a generated title and protects titles set by the ow
       assert.equal(observed.conversation.title, "Renamed by Alice");
       assert.equal(observed.conversation.revision, 3);
       assert.equal(observed.runs?.[0]?.status, "completed");
+      assert.deepEqual(observed.runs?.[0]?.activity, [
+        { kind: "title", title: "Renamed by Alice" },
+        { kind: "tool", tool: "setConversationTitle", error: "AliceRevisionConflictError" },
+      ]);
       const [first, second] = requests;
       assert.ok(first && second);
       assert.deepEqual(first.tools, second.tools);
@@ -1952,6 +1963,78 @@ it.effect.each(["budget", "malformed"] as const)(
         assert.equal((yield* runs.get(next.runId))?.text, "Rosa.");
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
     }),
+);
+
+it.effect.each(["no write", "committed title"] as const)(
+  "handles retry of a transient failed response with %s",
+  (priorAction) => {
+    let requests = 0;
+    const firstResponse = [
+      started,
+      { type: "textDelta", text: "One " },
+    ] satisfies AliceModelStreamEvent[];
+    const driver = makeAliceLayer((request) => {
+      requests += 1;
+      if (priorAction === "no write") {
+        return requests === 1 ? Stream.fromIterable(firstResponse) : reply("two.");
+      }
+      return request.messages.some(({ role }) => role === "tool")
+        ? Stream.fromIterable(firstResponse)
+        : Stream.fromIterable<AliceModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              toolCallId: "rename-before-failure",
+              toolName: "setConversationTitle",
+              index: 0,
+              arguments: { title: "Renamed before failure", expectedRevision: 2 },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+    });
+    return Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* registerOwner();
+      yield* service.createConversation(owner, createInput);
+      const accepted = yield* service.appendUserMessage(owner, generatingInput);
+      yield* runtime.drain("foreground");
+      assert.ok(accepted.runId);
+      const before = yield* service.getConversation(owner, {
+        conversationId: accepted.conversation.id,
+        includeRuns: true,
+      });
+      assert.include(before.runs?.[0], {
+        status: "failed",
+        failure: "invalidResponse",
+        text: "One ",
+      });
+      const retryCommand = service.appendUserMessage(owner, {
+        conversationId: accepted.conversation.id,
+        commandId: CommandId.make("retry failed response"),
+        expectedRevision: before.conversation.revision,
+        continueFromRunId: accepted.runId,
+      });
+      if (priorAction === "committed title") {
+        assert.equal(before.conversation.title, "Renamed before failure");
+        assert.include(yield* retryCommand.pipe(Effect.flip), {
+          _tag: "AliceRunRequestError",
+          reason: "invalidContinuation",
+        });
+        return;
+      }
+      const retry = yield* retryCommand;
+      assert.notEqual(retry.runId, accepted.runId);
+      assert.equal(retry.message?.id, accepted.message?.id);
+      yield* runtime.drain("foreground");
+      const after = yield* service.getConversation(owner, {
+        conversationId: accepted.conversation.id,
+        includeRuns: true,
+      });
+      assert.equal(after.conversation.messageCount, before.conversation.messageCount);
+      assert.include(after.runs?.[0], { status: "completed", failure: null, text: "One two." });
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
 );
 
 it.effect("reconciles a failed terminal commit without repeating the model request", () => {

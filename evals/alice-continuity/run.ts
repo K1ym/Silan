@@ -9,7 +9,7 @@ import {
   EnvironmentId,
   ProviderInstanceId,
 } from "@t3tools/contracts";
-import type { AliceModelMessage, AliceRunProjection } from "@t3tools/contracts/alice/protocol";
+import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -29,6 +29,7 @@ import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/Ser
 import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSessions.ts";
 import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
 import { cases } from "./cases.ts";
+import { scoreTurn, summarizeScores, type TurnResult } from "./score.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -76,7 +77,9 @@ const readBaseline = Schema.decodeEffect(
       Schema.Struct({
         id: Schema.String,
         sample: Schema.Number,
-        turns: Schema.Array(Schema.Unknown),
+        turns: Schema.Array(
+          Schema.Struct({ text: Schema.String, reply: Schema.optionalKey(Schema.Unknown) }),
+        ),
       }),
     ),
   ),
@@ -94,15 +97,10 @@ await Effect.runPromise(
     const answerKey = [];
     for (const fixture of fixtures) {
       for (let sample = 1; sample <= sampleCount; sample += 1) {
-        const exchanges: Array<AliceModelMessage> = [];
         const liveModel = Layer.succeed(AliceModelDriver, {
           binding: Effect.succeed(binding),
-          stream: (request) => {
-            exchanges.push(...request.messages.filter((message) => message.role === "tool"));
-            return Stream.unwrap(connect(endpoint, request)).pipe(
-              Stream.provide(FetchHttpClient.layer),
-            );
-          },
+          stream: (request) =>
+            Stream.unwrap(connect(endpoint, request)).pipe(Stream.provide(FetchHttpClient.layer)),
         });
         const turns = yield* Effect.gen(function* () {
           const auth = yield* AuthSessionRepository;
@@ -123,16 +121,15 @@ await Effect.runPromise(
               browser: null,
             },
           });
-          let { conversation } = yield* service.createConversation(owner, {
-            commandId: CommandId.make("new"),
-          });
-          const replies: Array<{
-            readonly text: string;
-            readonly reply?: AliceRunProjection;
-            readonly toolResults: ReadonlyArray<AliceModelMessage>;
-          }> = [];
+          let conversation: AliceConversation | undefined;
+          let previous: TurnResult | undefined;
+          const replies = [];
           for (const [index, input] of fixture.turns.entries()) {
-            exchanges.length = 0;
+            if (!conversation || input.newConversation) {
+              ({ conversation } = yield* service.createConversation(owner, {
+                commandId: CommandId.make(`new-${index}`),
+              }));
+            }
             const appended = yield* service.appendUserMessage(owner, {
               commandId: CommandId.make(`turn-${index}`),
               conversationId: conversation.id,
@@ -140,18 +137,23 @@ await Effect.runPromise(
               content: input.text,
               runRequest: { materials: input.materials ?? [] },
             });
-            conversation = appended.conversation;
             yield* runtime.drain("foreground");
             const detail = yield* service.getConversation(owner, {
               conversationId: conversation.id,
               includeRuns: true,
             });
-            const reply = detail.runs?.find(({ id }) => id === appended.runId);
-            replies.push({
-              text: input.text,
-              ...(reply ? { reply } : {}),
-              toolResults: [...exchanges],
-            });
+            conversation = detail.conversation;
+            const result: TurnResult = {
+              conversation,
+              reply: detail.runs?.find(({ id }) => id === appended.runId),
+              understandings: (yield* service.listUnderstanding(owner, {
+                conversationId: conversation.id,
+              })).entries.map(({ understanding }) => understanding),
+              memories: (yield* service.listMemories(owner, {})).entries,
+              matters: (yield* service.listMatters(owner, {})).entries,
+            };
+            replies.push({ text: input.text, result, checks: scoreTurn(input, result, previous) });
+            previous = result;
           }
           return replies;
         }).pipe(
@@ -167,7 +169,9 @@ await Effect.runPromise(
             ),
           ),
         );
-        rows.push({ id: fixture.id, sample, turns });
+        const pass = turns.every(({ checks }) => checks.every((check) => check.pass));
+        rows.push({ id: fixture.id, sample, pass, turns });
+        const dialogue = turns.map(({ text, result }) => ({ text, reply: result.reply }));
         const before = baseline.find((row) => row.id === fixture.id && row.sample === sample);
         if (values.baseline && !before)
           return yield* Effect.die(`Missing baseline for ${fixture.id} sample ${sample}`);
@@ -176,15 +180,29 @@ await Effect.runPromise(
           id: fixture.id,
           sample,
           rubric: fixture.rubric,
-          A: candidateFirst ? turns : before?.turns,
-          B: candidateFirst ? before?.turns : turns,
+          A: candidateFirst ? dialogue : before?.turns,
+          B: candidateFirst ? before?.turns : dialogue,
         });
         answerKey.push({ id: fixture.id, sample, candidate: candidateFirst ? "A" : "B" });
       }
     }
     yield* fs.makeDirectory(out, { recursive: true });
     for (const [filename, data] of [
-      ["results", rows],
+      [
+        "results",
+        rows.map(({ id, sample, pass, turns }) => ({
+          id,
+          sample,
+          pass,
+          turns: turns.map(({ text, result: { reply, ...state }, checks }) => ({
+            text,
+            reply,
+            state,
+            checks,
+          })),
+        })),
+      ],
+      ["summary", { model, samples: sampleCount, cases: summarizeScores(rows) }],
       ["review", review],
       ["answer-key", answerKey],
     ] as const) {

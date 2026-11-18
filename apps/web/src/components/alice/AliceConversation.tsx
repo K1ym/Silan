@@ -27,7 +27,7 @@ import {
   ListTodoIcon,
   PlusIcon,
 } from "lucide-react";
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { openCommandPalette } from "../../commandPaletteBus";
 import { environmentCatalog } from "../../connection/catalog";
@@ -51,7 +51,8 @@ import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
+import { AliceWorkspacePanel } from "./AliceWorkspacePanel";
+import { AliceRunActivity } from "./AliceRunActivity";
 import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
@@ -79,6 +80,7 @@ const emptyRunStream = Atom.make(null);
 const notBusy = Atom.make(false);
 const noRun = Atom.make(undefined);
 const noCapability = Atom.make(false);
+const noTitle = Atom.make(null);
 
 const emptyMessages: ReadonlyArray<AliceConversationMessage> = [];
 
@@ -100,7 +102,15 @@ function AliceStatus({ status }: { readonly status: Exclude<Selection["status"],
   );
 }
 
-export function AliceConversation({ search }: { readonly search: AliceSearch }) {
+type AlicePanel = "history" | "understanding" | "matters" | "memory";
+
+export function AliceConversation({
+  search,
+  workspace,
+}: {
+  readonly search: AliceSearch;
+  readonly workspace?: ReactNode;
+}) {
   const gt = useGT();
   const navigate = useNavigate();
   const selection = useAtomValue(selectionAtom(search.environmentId));
@@ -119,11 +129,9 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
       search: { environmentId, ...(conversationId === undefined ? {} : { conversationId }) },
     });
 
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [understandingOpen, setUnderstandingOpen] = useState(false);
-  const [mattersOpen, setMattersOpen] = useState(false);
+  const [panel, setPanel] = useState<AlicePanel | null>(null);
+  const togglePanel = (next: AlicePanel) => setPanel((open) => (open === next ? null : next));
   const canViewMatters = useAtomValue(id === null ? noCapability : alice.mattersCapability(id));
-  const [memoryOpen, setMemoryOpen] = useState(false);
   const canViewMemory = useAtomValue(id === null ? noCapability : alice.memoryCapability(id));
   const canViewUnderstanding = useAtomValue(
     id === null ? noCapability : alice.understandingCapability(id),
@@ -135,7 +143,7 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
       <WorkspacePageHeader electron={isElectron}>
-        <h1 className="text-sm font-semibold">Alice</h1>
+        <AliceConversationHeading environmentId={id} conversationId={search.conversationId} />
         <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center gap-1">
           {environments.length > 1 || (!selectedEnvironmentKnown && environments.length > 0) ? (
             <Select
@@ -145,7 +153,10 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
               }))}
               value={selectedEnvironmentKnown ? id : null}
               onValueChange={(value) => {
-                if (value !== null) void select(value);
+                if (value !== null) {
+                  setPanel(null);
+                  void select(value);
+                }
               }}
             >
               <SelectTrigger size="sm" variant="ghost" aria-label={gt("Environment")}>
@@ -179,7 +190,8 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
                 variant="ghost"
                 aria-label={gt("Ongoing matters")}
                 title={gt("Ongoing matters")}
-                onClick={() => setMattersOpen(true)}
+                aria-expanded={panel === "matters"}
+                onClick={() => togglePanel("matters")}
               >
                 <ListTodoIcon />
               </Button>
@@ -190,7 +202,8 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
                 variant="ghost"
                 aria-label={gt("Memory")}
                 title={gt("Memory")}
-                onClick={() => setMemoryOpen(true)}
+                aria-expanded={panel === "memory"}
+                onClick={() => togglePanel("memory")}
               >
                 <BookmarkIcon />
               </Button>
@@ -201,7 +214,8 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
                 variant="ghost"
                 aria-label={gt("Current understanding")}
                 title={gt("Current understanding")}
-                onClick={() => setUnderstandingOpen(true)}
+                aria-expanded={panel === "understanding"}
+                onClick={() => togglePanel("understanding")}
               >
                 <BookOpenIcon />
               </Button>
@@ -211,7 +225,8 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
               variant="ghost"
               aria-label={gt("Conversations")}
               title={gt("Conversations")}
-              onClick={() => setHistoryOpen(true)}
+              aria-expanded={panel === "history"}
+              onClick={() => togglePanel("history")}
             >
               <HistoryIcon />
             </Button>
@@ -227,30 +242,42 @@ export function AliceConversation({ search }: { readonly search: AliceSearch }) 
           </div>
         ) : null}
       </WorkspacePageHeader>
-      {selection.status === "select-environment" || selection.environmentId === null ? (
-        <AliceStatus status={selection.status === "ready" ? "loading" : selection.status} />
-      ) : (
-        <AliceEnvironmentView
-          key={JSON.stringify([selection.environmentId, search.conversationId])}
-          selection={selection}
-          environmentId={selection.environmentId}
-          conversationId={search.conversationId ?? null}
-          select={select}
-          historyOpen={historyOpen}
-          setHistoryOpen={setHistoryOpen}
-          mattersSupported={canViewMatters}
-          mattersOpen={mattersOpen}
-          setMattersOpen={setMattersOpen}
-          memorySupported={canViewMemory}
-          memoryOpen={memoryOpen}
-          setMemoryOpen={setMemoryOpen}
-          understandingSupported={canViewUnderstanding}
-          understandingOpen={understandingOpen}
-          setUnderstandingOpen={setUnderstandingOpen}
-        />
-      )}
+      <div className="flex min-h-0 flex-1">
+        {selection.status === "select-environment" || selection.environmentId === null ? (
+          <AliceStatus status={selection.status === "ready" ? "loading" : selection.status} />
+        ) : (
+          <AliceEnvironmentView
+            key={JSON.stringify([selection.environmentId, search.conversationId])}
+            selection={selection}
+            environmentId={selection.environmentId}
+            conversationId={search.conversationId ?? null}
+            select={select}
+            panel={panel}
+            closePanel={() => setPanel(null)}
+            mattersSupported={canViewMatters}
+            memorySupported={canViewMemory}
+            understandingSupported={canViewUnderstanding}
+          />
+        )}
+        {panel === null ? workspace : null}
+      </div>
     </SidebarInset>
   );
+}
+
+function AliceConversationHeading({
+  environmentId,
+  conversationId,
+}: {
+  readonly environmentId: EnvironmentId | null;
+  readonly conversationId: AliceConversationId | undefined;
+}) {
+  const title = useAtomValue(
+    environmentId && conversationId
+      ? alice.conversationTitle(environmentId, conversationId)
+      : noTitle,
+  );
+  return <h1 className="min-w-0 truncate text-sm font-semibold">{title ?? "Alice"}</h1>;
 }
 
 function AliceEnvironmentView({
@@ -258,33 +285,21 @@ function AliceEnvironmentView({
   environmentId,
   conversationId,
   select,
-  historyOpen,
-  setHistoryOpen,
+  panel,
+  closePanel,
   mattersSupported,
-  mattersOpen,
-  setMattersOpen,
   memorySupported,
-  memoryOpen,
-  setMemoryOpen,
   understandingSupported,
-  understandingOpen,
-  setUnderstandingOpen,
 }: {
   readonly selection: EnvironmentSelection;
   readonly environmentId: EnvironmentId;
   readonly conversationId: AliceConversationId | null;
   readonly select: (id: EnvironmentId, conversationId?: AliceConversationId) => Promise<void>;
-  readonly historyOpen: boolean;
-  readonly setHistoryOpen: (open: boolean) => void;
+  readonly panel: AlicePanel | null;
+  readonly closePanel: () => void;
   readonly mattersSupported: boolean;
-  readonly mattersOpen: boolean;
-  readonly setMattersOpen: (open: boolean) => void;
   readonly memorySupported: boolean;
-  readonly memoryOpen: boolean;
-  readonly setMemoryOpen: (open: boolean) => void;
   readonly understandingSupported: boolean;
-  readonly understandingOpen: boolean;
-  readonly setUnderstandingOpen: (open: boolean) => void;
 }) {
   const gt = useGT();
   const streamAtom = alice.streamErrorAtom(environmentId);
@@ -322,150 +337,146 @@ function AliceEnvironmentView({
     return <AliceStatus status="access-denied" />;
   }
   return (
-    <>
-      {status !== "ready" ? (
-        <AliceStatus status={status} />
-      ) : (
-        <AliceTimeline
-          environmentId={environmentId}
-          conversationId={conversationId}
-          messages={active?.messages ?? emptyMessages}
-          title={active?.conversation?.title ?? null}
-          detailFailure={detail.failure}
-          detailError={detail.error !== null}
-          retry={detail.refresh}
-          onDenied={onDenied}
-          pending={conversationId !== null && active?.cursor === undefined && detail.error === null}
-          more={
-            conversationId !== null && active?.cursor ? { environmentId, conversationId } : null
-          }
-        />
-      )}
-      {status === "ready" || status === "offline" ? (
-        <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
-          <div className="mx-auto w-full max-w-(--chat-content-max-width)">
-            {(streamError === "failed" || runError === "failed") && status === "ready" ? (
-              <div
-                className="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground"
-                role="status"
-              >
-                <T>Could not sync Alice.</T>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    if (streamError === "failed") retryStream();
-                    if (runError === "failed") retryRunStream();
-                  }}
-                >
-                  <T>Try again</T>
-                </Button>
-              </div>
-            ) : null}
-            {status === "ready" && selection.status === "ready" && !selection.modelConfigured ? (
-              <p className="mb-2 text-sm text-muted-foreground">
-                <T>No model is configured. You can still save messages here.</T>
-              </p>
-            ) : null}
-          </div>
-          <AliceComposer
+    <div className="flex min-h-0 min-w-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {status !== "ready" ? (
+          <AliceStatus status={status} />
+        ) : (
+          <AliceTimeline
             environmentId={environmentId}
             conversationId={conversationId}
-            conversation={active?.conversation ?? null}
-            modelConfigured={selection.status === "ready" && selection.modelConfigured}
-            busy={busy}
-            canSave={
-              status === "ready" &&
-              state.afterSequence !== undefined &&
-              (conversationId === null ||
-                (active?.cursor !== undefined &&
-                  !detail.isPending &&
-                  active.conversation?.lifecycle === "active"))
-            }
-            onCreated={(id) => select(environmentId, id)}
-            onConflict={detail.refresh}
+            messages={active?.messages ?? emptyMessages}
+            detailFailure={detail.failure}
+            detailError={detail.error !== null}
+            retry={detail.refresh}
             onDenied={onDenied}
-            pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
+            pending={
+              conversationId !== null && active?.cursor === undefined && detail.error === null
+            }
+            more={
+              conversationId !== null && active?.cursor ? { environmentId, conversationId } : null
+            }
           />
-        </div>
-      ) : null}
-      {status === "ready" && mattersSupported ? (
+        )}
+        {status === "ready" || status === "offline" ? (
+          <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
+            <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+              {(streamError === "failed" || runError === "failed") && status === "ready" ? (
+                <div
+                  className="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground"
+                  role="status"
+                >
+                  <T>Could not sync Alice.</T>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      if (streamError === "failed") retryStream();
+                      if (runError === "failed") retryRunStream();
+                    }}
+                  >
+                    <T>Try again</T>
+                  </Button>
+                </div>
+              ) : null}
+              {status === "ready" && selection.status === "ready" && !selection.modelConfigured ? (
+                <p className="mb-2 text-sm text-muted-foreground">
+                  <T>No model is configured. You can still save messages here.</T>
+                </p>
+              ) : null}
+            </div>
+            <AliceComposer
+              environmentId={environmentId}
+              conversationId={conversationId}
+              conversation={active?.conversation ?? null}
+              modelConfigured={selection.status === "ready" && selection.modelConfigured}
+              busy={busy}
+              canSave={
+                status === "ready" &&
+                state.afterSequence !== undefined &&
+                (conversationId === null ||
+                  (active?.cursor !== undefined &&
+                    !detail.isPending &&
+                    active.conversation?.lifecycle === "active"))
+              }
+              onCreated={(id) => select(environmentId, id)}
+              onConflict={detail.refresh}
+              onDenied={onDenied}
+              pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
+            />
+          </div>
+        ) : null}
+      </div>
+      {status === "ready" && panel === "matters" && mattersSupported ? (
         <MattersPanel
-          open={mattersOpen}
           environmentId={environmentId}
           conversationId={active?.conversation?.lifecycle === "active" ? conversationId : null}
           messages={active?.messages ?? emptyMessages}
-          onOpenChange={setMattersOpen}
+          onClose={closePanel}
         />
       ) : null}
-      {status === "ready" && conversationId && memorySupported ? (
+      {status === "ready" && panel === "memory" && conversationId && memorySupported ? (
         <MemoryPanel
-          open={memoryOpen}
           environmentId={environmentId}
           conversationId={conversationId}
           messages={active?.messages ?? emptyMessages}
           canRecord={active?.conversation?.lifecycle === "active"}
-          onOpenChange={setMemoryOpen}
+          onClose={closePanel}
         />
       ) : null}
-      {status === "ready" && conversationId && understandingSupported ? (
+      {status === "ready" &&
+      panel === "understanding" &&
+      conversationId &&
+      understandingSupported ? (
         <UnderstandingPanel
-          open={understandingOpen}
           environmentId={environmentId}
           conversationId={conversationId}
           messages={active?.messages ?? emptyMessages}
           editable={active?.conversation?.lifecycle === "active"}
-          onOpenChange={setUnderstandingOpen}
+          onClose={closePanel}
         />
       ) : null}
-      {status === "ready" ? (
-        <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-          <SheetPopup aria-label={gt("Conversations")}>
-            <SheetHeader>
-              <SheetTitle>
-                <T>Conversations</T>
-              </SheetTitle>
-            </SheetHeader>
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="flex flex-col gap-1 px-4 pb-4">
-                {state.conversations.map((conversation) => (
-                  <Button
-                    key={conversation.id}
-                    variant={conversationId === conversation.id ? "secondary" : "ghost"}
-                    onClick={() => {
-                      setHistoryOpen(false);
-                      void select(environmentId, conversation.id);
-                    }}
-                  >
-                    <ConversationLabel conversation={conversation} />
-                  </Button>
-                ))}
-                {list.error ? (
-                  <Button size="sm" variant="outline" onClick={list.refresh}>
-                    <T>Could not load conversations. Try again</T>
-                  </Button>
-                ) : state.conversationCursor === undefined ? (
-                  <p className="text-sm text-muted-foreground" role="status">
-                    <T>Loading conversations…</T>
-                  </p>
-                ) : state.conversations.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">
-                    <T>No conversations yet.</T>
-                  </p>
-                ) : null}
-                {state.conversationCursor ? (
-                  <LoadMore
-                    command="conversations"
-                    target={{ environmentId, input: undefined }}
-                    onDenied={onDenied}
-                  />
-                ) : null}
-              </div>
-            </ScrollArea>
-          </SheetPopup>
-        </Sheet>
+      {status === "ready" && panel === "history" ? (
+        <AliceWorkspacePanel title={gt("Conversations")} onClose={closePanel}>
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-1 px-4 pb-4">
+              {state.conversations.map((conversation) => (
+                <Button
+                  key={conversation.id}
+                  variant={conversationId === conversation.id ? "secondary" : "ghost"}
+                  onClick={() => {
+                    closePanel();
+                    void select(environmentId, conversation.id);
+                  }}
+                >
+                  <ConversationLabel conversation={conversation} />
+                </Button>
+              ))}
+              {list.error ? (
+                <Button size="sm" variant="outline" onClick={list.refresh}>
+                  <T>Could not load conversations. Try again</T>
+                </Button>
+              ) : state.conversationCursor === undefined ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  <T>Loading conversations…</T>
+                </p>
+              ) : state.conversations.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  <T>No conversations yet.</T>
+                </p>
+              ) : null}
+              {state.conversationCursor ? (
+                <LoadMore
+                  command="conversations"
+                  target={{ environmentId, input: undefined }}
+                  onDenied={onDenied}
+                />
+              ) : null}
+            </div>
+          </ScrollArea>
+        </AliceWorkspacePanel>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -485,7 +496,6 @@ function AliceTimeline({
   environmentId,
   conversationId,
   messages,
-  title,
   detailFailure,
   detailError,
   retry,
@@ -496,7 +506,6 @@ function AliceTimeline({
   readonly environmentId: EnvironmentId;
   readonly conversationId: AliceConversationId | null;
   readonly messages: ReadonlyArray<AliceConversationMessage>;
-  readonly title: string | null;
   readonly detailFailure: unknown;
   readonly detailError: boolean;
   readonly retry: () => void;
@@ -528,7 +537,6 @@ function AliceTimeline({
       }}
     >
       <div className="mx-auto flex min-h-full w-full max-w-(--chat-content-max-width) flex-col gap-4 px-4 py-6 sm:px-6">
-        {title ? <h2 className="text-lg font-semibold">{title}</h2> : null}
         {more ? (
           <LoadMore
             command="messages"
@@ -609,13 +617,15 @@ function AliceResponse({
   const gt = useGT();
   const run = useAtomValue(alice.runSummary(environmentId)(conversationId)(messageId));
   if (!run) return null;
-  const status = {
-    queued: gt("Response queued"),
-    running: gt("Responding…"),
-    completed: gt("Response complete"),
-    failed: gt("Response failed"),
-    interrupted: gt("Response interrupted"),
-  }[run.status];
+  const status =
+    run.status === "completed"
+      ? null
+      : {
+          queued: gt("Response queued"),
+          running: gt("Responding…"),
+          failed: gt("Response failed"),
+          interrupted: gt("Response interrupted"),
+        }[run.status];
   const failure =
     run.failure === "modelUnavailable"
       ? gt("The selected model is unavailable.")
@@ -635,9 +645,16 @@ function AliceResponse({
       ) : null}
       <div className="flex items-baseline gap-2">
         <h3 className="text-sm font-medium">Alice</h3>
-        <span className="text-xs text-muted-foreground" role="status">
-          {status}
-        </span>
+        {status ? (
+          <span
+            className={
+              run.status === "failed" ? "text-xs text-destructive" : "text-xs text-muted-foreground"
+            }
+            role="status"
+          >
+            {status}
+          </span>
+        ) : null}
       </div>
       {failure ? <p className="text-xs text-muted-foreground">{failure}</p> : null}
       <AliceResponseText
@@ -647,6 +664,7 @@ function AliceResponse({
         streaming={run.status === "running"}
         followEnd={followEnd}
       />
+      {run.activity ? <AliceRunActivity activity={run.activity} /> : null}
     </article>
   );
 }
@@ -766,6 +784,12 @@ function AliceComposer({
   const latestRun = useAtomValue(
     conversationId ? alice.latestRun(environmentId)(conversationId) : noRun,
   );
+  const canRetry =
+    latestRun?.status === "failed" &&
+    (latestRun.failure === "modelFailed" ||
+      latestRun.failure === "modelUnavailable" ||
+      latestRun.failure === "invalidResponse") &&
+    !latestRun.activity?.some(({ kind }) => kind !== "tool" && kind !== "inspection");
   const stopRun = useAtomCommand(alice.stopRun);
   const [stopping, setStopping] = useState(false);
   const createConversation = useAtomCommand(alice.createConversation, { reportFailure: false });
@@ -1041,7 +1065,7 @@ function AliceComposer({
               >
                 <T>Stop</T>
               </Button>
-            ) : latestRun?.status === "interrupted" && modelConfigured ? (
+            ) : latestRun && (latestRun.status === "interrupted" || canRetry) && modelConfigured ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -1049,7 +1073,7 @@ function AliceComposer({
                 disabled={!canSubmit || saving || draft.pending !== null}
                 onClick={() => void save(latestRun.id)}
               >
-                <T>Continue</T>
+                {canRetry ? <T>Retry response</T> : <T>Continue</T>}
               </Button>
             ) : null}
             <Button

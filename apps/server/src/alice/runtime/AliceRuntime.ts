@@ -305,7 +305,7 @@ const make = Effect.gen(function* () {
         const commandId = CommandId.make(
           `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
         );
-        const response = yield* executeAliceTool(call, {
+        const { response, activity } = yield* executeAliceTool(call, {
           userEvidence: { id: run.inputMessageId, text: basis.input },
           listUnderstanding: (before) =>
             outbox
@@ -373,6 +373,11 @@ const make = Effect.gen(function* () {
                 ),
               ),
         });
+        if (activity) {
+          yield* outbox
+            .transaction(runs.recordActivity(run.id, job.lease, activity))
+            .pipe(Effect.andThen(runs.publish(run.conversationId)), Effect.uninterruptible);
+        }
         resultBytes += bytes(response.content);
         if (resultBytes > ALICE_TOOL_RESULT_BUDGET)
           return yield* Effect.fail("budgetExceeded" as const);
