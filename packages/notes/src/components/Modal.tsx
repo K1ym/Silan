@@ -1,9 +1,15 @@
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { imeComposing } from "../core/keyboard.ts";
 import { surfaceClosed, surfaceOpened, useOpener } from "../hooks/useReturnFocus.ts";
-import { LayerContext, raiseLayer, useLayer, usePortalAttributes } from "../layer.ts";
+import {
+  LayerContext,
+  NotesSurfaceContext,
+  raiseLayer,
+  useLayer,
+  usePortalAttributes,
+} from "../layer.ts";
 
 export function Modal({
   open,
@@ -22,6 +28,7 @@ export function Modal({
   const opener = useOpener(open);
   const layer = useLayer();
   const attributes = usePortalAttributes();
+  const surface = useContext(NotesSurfaceContext);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the native top layer and focus in step with the controlled open state.
   useLayoutEffect(() => {
@@ -29,13 +36,13 @@ export function Modal({
     surfaceOpened(dialog, opener);
     dialog.showModal();
     dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus({ preventScroll: true });
-    const lower = raiseLayer(dialog);
+    const lower = raiseLayer(dialog, surface);
     return () => {
       lower();
       dialog.close();
       surfaceClosed(dialog);
     };
-  }, [dialog, open, opener]);
+  }, [dialog, open, opener, surface]);
 
   if (!open || !layer) return null;
   return createPortal(

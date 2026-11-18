@@ -6,9 +6,9 @@ import {
   type AnchorRect,
   type Placement,
 } from "../hooks/useAnchoredPosition.ts";
-import { useDismiss, type DismissReason } from "../hooks/useDismiss.ts";
+import { hasPopoverDescendant, useDismiss, type DismissReason } from "../hooks/useDismiss.ts";
 import { useOpener, useReturnFocus } from "../hooks/useReturnFocus.ts";
-import { useLayer, usePortalAttributes } from "../layer.ts";
+import { PopoverParentContext, useLayer, usePortalAttributes } from "../layer.ts";
 
 export { rectOf, type AnchorRect, type Placement } from "../hooks/useAnchoredPosition.ts";
 export type { DismissReason } from "../hooks/useDismiss.ts";
@@ -60,8 +60,9 @@ export function Popover({
     gap,
     layer,
   );
-  useDismiss(active, layer, ref, onDismiss, { closeOnScroll, group });
+  const parent = useContext(PopoverParentContext);
   const opener = useOpener(active);
+  useDismiss(active, layer, ref, onDismiss, { closeOnScroll, group, parent, opener });
   useReturnFocus(active && !keepFocus, ref, opener);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus the portal after its dialog and child controls have mounted.
@@ -72,6 +73,7 @@ export function Popover({
       keepFocus ||
       !element ||
       element.parentElement !== layer ||
+      (layer !== null && hasPopoverDescendant(layer, element)) ||
       element.contains(document.activeElement)
     )
       return;
@@ -95,7 +97,9 @@ export function Popover({
       aria-label={label}
       tabIndex={keepFocus ? undefined : -1}
     >
-      <DismissContext value={onDismiss}>{children}</DismissContext>
+      <PopoverParentContext value={ref}>
+        <DismissContext value={onDismiss}>{children}</DismissContext>
+      </PopoverParentContext>
     </div>,
     layer,
   );

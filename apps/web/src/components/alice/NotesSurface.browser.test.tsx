@@ -78,6 +78,12 @@ it("scopes Notes styles and follows the live T3 appearance through a body portal
     const surface = screen.container.querySelector("[data-alice-notes-surface]")!;
     const menu = page.getByRole("menu", { name: "Paper" });
     await expect.element(menu).toHaveAttribute("data-theme", "light");
+    const outsideEscape = vi.fn();
+    outside.addEventListener("keydown", outsideEscape);
+    outside.focus();
+    await userEvent.keyboard("{Escape}");
+    expect(outsideEscape).toHaveBeenCalledOnce();
+    await expect.element(menu).toBeVisible();
     const portal = menu.element();
     expect(portal.parentElement).toBe(document.body);
     expect(portal.matches(PORTALS)).toBe(true);
@@ -145,7 +151,6 @@ function Choices({ onCommit }: { onCommit(value: string): void }) {
       <Popover
         open={details !== null}
         anchor={details}
-        group="styles"
         placement="right-start"
         role="menu"
         label="More styles"
@@ -239,7 +244,6 @@ function DialogFixture({
           anchor={menu}
           role="listbox"
           label="Note styles"
-          group="styles"
           onDismiss={() => {
             onDismiss?.();
             setMenu(null);
@@ -288,6 +292,9 @@ it("keeps nested controls interactive, guards IME keys, and restores focus one l
   expect(menu.element().getAttribute("data-theme")).toBe(
     dialog.element().getAttribute("data-theme"),
   );
+  await second.element().focus();
+  expect(first.element().tabIndex).toBe(-1);
+  expect(second.element().tabIndex).toBe(0);
   await second.click();
   expect(onCommit).toHaveBeenLastCalledWith("Second");
   await expect.element(styles).toHaveFocus();
@@ -325,7 +332,10 @@ it("keeps nested controls interactive, guards IME keys, and restores focus one l
   const more = menu.getByRole("option", { name: "More styles" });
   await more.click();
   const submenu = dialog.getByRole("menu", { name: "More styles" });
-  await expect.element(submenu.getByRole("menuitem", { name: "Compact" })).toHaveFocus();
+  const compact = submenu.getByRole("menuitem", { name: "Compact" });
+  await expect.element(compact).toHaveFocus();
+  await compact.click();
+  await expect.element(menu).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(submenu).not.toBeInTheDocument();
   await expect.element(more).toHaveFocus();
@@ -356,7 +366,7 @@ it("shows toasts in the native top layer without taking focus and removes portal
   await expect.element(toast).toHaveTextContent("Draft saved");
   await expect.element(save).toHaveFocus();
   expect(dialog.element().matches(":modal")).toBe(true);
-  expect(toast.element().parentElement).toBe(dialog.element());
+  expect(toast.element().parentElement?.parentElement).toBe(dialog.element());
   expect(toast.element().matches(PORTALS)).toBe(true);
   const closeToast = toast.getByRole("button", { name: "Dismiss notification" }).element();
   const { x, y, width, height } = closeToast.getBoundingClientRect();
@@ -376,4 +386,133 @@ it("shows toasts in the native top layer without taking focus and removes portal
   for (const args of overlayListeners) expect(removed).toHaveBeenCalledWith(...args);
   await userEvent.keyboard("{Escape}");
   expect(dismissMenu).not.toHaveBeenCalled();
+});
+
+function SimultaneousFixture() {
+  const [open, setOpen] = useState(false);
+  return (
+    <NotesSurface>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open both
+      </button>
+      <Popover
+        open={open}
+        anchor={{ left: 20, top: 20, right: 40, bottom: 40, width: 20, height: 20 }}
+        label="Parent"
+        role="menu"
+        onDismiss={() => setOpen(false)}
+      >
+        <button type="button">Parent item</button>
+        <SimultaneousChild />
+      </Popover>
+    </NotesSurface>
+  );
+}
+function SimultaneousChild() {
+  const [open, setOpen] = useState(true);
+  return (
+    <Popover
+      open={open}
+      anchor={{ left: 220, top: 20, right: 240, bottom: 40, width: 20, height: 20 }}
+      label="Child"
+      role="menu"
+      onDismiss={() => setOpen(false)}
+    >
+      <button type="button">Child item</button>
+    </Popover>
+  );
+}
+
+it("dismisses simultaneously mounted descendants before their parent", async () => {
+  await using screen = await render(<SimultaneousFixture />);
+  await screen.getByRole("button", { name: "Open both" }).click();
+  const child = page.getByRole("menu", { name: "Child", exact: true });
+  await expect.element(child.getByRole("button", { name: "Child item" })).toHaveFocus();
+  await child.getByRole("button", { name: "Child item" }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(child).not.toBeInTheDocument();
+  await expect.element(page.getByRole("menu", { name: "Parent", exact: true })).toBeVisible();
+});
+
+function Association({ id, commit }: { id: string; commit(value: string): void }) {
+  useCaretListbox(id, `${id}-option`, commit);
+  return null;
+}
+function OverlappingCaretFixture({ commit }: { commit(value: string): void }) {
+  const [older, setOlder] = useState(false);
+  const [newer, setNewer] = useState(false);
+  return (
+    <NotesSurface>
+      <div
+        contentEditable
+        role="textbox"
+        aria-label="Overlap editor"
+        onKeyDown={(event) => {
+          if (event.key === "a") setOlder(true);
+          if (event.key === "b") setNewer(true);
+          if (event.key === "c") setOlder(false);
+        }}
+      />
+      {older && <Association id="older" commit={commit} />}
+      {newer && <Association id="newer" commit={commit} />}
+    </NotesSurface>
+  );
+}
+
+it("keeps the latest caret association when an older list unmounts", async () => {
+  const commit = vi.fn();
+  await using screen = await render(<OverlappingCaretFixture commit={commit} />);
+  const editor = screen.getByRole("textbox", { name: "Overlap editor" });
+  await editor.click();
+  await userEvent.keyboard("ab{Enter}c{Enter}");
+  expect(commit.mock.calls).toEqual([["newer-option"], ["newer-option"]]);
+  await expect.element(editor).toHaveAttribute("aria-controls", "newer");
+  await expect.element(editor).toHaveAttribute("aria-activedescendant", "newer-option");
+});
+
+function ToastTransitionFixture() {
+  const [open, setOpen] = useState(false);
+  const [other, setOther] = useState(false);
+  return (
+    <>
+      <NotesSurface>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open own dialog
+        </button>
+        <Modal open={open} label="Own dialog" onClose={() => setOpen(false)}>
+          <button type="button" onClick={() => setOther(true)}>
+            Open other dialog
+          </button>
+        </Modal>
+        <ToastStack
+          toasts={[{ id: "stable", message: "Stable toast", tone: "info" }]}
+          onDismiss={() => {}}
+          dismissLabel="Dismiss stable"
+        />
+      </NotesSurface>
+      <NotesSurface>
+        <Modal open={other} label="Other dialog" onClose={() => setOther(false)}>
+          <button type="button">Other action</button>
+        </Modal>
+      </NotesSurface>
+    </>
+  );
+}
+
+it("keeps toast DOM and timer ownership within one surface through modal transitions", async () => {
+  await using screen = await render(<ToastTransitionFixture />);
+  using timer = vi.spyOn(window, "setTimeout");
+  const toast = page.getByRole("status");
+  const node = toast.element();
+  await screen.getByRole("button", { name: "Open own dialog" }).click();
+  const own = page.getByRole("dialog", { name: "Own dialog" });
+  await expect.element(own).toBeVisible();
+  expect(toast.element()).toBe(node);
+  expect(own.element().contains(node)).toBe(true);
+  await own.getByRole("button", { name: "Open other dialog" }).click();
+  await expect.element(page.getByRole("dialog", { name: "Other dialog" })).toBeVisible();
+  expect(own.element().contains(node)).toBe(true);
+  await userEvent.keyboard("{Escape}{Escape}");
+  expect(toast.element()).toBe(node);
+  expect(timer.mock.calls.filter(([, delay]) => delay === 3600)).toHaveLength(0);
 });

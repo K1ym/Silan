@@ -62,7 +62,11 @@ export function useRovingFocus<T extends HTMLElement>({
   const onFocus = useCallback(
     (event: { target: EventTarget }) => {
       const target = event.target as HTMLElement;
-      if (list().includes(target)) last.current = target;
+      const all = list();
+      if (all.includes(target)) {
+        last.current = target;
+        for (const item of all) item.tabIndex = item === target ? 0 : -1;
+      }
     },
     [list],
   );

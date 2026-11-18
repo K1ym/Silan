@@ -7,7 +7,7 @@
   --ink-4: rgba(55, 53, 47, 0.3);
 
   --paper: #ffffff;
-  --sidebar: #f7f7f5;
+  --notes-sidebar: #f7f7f5;
   --elevated: #ffffff;
   --fill: rgba(55, 53, 47, 0.04);
   --fill-hover: rgba(55, 53, 47, 0.06);
@@ -133,7 +133,7 @@
   --ink-4: rgba(255, 255, 255, 0.28);
 
   --paper: #191919;
-  --sidebar: #202020;
+  --notes-sidebar: #202020;
   --elevated: #252525;
   --fill: rgba(255, 255, 255, 0.03);
   --fill-hover: rgba(255, 255, 255, 0.055);

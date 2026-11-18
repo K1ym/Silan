@@ -1,5 +1,5 @@
 import { Check, CircleAlert, Info, X } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { usePortalAttributes, useTopLayer } from "../layer.ts";
@@ -78,13 +78,25 @@ export function ToastStack({
 }) {
   const layer = useTopLayer();
   const attributes = usePortalAttributes();
-  if (!layer) return null;
+  const [host] = useState(() =>
+    typeof document === "undefined" ? null : document.createElement("div"),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move the stable portal host into its surface's native dialog without remounting toast timers.
+  useLayoutEffect(() => {
+    if (!host || !layer) return;
+    const focused = host.contains(document.activeElement) ? document.activeElement : null;
+    layer.appendChild(host);
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }, [host, layer]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Remove the owned portal node when this stack unmounts.
+  useLayoutEffect(() => () => host?.remove(), [host]);
+  if (!host) return null;
   return createPortal(
     <div {...attributes} className="toast-stack" role="status">
       {toasts.map((toast) => (
         <ToastRow key={toast.id} toast={toast} onDismiss={onDismiss} dismissLabel={dismissLabel} />
       ))}
     </div>,
-    layer,
+    host,
   );
 }
