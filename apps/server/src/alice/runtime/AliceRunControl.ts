@@ -61,8 +61,8 @@ const make = Effect.gen(function* () {
     caller: AliceStore.AliceCaller,
     input: AliceStopRunInput,
   ) {
-    const { result } = yield* store.stopRun(caller, input);
-    if (result.run.status === "interrupted") {
+    const { result, replayed } = yield* store.stopRun(caller, input);
+    if (!replayed && result.run.status === "interrupted") {
       yield* Effect.sync(() => {
         for (const controller of active.get(input.runId) ?? []) controller.abort();
       });

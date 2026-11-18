@@ -106,6 +106,29 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   ).toBeUndefined();
 });
 
+it("admits larger configured inputs and scales the compaction threshold", () => {
+  const options = {
+    input: "x".repeat(20_000),
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [
+      {
+        messageId: AliceMessageId.make("long-prompt"),
+        revision: 1,
+        ordinal: 1,
+        input: "y".repeat(80_000),
+        text: "reply",
+      },
+    ],
+    exchange: [],
+  };
+  expect(compileAliceContext(options)).toBeUndefined();
+  expect(compileAliceContext({ ...options, window: 128_000 })?.compact).toBe(true);
+  expect(compileAliceContext({ ...options, window: 200_000 })?.compact).toBe(false);
+  expect(aliceBaseBudget(200_000) - aliceBaseBudget(128_000)).toBe(72_000);
+});
+
 it("summarizes complete corrections, preserves sourced anchors, and leaves oversized sources raw", () => {
   const priorId = AliceMessageId.make("prior");
   const currentId = AliceMessageId.make("correction");

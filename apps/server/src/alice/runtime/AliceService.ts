@@ -124,10 +124,7 @@ const make = Effect.gen(function* () {
     const modelBinding = yield* model.binding.pipe(
       Effect.mapError(() => new AliceRunRequestError({ reason: "unconfigured" })),
     );
-    const contextWindowTokens = Math.min(
-      modelBinding.contextWindowTokens ?? ALICE_DEFAULT_WINDOW,
-      ALICE_DEFAULT_WINDOW,
-    );
+    const contextWindowTokens = modelBinding.contextWindowTokens ?? ALICE_DEFAULT_WINDOW;
     const files = yield* Effect.forEach(request.workspaceFiles ?? [], (grant) =>
       snapshotWorkspaceFile(grant, config),
     );
@@ -215,12 +212,13 @@ const make = Effect.gen(function* () {
       );
       if (!replayed) {
         yield* publishLiveEvent({
-          type: "messageAppended",
+          ...("continueFromRunId" in input
+            ? { type: "conversationUpdated" as const }
+            : { type: "messageAppended" as const, message: result.message }),
           environmentId: result.conversation.environmentId,
           ownerScope: result.conversation.ownerScope,
           sequence,
           conversation: result.conversation,
-          message: result.message,
         });
       }
       if (!replayed && result.runId) {
@@ -236,12 +234,13 @@ const make = Effect.gen(function* () {
     function* (
       authorize: ReturnType<typeof control.fenceRunning>,
       input: AliceSetConversationTitleInput,
+      actor: "client" | "alice",
     ) {
       const { result, replayed, sequence } = yield* outbox
         .transaction(
           Effect.gen(function* () {
             const owner = yield* authorize;
-            return yield* store.setConversationTitle(owner, input);
+            return yield* store.setConversationTitle(owner, input, actor);
           }),
         )
         .pipe(Effect.catchTags({ SqlError: Effect.die }));
@@ -262,7 +261,7 @@ const make = Effect.gen(function* () {
 
   const setConversationTitle = Effect.fn("AliceService.setConversationTitle")(
     (caller: AliceStore.AliceCaller, input: AliceSetConversationTitleInput) =>
-      writeTitle(actions.authorizeClient(caller), input),
+      writeTitle(actions.authorizeClient(caller), input, "client"),
   );
 
   const setRunConversationTitle = Effect.fn("AliceService.setRunConversationTitle")(function* (
@@ -270,10 +269,14 @@ const make = Effect.gen(function* () {
     run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
     input: Omit<AliceSetConversationTitleInput, "conversationId">,
   ) {
-    return yield* writeTitle(control.fenceRunning(job, run), {
-      ...input,
-      conversationId: run.conversationId,
-    });
+    return yield* writeTitle(
+      control.fenceRunning(job, run),
+      {
+        ...input,
+        conversationId: run.conversationId,
+      },
+      "alice",
+    );
   });
 
   const listUnderstanding = Effect.fn("AliceService.listUnderstanding")(function* (
@@ -436,7 +439,7 @@ const make = Effect.gen(function* () {
     subscribeRuns: (caller, input) => Stream.unwrap(openRunSubscription(caller, input)),
     createConversation,
     appendUserMessage,
-    stopRun: control.stopRun,
+    stopRun: Effect.fn("AliceService.stopRun")(control.stopRun, gate.withPermit),
     setConversationTitle,
     setRunConversationTitle,
     listUnderstanding,

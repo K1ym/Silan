@@ -207,7 +207,7 @@ export function createAliceOperations<R, E>(
     return Atom.make((get) => {
       const runs = get(runStructureFamily(key));
       const messages = get(stateAtom(id)).details.get(conversationId)?.messages;
-      const latestInput = messages?.findLast(({ id }) => runs.has(id));
+      const latestInput = messages?.at(-1);
       return latestInput && runs.get(latestInput.id);
     });
   });
@@ -458,6 +458,7 @@ export function createAliceOperations<R, E>(
     return runtime.atom((get) => {
       const generation = get(generationAtom(id));
       const includeRuns = get(runCapability(id));
+      if (includeRuns) get.mount(runUpdatesFamily(key));
       const runAtom = runsFor(id)(conversationId);
       const runGen = get(runGeneration(id)(conversationId));
       if (generation === 0 || get(accessAtom(id)) !== "ready") return Effect.never;

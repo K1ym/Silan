@@ -704,7 +704,11 @@ function AliceComposer({
   const fileInput = useRef<HTMLInputElement>(null);
   const isSaving = useRef(false);
   const pendingMessage =
-    draft.pending?._tag === "Create" ? draft.pending.input.initialMessage : draft.pending?.input;
+    draft.pending?._tag === "Create"
+      ? draft.pending.input.initialMessage
+      : draft.pending && "content" in draft.pending.input
+        ? draft.pending.input
+        : undefined;
   const pendingMaterialNames = pendingMessage?.runRequest?.materials.map(({ name }) => name);
   const canSubmit =
     canSave &&
@@ -738,23 +742,36 @@ function AliceComposer({
     }
   }
 
-  async function save(continuation?: string) {
+  async function save(continueFromRunId?: AliceRunId) {
     if (!canSubmit || isSaving.current) return;
     const current = registry.get(draftAtom);
     const pending =
       current.pending ??
-      makeAlicePendingMessage({
-        conversation,
-        text: continuation ?? current.text,
-        surface: isElectron ? "desktop" : "web",
-        commandId: randomUUID(),
-        ...(modelConfigured
-          ? { runRequest: { materials: continuation ? [] : (current.materials ?? []) } }
-          : {}),
-      });
+      (continueFromRunId && conversation
+        ? {
+            _tag: "Append" as const,
+            input: {
+              commandId: CommandId.make(randomUUID()),
+              conversationId: conversation.id,
+              expectedRevision: conversation.revision,
+              continueFromRunId,
+            },
+          }
+        : makeAlicePendingMessage({
+            conversation,
+            text: current.text,
+            surface: isElectron ? "desktop" : "web",
+            commandId: randomUUID(),
+            ...(modelConfigured ? { runRequest: { materials: current.materials ?? [] } } : {}),
+          }));
     if (pending === null) return;
     const location = router.state.location;
-    const sent = pending._tag === "Create" ? pending.input.initialMessage : pending.input;
+    const sent =
+      pending._tag === "Create"
+        ? pending.input.initialMessage
+        : "content" in pending.input
+          ? pending.input
+          : undefined;
     aliceDrafts.update(registry, environmentId, conversationId, (draft) => ({ ...draft, pending }));
     isSaving.current = true;
     setSaving(true);
@@ -809,6 +826,10 @@ function AliceComposer({
         case "unconfigured":
           setError(gt("The selected model is unavailable."));
           break;
+        case "invalidContinuation":
+          onConflict();
+          setError(gt("The conversation changed. Try saving again."));
+          break;
         default:
           setError(gt("Choose a UTF-8 text file up to 32 KB."));
       }
@@ -839,11 +860,17 @@ function AliceComposer({
         >
           {draft.pending ? (
             <div role="status" className="mb-2 rounded-md border p-2 text-sm">
-              <T>
-                A previous message is awaiting confirmation. Retry confirms that exact message; your
-                edits below are kept separately.
-              </T>
-              <p className="mt-1 whitespace-pre-wrap">{pendingMessage?.content}</p>
+              {pendingMessage ? (
+                <>
+                  <T>
+                    A previous message is awaiting confirmation. Retry confirms that exact message;
+                    your edits below are kept separately.
+                  </T>
+                  <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
+                </>
+              ) : (
+                <T>Continue</T>
+              )}
               {pendingMaterialNames?.length ? (
                 <p className="mt-1 text-xs text-muted-foreground">
                   {pendingMaterialNames.join(", ")}
@@ -948,7 +975,7 @@ function AliceComposer({
                 variant="outline"
                 type="button"
                 disabled={!canSubmit || saving || draft.pending !== null}
-                onClick={() => void save(gt("Please continue the interrupted response."))}
+                onClick={() => void save(latestRun.id)}
               >
                 <T>Continue</T>
               </Button>
@@ -965,7 +992,11 @@ function AliceComposer({
                   <T>Saving…</T>
                 )
               ) : draft.pending ? (
-                <T>Confirm previous message</T>
+                pendingMessage ? (
+                  <T>Confirm previous message</T>
+                ) : (
+                  <T>Continue</T>
+                )
               ) : modelConfigured ? (
                 <T>Send message</T>
               ) : (

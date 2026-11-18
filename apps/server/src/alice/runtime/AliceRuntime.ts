@@ -16,10 +16,9 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import {
-  ALICE_EXCHANGE_BUDGET,
+  ALICE_MAX_TOOL_CALLS,
   ALICE_OUTPUT_TOKENS,
   ALICE_TOOL_RESULT_BUDGET,
-  estimateAliceExchange,
   bytes,
   compileAliceContext,
   planAliceSummary,
@@ -38,8 +37,7 @@ import * as AliceRunControl from "./AliceRunControl.ts";
 import * as AliceService from "./AliceService.ts";
 import { ALICE_TOOLS, executeAliceTool, materialMetadata } from "./AliceTools.ts";
 
-const MAX_MODEL_ROUNDS = 4;
-const MAX_TOOL_CALLS = 8;
+const MAX_MODEL_ROUNDS = ALICE_MAX_TOOL_CALLS + 1;
 const MAX_ROUND_CALLS = 4;
 const MAX_ANSWER_BYTES = 12_288;
 const MAX_MODEL_EVENTS = 4_096;
@@ -176,7 +174,13 @@ const make = Effect.gen(function* () {
           epoch: run.epoch,
         });
         const materials = (yield* runs.materials(run.id)).map(materialMetadata);
-        return { checkpoint, recent, materials, input: runInput.input };
+        return {
+          checkpoint,
+          recent,
+          materials,
+          input: runInput.input,
+          partialReply: run.contextText,
+        };
       }),
     ),
   );
@@ -185,8 +189,8 @@ const make = Effect.gen(function* () {
     let epoch = initial.epoch;
     const signal = yield* control.signal(initial.id);
     let basis = yield* loadBasis(job, initial);
-    let outputBytes = 0;
-    let outputAtEpochStart = 0;
+    let outputBytes = bytes(initial.text);
+    let outputAtEpochStart = outputBytes;
     let toolCalls = 0;
     let resultBytes = 0;
     const exchange: AliceModelMessage[] = [];
@@ -274,15 +278,15 @@ const make = Effect.gen(function* () {
         return;
       }
       toolCalls += result.calls.length;
-      if (iteration + 1 === MAX_MODEL_ROUNDS || toolCalls > MAX_TOOL_CALLS) {
+      if (iteration + 1 === MAX_MODEL_ROUNDS || toolCalls > ALICE_MAX_TOOL_CALLS) {
         return yield* Effect.fail("budgetExceeded" as const);
       }
       exchange.push({ role: "assistant", content: result.text || null, toolCalls: result.calls });
-      if (estimateAliceExchange(exchange) > ALICE_EXCHANGE_BUDGET)
-        return yield* Effect.fail("budgetExceeded" as const);
       for (const call of result.calls) {
         let nextEpoch = run.epoch;
-        const commandId = CommandId.make(`alice:${run.id}:${iteration}:${call.index}`);
+        const commandId = CommandId.make(
+          `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
+        );
         const response = yield* executeAliceTool(call, {
           understandingEvidence: { id: run.inputMessageId, text: basis.input },
           listUnderstanding: (before) =>
@@ -332,14 +336,12 @@ const make = Effect.gen(function* () {
         if (nextEpoch !== run.epoch) {
           epoch = nextEpoch;
           outputAtEpochStart = outputBytes;
-          basis = yield* loadBasis(job, { ...initial, epoch });
+          basis = yield* loadBasis(job, { ...initial, epoch, contextText: "" });
           exchange.length = 0;
           exchange.push({ role: "assistant", content: null, toolCalls: [call] }, response);
           break;
         }
         exchange.push(response);
-        if (estimateAliceExchange(exchange) > ALICE_EXCHANGE_BUDGET)
-          return yield* Effect.fail("budgetExceeded" as const);
       }
     }
   });

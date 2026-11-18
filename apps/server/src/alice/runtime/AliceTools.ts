@@ -36,7 +36,7 @@ import * as Schema from "effect/Schema";
 import { bytes, utf8Prefix } from "../context/AliceContext.ts";
 import type { AliceMaterial } from "../foundation/AliceRunStore.ts";
 
-const MAX_PAGE_BYTES = 512;
+const MAX_PAGE_BYTES = 4_096;
 export const ALICE_TOOLS = [
   {
     name: "inspectMaterial",
@@ -110,7 +110,6 @@ const decodeList = Schema.decodeUnknownResult(
 const decodeChange = Schema.decodeUnknownResult(AliceUnderstandingChange, {
   onExcessProperty: "error",
 });
-const encodeText = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const encodeToolResult = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const protectedSegment =
@@ -178,20 +177,14 @@ export const snapshotWorkspaceFile = Effect.fn("AliceTools.snapshotWorkspaceFile
 
   return yield* Effect.tryPromise({
     try: async () => {
-      const { root } = NodePath.parse(candidate);
-      let named = root;
-      const components = NodePath.relative(root, candidate).split(NodePath.sep);
-      for (const component of components.slice(0, -1)) {
-        named = NodePath.join(named, component);
-        if (!(await NodeFSP.lstat(named)).isDirectory()) throw invalid();
-      }
-      const before = await NodeFSP.lstat(candidate, { bigint: true });
-      if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(ALICE_MATERIAL_MAX_BYTES))
+      const before = await NodeFSP.lstat(candidate);
+      if (!before.isFile() || before.nlink !== 1 || before.size > ALICE_MATERIAL_MAX_BYTES)
         throw invalid();
       const resolved = await NodeFSP.realpath(candidate);
       if (
         isNetworkPath(resolved) ||
         isProtected(resolved) ||
+        !withinRoot(resolved, selected) ||
         NodePath.relative(resolved, candidate) !== ""
       )
         throw invalid();
@@ -202,39 +195,23 @@ export const snapshotWorkspaceFile = Effect.fn("AliceTools.snapshotWorkspaceFile
           (NodeFS.constants.O_NOFOLLOW ?? 0),
       );
       try {
-        const stat = await handle.stat({ bigint: true });
-        const current = await NodeFSP.lstat(candidate, { bigint: true });
-        const openedPath = await NodeFSP.realpath(
-          platform === "linux" ? `/proc/self/fd/${handle.fd}` : candidate,
-        );
-        // Linux resolves the descriptor itself, closing the gap if a parent is replaced.
+        const stat = await handle.stat();
         if (
           !stat.isFile() ||
           stat.dev !== before.dev ||
           stat.ino !== before.ino ||
-          stat.nlink !== 1n ||
-          stat.size > BigInt(ALICE_MATERIAL_MAX_BYTES) ||
-          !current.isFile() ||
-          current.dev !== stat.dev ||
-          current.ino !== stat.ino ||
-          NodePath.relative(openedPath, resolved) !== ""
+          stat.nlink !== 1 ||
+          stat.size > ALICE_MATERIAL_MAX_BYTES
         )
           throw invalid();
-        const content = Buffer.alloc(Number(stat.size) + 1);
+        const content = Buffer.alloc(ALICE_MATERIAL_MAX_BYTES + 1);
         let offset = 0;
         while (offset < content.length) {
           const { bytesRead } = await handle.read(content, offset, content.length - offset, offset);
           if (bytesRead === 0) break;
           offset += bytesRead;
         }
-        const after = await handle.stat({ bigint: true });
-        if (
-          offset !== Number(stat.size) ||
-          after.size !== stat.size ||
-          after.mtimeNs !== stat.mtimeNs ||
-          after.ctimeNs !== stat.ctimeNs
-        )
-          throw invalid();
+        if (offset > ALICE_MATERIAL_MAX_BYTES) throw invalid();
         const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
           content.subarray(0, offset),
         );
@@ -286,6 +263,8 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     const result = yield* Effect.result(actions.setConversationTitle(decoded.success));
     if (Result.isFailure(result)) {
       const error = result.failure;
+      if (error._tag === "AliceValidationError" && error.reason === "customTitle")
+        return respond({ error: "customTitle" });
       return respond(
         error._tag === "AliceRevisionConflictError"
           ? {
@@ -367,14 +346,10 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   let end = Math.min(offset + limit, data.length);
   while (((data[end] ?? 0) & 0xc0) === 0x80) end -= 1;
   const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(data.subarray(offset, end));
-  // JSON escapes can use more bytes than the original UTF-8 page.
-  let bounded = text;
-  while (bytes(encodeText(bounded)) > 700) bounded = utf8Prefix(bounded, bytes(bounded) >> 1);
-  const next = offset + bytes(bounded);
   return respond({
     ...metadata,
     offset,
-    text: bounded,
-    nextOffset: next < data.length ? next : null,
+    text,
+    nextOffset: end < data.length ? end : null,
   });
 });

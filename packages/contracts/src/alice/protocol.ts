@@ -201,7 +201,15 @@ export type AliceRunEvent = typeof AliceRunEvent.Type;
 
 export class AliceRunRequestError extends Schema.TaggedError<AliceRunRequestError>()(
   "AliceRunRequestError",
-  { reason: Schema.Literals(["busy", "unconfigured", "oversizedInput", "invalidMaterials"]) },
+  {
+    reason: Schema.Literals([
+      "busy",
+      "unconfigured",
+      "oversizedInput",
+      "invalidMaterials",
+      "invalidContinuation",
+    ]),
+  },
 ) {
   override get message() {
     return "Alice could not queue this response.";
@@ -224,12 +232,15 @@ export const AliceCreateConversationInput = Schema.Struct({
 });
 export type AliceCreateConversationInput = typeof AliceCreateConversationInput.Type;
 
-export const AliceAppendUserMessageInput = Schema.Struct({
+const appendTargetFields = {
   commandId: AliceCommandId,
   conversationId: AliceConversationId,
   expectedRevision: AliceRevision,
-  ...userMessageFields,
-});
+};
+export const AliceAppendUserMessageInput = Schema.Union([
+  Schema.Struct({ ...appendTargetFields, ...userMessageFields }),
+  Schema.Struct({ ...appendTargetFields, continueFromRunId: AliceRunId }),
+]);
 export type AliceAppendUserMessageInput = typeof AliceAppendUserMessageInput.Type;
 
 export const AliceStopRunInput = Schema.Struct({
@@ -507,6 +518,7 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
       "conversationExists",
       "conversationArchived",
       "runNotFound",
+      "customTitle",
       "invalidPageLimit",
       "invalidUnicode",
       "invalidCursor",
@@ -521,6 +533,8 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
         return "The Alice conversation is archived.";
       case "runNotFound":
         return "The Alice run was not found in this conversation.";
+      case "customTitle":
+        return "The conversation has a custom title.";
       case "invalidPageLimit":
         return "The Alice page limit is outside the supported range.";
       case "invalidUnicode":

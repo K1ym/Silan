@@ -108,6 +108,21 @@ const decodeRunRequest = Schema.decodeUnknownOption(AliceRunRequest, { onExcessP
 
 const conversationFromRow = Schema.decodeUnknownSync(AliceConversation);
 const messageFromRow = Schema.decodeUnknownSync(AliceConversationMessage);
+type MessageRow = {
+  readonly clientMetadataJson: string | null;
+  readonly provenanceJson: string | null;
+};
+
+function decodeMessageRow(row: MessageRow) {
+  return messageFromRow({
+    ...row,
+    ...(row.clientMetadataJson === null
+      ? {}
+      : { clientMetadata: decodeClientMetadata(row.clientMetadataJson) }),
+    ...(row.provenanceJson === null ? {} : { provenance: decodeProvenance(row.provenanceJson) }),
+  });
+}
+
 const encodeFingerprint = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const createReceiptJson = Schema.fromJsonString(AliceCreateConversationResult);
 const stopReceiptJson = Schema.fromJsonString(AliceStopRunResult);
@@ -237,6 +252,7 @@ export class AliceStore extends Context.Service<
     readonly setConversationTitle: (
       owner: AliceOwner,
       input: AliceSetConversationTitleInput,
+      actor: "client" | "alice",
     ) => Effect.Effect<Committed<AliceSetConversationTitleResult>, AliceMutationError>;
     readonly getConversation: (
       caller: AliceCaller,
@@ -768,21 +784,28 @@ const make = Effect.gen(function* () {
   const appendUserMessage = Effect.fn("AliceStore.appendUserMessage")(
     function* (caller: AliceCaller, input: AliceAppendUserMessageInput, prepareRun: PrepareRun) {
       const owner = yield* resolveOwnerPrincipal(caller);
+      const continuation = "continueFromRunId" in input ? input.continueFromRunId : undefined;
+      const userMessage = "content" in input ? input : undefined;
       yield* validateWellFormed([
         input.commandId,
         input.conversationId,
-        input.content,
-        input.clientMetadata?.clientMessageId,
+        continuation,
+        userMessage?.content,
+        userMessage?.clientMetadata?.clientMessageId,
       ]);
       return yield* withReceipt(
         owner,
         resolveOwnerPrincipal(caller),
         "appendUserMessage",
         input.commandId,
-        [input.conversationId, input.expectedRevision, messageFingerprint(input)],
+        [
+          input.conversationId,
+          input.expectedRevision,
+          userMessage ? messageFingerprint(userMessage) : ["continue", continuation],
+        ],
         appendReceiptJson,
         (result) => result.conversation.revision,
-        prepare(owner, input.conversationId, input, prepareRun),
+        userMessage ? prepare(owner, input.conversationId, userMessage, prepareRun) : undefined,
         (now, sequence, prepared) =>
           Effect.gen(function* () {
             const current = yield* readConversation(owner, input.conversationId);
@@ -796,31 +819,49 @@ const make = Effect.gen(function* () {
             if (current.lifecycle === "archived") {
               return yield* new AliceValidationError({ reason: "conversationArchived" });
             }
-            if (yield* runs.active({ ...owner, conversationId: current.id })) {
+            const scope = { ...owner, conversationId: current.id };
+            if (yield* runs.active(scope)) {
               return yield* new AliceRunRequestError({ reason: "busy" });
             }
             const updatedAt = now < current.updatedAt ? current.updatedAt : now;
             const conversation: AliceConversation = {
               ...current,
               revision: AliceRevision.make(current.revision + 1),
-              messageCount: current.messageCount + 1,
-              lastMessageAt: updatedAt,
+              messageCount: current.messageCount + (userMessage ? 1 : 0),
+              lastMessageAt: userMessage ? updatedAt : current.lastMessageAt,
               updatedAt,
             };
             yield* sql`
           UPDATE alice_conversations
           SET revision = ${conversation.revision}, message_count = ${conversation.messageCount},
-            last_message_at = ${updatedAt}, updated_at = ${updatedAt}
+            last_message_at = ${conversation.lastMessageAt}, updated_at = ${updatedAt}
           WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
             AND conversation_id = ${conversation.id}
         `;
+            if (continuation !== undefined) {
+              if (!caller) return yield* new AliceAccessDeniedError({});
+              yield* resolveRunOwner(caller.sessionId);
+              const epoch = yield* readEpoch(owner);
+              const runId = continuation;
+              if (!(yield* runs.requeue(scope, runId, caller.sessionId, epoch))) {
+                return yield* new AliceRunRequestError({ reason: "invalidContinuation" });
+              }
+              const [row] = yield* sql<MessageRow>`
+                SELECT ${messageColumns} FROM alice_conversation_messages
+                WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+                  AND conversation_id = ${scope.conversationId}
+                  AND ordinal = ${current.messageCount} AND lifecycle = 'active'
+                  AND message_id = (SELECT input_message_id FROM alice_runs WHERE run_id = ${runId})
+              `;
+              if (!row) return yield* new AliceRunRequestError({ reason: "invalidContinuation" });
+              yield* outbox.enqueue("foreground", runId, runId);
+              return { conversation, message: decodeMessageRow(row), runId };
+            }
+            if (!userMessage) return yield* Effect.die("Missing Alice user message.");
             const message = yield* insertMessage(
               owner,
               conversation,
-              {
-                content: input.content,
-                ...(input.clientMetadata ? { clientMetadata: input.clientMetadata } : {}),
-              },
+              userMessage,
               updatedAt,
               sequence,
             );
@@ -866,14 +907,23 @@ const make = Effect.gen(function* () {
   );
 
   const setConversationTitle = Effect.fn("AliceStore.setConversationTitle")(
-    function* (owner: AliceOwner, input: AliceSetConversationTitleInput) {
+    function* (
+      owner: AliceOwner,
+      input: AliceSetConversationTitleInput,
+      actor: "client" | "alice",
+    ) {
       yield* validateWellFormed([input.commandId, input.conversationId, input.title]);
       return yield* withReceipt(
         owner,
         Effect.void,
         "setConversationTitle",
         input.commandId,
-        [input.conversationId, input.expectedRevision, input.title],
+        [
+          input.conversationId,
+          input.expectedRevision,
+          input.title,
+          ...(actor === "alice" ? [actor] : []),
+        ],
         titleReceiptJson,
         (result) => result.conversation.revision,
         undefined,
@@ -890,6 +940,14 @@ const make = Effect.gen(function* () {
             if (current.lifecycle === "archived") {
               return yield* new AliceValidationError({ reason: "conversationArchived" });
             }
+            if (actor === "alice") {
+              const [custom] = yield* sql`
+                SELECT 1 FROM alice_conversations
+                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                  AND conversation_id = ${current.id} AND custom_title = 1
+              `;
+              if (custom) return yield* new AliceValidationError({ reason: "customTitle" });
+            }
             const conversation = {
               ...current,
               title: input.title,
@@ -898,7 +956,8 @@ const make = Effect.gen(function* () {
             };
             yield* sql`
               UPDATE alice_conversations
-              SET title = ${conversation.title}, revision = ${conversation.revision},
+              SET title = ${conversation.title}, custom_title = ${actor === "client" ? 1 : 0},
+                revision = ${conversation.revision},
                 updated_at = ${conversation.updatedAt}
               WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
                 AND conversation_id = ${conversation.id}
@@ -1001,27 +1060,14 @@ const make = Effect.gen(function* () {
             yield* resolveOwnerPrincipal(caller);
             const sequence = yield* readSequence(owner);
             const conversation = yield* readConversation(owner, input.conversationId);
-            const rows = yield* sql<{
-              readonly clientMetadataJson: string | null;
-              readonly provenanceJson: string | null;
-            }>`
+            const rows = yield* sql<MessageRow>`
         SELECT ${messageColumns} FROM alice_conversation_messages
         WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
           AND conversation_id = ${conversation.id}
           ${cursor ? sql`AND (ordinal, message_id) < (${cursor.ordinal}, ${cursor.messageId})` : sql``}
         ORDER BY ordinal DESC, message_id DESC LIMIT ${limit + 1}
       `;
-            const messages = rows.slice(0, limit).map((row) =>
-              messageFromRow({
-                ...row,
-                ...(row.clientMetadataJson === null
-                  ? {}
-                  : { clientMetadata: decodeClientMetadata(row.clientMetadataJson) }),
-                ...(row.provenanceJson === null
-                  ? {}
-                  : { provenance: decodeProvenance(row.provenanceJson) }),
-              }),
-            );
+            const messages = rows.slice(0, limit).map(decodeMessageRow);
             const last = messages.at(-1);
             const runScope = { ...owner, conversationId: conversation.id };
             const runPage = input.includeRuns

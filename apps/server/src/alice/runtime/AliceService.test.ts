@@ -108,12 +108,19 @@ const started: AliceModelStreamEvent = { type: "responseStarted", model: binding
 const completed: AliceModelStreamEvent = { type: "completed", finishReason: "stop" };
 const reply = (text: string) =>
   Stream.fromIterable<AliceModelStreamEvent>([started, { type: "textDelta", text }, completed]);
-const makeAliceLayer = (stream: AliceModelDriver["Service"]["stream"], configured = true) =>
+const makeAliceLayer = (
+  stream: AliceModelDriver["Service"]["stream"],
+  configured = true,
+  contextWindowTokens?: number,
+) =>
   Alice.layerServices.pipe(
     Layer.provide(
       Layer.succeed(AliceModelDriver, {
         binding: configured
-          ? Effect.succeed(binding)
+          ? Effect.succeed({
+              ...binding,
+              ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+            })
           : Effect.fail(new AliceModelError({ reason: "unconfigured" })),
         stream,
       }),
@@ -496,7 +503,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 102);
+      assert.equal(BUILD_MIGRATION_HEAD, 103);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -598,8 +605,8 @@ it.effect(
         });
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 102,
-        name: "AliceExperiencesAndUnderstanding",
+        id: 103,
+        name: "AliceCustomTitles",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -961,12 +968,26 @@ it.effect(
     }).pipe(Effect.provide(memoryLayer)),
 );
 
-it.effect("gives the model current title metadata and returns a structured revision conflict", () =>
+it.effect("lets Alice rename a generated title and protects titles set by the owner", () =>
   Effect.gen(function* () {
     const requests: AliceModelRequest[] = [];
     const driver = makeAliceLayer((request) => {
       requests.push(request);
-      if (requests.length === 2) return reply("The conversation was renamed.");
+      if (request.messages.some(({ role }) => role === "tool")) return reply("Done.");
+      const revision = JSON.parse(request.messages[1]?.content ?? "{}").conversation.revision;
+      if (requests.length > 1) {
+        return Stream.make<ReadonlyArray<AliceModelStreamEvent>>(
+          started,
+          {
+            type: "toolCallCompleted",
+            toolCallId: "another-title",
+            toolName: "setConversationTitle",
+            index: 0,
+            arguments: { title: "Another title by Alice", expectedRevision: revision },
+          },
+          { type: "completed", finishReason: "tool_calls" },
+        );
+      }
       return Stream.make<ReadonlyArray<AliceModelStreamEvent>>(
         started,
         {
@@ -1027,6 +1048,41 @@ it.effect("gives the model current title metadata and returns a structured revis
           { error: "AliceRevisionConflictError", expectedRevision: 2, actualRevision: 3 },
         ],
       );
+      const renameAgain = yield* service.appendUserMessage(owner, {
+        ...generatingInput,
+        commandId: CommandId.make("rename generated title"),
+        expectedRevision: observed.conversation.revision,
+      });
+      assert.isTrue(yield* runtime.executeOne("foreground"));
+      const retitled = yield* service.getConversation(owner, {
+        conversationId: renameAgain.conversation.id,
+      });
+      assert.equal(retitled.conversation.title, "Another title by Alice");
+      const custom = yield* service.setConversationTitle(owner, {
+        commandId: CommandId.make("custom title"),
+        conversationId: retitled.conversation.id,
+        expectedRevision: retitled.conversation.revision,
+        title: "My title",
+      });
+      const protectedRun = yield* service.appendUserMessage(owner, {
+        ...generatingInput,
+        commandId: CommandId.make("attempt to replace custom title"),
+        expectedRevision: custom.conversation.revision,
+      });
+      assert.isTrue(yield* runtime.executeOne("foreground"));
+      const preserved = yield* service.getConversation(owner, {
+        conversationId: protectedRun.conversation.id,
+      });
+      assert.equal(preserved.conversation.title, "My title");
+      assert.equal(preserved.conversation.revision, protectedRun.conversation.revision);
+      assert.deepEqual(
+        requests
+          .at(-1)
+          ?.messages.flatMap((message) =>
+            message.role === "tool" ? [JSON.parse(message.content)] : [],
+          ),
+        [{ error: "customTitle" }],
+      );
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   }),
 );
@@ -1045,7 +1101,7 @@ it.effect(
           requests.push(request);
           return reply("Done");
         }).pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
-      const { job, queuedRunId } = yield* Effect.gen(function* () {
+      const { job, queued } = yield* Effect.gen(function* () {
         const service = yield* AliceService.AliceService;
         const outbox = yield* AliceOutbox;
         const runs = yield* AliceRunStore;
@@ -1067,7 +1123,7 @@ it.effect(
             return job;
           }),
         );
-        return { job, queuedRunId: queued.runId };
+        return { job, queued };
       }).pipe(Effect.provide(storage()));
 
       yield* Effect.gen(function* () {
@@ -1075,6 +1131,7 @@ it.effect(
         const runtime = yield* AliceRuntime;
         const runs = yield* AliceRunStore;
         const outbox = yield* AliceOutbox;
+        const store = yield* AliceStore.AliceStore;
         yield* runtime.recover;
         yield* runtime.recover;
         assert.isFalse(yield* outbox.owns(job));
@@ -1111,21 +1168,43 @@ it.effect(
           .pipe(Stream.take(1), Stream.runCollect);
         assert.equal(reset[0]?.type, "snapshot");
         assert.isTrue(reset[0]?.type === "snapshot" && reset[0].reset);
+        const queuedRunId = queued.runId;
         assert.ok(queuedRunId);
         assert.equal((yield* runs.get(queuedRunId))?.status, "interrupted");
-        const continuation = yield* service.appendUserMessage(otherOwner, {
-          ...appendInput,
+        const request = {
+          conversationId: createInput.conversationId,
           commandId: CommandId.make("continue after restart"),
           expectedRevision: reopened.conversation.revision,
-          content: "Please continue.",
-          runRequest: { materials: [] },
-        });
-        assert.ok(continuation.runId);
+          continueFromRunId: job.runId,
+        };
+        const crossConversation = yield* service
+          .appendUserMessage(otherOwner, { ...request, continueFromRunId: queuedRunId })
+          .pipe(Effect.flip);
+        assert.equal(crossConversation._tag, "AliceRunRequestError");
+        const continuation = yield* service.appendUserMessage(otherOwner, request);
+        assert.equal(continuation.runId, job.runId);
+        assert.equal(continuation.conversation.messageCount, reopened.conversation.messageCount);
+        assert.deepEqual(yield* service.appendUserMessage(otherOwner, request), continuation);
         assert.isTrue(yield* runtime.executeOne("foreground"));
-        assert.equal((yield* runs.get(continuation.runId))?.status, "completed");
-        assert.includeDeepMembers(Array.from(requests[0]?.messages ?? []), [
-          { role: "assistant", content: "[Interrupted response]\nKept partial text" },
+        const run = yield* runs.get(job.runId);
+        assert.equal(run?.status, "completed");
+        assert.equal(run?.text, "Kept partial textDone");
+        const messages = requests[0]?.messages ?? [];
+        assert.deepEqual(messages.slice(-2), [
+          { role: "user", content: generatingInput.content },
+          { role: "assistant", content: "Kept partial text" },
         ]);
+        assert.include(messages[1]?.content, "plan.md");
+        yield* store.bumpScopeContextEpoch(owner);
+        const staleEpoch = yield* service
+          .appendUserMessage(otherOwner, {
+            commandId: CommandId.make("continue across epoch"),
+            conversationId: queued.conversation.id,
+            expectedRevision: queued.conversation.revision,
+            continueFromRunId: queuedRunId,
+          })
+          .pipe(Effect.flip);
+        assert.include(staleEpoch, { _tag: "AliceRunRequestError", reason: "invalidContinuation" });
         assert.isFalse(yield* runtime.executeOne("foreground"));
       }).pipe(Effect.provide(storage()));
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -1578,94 +1657,67 @@ it.effect("reconciles a failed terminal commit without repeating the model reque
   }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
 });
 
-it.effect.each(["nearLimit", "continuation", "rounds", "results", "materialRead"] as const)(
-  "enforces the inspection loop contract for %s",
-  (scenario) => {
+it.effect.each([undefined, 128_000])(
+  "bounds a 32 KiB inspection by the configured context window (%s)",
+  (window) => {
+    const pageSize = 4_096;
+    const text = '"x'.repeat(16_384);
     let requests = 0;
-    const breakMaterialRead = Effect.fn("AliceTest.breakMaterialRead")(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`UPDATE alice_runs SET materials_json = 'null' WHERE status = 'running'`;
-      return started;
-    });
-    return Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const driver = makeAliceLayer((request) => {
+    const driver = makeAliceLayer(
+      (request) => {
         requests += 1;
         const materialId =
           /"materialId":"([^"]+)"/u.exec(request.messages[1]?.content ?? "")?.[1] ?? "";
         assert.notEqual(materialId, "");
-        const result = request.messages.find(({ role }) => role === "tool");
-        if (result && scenario !== "rounds" && scenario !== "results") {
-          assert.include(
-            result.content,
-            scenario === "materialRead" ? '"error":"failed"' : "M".repeat(512),
-          );
-          return reply("Read once.");
-        }
-        const count = scenario === "results" ? 3 : 1;
-        const calls = Array.from({ length: count }, (_, index) => ({
-          type: "toolCallCompleted" as const,
-          index,
-          toolName: "inspectMaterial",
-          toolCallId: `inspect-${requests}-${index}`,
-          arguments: { materialId, limit: 512 },
-        }));
-        const events = Stream.fromIterable<AliceModelStreamEvent>([
-          ...calls,
-          { type: "completed", finishReason: "tool_calls" },
-        ]);
-        return Stream.concat(
-          scenario === "materialRead"
-            ? Stream.fromEffect(
-                breakMaterialRead().pipe(
-                  Effect.provideService(SqlClient.SqlClient, sql),
-                  Effect.orDie,
-                ),
-              )
-            : Stream.make(started),
-          events,
+        const pages = request.messages.flatMap((message) =>
+          message.role === "tool" ? [JSON.parse(message.content)] : [],
         );
+        if (pages.length === 8) {
+          assert.equal(pages.map(({ text }) => text).join(""), text);
+          assert.equal(pages.at(-1)?.nextOffset, null);
+          return reply("Read all eight pages.");
+        }
+        return Stream.make<ReadonlyArray<AliceModelStreamEvent>>(
+          started,
+          {
+            type: "toolCallCompleted",
+            index: 0,
+            toolName: "inspectMaterial",
+            toolCallId: `inspect-${requests}`,
+            arguments: { materialId, offset: pages.at(-1)?.nextOffset ?? 0, limit: pageSize },
+          },
+          { type: "completed", finishReason: "tool_calls" },
+        );
+      },
+      true,
+      window,
+    );
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const runs = yield* AliceRunStore;
+      yield* service.createConversation(owner, createInput);
+      const accepted = yield* service.appendUserMessage(owner, {
+        ...generatingInput,
+        content:
+          window === undefined ? "Inspect the material." : "Inspect the material. ".repeat(500),
+        runRequest: { materials: [{ name: "material.txt", text }] },
       });
-      yield* Effect.gen(function* () {
-        yield* registerOwner();
-        const service = yield* AliceService.AliceService;
-        const runtime = yield* AliceRuntime;
-        const runs = yield* AliceRunStore;
-        yield* service.createConversation(owner, createInput);
-        const accepted = yield* service
-          .appendUserMessage(owner, {
-            ...generatingInput,
-            content:
-              scenario === "nearLimit"
-                ? "q".repeat(6_200)
-                : scenario === "continuation"
-                  ? "q".repeat(2_750)
-                  : "Inspect the material.",
-            runRequest: { materials: [{ name: "material.txt", text: "M".repeat(512) }] },
-          })
-          .pipe(Effect.result);
-        if (accepted._tag === "Failure") {
-          assert.equal(scenario, "nearLimit");
-          assert.equal(accepted.failure._tag, "AliceRunRequestError");
-          if (accepted.failure._tag === "AliceRunRequestError")
-            assert.equal(accepted.failure.reason, "oversizedInput");
-          assert.equal(requests, 0);
-          return;
-        }
-        assert.ok(accepted.success.runId);
-        yield* runtime.drain("foreground");
-        const run = yield* runs.get(accepted.success.runId);
-        if (scenario === "rounds" || scenario === "results") {
-          assert.equal(run?.status, "failed");
-          assert.equal(run?.failure, "budgetExceeded");
-          assert.equal(requests, scenario === "rounds" ? 4 : 2);
-        } else {
-          assert.equal(run?.text, "Read once.");
-          assert.equal(run?.status, "completed");
-          assert.equal(requests, 2);
-        }
-      }).pipe(Effect.provide(driver));
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+      assert.ok(accepted.runId);
+      yield* runtime.drain("foreground");
+      const run = yield* runs.get(accepted.runId);
+      if (window === undefined) {
+        assert.equal(run?.status, "failed");
+        assert.equal(run?.failure, "budgetExceeded");
+        assert.equal(requests, 1);
+      } else {
+        assert.equal(run?.failure, null);
+        assert.equal(run?.status, "completed");
+        assert.equal(run?.text, "Read all eight pages.");
+        assert.equal(requests, 9);
+      }
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   },
 );
 

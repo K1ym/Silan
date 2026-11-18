@@ -1,8 +1,9 @@
 import type { AliceConversation, AliceUnderstanding } from "@t3tools/contracts/alice/domain";
 import { AliceMessageId } from "@t3tools/contracts/alice/domain";
-import type {
-  AliceModelMessage,
-  AliceModelToolDefinition,
+import {
+  ALICE_MATERIAL_MAX_BYTES,
+  type AliceModelMessage,
+  type AliceModelToolDefinition,
 } from "@t3tools/contracts/alice/protocol";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -27,15 +28,14 @@ export function utf8Prefix(text: string, maxBytes: number) {
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(0, end));
 }
 
-// OpenAI-compatible endpoints need not report a window. Use an Alice admission
-// ceiling for an unconfigured model, and cap larger configured windows at the same ceiling.
 export const ALICE_DEFAULT_WINDOW = 12_288;
 export const ALICE_OUTPUT_TOKENS = 1_024;
-export const ALICE_TOOL_RESULT_BUDGET = 4_096;
-// Leave room beyond the tool bodies for serialization and assistant tool-call frames.
-export const ALICE_EXCHANGE_BUDGET = ALICE_TOOL_RESULT_BUDGET + 2_048;
+export const ALICE_MAX_TOOL_CALLS = 8;
+// A JSON control-character escape takes six bytes. Allow for metadata on each page.
+export const ALICE_TOOL_RESULT_BUDGET = 6 * ALICE_MATERIAL_MAX_BYTES + ALICE_MAX_TOOL_CALLS * 2_048;
+const ALICE_EXCHANGE_RESERVE = 6_144;
 export const aliceBaseBudget = (window = ALICE_DEFAULT_WINDOW) =>
-  Math.min(window, ALICE_DEFAULT_WINDOW) - ALICE_OUTPUT_TOKENS - ALICE_EXCHANGE_BUDGET;
+  window - ALICE_OUTPUT_TOKENS - ALICE_EXCHANGE_RESERVE;
 const ANCHOR_BUDGET = 1_400;
 export const SUMMARY_OUTPUT_TOKENS = 512;
 export const SUMMARY_SOURCE_LIMIT = 12;
@@ -80,7 +80,7 @@ function mandatoryMessages(
         recalledUnderstanding: recalled,
       }),
     } as const,
-    tail: [{ role: "user", content: input } as const, ...exchange],
+    tail: [{ role: "user", content: input }, ...exchange] as const,
   };
 }
 
@@ -119,6 +119,7 @@ export function compileAliceContext(options: {
   readonly checkpoint: AliceCheckpoint | undefined;
   readonly recent: ReadonlyArray<AliceContextTurn>;
   readonly exchange: ReadonlyArray<AliceModelMessage>;
+  readonly partialReply?: string;
   readonly window?: number;
   readonly system?: typeof defaultAlicePrompts.system;
   readonly recalled?: ReadonlyArray<AliceRecall>;
@@ -129,15 +130,41 @@ export function compileAliceContext(options: {
     options.exchange,
     options.conversation,
   );
-  const base = aliceBaseBudget(options.window);
+  const window = options.window ?? ALICE_DEFAULT_WINDOW;
+  const base = aliceBaseBudget(window);
   const exchangeSize = estimateAliceExchange(options.exchange);
-  if (exchangeSize > ALICE_EXCHANGE_BUDGET) return undefined;
-  const budget = base + exchangeSize;
+  const continuationRoom = options.partialReply ? ALICE_OUTPUT_TOKENS : 0;
+  const budget = Math.min(window - ALICE_OUTPUT_TOKENS, base + exchangeSize + continuationRoom);
 
   const prefix: AliceModelMessage[] = [options.system ?? defaultAlicePrompts.system, dynamic];
+  let active: ReadonlyArray<AliceModelMessage> = tail;
   const estimate = (history: ReadonlyArray<AliceModelMessage>) =>
-    estimateAliceInput([...prefix, ...history, ...tail], options.tools);
+    estimateAliceInput([...prefix, ...history, ...active], options.tools);
   if (estimate([]) > budget) return undefined;
+
+  if (options.partialReply) {
+    prefix.push({
+      role: "system",
+      content:
+        "Continue the partial assistant reply to the current user message from where it stopped.",
+    });
+    const withReply = (content: string) =>
+      [tail[0], { role: "assistant", content }, ...options.exchange] as const;
+    active = withReply(options.partialReply);
+    if (estimate([]) > budget) {
+      const excerpt = fitSuffix(
+        options.partialReply,
+        budget,
+        (messages) => estimateAliceInput([...prefix, ...messages], options.tools),
+        withReply,
+      );
+      if (excerpt.length > 0) active = excerpt;
+      else {
+        prefix.pop();
+        active = tail;
+      }
+    }
+  }
 
   const anchors: AliceAnchor[] = [];
   const anchorMessage = (values: ReadonlyArray<AliceAnchor>) =>
@@ -191,7 +218,7 @@ export function compileAliceContext(options: {
   }
 
   return {
-    messages: [...prefix, ...history, ...tail],
+    messages: [...prefix, ...history, ...active],
     estimatedInput: estimate(history),
     compact,
   };
@@ -334,7 +361,7 @@ export function planAliceSummary(
     { role: "user", content: JSON.stringify({ previous, turns }) } as const,
   ];
   const base = aliceBaseBudget(window);
-  const summaryBudget = Math.min(ALICE_DEFAULT_WINDOW, window) - SUMMARY_OUTPUT_TOKENS;
+  const summaryBudget = window - SUMMARY_OUTPUT_TOKENS;
   // Compact the oldest complete prefix, aiming to free the 75% to 50% gap and anchor space.
   const target = base * (0.75 - 0.5) + ANCHOR_BUDGET;
   let sourceSize = 0;

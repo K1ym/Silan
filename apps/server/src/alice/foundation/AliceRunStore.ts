@@ -203,13 +203,31 @@ const make = Effect.gen(function* () {
   });
 
   const get = Effect.fn("AliceRunStore.get")(function* (id: AliceRunId) {
-    const [row] = yield* sql<RunRow>`
-      SELECT ${columns} FROM alice_runs r
-      WHERE r.run_id = ${id}
+    const [row] = yield* sql<RunRow & { readonly contextText: string }>`
+      SELECT ${columns}, CAST(substr(CAST(r.text AS BLOB), r.context_text_offset + 1) AS TEXT) AS contextText
+      FROM alice_runs r WHERE r.run_id = ${id}
     `;
     if (!row) return undefined;
     const { bindingJson, materialNamesJson: _materialNamesJson, ...fields } = row;
     return { ...fields, binding: decodeBinding(bindingJson) };
+  });
+
+  const requeue = Effect.fn("AliceRunStore.requeue")(function* (
+    scope: AliceRunScope,
+    id: AliceRunId,
+    sessionId: AuthSessionId,
+    epoch: number,
+  ) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE alice_runs SET status = 'queued', session_id = ${sessionId}
+      WHERE ${scoped(scope)} AND run_id = ${id} AND scope_context_epoch = ${epoch}
+        AND status = 'interrupted'
+      RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson
+    `;
+    if (!row) return false;
+    yield* record(scope, id, { type: "runUpdated", run: summaryFromRow(row) });
+    return true;
   });
 
   const start = Effect.fn("AliceRunStore.start")(function* (id: AliceRunId, lease: string) {
@@ -500,6 +518,7 @@ const make = Effect.gen(function* () {
     insert,
     get,
     start,
+    requeue,
     append,
     settle,
     isRunning,

@@ -88,11 +88,7 @@ export function pageOf(
   options: { trash?: boolean } = {},
 ): NotePage {
   const pageId = id ?? model.selectedPageId;
-  if (!pageId)
-    refuse(
-      "not_found",
-      "No page is open in the window: name one with page_id (find_pages finds it).",
-    );
+  if (!pageId) refuse("not_found", "No page was selected.");
   const page = pagesOf(model)[pageId];
   if (!page) refuse("not_found", `There is no page ${pageId} in this person's Notes.`);
   if (!options.trash && inTrash(pagesOf(model), page.id)) {
