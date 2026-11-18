@@ -8,6 +8,8 @@ import {
   PositiveInt,
 } from "../baseSchemas.ts";
 import {
+  AliceNoteChange,
+  AliceNoteLifecycle,
   AlicePrincipalId,
   AliceRevision,
   AliceScopeContextEpoch,
@@ -65,7 +67,7 @@ export type AliceNoteActor = typeof actor.Type;
 const author = Schema.Struct({ principalId: AlicePrincipalId, actor });
 export type AliceNoteAuthor = typeof author.Type;
 
-const lifecycle = Schema.Literals(["active", "archived", "trashed"]);
+const lifecycle = AliceNoteLifecycle;
 const noteAction = Schema.Literals([
   "create",
   "edit",
@@ -222,13 +224,7 @@ export type AliceMutateNotesInput = typeof AliceMutateNotesInput.Type;
 
 export const AliceMutateNotesResult = Schema.Struct({
   receipt: AliceReceipt,
-  changes: Schema.Array(
-    Schema.Struct({
-      objectId: AliceWorkObjectId,
-      revision: AliceRevision,
-      lifecycle: Schema.NullOr(lifecycle),
-    }),
-  ),
+  changes: Schema.Array(AliceNoteChange),
   scopeContextEpoch: AliceScopeContextEpoch,
 });
 export type AliceMutateNotesResult = typeof AliceMutateNotesResult.Type;

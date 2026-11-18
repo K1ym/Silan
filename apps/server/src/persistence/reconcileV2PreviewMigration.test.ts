@@ -87,6 +87,7 @@ describe("V2 preview upgrade", () => {
         [105, "AliceRunActivity"],
         [106, "AliceNotesWorkspace"],
         [107, "AliceRunTruncation"],
+        [108, "AliceLiveText"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -217,6 +218,7 @@ describe("V2 preview upgrade", () => {
         [105, "AliceRunActivity"],
         [106, "AliceNotesWorkspace"],
         [107, "AliceRunTruncation"],
+        [108, "AliceLiveText"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

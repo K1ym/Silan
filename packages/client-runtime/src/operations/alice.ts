@@ -128,6 +128,7 @@ export function createAliceOperations<R, E>(
     readonly phaseAtom: (id: EnvironmentId) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
   },
 ) {
+  const notes = createAliceNotesOperations(runtime);
   const stateAtom = Atom.family((_: EnvironmentId) =>
     Atom.make(emptyAliceState).pipe(Atom.setIdleTTL(5 * 60_000)),
   );
@@ -374,6 +375,9 @@ export function createAliceOperations<R, E>(
                   : {}),
                 ...(get.registry.get(memoryCapability(id)) ? { includeMemory: true } : {}),
                 ...(get.registry.get(mattersCapability(id)) ? { includeMatters: true } : {}),
+                ...(get.registry.get(options.configAtom(id))?.aliceNotes === true
+                  ? { includeNotes: true }
+                  : {}),
                 ...(afterSequence === undefined ? {} : { afterSequence }),
               };
             }),
@@ -388,6 +392,14 @@ export function createAliceOperations<R, E>(
           },
         ).pipe(
           Stream.map((event) => {
+            const after = get.registry.get(stateAtom(id)).afterSequence;
+            if (
+              event.type === "notesChanged" &&
+              event.environmentId === id &&
+              (after === undefined || event.sequence > after)
+            ) {
+              notes.observeChanges(get.registry, id, event.changes);
+            }
             update(get.registry, id, (state) => applyAliceEvent(state, event, id));
             return null;
           }),
@@ -639,7 +651,7 @@ export function createAliceOperations<R, E>(
   );
 
   return {
-    notes: createAliceNotesOperations(runtime),
+    notes,
     notesCapability: Atom.family((id: EnvironmentId) =>
       Atom.make((get) => get(options.configAtom(id))?.aliceNotes === true),
     ),

@@ -1,13 +1,38 @@
-import type { AliceRunId } from "@t3tools/contracts/alice/domain";
-import { AliceAccessDeniedError, type AliceStopRunInput } from "@t3tools/contracts/alice/protocol";
+import type { AliceConversationId, AliceRunId } from "@t3tools/contracts/alice/domain";
+import {
+  AliceAccessDeniedError,
+  type AliceRunEvent,
+  type AliceRunFailure,
+  type AliceRunProjection,
+  type AliceStopRunInput,
+} from "@t3tools/contracts/alice/protocol";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Semaphore from "effect/Semaphore";
 
 import * as AliceActionGate from "../execution/AliceActionGate.ts";
 import * as AliceOutbox from "../foundation/AliceOutbox.ts";
 import * as AliceRunStore from "../foundation/AliceRunStore.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
+
+const FLUSH_MILLIS = 75;
+const FLUSH_BYTES = 4_096;
+
+type TextDelta = Extract<AliceRunEvent, { type: "textDelta" }>;
+type Run = AliceActionGate.AliceRunAuthority & { readonly id: AliceRunId };
+
+interface RunText {
+  readonly job: AliceOutbox.AliceJob;
+  readonly run: Run;
+  readonly ready: Queue.Queue<void>;
+  readonly deltas: TextDelta[];
+  sequence: number;
+  pendingBytes: number;
+  deadline: number;
+}
 
 const make = Effect.gen(function* () {
   const store = yield* AliceStore.AliceStore;
@@ -15,6 +40,8 @@ const make = Effect.gen(function* () {
   const outbox = yield* AliceOutbox.AliceOutbox;
   const gate = yield* AliceActionGate.AliceActionGate;
   const active = new Map<AliceRunId, Set<AbortController>>();
+  const textByConversation = new Map<AliceConversationId, RunText>();
+  const textGate = yield* Semaphore.make(1);
 
   const signal = Effect.fn("AliceRunControl.signal")(function* (runId: AliceRunId) {
     const controller = yield* Effect.acquireRelease(
@@ -57,21 +84,192 @@ const make = Effect.gen(function* () {
     return owner;
   });
 
-  const stopRun = Effect.fn("AliceRunControl.stopRun")(function* (
-    caller: AliceStore.AliceCaller,
-    input: AliceStopRunInput,
+  const openText = Effect.fn("AliceRunControl.openText")(function* (
+    job: AliceOutbox.AliceJob,
+    run: Run,
+    sequence: number,
   ) {
-    const { result, replayed } = yield* store.stopRun(caller, input);
-    if (!replayed && result.run.status === "interrupted") {
-      yield* Effect.sync(() => {
-        for (const controller of active.get(input.runId) ?? []) controller.abort();
-      });
-    }
-    yield* runs.publish(input.conversationId);
-    return result;
-  }, Effect.uninterruptible);
+    const ready = yield* Queue.sliding<void>(1);
+    const text: RunText = { job, run, ready, deltas: [], sequence, pendingBytes: 0, deadline: 0 };
+    textByConversation.set(run.conversationId, text);
+    return text;
+  });
 
-  return { fence, fenceRunning, signal, stopRun };
+  function clearText(text: RunText) {
+    text.deltas.length = 0;
+    text.pendingBytes = 0;
+  }
+
+  function closeText(text: RunText) {
+    if (textByConversation.get(text.run.conversationId) === text) {
+      clearText(text);
+      textByConversation.delete(text.run.conversationId);
+    }
+  }
+
+  const writeText = Effect.fn("AliceRunControl.writeText")(function* (text: RunText) {
+    if (!text.deltas.length) return true;
+    let combined = "";
+    const offsets: number[] = [];
+    for (const delta of text.deltas) {
+      if (combined.length) offsets.push(combined.length);
+      combined += delta.text;
+    }
+    return yield* runs.append(text.run.id, text.job.lease, combined, offsets);
+  });
+
+  const flushLocked = Effect.fn("AliceRunControl.flushText")(function* (text: RunText) {
+    if (!text.deltas.length) return;
+    yield* outbox
+      .transaction(
+        Effect.gen(function* () {
+          yield* fence(text.job, text.run);
+          if (!(yield* writeText(text))) return yield* new AliceAccessDeniedError({});
+        }),
+      )
+      .pipe(
+        Effect.mapError((error): AliceRunFailure =>
+          error._tag === "AliceAccessDeniedError" ? "accessChanged" : "modelFailed",
+        ),
+      );
+    clearText(text);
+    yield* runs.publish(text.run.conversationId);
+  });
+
+  const flushText = Effect.fn("AliceRunControl.flushPendingText")(function* (text: RunText) {
+    if (text.deltas.length) yield* textGate.withPermit(Effect.uninterruptible(flushLocked(text)));
+  });
+
+  // Model chunks share the generation span and only enter SQLite when the batch is ready.
+  const pushText = Effect.fnUntraced(
+    function* (text: RunText, delta: string, byteLength: number) {
+      if (!delta) return;
+      if (textByConversation.get(text.run.conversationId) !== text) {
+        return yield* Effect.fail("accessChanged" as const);
+      }
+      if (!text.deltas.length) {
+        text.deadline = (yield* Clock.currentTimeMillis) + FLUSH_MILLIS;
+        Queue.offerUnsafe(text.ready, undefined);
+      }
+      const { environmentId, ownerScope, conversationId, id } = text.run;
+      text.deltas.push({
+        environmentId,
+        ownerScope,
+        conversationId,
+        runId: id,
+        type: "textDelta",
+        sequence: ++text.sequence,
+        text: delta,
+      });
+      text.pendingBytes += byteLength;
+      runs.notifyText(conversationId);
+      if (text.pendingBytes >= FLUSH_BYTES) yield* flushLocked(text);
+    },
+    (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const flushOnTimer = Effect.fn("AliceRunControl.flushOnTimer")(function* (text: RunText) {
+    return yield* Effect.forever(
+      Effect.gen(function* () {
+        yield* Queue.take(text.ready);
+        while (text.deltas.length) {
+          const now = yield* Clock.currentTimeMillis;
+          const deadline = text.deadline;
+          if (deadline > now) yield* Effect.sleep(deadline - now);
+          yield* textGate.withPermit(
+            Effect.uninterruptible(
+              Effect.suspend(() => (text.deadline === deadline ? flushLocked(text) : Effect.void)),
+            ),
+          );
+        }
+      }),
+    );
+  });
+
+  function liveText(conversationId: AliceConversationId, after: number) {
+    const deltas = textByConversation.get(conversationId)?.deltas;
+    if (!deltas?.length) return [];
+    return deltas.slice(Math.max(0, after - deltas[0]!.sequence + 1));
+  }
+
+  function livePosition(conversationId: AliceConversationId, durablePosition: number) {
+    return Math.max(
+      durablePosition,
+      textByConversation.get(conversationId)?.deltas.at(-1)?.sequence ?? 0,
+    );
+  }
+
+  function overlayText<
+    P extends {
+      readonly runs?: readonly AliceRunProjection[];
+      readonly runSequence?: number;
+    },
+  >(page: P, conversationId: AliceConversationId): P {
+    const text = textByConversation.get(conversationId);
+    if (
+      !text?.deltas.length ||
+      page.runSequence === undefined ||
+      page.runSequence >= text.sequence
+    ) {
+      return page;
+    }
+    const tail = liveText(conversationId, page.runSequence)
+      .map((delta) => delta.text)
+      .join("");
+    return {
+      ...page,
+      runSequence: text.sequence,
+      runs: page.runs?.map((run) =>
+        run.id === text.run.id ? { ...run, sequence: text.sequence, text: run.text + tail } : run,
+      ),
+    };
+  }
+
+  const stopRun = Effect.fn("AliceRunControl.stopRun")(
+    function* (caller: AliceStore.AliceCaller, input: AliceStopRunInput) {
+      const candidate = textByConversation.get(input.conversationId);
+      const text = candidate?.run.id === input.runId ? candidate : undefined;
+      const { result, replayed } = yield* store.stopRun(
+        caller,
+        input,
+        Effect.gen(function* () {
+          if (!text?.deltas.length) return;
+          const authorized = yield* fence(text.job, text.run).pipe(
+            Effect.as(true),
+            Effect.catchTags({ AliceAccessDeniedError: () => Effect.succeed(false) }),
+          );
+          if (!authorized || !(yield* writeText(text))) {
+            yield* runs.skipText(text.run, text.sequence + 1);
+          }
+        }),
+      );
+      if (!replayed && result.run.status === "interrupted") {
+        if (text) closeText(text);
+        for (const controller of active.get(input.runId) ?? []) controller.abort();
+      }
+      yield* runs.publish(input.conversationId);
+      return result;
+    },
+    (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  return {
+    authorizeRun: gate.authorizeRun,
+    fence,
+    fenceRunning,
+    signal,
+    stopRun,
+    synchronizeText: textGate.withPermit,
+    openText,
+    pushText,
+    flushText,
+    flushOnTimer,
+    liveText,
+    livePosition,
+    overlayText,
+    writeText,
+    closeText,
+  };
 });
 
 export class AliceRunControl extends Context.Service<

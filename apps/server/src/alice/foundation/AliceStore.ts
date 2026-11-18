@@ -64,6 +64,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -109,7 +110,7 @@ export type AliceOwner = {
   readonly ownerScope: AliceScopeId;
 };
 
-type Committed<A> = {
+export type Committed<A> = {
   readonly result: A;
   readonly replayed: boolean;
   readonly sequence: number;
@@ -217,7 +218,7 @@ export class AliceStore extends Context.Service<
         owner: AliceOwner,
         now: string,
       ) => Effect.Effect<Omit<AliceMutateNotesResult, "receipt">, AliceNoteMutationError>,
-    ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
+    ) => Effect.Effect<Committed<AliceMutateNotesResult>, AliceNoteMutationError>;
     readonly commitMatter: (
       authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
       input: AliceMutateMatterInput,
@@ -300,6 +301,7 @@ export class AliceStore extends Context.Service<
     readonly stopRun: (
       caller: AliceCaller,
       input: AliceStopRunInput,
+      beforeStop: Effect.Effect<void, SqlError.SqlError>,
     ) => Effect.Effect<Committed<AliceStopRunResult>, AliceMutationError>;
     readonly setConversationTitle: (
       owner: AliceOwner,
@@ -576,18 +578,6 @@ const make = Effect.gen(function* () {
     return row.sequence;
   });
 
-  const initializeScope = Effect.fn("AliceStore.initializeScope")(function* (
-    owner: AliceOwner,
-    now: string,
-  ) {
-    yield* sql`
-      INSERT INTO alice_scope_states (
-        environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
-      ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 0, 0, ${now}, ${now})
-      ON CONFLICT (environment_id, owner_scope) DO NOTHING
-    `;
-  });
-
   const readConversation = Effect.fn("AliceStore.readConversation")(function* (
     owner: AliceOwner,
     conversationId: AliceConversationId,
@@ -696,11 +686,7 @@ const make = Effect.gen(function* () {
         const replay = yield* readReceipt;
         if (replay) return replay;
         const now = DateTime.formatIso(yield* DateTime.now);
-        if (operation === "mutateNotes") yield* initializeScope(owner, now);
-        const sequence =
-          operation === "stopRun" || operation === "mutateNotes"
-            ? 0
-            : yield* nextScopeEventSequence(owner, now);
+        const sequence = operation === "stopRun" ? 0 : yield* nextScopeEventSequence(owner, now);
         const result = yield* mutate(now, sequence, prepared);
         const committed = {
           ...result,
@@ -750,7 +736,7 @@ const make = Effect.gen(function* () {
       ) => Effect.Effect<Omit<AliceMutateNotesResult, "receipt">, AliceNoteMutationError>,
     ) {
       const owner = yield* authorize;
-      const committed = yield* withReceipt(
+      return yield* withReceipt(
         owner,
         authorize,
         "mutateNotes",
@@ -762,7 +748,6 @@ const make = Effect.gen(function* () {
         undefined,
         (now) => mutate(owner, now),
       );
-      return committed.result;
     },
     Effect.catchTags({ SqlError: Effect.die }),
   );
@@ -1052,7 +1037,11 @@ const make = Effect.gen(function* () {
   );
 
   const stopRun = Effect.fn("AliceStore.stopRun")(
-    function* (caller: AliceCaller, input: AliceStopRunInput) {
+    function* (
+      caller: AliceCaller,
+      input: AliceStopRunInput,
+      beforeStop: Effect.Effect<void, SqlError.SqlError>,
+    ) {
       const authorize = resolveOwnerPrincipal(caller);
       const owner = yield* authorize;
       yield* validateWellFormed([input.commandId, input.conversationId, input.runId]);
@@ -1068,10 +1057,9 @@ const make = Effect.gen(function* () {
         () =>
           Effect.gen(function* () {
             const conversation = yield* readConversation(owner, input.conversationId);
-            const stopped = yield* runs.stop(
-              { ...owner, conversationId: conversation.id },
-              input.runId,
-            );
+            const scope = { ...owner, conversationId: conversation.id };
+            yield* beforeStop;
+            const stopped = yield* runs.stop(scope, input.runId);
             if (!stopped) return yield* new AliceValidationError({ reason: "runNotFound" });
             if (stopped.changed) yield* outbox.retireRun(input.runId);
             return { conversation, run: stopped.run };

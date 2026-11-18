@@ -252,6 +252,7 @@ export function applyAliceEvent(
   if (state.afterSequence !== undefined && event.sequence <= state.afterSequence) return state;
   // The server's bounded subscriber can drop events if the reader falls behind.
   const next = event.sequence === (state.afterSequence ?? -1) + 1 ? state : reset();
+  if (event.type === "notesChanged") return { ...next, afterSequence: event.sequence };
   if (event.type === "matterChanged") {
     return { ...next, afterSequence: event.sequence, matterSequence: event.sequence };
   }
@@ -344,14 +345,16 @@ export function applyAliceRunEvent(
   };
   if (event.type === "snapshot") return event.reset ? reset : state;
   if (event.sequence <= after) return state;
-  if (event.sequence !== after + 1) return reset;
+  const first =
+    event.type === "textDelta" ? (event.fromSequence ?? event.sequence) : event.sequence;
+  if (first !== after + 1) return reset;
 
   const next = { ...state, afterSequence: event.sequence };
   const id = event.type === "runUpdated" ? event.run.id : event.runId;
   const previous = state.text.get(id);
   if (previous && previous.sequence >= event.sequence) return next;
   if (event.type === "textDelta") {
-    if (!previous) return reset;
+    if (!previous || previous.sequence >= first) return reset;
     return {
       ...next,
       text: new Map(state.text).set(id, {

@@ -31,6 +31,9 @@ const REPLAY_LIMIT = 256;
 const eventJson = Schema.fromJsonString(AliceRunEvent);
 const decodeEvent = Schema.decodeUnknownSync(eventJson);
 const encodeEvent = Schema.encodeSync(eventJson);
+const offsetsJson = Schema.fromJsonString(Schema.Array(Schema.Int));
+const encodeOffsets = Schema.encodeSync(offsetsJson);
+const decodeOffsets = Schema.decodeSync(offsetsJson);
 const Binding = Schema.Struct({
   selection: AliceModelSelection,
   endpointDigest: Schema.String,
@@ -131,24 +134,34 @@ const summaryFromRow = (row: RunRow): AliceRunSummary => {
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
-  const listeners = new Map<AliceConversationId, Set<Queue.Queue<void>>>();
+  type Listener = { readonly queue: Queue.Queue<void>; durable: boolean };
+  const listeners = new Map<AliceConversationId, Set<Listener>>();
   const subscribe = Effect.fn("AliceRunStore.subscribe")(function* (id: AliceConversationId) {
     const queue = yield* Queue.sliding<void>(1);
+    const listener = { queue, durable: false };
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         const existing = listeners.get(id);
-        if (existing) existing.add(queue);
-        else listeners.set(id, new Set([queue]));
+        if (existing) existing.add(listener);
+        else listeners.set(id, new Set([listener]));
       }),
       () =>
         Effect.sync(() => {
           const existing = listeners.get(id);
-          existing?.delete(queue);
+          existing?.delete(listener);
           if (existing?.size === 0) listeners.delete(id);
         }).pipe(Effect.andThen(Queue.shutdown(queue))),
     );
-    return queue;
+    return listener;
   });
+
+  function notify(id: AliceConversationId, durable: boolean) {
+    for (const listener of listeners.get(id) ?? []) {
+      if (durable) listener.durable = true;
+      Queue.offerUnsafe(listener.queue, undefined);
+    }
+  }
+
   const columns = sql`
     r.run_id AS id, r.environment_id AS environmentId, r.owner_scope AS ownerScope,
     r.conversation_id AS conversationId, r.input_message_id AS inputMessageId,
@@ -165,11 +178,18 @@ const make = Effect.gen(function* () {
     scope: AliceRunScope,
     runId: AliceRunId,
     change: RunChange,
+    offsets: readonly number[] = [],
   ) {
+    const count = offsets.length + 1;
+    const terminal =
+      change.type === "runUpdated" &&
+      change.run.status !== "queued" &&
+      change.run.status !== "running";
     const [position] = yield* sql<{ readonly sequence: number }>`
       INSERT INTO alice_run_sequences (environment_id, owner_scope, conversation_id, sequence)
-      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, 1)
-      ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET sequence = sequence + 1
+      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${count})
+      ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET
+        sequence = sequence + ${count}, reserved_sequence = CASE WHEN ${Number(terminal)} THEN 0 ELSE reserved_sequence END
       RETURNING sequence
     `;
     if (!position) return yield* Effect.die("Missing Alice run sequence");
@@ -185,8 +205,9 @@ const make = Effect.gen(function* () {
       UPDATE alice_runs SET sequence = ${sequence} WHERE run_id = ${runId}
     `;
     yield* sql`
-      INSERT INTO alice_run_events (environment_id, owner_scope, conversation_id, sequence, event_json)
-      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${sequence}, ${encodeEvent(event)})
+      INSERT INTO alice_run_events (environment_id, owner_scope, conversation_id, sequence, event_json, text_offsets)
+      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${sequence}, ${encodeEvent(event)},
+        ${offsets.length ? encodeOffsets(offsets) : null})
     `;
     yield* sql`DELETE FROM alice_run_events WHERE ${scoped(scope)} AND sequence <= ${sequence - REPLAY_LIMIT}`;
   });
@@ -282,13 +303,14 @@ const make = Effect.gen(function* () {
     id: AliceRunId,
     lease: string,
     text: string,
+    offsets?: readonly number[],
   ) {
     const [row] = yield* sql<AliceRunScope>`
       UPDATE alice_runs SET text = text || ${text}
       WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
       RETURNING environment_id AS environmentId, owner_scope AS ownerScope, conversation_id AS conversationId
     `;
-    if (row) yield* record(row, id, { type: "textDelta", runId: id, text });
+    if (row) yield* record(row, id, { type: "textDelta", runId: id, text }, offsets);
     return row !== undefined;
   });
 
@@ -384,7 +406,34 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const reserveTextSequence = Effect.fn("AliceRunStore.reserveTextSequence")(function* (
+    scope: AliceRunScope,
+    budget: number,
+  ) {
+    const [row] = yield* sql<{ readonly sequence: number }>`
+      UPDATE alice_run_sequences SET reserved_sequence = sequence + ${budget}
+      WHERE ${scoped(scope)} RETURNING sequence
+    `;
+    if (!row) return yield* Effect.die("Missing Alice run sequence");
+    return row.sequence;
+  });
+
+  const skipText = Effect.fn("AliceRunStore.skipText")(function* (
+    scope: AliceRunScope,
+    sequence: number,
+  ) {
+    yield* sql`UPDATE alice_run_sequences SET sequence = max(sequence, ${sequence}) WHERE ${scoped(scope)}`;
+  });
+
   const recover = Effect.fn("AliceRunStore.recover")(function* () {
+    // A crash can lose live text, so resume beyond every position its stream could have sent.
+    yield* sql`
+      UPDATE alice_run_sequences SET sequence = reserved_sequence
+      WHERE reserved_sequence > sequence AND (environment_id, owner_scope, conversation_id) IN (
+        SELECT environment_id, owner_scope, conversation_id FROM alice_runs
+        WHERE status IN ('queued', 'running') AND status = 'running'
+      )
+    `;
     const rows = yield* sql<RunRow>`
       UPDATE alice_runs SET status = 'interrupted', failure = NULL, lease = NULL
       WHERE status = 'running'
@@ -403,11 +452,21 @@ const make = Effect.gen(function* () {
   });
 
   const replay = Effect.fn("AliceRunStore.replay")(function* (scope: AliceRunScope, after: number) {
-    const rows = yield* sql<{ readonly eventJson: string }>`
-      SELECT event_json AS eventJson FROM alice_run_events WHERE ${scoped(scope)} AND sequence > ${after}
+    const rows = yield* sql<{ readonly eventJson: string; readonly textOffsets: string | null }>`
+      SELECT event_json AS eventJson, text_offsets AS textOffsets FROM alice_run_events
+      WHERE ${scoped(scope)} AND sequence > ${after}
       ORDER BY sequence LIMIT ${REPLAY_LIMIT}
     `;
-    return rows.map(({ eventJson }) => decodeEvent(eventJson));
+    return rows.map(({ eventJson, textOffsets }): AliceRunEvent => {
+      const event = decodeEvent(eventJson);
+      if (event.type !== "textDelta" || textOffsets === null) return event;
+      // Keep the original chunk boundaries so a cursor inside the batch can resume at its suffix.
+      const offsets = decodeOffsets(textOffsets);
+      const first = event.sequence - offsets.length;
+      const fromSequence = Math.max(first, after + 1);
+      const offset = offsets[fromSequence - first - 1] ?? 0;
+      return { ...event, fromSequence, text: event.text.slice(offset) };
+    });
   });
 
   const page = Effect.fn("AliceRunStore.page")(function* (
@@ -584,6 +643,8 @@ const make = Effect.gen(function* () {
     advanceContextEpoch,
     stop,
     recover,
+    reserveTextSequence,
+    skipText,
     position,
     replay,
     page,
@@ -594,12 +655,8 @@ const make = Effect.gen(function* () {
     saveCheckpoint,
     clearScopeCheckpoints,
     subscribe,
-    publish: (id: AliceConversationId) =>
-      Effect.suspend(() =>
-        Effect.forEach(listeners.get(id) ?? [], (queue) => Queue.offer(queue, undefined), {
-          discard: true,
-        }),
-      ),
+    notifyText: (id: AliceConversationId) => notify(id, false),
+    publish: (id: AliceConversationId) => Effect.sync(() => notify(id, true)),
   };
 });
 

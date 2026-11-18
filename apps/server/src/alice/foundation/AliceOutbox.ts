@@ -1,4 +1,4 @@
-import type { AliceRunId } from "@t3tools/contracts/alice/domain";
+import type { AliceConversationId, AliceRunId } from "@t3tools/contracts/alice/domain";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -33,12 +33,39 @@ const make = Effect.gen(function* () {
     `;
   });
 
-  const claim = Effect.fn("AliceOutbox.claim")(function* (channel: AliceChannel) {
+  const claim = Effect.fn("AliceOutbox.claim")(function* (
+    channel: AliceChannel,
+    executing: ReadonlySet<AliceConversationId> = new Set(),
+  ) {
     const lease = yield* random.uuidV4();
     const [job] = yield* sql<AliceJob>`
       UPDATE alice_outbox SET lease = ${lease}
       WHERE rowid = (
-        SELECT rowid FROM alice_outbox WHERE channel = ${channel} AND lease IS NULL ORDER BY rowid LIMIT 1
+        SELECT queued.rowid FROM alice_outbox queued
+        JOIN alice_runs candidate ON candidate.run_id = queued.run_id
+        WHERE queued.channel = ${channel} AND queued.lease IS NULL
+        ${
+          channel === "foreground"
+            ? sql`
+          AND NOT EXISTS (
+            SELECT 1 FROM alice_runs active
+            WHERE active.environment_id = candidate.environment_id
+              AND active.owner_scope = candidate.owner_scope
+              AND active.conversation_id = candidate.conversation_id
+              AND active.status = 'running'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM alice_outbox claimed JOIN alice_runs active ON active.run_id = claimed.run_id
+            WHERE claimed.channel = 'foreground' AND claimed.lease IS NOT NULL
+              AND active.environment_id = candidate.environment_id
+              AND active.owner_scope = candidate.owner_scope
+              AND active.conversation_id = candidate.conversation_id
+          )
+          ${executing.size ? sql`AND candidate.conversation_id NOT IN ${sql.in([...executing])}` : sql``}
+        `
+            : sql``
+        }
+        ORDER BY queued.rowid LIMIT 1
       )
       RETURNING channel, job_key AS key, run_id AS runId, lease
     `;

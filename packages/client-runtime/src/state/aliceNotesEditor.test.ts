@@ -224,3 +224,36 @@ it("waits for composition and keeps newer input through a late reload and mismat
   expect(commands[1]).toEqual(commands[0]);
   expect(editor.getSnapshot().status).toBe("saved");
 });
+
+it("refreshes clean Notes revisions, preserves dirty edits, and ignores its own receipt", async () => {
+  const pending = Promise.withResolvers<void>();
+  const { editor, update } = fixture(async (command) => {
+    await pending.promise;
+    return receipt(command, 3);
+  });
+  const change = (number: number) => ({
+    objectId,
+    revision: revision(number),
+    lifecycle: "active" as const,
+  });
+  await editor.refresh(objectId);
+  update(page(2, "Changed remotely", "New body", alice));
+  await editor.observeChanges([change(2)]);
+  expect(editor.getState().pages[objectId]?.title).toBe("Changed remotely");
+
+  editor.commit([{ type: "set", path: titlePath, value: "Just saved" }]);
+  const saving = editor.save();
+  await editor.observeChanges([change(3)]);
+  expect(editor.getSnapshot().status).toBe("saving");
+  pending.resolve();
+  await saving;
+  expect(editor.getSnapshot().status).toBe("saved");
+  editor.commit([{ type: "set", path: titlePath, value: "Keep this draft" }]);
+  await editor.observeChanges([change(3)]);
+  expect(editor.getSnapshot().status).toBe("dirty");
+
+  update(page(4, "Another remote edit"));
+  await editor.observeChanges([change(4)]);
+  expect(editor.getSnapshot().status).toBe("conflict");
+  expect(editor.getState().pages[objectId]?.title).toBe("Keep this draft");
+});

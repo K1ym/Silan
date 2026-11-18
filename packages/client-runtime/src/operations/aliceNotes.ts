@@ -1,5 +1,5 @@
 import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
-import type { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
+import type { AliceNoteChange, AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
 import type {
   AliceGetNoteInput,
   AliceListNotesInput,
@@ -213,6 +213,21 @@ export function createAliceNotesOperations<R, E>(
 
   return {
     editor,
+    observeChanges(
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+      changes: readonly AliceNoteChange[],
+    ) {
+      const workspace = editors.get(registry)?.get(environmentId);
+      if (!workspace) return;
+      for (const change of changes) {
+        const atom = aliceNoteAtom(environmentId, change.objectId);
+        const state = registry.get(atom);
+        const next = observeAliceNoteChange(state, change);
+        if (next !== state) registry.set(atom, next);
+      }
+      void workspace.observeChanges(changes);
+    },
     pageAtom: aliceNoteAtom,
     loadPage,
     mutate,

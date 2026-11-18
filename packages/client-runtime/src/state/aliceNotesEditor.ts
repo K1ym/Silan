@@ -1,6 +1,10 @@
 // @effect-diagnostics globalTimers:off cryptoRandomUUID:off -- The shared client editor uses native debounce and command identifiers.
 import { CommandId } from "@t3tools/contracts";
-import { AliceWorkObjectId, type AliceRevision } from "@t3tools/contracts/alice/domain";
+import {
+  AliceWorkObjectId,
+  type AliceNoteChange,
+  type AliceRevision,
+} from "@t3tools/contracts/alice/domain";
 import {
   AliceMutateNotesInput,
   AliceNotePageFields,
@@ -140,6 +144,8 @@ export class AliceNotesEditor {
   private readonly summaries = new Map<AliceWorkObjectId, AliceNotePage>();
   private readonly blockAuthors = new Map<AliceWorkObjectId, LoadedPage["blocks"]>();
   private readonly dirty = new Set<AliceWorkObjectId>();
+  private readonly deferredChanges = new Map<AliceWorkObjectId, AliceNoteChange>();
+  private readonly deleted = new Set<AliceWorkObjectId>();
   private readonly reads = new Map<AliceWorkObjectId, Promise<void>>();
   private workspace = emptyWorkspace();
   private pending: PendingSave | null = null;
@@ -255,6 +261,7 @@ export class AliceNotesEditor {
       const result = await this.transport.list(after);
       const pages = { ...this.workspace.pages };
       for (const header of result.pages) {
+        if (this.deleted.has(header.id)) continue;
         const previous = this.summaries.get(header.id);
         if (previous && previous.revision > header.revision) continue;
         this.summaries.set(header.id, header);
@@ -265,6 +272,57 @@ export class AliceNotesEditor {
     } catch {
       this.publish({ listing: false, listError: true });
     }
+  }
+
+  async observeChanges(changes: readonly AliceNoteChange[]) {
+    await Promise.all(
+      changes.map(async (change) => {
+        const { objectId: id, revision, lifecycle } = change;
+        if (this.deleted.has(id) || (this.confirmed.get(id)?.revision ?? 0) >= revision) return;
+        if (this.dirty.has(id)) {
+          this.flagConflict(change);
+          return;
+        }
+        if (lifecycle === null) {
+          this.deleted.add(id);
+          this.confirmed.delete(id);
+          this.summaries.delete(id);
+          this.blockAuthors.delete(id);
+          this.workspace = applyMutations(this.workspace, [
+            { type: "delete", path: ["pages", id] },
+          ]);
+          const history = new Map(this.snapshot.history);
+          history.delete(id);
+          this.publish({ history });
+          return;
+        }
+        const inFlight = this.reads.has(id);
+        await this.refresh(id);
+        if (inFlight && (this.confirmed.get(id)?.revision ?? 0) < revision) await this.refresh(id);
+        if (this.dirty.has(id) && (this.confirmed.get(id)?.revision ?? 0) < revision) {
+          this.flagConflict(change);
+        }
+      }),
+    );
+  }
+
+  private flagConflict(change: AliceNoteChange) {
+    if (this.snapshot.status === "saving" || this.pending?.pages.has(change.objectId)) {
+      const previous = this.deferredChanges.get(change.objectId);
+      if (!previous || previous.revision < change.revision) {
+        this.deferredChanges.set(change.objectId, change);
+      }
+      return;
+    }
+    clearTimeout(this.timer);
+    this.publish({ status: "conflict" });
+  }
+
+  private async applyDeferredChanges() {
+    if (this.pending || !this.deferredChanges.size) return;
+    const changes = [...this.deferredChanges.values()];
+    this.deferredChanges.clear();
+    await this.observeChanges(changes);
   }
 
   pageLoadStatus(id: AliceWorkObjectId) {
@@ -283,13 +341,15 @@ export class AliceNotesEditor {
   };
 
   refresh(id: AliceWorkObjectId, force = true): Promise<void> {
-    if (this.dirty.has(id) || (!force && this.confirmed.has(id))) return Promise.resolve();
+    if (this.deleted.has(id) || this.dirty.has(id) || (!force && this.confirmed.has(id))) {
+      return Promise.resolve();
+    }
     const reading = this.reads.get(id);
     if (reading) return reading;
     const load = this.transport
       .read(id)
       .then((loaded) => {
-        if (!this.dirty.has(id)) this.accept(loaded);
+        if (!this.deleted.has(id) && !this.dirty.has(id)) this.accept(loaded);
         const loads = new Map(this.snapshot.loads);
         loads.delete(id);
         this.snapshot = { ...this.snapshot, loads };
@@ -438,6 +498,8 @@ export class AliceNotesEditor {
         // An interrupted RPC can have committed. Retry the same command before sending another.
         this.publish({ status: "error" });
       }
+    } finally {
+      await this.applyDeferredChanges();
     }
   };
 
@@ -463,6 +525,8 @@ export class AliceNotesEditor {
       await this.save();
     } catch {
       this.publish({ status: "conflict" });
+    } finally {
+      await this.applyDeferredChanges();
     }
   };
 }

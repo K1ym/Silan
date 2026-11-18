@@ -38,6 +38,7 @@ import {
   AliceMemoryOrigin,
   AliceMemoryReference,
   AliceMemoryText,
+  AliceNoteChange,
   AliceScopeContextEpoch,
   AliceUnderstanding,
   AliceUnderstandingId,
@@ -254,6 +255,7 @@ export const AliceRunEvent = Schema.Union([
   Schema.Struct({
     ...runPosition,
     type: Schema.Literal("textDelta"),
+    fromSequence: Schema.optionalKey(NonNegativeInt),
     runId: AliceRunId,
     text: Schema.String,
   }),
@@ -626,6 +628,7 @@ export const AliceSubscribeInput = Schema.Struct({
   includeUnderstanding: Schema.optionalKey(Schema.Boolean),
   includeMemory: Schema.optionalKey(Schema.Boolean),
   includeMatters: Schema.optionalKey(Schema.Boolean),
+  includeNotes: Schema.optionalKey(Schema.Boolean),
 });
 export type AliceSubscribeInput = typeof AliceSubscribeInput.Type;
 
@@ -637,6 +640,11 @@ const streamPosition = {
 };
 
 export const AliceStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("notesChanged"),
+    ...streamPosition,
+    changes: Schema.Array(AliceNoteChange),
+  }),
   Schema.Struct({
     type: Schema.Literal("matterChanged"),
     ...streamPosition,

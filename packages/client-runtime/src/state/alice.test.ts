@@ -351,6 +351,12 @@ it("merges run deltas without replacing the structure and resets gaps with a new
   ).toBe(next);
   expect(mergeAliceRunsPage(next, page, 0, false)).toBe(next);
 
+  const batch = { ...delta, fromSequence: 4, sequence: 6, text: " in a batch" };
+  const replayed = applyAliceRunEvent(next, batch, environmentId, conversationId);
+  expect(replayed.afterSequence).toBe(6);
+  expect(replayed.text.get(runId)?.text).toBe("First word in a batch");
+  expect(applyAliceRunEvent(replayed, batch, environmentId, conversationId)).toBe(replayed);
+
   const gap = applyAliceRunEvent(next, { ...delta, sequence: 5 }, environmentId, conversationId);
   expect(gap.generation).toBe(1);
   expect(gap.afterSequence).toBeUndefined();

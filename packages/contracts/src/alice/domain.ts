@@ -36,6 +36,13 @@ export const AliceRunId = AliceId.pipe(Schema.brand("AliceRunId"));
 export type AliceRunId = typeof AliceRunId.Type;
 export const AliceRevision = PositiveInt.pipe(Schema.brand("AliceRevision"));
 export type AliceRevision = typeof AliceRevision.Type;
+export const AliceNoteLifecycle = Schema.Literals(["active", "archived", "trashed"]);
+export const AliceNoteChange = Schema.Struct({
+  objectId: AliceWorkObjectId,
+  revision: AliceRevision,
+  lifecycle: Schema.NullOr(AliceNoteLifecycle),
+});
+export type AliceNoteChange = typeof AliceNoteChange.Type;
 export const AliceScopeContextEpoch = NonNegativeInt.pipe(Schema.brand("AliceScopeContextEpoch"));
 export type AliceScopeContextEpoch = typeof AliceScopeContextEpoch.Type;
 

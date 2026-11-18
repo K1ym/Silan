@@ -1,4 +1,9 @@
-import type { AliceMutateNotesInput } from "@t3tools/contracts/alice/notes";
+import type {
+  AliceMutateNotesInput,
+  AliceMutateNotesResult,
+  AliceNoteActor,
+  AliceNoteMutationError,
+} from "@t3tools/contracts/alice/notes";
 import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import {
   AliceRunRequestError,
@@ -35,6 +40,8 @@ import {
   type AliceAppendUserMessageResult,
   type AliceCreateConversationInput,
   type AliceCreateConversationResult,
+  type AliceGetConversationInput,
+  type AliceListMessagesInput,
   type AliceMutationError,
   type AliceStreamEvent,
   type AliceSubscribeInput,
@@ -86,7 +93,8 @@ export class AliceService extends Context.Service<
     readonly mutateNotes: (
       caller: AliceStore.AliceCaller,
       input: AliceMutateNotesInput,
-    ) => ReturnType<AliceNotes.AliceNotes["Service"]["mutate"]>;
+      actor?: AliceNoteActor,
+    ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
     readonly createConversation: (
       caller: AliceStore.AliceCaller,
       input: AliceCreateConversationInput,
@@ -586,9 +594,16 @@ const make = Effect.gen(function* () {
             if (
               (event.type === "understandingChanged" && !input.includeUnderstanding) ||
               (event.type === "memoryChanged" && !input.includeMemory) ||
-              (event.type === "matterChanged" && !input.includeMatters)
+              (event.type === "matterChanged" && !input.includeMatters) ||
+              (event.type === "notesChanged" && !input.includeNotes)
             ) {
-              return { ...event, type: "snapshot", reset: true };
+              return {
+                type: "snapshot",
+                environmentId: event.environmentId,
+                ownerScope: event.ownerScope,
+                sequence: event.sequence,
+                reset: true,
+              };
             }
             return event;
           }),
@@ -604,38 +619,85 @@ const make = Effect.gen(function* () {
     const { conversationId } = input;
     const owner = yield* store.resolveOwnerPrincipal(caller);
     yield* store.readConversation(owner, conversationId);
-    const queue = yield* runs.subscribe(conversationId);
+    const subscription = yield* runs.subscribe(conversationId);
     const scope = {
       environmentId: owner.environmentId,
       ownerScope: owner.ownerScope,
       conversationId,
     };
     let after = input.afterSequence;
-    const read = (first: boolean) =>
-      NodeSqliteClient.readOnly(
+    const read = Effect.fnUntraced(function* (first: boolean) {
+      if (!first && !subscription.durable && after !== undefined) {
+        const text = control.liveText(conversationId, after);
+        after = text.at(-1)?.sequence ?? after;
+        return text;
+      }
+      subscription.durable = false;
+      return yield* NodeSqliteClient.readOnly(
         outbox.transaction(
           Effect.gen(function* () {
             yield* store.resolveOwnerPrincipal(caller);
-            const sequence = yield* runs.position(scope);
-            const events = after === undefined ? [] : yield* runs.replay(scope, after);
-            const reset =
-              after === undefined ||
-              sequence - after !== events.length ||
-              (events.length > 0 && events[0]?.sequence !== (after ?? 0) + 1);
+            const durablePosition = yield* runs.position(scope);
+            const replay =
+              after === undefined || after >= durablePosition
+                ? []
+                : yield* runs.replay(scope, after);
+            const tail = control.liveText(conversationId, Math.max(durablePosition, after ?? 0));
+            const events = [...replay, ...tail];
+            const sequence = control.livePosition(conversationId, durablePosition);
+            const previous = after;
+            let position = previous ?? sequence;
+            let reset = previous === undefined;
+            for (const event of events) {
+              const start =
+                event.type === "textDelta"
+                  ? (event.fromSequence ?? event.sequence)
+                  : event.sequence;
+              if (start !== position + 1) reset = true;
+              position = event.sequence;
+            }
+            reset ||= position !== sequence;
             after = sequence;
-            const marker: AliceRunEvent = { type: "snapshot", ...scope, sequence, reset };
+            const marker: AliceRunEvent = {
+              type: "snapshot",
+              ...scope,
+              sequence: reset ? sequence : (previous ?? sequence),
+              reset,
+            };
             return reset ? [marker] : first ? [marker, ...events] : events;
           }),
         ),
       ).pipe(Effect.catchTags({ SqlError: Effect.die }));
+    }, control.synchronizeText);
 
     return Stream.concat(
       Stream.fromEffect(read(true)),
-      Stream.fromQueue(queue).pipe(Stream.mapEffect(() => read(false))),
-    ).pipe(
-      Stream.flattenIterable,
-      Stream.mapEffect((event) => store.resolveOwnerPrincipal(caller).pipe(Effect.as(event))),
-    );
+      Stream.fromQueue(subscription.queue).pipe(Stream.mapEffect(() => read(false))),
+    ).pipe(Stream.flattenIterable);
+  });
+
+  const getConversation = Effect.fn("AliceService.getConversation")((
+    caller: AliceStore.AliceCaller,
+    input: AliceGetConversationInput,
+  ) => {
+    const page = store.getConversation(caller, input);
+    return input.includeRuns
+      ? control.synchronizeText(
+          page.pipe(Effect.map((result) => control.overlayText(result, input.conversationId))),
+        )
+      : page;
+  });
+
+  const listMessages = Effect.fn("AliceService.listMessages")((
+    caller: AliceStore.AliceCaller,
+    input: AliceListMessagesInput,
+  ) => {
+    const page = store.listMessages(caller, input);
+    return input.includeRuns
+      ? control.synchronizeText(
+          page.pipe(Effect.map((result) => control.overlayText(result, input.conversationId))),
+        )
+      : page;
   });
 
   return AliceService.of({
@@ -644,8 +706,28 @@ const make = Effect.gen(function* () {
     listNoteHistory: notes.listHistory,
     getNoteHistory: notes.getHistory,
     mutateNotes: Effect.fn("AliceService.mutateNotes")(
-      (caller: AliceStore.AliceCaller, input: AliceMutateNotesInput) =>
-        notes.mutate(store.resolveOwnerPrincipal(caller), input, "client"),
+      function* (
+        caller: AliceStore.AliceCaller,
+        input: AliceMutateNotesInput,
+        actor: AliceNoteActor = "client",
+      ) {
+        const { result, replayed, sequence } = yield* notes.mutate(
+          actions.authorizeClient(caller),
+          input,
+          actor,
+        );
+        if (!replayed) {
+          yield* publishLiveEvent({
+            type: "notesChanged",
+            environmentId: result.receipt.environmentId,
+            ownerScope: result.receipt.targetScope,
+            sequence,
+            changes: result.changes,
+          });
+        }
+        return result;
+      },
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
     modelConfigured: Effect.isSuccess(model.binding),
     subscribeRuns: (caller, input) => Stream.unwrap(openRunSubscription(caller, input)),
@@ -664,9 +746,9 @@ const make = Effect.gen(function* () {
     listUnderstanding,
     mutateUnderstanding,
     mutateRunUnderstanding,
-    getConversation: Effect.fn("AliceService.getConversation")(store.getConversation),
+    getConversation,
     listConversations: Effect.fn("AliceService.listConversations")(store.listConversations),
-    listMessages: Effect.fn("AliceService.listMessages")(store.listMessages),
+    listMessages,
     subscribe: (caller, input) => Stream.unwrap(openSubscription(caller, input)),
   });
 });

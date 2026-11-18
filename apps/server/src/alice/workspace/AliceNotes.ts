@@ -129,7 +129,7 @@ export class AliceNotes extends Context.Service<
       authorize: Effect.Effect<AliceStore.AliceOwner, AliceAccessDeniedError>,
       input: AliceMutateNotesInput,
       actor: AliceNoteActor,
-    ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
+    ) => Effect.Effect<AliceStore.Committed<AliceMutateNotesResult>, AliceNoteMutationError>;
   }
 >()("t3/alice/workspace/AliceNotes") {}
 
