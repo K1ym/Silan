@@ -17,8 +17,12 @@ import * as AliceMatters from "./memory/AliceMatters.ts";
 import * as AliceMemory from "./memory/AliceMemory.ts";
 import * as AliceMemoryIndex from "./memory/AliceMemoryIndex.ts";
 
+import * as AliceNotes from "./workspace/AliceNotes.ts";
+import * as AliceWorkObjects from "./workspace/AliceWorkObjects.ts";
+
 export const layerServices = AliceRuntime.layer.pipe(
   Layer.provideMerge(AliceService.layer),
+  Layer.provideMerge(AliceNotes.layer.pipe(Layer.provide(AliceWorkObjects.layer))),
   Layer.provideMerge(AliceRunControl.layer),
   Layer.provideMerge(AliceActionGate.layer),
   Layer.provideMerge(

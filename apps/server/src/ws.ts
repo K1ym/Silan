@@ -101,6 +101,7 @@ import {
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
+  WsAliceNotesRpcGroup,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import {
@@ -1428,6 +1429,19 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
+export function aliceNotesRpcHandlers(
+  alice: AliceService.AliceService["Service"],
+  session: EnvironmentAuth.AuthenticatedSession,
+) {
+  return WsAliceNotesRpcGroup.of({
+    [WS_METHODS.aliceListNotes]: (input) => alice.listNotes(session, input),
+    [WS_METHODS.aliceGetNote]: (input) => alice.getNote(session, input),
+    [WS_METHODS.aliceListNoteHistory]: (input) => alice.listNoteHistory(session, input),
+    [WS_METHODS.aliceGetNoteHistory]: (input) => alice.getNoteHistory(session, input),
+    [WS_METHODS.aliceMutateNotes]: (input) => alice.mutateNotes(session, input),
+  });
+}
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -1860,6 +1874,7 @@ export const layerWsRpc = (
           aliceUnderstanding: true as const,
           aliceMatters: true as const,
           aliceMemory: true as const,
+          aliceNotes: true as const,
           aliceRuns: { modelConfigured: yield* alice.modelConfigured },
           auth,
           cwd: config.cwd,
@@ -1989,6 +2004,7 @@ export const layerWsRpc = (
           alice.setConversationTitle(currentSession, input),
         [WS_METHODS.aliceListMatters]: (input) => alice.listMatters(currentSession, input),
         [WS_METHODS.aliceMutateMatter]: (input) => alice.mutateMatter(currentSession, input),
+        ...aliceNotesRpcHandlers(alice, currentSession),
         [WS_METHODS.aliceListMemories]: (input) => alice.listMemories(currentSession, input),
         [WS_METHODS.aliceInspectMemory]: (input) => alice.inspectMemory(currentSession, input),
         [WS_METHODS.aliceMutateMemory]: (input) => alice.mutateMemory(currentSession, input),

@@ -249,6 +249,8 @@ export interface PageVersion {
   summary: string;
   created_at: string;
   snapshot: NotePage;
+  /** A revision containing only its changed blocks. */
+  delta?: true;
   /** A checkpoint a restore wrote: never coalesced, nor coalesced into. */
   restored?: boolean;
   /** The page as it was before an agent changed it (src/server): never

@@ -26,6 +26,10 @@ export const AliceScopeId = AliceId.pipe(Schema.brand("AliceScopeId"));
 export type AliceScopeId = typeof AliceScopeId.Type;
 export const AliceConversationId = AliceId.pipe(Schema.brand("AliceConversationId"));
 export type AliceConversationId = typeof AliceConversationId.Type;
+export const AliceWorkObjectId = Schema.String.check(
+  Schema.isPattern(/^(?!(?:__proto__|prototype|constructor)$)[A-Za-z0-9_-]{1,80}$/u),
+).pipe(Schema.brand("AliceWorkObjectId"));
+export type AliceWorkObjectId = typeof AliceWorkObjectId.Type;
 export const AliceMessageId = AliceId.pipe(Schema.brand("AliceMessageId"));
 export type AliceMessageId = typeof AliceMessageId.Type;
 export const AliceRunId = AliceId.pipe(Schema.brand("AliceRunId"));

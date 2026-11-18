@@ -53,7 +53,7 @@ export function normalizeVersion(item: unknown): PageVersion | null {
   if (!item || typeof item !== "object") return null;
   const version = item as PageVersion;
   if (typeof version.id !== "string" || !version.id) return null;
-  const snapshot = normalizePage(version.snapshot);
+  const snapshot = normalizePage(version.snapshot, !version.delta);
   return snapshot ? { ...version, snapshot } : null;
 }
 

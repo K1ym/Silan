@@ -9,6 +9,8 @@ import {
   CommandId,
   EnvironmentId,
   ProviderInstanceId,
+  WS_METHODS,
+  WsAliceNotesRpcGroup,
 } from "@t3tools/contracts";
 import {
   AliceConversationId,
@@ -18,8 +20,14 @@ import {
   AliceScopeId,
   type AliceMemoryReference,
   AliceRevision,
+  AliceWorkObjectId,
   type AliceUnderstanding,
 } from "@t3tools/contracts/alice/domain";
+import {
+  AliceGetNoteResult,
+  AliceMutateNotesInput,
+  type AliceNoteMutation,
+} from "@t3tools/contracts/alice/notes";
 import {
   ALICE_OWNER_CLIENT_SCOPES,
   ALICE_PAGE_MAX_LIMIT,
@@ -36,6 +44,7 @@ import {
   type AliceMutationError,
   type AliceUnderstandingMutationError,
 } from "@t3tools/contracts/alice/protocol";
+import { versionOfParts } from "@t3tools/notes/platform/history-record";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -47,9 +56,12 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
+import { aliceNotesRpcHandlers } from "../../ws.ts";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -75,6 +87,8 @@ import { AliceRuntime } from "./AliceRuntime.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
 import * as Alice from "../layer.ts";
 import * as AliceService from "./AliceService.ts";
+
+import * as AliceNotes from "../workspace/AliceNotes.ts";
 
 const isConversationsInput = Schema.is(AliceListConversationsInput);
 const isMessagesInput = Schema.is(AliceListMessagesInput);
@@ -530,7 +544,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 105);
+      assert.equal(BUILD_MIGRATION_HEAD, 106);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -659,8 +673,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 105,
-        name: "AliceRunActivity",
+        id: 106,
+        name: "AliceNotesWorkspace",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -2570,4 +2584,307 @@ it.effect("keeps an inferred Matter out of recall until confirmation", () =>
     });
     assert.deepEqual(yield* matters.forContext(scope, "Lanterns"), [confirmed.matter]);
   }).pipe(Effect.provide(memoryLayer)),
+);
+
+const isNoteMutation = Schema.is(AliceMutateNotesInput);
+const decodeNoteMutation = Schema.decodeUnknownSync(AliceMutateNotesInput);
+const encodeNotePage = Schema.encodeSync(AliceGetNoteResult);
+
+const notesRpc = Effect.fn("AliceTest.notesRpc")(function* (caller: AuthenticatedSession) {
+  const service = yield* AliceService.AliceService;
+  const client = yield* RpcTest.makeClient(WsAliceNotesRpcGroup).pipe(
+    Effect.provide(
+      Layer.merge(
+        WsAliceNotesRpcGroup.toLayer(aliceNotesRpcHandlers(service, caller)),
+        RpcAuthorization.layer(caller.scopes),
+      ),
+    ),
+  );
+  return {
+    mutate: client[WS_METHODS.aliceMutateNotes],
+    get: client[WS_METHODS.aliceGetNote],
+    list: client[WS_METHODS.aliceListNotes],
+    history: client[WS_METHODS.aliceListNoteHistory],
+    version: client[WS_METHODS.aliceGetNoteHistory],
+  };
+});
+
+it.effect("commits bounded note edits and history across database reopen", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alice-notes-reopen-" });
+    const db = path.join(directory, "alice.sqlite");
+    const fromDisk = () => aliceLayer.pipe(Layer.provideMerge(SqlitePersistence.layerFromPath(db)));
+    const objectId = AliceWorkObjectId.make("field-notes");
+    const secondId = AliceWorkObjectId.make("second-note");
+    const block = (id: string, text: string, parent_id: string | null = null) =>
+      ({
+        action: "put",
+        block: { id, kind: "text", parent_id, order: 1, content: [{ text }] },
+      }) as const;
+    const command = (id: string, ...mutations: AliceMutateNotesInput["mutations"]) => ({
+      commandId: CommandId.make(id),
+      mutations,
+    });
+    const target = (revision: number) => ({
+      objectId,
+      expectedRevision: AliceRevision.make(revision),
+    });
+    const create = command(
+      "notes-create",
+      {
+        action: "create",
+        objectId,
+        title: "现场记录",
+        blocks: [block("root", "original"), block("child", "child", "root")],
+      },
+      { action: "create", objectId: secondId, title: "Second" },
+    );
+    const clientWrite = command("notes-edit-client", {
+      action: "edit",
+      ...target(1),
+      title: "Written by client",
+    });
+    const otherWrite = command("notes-edit-other", {
+      action: "edit",
+      ...target(1),
+      title: "Written on the other device",
+    });
+    const largeText = "中文🌿".repeat(500) + "x".repeat(11_000);
+    const editBlock = command("notes-edit-block", {
+      action: "edit",
+      ...target(2),
+      blocks: [block("root", largeText), { action: "delete", blockId: "child" }],
+    });
+
+    const { created, edited, firstPage } = yield* Effect.gen(function* () {
+      const client = yield* notesRpc(owner);
+      const notes = yield* AliceNotes.AliceNotes;
+      const store = yield* AliceStore.AliceStore;
+      yield* registerOwner();
+      yield* registerOwner(otherOwner);
+      const otherClient = yield* notesRpc(otherOwner);
+      assert.isFalse(
+        isNoteMutation(
+          command("oversized", {
+            action: "create",
+            objectId,
+            title: "",
+            blocks: [block("too-large", "字".repeat(6_000))],
+          }),
+        ),
+      );
+      const created = yield* client.mutate(decodeNoteMutation(create));
+      assert.deepEqual(yield* otherClient.mutate(create), created);
+      const firstPage = yield* client.get({ objectId, limit: 1 });
+      encodeNotePage(firstPage);
+      assert.lengthOf(firstPage.blocks, 1);
+      assert.ok(firstPage.nextCursor);
+      const secondPage = yield* client.get({
+        objectId,
+        limit: 1,
+        cursor: firstPage.nextCursor,
+      });
+      assert.lengthOf(secondPage.blocks, 1);
+      assert.notEqual(secondPage.blocks[0]?.id, firstPage.blocks[0]?.id);
+      assert.isNull(secondPage.nextCursor);
+
+      const first = yield* client.list({ limit: 1 });
+      assert.deepEqual(
+        first.pages.map(({ id }) => id),
+        [objectId],
+      );
+      assert.ok(first.nextCursor);
+      const second = yield* client.list({
+        limit: 1,
+        after: first.nextCursor,
+      });
+      assert.deepEqual(
+        second.pages.map(({ id }) => id),
+        [secondId],
+      );
+      assert.isNull(second.nextCursor);
+
+      const rolledBack = yield* client
+        .mutate(
+          command(
+            "notes-rollback",
+            {
+              action: "edit",
+              objectId: secondId,
+              expectedRevision: AliceRevision.make(1),
+              title: "do not commit",
+            },
+            { action: "edit", ...target(1), blocks: [block("root", "cycle", "child")] },
+          ),
+        )
+        .pipe(Effect.flip);
+      expect(rolledBack).toMatchObject({ _tag: "AliceNoteError", reason: "invalidChange" });
+      assert.equal((yield* client.get({ objectId: secondId })).page.title, "Second");
+
+      const outcomes = yield* Effect.all(
+        [
+          client.mutate(clientWrite).pipe(Effect.exit),
+          otherClient.mutate(otherWrite).pipe(Effect.exit),
+        ],
+        { concurrency: 2 },
+      );
+      assert.lengthOf(outcomes.filter(Exit.isSuccess), 1);
+      const [failure] = outcomes.filter(Exit.isFailure);
+      expect(failure).toMatchObject({
+        cause: {
+          reasons: [
+            {
+              error: {
+                _tag: "AliceRevisionConflictError",
+                objectId,
+                expectedRevision: 1,
+                actualRevision: 2,
+              },
+            },
+          ],
+        },
+      });
+      const stalePage = yield* client
+        .get({
+          objectId,
+          cursor: firstPage.nextCursor,
+        })
+        .pipe(Effect.flip);
+      expect(stalePage).toMatchObject({ _tag: "AliceRevisionConflictError", actualRevision: 2 });
+
+      const edited = yield* notes.mutate(
+        store.resolveOwnerPrincipal(otherOwner),
+        editBlock,
+        "alice",
+      );
+      assert.equal(edited.changes[0]?.revision, 3);
+      return { created, edited, firstPage };
+    }).pipe(Effect.provide(fromDisk()));
+
+    const deleted = yield* Effect.gen(function* () {
+      const client = yield* notesRpc(owner);
+      const notes = yield* AliceNotes.AliceNotes;
+      const store = yield* AliceStore.AliceStore;
+      const reopened = yield* client.get({ objectId });
+      encodeNotePage(reopened);
+      assert.equal(reopened.page.revision, 3);
+      assert.deepEqual(
+        reopened.page.participants.map(({ actor }) => actor),
+        ["client", "alice"],
+      );
+      assert.deepEqual(reopened.blocks[0]?.data?.content, [{ text: largeText }]);
+      assert.deepStrictEqual(
+        yield* notes.mutate(store.resolveOwnerPrincipal(owner), editBlock, "alice"),
+        edited,
+      );
+      expect(yield* client.mutate(editBlock).pipe(Effect.flip)).toMatchObject({
+        _tag: "AliceCommandConflictError",
+      });
+
+      const delta = yield* client.get({
+        objectId,
+        sinceRevision: firstPage.page.revision,
+      });
+      assert.deepEqual(
+        delta.blocks.map(({ id, data }) => [id, data === null]),
+        [
+          ["child", true],
+          ["root", false],
+        ],
+      );
+      const history = yield* client.history({ objectId, limit: 1 });
+      expect(history.entries).toMatchObject([
+        {
+          revision: 3,
+          author: { principalId: "local-owner", actor: "alice" },
+          removedBlockIds: ["child"],
+        },
+      ]);
+      assert.ok(history.nextCursor);
+      const older = yield* client.history({
+        objectId,
+        limit: 1,
+        before: history.nextCursor,
+      });
+      assert.equal(older.entries[0]?.revision, 2);
+      const head = yield* client.version({
+        objectId,
+        revision: reopened.page.revision,
+        limit: 1,
+      });
+      assert.lengthOf(head.parts, 1);
+      assert.equal(head.nextCursor, 0);
+      const tail = yield* client.version({
+        objectId,
+        revision: reopened.page.revision,
+        afterPart: head.nextCursor ?? 0,
+      });
+      const version = versionOfParts(
+        [...head.parts, ...tail.parts].map((part) => [String(part.part), part]),
+      );
+      assert.deepEqual(version?.snapshot.block_tree.by_id.root?.content, [{ text: largeText }]);
+
+      const lock = (id: string, revision: number, readOnly: boolean) =>
+        client.mutate(command(id, { action: "setReadOnly", ...target(revision), readOnly }));
+      yield* lock("notes-lock", 3, true);
+      const blocked = yield* client
+        .mutate(
+          command("notes-blocked", {
+            action: "edit",
+            ...target(4),
+            title: "read only",
+          }),
+        )
+        .pipe(Effect.flip);
+      expect(blocked).toMatchObject({ _tag: "AliceNoteError", reason: "readOnly" });
+      yield* lock("notes-unlock", 4, false);
+
+      const lifecycle = (
+        action: Extract<
+          AliceNoteMutation["action"],
+          "archive" | "trash" | "restore" | "permanentlyDelete"
+        >,
+        revision: number,
+      ) => client.mutate(command(`notes-${action}`, { action, ...target(revision) }));
+      yield* lifecycle("archive", 5);
+      assert.lengthOf((yield* client.list({ lifecycle: "archived" })).pages, 1);
+      yield* lifecycle("trash", 6);
+      assert.equal((yield* client.get({ objectId })).page.lifecycle, "trashed");
+      yield* lifecycle("restore", 7);
+      assert.equal((yield* client.get({ objectId })).page.lifecycle, "active");
+      return yield* lifecycle("permanentlyDelete", 8);
+    }).pipe(Effect.provide(fromDisk()));
+
+    yield* Effect.gen(function* () {
+      const client = yield* notesRpc(owner);
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepStrictEqual(
+        yield* client.mutate(
+          command("notes-permanentlyDelete", {
+            action: "permanentlyDelete",
+            ...target(8),
+          }),
+        ),
+        deleted,
+      );
+      const store = yield* AliceStore.AliceStore;
+      assert.equal(yield* store.readScopeContextEpoch(owner), 1);
+      expect(yield* client.get({ objectId }).pipe(Effect.flip)).toMatchObject({
+        _tag: "AliceNoteError",
+        reason: "notFound",
+        deletedRevision: 9,
+      });
+      const [remaining] = yield* sql`
+        SELECT
+          (SELECT count(*) FROM alice_note_pages WHERE object_id = ${objectId}) AS pages,
+          (SELECT count(*) FROM alice_note_blocks WHERE object_id = ${objectId}) AS blocks,
+          (SELECT count(*) FROM alice_note_history WHERE object_id = ${objectId}) AS history,
+          (SELECT count(*) FROM alice_note_history_parts WHERE object_id = ${objectId}) AS parts
+      `;
+      assert.deepEqual(remaining, { pages: 0, blocks: 0, history: 0, parts: 0 });
+      assert.deepStrictEqual(yield* client.mutate(create), created);
+    }).pipe(Effect.provide(fromDisk()));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

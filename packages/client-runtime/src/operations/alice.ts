@@ -54,6 +54,7 @@ import {
   runInEnvironment,
 } from "../state/runtime.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "../state/session.ts";
+import { createAliceNotesOperations } from "./aliceNotes.ts";
 
 const hasCapability = (config: ServerConfig) => config.aliceConversations === true;
 
@@ -638,6 +639,7 @@ export function createAliceOperations<R, E>(
   );
 
   return {
+    notes: createAliceNotesOperations(runtime),
     stateAtom,
     readinessAtom,
     activeRun,

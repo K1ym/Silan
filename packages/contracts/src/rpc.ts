@@ -41,6 +41,20 @@ import {
   AliceListMessagesResult,
 } from "./alice/protocol.ts";
 import {
+  AliceGetNoteInput,
+  AliceGetNoteResult,
+  AliceGetNoteHistoryInput,
+  AliceGetNoteHistoryResult,
+  AliceListNotesInput,
+  AliceListNotesResult,
+  AliceListNoteHistoryInput,
+  AliceListNoteHistoryResult,
+  AliceMutateNotesInput,
+  AliceMutateNotesResult,
+  AliceNoteMutationError,
+  AliceNoteReadError,
+} from "./alice/notes.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -2324,6 +2338,36 @@ const WsAliceMutateMatterRpc = Rpc.make(WS_METHODS.aliceMutateMatter, {
   error: AliceMatterMutationError,
 });
 
+const WsAliceListNotesRpc = Rpc.make(WS_METHODS.aliceListNotes, {
+  payload: AliceListNotesInput,
+  success: AliceListNotesResult,
+  error: AliceNoteReadError,
+});
+
+const WsAliceGetNoteRpc = Rpc.make(WS_METHODS.aliceGetNote, {
+  payload: AliceGetNoteInput,
+  success: AliceGetNoteResult,
+  error: AliceNoteReadError,
+});
+
+const WsAliceListNoteHistoryRpc = Rpc.make(WS_METHODS.aliceListNoteHistory, {
+  payload: AliceListNoteHistoryInput,
+  success: AliceListNoteHistoryResult,
+  error: AliceNoteReadError,
+});
+
+const WsAliceGetNoteHistoryRpc = Rpc.make(WS_METHODS.aliceGetNoteHistory, {
+  payload: AliceGetNoteHistoryInput,
+  success: AliceGetNoteHistoryResult,
+  error: AliceNoteReadError,
+});
+
+const WsAliceMutateNotesRpc = Rpc.make(WS_METHODS.aliceMutateNotes, {
+  payload: AliceMutateNotesInput,
+  success: AliceMutateNotesResult,
+  error: AliceNoteMutationError,
+});
+
 const WsAliceListMemoriesRpc = Rpc.make(WS_METHODS.aliceListMemories, {
   payload: AliceListMemoriesInput,
   success: AliceListMemoriesResult,
@@ -2385,6 +2429,14 @@ const WsAliceSubscribeRunsRpc = Rpc.make(WS_METHODS.aliceSubscribeRuns, {
   error: AliceReadError,
   stream: true,
 });
+
+export const WsAliceNotesRpcGroup = RpcGroup.make(
+  WsAliceListNotesRpc,
+  WsAliceGetNoteRpc,
+  WsAliceListNoteHistoryRpc,
+  WsAliceGetNoteHistoryRpc,
+  WsAliceMutateNotesRpc,
+).middleware(RpcScopeAuthorization);
 
 export const WsRpcGroup = RpcGroup.make(
   WsAliceCreateConversationRpc,
@@ -2637,4 +2689,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
-).middleware(RpcScopeAuthorization);
+)
+  .merge(WsAliceNotesRpcGroup)
+  .middleware(RpcScopeAuthorization);

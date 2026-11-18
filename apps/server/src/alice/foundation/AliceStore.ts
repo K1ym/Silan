@@ -47,7 +47,14 @@ import {
   type AliceReadError,
   type AliceUnderstandingError,
 } from "@t3tools/contracts/alice/protocol";
+import {
+  type AliceNoteActor,
+  type AliceNoteMutationError,
+  type AliceMutateNotesInput,
+  AliceMutateNotesResult,
+} from "@t3tools/contracts/alice/notes";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -130,6 +137,7 @@ function decodeMessageRow(row: MessageRow) {
 }
 
 const encodeFingerprint = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const notesReceiptJson = Schema.fromJsonString(AliceMutateNotesResult);
 const createReceiptJson = Schema.fromJsonString(AliceCreateConversationResult);
 const stopReceiptJson = Schema.fromJsonString(AliceStopRunResult);
 const titleReceiptJson = Schema.fromJsonString(AliceSetConversationTitleResult);
@@ -200,6 +208,16 @@ export class AliceStore extends Context.Service<
       | Pick<AliceConversationMessage, "authorPrincipalId" | "createdAt" | "revision" | "content">
       | undefined
     >;
+    readonly readSnapshot: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    readonly commitNotes: (
+      authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+      input: AliceMutateNotesInput,
+      actor: AliceNoteActor,
+      mutate: (
+        owner: AliceOwner,
+        now: string,
+      ) => Effect.Effect<Omit<AliceMutateNotesResult, "receipt">, AliceNoteMutationError>,
+    ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
     readonly commitMatter: (
       authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
       input: AliceMutateMatterInput,
@@ -567,6 +585,18 @@ const make = Effect.gen(function* () {
     return row.sequence;
   });
 
+  const initializeScope = Effect.fn("AliceStore.initializeScope")(function* (
+    owner: AliceOwner,
+    now: string,
+  ) {
+    yield* sql`
+      INSERT INTO alice_scope_states (
+        environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
+      ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 0, 0, ${now}, ${now})
+      ON CONFLICT (environment_id, owner_scope) DO NOTHING
+    `;
+  });
+
   const readConversation = Effect.fn("AliceStore.readConversation")(function* (
     owner: AliceOwner,
     conversationId: AliceConversationId,
@@ -675,7 +705,11 @@ const make = Effect.gen(function* () {
         const replay = yield* readReceipt;
         if (replay) return replay;
         const now = DateTime.formatIso(yield* DateTime.now);
-        const sequence = operation === "stopRun" ? 0 : yield* nextScopeEventSequence(owner, now);
+        if (operation === "mutateNotes") yield* initializeScope(owner, now);
+        const sequence =
+          operation === "stopRun" || operation === "mutateNotes"
+            ? 0
+            : yield* nextScopeEventSequence(owner, now);
         const result = yield* mutate(now, sequence, prepared);
         const committed = {
           ...result,
@@ -706,6 +740,41 @@ const make = Effect.gen(function* () {
       }),
     );
   });
+
+  const readSnapshot = Effect.fn("AliceStore.readSnapshot")(
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      NodeSqliteClient.readOnly(sql.withTransaction(effect)).pipe(
+        Effect.catchTags({ SqlError: Effect.die }),
+      ),
+  );
+
+  const commitNotes = Effect.fn("AliceStore.commitNotes")(
+    function* (
+      authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
+      input: AliceMutateNotesInput,
+      actor: AliceNoteActor,
+      mutate: (
+        owner: AliceOwner,
+        now: string,
+      ) => Effect.Effect<Omit<AliceMutateNotesResult, "receipt">, AliceNoteMutationError>,
+    ) {
+      const owner = yield* authorize;
+      const committed = yield* withReceipt(
+        owner,
+        authorize,
+        "mutateNotes",
+        input.commandId,
+        [actor, stableStringify(input.mutations)],
+        notesReceiptJson,
+        (result) =>
+          AliceRevision.make(Math.max(...result.changes.map((change) => change.revision))),
+        undefined,
+        (now) => mutate(owner, now),
+      );
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
 
   const commitUnderstanding = Effect.fn("AliceStore.commitUnderstanding")(
     function* (
@@ -1273,6 +1342,8 @@ const make = Effect.gen(function* () {
     advanceEpoch,
     readMessageEvidence,
     commitMemory,
+    readSnapshot,
+    commitNotes,
     commitMatter,
     commitUnderstanding,
     readConversation: Effect.fn("AliceStore.requireConversation")(

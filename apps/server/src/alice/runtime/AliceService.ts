@@ -1,3 +1,4 @@
+import type { AliceMutateNotesInput } from "@t3tools/contracts/alice/notes";
 import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import {
   AliceRunRequestError,
@@ -64,6 +65,8 @@ import * as AliceRunControl from "./AliceRunControl.ts";
 import type { AliceJob } from "../foundation/AliceOutbox.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
 
+import * as AliceNotes from "../workspace/AliceNotes.ts";
+
 const REPLAY_BUFFER_CAPACITY = 256;
 type RunMemoryChange = Extract<AliceMemoryChange, { kind: string }>;
 type RunMemoryInput = Omit<AliceMutateMemoryInput, "conversationId" | "change"> & {
@@ -76,6 +79,14 @@ export class AliceService extends Context.Service<
     AliceStore.AliceStore["Service"],
     "getConversation" | "listConversations" | "listMessages"
   > & {
+    readonly listNotes: AliceNotes.AliceNotes["Service"]["list"];
+    readonly getNote: AliceNotes.AliceNotes["Service"]["get"];
+    readonly listNoteHistory: AliceNotes.AliceNotes["Service"]["listHistory"];
+    readonly getNoteHistory: AliceNotes.AliceNotes["Service"]["getHistory"];
+    readonly mutateNotes: (
+      caller: AliceStore.AliceCaller,
+      input: AliceMutateNotesInput,
+    ) => ReturnType<AliceNotes.AliceNotes["Service"]["mutate"]>;
     readonly createConversation: (
       caller: AliceStore.AliceCaller,
       input: AliceCreateConversationInput,
@@ -156,6 +167,7 @@ type AliceLiveEvent = Exclude<AliceStreamEvent, { readonly type: "snapshot" }>;
 
 const make = Effect.gen(function* () {
   const store = yield* AliceStore.AliceStore;
+  const notes = yield* AliceNotes.AliceNotes;
   const runs = yield* AliceRunStore;
   const outbox = yield* AliceOutbox;
   const actions = yield* AliceActionGate.AliceActionGate;
@@ -627,6 +639,14 @@ const make = Effect.gen(function* () {
   });
 
   return AliceService.of({
+    listNotes: notes.list,
+    getNote: notes.get,
+    listNoteHistory: notes.listHistory,
+    getNoteHistory: notes.getHistory,
+    mutateNotes: Effect.fn("AliceService.mutateNotes")(
+      (caller: AliceStore.AliceCaller, input: AliceMutateNotesInput) =>
+        notes.mutate(store.resolveOwnerPrincipal(caller), input, "client"),
+    ),
     modelConfigured: Effect.isSuccess(model.binding),
     subscribeRuns: (caller, input) => Stream.unwrap(openRunSubscription(caller, input)),
     createConversation,

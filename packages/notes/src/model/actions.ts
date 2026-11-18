@@ -37,6 +37,7 @@ export type PagePatch = Partial<
 export interface Author {
   id: string;
   name: string;
+  now?: string;
 }
 
 export interface NewPage {
@@ -60,7 +61,7 @@ export function newPageWrites(
       id,
       page.kind,
       page.parentId,
-      { now: new Date().toISOString(), author: author.name },
+      { now: author.now ?? new Date().toISOString(), author: author.name },
       createId("block"),
     ),
     // A database starts as Notion's blank one: a table, and every row's name.
@@ -130,7 +131,11 @@ export function blockWrites(
 
 function stampWrites(pageId: string, author: Author): WorkspaceMutation[] {
   return [
-    { type: "set", path: ["pages", pageId, "updated_at"], value: new Date().toISOString() },
+    {
+      type: "set",
+      path: ["pages", pageId, "updated_at"],
+      value: author.now ?? new Date().toISOString(),
+    },
     { type: "set", path: ["pages", pageId, "updated_by"], value: author.name },
   ];
 }
@@ -149,7 +154,7 @@ export function pageVersion(
     author_id: author.id,
     author_name: author.name,
     summary,
-    created_at: new Date().toISOString(),
+    created_at: author.now ?? new Date().toISOString(),
     snapshot: structuredClone(page),
   };
 }

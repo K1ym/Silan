@@ -55,6 +55,7 @@ import {
   AliceRevision,
   AliceScopeId,
   AliceRunId,
+  AliceWorkObjectId,
   isWellFormedUnicode,
 } from "./domain.ts";
 
@@ -66,6 +67,11 @@ export const ALICE_WS_METHODS = {
   aliceGetConversation: "alice.getConversation",
   aliceListConversations: "alice.listConversations",
   aliceListMessages: "alice.listMessages",
+  aliceListNotes: "alice.listNotes",
+  aliceGetNote: "alice.getNote",
+  aliceListNoteHistory: "alice.listNoteHistory",
+  aliceGetNoteHistory: "alice.getNoteHistory",
+  aliceMutateNotes: "alice.mutateNotes",
   aliceListMemories: "alice.listMemories",
   aliceInspectMemory: "alice.inspectMemory",
   aliceMutateMemory: "alice.mutateMemory",
@@ -320,10 +326,11 @@ export const AliceOperation = Schema.Literals([
   "mutateUnderstanding",
   "mutateMemory",
   "mutateMatter",
+  "mutateNotes",
 ]);
 export type AliceOperation = typeof AliceOperation.Type;
 
-const AliceReceipt = Schema.Struct({
+export const AliceReceipt = Schema.Struct({
   commandId: AliceCommandId,
   environmentId: EnvironmentId,
   principalId: AlicePrincipalId,
@@ -687,13 +694,16 @@ export class AliceConversationNotFoundError extends Schema.TaggedError<AliceConv
 export class AliceRevisionConflictError extends Schema.TaggedError<AliceRevisionConflictError>()(
   "AliceRevisionConflictError",
   {
-    conversationId: AliceConversationId,
+    conversationId: Schema.optionalKey(AliceConversationId),
+    objectId: Schema.optionalKey(AliceWorkObjectId),
     expectedRevision: AliceRevision,
     actualRevision: AliceRevision,
   },
 ) {
   override get message() {
-    return "Alice conversation changed since the expected revision.";
+    return this.objectId === undefined
+      ? "Alice conversation changed since the expected revision."
+      : "Alice work object changed since the expected revision.";
   }
 }
 

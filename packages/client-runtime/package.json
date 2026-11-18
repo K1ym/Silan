@@ -139,6 +139,10 @@
       "types": "./src/operations/index.ts",
       "default": "./src/operations/index.ts"
     },
+    "./operations/aliceNotes": {
+      "types": "./src/operations/aliceNotes.ts",
+      "default": "./src/operations/aliceNotes.ts"
+    },
     "./operations/alice": {
       "types": "./src/operations/alice.ts",
       "default": "./src/operations/alice.ts"
@@ -306,6 +310,10 @@
     "./state/review": {
       "types": "./src/state/review.ts",
       "default": "./src/state/review.ts"
+    },
+    "./state/aliceNotes": {
+      "types": "./src/state/aliceNotes.ts",
+      "default": "./src/state/aliceNotes.ts"
     },
     "./state/alice": {
       "types": "./src/state/alice.ts",

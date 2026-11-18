@@ -872,6 +872,9 @@ importers:
       '@t3tools/issue-tracker-linear':
         specifier: workspace:*
         version: link:../../packages/issue-tracker-linear
+      '@t3tools/notes':
+        specifier: workspace:*
+        version: link:../../packages/notes
       '@t3tools/provider-acp':
         specifier: workspace:*
         version: link:../../packages/provider-acp

@@ -15,6 +15,7 @@ it.each([
   WS_METHODS.aliceListMemories,
   WS_METHODS.aliceInspectMemory,
   WS_METHODS.aliceMutateMemory,
+  WS_METHODS.aliceMutateNotes,
   WS_METHODS.aliceMutateUnderstanding,
   WS_METHODS.aliceSubscribeRuns,
 ])("guards Alice RPC %s with owner client scopes", (method) => {

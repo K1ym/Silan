@@ -694,6 +694,7 @@ export const ServerConfig = Schema.Struct({
   aliceUnderstanding: Schema.optionalKey(Schema.Literal(true)),
   aliceMatters: Schema.optionalKey(Schema.Literal(true)),
   aliceMemory: Schema.optionalKey(Schema.Literal(true)),
+  aliceNotes: Schema.optionalKey(Schema.Literal(true)),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,
