@@ -138,47 +138,71 @@ export function createAliceOperations<R, E>(
   const generationAtom = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.generation),
   );
-  const runsFor = Atom.family((_: EnvironmentId) =>
-    Atom.family((_: AliceConversationId) =>
-      Atom.make(emptyAliceRuns).pipe(Atom.setIdleTTL(5 * 60_000)),
+  // Keep every multi-argument lookup on a flat string-keyed Atom.family so V8 GC
+  // cannot collect intermediate WeakRef closures while leaf atoms stay mounted.
+  const conversationKey = (id: EnvironmentId, conversationId: AliceConversationId) =>
+    JSON.stringify([id, conversationId]);
+  const scopedItemKey = (id: EnvironmentId, conversationId: AliceConversationId, itemId: string) =>
+    JSON.stringify([id, conversationId, itemId]);
+
+  const runsForFamily = Atom.family((_key: string) =>
+    Atom.make(emptyAliceRuns).pipe(Atom.setIdleTTL(5 * 60_000)),
+  );
+  const runsFor = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
+    runsForFamily(conversationKey(id, conversationId));
+
+  const runGenerationFamily = Atom.family((key: string) =>
+    Atom.map(runsForFamily(key), (state) => state.generation),
+  );
+  const runGeneration = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
+    runGenerationFamily(conversationKey(id, conversationId));
+
+  const runBaselineFamily = Atom.family((key: string) =>
+    Atom.map(runsForFamily(key), (state) => state.afterSequence !== undefined),
+  );
+  const runBaseline = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
+    runBaselineFamily(conversationKey(id, conversationId));
+
+  const runStructureFamily = Atom.family((key: string) =>
+    Atom.map(runsForFamily(key), (state) => state.runs),
+  );
+
+  const runSummaryFamily = Atom.family((key: string) => {
+    const [id, conversationId, messageId] = JSON.parse(key) as [
+      EnvironmentId,
+      AliceConversationId,
+      AliceMessageId,
+    ];
+    return Atom.map(runStructureFamily(conversationKey(id, conversationId)), (runs) =>
+      runs.get(messageId),
+    );
+  });
+  const runSummary =
+    (id: EnvironmentId) => (conversationId: AliceConversationId) => (messageId: AliceMessageId) =>
+      runSummaryFamily(scopedItemKey(id, conversationId, messageId));
+
+  const runTextFamily = Atom.family((key: string) => {
+    const [id, conversationId, runId] = JSON.parse(key) as [
+      EnvironmentId,
+      AliceConversationId,
+      AliceRunId,
+    ];
+    return Atom.map(
+      runsForFamily(conversationKey(id, conversationId)),
+      (state) => state.text.get(runId)?.text ?? "",
+    );
+  });
+  const runText =
+    (id: EnvironmentId) => (conversationId: AliceConversationId) => (runId: AliceRunId) =>
+      runTextFamily(scopedItemKey(id, conversationId, runId));
+
+  const runBusyFamily = Atom.family((key: string) =>
+    Atom.map(runStructureFamily(key), (runs) =>
+      [...runs.values()].some((run) => run.status === "queued" || run.status === "running"),
     ),
   );
-  const runGeneration = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      Atom.map(runsFor(id)(conversationId), (state) => state.generation),
-    ),
-  );
-  const runBaseline = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      Atom.map(runsFor(id)(conversationId), (state) => state.afterSequence !== undefined),
-    ),
-  );
-  const runStructure = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      Atom.map(runsFor(id)(conversationId), (state) => state.runs),
-    ),
-  );
-  const runSummary = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      Atom.family((messageId: AliceMessageId) =>
-        Atom.map(runStructure(id)(conversationId), (runs) => runs.get(messageId)),
-      ),
-    ),
-  );
-  const runText = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      Atom.family((runId: AliceRunId) =>
-        Atom.map(runsFor(id)(conversationId), (state) => state.text.get(runId)?.text ?? ""),
-      ),
-    ),
-  );
-  const runBusy = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      Atom.map(runStructure(id)(conversationId), (runs) =>
-        [...runs.values()].some((run) => run.status === "queued" || run.status === "running"),
-      ),
-    ),
-  );
+  const runBusy = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
+    runBusyFamily(conversationKey(id, conversationId));
   const runCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.aliceRuns !== undefined),
   );
@@ -287,67 +311,66 @@ export function createAliceOperations<R, E>(
     }),
   );
 
-  const runUpdates = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      runtime.atom<unknown, never>((get) => {
-        const generation = get(runGeneration(id)(conversationId));
-        if (
-          !get(runCapability(id)) ||
-          get(accessAtom(id)) !== "ready" ||
-          !get(runBaseline(id)(conversationId))
-        )
-          return Stream.empty;
-        const atom = runsFor(id)(conversationId);
-        const report = (cause: Cause.Cause<unknown>) =>
-          Effect.sync(() => get.setSelf(AsyncResult.success(Cause.squash(cause))));
-        return followStreamInEnvironment(
-          id,
-          subscribeDynamic(
-            WS_METHODS.aliceSubscribeRuns,
-            () =>
-              Effect.sync(() => {
-                const { afterSequence } = get.registry.get(atom);
-                return {
-                  conversationId,
-                  ...(afterSequence === undefined ? {} : { afterSequence }),
-                };
-              }),
-            {
-              whenSession: (session) =>
-                session.initialConfig.pipe(
-                  Effect.map((config) => config.aliceRuns !== undefined),
-                  Effect.orElseSucceed(() => false),
-                ),
-              onExpectedFailure: report,
-              onDefect: report,
-            },
-          ).pipe(
-            Stream.map((event) => {
-              const state = get.registry.get(atom);
-              if (state.generation === generation) {
-                const next = applyAliceRunEvent(state, event, id, conversationId);
-                if (next !== state) get.registry.set(atom, next);
-              }
-              return null;
+  const runUpdatesFamily = Atom.family((key: string) => {
+    const [id, conversationId] = JSON.parse(key) as [EnvironmentId, AliceConversationId];
+    return runtime.atom<unknown, never>((get) => {
+      const generation = get(runGeneration(id)(conversationId));
+      if (
+        !get(runCapability(id)) ||
+        get(accessAtom(id)) !== "ready" ||
+        !get(runBaseline(id)(conversationId))
+      )
+        return Stream.empty;
+      const atom = runsFor(id)(conversationId);
+      const report = (cause: Cause.Cause<unknown>) =>
+        Effect.sync(() => get.setSelf(AsyncResult.success(Cause.squash(cause))));
+      return followStreamInEnvironment(
+        id,
+        subscribeDynamic(
+          WS_METHODS.aliceSubscribeRuns,
+          () =>
+            Effect.sync(() => {
+              const { afterSequence } = get.registry.get(atom);
+              return {
+                conversationId,
+                ...(afterSequence === undefined ? {} : { afterSequence }),
+              };
             }),
-            Stream.catchCause((cause) => Stream.succeed(Cause.squash(cause))),
-          ),
-        );
-      }),
-    ),
-  );
+          {
+            whenSession: (session) =>
+              session.initialConfig.pipe(
+                Effect.map((config) => config.aliceRuns !== undefined),
+                Effect.orElseSucceed(() => false),
+              ),
+            onExpectedFailure: report,
+            onDefect: report,
+          },
+        ).pipe(
+          Stream.map((event) => {
+            const state = get.registry.get(atom);
+            if (state.generation === generation) {
+              const next = applyAliceRunEvent(state, event, id, conversationId);
+              if (next !== state) get.registry.set(atom, next);
+            }
+            return null;
+          }),
+          Stream.catchCause((cause) => Stream.succeed(Cause.squash(cause))),
+        ),
+      );
+    });
+  });
 
-  const runStreamError = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      Atom.readable(
-        (get) => {
-          const error = AsyncResult.getOrElse(get(runUpdates(id)(conversationId)), () => null);
-          return isAliceAccessDenied(error) ? "access-denied" : error === null ? null : "failed";
-        },
-        (refresh) => refresh(runUpdates(id)(conversationId)),
-      ),
+  const runStreamErrorFamily = Atom.family((key: string) =>
+    Atom.readable(
+      (get) => {
+        const error = AsyncResult.getOrElse(get(runUpdatesFamily(key)), () => null);
+        return isAliceAccessDenied(error) ? "access-denied" : error === null ? null : "failed";
+      },
+      (refresh) => refresh(runUpdatesFamily(key)),
     ),
   );
+  const runStreamError = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
+    runStreamErrorFamily(conversationKey(id, conversationId));
 
   const list = Effect.fn("AliceClient.listConversations")(function* (
     id: EnvironmentId,
@@ -376,34 +399,33 @@ export function createAliceOperations<R, E>(
     }),
   );
 
-  const details = Atom.family((id: EnvironmentId) =>
-    Atom.family((conversationId: AliceConversationId) =>
-      runtime.atom((get) => {
-        const generation = get(generationAtom(id));
-        const includeRuns = get(runCapability(id));
-        const runAtom = runsFor(id)(conversationId);
-        const runGen = get(runGeneration(id)(conversationId));
-        if (generation === 0 || get(accessAtom(id)) !== "ready") return Effect.never;
-        return runInEnvironment(
-          id,
-          Effect.gen(function* () {
-            update(get.registry, id, (state) => beginAliceDetail(state, conversationId));
-            const result = yield* requestAlice(id, WS_METHODS.aliceGetConversation, {
-              conversationId,
-              ...(includeRuns ? { includeRuns: true } : {}),
-            });
-            const current = get.registry.get(runAtom);
-            if (get.registry.get(stateAtom(id)).generation !== generation) return;
-            const next = mergeAliceRunsPage(current, result, runGen, true);
-            if (next !== current) get.registry.set(runAtom, next);
-            update(get.registry, id, (state) =>
-              state.generation === generation ? mergeAliceDetail(state, result) : state,
-            );
-          }),
-        );
-      }),
-    ),
-  );
+  const detailsFamily = Atom.family((key: string) => {
+    const [id, conversationId] = JSON.parse(key) as [EnvironmentId, AliceConversationId];
+    return runtime.atom((get) => {
+      const generation = get(generationAtom(id));
+      const includeRuns = get(runCapability(id));
+      const runAtom = runsFor(id)(conversationId);
+      const runGen = get(runGeneration(id)(conversationId));
+      if (generation === 0 || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runInEnvironment(
+        id,
+        Effect.gen(function* () {
+          update(get.registry, id, (state) => beginAliceDetail(state, conversationId));
+          const result = yield* requestAlice(id, WS_METHODS.aliceGetConversation, {
+            conversationId,
+            ...(includeRuns ? { includeRuns: true } : {}),
+          });
+          const current = get.registry.get(runAtom);
+          if (get.registry.get(stateAtom(id)).generation !== generation) return;
+          const next = mergeAliceRunsPage(current, result, runGen, true);
+          if (next !== current) get.registry.set(runAtom, next);
+          update(get.registry, id, (state) =>
+            state.generation === generation ? mergeAliceDetail(state, result) : state,
+          );
+        }),
+      );
+    });
+  });
 
   const loadMoreConversations = createEnvironmentCommand(runtime, {
     label: "alice-load-more-conversations",
@@ -424,24 +446,26 @@ export function createAliceOperations<R, E>(
       const state = registry.get(stateAtom(id));
       const cursor = state.details.get(conversationId)?.cursor;
       if (!cursor) return;
+      const includeRuns = registry.get(runCapability(id));
       const runAtom = runsFor(id)(conversationId);
       const runGen = registry.get(runAtom).generation;
       const page = yield* requestAlice(id, WS_METHODS.aliceListMessages, {
         conversationId,
         cursor,
-        ...(registry.get(runCapability(id)) ? { includeRuns: true } : {}),
+        ...(includeRuns ? { includeRuns: true } : {}),
       });
-      if (registry.get(stateAtom(id)).generation === state.generation) {
-        const current = registry.get(runAtom);
-        const next = mergeAliceRunsPage(current, page, runGen, false);
-        if (next !== current) registry.set(runAtom, next);
+      const currentState = registry.get(stateAtom(id));
+      const currentRuns = registry.get(runAtom);
+      if (
+        currentState.generation !== state.generation ||
+        currentState.details.get(conversationId)?.cursor !== cursor ||
+        (includeRuns && currentRuns.generation !== runGen)
+      ) {
+        return;
       }
-      update(registry, id, (latest) =>
-        latest.generation === state.generation &&
-        latest.details.get(conversationId)?.cursor === cursor
-          ? mergeAliceMessagePage(latest, conversationId, page)
-          : latest,
-      );
+      const next = mergeAliceRunsPage(currentRuns, page, runGen, false);
+      if (next !== currentRuns) registry.set(runAtom, next);
+      update(registry, id, (latest) => mergeAliceMessagePage(latest, conversationId, page));
     }),
   });
 
@@ -466,7 +490,7 @@ export function createAliceOperations<R, E>(
     streamErrorAtom,
     listAtom,
     detailAtom: (id: EnvironmentId, conversationId: AliceConversationId) =>
-      details(id)(conversationId),
+      detailsFamily(conversationKey(id, conversationId)),
     createConversation,
     appendUserMessage,
     loadMoreConversations,

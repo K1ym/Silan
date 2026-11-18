@@ -672,10 +672,8 @@ function AliceComposer({
       setError(gt("Choose a UTF-8 text file up to 32 KB."));
       return;
     }
-    aliceDrafts.update(registry, environmentId, conversationId, (draft) =>
-      (draft.materials?.length ?? 0) < ALICE_MATERIAL_MAX_COUNT
-        ? { ...draft, materials: [...(draft.materials ?? []), material] }
-        : draft,
+    aliceDrafts.editMaterials(registry, environmentId, conversationId, (materials) =>
+      materials.length < ALICE_MATERIAL_MAX_COUNT ? [...materials, material] : materials,
     );
     if (router.state.location === location) await pinEnvironment();
   }
@@ -851,11 +849,12 @@ function AliceComposer({
                     size="xs"
                     variant="ghost"
                     onClick={() =>
-                      aliceDrafts.update(registry, environmentId, conversationId, (draft) => ({
-                        ...draft,
-                        materials:
-                          draft.materials?.filter((_, position) => position !== index) ?? [],
-                      }))
+                      aliceDrafts.editMaterials(
+                        registry,
+                        environmentId,
+                        conversationId,
+                        (materials) => materials.filter((_, position) => position !== index),
+                      )
                     }
                   >
                     <T>Remove</T>

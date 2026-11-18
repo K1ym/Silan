@@ -381,6 +381,26 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
     }
   }
 
+  function editWithPersistedPending(
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    id: AliceConversationId | null,
+    change: (draft: typeof AliceDraft.Type) => typeof AliceDraft.Type,
+  ) {
+    update(registry, environmentId, id, (draft) => {
+      let persisted = draft;
+      try {
+        persisted = Option.getOrElse(
+          decodeStoredDraft(storage()?.getItem(keyFor(environmentId, id))),
+          () => draft,
+        );
+      } catch {
+        // Preserve this window's unresolved command when storage cannot be read.
+      }
+      return change({ ...draft, pending: persisted.pending ?? draft.pending });
+    });
+  }
+
   return {
     atom,
     update,
@@ -389,18 +409,18 @@ export function createAliceDrafts(storage: () => AliceDraftStorage | null) {
       environmentId: EnvironmentId,
       id: AliceConversationId | null,
       text: string,
+    ) => editWithPersistedPending(registry, environmentId, id, (draft) => ({ ...draft, text })),
+    editMaterials: (
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+      id: AliceConversationId | null,
+      change: (
+        materials: NonNullable<typeof AliceDraft.Type.materials>,
+      ) => NonNullable<typeof AliceDraft.Type.materials>,
     ) =>
-      update(registry, environmentId, id, (draft) => {
-        let persisted = draft;
-        try {
-          persisted = Option.getOrElse(
-            decodeStoredDraft(storage()?.getItem(keyFor(environmentId, id))),
-            () => draft,
-          );
-        } catch {
-          // Preserve this window's unresolved command when storage cannot be read.
-        }
-        return { ...draft, text, pending: persisted.pending ?? draft.pending };
-      }),
+      editWithPersistedPending(registry, environmentId, id, (draft) => ({
+        ...draft,
+        materials: change(draft.materials ?? []),
+      })),
   };
 }

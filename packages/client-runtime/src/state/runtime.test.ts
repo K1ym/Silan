@@ -23,15 +23,21 @@ import {
 } from "@t3tools/contracts";
 import {
   AliceConversationId,
+  AliceMessageId,
   AlicePrincipalId,
   AliceRevision,
+  AliceRunId,
   AliceScopeId,
   type AliceConversation,
+  type AliceConversationMessage,
 } from "@t3tools/contracts/alice/domain";
 import {
   ALICE_OWNER_CLIENT_SCOPES,
+  type AliceListMessagesInput,
+  type AliceRunEvent,
   type AliceStreamEvent,
   type AliceSubscribeInput,
+  type AliceSubscribeRunsInput,
 } from "@t3tools/contracts/alice/protocol";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -39,6 +45,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -427,6 +434,237 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
     );
     expect(registry.get(state)).toMatchObject({ generation: 2, afterSequence: 1 });
   }),
+);
+
+it.effect(
+  "streams full Alice replies across GC and keeps older pages coherent across run resets",
+  () =>
+    Effect.gen(function* () {
+      NodeV8.setFlagsFromString("--expose-gc");
+      const gc = NodeVM.runInNewContext("gc") as () => void;
+      const environmentId = QUERY_ENVIRONMENT.environmentId;
+      const ownerScope = AliceScopeId.make("local-owner");
+      const conversationId = AliceConversationId.make("conversation-gc");
+      const newestMessageId = AliceMessageId.make("msg-2");
+      const olderMessageId = AliceMessageId.make("msg-1");
+      const newestRunId = AliceRunId.make("run-2");
+      const olderRunId = AliceRunId.make("run-1");
+      const nowIso = DateTime.formatIso(v2Now);
+      const config = {
+        aliceConversations: true,
+        aliceRuns: { modelConfigured: true },
+        settings: DEFAULT_SERVER_SETTINGS,
+        providers: [],
+      } as unknown as ServerConfig;
+      const access = {
+        authenticated: true,
+        scopes: ALICE_OWNER_CLIENT_SCOPES,
+        auth: {
+          policy: "remote-reachable",
+          bootstrapMethods: [],
+          sessionMethods: [],
+          sessionCookieName: "t3_session",
+        },
+      } satisfies AuthSessionState;
+      const conversation: AliceConversation = {
+        id: conversationId,
+        environmentId,
+        ownerScope,
+        title: "GC stream test",
+        lifecycle: "active",
+        revision: AliceRevision.make(2),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        messageCount: 2,
+        lastMessageAt: nowIso,
+        createdByPrincipalId: AlicePrincipalId.make("local-owner"),
+      };
+      const makeMsg = (id: AliceMessageId, ordinal: number): AliceConversationMessage => ({
+        id,
+        conversationId,
+        environmentId,
+        ownerScope,
+        ordinal,
+        revision: AliceRevision.make(1),
+        kind: "user",
+        content: `Prompt ${ordinal}`,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        authorPrincipalId: AlicePrincipalId.make("local-owner"),
+        lifecycle: "active",
+      });
+      const detailGate = yield* Deferred.make<void>();
+      const olderPageStarted = yield* Deferred.make<void>();
+      const releaseOlderPage = yield* Deferred.make<void>();
+      const runSubInputs = yield* Queue.unbounded<AliceSubscribeRunsInput>();
+      const liveRunEvents = yield* Queue.unbounded<AliceRunEvent>();
+
+      const rpcSession = {
+        initialConfig: Effect.succeed(config),
+        client: {
+          [WS_METHODS.aliceSubscribe]: () =>
+            Stream.succeed<AliceStreamEvent>({
+              type: "snapshot",
+              environmentId,
+              ownerScope,
+              sequence: 2,
+              reset: true,
+            }).pipe(Stream.concat(Stream.never)),
+          [WS_METHODS.aliceGetConversation]: () =>
+            Deferred.await(detailGate).pipe(
+              Effect.as({
+                conversation,
+                messages: [makeMsg(newestMessageId, 2)],
+                nextCursor: { ordinal: 2, messageId: newestMessageId },
+                sequence: 2,
+                runSequence: 3,
+                runs: [
+                  {
+                    id: newestRunId,
+                    inputMessageId: newestMessageId,
+                    status: "running" as const,
+                    failure: null,
+                    materialNames: [],
+                    sequence: 3,
+                    text: "1",
+                  },
+                ],
+              }),
+            ),
+          [WS_METHODS.aliceSubscribeRuns]: (input: AliceSubscribeRunsInput) =>
+            Stream.fromEffect(Queue.offer(runSubInputs, input)).pipe(
+              Stream.drain,
+              Stream.concat(
+                Stream.succeed<AliceRunEvent>({
+                  type: "snapshot",
+                  environmentId,
+                  ownerScope,
+                  conversationId,
+                  sequence: input.afterSequence ?? 3,
+                  reset: input.afterSequence === undefined,
+                }),
+              ),
+              Stream.concat(Stream.fromQueue(liveRunEvents)),
+            ),
+          [WS_METHODS.aliceListMessages]: (_input: AliceListMessagesInput) =>
+            Deferred.succeed(olderPageStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseOlderPage)),
+              Effect.as({
+                messages: [makeMsg(olderMessageId, 1)],
+                nextCursor: null,
+                runSequence: 3,
+                runs: [
+                  {
+                    id: olderRunId,
+                    inputMessageId: olderMessageId,
+                    status: "completed" as const,
+                    failure: null,
+                    materialNames: [],
+                    sequence: 1,
+                    text: "Older reply",
+                  },
+                ],
+              }),
+            ),
+        },
+      } as unknown as RpcSession.RpcSession;
+
+      const { runtime } = yield* makeEnvironmentQueryHarness(Effect.void, {
+        rpcSession,
+        sessionReply: access,
+        prepared: {
+          target: QUERY_ENVIRONMENT,
+          environmentId,
+          label: QUERY_ENVIRONMENT.label,
+          httpBaseUrl: QUERY_ENVIRONMENT.httpBaseUrl,
+          socketUrl: QUERY_ENVIRONMENT.wsBaseUrl,
+          httpAuthorization: { _tag: "Bearer", token: "owner-session" },
+        },
+      });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const operations = createAliceOperations(runtime, {
+        configAtom: () => Atom.make(config),
+        phaseAtom: () => Atom.make<"connected">("connected"),
+      });
+
+      const collect = Effect.yieldNow.pipe(Effect.andThen(Effect.sync(gc)));
+      registry.mount(operations.streamErrorAtom(environmentId));
+      registry.mount(operations.runStreamError(environmentId)(conversationId));
+      registry.mount(operations.runBusy(environmentId)(conversationId));
+      registry.mount(operations.runSummary(environmentId)(conversationId)(newestMessageId));
+      registry.mount(operations.runText(environmentId)(conversationId)(newestRunId));
+      yield* collect;
+      registry.mount(operations.detailAtom(environmentId, conversationId));
+      yield* collect;
+      yield* Deferred.succeed(detailGate, undefined);
+
+      expect(yield* Queue.take(runSubInputs)).toEqual({ conversationId, afterSequence: 3 });
+      for (const [sequence, piece] of [
+        [4, "2"],
+        [5, "3"],
+        [6, "4"],
+        [7, "5"],
+      ] as const) {
+        yield* Queue.offer(liveRunEvents, {
+          type: "textDelta",
+          environmentId,
+          ownerScope,
+          conversationId,
+          sequence,
+          runId: newestRunId,
+          text: piece,
+        });
+      }
+      yield* Queue.offer(liveRunEvents, {
+        type: "runUpdated",
+        environmentId,
+        ownerScope,
+        conversationId,
+        sequence: 8,
+        run: {
+          id: newestRunId,
+          inputMessageId: newestMessageId,
+          status: "completed",
+          failure: null,
+          materialNames: [],
+        },
+      });
+
+      const textAtom = operations.runText(environmentId)(conversationId)(newestRunId);
+      yield* AtomRegistry.toStream(registry, textAtom).pipe(
+        Stream.filter((value) => value === "12345"),
+        Stream.runHead,
+      );
+      expect(registry.get(operations.runBusy(environmentId)(conversationId))).toBe(false);
+
+      const loadOlderFiber = yield* Effect.forkScoped(
+        Effect.promise(() =>
+          operations.loadMoreMessages.run(registry, {
+            environmentId,
+            input: conversationId,
+          }),
+        ),
+      );
+      yield* Deferred.await(olderPageStarted);
+      yield* Queue.offer(liveRunEvents, {
+        type: "snapshot",
+        environmentId,
+        ownerScope,
+        conversationId,
+        sequence: 1,
+        reset: true,
+      });
+      expect(yield* Queue.take(runSubInputs)).toEqual({ conversationId, afterSequence: 3 });
+      yield* Deferred.succeed(releaseOlderPage, undefined);
+      yield* Fiber.await(loadOlderFiber);
+      expect(
+        registry.get(operations.stateAtom(environmentId)).details.get(conversationId)?.cursor,
+      ).toEqual({
+        ordinal: 2,
+        messageId: newestMessageId,
+      });
+    }),
 );
 
 describe("preview event subscriptions", () => {

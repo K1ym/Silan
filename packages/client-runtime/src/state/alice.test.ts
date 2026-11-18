@@ -259,12 +259,17 @@ it("restores drafts after refresh without sharing identical conversation IDs acr
   otherRegistry.get(otherTab.atom(environmentId, null));
   drafts.update(registry, environmentId, null, (draft) => ({ ...draft, pending }));
   otherTab.setText(otherRegistry, environmentId, null, "edited in another tab");
+  otherTab.editMaterials(otherRegistry, environmentId, null, (materials) => [
+    ...materials,
+    { name: "second.txt", text: "Added from stale tab" },
+  ]);
   const restored = createAliceDrafts(storage);
   const next = AtomRegistry.make();
   expect(next.get(restored.atom(environmentId, id)).text).toBe("local");
   expect(next.get(restored.atom(otherEnvironmentId, id)).text).toBe("remote");
   expect(next.get(restored.atom(environmentId, null))).toEqual({
     text: "edited in another tab",
+    materials: [{ name: "second.txt", text: "Added from stale tab" }],
     pending,
   });
 });
