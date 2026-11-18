@@ -1,4 +1,5 @@
 import {
+  AliceModelSettings,
   AntigravitySettings,
   ClaudeSettings,
   CloudSpeechCredentials,
@@ -47,6 +48,7 @@ const providerSecretFields = new Map([
   ),
 ]);
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
+const aliceModelSecretFields = secretSettingsFields(AliceModelSettings);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
@@ -258,6 +260,14 @@ function mapSecretFieldGroups(
     sourceControlHosts,
     usageLimitSources,
     textGenerators,
+    aliceModel:
+      settings.aliceModel === null
+        ? null
+        : (mapFields(
+            settings.aliceModel,
+            aliceModelSecretFields,
+            () => "alice-model-api-key",
+          ) as typeof AliceModelSettings.Type),
     easDeviceHosts,
     simlockDeviceHosts,
   };

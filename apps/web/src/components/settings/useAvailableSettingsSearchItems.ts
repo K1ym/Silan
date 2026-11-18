@@ -72,6 +72,9 @@ export function useAvailableSettingsSearchItems() {
     hasPeerLinkHost,
     hasFastWorktreeCheckoutEnvironment,
     hasTextGeneratorsEnvironment,
+    hasAliceModelSettingsEnvironment: environments.some(
+      ({ serverConfig }) => serverConfig?.aliceModelSettings === true,
+    ),
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
   });
 }

@@ -296,7 +296,8 @@ it.effect("prunes events the projections cover once the retained day has passed"
 
     const beforeMigration = yield* projections.getThreadProjection(threadId);
     assert.ok(beforeMigration);
-    assert.deepEqual(yield* runMigrations(), [
+    const migrations = yield* runMigrations();
+    assert.deepEqual(migrations.slice(0, 2), [
       [99, "AliceFoundation"],
       [100, "AliceRuns"],
     ]);
@@ -372,7 +373,6 @@ it.effect("prunes events the projections cover once the retained day has passed"
         Layer.provide(
           Layer.succeed(AliceModelDriver, {
             binding: Effect.fail(new AliceModelError({ reason: "unconfigured" })),
-            stream: () => Stream.empty,
           }),
         ),
         Layer.provideMerge(makeLayerTest(layerBeforeAliceMigration)),

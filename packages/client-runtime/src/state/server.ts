@@ -1673,6 +1673,12 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: configConcurrency,
     }),
     updateSettings,
+    updateAliceModelSettings: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:update-alice-model-settings",
+      tag: WS_METHODS.serverUpdateAliceModelSettings,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     mutateProviderInstance: updateSettings,
     prepareAcpRegistryAgent: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:acp-registry:prepare",

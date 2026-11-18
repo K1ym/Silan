@@ -403,6 +403,7 @@ export function applyServerSettingsPatch(
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
+    aliceModel: aliceModelPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
@@ -623,6 +624,20 @@ export function applyServerSettingsPatch(
     ...(textGeneratorsPatch !== undefined
       ? { textGenerators: mergeSettingsEntries(current.textGenerators, textGeneratorsPatch) }
       : {}),
+    ...(aliceModelPatch === undefined
+      ? {}
+      : {
+          aliceModel:
+            aliceModelPatch === null
+              ? null
+              : {
+                  ...aliceModelPatch,
+                  apiKey:
+                    aliceModelPatch.apiKey === undefined
+                      ? (current.aliceModel?.apiKey ?? "")
+                      : (aliceModelPatch.apiKey ?? ""),
+                },
+        }),
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }
       : {}),

@@ -95,7 +95,7 @@ import {
   type ReactNode,
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { aliceShortcutSearch } from "./alice/AliceConversation.logic";
 import { useAtomValue } from "@effect/atom-react";
 
@@ -422,6 +422,7 @@ function OpenCommandPaletteDialog(props: {
   const navigate = useNavigate();
   const router = useRouter();
   const gt = useGT();
+  const messages = useMessages();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
   // Keyed by palette session: the intent and restored search only seed this
@@ -1832,7 +1833,7 @@ function OpenCommandPaletteDialog(props: {
     kind: "action",
     value: `setting:${item.id}`,
     searchTerms: [item.title, SETTINGS_SECTION_LABELS[item.to], ...(item.searchTerms ?? [])],
-    title: item.title,
+    title: messages(item.title),
     description: `Settings · ${SETTINGS_SECTION_LABELS[item.to]}`,
     ...(item.secondary ? { secondary: true } : {}),
     icon: <SettingsIcon className={ITEM_ICON_CLASS} />,

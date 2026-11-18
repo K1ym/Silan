@@ -17,6 +17,7 @@ import {
   ForwardCompatibleNullable,
   ForwardCompatibleOptional,
   OmittedWhenNull,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -946,7 +947,7 @@ export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 export const TextGeneratorKind = Schema.Literals(["openaiCompatible", "anthropic"]);
 export type TextGeneratorKind = typeof TextGeneratorKind.Type;
 
-const TextGeneratorBaseUrl = TrimmedNonEmptyString.check(
+const ModelApiBaseUrl = TrimmedNonEmptyString.check(
   Schema.isMaxLength(2048),
   Schema.makeFilter((value) => {
     try {
@@ -968,7 +969,7 @@ const TextGeneratorBaseUrl = TrimmedNonEmptyString.check(
 export const TextGeneratorConfig = Schema.Struct({
   kind: TextGeneratorKind,
   label: Schema.optional(TrimmedNonEmptyString),
-  baseUrl: TextGeneratorBaseUrl,
+  baseUrl: ModelApiBaseUrl,
   apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
   modelContextWindows: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.Int.check(Schema.isGreaterThan(0))),
@@ -976,6 +977,37 @@ export const TextGeneratorConfig = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type TextGeneratorConfig = typeof TextGeneratorConfig.Type;
+
+export const AliceModelProtocol = Schema.Literals(["chatCompletions", "responses"]);
+export type AliceModelProtocol = typeof AliceModelProtocol.Type;
+
+export const AliceReasoningEffort = Schema.Literals([
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+]);
+export type AliceReasoningEffort = typeof AliceReasoningEffort.Type;
+
+const AliceModelFields = {
+  protocol: AliceModelProtocol,
+  baseUrl: ModelApiBaseUrl,
+  model: TrimmedNonEmptyString,
+  contextWindowTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(4))),
+  maxOutputTokens: Schema.optionalKey(PositiveInt),
+  reasoningEffort: Schema.optionalKey(AliceReasoningEffort),
+};
+export const AliceModelSettings = Schema.Struct({
+  ...AliceModelFields,
+  apiKey: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
+});
+export const AliceModelSettingsWrite = Schema.Struct({
+  ...AliceModelFields,
+  apiKey: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+});
+export type AliceModelSettingsWrite = typeof AliceModelSettingsWrite.Type;
 
 export const TextGeneratorModel = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -1588,6 +1620,9 @@ export const ServerSettings = Schema.Struct({
   textGenerators: Schema.Record(ProviderInstanceId, TextGeneratorConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  aliceModel: Schema.NullOr(AliceModelSettings).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1980,6 +2015,7 @@ export const ServerSettingsPatch = Schema.Struct({
   textGenerators: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, Schema.NullOr(TextGeneratorConfig)),
   ),
+  aliceModel: Schema.optionalKey(Schema.NullOr(AliceModelSettingsWrite)),
   secretProviders: Schema.optionalKey(
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
   ),
@@ -1998,7 +2034,13 @@ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
 /** The theme service sets theme defaults after it validates them, so clients cannot. */
 export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
-  Struct.omit(["defaultTheme", "defaultThemeSetAt", "defaultAppearance", "defaultAppearanceSetAt"]),
+  Struct.omit([
+    "defaultTheme",
+    "defaultThemeSetAt",
+    "defaultAppearance",
+    "defaultAppearanceSetAt",
+    "aliceModel",
+  ]),
 );
 
 export function requiredScopesForServerSettingsPatch(

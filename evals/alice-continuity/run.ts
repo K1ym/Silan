@@ -7,33 +7,32 @@ import {
   AuthStandardClientScopes,
   CommandId,
   EnvironmentId,
-  ProviderInstanceId,
+  AliceModelProtocol,
 } from "@t3tools/contracts";
 import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
 import * as Alice from "../../apps/server/src/alice/layer.ts";
-import { AliceModelDriver } from "../../apps/server/src/alice/model/AliceModelDriver.ts";
-import { connect } from "../../apps/server/src/alice/model/OpenAICompatibleDriver.ts";
+import * as AliceModelDriver from "../../apps/server/src/alice/model/AliceModelDriver.ts";
 import { AliceRuntime } from "../../apps/server/src/alice/runtime/AliceRuntime.ts";
 import { AliceService } from "../../apps/server/src/alice/runtime/AliceService.ts";
 import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/ServerEnvironment.ts";
 import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSessions.ts";
 import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
+import * as ServerSettings from "../../apps/server/src/serverSettings.ts";
 import { cases } from "./cases.ts";
 import { scoreTurn, summarizeScores, type TurnResult } from "./score.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
+    protocol: { type: "string" },
     model: { type: "string" },
     case: { type: "string" },
     samples: { type: "string", default: "3" },
@@ -43,6 +42,7 @@ const { values } = NodeUtil.parseArgs({
 const { out, model } = values;
 const baseUrl = process.env.ALICE_EVAL_BASE_URL;
 const apiKey = process.env.ALICE_EVAL_API_KEY;
+const protocol = values.protocol ?? process.env.ALICE_EVAL_PROTOCOL ?? "chatCompletions";
 const sampleCount = Number(values.samples);
 const fixtures = cases.filter(({ id }) => !values.case || id === values.case);
 if (
@@ -50,19 +50,18 @@ if (
   !model ||
   !baseUrl ||
   apiKey === undefined ||
+  !Schema.is(AliceModelProtocol)(protocol) ||
   fixtures.length === 0 ||
   !Number.isSafeInteger(sampleCount) ||
   sampleCount < 1
 ) {
   throw new Error(
-    "Set ALICE_EVAL_BASE_URL and ALICE_EVAL_API_KEY and pass --out <dir> --model <id> [--case <id>] [--samples <count>].",
+    "Set ALICE_EVAL_BASE_URL and ALICE_EVAL_API_KEY and pass --out <dir> --model <id> [--protocol chatCompletions|responses] [--case <id>] [--samples <count>].",
   );
 }
-const endpoint = { baseUrl, apiKey };
-const binding = {
-  selection: { instanceId: ProviderInstanceId.make("alice-eval"), model },
-  endpointDigest: "eval-endpoint",
-};
+const liveModel = AliceModelDriver.layer.pipe(
+  Layer.provide(ServerSettings.layerTest({ aliceModel: { protocol, baseUrl, model, apiKey } })),
+);
 const owner = {
   sessionId: AuthSessionId.make("alice-eval"),
   subject: "one-time-token",
@@ -97,11 +96,6 @@ await Effect.runPromise(
     const answerKey = [];
     for (const fixture of fixtures) {
       for (let sample = 1; sample <= sampleCount; sample += 1) {
-        const liveModel = Layer.succeed(AliceModelDriver, {
-          binding: Effect.succeed(binding),
-          stream: (request) =>
-            Stream.unwrap(connect(endpoint, request)).pipe(Stream.provide(FetchHttpClient.layer)),
-        });
         const turns = yield* Effect.gen(function* () {
           const auth = yield* AuthSessionRepository;
           const service = yield* AliceService;

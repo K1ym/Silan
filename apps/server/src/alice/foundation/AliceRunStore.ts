@@ -11,7 +11,6 @@ import {
 import {
   AliceRunEvent,
   AliceMaterialInput,
-  AliceModelSelection,
   AliceRunProjection,
   type AliceMaterialReference,
   type AliceRunActivity,
@@ -34,14 +33,6 @@ const encodeEvent = Schema.encodeSync(eventJson);
 const offsetsJson = Schema.fromJsonString(Schema.Array(Schema.Int));
 const encodeOffsets = Schema.encodeSync(offsetsJson);
 const decodeOffsets = Schema.decodeSync(offsetsJson);
-const Binding = Schema.Struct({
-  selection: AliceModelSelection,
-  endpointDigest: Schema.String,
-  contextWindowTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-});
-const bindingJson = Schema.fromJsonString(Binding);
-const encodeBinding = Schema.encodeSync(bindingJson);
-const decodeBinding = Schema.decodeSync(bindingJson);
 const Material = Schema.Struct({
   ...AliceMaterialInput.fields,
   materialId: Schema.String,
@@ -84,14 +75,12 @@ export interface AliceRunScope {
   readonly conversationId: AliceConversationId;
 }
 
-export type AliceModelBinding = typeof Binding.Type;
 export type AliceMaterial = typeof Material.Type;
 export type AliceAnchor = typeof Anchor.Type;
 
 interface RunRow extends AliceRunScope, Omit<AliceRunProjection, "materialNames" | "truncated"> {
   readonly sessionId: AuthSessionId;
   readonly epoch: number;
-  readonly bindingJson: string;
   readonly materialNamesJson: string;
   readonly activityJson: string;
   readonly lease: string | null;
@@ -165,7 +154,7 @@ const make = Effect.gen(function* () {
   const columns = sql`
     r.run_id AS id, r.environment_id AS environmentId, r.owner_scope AS ownerScope,
     r.conversation_id AS conversationId, r.input_message_id AS inputMessageId,
-    r.session_id AS sessionId, r.scope_context_epoch AS epoch, r.binding_json AS bindingJson,
+    r.session_id AS sessionId, r.scope_context_epoch AS epoch,
     r.material_names_json AS materialNamesJson, r.activity_json AS activityJson,
     r.status, r.text, r.failure, r.sequence, r.lease, r.truncated
   `;
@@ -223,7 +212,6 @@ const make = Effect.gen(function* () {
     message: AliceConversationMessage,
     sessionId: AuthSessionId,
     epoch: number,
-    binding: AliceModelBinding,
     materials: ReadonlyArray<AliceMaterial>,
   ) {
     const id = AliceRunId.make(yield* random.uuidV4());
@@ -231,10 +219,10 @@ const make = Effect.gen(function* () {
     yield* sql`
       INSERT INTO alice_runs (
         run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
-        scope_context_epoch, binding_json, materials_json, material_names_json, status, created_at
+        scope_context_epoch, materials_json, material_names_json, status, created_at
       ) VALUES (
         ${id}, ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
-        ${sessionId}, ${epoch}, ${encodeBinding(binding)}, ${encodeMaterials(materials)},
+        ${sessionId}, ${epoch}, ${encodeMaterials(materials)},
         ${encodeNames(materialNames)}, 'queued', ${message.createdAt}
       )
     `;
@@ -250,13 +238,8 @@ const make = Effect.gen(function* () {
       SELECT ${columns} FROM alice_runs r WHERE r.run_id = ${id}
     `;
     if (!row) return undefined;
-    const {
-      bindingJson,
-      materialNamesJson: _materialNamesJson,
-      activityJson: _activityJson,
-      ...fields
-    } = row;
-    return { ...fields, truncated: row.truncated === 1, binding: decodeBinding(bindingJson) };
+    const { materialNamesJson: _materialNamesJson, activityJson: _activityJson, ...fields } = row;
+    return { ...fields, truncated: row.truncated === 1 };
   });
 
   const requeue = Effect.fn("AliceRunStore.requeue")(function* (

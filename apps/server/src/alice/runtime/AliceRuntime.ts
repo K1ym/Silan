@@ -3,6 +3,7 @@ import { isWellFormedUnicode, type AliceConversationId } from "@t3tools/contract
 import type {
   AliceModelMessage,
   AliceModelRequest,
+  AliceModelReasoningItem,
   AliceModelToolCall,
   AliceRunFailure,
 } from "@t3tools/contracts/alice/protocol";
@@ -34,9 +35,9 @@ import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
 import { AliceOutbox, type AliceChannel, type AliceJob } from "../foundation/AliceOutbox.ts";
-import { AliceRunStore, type AliceModelBinding } from "../foundation/AliceRunStore.ts";
+import { AliceRunStore } from "../foundation/AliceRunStore.ts";
 import { AliceStore } from "../foundation/AliceStore.ts";
-import { AliceModelDriver } from "../model/AliceModelDriver.ts";
+import { AliceModelDriver, type AliceModelBinding } from "../model/AliceModelDriver.ts";
 import * as AliceRunControl from "./AliceRunControl.ts";
 import * as AliceService from "./AliceService.ts";
 import { ALICE_TOOLS, executeAliceTool, materialMetadata } from "./AliceTools.ts";
@@ -99,11 +100,12 @@ const make = Effect.gen(function* () {
     let text = "";
     let started = false;
     let stop: string | undefined;
+    let reasoning: ReadonlyArray<AliceModelReasoningItem> | undefined;
     let reachedOutputCap = false;
     const calls: AliceModelToolCall[] = [];
     const ids = new Set<string>();
     const indexes = new Set<number>();
-    yield* model.stream(request, { binding, signal }).pipe(
+    yield* binding.stream(request, signal).pipe(
       Stream.mapError((error): AliceRunFailure => {
         switch (error.reason) {
           case "unconfigured":
@@ -158,6 +160,7 @@ const make = Effect.gen(function* () {
             }
             case "completed":
               stop = event.finishReason;
+              reasoning = event.reasoning;
               reachedOutputCap =
                 event.usage !== undefined &&
                 event.usage.outputTokens >= (request.maxTokens ?? aliceOutputBudget());
@@ -171,7 +174,7 @@ const make = Effect.gen(function* () {
     if (!((stop === "stop" && calls.length === 0) || (stop === "tool_calls" && calls.length > 0))) {
       return yield* Effect.fail("invalidResponse" as const);
     }
-    return { text, calls: reachedOutputCap ? [] : calls, truncated: reachedOutputCap };
+    return { text, calls: reachedOutputCap ? [] : calls, truncated: reachedOutputCap, reasoning };
   });
 
   const loadBasis = Effect.fn("AliceRuntime.loadBasis")(function* (run: Run, epoch: number) {
@@ -191,6 +194,7 @@ const make = Effect.gen(function* () {
     job: AliceJob,
     initial: Run,
     text: RunText,
+    binding: AliceModelBinding,
   ) {
     let epoch = initial.epoch;
     const signal = yield* control.signal(initial.id);
@@ -275,9 +279,12 @@ const make = Effect.gen(function* () {
         ownerMatters,
         tools: ALICE_TOOLS,
         exchange,
-        ...(run.binding.contextWindowTokens === undefined
+        ...(binding.contextWindowTokens === undefined
           ? {}
-          : { window: run.binding.contextWindowTokens }),
+          : { window: binding.contextWindowTokens }),
+        ...(binding.maxOutputTokens === undefined
+          ? {}
+          : { maxOutputTokens: binding.maxOutputTokens }),
       });
       const contextAssembledAt = yield* Clock.currentTimeMillis;
       if (!context) return yield* Effect.fail("budgetExceeded" as const);
@@ -293,12 +300,12 @@ const make = Effect.gen(function* () {
       }
       const result = yield* round(
         {
-          selection: run.binding.selection,
+          selection: binding.selection,
           messages: context.messages,
           tools: ALICE_TOOLS,
-          maxTokens: aliceOutputBudget(run.binding.contextWindowTokens),
+          maxTokens: aliceOutputBudget(binding.contextWindowTokens, binding.maxOutputTokens),
         },
-        run.binding,
+        binding,
         signal,
         (delta) =>
           Effect.gen(function* () {
@@ -332,7 +339,12 @@ const make = Effect.gen(function* () {
       if (iteration + 1 === MAX_MODEL_ROUNDS || toolCalls > ALICE_MAX_TOOL_CALLS) {
         return yield* Effect.fail("budgetExceeded" as const);
       }
-      exchange.push({ role: "assistant", content: result.text || null, toolCalls: result.calls });
+      exchange.push({
+        role: "assistant",
+        content: result.text || null,
+        toolCalls: result.calls,
+        ...(result.reasoning === undefined ? {} : { reasoning: result.reasoning }),
+      });
       for (const call of result.calls) {
         let nextEpoch = run.epoch;
         const commandId = CommandId.make(
@@ -427,7 +439,11 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const summarize = Effect.fn("AliceRuntime.summarize")(function* (job: AliceJob, run: Run) {
+  const summarize = Effect.fn("AliceRuntime.summarize")(function* (
+    job: AliceJob,
+    run: Run,
+    binding: AliceModelBinding,
+  ) {
     const signal = yield* control.signal(run.id);
     const { plan, epoch } = yield* outbox.transaction(
       Effect.gen(function* () {
@@ -447,9 +463,10 @@ const make = Effect.gen(function* () {
           plan: planAliceSummary(
             checkpoint,
             candidates,
-            run.binding.contextWindowTokens,
+            binding.contextWindowTokens,
             prompts.compaction,
             yield* matters.forContext(run, runInput.input, checkpoint?.matters),
+            binding.maxOutputTokens,
           ),
         };
       }),
@@ -459,11 +476,14 @@ const make = Effect.gen(function* () {
     let outputBytes = 0;
     const summary = yield* round(
       {
-        selection: run.binding.selection,
+        selection: binding.selection,
         messages: plan.messages,
-        maxTokens: SUMMARY_OUTPUT_TOKENS,
+        maxTokens: Math.min(
+          SUMMARY_OUTPUT_TOKENS,
+          aliceOutputBudget(binding.contextWindowTokens, binding.maxOutputTokens),
+        ),
       },
-      run.binding,
+      binding,
       signal,
       (delta) => {
         outputBytes += bytes(delta);
@@ -565,7 +585,11 @@ const make = Effect.gen(function* () {
         if (channel === "summary") {
           const next = yield* claim(channel);
           if (!next) return false;
-          yield* restore(Effect.scoped(summarize(next.job, next.run))).pipe(Effect.exit);
+          yield* restore(
+            model.binding.pipe(
+              Effect.flatMap((binding) => Effect.scoped(summarize(next.job, next.run, binding))),
+            ),
+          ).pipe(Effect.exit);
           yield* outbox.finish(next.job);
           return true;
         }
@@ -576,7 +600,9 @@ const make = Effect.gen(function* () {
         yield* runs.publish(run.conversationId);
         yield* outbox.wake("foreground");
         const exit = yield* restore(
-          Effect.scoped(foreground(job, run, text)).pipe(
+          model.binding.pipe(
+            Effect.mapError(() => "modelUnavailable" as const),
+            Effect.flatMap((binding) => Effect.scoped(foreground(job, run, text, binding))),
             Effect.raceFirst(control.flushOnTimer(text)),
             Effect.timeoutOrElse({
               duration: "5 minutes",

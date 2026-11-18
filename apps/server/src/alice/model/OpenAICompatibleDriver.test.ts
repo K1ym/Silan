@@ -29,10 +29,12 @@ const request = {
 
 const driver = (generator: TextGeneratorConfig | null = config) =>
   AliceModelDriver.AliceModelDriver.pipe(
+    Effect.flatMap((service) => service.binding),
     Effect.provide(
       AliceModelDriver.layer.pipe(
         Layer.provide(
           ServerSettings.layerTest({
+            textGenerationModelSelection: request.selection,
             textGenerators: {
               [ProviderInstanceId.make("other")]: { ...config, baseUrl: "https://other.test" },
               ...(generator === null ? {} : { [instanceId]: generator }),
@@ -383,7 +385,7 @@ it.effect.each(["caller signal", "fiber interruption"] as const)(
       const service = yield* driver();
       const events: AliceModelStreamEvent[] = [];
       const run = service
-        .stream(request, mode === "caller signal" ? { signal: caller.signal } : undefined)
+        .stream(request, mode === "caller signal" ? caller.signal : undefined)
         .pipe(
           Stream.runForEach((event) =>
             Effect.sync(() => events.push(event)).pipe(
@@ -442,14 +444,7 @@ it.effect.each([
   },
 ])("reports $name without falling back to another generator", (test) =>
   Effect.gen(function* () {
-    const service = yield* driver(test.config);
-    const error = yield* service.stream(request).pipe(
-      Stream.runDrain,
-      Effect.provideService(FetchHttpClient.Fetch, async () => {
-        expect.unreachable("Configured model must fail before issuing a request");
-      }),
-      Effect.flip,
-    );
-    expect(error.reason).toBe("unconfigured");
+    const error = yield* driver(test.config).pipe(Effect.flip);
+    expect(error).toMatchObject({ reason: "unconfigured" });
   }),
 );

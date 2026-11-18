@@ -4,7 +4,6 @@ import { assert, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Stream from "effect/Stream";
 
 import * as ServerSettings from "../../serverSettings.ts";
 import { AliceModelDriver, layer } from "./AliceModelDriver.ts";
@@ -23,43 +22,40 @@ const settingsLayer = ServerSettings.layerTest({
   textGenerators: { [instanceId]: generator },
 });
 
-it.effect(
-  "only uses the selected generator and rejects a queued binding after an endpoint change",
-  () =>
-    Effect.gen(function* () {
-      const settings = yield* ServerSettings.ServerSettingsService;
-      const model = yield* AliceModelDriver;
-      const binding = yield* model.binding;
-      assert.deepEqual(binding.selection, selection);
-      assert.equal(binding.contextWindowTokens, 8_192);
+it.effect("uses the explicit Chat Completions selection only when Alice settings are unset", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const model = yield* AliceModelDriver;
+    const legacy = yield* model.binding;
+    assert.deepEqual(legacy.selection, selection);
+    assert.equal(legacy.contextWindowTokens, 8_192);
 
-      yield* settings.updateSettings({
-        textGenerators: { [instanceId]: { ...generator, baseUrl: "http://localhost:2/v1" } },
-      });
-      const nextBinding = yield* model.binding;
-      assert.notEqual(nextBinding.endpointDigest, binding.endpointDigest);
-      const request = {
-        selection,
-        messages: [{ role: "user" as const, content: "Queued message" }],
-      };
-      const rejected = yield* model
-        .stream(request, { binding })
-        .pipe(Stream.runCollect, Effect.flip);
-      assert.equal(rejected.reason, "unconfigured");
+    yield* settings.updateSettings({
+      aliceModel: {
+        protocol: "responses",
+        baseUrl: "https://fixture.test/v1",
+        model: "alice-model-id",
+        contextWindowTokens: 64_000,
+        maxOutputTokens: 4096,
+      },
+      textGenerationModelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "cli-model",
+      },
+    });
+    const own = yield* model.binding;
+    assert.equal(own.selection.model, "alice-model-id");
+    assert.equal(own.contextWindowTokens, 64_000);
+    assert.equal(own.maxOutputTokens, 4096);
 
-      yield* settings.updateSettings({
-        textGenerationModelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "cli-model",
-        },
-      });
-      assert.equal((yield* model.binding.pipe(Effect.flip)).reason, "unconfigured");
-    }).pipe(
-      Effect.provide(
-        layer.pipe(
-          Layer.provideMerge(settingsLayer),
-          Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
-        ),
+    yield* settings.updateSettings({ aliceModel: null });
+    assert.equal((yield* model.binding.pipe(Effect.flip)).reason, "unconfigured");
+  }).pipe(
+    Effect.provide(
+      layer.pipe(
+        Layer.provideMerge(settingsLayer),
+        Layer.provide([NodeServices.layer, NodeCrypto.layer]),
       ),
     ),
+  ),
 );

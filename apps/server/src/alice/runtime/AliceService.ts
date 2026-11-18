@@ -4,9 +4,7 @@ import type {
   AliceNoteActor,
   AliceNoteMutationError,
 } from "@t3tools/contracts/alice/notes";
-import type { AliceConversation } from "@t3tools/contracts/alice/domain";
 import {
-  AliceRunRequestError,
   AliceAccessDeniedError,
   type AliceInspectMemoryInput,
   type AliceInspectMemoryResult,
@@ -57,8 +55,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ALICE_DEFAULT_WINDOW, fitsAliceInput } from "../context/AliceContext.ts";
-import { AlicePrompts } from "../context/AlicePrompts.ts";
 import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
@@ -66,7 +62,7 @@ import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import * as ServerConfig from "../../config.ts";
 import { AliceRunStore, type AliceMaterial } from "../foundation/AliceRunStore.ts";
 import { AliceModelDriver } from "../model/AliceModelDriver.ts";
-import { ALICE_TOOLS, materialMetadata, snapshotWorkspaceFile } from "./AliceTools.ts";
+import { snapshotWorkspaceFile } from "./AliceTools.ts";
 import * as AliceActionGate from "../execution/AliceActionGate.ts";
 import * as AliceRunControl from "./AliceRunControl.ts";
 import type { AliceJob } from "../foundation/AliceOutbox.ts";
@@ -181,7 +177,6 @@ const make = Effect.gen(function* () {
   const actions = yield* AliceActionGate.AliceActionGate;
   const control = yield* AliceRunControl.AliceRunControl;
   const model = yield* AliceModelDriver;
-  const prompts = yield* AlicePrompts;
   const matters = yield* AliceMatters;
   const memory = yield* AliceMemoryStore;
   const understanding = yield* AliceUnderstandingStore;
@@ -190,14 +185,9 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const encoder = new TextEncoder();
   const prepareRun = Effect.fn("AliceService.prepareRun")(function* (
-    message: { readonly content: string },
     request: AliceRunRequest,
     references: ReadonlyArray<AliceMaterial>,
   ) {
-    const modelBinding = yield* model.binding.pipe(
-      Effect.mapError(() => new AliceRunRequestError({ reason: "unconfigured" })),
-    );
-    const contextWindowTokens = modelBinding.contextWindowTokens ?? ALICE_DEFAULT_WINDOW;
     const files = yield* Effect.forEach(request.workspaceFiles ?? [], (grant) =>
       snapshotWorkspaceFile(grant, config),
     );
@@ -211,25 +201,7 @@ const make = Effect.gen(function* () {
         };
       }),
     );
-    const materials = [...snapshots, ...references];
-    const metadata = materials.map(materialMetadata);
-    return {
-      binding: { ...modelBinding, contextWindowTokens },
-      materials,
-      fitsInput: ({ id, title, revision }: Pick<AliceConversation, "id" | "title" | "revision">) =>
-        fitsAliceInput(
-          message.content,
-          metadata,
-          ALICE_TOOLS,
-          contextWindowTokens,
-          {
-            conversationId: id,
-            title,
-            revision,
-          },
-          prompts.system,
-        ),
-    };
+    return [...snapshots, ...references];
   });
   // The store binds this service instance to one environment and its single owner scope.
   const events = yield* Effect.acquireRelease(

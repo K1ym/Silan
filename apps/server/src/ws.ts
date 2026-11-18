@@ -1875,6 +1875,9 @@ export const layerWsRpc = (
           aliceMatters: true as const,
           aliceMemory: true as const,
           aliceNotes: true as const,
+          ...(serverSettings.managedPolicy?.limits?.providers?.allowedDrivers === undefined
+            ? { aliceModelSettings: true as const }
+            : {}),
           aliceRuns: { modelConfigured: yield* alice.modelConfigured },
           auth,
           cwd: config.cwd,
@@ -2762,6 +2765,14 @@ export const layerWsRpc = (
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
+        [WS_METHODS.serverUpdateAliceModelSettings]: ({ model }) =>
+          serverSettings
+            .updateSettings({ aliceModel: model })
+            .pipe(
+              Effect.map((settings) =>
+                ServerSettings.redactServerSettingsForClient(settings, settingsClient),
+              ),
+            ),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>

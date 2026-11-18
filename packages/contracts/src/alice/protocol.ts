@@ -838,6 +838,22 @@ export const AliceModelToolCallFragment = Schema.Struct({
 });
 export type AliceModelToolCallFragment = typeof AliceModelToolCallFragment.Type;
 
+export const AliceModelReasoningItem = Schema.Struct({
+  index: NonNegativeInt,
+  item: Schema.Struct({
+    type: Schema.Literal("reasoning"),
+    id: TrimmedNonEmptyString,
+    encrypted_content: Schema.NonEmptyString,
+    summary: Schema.Array(
+      Schema.Struct({
+        type: Schema.Literal("summary_text"),
+        text: Schema.String,
+      }),
+    ),
+  }),
+});
+export type AliceModelReasoningItem = typeof AliceModelReasoningItem.Type;
+
 export const AliceModelMessage = Schema.Union([
   Schema.Struct({
     role: Schema.Literals(["system", "user"]),
@@ -847,6 +863,7 @@ export const AliceModelMessage = Schema.Union([
     role: Schema.Literal("assistant"),
     content: Schema.NullOr(Schema.String),
     toolCalls: Schema.optionalKey(Schema.Array(AliceModelToolCall)),
+    reasoning: Schema.optionalKey(Schema.Array(AliceModelReasoningItem)),
   }),
   Schema.Struct({
     role: Schema.Literal("tool"),
@@ -903,6 +920,7 @@ export const AliceModelStreamEvent = Schema.Union([
     type: Schema.Literal("completed"),
     finishReason: TrimmedNonEmptyString,
     usage: Schema.optionalKey(AliceModelTokenUsage),
+    reasoning: Schema.optionalKey(Schema.Array(AliceModelReasoningItem)),
   }),
 ]);
 export type AliceModelStreamEvent = typeof AliceModelStreamEvent.Type;
@@ -925,7 +943,7 @@ export class AliceModelError extends Schema.TaggedError<AliceModelError>()("Alic
   override get message(): string {
     switch (this.reason) {
       case "unconfigured":
-        return "The selected Alice model requires an enabled OpenAI-compatible generator and API key.";
+        return "Alice has no available model configuration.";
       case "authenticationFailed":
         return "The model API rejected the credentials.";
       case "modelNotFound":

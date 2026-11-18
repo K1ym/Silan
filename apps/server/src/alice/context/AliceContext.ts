@@ -41,16 +41,20 @@ export function utf8Prefix(text: string, maxBytes: number) {
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(0, end));
 }
 
-export const ALICE_DEFAULT_WINDOW = 128_000;
+const ALICE_DEFAULT_WINDOW = 128_000;
 const ALICE_OUTPUT_TOKENS = 8_192;
 export const ALICE_MAX_TOOL_CALLS = 8;
 // A JSON control-character escape takes six bytes. Allow for metadata on each page.
 export const ALICE_TOOL_RESULT_BUDGET = 6 * ALICE_MATERIAL_MAX_BYTES + ALICE_MAX_TOOL_CALLS * 2_048;
 const ALICE_EXCHANGE_RESERVE = 6_144;
-export const aliceOutputBudget = (window = ALICE_DEFAULT_WINDOW) =>
-  Math.min(ALICE_OUTPUT_TOKENS, Math.floor(window / 4));
-export const aliceBaseBudget = (window = ALICE_DEFAULT_WINDOW) =>
-  window - aliceOutputBudget(window) - Math.min(ALICE_EXCHANGE_RESERVE, Math.floor(window / 4));
+export const aliceOutputBudget = (
+  window = ALICE_DEFAULT_WINDOW,
+  maxOutputTokens = ALICE_OUTPUT_TOKENS,
+) => Math.min(maxOutputTokens, ALICE_OUTPUT_TOKENS, Math.floor(window / 4));
+export const aliceBaseBudget = (window = ALICE_DEFAULT_WINDOW, maxOutputTokens?: number) =>
+  window -
+  aliceOutputBudget(window, maxOutputTokens) -
+  Math.min(ALICE_EXCHANGE_RESERVE, Math.floor(window / 4));
 const ANCHOR_BUDGET = 1_400;
 const OWNER_CONTEXT_BUDGET = 1_600;
 const RECALL_BUDGET = 800;
@@ -110,25 +114,6 @@ function dynamicMessage(context: {
   } as const;
 }
 
-export function fitsAliceInput(
-  input: string,
-  materials: ReadonlyArray<MaterialMetadata>,
-  tools: ReadonlyArray<AliceModelToolDefinition>,
-  window: number,
-  conversation: ConversationContext,
-  system = defaultAlicePrompts.system,
-) {
-  const dynamic = dynamicMessage({
-    conversation,
-    attachedTextSnapshots: materials,
-    ownerContextTruncated: true,
-  });
-  return (
-    estimateAliceInput([system, dynamic, { role: "user", content: input }], tools) <=
-    aliceBaseBudget(window)
-  );
-}
-
 export function estimateAliceExchange(exchange: ReadonlyArray<AliceModelMessage>) {
   // An appended message includes its separator from the preceding base message.
   return exchange.length === 0 ? 0 : estimateAliceInput(exchange) - estimateAliceInput([]) + 0.25;
@@ -156,6 +141,7 @@ export function compileAliceContext(options: {
   readonly exchange: ReadonlyArray<AliceModelMessage>;
   readonly partialReply?: string;
   readonly window?: number;
+  readonly maxOutputTokens?: number;
   readonly system?: typeof defaultAlicePrompts.system;
   readonly recalled?: ReadonlyArray<AliceRecall>;
   readonly recalledMemories?: ReadonlyArray<MemoryRecall>;
@@ -181,9 +167,9 @@ export function compileAliceContext(options: {
       continuingPartialReply,
     });
   const window = options.window ?? ALICE_DEFAULT_WINDOW;
-  const base = aliceBaseBudget(window);
+  const base = aliceBaseBudget(window, options.maxOutputTokens);
   const exchangeSize = estimateAliceExchange(options.exchange);
-  const output = aliceOutputBudget(window);
+  const output = aliceOutputBudget(window, options.maxOutputTokens);
   const continuationRoom = options.partialReply ? output : 0;
   const budget = Math.min(window - output, base + exchangeSize + continuationRoom);
 
@@ -433,6 +419,7 @@ export function planAliceSummary(
   window = ALICE_DEFAULT_WINDOW,
   compaction = defaultAlicePrompts.compaction,
   matters: ReadonlyArray<AliceMatter> = [],
+  maxOutputTokens?: number,
 ) {
   const previous = checkpoint?.anchors ?? [];
   const sources: AliceContextTurn[] = [];
@@ -446,8 +433,9 @@ export function planAliceSummary(
     compaction,
     { role: "user", content: JSON.stringify({ previous, turns }) } as const,
   ];
-  const base = aliceBaseBudget(window);
-  const summaryBudget = window - SUMMARY_OUTPUT_TOKENS;
+  const base = aliceBaseBudget(window, maxOutputTokens);
+  const summaryBudget =
+    window - Math.min(SUMMARY_OUTPUT_TOKENS, aliceOutputBudget(window, maxOutputTokens));
   // Compact the oldest complete prefix, aiming to free the 75% to 50% gap and anchor space.
   const target = base * (0.75 - 0.5) + ANCHOR_BUDGET;
   let sourceSize = 0;

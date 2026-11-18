@@ -407,7 +407,7 @@ export function makeManagedProviders(
       ...settings,
       providerInstances: providerInstances as ServerSettings["providerInstances"],
       // An allow-list names agent drivers; text generators would send code to any other API.
-      ...(allowed === undefined ? {} : { textGenerators: {} }),
+      ...(allowed === undefined ? {} : { textGenerators: {}, aliceModel: null }),
       sourceControlWriterModelSelection: allowedSelection(
         settings,
         settings.sourceControlWriterModelSelection,

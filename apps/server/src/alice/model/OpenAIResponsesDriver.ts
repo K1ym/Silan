@@ -1,0 +1,382 @@
+import {
+  NonNegativeInt,
+  TrimmedNonEmptyString,
+  type AliceReasoningEffort,
+} from "@t3tools/contracts";
+import {
+  AliceModelError,
+  AliceModelReasoningItem,
+  type AliceModelMessage,
+  type AliceModelRequest,
+  type AliceModelStreamEvent,
+} from "@t3tools/contracts/alice/protocol";
+import * as Effect from "effect/Effect";
+import type * as Sse from "effect/encoding/Sse";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import { openModelStream, readSse } from "./OpenAIStream.ts";
+
+// The terminal event can echo the entire response, including encrypted reasoning.
+const MAX_FRAME_BYTES = 512 * 1024;
+const MAX_ARGUMENT_BYTES = 2_048;
+const MAX_TOOL_CALLS = 4;
+const utf8 = new TextEncoder();
+
+const decodeEvent = Schema.decodeUnknownResult(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.optionalKey(Schema.String),
+      response: Schema.optionalKey(Schema.Unknown),
+      output_index: Schema.optionalKey(Schema.Unknown),
+      item_id: Schema.optionalKey(Schema.Unknown),
+      item: Schema.optionalKey(Schema.Unknown),
+      delta: Schema.optionalKey(Schema.Unknown),
+      arguments: Schema.optionalKey(Schema.Unknown),
+      code: Schema.optionalKey(Schema.Unknown),
+    }),
+  ),
+);
+const decodeResponse = Schema.decodeUnknownResult(
+  Schema.Struct({
+    id: Schema.optionalKey(TrimmedNonEmptyString),
+    model: Schema.optionalKey(TrimmedNonEmptyString),
+    output: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+    usage: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Struct({
+          input_tokens: NonNegativeInt,
+          output_tokens: NonNegativeInt,
+          total_tokens: NonNegativeInt,
+        }),
+      ),
+    ),
+    incomplete_details: Schema.optionalKey(Schema.NullOr(Schema.Struct({ reason: Schema.String }))),
+    error: Schema.optionalKey(Schema.NullOr(Schema.Struct({ code: Schema.NullOr(Schema.String) }))),
+  }),
+);
+const decodeType = Schema.decodeUnknownResult(Schema.Struct({ type: Schema.String }));
+const decodeCall = Schema.decodeUnknownResult(
+  Schema.Struct({
+    id: TrimmedNonEmptyString,
+    call_id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    arguments: Schema.String,
+  }),
+);
+const decodeReasoning = Schema.decodeUnknownResult(AliceModelReasoningItem);
+const decodeArguments = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.JsonObject));
+const isIndex = Schema.is(NonNegativeInt);
+
+interface PendingCall {
+  readonly id: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  arguments: string;
+  finalized: boolean;
+}
+
+function errorReason(code: unknown): AliceModelError["reason"] {
+  switch (code) {
+    case "invalid_api_key":
+    case "authentication_error":
+    case "permission_denied":
+      return "authenticationFailed";
+    case "model_not_found":
+      return "modelNotFound";
+    case "rate_limit_exceeded":
+      return "rateLimited";
+    case "server_error":
+      return "transportError";
+    default:
+      return "protocolError";
+  }
+}
+
+function readEvents(response: HttpClientResponse.HttpClientResponse, requestedModel: string) {
+  let started = false;
+  let completed = false;
+  const calls = new Map<number, PendingCall>();
+  const reasoning = new Map<number, AliceModelReasoningItem>();
+  const invalid = new AliceModelError({ reason: "protocolError" });
+
+  // Item and frame decoding share the request's tracing boundary.
+  const appendArguments = Effect.fnUntraced(function* (
+    index: number,
+    call: PendingCall,
+    args: string,
+    final: boolean,
+  ) {
+    if (utf8.encode(args).byteLength > MAX_ARGUMENT_BYTES) {
+      return yield* new AliceModelError({ reason: "invalidToolCallArguments", toolIndex: index });
+    }
+    if (
+      (call.finalized && (!final || args !== call.arguments)) ||
+      (final && !args.startsWith(call.arguments))
+    )
+      return yield* invalid;
+    const delta = args.slice(call.arguments.length);
+    call.arguments = args;
+    call.finalized = final;
+    return delta;
+  });
+
+  const toolDelta = (
+    index: number,
+    call: PendingCall,
+    argumentsDelta: string,
+  ): AliceModelStreamEvent => ({
+    type: "toolCallDelta",
+    index,
+    toolCallId: call.toolCallId,
+    toolName: call.toolName,
+    argumentsDelta,
+  });
+
+  const readItem = Effect.fnUntraced(function* (
+    index: number,
+    item: unknown,
+    added: boolean,
+    events: AliceModelStreamEvent[],
+  ) {
+    const type = decodeType(item);
+    if (Result.isFailure(type)) return yield* invalid;
+    if (type.success.type === "reasoning" && !added) {
+      const decoded = decodeReasoning({ index, item });
+      if (Result.isSuccess(decoded)) reasoning.set(index, decoded.success);
+      return;
+    }
+    if (type.success.type !== "function_call") return;
+
+    const decoded = decodeCall(item);
+    if (Result.isFailure(decoded)) return yield* invalid;
+    const { id, call_id: toolCallId, name: toolName, arguments: args } = decoded.success;
+    let call = calls.get(index);
+    if (call === undefined) {
+      if (
+        calls.size >= MAX_TOOL_CALLS ||
+        [...calls.values()].some(
+          (existing) => existing.id === id || existing.toolCallId === toolCallId,
+        )
+      )
+        return yield* invalid;
+      call = { id, toolCallId, toolName, arguments: "", finalized: false };
+      calls.set(index, call);
+      const delta = yield* appendArguments(index, call, args, !added);
+      events.push(toolDelta(index, call, delta));
+    } else {
+      if (added || id !== call.id || toolCallId !== call.toolCallId || toolName !== call.toolName) {
+        return yield* invalid;
+      }
+      const delta = yield* appendArguments(index, call, args, true);
+      if (delta !== "") events.push(toolDelta(index, call, delta));
+    }
+  });
+
+  const readFrame = Effect.fnUntraced(function* (frame: Sse.Event) {
+    if (utf8.encode(frame.data).byteLength > MAX_FRAME_BYTES) return yield* invalid;
+    const decoded = decodeEvent(frame.data);
+    if (Result.isFailure(decoded)) return yield* invalid;
+    const event = decoded.success;
+    const type = event.type ?? frame.event;
+    if (type === "error" || frame.event === "error") {
+      return yield* new AliceModelError({ reason: errorReason(event.code) });
+    }
+
+    const response = event.response === undefined ? undefined : decodeResponse(event.response);
+    const result = response?._tag === "Success" ? response.success : undefined;
+    const events: AliceModelStreamEvent[] = [];
+    const start = () => {
+      if (started) return;
+      started = true;
+      events.push({
+        type: "responseStarted",
+        model: result?.model ?? requestedModel,
+        ...(result?.id === undefined ? {} : { responseId: result.id }),
+      });
+    };
+
+    switch (type) {
+      case "response.created":
+        if (!result) return yield* invalid;
+        start();
+        break;
+      case "response.output_text.delta":
+      case "response.refusal.delta":
+        if (typeof event.delta !== "string") return yield* invalid;
+        start();
+        if (event.delta !== "") events.push({ type: "textDelta", text: event.delta });
+        break;
+      case "response.output_item.added":
+      case "response.output_item.done":
+        if (!isIndex(event.output_index)) return yield* invalid;
+        start();
+        yield* readItem(
+          event.output_index,
+          event.item,
+          type === "response.output_item.added",
+          events,
+        );
+        break;
+      case "response.function_call_arguments.delta":
+      case "response.function_call_arguments.done": {
+        if (!isIndex(event.output_index)) return yield* invalid;
+        const call = calls.get(event.output_index);
+        if (!call || call.id !== event.item_id) return yield* invalid;
+        const final = type === "response.function_call_arguments.done";
+        const value = final ? event.arguments : event.delta;
+        if (typeof value !== "string") return yield* invalid;
+        const delta = yield* appendArguments(
+          event.output_index,
+          call,
+          final ? value : call.arguments + value,
+          final,
+        );
+        if (delta !== "") events.push(toolDelta(event.output_index, call, delta));
+        break;
+      }
+      case "response.failed":
+        return yield* new AliceModelError({ reason: errorReason(result?.error?.code) });
+      case "response.incomplete":
+      case "response.completed": {
+        if (!result) return yield* invalid;
+        const truncated = type === "response.incomplete";
+        if (truncated && result.incomplete_details?.reason !== "max_output_tokens") {
+          return yield* invalid;
+        }
+        start();
+        if (!truncated) {
+          for (const [index, item] of (result.output ?? []).entries()) {
+            yield* readItem(index, item, false, events);
+          }
+          for (const [index, call] of [...calls].sort(([a], [b]) => a - b)) {
+            const args = decodeArguments(call.arguments);
+            if (!call.finalized || Result.isFailure(args)) {
+              return yield* new AliceModelError({
+                reason: "invalidToolCallArguments",
+                toolIndex: index,
+              });
+            }
+            events.push({
+              type: "toolCallCompleted",
+              index,
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
+              arguments: args.success,
+            });
+          }
+        }
+        const items = [...reasoning.values()].sort((a, b) => a.index - b.index);
+        completed = true;
+        events.push({
+          type: "completed",
+          finishReason: truncated ? "length" : calls.size > 0 ? "tool_calls" : "stop",
+          ...(result.usage == null
+            ? {}
+            : {
+                usage: {
+                  inputTokens: result.usage.input_tokens,
+                  outputTokens: result.usage.output_tokens,
+                  totalTokens: result.usage.total_tokens,
+                },
+              }),
+          ...(truncated || items.length === 0 ? {} : { reasoning: items }),
+        });
+        break;
+      }
+    }
+    return events;
+  });
+
+  return readSse(response, MAX_FRAME_BYTES).pipe(
+    Stream.mapEffect(readFrame),
+    Stream.takeUntil(() => completed),
+    Stream.flattenIterable,
+    Stream.concat(
+      Stream.fromEffect(
+        Effect.suspend(() =>
+          completed ? Effect.void : Effect.fail(new AliceModelError({ reason: "prematureEof" })),
+        ),
+      ).pipe(Stream.drain),
+    ),
+  );
+}
+
+function toInput(messages: ReadonlyArray<AliceModelMessage>) {
+  const instructions: string[] = [];
+  const input: Array<object> = [];
+  for (const message of messages) {
+    switch (message.role) {
+      case "system":
+        instructions.push(message.content);
+        break;
+      case "user":
+        input.push(message);
+        break;
+      case "assistant": {
+        if (message.content) input.push({ role: message.role, content: message.content });
+        const items = [
+          ...(message.reasoning ?? []),
+          ...(message.toolCalls ?? []).map((call) => ({
+            index: call.index,
+            item: {
+              type: "function_call",
+              call_id: call.toolCallId,
+              name: call.toolName,
+              arguments: JSON.stringify(call.arguments),
+            },
+          })),
+        ].sort((a, b) => a.index - b.index);
+        input.push(...items.map(({ item }) => item));
+        break;
+      }
+      case "tool":
+        input.push({
+          type: "function_call_output",
+          call_id: message.toolCallId,
+          output: message.content,
+        });
+        break;
+    }
+  }
+  return {
+    input,
+    ...(instructions.length === 0 ? {} : { instructions: instructions.join("\n\n") }),
+  };
+}
+
+export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
+  connection: {
+    readonly baseUrl: string;
+    readonly apiKey: string;
+    readonly reasoningEffort?: AliceReasoningEffort | undefined;
+  },
+  input: AliceModelRequest,
+  signal?: AbortSignal,
+) {
+  const request = HttpClientRequest.post(
+    `${connection.baseUrl.replace(/\/+$/, "")}/responses`,
+  ).pipe(
+    HttpClientRequest.bodyJsonUnsafe({
+      model: input.selection.model,
+      ...toInput(input.messages),
+      stream: true,
+      store: false,
+      include: ["reasoning.encrypted_content"],
+      ...(input.tools?.length
+        ? { tools: input.tools.map((tool) => ({ type: "function", ...tool, strict: false })) }
+        : {}),
+      ...(input.maxTokens === undefined ? {} : { max_output_tokens: input.maxTokens }),
+      ...(connection.reasoningEffort === undefined
+        ? {}
+        : {
+            reasoning: { effort: connection.reasoningEffort },
+          }),
+    }),
+  );
+  const response = yield* openModelStream(request, connection.apiKey, signal);
+  return readEvents(response, input.selection.model);
+});

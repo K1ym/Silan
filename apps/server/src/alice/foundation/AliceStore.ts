@@ -80,22 +80,13 @@ import {
   type AliceCheckpoint,
   type AliceContextTurn,
   type AliceMaterial,
-  type AliceModelBinding,
   type AliceRunScope,
 } from "./AliceRunStore.ts";
 
 type PrepareRun = (
-  message: UserMessage,
   request: AliceRunRequest,
   references: ReadonlyArray<AliceMaterial>,
-) => Effect.Effect<
-  {
-    readonly binding: AliceModelBinding;
-    readonly materials: ReadonlyArray<AliceMaterial>;
-    readonly fitsInput: (conversation: AliceConversation) => boolean;
-  },
-  AliceRunRequestError
->;
+) => Effect.Effect<ReadonlyArray<AliceMaterial>, AliceRunRequestError>;
 
 const principalId = AlicePrincipalId.make("local-owner");
 const ownerScope = AliceScopeId.make("personal:local-owner");
@@ -500,7 +491,7 @@ const make = Effect.gen(function* () {
       references.push(found.material);
     }
     return {
-      ...(yield* prepareRun(message, request.value, references)),
+      materials: yield* prepareRun(request.value, references),
       referenceEpoch: references.length > 0 ? epoch : undefined,
     };
   });
@@ -509,26 +500,16 @@ const make = Effect.gen(function* () {
     owner: AliceOwner,
     caller: AliceCaller,
     message: AliceConversationMessage,
-    conversation: AliceConversation,
     prepared: Effect.Success<ReturnType<typeof prepare>>,
   ) {
     if (!prepared) return {};
-    if (!prepared.fitsInput(conversation)) {
-      return yield* new AliceRunRequestError({ reason: "oversizedInput" });
-    }
     if (!caller) return yield* new AliceAccessDeniedError({});
     yield* resolveRunOwner(caller.sessionId);
     const epoch = yield* readEpoch(owner);
     if (prepared.referenceEpoch !== undefined && prepared.referenceEpoch !== epoch) {
       return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
     }
-    const id = yield* runs.insert(
-      message,
-      caller.sessionId,
-      epoch,
-      prepared.binding,
-      prepared.materials,
-    );
+    const id = yield* runs.insert(message, caller.sessionId, epoch, prepared.materials);
     yield* outbox.enqueue("foreground", id, id);
     return { runId: id };
   });
@@ -931,7 +912,7 @@ const make = Effect.gen(function* () {
             return {
               conversation,
               message,
-              ...(yield* queueRun(owner, caller, message, conversation, yield* prepared)),
+              ...(yield* queueRun(owner, caller, message, yield* prepared)),
             };
           }),
       );
@@ -1028,7 +1009,7 @@ const make = Effect.gen(function* () {
             return {
               conversation,
               message,
-              ...(yield* queueRun(owner, caller, message, conversation, yield* prepared)),
+              ...(yield* queueRun(owner, caller, message, yield* prepared)),
             };
           }),
       );

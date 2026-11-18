@@ -52,6 +52,7 @@ import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -82,7 +83,9 @@ import { compileAliceContext, planAliceSummary } from "../context/AliceContext.t
 import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
-import { AliceModelDriver } from "../model/AliceModelDriver.ts";
+import * as AliceModel from "../model/AliceModelDriver.ts";
+import { AliceModelDriver, type AliceModelBinding } from "../model/AliceModelDriver.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { AliceRuntime } from "./AliceRuntime.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
 import * as Alice from "../layer.ts";
@@ -124,27 +127,27 @@ const appendInput = {
 
 const binding = {
   selection: { instanceId: ProviderInstanceId.make("alice-test"), model: "test-model" },
-  endpointDigest: "test-endpoint",
 };
 const started: AliceModelStreamEvent = { type: "responseStarted", model: binding.selection.model };
 const completed: AliceModelStreamEvent = { type: "completed", finishReason: "stop" };
 const reply = (text: string) =>
   Stream.fromIterable<AliceModelStreamEvent>([started, { type: "textDelta", text }, completed]);
 const makeAliceLayer = (
-  stream: AliceModelDriver["Service"]["stream"],
+  stream: AliceModelBinding["stream"],
   configured = true,
   contextWindowTokens?: number,
+  model = binding.selection.model,
 ) =>
   Alice.layerServices.pipe(
     Layer.provide(
       Layer.succeed(AliceModelDriver, {
         binding: configured
           ? Effect.succeed({
-              ...binding,
+              selection: { ...binding.selection, model },
+              stream,
               ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
             })
           : Effect.fail(new AliceModelError({ reason: "unconfigured" })),
-        stream,
       }),
     ),
     Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
@@ -542,7 +545,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 108);
+      assert.equal(BUILD_MIGRATION_HEAD, 109);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -671,8 +674,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 108,
-        name: "AliceLiveText",
+        id: 109,
+        name: "AliceRunModelBinding",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -824,6 +827,176 @@ it.effect("runs another conversation while the oldest conversation is still stre
       ]);
       assert.equal((yield* runs.get(queued.runId))?.status, "completed");
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  }),
+);
+
+it.effect("keeps the running model for tool rounds and resolves queued work when claimed", () =>
+  Effect.gen(function* () {
+    const streaming = yield* Deferred.make<void>();
+    const firstBody = Promise.withResolvers<ReadableStreamDefaultController<string>>();
+    const requests: Array<{ url: string; model: string; key: string | null }> = [];
+    const cipher = {
+      type: "reasoning",
+      id: "rs-attempt",
+      summary: [],
+      encrypted_content: "fixture-cipher",
+    };
+    const responsesInputs: unknown[] = [];
+    const instanceId = ProviderInstanceId.make("alice-binding-fixture");
+    const oldEndpoint = { baseUrl: "https://old.fixture/v1", model: "old", apiKey: "old-key" };
+    const newEndpoint = { baseUrl: "https://new.fixture/v1", model: "new", apiKey: "new-key" };
+    const config = ({ baseUrl, apiKey }: typeof oldEndpoint) =>
+      ({ kind: "openaiCompatible", enabled: true, baseUrl, apiKey }) as const;
+    const settingsLayer = ServerSettings.layerTest({
+      textGenerationModelSelection: { instanceId, model: oldEndpoint.model },
+      textGenerators: { [instanceId]: config(oldEndpoint) },
+    });
+    const frame = (delta: object, finish_reason: string | null = null) =>
+      "data: " + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + "\n\n";
+    const upstream: typeof fetch = async (url, init) => {
+      const payload = JSON.parse(String(init?.body));
+      const { model } = payload;
+      requests.push({
+        url: String(url),
+        model,
+        key: new Headers(init?.headers).get("authorization"),
+      });
+      if (String(url).endsWith("/responses")) {
+        assert.equal(payload.max_output_tokens, 4096);
+        responsesInputs.push(payload.input);
+        const event = (type: string, properties: object) =>
+          "data: " + JSON.stringify({ type, ...properties }) + "\n\n";
+        const output =
+          responsesInputs.length === 1
+            ? [
+                cipher,
+                {
+                  type: "function_call",
+                  id: "fn-attempt",
+                  call_id: "call-attempt",
+                  name: "inspectMaterial",
+                  arguments: "{}",
+                },
+              ]
+            : [];
+        return new Response(
+          (output.length > 0 ? "" : event("response.output_text.delta", { delta: model })) +
+            event("response.completed", { response: { output } }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      const body = new ReadableStream<string>({
+        start(controller) {
+          if (requests.length === 1) {
+            controller.enqueue(frame({ content: "Before the tool. " }));
+            firstBody.resolve(controller);
+            return;
+          }
+          controller.enqueue(frame({ content: model }, "stop"));
+          controller.close();
+        },
+      });
+      return new Response(body.pipeThrough(new TextEncoderStream()), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    };
+    const live = Alice.layerServices.pipe(
+      Layer.provide(AliceModel.layer),
+      Layer.provideMerge(settingsLayer),
+      Layer.provide([
+        identity,
+        NodeCrypto.layer,
+        NodeServices.layer,
+        SqlitePersistence.layerMemory,
+      ]),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const runs = yield* AliceRunStore;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* registerOwner();
+      yield* service.createConversation(owner, createInput);
+      const first = yield* service.appendUserMessage(owner, generatingInput);
+      const second = yield* service.createConversation(owner, {
+        commandId: CommandId.make("queue before settings change"),
+        initialMessage: { content: "Queued", runRequest: { materials: [] } },
+      });
+      assert.ok(first.runId);
+      assert.ok(second.runId);
+      const firstRun = first.runId;
+      const observer = yield* service
+        .subscribeRuns(owner, {
+          conversationId: first.conversation.id,
+          afterSequence: 0,
+        })
+        .pipe(
+          Stream.filter((event) => event.type === "textDelta"),
+          Stream.take(1),
+          Stream.runForEach(() => Deferred.succeed(streaming, undefined)),
+          Effect.forkScoped,
+        );
+      const worker = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
+      yield* Deferred.await(streaming);
+      yield* Fiber.join(observer);
+      assert.equal((yield* runs.get(second.runId))?.status, "queued");
+
+      yield* settings.updateSettings({
+        textGenerationModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "provider-only",
+        },
+        aliceModel: {
+          ...newEndpoint,
+          protocol: "responses",
+          contextWindowTokens: 16_384,
+          maxOutputTokens: 6_144,
+        },
+      });
+      const body = yield* Effect.promise(() => firstBody.promise);
+      body.enqueue(
+        frame(
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call-inspect",
+                function: { name: "inspectMaterial", arguments: "{}" },
+              },
+            ],
+          },
+          "tool_calls",
+        ),
+      );
+      body.close();
+      assert.isTrue(yield* Fiber.join(worker));
+      assert.isTrue(yield* runtime.executeOne("foreground"));
+      assert.include(yield* runs.get(firstRun), { status: "completed", failure: null });
+      assert.include(yield* runs.get(second.runId), { status: "completed", failure: null });
+      const followup = yield* service.appendUserMessage(owner, {
+        commandId: CommandId.make("next responses turn"),
+        conversationId: second.conversation.id,
+        expectedRevision: second.conversation.revision,
+        content: "Next turn",
+        runRequest: { materials: [] },
+      });
+      assert.ok(followup.runId);
+      assert.isTrue(yield* runtime.executeOne("foreground"));
+      assert.include(yield* runs.get(followup.runId), { status: "completed", failure: null });
+      assert.deepEqual(
+        requests,
+        [oldEndpoint, oldEndpoint, newEndpoint, newEndpoint, newEndpoint].map(
+          ({ baseUrl, model, apiKey }, index) => ({
+            url: baseUrl + (index < 2 ? "/chat/completions" : "/responses"),
+            model,
+            key: "Bearer " + apiKey,
+          }),
+        ),
+      );
+      assert.notInclude(JSON.stringify(responsesInputs[0]), cipher.encrypted_content);
+      assert.include(JSON.stringify(responsesInputs[1]), cipher.encrypted_content);
+      assert.notInclude(JSON.stringify(responsesInputs[2]), cipher.encrypted_content);
+    }).pipe(Effect.provide(live), Effect.provideService(FetchHttpClient.Fetch, upstream));
   }),
 );
 
@@ -1188,8 +1361,7 @@ it.effect.each(["text", "title"] as const)(
     Effect.gen(function* () {
       const savedPartial = yield* Deferred.make<AbortSignal>();
       const aborted = yield* Deferred.make<void>();
-      const driver = makeAliceLayer((_request, options) => {
-        const signal = options?.signal;
+      const driver = makeAliceLayer((_request, signal) => {
         assert.ok(signal);
         signal.addEventListener("abort", () => Deferred.doneUnsafe(aborted, Effect.void), {
           once: true,
@@ -1485,11 +1657,16 @@ it.effect(
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alice-runs-reopen-" });
       const db = path.join(directory, "alice.sqlite");
       const requests: AliceModelRequest[] = [];
-      const storage = () =>
-        makeAliceLayer((request) => {
-          requests.push(request);
-          return reply("Done");
-        }).pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
+      const storage = (model: string) =>
+        makeAliceLayer(
+          (request) => {
+            requests.push(request);
+            return reply("Done");
+          },
+          true,
+          undefined,
+          model,
+        ).pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
       const { job, queued } = yield* Effect.gen(function* () {
         const service = yield* AliceService.AliceService;
         const outbox = yield* AliceOutbox;
@@ -1516,7 +1693,7 @@ it.effect(
           }),
         );
         return { job, queued };
-      }).pipe(Effect.provide(storage()));
+      }).pipe(Effect.provide(storage("before-restart")));
 
       yield* Effect.gen(function* () {
         const service = yield* AliceService.AliceService;
@@ -1548,6 +1725,7 @@ it.effect(
         yield* runtime.drain("foreground");
         assert.include(yield* runs.get(queuedRunId), { status: "completed", text: "Done" });
         assert.lengthOf(requests, 1);
+        assert.equal(requests[0]?.selection.model, "after-restart");
         const reset = yield* service
           .subscribeRuns(otherOwner, {
             conversationId: createInput.conversationId,
@@ -1590,6 +1768,7 @@ it.effect(
         const run = yield* runs.get(continuation.runId);
         assert.equal(run?.status, "completed");
         assert.equal(run?.text, "Kept partial textDone");
+        assert.equal(requests[1]?.selection.model, "after-restart");
         const messages = requests[1]?.messages ?? [];
         assert.deepEqual(messages.slice(-2), [
           { role: "user", content: generatingInput.content },
@@ -1598,7 +1777,7 @@ it.effect(
         assert.include(messages[1]?.content, "plan.md");
         assert.include(messages[1]?.content, '"continuingPartialReply":true');
         assert.isFalse(yield* runtime.executeOne("foreground"));
-      }).pipe(Effect.provide(storage()));
+      }).pipe(Effect.provide(storage("after-restart")));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 

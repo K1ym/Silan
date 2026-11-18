@@ -442,6 +442,7 @@ import {
   DatabaseReclaimError,
   DatabaseStorageStatus,
   ServerSettings,
+  AliceModelSettingsWrite,
   ServerSettingsError,
   ClientServerSettingsPatch,
   ListTextGeneratorModelsInput,
@@ -606,6 +607,7 @@ export const WS_METHODS = {
   peerLinksAnswerRequest: "peerLinks.answerRequest",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
+  serverUpdateAliceModelSettings: "server.updateAliceModelSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
@@ -973,6 +975,12 @@ const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
     patch: ClientServerSettingsPatch,
     providerInstanceMutation: Schema.optionalKey(ProviderInstanceMutation),
   }),
+  success: ServerSettings,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsServerUpdateAliceModelSettingsRpc = Rpc.make(WS_METHODS.serverUpdateAliceModelSettings, {
+  payload: Schema.Struct({ model: Schema.NullOr(AliceModelSettingsWrite) }),
   success: ServerSettings,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
@@ -2500,6 +2508,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
+  WsServerUpdateAliceModelSettingsRpc,
   WsPeerLinksListRpc,
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,

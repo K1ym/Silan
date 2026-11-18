@@ -1434,6 +1434,53 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   );
 
   it.effect(
+    "persists Alice model keys separately and retains, clears, and removes them explicitly",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const { settingsPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const store = yield* ServerSecretStore.ServerSecretStore;
+        const config = {
+          protocol: "responses",
+          baseUrl: "https://alice.example.test/v1",
+          model: "alice",
+          reasoningEffort: "low",
+        } as const;
+        const secretName = "alice-model-api-key";
+        const saved = yield* service.updateSettings({
+          aliceModel: { ...config, apiKey: "fixture-alice-key" },
+        });
+        assert.equal(saved.aliceModel?.apiKey, "fixture-alice-key");
+        assert.equal(
+          ServerSettingsModule.redactServerSettingsForClient(saved, { secretReferences: true })
+            .aliceModel?.apiKey,
+          SECRET_REDACTED,
+        );
+        const disk = yield* fs.readFileString(settingsPath);
+        assert.notInclude(disk, "fixture-alice-key");
+        assert.isTrue(Option.isSome(yield* store.get(secretName)));
+        const { reasoningEffort: _removed, ...withoutReasoning } = config;
+        const edited = yield* service.updateSettings({
+          aliceModel: { ...withoutReasoning, protocol: "chatCompletions" },
+        });
+        assert.equal(edited.aliceModel?.apiKey, "fixture-alice-key");
+        assert.isUndefined(edited.aliceModel?.reasoningEffort);
+        const cleared = yield* service.updateSettings({ aliceModel: { ...config, apiKey: null } });
+        assert.equal(cleared.aliceModel?.apiKey, "");
+        assert.isTrue(Option.isNone(yield* store.get(secretName)));
+        yield* service.updateSettings({ aliceModel: { ...config, apiKey: "replacement" } });
+        const reset = yield* service.updateSettings({ aliceModel: null });
+        assert.isNull(reset.aliceModel);
+        assert.isTrue(Option.isNone(yield* store.get(secretName)));
+        assert.equal(
+          reset.textGenerationModelSelection.model,
+          saved.textGenerationModelSelection.model,
+        );
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect(
     "uses the same secret lifecycle for provider config, environment, host tokens, and quota keys",
     () =>
       Effect.gen(function* () {
