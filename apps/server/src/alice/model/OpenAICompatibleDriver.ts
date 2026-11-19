@@ -1,4 +1,5 @@
 import { NonNegativeInt, TrimmedNonEmptyString } from "@t3tools/contracts";
+import type { AliceReasoningEffort } from "@t3tools/contracts";
 import {
   AliceModelError,
   type AliceModelMessage,
@@ -14,7 +15,15 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { openModelStream, providerErrorMessage, readSse, reportedCost } from "./OpenAIStream.ts";
+import {
+  ALICE_FIRST_OUTPUT_TIMEOUT_MS,
+  type FirstOutputWindow,
+  firstOutputBound,
+  openModelStream,
+  providerErrorMessage,
+  readSse,
+  reportedCost,
+} from "./OpenAIStream.ts";
 
 const MAX_FRAME_BYTES = 32_768;
 const MAX_ARGUMENT_BYTES = 2_048;
@@ -92,6 +101,7 @@ const readEvents = (
   response: HttpClientResponse.HttpClientResponse,
   requestedModel: string,
   apiKey: string,
+  firstOutput: FirstOutputWindow,
 ) => {
   let started = false;
   let done = false;
@@ -227,11 +237,12 @@ const readEvents = (
     return events;
   });
 
-  return readSse(response, MAX_FRAME_BYTES).pipe(
+  return readSse(response, MAX_FRAME_BYTES, firstOutput).pipe(
     Stream.takeUntil((frame) => frame.data === "[DONE]"),
     Stream.mapEffect(readFrame),
     Stream.concat(Stream.fromEffect(finish)),
     Stream.flattenIterable,
+    firstOutputBound(firstOutput),
     Stream.mapError((error) => new AliceModelError({ ...error, status: response.status })),
   );
 };
@@ -262,10 +273,16 @@ const toChatMessage = (message: AliceModelMessage) => {
 };
 
 export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
-  connection: { readonly baseUrl: string; readonly apiKey: string },
+  connection: {
+    readonly baseUrl: string;
+    readonly apiKey: string;
+    readonly reasoningEffort?: AliceReasoningEffort | undefined;
+    readonly firstOutputTimeoutMs?: number | undefined;
+  },
   input: AliceModelRequest,
   signal?: AbortSignal,
 ) {
+  const effort = input.reasoningEffort ?? connection.reasoningEffort;
   const request = HttpClientRequest.post(
     `${connection.baseUrl.replace(/\/+$/, "")}/chat/completions`,
   ).pipe(
@@ -279,9 +296,15 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
         : {}),
       ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
       ...(input.maxTokens === undefined ? {} : { max_tokens: input.maxTokens }),
+      ...(effort === undefined ? {} : { reasoning_effort: effort }),
     }),
   );
 
-  const response = yield* openModelStream(request, connection.apiKey, signal);
-  return readEvents(response, input.selection.model, connection.apiKey);
+  const { response, firstOutput } = yield* openModelStream(
+    request,
+    connection.apiKey,
+    signal,
+    input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? ALICE_FIRST_OUTPUT_TIMEOUT_MS,
+  );
+  return readEvents(response, input.selection.model, connection.apiKey, firstOutput);
 });

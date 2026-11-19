@@ -83,6 +83,7 @@ const decodeCassette = Schema.decodeEffect(
       selection: Schema.Struct({ instanceId: Schema.String, model: Schema.String }),
       contextWindowTokens: Schema.optionalKey(Schema.Number),
       maxOutputTokens: Schema.optionalKey(Schema.Number),
+      firstOutputTimeoutMs: Schema.optionalKey(Schema.Number),
     }),
   ),
 );
@@ -171,6 +172,9 @@ await Effect.runPromise(
           ? {}
           : { contextWindowTokens: meta.contextWindowTokens }),
         ...(meta.maxOutputTokens === undefined ? {} : { maxOutputTokens: meta.maxOutputTokens }),
+        ...(meta.firstOutputTimeoutMs === undefined
+          ? {}
+          : { firstOutputTimeoutMs: meta.firstOutputTimeoutMs }),
       };
       recordedResults = yield* fs
         .readFileString(path.join(replayDir, "results.json"))
@@ -188,7 +192,15 @@ await Effect.runPromise(
         : AliceModelDriver.layer.pipe(
             Layer.provide(
               ServerSettings.layerTest({
-                aliceModel: { protocol, baseUrl: baseUrl!, model: model!, apiKey: apiKey! },
+                aliceModel: {
+                  protocol,
+                  baseUrl: baseUrl!,
+                  model: model!,
+                  apiKey: apiKey!,
+                  // Thinking models can sit silent for minutes before the first
+                  // SSE event; the eval pins a wider first-output window.
+                  firstOutputTimeoutSeconds: 600,
+                },
               }),
             ),
           );
@@ -281,6 +293,9 @@ await Effect.runPromise(
             ...(cassette.meta.maxOutputTokens === undefined
               ? {}
               : { maxOutputTokens: cassette.meta.maxOutputTokens }),
+            ...(cassette.meta.firstOutputTimeoutMs === undefined
+              ? {}
+              : { firstOutputTimeoutMs: cassette.meta.firstOutputTimeoutMs }),
           };
         }
         if (cassette !== undefined && replayDir !== undefined) {

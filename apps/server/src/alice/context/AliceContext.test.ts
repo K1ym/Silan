@@ -10,10 +10,12 @@ import { expect, it } from "vite-plus/test";
 
 import {
   aliceBaseBudget,
+  aliceOutputBudget,
   compileAliceContext,
   estimateAliceExchange,
   estimateAliceInput,
   planAliceSummary,
+  UNCOMPACTED_TURN_LIMIT,
 } from "./AliceContext.ts";
 
 it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current exchange", () => {
@@ -55,18 +57,21 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     policyEvidence?.anchors(
       '{"anchors":[{"kind":"decision","text":"Use bullets","messageIds":["1"]}]}',
     ),
-  ).toEqual([]);
+  ).toEqual({ anchors: [] });
 
-  const anchors = summary?.anchors(
+  const decoded = summary?.anchors(
     '{"anchors":[{"kind":"decision","text":"Use the main hall","messageIds":["1"]}]}',
   );
-  expect(anchors).toEqual([
-    {
-      kind: "decision",
-      text: "Use the main hall",
-      sources: [{ messageId: older.messageId, revision: 1 }],
-    },
-  ]);
+  expect(decoded).toEqual({
+    anchors: [
+      {
+        kind: "decision",
+        text: "Use the main hall",
+        sources: [{ messageId: older.messageId, revision: 1 }],
+      },
+    ],
+  });
+  const anchors = decoded && "anchors" in decoded ? decoded.anchors : undefined;
   const exchange = [
     {
       role: "assistant",
@@ -192,16 +197,21 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
   };
   const plan = planAliceSummary(checkpoint, [correction]);
   expect(plan?.messages[1]?.content).toContain(correction.input);
-  const anchors = plan?.anchors(
+  const decoded = plan?.anchors(
     '{"anchors":[{"kind":"correction","text":"Meet in the east hall","messageIds":["correction"]}]}',
   );
-  expect(anchors?.map(({ text }) => text)).toEqual([
-    "Meet in the east hall",
-    "Meet in the west hall",
-  ]);
-  expect(anchors?.[0]?.sources).toEqual([{ messageId: currentId, revision: 3 }]);
-  expect(plan?.anchors("malformed")).toBeUndefined();
-  expect(plan?.anchors('{"anchors":[]}')).toBeUndefined();
+  expect(decoded).toMatchObject({
+    anchors: [
+      {
+        kind: "correction",
+        text: "Meet in the east hall",
+        sources: [{ messageId: currentId, revision: 3 }],
+      },
+      { kind: "decision", text: "Meet in the west hall" },
+    ],
+  });
+  expect(plan?.anchors("malformed")).toEqual({ reason: "invalidOutput" });
+  expect(plan?.anchors('{"anchors":[]}')).toEqual({ reason: "noAnchors" });
   const oversized = { ...correction, input: "中".repeat(4_000) + correction.input };
   expect(planAliceSummary(checkpoint, [oversized], 2_200)).toBeUndefined();
   const context = compileAliceContext({
@@ -255,4 +265,72 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
   const afterOversized = planAliceSummary(checkpoint, [oversized, followUpCorrection], 2_200);
   expect(afterOversized?.through).toBe(2);
   expect(afterOversized?.messages[1]?.content).toContain("Correction: meet in the east hall.");
+});
+
+it("accepts a single Markdown fence around the summary JSON and rejects other wrappers", () => {
+  const turn = {
+    messageId: AliceMessageId.make("fenced"),
+    revision: 1,
+    ordinal: 1,
+    input: "decision input",
+    text: "reply",
+  };
+  const plan = planAliceSummary(undefined, [turn]);
+  const body = '{"anchors":[{"kind":"decision","text":"Meet in Birch","messageIds":["fenced"]}]}';
+  for (const fenced of [
+    `\`\`\`json\n${body}\n\`\`\``,
+    `  \`\`\`\n${body}\n\`\`\`  `,
+    `\`\`\`json\n\n${body}\n\n\`\`\``,
+  ]) {
+    expect(plan?.anchors(fenced)).toEqual({
+      anchors: [
+        {
+          kind: "decision",
+          text: "Meet in Birch",
+          sources: [{ messageId: turn.messageId, revision: 1 }],
+        },
+      ],
+    });
+  }
+  expect(plan?.anchors(`\`\`\`json\n${body}\n\`\`\`\nextra`)).toEqual({
+    reason: "invalidOutput",
+  });
+  expect(plan?.anchors(`\`\`\`\`\`\`json\n${body}\n\`\`\`\`\`\``)).toEqual({
+    reason: "invalidOutput",
+  });
+  expect(plan?.anchors(`\`\`\`json\n${body}`)).toEqual({ reason: "invalidOutput" });
+});
+
+it("fills the raw recent window up to the context budget when there is no checkpoint", () => {
+  const window = 16_000;
+  // Newest turn first, as returned by AliceStore.recentContextTurns.
+  const recent = Array.from({ length: 60 }, (_, index) => {
+    const ordinal = 60 - index;
+    return {
+      messageId: AliceMessageId.make(`turn-${ordinal}`),
+      revision: 1,
+      ordinal,
+      input: `question ${ordinal} ${"x".repeat(300)}`,
+      text: `answer ${ordinal} ${"y".repeat(300)}`,
+    };
+  });
+  const context = compileAliceContext({
+    input: "What did we settle on?",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent,
+    recentLimit: UNCOMPACTED_TURN_LIMIT,
+    exchange: [],
+    window,
+  });
+  const kept = context?.messages.filter(
+    (message) => message.role === "user" && message.content?.startsWith("question "),
+  );
+  // More than the compacted-tail limit of 32 turns stays raw, the newest turn
+  // survives, the oldest falls off, and the whole history stays under B.
+  expect(kept?.length).toBeGreaterThan(32);
+  expect(kept?.at(-1)?.content).toContain("question 60");
+  expect(kept?.some((message) => message.content?.startsWith("question 1 "))).toBe(false);
+  expect(context?.estimatedInput).toBeLessThanOrEqual(window - aliceOutputBudget(window));
 });

@@ -1,7 +1,9 @@
 import { AliceInferenceCategory, AliceWorkingRuleKey, AliceWorkingRuleValue } from "./inference.ts";
+import { AliceReasoningEffort } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
   AuthDiagnosticsReadScope,
@@ -174,13 +176,28 @@ export const AliceRunStatus = Schema.Literals([
 ]);
 export type AliceRunStatus = typeof AliceRunStatus.Type;
 
-export const AliceRunFailure = Schema.Literals([
+const ALICE_RUN_FAILURES = [
   "modelUnavailable",
   "modelFailed",
+  "modelTimeout",
   "budgetExceeded",
   "invalidResponse",
   "accessChanged",
-]);
+] as const;
+const runFailureSet: ReadonlySet<string> = new Set(ALICE_RUN_FAILURES);
+// Writers only ever produce the literals above, so encoding stays strict.
+// Older clients hitting a failure literal from a newer server degrade it to
+// modelFailed instead of failing the whole run page or stream decode.
+export const AliceRunFailure = Schema.String.pipe(
+  Schema.decodeTo(
+    Schema.Literals(ALICE_RUN_FAILURES),
+    SchemaTransformation.transform<(typeof ALICE_RUN_FAILURES)[number], string>({
+      decode: (value) =>
+        runFailureSet.has(value) ? (value as (typeof ALICE_RUN_FAILURES)[number]) : "modelFailed",
+      encode: (value) => value,
+    }),
+  ),
+);
 export type AliceRunFailure = typeof AliceRunFailure.Type;
 
 export const ALICE_PLAN_MAX_STEPS = 8;
@@ -220,6 +237,11 @@ export const AliceRunUsage = Schema.Struct({
   costUsd: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
   durationMs: NonNegativeInt,
   firstTokenMs: Schema.optionalKey(NonNegativeInt),
+  /**
+   * The derived wall-clock budget the run was executed under
+   * (min(20min, max(5min, 2 x first-output timeout + reply reserve))).
+   */
+  wallClockBudgetMs: Schema.optionalKey(NonNegativeInt),
 });
 export type AliceRunUsage = typeof AliceRunUsage.Type;
 
@@ -288,6 +310,42 @@ export const AliceRunSummary = Schema.Struct({
   usage: Schema.optionalKey(AliceRunUsage),
 });
 export type AliceRunSummary = typeof AliceRunSummary.Type;
+
+/** Run failures that are safe to retry without losing uncommitted work. */
+export const ALICE_RETRYABLE_FAILURES = [
+  "modelFailed",
+  "modelUnavailable",
+  "modelTimeout",
+  "invalidResponse",
+] as const satisfies ReadonlyArray<AliceRunFailure>;
+
+/**
+ * Activity kinds a failed run may carry and still be safe to retry. The
+ * server additionally stores internal kinds (e.g. `usage`) that clients never
+ * see; it whitelists those in its own check.
+ */
+export const ALICE_RETRY_SAFE_ACTIVITY_KINDS = [
+  "inspection",
+  "tool",
+  "plan",
+  "budget",
+  "subtask",
+] as const satisfies ReadonlyArray<AliceRunActivity["kind"]>;
+
+/**
+ * Whether the user may retry a run: it failed with a retryable failure and
+ * recorded no activity outside the retry-safe kinds. `interrupted` runs are
+ * continued through a different affordance, not this function.
+ */
+export function isAliceRunRetryable(run: AliceRunSummary): boolean {
+  if (run.status !== "failed" || run.failure === null) return false;
+  return (
+    (ALICE_RETRYABLE_FAILURES as ReadonlyArray<string>).includes(run.failure) &&
+    (run.activity ?? []).every((entry) =>
+      (ALICE_RETRY_SAFE_ACTIVITY_KINDS as ReadonlyArray<string>).includes(entry.kind),
+    )
+  );
+}
 
 export const AliceRunProjection = Schema.Struct({
   ...AliceRunSummary.fields,
@@ -1010,6 +1068,12 @@ export const AliceModelRequest = Schema.Struct({
     Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
   ),
   maxTokens: Schema.optionalKey(PositiveInt),
+  reasoningEffort: Schema.optionalKey(AliceReasoningEffort),
+  /**
+   * Per-request cap, in milliseconds, from issuing the request to the first text
+   * or tool-call output. Unset falls back to the configured or default timeout.
+   */
+  firstOutputTimeoutMs: Schema.optionalKey(PositiveInt),
 });
 export type AliceModelRequest = typeof AliceModelRequest.Type;
 
@@ -1060,6 +1124,7 @@ export class AliceModelError extends Schema.TaggedError<AliceModelError>()("Alic
     "invalidToolCallArguments",
     "prematureEof",
     "aborted",
+    "modelTimeout",
     "transportError",
   ]),
   status: Schema.optionalKey(PositiveInt),
@@ -1084,6 +1149,8 @@ export class AliceModelError extends Schema.TaggedError<AliceModelError>()("Alic
         return "The model stream ended before reporting a finish reason.";
       case "aborted":
         return "The model request was aborted.";
+      case "modelTimeout":
+        return "The model took too long to start responding.";
       case "transportError":
         return "The model API request failed.";
     }

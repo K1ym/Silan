@@ -37,6 +37,7 @@ it.effect("uses the explicit Chat Completions selection only when Alice settings
         model: "alice-model-id",
         contextWindowTokens: 64_000,
         maxOutputTokens: 4096,
+        firstOutputTimeoutSeconds: 240,
       },
       textGenerationModelSelection: {
         instanceId: ProviderInstanceId.make("codex"),
@@ -47,6 +48,7 @@ it.effect("uses the explicit Chat Completions selection only when Alice settings
     assert.equal(own.selection.model, "alice-model-id");
     assert.equal(own.contextWindowTokens, 64_000);
     assert.equal(own.maxOutputTokens, 4096);
+    assert.equal(own.firstOutputTimeoutMs, 240_000);
 
     yield* settings.updateSettings({ aliceModel: null });
     assert.equal((yield* model.binding.pipe(Effect.flip)).reason, "unconfigured");

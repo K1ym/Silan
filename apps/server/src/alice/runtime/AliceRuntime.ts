@@ -1,4 +1,4 @@
-import { CommandId } from "@t3tools/contracts";
+import { CommandId, aliceRunWallClockBudgetMs } from "@t3tools/contracts";
 import {
   isWellFormedUnicode,
   type AliceConversationId,
@@ -45,6 +45,7 @@ import {
   RECENT_TURN_LIMIT,
   SUMMARY_OUTPUT_TOKENS,
   SUMMARY_SOURCE_LIMIT,
+  UNCOMPACTED_TURN_LIMIT,
 } from "../context/AliceContext.ts";
 import { AlicePrompts } from "../context/AlicePrompts.ts";
 import { AliceMatters } from "../memory/AliceMatters.ts";
@@ -69,6 +70,7 @@ import {
 } from "../execution/AliceWorkerScheduler.ts";
 import { AliceNotes } from "../workspace/AliceNotes.ts";
 import { AliceModelDriver, type AliceModelBinding } from "../model/AliceModelDriver.ts";
+import { ALICE_FIRST_OUTPUT_TIMEOUT_MS } from "../model/OpenAIStream.ts";
 import { AliceHooks } from "./AliceHooks.ts";
 import * as AliceRunControl from "./AliceRunControl.ts";
 import * as AliceService from "./AliceService.ts";
@@ -104,6 +106,11 @@ const TOOL_RECALL_INSTRUCTION =
 const BUDGET_REPLY = "I reached this turn’s limit and couldn’t finish.";
 const SUBTASK_ROUNDS = 4;
 const SUBTASK_TOKENS = 8_192;
+// Reasoning models spend hidden tokens before the summary JSON; the reserve
+// keeps max_tokens from truncating the reply while the 2048-byte text cap still
+// bounds the summary body. Effort is also lowered where the endpoint honors it.
+const SUMMARY_REASONING_EFFORT = "minimal" as const;
+const SUMMARY_REASONING_RESERVE_TOKENS = 1_024;
 const subtaskPrompt = {
   role: "system",
   content:
@@ -292,6 +299,8 @@ const make = Effect.gen(function* () {
           case "protocolError":
           case "invalidToolCallArguments":
             return "invalidResponse";
+          case "modelTimeout":
+            return "modelTimeout";
           default:
             return "modelFailed";
         }
@@ -372,10 +381,14 @@ const make = Effect.gen(function* () {
     const runInput = yield* store.readRunInput(run, run.inputMessageId);
     if (!runInput) return yield* Effect.fail("accessChanged" as const);
     const checkpoint = yield* runs.checkpoint(run, epoch);
+    // With a checkpoint the recent page only covers the uncompacted tail; without
+    // one, keep enough raw turns to fill the context window instead of trimming
+    // history to the compacted-tail size.
+    const recentLimit = checkpoint ? RECENT_TURN_LIMIT : UNCOMPACTED_TURN_LIMIT;
     const recent = yield* store.recentContextTurns(run, {
       after: checkpoint?.through ?? 0,
       before: runInput.ordinal,
-      limit: RECENT_TURN_LIMIT,
+      limit: recentLimit,
       minEpoch: yield* understanding.inferenceEpoch(run),
     });
     const materials = (yield* runs.materials(run.id)).map(materialMetadata);
@@ -383,6 +396,7 @@ const make = Effect.gen(function* () {
     return {
       epoch,
       checkpoint,
+      recentLimit,
       recent,
       materials,
       input: runInput.input,
@@ -493,6 +507,7 @@ const make = Effect.gen(function* () {
       binding.contextWindowTokens ?? ALICE_DEFAULT_WINDOW,
       MAX_RUN_TOKENS / 2,
     );
+    const firstOutputMs = binding.firstOutputTimeoutMs ?? ALICE_FIRST_OUTPUT_TIMEOUT_MS;
     const workTokenBudget = MAX_RUN_TOKENS - window;
     const callCounts = new Map<string, number>();
     const namedNotes = new Set<AliceWorkObjectId>();
@@ -810,6 +825,12 @@ const make = Effect.gen(function* () {
                 messages: context.messages,
                 ...(finalizing ? {} : { tools: availableTools }),
                 maxTokens,
+                // The call's first-output cap never outlives the run budget: the
+                // outer timeout still resolves the tighter bound as wallClock.
+                firstOutputTimeoutMs: Math.min(
+                  firstOutputMs,
+                  Math.max(1, finalizing ? Duration.toMillis(FINAL_REPLY_TIMEOUT) : timeRemaining),
+                ),
               },
               binding,
               signal,
@@ -1266,6 +1287,12 @@ const make = Effect.gen(function* () {
     binding: AliceModelBinding,
   ) {
     const signal = yield* control.signal(run.id);
+    const skip = (reason: string) =>
+      Effect.logWarning("Alice summary produced no checkpoint", {
+        reason,
+        runId: run.id,
+        conversationId: run.conversationId,
+      });
     const { plan, epoch, minEpoch } = yield* outbox.transaction(
       Effect.gen(function* () {
         const owner = yield* fence(job, run);
@@ -1304,14 +1331,16 @@ const make = Effect.gen(function* () {
     if (!plan) return;
 
     let outputBytes = 0;
+    const firstOutputMs = binding.firstOutputTimeoutMs ?? ALICE_FIRST_OUTPUT_TIMEOUT_MS;
     const summary = yield* round(
       {
         selection: binding.selection,
         messages: plan.messages,
         maxTokens: Math.min(
-          SUMMARY_OUTPUT_TOKENS,
+          SUMMARY_OUTPUT_TOKENS + SUMMARY_REASONING_RESERVE_TOKENS,
           aliceOutputBudget(binding.contextWindowTokens, binding.maxOutputTokens),
         ),
+        reasoningEffort: SUMMARY_REASONING_EFFORT,
       },
       binding,
       signal,
@@ -1321,56 +1350,69 @@ const make = Effect.gen(function* () {
       },
     ).pipe(
       Effect.timeoutOrElse({
-        duration: "15 seconds",
-        orElse: () => Effect.fail("modelFailed" as const),
+        // The summary shares the foreground's first-output policy, then one idle
+        // window for the rest of the bounded reply.
+        duration: Duration.millis(firstOutputMs + 120_000),
+        orElse: () => Effect.fail("modelTimeout" as const),
       }),
-      Effect.option,
+      Effect.result,
     );
 
-    if (summary._tag === "Some") {
-      const acc = usageByRun.get(run.id);
-      if (acc) {
-        addCallUsage(acc, summary.value.usage);
-      } else {
-        const callUsage = summary.value.usage;
-        yield* outbox.transaction(
-          runs.mergeUsage(run.id, {
-            modelCalls: 1,
-            inputTokens: callUsage?.inputTokens ?? 0,
-            outputTokens: callUsage?.outputTokens ?? 0,
-            ...(callUsage?.cachedInputTokens === undefined
-              ? {}
-              : { cachedInputTokens: callUsage.cachedInputTokens }),
-            ...(callUsage?.reasoningTokens === undefined
-              ? {}
-              : { reasoningTokens: callUsage.reasoningTokens }),
-            ...(callUsage?.costUsd === undefined ? {} : { costUsd: callUsage.costUsd }),
-            durationMs: 0,
-          }),
-        );
-      }
+    if (Result.isFailure(summary)) {
+      return yield* skip(
+        summary.failure === "modelTimeout"
+          ? "timeout"
+          : summary.failure === "budgetExceeded"
+            ? "truncated"
+            : summary.failure === "accessChanged"
+              ? "stale"
+              : "modelError",
+      );
     }
-    if (summary._tag === "None" || summary.value.truncated) return;
-    const anchors = plan.anchors(summary.value.text);
-    if (!anchors) return;
-    yield* outbox.transaction(
+    const result = summary.success;
+    const acc = usageByRun.get(run.id);
+    if (acc) {
+      addCallUsage(acc, result.usage);
+    } else {
+      const callUsage = result.usage;
+      yield* outbox.transaction(
+        runs.mergeUsage(run.id, {
+          modelCalls: 1,
+          inputTokens: callUsage?.inputTokens ?? 0,
+          outputTokens: callUsage?.outputTokens ?? 0,
+          ...(callUsage?.cachedInputTokens === undefined
+            ? {}
+            : { cachedInputTokens: callUsage.cachedInputTokens }),
+          ...(callUsage?.reasoningTokens === undefined
+            ? {}
+            : { reasoningTokens: callUsage.reasoningTokens }),
+          ...(callUsage?.costUsd === undefined ? {} : { costUsd: callUsage.costUsd }),
+          durationMs: 0,
+        }),
+      );
+    }
+    if (result.truncated) return yield* skip("truncated");
+    const decoded = plan.anchors(result.text);
+    if ("reason" in decoded) return yield* skip(decoded.reason);
+    const saved = yield* outbox.transaction(
       Effect.gen(function* () {
         const owner = yield* fence(job, run);
-        if ((yield* understanding.expireRules(owner)) !== epoch) return;
-        yield* store.saveContextCheckpoint(
+        if ((yield* understanding.expireRules(owner)) !== epoch) return false;
+        return yield* store.saveContextCheckpoint(
           run,
           epoch,
           plan.previous,
           plan.sources,
           {
             through: plan.through,
-            anchors,
+            anchors: decoded.anchors,
             matters: plan.matterAnchors,
           },
           minEpoch,
         );
       }),
     );
+    if (!saved) return yield* skip("stale");
   });
 
   const commitTerminal = Effect.fn("AliceRuntime.commitTerminal")(function* (
@@ -1459,29 +1501,56 @@ const make = Effect.gen(function* () {
           const text = yield* control.openText(job, run, sequence);
           yield* runs.publish(run.conversationId);
           yield* outbox.wake("foreground");
-          const toolDeadline =
-            (yield* Clock.currentTimeMillis) +
-            Duration.toMillis(RUN_TIMEOUT) -
-            FINAL_REPLY_RESERVE_MS;
           const exit = yield* restore(
             model.binding.pipe(
               Effect.mapError(() => "modelUnavailable" as const),
-              Effect.flatMap((binding) =>
-                Effect.scoped(
-                  foreground(job, run, text, binding, yieldForWork, resumeForeground, toolDeadline),
-                ),
-              ),
-              Effect.raceFirst(control.flushOnTimer(text)),
               Effect.timeoutOrElse({
                 duration: RUN_TIMEOUT,
-                orElse: Effect.fn("AliceRuntime.wallClockFallback")(function* () {
-                  const saved = yield* runs.get(run.id);
-                  const fallback =
-                    saved?.text || text.deltas.length ? "\n\n" + BUDGET_REPLY : BUDGET_REPLY;
-                  yield* control.pushText(text, fallback, bytes(fallback));
-                  return { budgetLimit: "wallClock" as const };
-                }),
+                orElse: () => Effect.fail("modelUnavailable" as const),
               }),
+              Effect.flatMap((binding) =>
+                Effect.gen(function* () {
+                  // A thinking model can legitimately spend its whole
+                  // first-output budget on one call; the run budget keeps a
+                  // second slow call plus the final-reply reserve affordable,
+                  // capped so a huge configured timeout cannot hold a run open.
+                  const firstOutputMs =
+                    binding.firstOutputTimeoutMs ?? ALICE_FIRST_OUTPUT_TIMEOUT_MS;
+                  const runTimeout = aliceRunWallClockBudgetMs(firstOutputMs / 1_000);
+                  yield* runs.mergeUsage(run.id, {
+                    modelCalls: 0,
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    durationMs: 0,
+                    wallClockBudgetMs: runTimeout,
+                  });
+                  const toolDeadline =
+                    (yield* Clock.currentTimeMillis) + runTimeout - FINAL_REPLY_RESERVE_MS;
+                  return yield* Effect.scoped(
+                    foreground(
+                      job,
+                      run,
+                      text,
+                      binding,
+                      yieldForWork,
+                      resumeForeground,
+                      toolDeadline,
+                    ),
+                  ).pipe(
+                    Effect.timeoutOrElse({
+                      duration: runTimeout,
+                      orElse: Effect.fn("AliceRuntime.wallClockFallback")(function* () {
+                        const saved = yield* runs.get(run.id);
+                        const fallback =
+                          saved?.text || text.deltas.length ? "\n\n" + BUDGET_REPLY : BUDGET_REPLY;
+                        yield* control.pushText(text, fallback, bytes(fallback));
+                        return { budgetLimit: "wallClock" as const };
+                      }),
+                    }),
+                  );
+                }),
+              ),
+              Effect.raceFirst(control.flushOnTimer(text)),
             ),
           ).pipe(Effect.exit);
           const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
@@ -1521,11 +1590,20 @@ const make = Effect.gen(function* () {
           yield* service.mergeRunWorkingRule(next.job, next.run);
           return true;
         }
-        yield* restore(
+        const exit = yield* restore(
           model.binding.pipe(
             Effect.flatMap((binding) => Effect.scoped(summarize(next.job, next.run, binding))),
           ),
         ).pipe(Effect.exit);
+        if (Exit.isFailure(exit)) {
+          const error = Exit.findErrorOption(exit);
+          yield* Effect.logWarning("Alice summary job failed", {
+            reason:
+              error._tag === "Some" && error.value === "accessChanged" ? "stale" : "modelError",
+            runId: next.run.id,
+            conversationId: next.run.conversationId,
+          });
+        }
         yield* outbox.finish(next.job);
         return true;
       }),

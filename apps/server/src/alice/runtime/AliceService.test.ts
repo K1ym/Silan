@@ -53,6 +53,7 @@ import {
 import {
   ALICE_OWNER_CLIENT_SCOPES,
   ALICE_PAGE_MAX_LIMIT,
+  isAliceRunRetryable,
   AliceAppendUserMessageInput,
   type AliceAppendUserMessageResult,
   AliceModelError,
@@ -204,6 +205,7 @@ const makeAliceLayer = (
   overrideService?: (
     service: AliceService.AliceService["Service"],
   ) => AliceService.AliceService["Service"],
+  firstOutputTimeoutMs?: number,
 ) => {
   const modelLayer = Layer.succeed(AliceModelDriver, {
     binding: configured
@@ -211,6 +213,7 @@ const makeAliceLayer = (
           selection: { ...binding.selection, model },
           stream,
           ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+          ...(firstOutputTimeoutMs === undefined ? {} : { firstOutputTimeoutMs }),
         })
       : Effect.fail(new AliceModelError({ reason: "unconfigured" })),
   });
@@ -2792,7 +2795,7 @@ it.effect(
   },
 );
 
-it.effect.each(["timeout", "epoch"] as const)(
+it.effect.each(["timeout", "epoch", "truncated"] as const)(
   "keeps foreground progress independent of summary work under %s",
   (scenario) =>
     Effect.gen(function* () {
@@ -2811,6 +2814,8 @@ it.effect.each(["timeout", "epoch"] as const)(
             return reply("Here is my response.");
           }
           assert.include(request.messages[1]?.content, summarizedId);
+          assert.equal(request.reasoningEffort, "minimal");
+          assert.isAtLeast(request.maxTokens ?? 0, 512 + 1);
           const summary = JSON.stringify({
             anchors: [
               {
@@ -2820,11 +2825,19 @@ it.effect.each(["timeout", "epoch"] as const)(
               },
             ],
           });
-          return Stream.fromEffect(
-            Deferred.succeed(summaryStarted, undefined).pipe(
-              Effect.andThen(Deferred.await(finishSummary)),
+          return Stream.fromEffect(Deferred.succeed(summaryStarted, undefined)).pipe(
+            Stream.flatMap(() =>
+              scenario === "truncated"
+                ? Stream.fromIterable<AliceModelStreamEvent>([
+                    started,
+                    { type: "textDelta", text: summary.slice(0, 40) },
+                    { type: "completed", finishReason: "length" },
+                  ])
+                : Stream.fromEffect(Deferred.await(finishSummary)).pipe(
+                    Stream.flatMap(() => reply(summary)),
+                  ),
             ),
-          ).pipe(Stream.flatMap(() => reply(summary)));
+          );
         },
         true,
         2 * Math.ceil(estimateAliceInput([AlicePrompts.defaultAlicePrompts.system], ALICE_TOOLS)) +
@@ -2901,8 +2914,8 @@ it.effect.each(["timeout", "epoch"] as const)(
         assert.ok(fourth.runId);
         assert.include(yield* runs.get(fourth.runId), { status: "completed", failure: null });
 
-        if (scenario === "timeout") yield* TestClock.adjust("15 seconds");
-        else {
+        if (scenario === "timeout") yield* TestClock.adjust("300 seconds");
+        else if (scenario === "epoch") {
           assert.ok(recorded);
           const retracted = yield* service.mutateUnderstanding(owner, {
             conversationId: scope.conversationId,
@@ -3133,6 +3146,153 @@ it.effect.each(["no write", "committed title"] as const)(
       });
       assert.equal(after.conversation.messageCount, before.conversation.messageCount);
       assert.include(after.runs?.[0], { status: "completed", failure: null, text: "One two." });
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
+);
+
+it.effect("reports a model first-output timeout as a retryable modelTimeout failure", () => {
+  let requests = 0;
+  const driver = makeAliceLayer(() => {
+    requests += 1;
+    return requests === 1
+      ? Stream.fail(new AliceModelError({ reason: "modelTimeout" }))
+      : reply("Back online.");
+  });
+  return Effect.gen(function* () {
+    yield* registerOwner();
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    yield* service.createConversation(owner, createInput);
+    const accepted = yield* service.appendUserMessage(owner, generatingInput);
+    yield* runtime.drain("foreground");
+    const before = yield* service.getConversation(owner, {
+      conversationId: accepted.conversation.id,
+      includeRuns: true,
+    });
+    assert.include(before.runs?.[0], { status: "failed", failure: "modelTimeout" });
+    assert.ok(accepted.runId);
+    const retry = yield* service.appendUserMessage(owner, {
+      conversationId: accepted.conversation.id,
+      commandId: CommandId.make("retry timed out response"),
+      expectedRevision: before.conversation.revision,
+      continueFromRunId: accepted.runId,
+    });
+    yield* runtime.drain("foreground");
+    assert.notEqual(retry.runId, accepted.runId);
+    const after = yield* service.getConversation(owner, {
+      conversationId: accepted.conversation.id,
+      includeRuns: true,
+    });
+    assert.include(after.runs?.[0], {
+      status: "completed",
+      failure: null,
+      text: "Back online.",
+    });
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
+
+it.effect.each([
+  { name: "modelTimeout", failure: "modelTimeout", tool: undefined, retryable: true },
+  { name: "a plan activity", failure: "invalidResponse", tool: "updatePlan", retryable: true },
+  { name: "a note write", failure: "invalidResponse", tool: "createNote", retryable: false },
+] as const)(
+  "requeue agrees with isAliceRunRetryable for a run failed by %s",
+  ({ failure, tool, retryable }) => {
+    let requests = 0;
+    const driver = makeAliceLayer(() => {
+      requests += 1;
+      if (requests === 1) {
+        if (failure === "modelTimeout")
+          return Stream.fail(new AliceModelError({ reason: "modelTimeout" }));
+        return tool === "updatePlan"
+          ? toolReply("updatePlan", { steps: [{ step: "Check work", status: "done" }] })
+          : toolReply("createNote", { title: "A durable note" });
+      }
+      if (requests === 2 && failure === "invalidResponse") {
+        // No completed event, so the run fails as invalidResponse after the
+        // tool activity committed.
+        return Stream.fromIterable<AliceModelStreamEvent>([
+          started,
+          { type: "textDelta", text: "One " },
+        ]);
+      }
+      return reply("two.");
+    });
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* service.createConversation(owner, createInput);
+      const accepted = yield* service.appendUserMessage(owner, generatingInput);
+      yield* runtime.drain("foreground");
+      const before = yield* service.getConversation(owner, {
+        conversationId: accepted.conversation.id,
+        includeRuns: true,
+      });
+      const failedRun = before.runs?.[0];
+      assert.ok(failedRun);
+      assert.include(failedRun, { status: "failed", failure });
+      if (tool) {
+        assert.isTrue(
+          (failedRun.activity ?? []).some(
+            (entry) => entry.kind === (tool === "updatePlan" ? "plan" : "note"),
+          ),
+        );
+      }
+      assert.equal(isAliceRunRetryable(failedRun), retryable);
+      assert.ok(accepted.runId);
+      const retryCommand = service.appendUserMessage(owner, {
+        conversationId: accepted.conversation.id,
+        commandId: CommandId.make("retry failed response"),
+        expectedRevision: before.conversation.revision,
+        continueFromRunId: accepted.runId,
+      });
+      if (!retryable) {
+        assert.include(yield* retryCommand.pipe(Effect.flip), {
+          _tag: "AliceRunRequestError",
+          reason: "invalidContinuation",
+        });
+        return;
+      }
+      const retry = yield* retryCommand;
+      assert.notEqual(retry.runId, accepted.runId);
+      yield* runtime.drain("foreground");
+      const after = yield* service.getConversation(owner, {
+        conversationId: accepted.conversation.id,
+        includeRuns: true,
+      });
+      assert.include(after.runs?.[0], { status: "completed", failure: null });
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
+);
+
+it.effect.each([
+  { firstOutputTimeoutMs: undefined, expectedMs: 375_000 },
+  { firstOutputTimeoutMs: 900_000, expectedMs: 1_200_000 },
+] as const)(
+  "records the derived wall-clock budget when firstOutputTimeoutMs is %s",
+  ({ firstOutputTimeoutMs, expectedMs }) => {
+    const driver = makeAliceLayer(
+      () => reply("Done."),
+      true,
+      undefined,
+      binding.selection.model,
+      undefined,
+      firstOutputTimeoutMs,
+    );
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* service.createConversation(owner, createInput);
+      const accepted = yield* service.appendUserMessage(owner, generatingInput);
+      yield* runtime.drain("foreground");
+      const after = yield* service.getConversation(owner, {
+        conversationId: accepted.conversation.id,
+        includeRuns: true,
+      });
+      assert.equal(after.runs?.[0]?.status, "completed");
+      assert.equal(after.runs?.[0]?.usage?.wallClockBudgetMs, expectedMs);
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   },
 );
@@ -3703,9 +3863,9 @@ it.effect(
         { matterId: matter.id, revision: reopened.matter.revision },
       ]);
       const anchors = planned.anchors('{"anchors":[]}');
-      assert.deepEqual(anchors, []);
-      assert.ok(anchors);
-      const checkpoint = { through: 1, anchors, matters: planned.matterAnchors };
+      assert.deepEqual(anchors, { anchors: [] });
+      assert.ok(anchors && "anchors" in anchors);
+      const checkpoint = { through: 1, anchors: anchors.anchors, matters: planned.matterAnchors };
       assert.isTrue(
         yield* store.saveContextCheckpoint(scope, epoch, 0, planned.sources, checkpoint),
       );
@@ -4461,7 +4621,7 @@ it.effect("uses the last request for a worded reply when a model round hits the 
       });
       const running = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
       yield* Deferred.await(startedRound);
-      yield* TestClock.adjust("285 seconds");
+      yield* TestClock.adjust("370 seconds");
       yield* Fiber.join(running);
       const { runs } = yield* service.getConversation(owner, {
         conversationId: conversation.id,

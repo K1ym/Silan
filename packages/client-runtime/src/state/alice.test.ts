@@ -10,13 +10,14 @@ import {
   type AliceConversation,
   type AliceConversationMessage,
 } from "@t3tools/contracts/alice/domain";
-import { AliceAccessDeniedError } from "@t3tools/contracts/alice/protocol";
+import { AliceAccessDeniedError, type AliceRunSummary } from "@t3tools/contracts/alice/protocol";
 import { describe, expect, it } from "vite-plus/test";
 import { AtomRegistry } from "effect/reactivity";
 import { makeAlicePendingMessage } from "../operations/alice.ts";
 
 import {
   aliceModelConfigured,
+  aliceRunRetryable,
   applyAliceEvent as applyEvent,
   applyAliceMutation,
   applyAliceRunEvent,
@@ -569,4 +570,29 @@ it("keeps a steering message in place from append through consumption", () => {
   expect(mergeAliceRunsPage(consumed, page, 0, false)).toBe(consumed);
   expect([...consumed.runs.keys()]).toEqual([...state.runs.keys()]);
   expect(consumed.text.get(first.id)).toBe(state.text.get(first.id));
+});
+
+it("exposes the shared run retryability rule for the retry affordance", () => {
+  const failedRun = {
+    id: AliceRunId.make("run-1"),
+    inputMessageId: AliceMessageId.make("run-input"),
+    status: "failed",
+    failure: "modelTimeout",
+    materialNames: [],
+  } satisfies AliceRunSummary;
+  expect(aliceRunRetryable(failedRun)).toBe(true);
+  expect(
+    aliceRunRetryable({
+      ...failedRun,
+      failure: "invalidResponse",
+      activity: [
+        {
+          kind: "note",
+          tool: "createNote",
+          objectId: AliceWorkObjectId.make("note-1"),
+          revision: AliceRevision.make(1),
+        },
+      ],
+    }),
+  ).toBe(false);
 });

@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import { expect } from "vite-plus/test";
 
 import * as ServerSettings from "../../serverSettings.ts";
+import * as TestClock from "effect/testing/TestClock";
 import * as AliceModelDriver from "./AliceModelDriver.ts";
 
 const instanceId = ProviderInstanceId.make("fixture");
@@ -403,6 +404,169 @@ it.effect("surfaces a body disconnect after a delta as a transport failure", () 
     );
     expect(events.map(({ type }) => type)).toEqual(["responseStarted", "textDelta"]);
     expect(error.reason).toBe("transportError");
+  }),
+);
+
+it.effect.each(["headers", "first event"] as const)(
+  "times a silent %s wait out as modelTimeout",
+  (stage) =>
+    Effect.gen(function* () {
+      const service = yield* driver();
+      const upstream: typeof fetch =
+        stage === "headers"
+          ? async () => new Promise<Response>(() => {})
+          : async () => response(new ReadableStream({ start() {} }));
+      const fiber = yield* service
+        .stream({ ...request, firstOutputTimeoutMs: 60_000 })
+        .pipe(
+          Stream.runDrain,
+          Effect.provideService(FetchHttpClient.Fetch, upstream),
+          Effect.forkChild,
+        );
+      yield* TestClock.adjust("60 seconds");
+      expect(yield* Fiber.join(fiber).pipe(Effect.flip)).toMatchObject({
+        reason: "modelTimeout",
+      });
+    }),
+);
+
+it.effect("times silence after a metadata-only chunk out as modelTimeout", () =>
+  Effect.gen(function* () {
+    const service = yield* driver();
+    const upstream: typeof fetch = async () =>
+      response(
+        new ReadableStream({
+          start(body) {
+            body.enqueue(encoder.encode(chunk({ role: "assistant", content: "" })));
+          },
+        }),
+      );
+    const fiber = yield* service
+      .stream({ ...request, firstOutputTimeoutMs: 60_000 })
+      .pipe(
+        Stream.runDrain,
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.forkChild,
+      );
+    yield* TestClock.adjust("60 seconds");
+    expect(yield* Fiber.join(fiber).pipe(Effect.flip)).toMatchObject({
+      reason: "modelTimeout",
+    });
+  }),
+);
+
+it.effect("times a silent gap after the first output out as transportError", () =>
+  Effect.gen(function* () {
+    const service = yield* driver();
+    const upstream: typeof fetch = async () =>
+      response(
+        new ReadableStream({
+          start(body) {
+            body.enqueue(encoder.encode(chunk({ content: "hi" })));
+          },
+        }),
+      );
+    const fiber = yield* service
+      .stream(request)
+      .pipe(
+        Stream.runDrain,
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.forkChild,
+      );
+    yield* TestClock.adjust("3 minutes");
+    expect(yield* Fiber.join(fiber).pipe(Effect.flip)).toMatchObject({
+      reason: "transportError",
+    });
+  }),
+);
+
+it.effect("resets the post-output idle timeout on keepalive comment bytes", () =>
+  Effect.gen(function* () {
+    const controller = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const upstream: typeof fetch = async () =>
+      response(
+        new ReadableStream({
+          start(body) {
+            body.enqueue(encoder.encode(chunk({ content: "hi" })));
+            controller.resolve(body);
+          },
+        }),
+      );
+    const service = yield* driver();
+    const fiber = yield* service
+      .stream(request)
+      .pipe(
+        Stream.runCollect,
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.forkChild,
+      );
+    const body = yield* Effect.promise(() => controller.promise);
+    yield* TestClock.adjust("90 seconds");
+    body.enqueue(encoder.encode(": keepalive\r\n\r\n"));
+    yield* TestClock.adjust("90 seconds");
+    body.enqueue(encoder.encode(": keepalive\r\n\r\n"));
+    yield* TestClock.adjust("90 seconds");
+    body.enqueue(encoder.encode(chunk({}, "stop") + done));
+    body.close();
+    const events = yield* Fiber.join(fiber);
+    expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+  }),
+);
+
+it.effect("keeps the configured first-output window before timing out", () =>
+  Effect.gen(function* () {
+    const service = yield* AliceModelDriver.AliceModelDriver.pipe(
+      Effect.flatMap((driver) => driver.binding),
+      Effect.provide(
+        AliceModelDriver.layer.pipe(
+          Layer.provide(
+            ServerSettings.layerTest({
+              aliceModel: {
+                protocol: "chatCompletions",
+                baseUrl: "https://fixture.test/v1/",
+                model: "fixture-model",
+                apiKey: "fixture-key",
+                firstOutputTimeoutSeconds: 45,
+              },
+            }),
+          ),
+          Layer.provide([NodeServices.layer, NodeCrypto.layer]),
+        ),
+      ),
+    );
+    expect(service.firstOutputTimeoutMs).toBe(45_000);
+    const controller = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const upstream: typeof fetch = async () =>
+      response(
+        new ReadableStream({
+          start(body) {
+            controller.resolve(body);
+          },
+        }),
+      );
+    const fiber = yield* service
+      .stream(request)
+      .pipe(
+        Stream.runCollect,
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.forkChild,
+      );
+    const body = yield* Effect.promise(() => controller.promise);
+    yield* TestClock.adjust("44 seconds");
+    body.enqueue(encoder.encode(chunk({ content: "hi" }) + chunk({}, "stop") + done));
+    body.close();
+    const events = yield* Fiber.join(fiber);
+    expect(events.at(-1)).toEqual({ type: "completed", finishReason: "stop" });
+
+    const timedOut = yield* service.stream(request).pipe(
+      Stream.runDrain,
+      Effect.provideService(FetchHttpClient.Fetch, async () => new Promise<Response>(() => {})),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("45 seconds");
+    expect(yield* Fiber.join(timedOut).pipe(Effect.flip)).toMatchObject({
+      reason: "modelTimeout",
+    });
   }),
 );
 

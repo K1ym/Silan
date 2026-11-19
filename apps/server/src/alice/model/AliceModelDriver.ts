@@ -17,6 +17,7 @@ import * as SecretResolverLayer from "../../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { SECRET_REDACTED } from "../../settingsSecrets.ts";
+import { ALICE_FIRST_OUTPUT_TIMEOUT_MS } from "./OpenAIStream.ts";
 import * as OpenAICompatibleDriver from "./OpenAICompatibleDriver.ts";
 import * as OpenAIResponsesDriver from "./OpenAIResponsesDriver.ts";
 
@@ -24,6 +25,7 @@ export interface AliceModelBinding {
   readonly selection: AliceModelSelection;
   readonly contextWindowTokens?: number;
   readonly maxOutputTokens?: number;
+  readonly firstOutputTimeoutMs?: number;
   readonly stream: (
     request: AliceModelRequest,
     signal?: AbortSignal,
@@ -69,16 +71,19 @@ const make = Effect.gen(function* () {
       configured?.contextWindowTokens ??
       (windows && Object.hasOwn(windows, selection.model) ? windows[selection.model] : undefined);
     const maxOutputTokens = configured?.maxOutputTokens;
+    const firstOutputTimeoutMs =
+      (configured?.firstOutputTimeoutSeconds ?? ALICE_FIRST_OUTPUT_TIMEOUT_MS / 1000) * 1000;
     const stream: AliceModelBinding["stream"] = (request, signal) => {
       const input = { ...request, selection };
-      const connection = { baseUrl: generator.baseUrl, apiKey };
+      const connection = {
+        baseUrl: generator.baseUrl,
+        apiKey,
+        reasoningEffort: configured?.reasoningEffort,
+        firstOutputTimeoutMs,
+      };
       const acquire = (
         configured?.protocol === "responses"
-          ? OpenAIResponsesDriver.connect(
-              { ...connection, reasoningEffort: configured.reasoningEffort },
-              input,
-              signal,
-            )
+          ? OpenAIResponsesDriver.connect(connection, input, signal)
           : OpenAICompatibleDriver.connect(connection, input, signal)
       ).pipe(Effect.provideService(HttpClient.HttpClient, http));
       if (signal === undefined) return Stream.unwrap(acquire);
@@ -109,6 +114,7 @@ const make = Effect.gen(function* () {
       selection,
       ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+      firstOutputTimeoutMs,
       stream,
     } satisfies AliceModelBinding;
   });

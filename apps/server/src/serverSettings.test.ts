@@ -1446,12 +1446,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           baseUrl: "https://alice.example.test/v1",
           model: "alice",
           reasoningEffort: "low",
+          firstOutputTimeoutSeconds: 240,
         } as const;
         const secretName = "alice-model-api-key";
         const saved = yield* service.updateSettings({
           aliceModel: { ...config, apiKey: "fixture-alice-key" },
         });
         assert.equal(saved.aliceModel?.apiKey, "fixture-alice-key");
+        assert.equal(saved.aliceModel?.firstOutputTimeoutSeconds, 240);
         assert.equal(
           ServerSettingsModule.redactServerSettingsForClient(saved, { secretReferences: true })
             .aliceModel?.apiKey,

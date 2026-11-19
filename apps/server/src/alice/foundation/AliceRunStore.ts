@@ -9,6 +9,8 @@ import {
   type AliceScopeId,
 } from "@t3tools/contracts/alice/domain";
 import {
+  ALICE_RETRYABLE_FAILURES,
+  ALICE_RETRY_SAFE_ACTIVITY_KINDS,
   AliceRunActivity,
   AliceRunEvent,
   AliceMaterialInput,
@@ -350,10 +352,10 @@ const make = Effect.gen(function* () {
       WHERE ${scoped(scope)} AND run_id = ${id}
         AND (
           status = 'interrupted' OR (
-            status = 'failed' AND failure IN ('modelFailed', 'modelUnavailable', 'invalidResponse')
+            status = 'failed' AND failure IN ${sql.in([...ALICE_RETRYABLE_FAILURES])}
             AND NOT EXISTS (
               SELECT 1 FROM json_each(activity_json)
-              WHERE json_extract(value, '$.kind') NOT IN ('inspection', 'tool', 'plan', 'budget', 'subtask', 'usage')
+              WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...ALICE_RETRY_SAFE_ACTIVITY_KINDS, "usage"])}
             )
           )
         )
@@ -493,6 +495,11 @@ const make = Effect.gen(function* () {
         : usage.firstTokenMs === undefined
           ? {}
           : { firstTokenMs: usage.firstTokenMs }),
+      ...(base?.wallClockBudgetMs !== undefined
+        ? { wallClockBudgetMs: base.wallClockBudgetMs }
+        : usage.wallClockBudgetMs === undefined
+          ? {}
+          : { wallClockBudgetMs: usage.wallClockBudgetMs }),
     };
     const [row] = yield* sql<RunRow>`
       UPDATE alice_runs SET activity_json = ${encodeStoredActivity(

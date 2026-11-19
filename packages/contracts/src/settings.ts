@@ -991,6 +991,30 @@ export const AliceReasoningEffort = Schema.Literals([
 ]);
 export type AliceReasoningEffort = typeof AliceReasoningEffort.Type;
 
+export const ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS = 30;
+export const ALICE_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS = 180;
+export const ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS = 900;
+
+const ALICE_RUN_WALL_CLOCK_MIN_MS = 5 * 60_000;
+const ALICE_RUN_WALL_CLOCK_MAX_MS = 20 * 60_000;
+const ALICE_RUN_FINAL_REPLY_RESERVE_MS = 15_000;
+
+/**
+ * The wall-clock budget one Alice run executes under:
+ * min(20 minutes, max(5 minutes, 2 x first-output timeout + reply reserve)).
+ */
+export function aliceRunWallClockBudgetMs(
+  firstOutputTimeoutSeconds: number = ALICE_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS,
+): number {
+  return Math.min(
+    ALICE_RUN_WALL_CLOCK_MAX_MS,
+    Math.max(
+      ALICE_RUN_WALL_CLOCK_MIN_MS,
+      2 * firstOutputTimeoutSeconds * 1_000 + ALICE_RUN_FINAL_REPLY_RESERVE_MS,
+    ),
+  );
+}
+
 const AliceModelFields = {
   protocol: AliceModelProtocol,
   baseUrl: ModelApiBaseUrl,
@@ -998,6 +1022,14 @@ const AliceModelFields = {
   contextWindowTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(4))),
   maxOutputTokens: Schema.optionalKey(PositiveInt),
   reasoningEffort: Schema.optionalKey(AliceReasoningEffort),
+  firstOutputTimeoutSeconds: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
+        maximum: ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
+      }),
+    ),
+  ),
 };
 export const AliceModelSettings = Schema.Struct({
   ...AliceModelFields,

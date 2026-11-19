@@ -8,6 +8,9 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
+  ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
+  ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
+  aliceRunWallClockBudgetMs,
   ClientSettingsSchema,
   ClientSettingsPatch,
   ClientServerSettingsPatch,
@@ -553,5 +556,36 @@ describe("server model preferences", () => {
     const input = { favorites: [], providerModelPreferences: {} };
     expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
     expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+});
+
+describe("Alice first-output timeout contract", () => {
+  it.each([
+    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS, valid: true },
+    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS, valid: true },
+    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS - 1, valid: false },
+    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS + 1, valid: false },
+  ])("enforces the exported bounds at $seconds seconds", ({ seconds, valid }) => {
+    const input = {
+      aliceModel: {
+        protocol: "responses",
+        baseUrl: "https://alice.example.test/v1",
+        model: "alice",
+        firstOutputTimeoutSeconds: seconds,
+      },
+    };
+    if (!valid) {
+      expect(() => decodeServerSettings(input)).toThrow();
+      return;
+    }
+    expect(decodeServerSettings(input).aliceModel?.firstOutputTimeoutSeconds).toBe(seconds);
+  });
+
+  it.each([
+    { seconds: undefined, expected: 375_000 },
+    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS, expected: 300_000 },
+    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS, expected: 1_200_000 },
+  ])("derives a wall-clock budget of $expected ms for $seconds s", ({ seconds, expected }) => {
+    expect(aliceRunWallClockBudgetMs(seconds)).toBe(expected);
   });
 });

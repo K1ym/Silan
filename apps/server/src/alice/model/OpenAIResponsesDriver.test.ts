@@ -9,6 +9,7 @@ import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSettings from "../../serverSettings.ts";
 import * as AliceModelDriver from "./AliceModelDriver.ts";
@@ -121,6 +122,114 @@ it.effect("streams text and counts reasoning tokens inside total output usage", 
         },
       },
     ]);
+  }),
+);
+
+it.effect("sends a per-request reasoning effort ahead of the configured effort", () =>
+  Effect.gen(function* () {
+    const binding = yield* bind({ reasoningEffort: "low" });
+    const upstream: typeof fetch = async (url, init) => {
+      const payload = JSON.parse(String(init?.body));
+      expect(payload.reasoning).toEqual({ effort: "minimal" });
+      return reply(created + text("ok") + completed())(url, init);
+    };
+    const events = yield* binding
+      .stream({
+        selection: binding.selection,
+        messages,
+        reasoningEffort: "minimal",
+      })
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+  }),
+);
+
+it.effect("times a silent headers wait out as modelTimeout", () =>
+  Effect.gen(function* () {
+    const binding = yield* bind();
+    const fiber = yield* binding
+      .stream({
+        selection: binding.selection,
+        messages,
+        firstOutputTimeoutMs: 60_000,
+      })
+      .pipe(
+        Stream.runDrain,
+        Effect.provideService(FetchHttpClient.Fetch, async () => new Promise<Response>(() => {})),
+        Effect.forkChild,
+      );
+    yield* TestClock.adjust("60 seconds");
+    expect(yield* Fiber.join(fiber).pipe(Effect.flip)).toMatchObject({
+      reason: "modelTimeout",
+    });
+  }),
+);
+
+it.effect("waits out the first-output deadline past the idle timeout after response.created", () =>
+  Effect.gen(function* () {
+    const encoder = new TextEncoder();
+    const controller = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const upstream: typeof fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(body) {
+            body.enqueue(encoder.encode(created));
+            controller.resolve(body);
+          },
+        }),
+        { headers: sseHeaders },
+      );
+    const binding = yield* bind();
+    const fiber = yield* binding
+      .stream({
+        selection: binding.selection,
+        messages,
+        firstOutputTimeoutMs: 300_000,
+      })
+      .pipe(
+        Stream.runCollect,
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.forkChild,
+      );
+    // Longer than the two-minute idle timeout but inside the first-output
+    // window: metadata frames do not arm the idle timeout.
+    yield* TestClock.adjust("150 seconds");
+    const body = yield* Effect.promise(() => controller.promise);
+    body.enqueue(encoder.encode(text("late") + completed()));
+    body.close();
+    const events = yield* Fiber.join(fiber);
+    expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+  }),
+);
+
+it.effect("times metadata-only silence after response.created out as modelTimeout", () =>
+  Effect.gen(function* () {
+    const encoder = new TextEncoder();
+    const upstream: typeof fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(body) {
+            body.enqueue(encoder.encode(created));
+          },
+        }),
+        { headers: sseHeaders },
+      );
+    const binding = yield* bind();
+    const fiber = yield* binding
+      .stream({
+        selection: binding.selection,
+        messages,
+        firstOutputTimeoutMs: 60_000,
+      })
+      .pipe(
+        Stream.runDrain,
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.forkChild,
+      );
+    yield* TestClock.adjust("60 seconds");
+    expect(yield* Fiber.join(fiber).pipe(Effect.flip)).toMatchObject({
+      reason: "modelTimeout",
+    });
   }),
 );
 

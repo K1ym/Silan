@@ -18,7 +18,14 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { openModelStream, readSse, reportedCost } from "./OpenAIStream.ts";
+import {
+  ALICE_FIRST_OUTPUT_TIMEOUT_MS,
+  type FirstOutputWindow,
+  firstOutputBound,
+  openModelStream,
+  readSse,
+  reportedCost,
+} from "./OpenAIStream.ts";
 
 // The terminal event can echo the entire response, including encrypted reasoning.
 const MAX_FRAME_BYTES = 512 * 1024;
@@ -111,7 +118,11 @@ function errorReason(code: unknown): AliceModelError["reason"] {
   }
 }
 
-function readEvents(response: HttpClientResponse.HttpClientResponse, requestedModel: string) {
+function readEvents(
+  response: HttpClientResponse.HttpClientResponse,
+  requestedModel: string,
+  firstOutput: FirstOutputWindow,
+) {
   let started = false;
   let completed = false;
   const calls = new Map<number, PendingCall>();
@@ -313,7 +324,7 @@ function readEvents(response: HttpClientResponse.HttpClientResponse, requestedMo
     return events;
   });
 
-  return readSse(response, MAX_FRAME_BYTES).pipe(
+  return readSse(response, MAX_FRAME_BYTES, firstOutput).pipe(
     Stream.mapEffect(readFrame),
     Stream.takeUntil(() => completed),
     Stream.flattenIterable,
@@ -324,6 +335,7 @@ function readEvents(response: HttpClientResponse.HttpClientResponse, requestedMo
         ),
       ).pipe(Stream.drain),
     ),
+    firstOutputBound(firstOutput),
   );
 }
 
@@ -375,10 +387,12 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
     readonly baseUrl: string;
     readonly apiKey: string;
     readonly reasoningEffort?: AliceReasoningEffort | undefined;
+    readonly firstOutputTimeoutMs?: number | undefined;
   },
   input: AliceModelRequest,
   signal?: AbortSignal,
 ) {
+  const effort = input.reasoningEffort ?? connection.reasoningEffort;
   const request = HttpClientRequest.post(
     `${connection.baseUrl.replace(/\/+$/, "")}/responses`,
   ).pipe(
@@ -392,13 +406,18 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
         ? { tools: input.tools.map((tool) => ({ type: "function", ...tool, strict: false })) }
         : {}),
       ...(input.maxTokens === undefined ? {} : { max_output_tokens: input.maxTokens }),
-      ...(connection.reasoningEffort === undefined
+      ...(effort === undefined
         ? {}
         : {
-            reasoning: { effort: connection.reasoningEffort },
+            reasoning: { effort },
           }),
     }),
   );
-  const response = yield* openModelStream(request, connection.apiKey, signal);
-  return readEvents(response, input.selection.model);
+  const { response, firstOutput } = yield* openModelStream(
+    request,
+    connection.apiKey,
+    signal,
+    input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? ALICE_FIRST_OUTPUT_TIMEOUT_MS,
+  );
+  return readEvents(response, input.selection.model, firstOutput);
 });

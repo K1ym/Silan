@@ -7,6 +7,7 @@ import type {
   AliceRunId,
 } from "@t3tools/contracts/alice/domain";
 import {
+  isAliceRunRetryable,
   AliceAppendUserMessageInput,
   AliceCreateConversationInput,
   type AliceRunEvent,
@@ -57,6 +58,11 @@ export function isAliceAccessDenied(error: unknown): boolean {
 
 export function hasAliceErrorTag(error: unknown, tag: string): boolean {
   return typeof error === "object" && error !== null && "_tag" in error && error._tag === tag;
+}
+
+/** Whether a failed run offers the retry affordance, per the shared contract rule. */
+export function aliceRunRetryable(run: AliceRunSummary): boolean {
+  return isAliceRunRetryable(run);
 }
 
 export function resolveAliceEnvironment(input: {

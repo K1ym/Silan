@@ -27,6 +27,7 @@ export interface CassetteMeta {
   readonly selection: AliceModelBinding["selection"];
   readonly contextWindowTokens?: number;
   readonly maxOutputTokens?: number;
+  readonly firstOutputTimeoutMs?: number;
 }
 
 const TIMESTAMP_PATTERNS = [
@@ -125,6 +126,9 @@ export function createCassetteNormalizer(): CassetteNormalizer {
           selection: input.selection,
           ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
           ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
+          ...(input.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: input.reasoningEffort }),
           ...(input.tools === undefined
             ? {}
             : {
@@ -318,7 +322,12 @@ export function recordCassette(): Cassette {
   const lines: string[] = [];
   const meta: {
     -readonly [K in keyof CassetteMeta]: CassetteMeta[K] | undefined;
-  } = { selection: undefined, contextWindowTokens: undefined, maxOutputTokens: undefined };
+  } = {
+    selection: undefined,
+    contextWindowTokens: undefined,
+    maxOutputTokens: undefined,
+    firstOutputTimeoutMs: undefined,
+  };
   return {
     lines,
     divergences: [],
@@ -329,6 +338,7 @@ export function recordCassette(): Cassette {
         meta.selection ??= binding.selection;
         meta.contextWindowTokens ??= binding.contextWindowTokens;
         meta.maxOutputTokens ??= binding.maxOutputTokens;
+        meta.firstOutputTimeoutMs ??= binding.firstOutputTimeoutMs;
         return {
           ...binding,
           stream: (request, signal) => {
@@ -387,6 +397,9 @@ export function replayCassette(calls: readonly CassetteCall[], meta: CassetteMet
           ? {}
           : { contextWindowTokens: meta.contextWindowTokens }),
         ...(meta.maxOutputTokens === undefined ? {} : { maxOutputTokens: meta.maxOutputTokens }),
+        ...(meta.firstOutputTimeoutMs === undefined
+          ? {}
+          : { firstOutputTimeoutMs: meta.firstOutputTimeoutMs }),
         stream: (request) => {
           cursor += 1;
           const fingerprint = normalizer.request(request);

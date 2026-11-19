@@ -1,4 +1,7 @@
-import { AliceModelError } from "@t3tools/contracts/alice/protocol";
+import { ALICE_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS } from "@t3tools/contracts";
+import { AliceModelError, type AliceModelStreamEvent } from "@t3tools/contracts/alice/protocol";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Sse from "effect/encoding/Sse";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -9,7 +12,8 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-const HEADERS_TIMEOUT = "2 minutes";
+/** Default wall-clock budget for the first output event after a request is issued. */
+export const ALICE_FIRST_OUTPUT_TIMEOUT_MS = ALICE_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS * 1_000;
 const IDLE_TIMEOUT = "2 minutes";
 const MAX_ERROR_BODY_BYTES = 16_384;
 const MAX_ERROR_MESSAGE_LENGTH = 512;
@@ -76,9 +80,11 @@ export const openModelStream = Effect.fn("AliceOpenAI.openModelStream")(function
   request: HttpClientRequest.HttpClientRequest,
   apiKey: string,
   signal?: AbortSignal,
+  firstOutputTimeoutMs = ALICE_FIRST_OUTPUT_TIMEOUT_MS,
 ) {
   const http = yield* HttpClient.HttpClient;
   const fetch = yield* FetchHttpClient.Fetch;
+  const startedAt = yield* Clock.currentTimeMillis;
   request = HttpClientRequest.accept(request, "text/event-stream");
   if (apiKey.trim() !== "") request = HttpClientRequest.bearerToken(request, apiKey);
 
@@ -100,8 +106,8 @@ export const openModelStream = Effect.fn("AliceOpenAI.openModelStream")(function
       ),
       Effect.mapError(() => new AliceModelError({ reason: "transportError" })),
       Effect.timeoutOrElse({
-        duration: HEADERS_TIMEOUT,
-        orElse: () => Effect.fail(new AliceModelError({ reason: "transportError" })),
+        duration: firstOutputTimeoutMs,
+        orElse: () => Effect.fail(new AliceModelError({ reason: "modelTimeout" })),
       }),
     );
   const success = response.status >= 200 && response.status < 300;
@@ -117,19 +123,98 @@ export const openModelStream = Effect.fn("AliceOpenAI.openModelStream")(function
     });
   }
 
-  return response;
+  return {
+    response,
+    // Shared between readSse and firstOutputBound: the byte-level idle timeout
+    // arms only after the driver emits the first real output event.
+    firstOutput: { deadline: startedAt + firstOutputTimeoutMs, seen: false },
+  };
 });
 
-export const readSse = (response: HttpClientResponse.HttpClientResponse, maxFrameBytes: number) =>
-  response.stream.pipe(
-    Stream.mapError(() => new AliceModelError({ reason: "transportError" })),
-    Stream.timeoutOrElse({
-      duration: IDLE_TIMEOUT,
-      orElse: () => Stream.fail(new AliceModelError({ reason: "transportError" })),
-    }),
+export interface FirstOutputWindow {
+  readonly deadline: number;
+  seen: boolean;
+}
+
+// Until the first output event every gap is bounded by the request's
+// first-output deadline — metadata frames and keepalives do not extend it.
+// Once the driver emits output (`firstOutputBound` flips `seen`), raw byte
+// gaps — including keepalive comments — get the shared IDLE_TIMEOUT instead.
+export const readSse = (
+  response: HttpClientResponse.HttpClientResponse,
+  maxFrameBytes: number,
+  firstOutput: FirstOutputWindow,
+) =>
+  Stream.unwrap(
+    Effect.map(
+      Stream.toPull(
+        response.stream.pipe(
+          Stream.mapError(() => new AliceModelError({ reason: "transportError" })),
+        ),
+      ),
+      (pull) =>
+        Stream.fromPull(
+          Effect.succeed(
+            Effect.suspend(() =>
+              firstOutput.seen
+                ? pull.pipe(
+                    Effect.timeoutOrElse({
+                      duration: IDLE_TIMEOUT,
+                      orElse: () => Effect.fail(new AliceModelError({ reason: "transportError" })),
+                    }),
+                  )
+                : Effect.gen(function* () {
+                    const remaining = firstOutput.deadline - (yield* Clock.currentTimeMillis);
+                    return yield* pull.pipe(
+                      Effect.timeoutOrElse({
+                        duration: Math.max(0, remaining),
+                        orElse: () => Effect.fail(new AliceModelError({ reason: "modelTimeout" })),
+                      }),
+                    );
+                  }),
+            ),
+          ),
+        ),
+    ),
+  ).pipe(
     Stream.decodeText({ encoding: "utf-8" }),
     Stream.pipeThroughChannel(Sse.decode({ maxEventSize: maxFrameBytes })),
     Stream.mapError((error) =>
       error._tag === "AliceModelError" ? error : new AliceModelError({ reason: "protocolError" }),
     ),
   );
+
+const isOutput = (event: AliceModelStreamEvent) =>
+  event.type === "textDelta" ||
+  event.type === "toolCallDelta" ||
+  event.type === "toolCallCompleted";
+
+// Bounds every gap before the first output event by the request's deadline:
+// metadata frames (responseStarted, response.created, reasoning items, empty
+// deltas) do not count as output and never arm the idle timeout.
+export const firstOutputBound =
+  (window: FirstOutputWindow) =>
+  <R>(stream: Stream.Stream<AliceModelStreamEvent, AliceModelError, R>) =>
+    Stream.unwrap(
+      Effect.map(Stream.toPull(stream), (pull) =>
+        Stream.fromPull(
+          Effect.succeed(
+            Effect.suspend(() =>
+              window.seen
+                ? pull
+                : Effect.gen(function* () {
+                    const remaining = window.deadline - (yield* Clock.currentTimeMillis);
+                    const chunk = yield* pull.pipe(
+                      Effect.timeoutOrElse({
+                        duration: Math.max(0, remaining),
+                        orElse: () => Effect.fail(new AliceModelError({ reason: "modelTimeout" })),
+                      }),
+                    );
+                    if (Arr.some(chunk, isOutput)) window.seen = true;
+                    return chunk;
+                  }),
+            ),
+          ),
+        ),
+      ),
+    );

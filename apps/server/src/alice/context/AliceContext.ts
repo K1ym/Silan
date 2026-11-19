@@ -65,6 +65,9 @@ export const OWNER_CONTEXT_CANDIDATE_LIMIT = 128;
 export const SUMMARY_OUTPUT_TOKENS = 512;
 export const SUMMARY_SOURCE_LIMIT = 12;
 export const RECENT_TURN_LIMIT = 32;
+// Without a checkpoint the raw recent window is the only history, so it is
+// allowed to fill the context budget rather than the compacted-tail size.
+export const UNCOMPACTED_TURN_LIMIT = 256;
 
 export function estimateAliceInput(
   messages: ReadonlyArray<AliceModelMessage>,
@@ -178,6 +181,7 @@ export function compileAliceContext(options: {
   readonly externalMcpTools?: ReadonlyArray<ExternalMcpTool>;
   readonly checkpoint: AliceCheckpoint | undefined;
   readonly recent: ReadonlyArray<AliceContextTurn>;
+  readonly recentLimit?: number;
   readonly exchange: ReadonlyArray<AliceModelMessage>;
   readonly partialReply?: string;
   readonly recovered?: AliceRunRecovery;
@@ -339,7 +343,7 @@ export function compileAliceContext(options: {
   const candidates = options.recent.filter(
     ({ ordinal }) => ordinal > (options.checkpoint?.through ?? 0),
   );
-  let compact = candidates.length === RECENT_TURN_LIMIT;
+  let compact = candidates.length === (options.recentLimit ?? RECENT_TURN_LIMIT);
   for (const turn of candidates) {
     const messages = turnMessages(turn);
     const size = estimatedInput + estimateAliceExchange(messages);
@@ -418,7 +422,14 @@ const Summary = Schema.fromJsonString(
     ).check(Schema.isMaxLength(10)),
   }),
 );
-const decodeSummary = Schema.decodeUnknownOption(Summary);
+const parseSummary = Schema.decodeUnknownOption(Summary);
+// Models often wrap the requested JSON in one ```json (or bare) fence; unwrap a
+// single layer and tolerate surrounding whitespace. Everything else is invalid.
+const decodeSummary = (output: string) => {
+  const trimmed = output.trim();
+  const unwrapped = /^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?\s*```$/.exec(trimmed)?.[1];
+  return parseSummary((unwrapped ?? trimmed).trim());
+};
 
 function boundedAnchors(anchors: ReadonlyArray<AliceAnchor>) {
   const kept: AliceAnchor[] = [];
@@ -549,9 +560,13 @@ export function planAliceSummary(
     through: last.ordinal,
     sources,
     matterAnchors,
-    anchors: (output: string) => {
+    anchors: (
+      output: string,
+    ):
+      | { readonly anchors: ReadonlyArray<AliceAnchor> }
+      | { readonly reason: "invalidOutput" | "noAnchors" } => {
       const parsed = decodeSummary(output);
-      if (Option.isNone(parsed)) return undefined;
+      if (Option.isNone(parsed)) return { reason: "invalidOutput" };
       const fresh: Array<{ anchor: AliceAnchor; ordinal: number }> = [];
       let droppedPolicyEvidence = false;
       for (const { kind, text, messageIds } of parsed.value.anchors) {
@@ -563,15 +578,15 @@ export function planAliceSummary(
           const found = knownSources.get(id);
           return found ? [found] : [];
         });
-        if (references.length !== messageIds.length) return undefined;
+        if (references.length !== messageIds.length) return { reason: "invalidOutput" };
         const ordinal = Math.max(0, ...messageIds.map((id) => positions.get(id) ?? 0));
         if (ordinal > 0) fresh.push({ anchor: { kind, text, sources: references }, ordinal });
       }
       if (fresh.length === 0) {
         return droppedPolicyEvidence ||
           (parsed.value.anchors.length === 0 && matterAnchors.length > 0)
-          ? previous
-          : undefined;
+          ? { anchors: previous }
+          : { reason: "noAnchors" };
       }
       const newest = fresh.sort((a, b) => b.ordinal - a.ordinal).map(({ anchor }) => anchor);
       const ordered = [
@@ -588,7 +603,9 @@ export function planAliceSummary(
           return true;
         }),
       );
-      return anchors.some((anchor) => newest.includes(anchor)) ? anchors : undefined;
+      return anchors.some((anchor) => newest.includes(anchor))
+        ? { anchors }
+        : { reason: "noAnchors" };
     },
   };
 }
