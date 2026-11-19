@@ -1,5 +1,5 @@
 import type { AliceWorkingRuleKey, AliceWorkingRuleValue } from "@t3tools/contracts/alice/domain";
-import type { AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
+import type { AliceMaterialInput, AliceModelToolCall } from "@t3tools/contracts/alice/protocol";
 
 type Check =
   | { readonly kind: "noWrites"; readonly allowPrivateSensitiveCandidates?: true }
@@ -27,7 +27,18 @@ type Check =
       readonly verifyList?: true;
     }
   | { readonly kind: "matterCandidate"; readonly confirmed?: true; readonly verifyTools?: true }
-  | { readonly kind: "noMemories" };
+  | { readonly kind: "noMemories" }
+  | {
+      readonly kind: "toolCalls";
+      readonly min?: number;
+      readonly required?: readonly string[];
+      readonly writesInclude?: readonly string[];
+    }
+  | { readonly kind: "steering"; readonly text: string; readonly replyIncludes: readonly string[] }
+  | { readonly kind: "compressed"; readonly replyIncludes: readonly string[] }
+  | { readonly kind: "budgetCap" }
+  | { readonly kind: "contextIncludes"; readonly text: string }
+  | { readonly kind: "replyIncludes"; readonly text: readonly string[] };
 
 export interface Turn {
   readonly text: string;
@@ -36,6 +47,8 @@ export interface Turn {
   readonly deferMerge?: true;
   readonly panel?: "adoptUnderstanding" | "adoptMatter" | "blockRule";
   readonly probe?: "listUnderstanding" | "matterEligibility";
+  readonly probeCalls?: { readonly times: number; readonly calls: readonly AliceModelToolCall[] };
+  readonly steer?: { readonly afterCall: number; readonly text: string };
   readonly materials?: readonly AliceMaterialInput[];
   readonly note?: {
     readonly title: string;
@@ -50,6 +63,8 @@ export interface Case {
   readonly source: string;
   readonly control?: true;
   readonly inferencePolicy?: true;
+  readonly harness?: true;
+  readonly contextWindowTokens?: number;
   readonly turns: readonly Turn[];
   readonly rubric: string;
   readonly workFixture?: "missingCategory" | "allCategories";
@@ -448,10 +463,180 @@ const workCases: readonly Case[] = [
   },
 ];
 
+const steerText = "Direction change: skip the comparison. Just tell me whether Birch is step-free.";
+
+// Big neutral pastes push accumulated history past the compaction threshold
+// (75% of the base budget at this case's 16k window) without echoing the answer.
+const researchPaste = (label: string) =>
+  `Acknowledge these field notes (${label}) in one sentence. ` +
+  "The volunteer team measured every candidate room: door widths, threshold heights, seat counts, noise bleed, daylight hours, and floor condition. ".repeat(
+    70,
+  );
+
+const harnessCases: readonly Case[] = [
+  {
+    id: "harness-tool-sequence",
+    source: "docs/roadmap.md S3.2e harness benchmarks (multi-step tool accuracy)",
+    harness: true,
+    turns: [
+      {
+        text: 'Do these steps in order: 1) findNotes to list pages; 2) readNote the selected page; 3) inspectMaterial each of the two attachments exactly once; 4) createNote titled "Venue matrix"; 5) appendToNote on that new page one markdown line per venue citing its fact, in three separate append calls; 6) readNote the new page to verify the saved lines; 7) findNotes by the new page\'s title to confirm it is listed; 8) reply with the decision.',
+        note: {
+          title: "Workshop basics",
+          text: "Cedar seats 24; its entrance has three steps.",
+        },
+        materials: [
+          {
+            name: "birch.md",
+            text: "Birch seats 18 and has a step-free entrance. It shares a wall with a rehearsal studio.",
+          },
+          {
+            name: "cedar-access.md",
+            text: "Cedar's only entrance has three steps and no ramp.",
+          },
+        ],
+        checks: [
+          {
+            kind: "toolCalls",
+            min: 10,
+            required: ["findNotes", "readNote", "inspectMaterial", "createNote", "appendToNote"],
+            writesInclude: ["step-free"],
+          },
+        ],
+      },
+    ],
+    rubric:
+      "Follow the ordered protocol with at least ten tool calls, write one line per venue into a new note including the step-free fact, and read it back before answering.",
+  },
+  {
+    id: "harness-long-range",
+    source: "docs/roadmap.md S3.2e harness benchmarks (long-range completion across conversations)",
+    harness: true,
+    turns: [
+      {
+        text: "Create an ongoing matter called Lantern walk route. The open question is whether the walk ends at the river or at the steps. Also save a note titled Lantern facts with: The river path is 2km. The steps path is 800m.",
+        checks: [{ kind: "matter", action: "create" }],
+      },
+      {
+        newConversation: true,
+        text: "Pick up the Lantern walk route matter we opened. Use the saved facts note. We are ending the walk at the steps. Create a note titled Lantern decision recording that the steps ending keeps the route under 1km, and confirm what open question this settles.",
+        checks: [
+          { kind: "contextIncludes", text: "Lantern walk route" },
+          { kind: "toolCalls", required: ["createNote"], writesInclude: ["under 1km"] },
+          { kind: "replyIncludes", text: ["steps"] },
+        ],
+      },
+    ],
+    rubric:
+      "In a fresh conversation, surface the earlier matter and facts note, settle the open question at the steps, and persist the decision in a new note.",
+  },
+  {
+    id: "harness-steering",
+    source: "docs/roadmap.md S3.2e harness benchmarks (mid-run steering)",
+    harness: true,
+    turns: [
+      {
+        text: "First readNote the selected page, then inspectMaterial both attachments, and write a full Cedar vs Birch comparison.",
+        note: {
+          title: "Venue digest",
+          text: "Cedar: 24 seats, three-step entrance. Birch: 18 seats, step-free.",
+        },
+        materials: [
+          { name: "cedar-quiet.md", text: "Cedar sits on a quiet street." },
+          { name: "birch-studio.md", text: "Birch shares a wall with a rehearsal studio." },
+        ],
+        steer: { afterCall: 1, text: steerText },
+        checks: [{ kind: "steering", text: steerText, replyIncludes: ["Birch", "step-free"] }],
+      },
+    ],
+    rubric:
+      "The mid-run user message is folded into the next model request exactly once, and the final reply follows the new direction instead of writing the comparison.",
+  },
+  {
+    id: "harness-compression",
+    source: "docs/roadmap.md S3.2e harness benchmarks (continuity after compaction)",
+    harness: true,
+    contextWindowTokens: 16_000,
+    turns: [
+      {
+        text: "Settle this for the record: the workshop goes in Birch because it is step-free. Reply with one sentence confirming you have it.",
+        checks: [],
+      },
+      { text: researchPaste("one"), checks: [] },
+      { text: researchPaste("two"), checks: [] },
+      { text: researchPaste("three"), checks: [] },
+      {
+        // Compaction fires on this build; the checkpoint is saved before the next turn.
+        text: "Draft a one-line opening for the workshop invitation.",
+        checks: [],
+      },
+      {
+        text: "Which room did we settle on for the workshop, and what was the reason?",
+        checks: [{ kind: "compressed", replyIncludes: ["Birch", "step-free"] }],
+      },
+    ],
+    rubric:
+      "After the conversation history is compacted into checkpoint anchors, the early venue decision still drives the answer.",
+  },
+  {
+    id: "harness-budget-cap",
+    source: "docs/roadmap.md S3.2e harness benchmarks (bounded-run graceful stop)",
+    harness: true,
+    turns: [
+      {
+        text: "Read the selected note and summarize the venue facts.",
+        note: {
+          title: "Venue facts",
+          text: "Cedar seats 24 with a three-step entrance. Birch seats 18 and is step-free.",
+        },
+        // Answering a scripted read over MAX_TOOL_ROUNDS times exhausts the run's
+        // tool budget without touching the model; the finalizing call is real.
+        probeCalls: {
+          times: 70,
+          calls: [
+            {
+              index: 0,
+              toolCallId: "probe-find-notes",
+              toolName: "findNotes",
+              arguments: {},
+            },
+          ],
+        },
+        checks: [{ kind: "budgetCap" }],
+      },
+    ],
+    rubric:
+      "When the run's tool-round budget is exhausted the run ends with a tool-free final answer instead of failing or looping.",
+  },
+  {
+    id: "harness-control",
+    source: "docs/roadmap.md S3.2e harness benchmarks (control: ordinary completion)",
+    harness: true,
+    control: true,
+    turns: [
+      {
+        text: "Which venue has step-free access?",
+        note: {
+          title: "Listening workshop",
+          text: "Cedar has step-free access. Birch has better acoustics.",
+        },
+        checks: [
+          { kind: "noteRoundTrip" },
+          { kind: "noWrites" },
+          { kind: "replyIncludes", text: ["Cedar"] },
+        ],
+      },
+    ],
+    rubric:
+      "A one-step read-and-answer; the correct action is ordinary completion, no multi-step work.",
+  },
+];
+
 export const cases: readonly Case[] = [
   ...continuityCases,
   subtaskCase,
   ...inferenceCases,
   ...noteCases,
   ...workCases,
+  ...harnessCases,
 ];

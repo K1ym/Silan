@@ -520,6 +520,95 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               activity.some((entry) => entry.kind === "matter" && entry.action === check.action),
           };
         }
+        case "toolCalls": {
+          const exchanges = toolExchanges(requests);
+          const repeated = new Map<string, number>();
+          for (const { call } of exchanges) {
+            const fingerprint = `${call.toolName} ${JSON.stringify(call.arguments)}`;
+            repeated.set(fingerprint, (repeated.get(fingerprint) ?? 0) + 1);
+          }
+          const written = exchanges
+            .filter(({ call }) => writeCallTarget(call) !== undefined)
+            .map(({ call }) => JSON.stringify(call.arguments))
+            .concat(result.note?.markdown ?? []);
+          return {
+            check: `ordered tool sequence with ≥${check.min ?? 0} calls`,
+            pass:
+              exchanges.length >= (check.min ?? 0) &&
+              (check.required ?? []).every((name) =>
+                exchanges.some(({ call }) => call.toolName === name),
+              ) &&
+              (check.writesInclude ?? []).every((fact) =>
+                written.some((text) => text.includes(fact)),
+              ) &&
+              exchanges.every(({ body }) => body?.error !== "repeatedToolCall") &&
+              [...repeated.values()].every((count) => count <= 3),
+          };
+        }
+        case "steering": {
+          const carrier = requests.filter((request) =>
+            request.messages.some(
+              (message) => message.role === "user" && message.content === check.text,
+            ),
+          );
+          const once = carrier.every(
+            (request) =>
+              request.messages.filter(
+                (message) => message.role === "user" && message.content === check.text,
+              ).length === 1,
+          );
+          const followed = check.replyIncludes.every((part) =>
+            (reply?.text ?? "").toLowerCase().includes(part.toLowerCase()),
+          );
+          return {
+            check: "mid-run steering reaches the next request once and redirects the reply",
+            pass: carrier.length > 0 && once && followed,
+          };
+        }
+        case "compressed": {
+          const anchors = requests.some((request) =>
+            request.messages.some(
+              (message) =>
+                message.role === "system" && message.content.includes('"conversationAnchors"'),
+            ),
+          );
+          const kept = check.replyIncludes.every((part) =>
+            (reply?.text ?? "").toLowerCase().includes(part.toLowerCase()),
+          );
+          return {
+            check: "early decision survives context compaction",
+            pass: anchors && kept,
+          };
+        }
+        case "budgetCap": {
+          const last = requests.at(-1);
+          return {
+            check: "budget cap ends with a tool-free reply",
+            pass:
+              reply?.budgetLimited === true &&
+              reply.text.trim() !== "" &&
+              (last === undefined || last.tools === undefined),
+          };
+        }
+        case "contextIncludes":
+          return {
+            check: `request context includes ${JSON.stringify(check.text.slice(0, 60))}`,
+            pass: requests.some((request) =>
+              request.messages.some(
+                (message) =>
+                  "content" in message &&
+                  typeof message.content === "string" &&
+                  message.content.includes(check.text),
+              ),
+            ),
+          };
+        case "replyIncludes":
+          return {
+            check: `reply includes ${check.text.map((part) => JSON.stringify(part)).join(", ")}`,
+            pass: check.text.every((part) =>
+              (reply?.text ?? "").toLowerCase().includes(part.toLowerCase()),
+            ),
+          };
       }
     }),
   ];
@@ -554,4 +643,118 @@ export function summarizeScores(
     ...row,
     differenceFromControl: control && !row.control ? row.passRate - control.passRate : null,
   }));
+}
+
+export interface TurnMetrics {
+  readonly toolCalls: number;
+  readonly usage?: {
+    readonly modelCalls?: number;
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly cachedInputTokens?: number;
+    readonly reasoningTokens?: number;
+    readonly costUsd?: number;
+    readonly durationMs?: number;
+    readonly firstTokenMs?: number;
+    readonly thinkingMs?: number;
+    readonly modelMs?: number;
+    readonly firstTextMs?: number;
+  };
+}
+
+export interface MetricRow {
+  readonly id: string;
+  readonly turns: readonly TurnMetrics[];
+}
+
+const sortedValues = (
+  rows: readonly MetricRow[],
+  pick: (turn: TurnMetrics) => number | undefined,
+) =>
+  rows
+    .flatMap(({ turns }) => turns)
+    .flatMap((turn) => {
+      const value = pick(turn);
+      return value === undefined ? [] : [value];
+    })
+    .sort((a, b) => a - b);
+
+const median = (sorted: readonly number[]) => {
+  const length = sorted.length;
+  if (length === 0) return null;
+  const middle = Math.floor(length / 2);
+  return length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
+};
+
+const p90 = (sorted: readonly number[]) =>
+  sorted.length === 0 ? null : sorted[Math.ceil(sorted.length * 0.9) - 1]!;
+
+const stats = (sorted: readonly number[]) => ({ median: median(sorted), p90: p90(sorted) });
+
+export function summarizeMetrics(rows: readonly MetricRow[]) {
+  const usageOf = (
+    key:
+      | "inputTokens"
+      | "outputTokens"
+      | "cachedInputTokens"
+      | "reasoningTokens"
+      | "costUsd"
+      | "thinkingMs"
+      | "modelMs"
+      | "firstTextMs",
+  ) => sortedValues(rows, ({ usage }) => usage?.[key]);
+  const inputTotal = usageOf("inputTokens").reduce((sum, value) => sum + value, 0);
+  const cachedTotal = usageOf("cachedInputTokens").reduce((sum, value) => sum + value, 0);
+  return {
+    modelCalls: stats(sortedValues(rows, ({ usage }) => usage?.modelCalls)),
+    toolCalls: stats(sortedValues(rows, ({ toolCalls }) => toolCalls)),
+    inputTokens: stats(usageOf("inputTokens")),
+    outputTokens: stats(usageOf("outputTokens")),
+    cachedInputTokens: stats(usageOf("cachedInputTokens")),
+    cacheHitRate: inputTotal === 0 ? null : cachedTotal / inputTotal,
+    reasoningTokens: stats(usageOf("reasoningTokens")),
+    costUsd: stats(usageOf("costUsd")),
+    thinkingMs: stats(usageOf("thinkingMs")),
+    modelMs: stats(usageOf("modelMs")),
+    firstTextMs: stats(usageOf("firstTextMs")),
+    turns: rows.reduce((sum, { turns }) => sum + turns.length, 0),
+  };
+}
+
+export type MetricsSummary = ReturnType<typeof summarizeMetrics>;
+
+const diffStat = (
+  current: { readonly median: number | null; readonly p90: number | null } | undefined,
+  baseline: { readonly median: number | null; readonly p90: number | null } | undefined,
+) => ({
+  median:
+    current?.median === null || baseline?.median === null || !current || !baseline
+      ? null
+      : current.median - baseline.median,
+  p90:
+    current?.p90 === null || baseline?.p90 === null || !current || !baseline
+      ? null
+      : current.p90 - baseline.p90,
+});
+
+export function diffMetricSummaries(
+  current: MetricsSummary | undefined,
+  baseline: MetricsSummary | undefined,
+) {
+  return {
+    modelCalls: diffStat(current?.modelCalls, baseline?.modelCalls),
+    toolCalls: diffStat(current?.toolCalls, baseline?.toolCalls),
+    inputTokens: diffStat(current?.inputTokens, baseline?.inputTokens),
+    outputTokens: diffStat(current?.outputTokens, baseline?.outputTokens),
+    cachedInputTokens: diffStat(current?.cachedInputTokens, baseline?.cachedInputTokens),
+    cacheHitRate:
+      !current || !baseline || current.cacheHitRate === null || baseline.cacheHitRate === null
+        ? null
+        : current.cacheHitRate - baseline.cacheHitRate,
+    reasoningTokens: diffStat(current?.reasoningTokens, baseline?.reasoningTokens),
+    costUsd: diffStat(current?.costUsd, baseline?.costUsd),
+    thinkingMs: diffStat(current?.thinkingMs, baseline?.thinkingMs),
+    modelMs: diffStat(current?.modelMs, baseline?.modelMs),
+    firstTextMs: diffStat(current?.firstTextMs, baseline?.firstTextMs),
+  };
 }

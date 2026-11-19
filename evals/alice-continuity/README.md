@@ -19,4 +19,17 @@ pnpm alice-continuity --model <model> --case working-defaults-transfer --samples
 pnpm alice-continuity --model <model> --case working-defaults-transfer --samples 3 --baseline runs/alice-bare/results.json --out runs/alice-inference
 ```
 
-The control starts a fresh model conversation at the same points and sends only the dialogue. Endpoint pricing depends on the selected cases and samples. `results.json` records turn-level checks and saved evidence. `summary.json` reports pass rates, majority outcomes, and differences from the ordinary-chat control when it was run. Use `review.json` to grade the dialogue against the case rubrics before opening `answer-key.json`. A baseline should use the same model, cases, and sample count.
+The control starts a fresh model conversation at the same points and sends only the dialogue. Endpoint pricing depends on the selected cases and samples. `results.json` records turn-level checks, per-turn metrics, and saved evidence. `summary.json` reports pass rates, majority outcomes, per-case and overall metric medians and p90s (tool calls, model calls, tokens, cache hit rate, cost, duration), and differences from a `--baseline` run or the ordinary-chat control when one was run. Use `review.json` to grade the dialogue against the case rubrics before opening `answer-key.json`. A baseline should use the same model, cases, and sample count.
+
+## Harness benchmarks and replay
+
+The `harness: true` cases cover multi-step tool accuracy, long-range completion across conversations, mid-run steering, continuity after context compaction, budget-cap completion, and a control. Select them with `--harness` or by `--case` id.
+
+The harness benchmark is pinned to `gemini-4-hydrogen`: run the Alice side, the `--bare` control, and replay baselines all with that model so results stay comparable. It is a thinking model, so `summary.json` reports `thinkingMs` (time to first output event) separately from `firstTextMs` (time to first visible text) alongside `modelMs`, all wall-clock per turn. Cheaper models are fine for day-to-day single-case smoke runs, but their numbers cannot be compared against the benchmark.
+
+`--record` writes one JSONL cassette per case and sample under `--out/cassettes/` plus a `meta.json`. Each line stores a normalized request fingerprint (ids, timestamps, and opaque fields replaced with stable placeholders) and the streamed events or the call error. `--replay <earlier out dir>` runs without `ALICE_EVAL_BASE_URL`/`ALICE_EVAL_API_KEY` and makes no network calls: each model call must match the recorded fingerprint or it fails with a `call N · <path>` diff. After the run, the replayed rows are compared against the recorded `results.json` under the same normalization; `replay-diff.json` lists call and result differences and the run exits 1 on any divergence.
+
+```sh
+pnpm alice-continuity --model <model> --harness --samples 3 --record --out runs/e2b-harness
+pnpm alice-continuity --harness --samples 3 --replay runs/e2b-harness --out runs/e2b-replay
+```

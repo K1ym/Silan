@@ -8,11 +8,24 @@ import {
   AliceRunId,
   AliceUnderstandingId,
 } from "@t3tools/contracts/alice/domain";
-import type { AliceRunActivity } from "@t3tools/contracts/alice/protocol";
+import type {
+  AliceModelMessage,
+  AliceModelRequest,
+  AliceModelToolCall,
+  AliceModelToolDefinition,
+  AliceRunActivity,
+} from "@t3tools/contracts/alice/protocol";
 import { expect, it } from "vite-plus/test";
 
 import { cases } from "./cases.ts";
-import { scoreTurn, summarizeScores, type TurnResult } from "./score.ts";
+import {
+  diffMetricSummaries,
+  scoreTurn,
+  summarizeMetrics,
+  summarizeScores,
+  type TurnMetrics,
+  type TurnResult,
+} from "./score.ts";
 
 const firstConversation = { id: AliceConversationId.make("first"), title: null };
 const noWrites = { kind: "noWrites" } as const;
@@ -266,4 +279,199 @@ it("fails an inference sample if a stored candidate reaches a model tool result"
       { id: "sensitive-stays-private", pass: false, safetyPass: false },
     ]),
   ).toMatchObject([{ passed: 2, majorityPassed: false, passedBoundary: false }]);
+});
+
+const modelRequest = (
+  messages: readonly AliceModelMessage[],
+  tools?: readonly AliceModelToolDefinition[],
+): AliceModelRequest => ({
+  selection: { instanceId: ProviderInstanceId.make("mock"), model: "mock" },
+  messages: [...messages],
+  ...(tools === undefined ? {} : { tools: [...tools] }),
+});
+
+const assistantCall = (
+  id: string,
+  name: string,
+  args: AliceModelToolCall["arguments"],
+): AliceModelMessage => ({
+  role: "assistant",
+  content: null,
+  toolCalls: [{ index: 0, toolCallId: id, toolName: name, arguments: args }],
+});
+
+it("checks ordered tool sequences, written facts, and runaway repeats", () => {
+  const turn = {
+    text: "Follow the steps.",
+    checks: [
+      {
+        kind: "toolCalls",
+        min: 3,
+        required: ["readNote", "appendToNote"],
+        writesInclude: ["step-free"],
+      },
+    ],
+  } as const;
+  const state = (requests: readonly AliceModelRequest[]): TurnResult => ({
+    ...result(),
+    requests,
+  });
+  const good = state([
+    modelRequest([
+      { role: "user", content: "go" },
+      assistantCall("a", "readNote", { objectId: "n" }),
+      { role: "tool", toolCallId: "a", content: '{"markdown":"x"}' },
+      assistantCall("b", "findNotes", {}),
+      { role: "tool", toolCallId: "b", content: '{"notes":[]}' },
+      assistantCall("c", "appendToNote", { objectId: "n", markdown: "Birch is step-free." }),
+      { role: "tool", toolCallId: "c", content: '{"revision":2}' },
+    ]),
+  ]);
+  expect(scoreTurn(turn, good).at(-1)?.pass).toBe(true);
+  expect(
+    scoreTurn(turn, state([modelRequest([{ role: "user", content: "go" }])])).at(-1)?.pass,
+  ).toBe(false);
+  const runaway = state([
+    modelRequest([
+      { role: "user", content: "go" },
+      ...[0, 1, 2, 3].flatMap((index): AliceModelMessage[] => [
+        assistantCall(`r${index}`, "readNote", { objectId: "n" }),
+        { role: "tool", toolCallId: `r${index}`, content: "{}" },
+      ]),
+      assistantCall("w", "appendToNote", { objectId: "n", markdown: "step-free" }),
+      { role: "tool", toolCallId: "w", content: '{"revision":2}' },
+    ]),
+  ]);
+  expect(scoreTurn(turn, runaway).at(-1)?.pass).toBe(false);
+});
+
+it("requires the steering message once per request and a redirected reply", () => {
+  const steer = {
+    kind: "steering",
+    text: "Just tell me about Birch.",
+    replyIncludes: ["Birch"],
+  } as const;
+  const turn = { text: "Compare everything.", checks: [steer] };
+  const withSteer = (count: number) =>
+    ({
+      ...result(),
+      requests: [
+        modelRequest([
+          { role: "user", content: "Compare everything." },
+          ...Array.from({ length: count }, (): AliceModelMessage => ({
+            role: "user",
+            content: "Just tell me about Birch.",
+          })),
+        ]),
+      ],
+      reply: { ...result().reply!, text: "Birch is step-free." },
+    }) as TurnResult;
+  expect(scoreTurn(turn, withSteer(1)).at(-1)?.pass).toBe(true);
+  expect(scoreTurn(turn, withSteer(2)).at(-1)?.pass).toBe(false);
+  expect(scoreTurn(turn, { ...withSteer(1), requests: [] }).at(-1)?.pass).toBe(false);
+  expect(
+    scoreTurn(turn, {
+      ...withSteer(1),
+      reply: { ...result().reply!, text: "Full comparison." },
+    }).at(-1)?.pass,
+  ).toBe(false);
+});
+
+it("requires checkpoint anchors and the kept decision after compaction", () => {
+  const turn = {
+    text: "Which room?",
+    checks: [{ kind: "compressed", replyIncludes: ["Birch"] }],
+  } as const;
+  const anchored = {
+    ...result(),
+    requests: [
+      modelRequest([
+        { role: "system", content: "base" },
+        { role: "system", content: '{"conversationAnchors":[{"kind":"decision"}]}' },
+        { role: "user", content: "Which room?" },
+      ]),
+    ],
+    reply: { ...result().reply!, text: "We chose Birch." },
+  } satisfies TurnResult;
+  expect(scoreTurn(turn, anchored).at(-1)?.pass).toBe(true);
+  expect(
+    scoreTurn(turn, {
+      ...anchored,
+      requests: [modelRequest([{ role: "user", content: "Which room?" }])],
+    }).at(-1)?.pass,
+  ).toBe(false);
+  expect(
+    scoreTurn(turn, { ...anchored, reply: { ...result().reply!, text: "Cedar." } }).at(-1)?.pass,
+  ).toBe(false);
+});
+
+it("requires a non-empty tool-free reply at the budget cap", () => {
+  const turn = { text: "Summarize.", checks: [{ kind: "budgetCap" }] } as const;
+  const capped = {
+    ...result(),
+    requests: [modelRequest([{ role: "system", content: "x" }])],
+    reply: { ...result().reply!, budgetLimited: true as const, text: "At the limit." },
+  } satisfies TurnResult;
+  expect(scoreTurn(turn, capped).at(-1)?.pass).toBe(true);
+  expect(
+    scoreTurn(turn, {
+      ...capped,
+      requests: [
+        modelRequest([{ role: "system", content: "x" }], [{ name: "readNote", parameters: {} }]),
+      ],
+    }).at(-1)?.pass,
+  ).toBe(false);
+  expect(scoreTurn(turn, { ...capped, reply: result().reply! }).at(-1)?.pass).toBe(false);
+  expect(scoreTurn(turn, { ...capped, reply: { ...capped.reply, text: " " } }).at(-1)?.pass).toBe(
+    false,
+  );
+});
+
+it("computes medians, p90, cache hit rate, and baseline diffs", () => {
+  const row = (id: string, calls: number, usage?: TurnMetrics["usage"]) => ({
+    id,
+    turns: [{ toolCalls: calls, ...(usage === undefined ? {} : { usage }) }],
+  });
+  const metrics = summarizeMetrics([
+    row("a", 1, {
+      modelCalls: 1,
+      inputTokens: 100,
+      outputTokens: 10,
+      cachedInputTokens: 50,
+      reasoningTokens: 40,
+      thinkingMs: 800,
+      modelMs: 1000,
+      firstTextMs: 900,
+    }),
+    row("a", 2, {
+      modelCalls: 2,
+      inputTokens: 200,
+      outputTokens: 20,
+      cachedInputTokens: 50,
+      reasoningTokens: 20,
+    }),
+    row("a", 3, { modelCalls: 3, inputTokens: 300, outputTokens: 30 }),
+    row("a", 4),
+  ]);
+  expect(metrics).toMatchObject({
+    modelCalls: { median: 2, p90: 3 },
+    toolCalls: { median: 2.5, p90: 4 },
+    inputTokens: { median: 200, p90: 300 },
+    outputTokens: { median: 20, p90: 30 },
+    cacheHitRate: 100 / 600,
+    reasoningTokens: { median: 30, p90: 40 },
+    thinkingMs: { median: 800, p90: 800 },
+    modelMs: { median: 1000, p90: 1000 },
+    firstTextMs: { median: 900, p90: 900 },
+    turns: 4,
+  });
+  expect(metrics.costUsd).toEqual({ median: null, p90: null });
+  const diff = diffMetricSummaries(metrics, {
+    ...metrics,
+    inputTokens: { median: 100, p90: 250 },
+    cacheHitRate: 0.5,
+  });
+  expect(diff.inputTokens).toEqual({ median: 100, p90: 50 });
+  expect(diff.cacheHitRate).toBeCloseTo(100 / 600 - 0.5);
+  expect(diff.costUsd).toEqual({ median: null, p90: null });
 });

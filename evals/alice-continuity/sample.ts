@@ -18,6 +18,7 @@ import type {
   AliceModelToolCall,
 } from "@t3tools/contracts/alice/protocol";
 import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -26,7 +27,10 @@ import * as Stream from "effect/Stream";
 
 import { aliceOutputBudget } from "../../apps/server/src/alice/context/AliceContext.ts";
 import * as Alice from "../../apps/server/src/alice/layer.ts";
-import { AliceModelDriver } from "../../apps/server/src/alice/model/AliceModelDriver.ts";
+import {
+  AliceModelDriver,
+  type AliceModelBinding,
+} from "../../apps/server/src/alice/model/AliceModelDriver.ts";
 import { AliceRuntime } from "../../apps/server/src/alice/runtime/AliceRuntime.ts";
 import { AliceService } from "../../apps/server/src/alice/runtime/AliceService.ts";
 import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/ServerEnvironment.ts";
@@ -51,13 +55,75 @@ const modelDiagnostic = ({ reason, status, providerMessage, toolIndex }: AliceMo
   toolIndex,
 });
 
+// Deterministic id generation (mulberry32): recorded runs and their replays
+// allocate the same resource ids, so recorded tool arguments stay valid.
+// A fresh generator per runSample keeps each sample's draw sequence identical.
+const seededRandom = () => {
+  let state = 0x9e3779b9;
+  return SecureRandom.make((size) => {
+    const bytes = new Uint8Array(size);
+    for (let index = 0; index < size; index += 1) {
+      state = (state + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      bytes[index] = (mixed ^ (mixed >>> 14)) & 0xff;
+    }
+    return bytes;
+  });
+};
+
 export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
   fixture: Case,
   mode: "alice" | "bare",
+  wrap?: (
+    live: Effect.Effect<AliceModelBinding, AliceModelError>,
+  ) => Effect.Effect<AliceModelBinding, AliceModelError>,
+  measureLatency = true,
 ) {
   const driver = yield* AliceModelDriver;
+  // Wall-clock latency per real model call. The eval's Clock service is
+  // deterministic, so measure here with performance.now() instead. Replays
+  // have no meaningful timing, so callers pass measureLatency: false.
+  const callLatency: {
+    readonly startedAt: number;
+    readonly firstTextAt?: number;
+    readonly thinkingMs: number;
+    readonly modelMs: number;
+  }[] = [];
+  const timed = <E, R>(stream: Stream.Stream<AliceModelStreamEvent, E, R>) => {
+    if (!measureLatency) return stream;
+    const startedAt = performance.now();
+    let firstOutputAt: number | undefined;
+    let firstTextAt: number | undefined;
+    return stream.pipe(
+      Stream.tap((event) =>
+        Effect.sync(() => {
+          if (
+            firstOutputAt === undefined &&
+            (event.type === "textDelta" ||
+              event.type === "toolCallDelta" ||
+              event.type === "toolCallCompleted")
+          )
+            firstOutputAt = performance.now();
+          if (firstTextAt === undefined && event.type === "textDelta" && event.text.length > 0)
+            firstTextAt = performance.now();
+        }),
+      ),
+      Stream.onExit(() =>
+        Effect.sync(() => {
+          const endedAt = performance.now();
+          callLatency.push({
+            startedAt,
+            ...(firstTextAt === undefined ? {} : { firstTextAt }),
+            thinkingMs: (firstOutputAt ?? endedAt) - startedAt,
+            modelMs: endedAt - startedAt,
+          });
+        }),
+      ),
+    );
+  };
   if (mode === "bare") {
-    const binding = yield* driver.binding;
+    const binding = yield* wrap ? wrap(driver.binding) : driver.binding;
     const messages: AliceModelMessage[] = [];
     return yield* Effect.forEach(fixture.turns, (input) =>
       Effect.gen(function* () {
@@ -66,18 +132,41 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         const request = {
           selection: binding.selection,
           messages: [...messages],
-          maxTokens: aliceOutputBudget(binding.contextWindowTokens, binding.maxOutputTokens),
+          maxTokens: aliceOutputBudget(
+            fixture.contextWindowTokens ?? binding.contextWindowTokens,
+            binding.maxOutputTokens,
+          ),
         };
-        const result = yield* Stream.runCollect(binding.stream(request)).pipe(Effect.result);
+        const result = yield* Stream.runCollect(timed(binding.stream(request))).pipe(Effect.result);
         const events = Result.isSuccess(result) ? result.success : [];
         const text = events
           .flatMap((event) => (event.type === "textDelta" ? [event.text] : []))
           .join("");
+        const completed = events.findLast(
+          (event): event is Extract<AliceModelStreamEvent, { type: "completed" }> =>
+            event.type === "completed",
+        );
         if (Result.isSuccess(result)) messages.push({ role: "assistant", content: text });
+        const last = callLatency.at(-1);
         return {
           text: input.text,
           reply: text,
           modelErrors: Result.isFailure(result) ? [modelDiagnostic(result.failure)] : [],
+          ...(completed?.usage === undefined
+            ? {}
+            : { usage: { modelCalls: 1, ...completed.usage } }),
+          ...(last === undefined
+            ? {}
+            : {
+                latency: {
+                  thinkingMs: last.thinkingMs,
+                  modelMs: last.modelMs,
+                  ...(last.firstTextAt === undefined
+                    ? {}
+                    : { firstTextMs: last.firstTextAt - last.startedAt }),
+                },
+              }),
+          toolCalls: events.filter((event) => event.type === "toolCallCompleted").length,
           checks: [
             {
               check: "completed reply",
@@ -92,53 +181,63 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
   const requests: AliceModelRequest[] = [];
   const modelErrors: ReturnType<typeof modelDiagnostic>[] = [];
   let probes: AliceModelToolCall[] = [];
+  let probeRepeat = 0;
+  let repeatCalls: readonly AliceModelToolCall[] = [];
   let beforeModel: ((request: AliceModelRequest) => Effect.Effect<void>) | undefined;
   const capturedModel = Layer.succeed(AliceModelDriver, {
-    binding: driver.binding.pipe(
-      Effect.map((binding) => ({
-        ...binding,
-        stream: (request: AliceModelRequest, signal?: AbortSignal) => {
-          requests.push({
-            ...request,
-            messages: request.messages.map((message) =>
-              message.role === "assistant" && message.toolCalls
-                ? {
-                    ...message,
-                    toolCalls: message.toolCalls.map(
-                      ({ extraContent: _extraContent, ...call }) => call,
-                    ),
-                  }
-                : message,
-            ),
-          });
-          if (!request.tools || probes.length === 0) {
-            const stream = binding
-              .stream(request, signal)
-              .pipe(
+    binding: (wrap ? wrap(driver.binding) : driver.binding).pipe(
+      Effect.map((binding) => {
+        return {
+          ...binding,
+          ...(fixture.contextWindowTokens !== undefined
+            ? { contextWindowTokens: fixture.contextWindowTokens }
+            : {}),
+          stream: (request: AliceModelRequest, signal?: AbortSignal) => {
+            requests.push({
+              ...request,
+              messages: request.messages.map((message) =>
+                message.role === "assistant" && message.toolCalls
+                  ? {
+                      ...message,
+                      toolCalls: message.toolCalls.map(
+                        ({ extraContent: _extraContent, ...call }) => call,
+                      ),
+                    }
+                  : message,
+              ),
+            });
+            if (!request.tools || (probes.length === 0 && probeRepeat === 0)) {
+              const stream = timed(binding.stream(request, signal)).pipe(
                 Stream.tapError((error) =>
                   Effect.sync(() => void modelErrors.push(modelDiagnostic(error))),
                 ),
               );
-            return beforeModel
-              ? Stream.unwrap(beforeModel(request).pipe(Effect.as(stream)))
-              : stream;
-          }
-          const calls = probes;
-          probes = [];
-          return Stream.fromIterable<AliceModelStreamEvent>([
-            { type: "responseStarted", model: binding.selection.model },
-            ...calls.map((call) => ({ ...call, type: "toolCallCompleted" as const })),
-            { type: "completed", finishReason: "tool_calls" },
-          ]);
-        },
-      })),
+              return beforeModel
+                ? Stream.unwrap(beforeModel(request).pipe(Effect.as(stream)))
+                : stream;
+            }
+            const calls = probes.length > 0 ? probes : repeatCalls;
+            probes = [];
+            probeRepeat = Math.max(0, probeRepeat - 1);
+            return Stream.fromIterable<AliceModelStreamEvent>([
+              { type: "responseStarted", model: binding.selection.model },
+              ...calls.map((call) => ({ ...call, type: "toolCallCompleted" as const })),
+              { type: "completed", finishReason: "tool_calls" },
+            ]);
+          },
+        };
+      }),
     ),
   });
   let days = 0;
   const clock = yield* Clock.clockWith(Effect.succeed);
   const offset = () => days * 86_400_000;
-  const millis = () => clock.currentTimeMillisUnsafe() + offset();
-  const nanos = () => clock.currentTimeNanosUnsafe() + BigInt(offset()) * 1_000_000n;
+  // Fixed base instant plus a per-call tick: replay runs must see identical
+  // timestamps so epoch-guarded writes (checkpoints, rule expiry) behave the
+  // same. Wall-clock reads would drift between record and replay.
+  let tick = 0;
+  const millis = () => 1_700_000_000_000 + offset() + tick++;
+  const nanos = () => (BigInt(1_700_000_000_000) + BigInt(offset()) + BigInt(tick++)) * 1_000_000n;
   return yield* Effect.gen(function* () {
     const auth = yield* AuthSessionRepository;
     const service = yield* AliceService;
@@ -283,6 +382,29 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
       }
       const start = requests.length;
       const errorStart = modelErrors.length;
+      const latencyStart = callLatency.length;
+      probeRepeat = input.probeCalls?.times ?? 0;
+      repeatCalls = input.probeCalls?.calls ?? [];
+      const steer = input.steer;
+      if (steer) {
+        beforeModel = () => {
+          if (requests.length - start !== steer.afterCall) return Effect.void;
+          beforeModel = undefined;
+          return service.getConversation(owner, { conversationId }).pipe(
+            Effect.flatMap(({ conversation: current }) =>
+              service.appendUserMessage(owner, {
+                commandId: CommandId.make(`steer-${index}`),
+                conversationId,
+                expectedRevision: current.revision,
+                content: steer.text,
+                runRequest: { materials: [] },
+              }),
+            ),
+            Effect.orDie,
+            Effect.asVoid,
+          );
+        };
+      }
       const appended = yield* service.appendUserMessage(owner, {
         commandId: CommandId.make(`turn-${index}`),
         conversationId,
@@ -310,11 +432,24 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         requests: requests.slice(start),
         ...(note ? { note: yield* service.exportNoteMarkdown(owner, { objectId }) } : {}),
       };
+      const slice = callLatency.slice(latencyStart);
+      const firstText = slice.find((call) => call.firstTextAt !== undefined);
       replies.push({
         text: input.text,
         reply: result.reply?.text ?? "",
         modelErrors: modelErrors.slice(errorStart),
         result,
+        ...(slice.length === 0
+          ? {}
+          : {
+              latency: {
+                thinkingMs: slice.reduce((sum, call) => sum + call.thinkingMs, 0),
+                modelMs: slice.reduce((sum, call) => sum + call.modelMs, 0),
+                ...(firstText === undefined
+                  ? {}
+                  : { firstTextMs: firstText.firstTextAt! - slice[0]!.startedAt }),
+              },
+            }),
         checks: scoreTurn(input, result, previous),
       });
       previous = result;
@@ -326,6 +461,9 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         Layer.provide(capturedModel),
         Layer.provide(fixture.workFixture ? workFixtureLayer(fixture.workFixture) : Layer.empty),
         Layer.provideMerge(layerMemory),
+        // Seed before NodeCrypto so this supplies SecureRandom while NodeCrypto
+        // fills the remaining crypto services.
+        Layer.provide(Layer.succeed(SecureRandom.SecureRandom, seededRandom())),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.succeed(ServerEnvironmentIdentity, {

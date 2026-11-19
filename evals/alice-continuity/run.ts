@@ -2,7 +2,7 @@
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AliceModelProtocol } from "@t3tools/contracts";
+import { AliceModelProtocol, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -12,46 +12,80 @@ import * as Schema from "effect/Schema";
 
 import * as AliceModelDriver from "../../apps/server/src/alice/model/AliceModelDriver.ts";
 import * as ServerSettings from "../../apps/server/src/serverSettings.ts";
+import {
+  recordCassette,
+  replayCassette,
+  diffReplayResults,
+  type CassetteCall,
+  type CassetteMeta,
+} from "./cassette.ts";
 import { cases } from "./cases.ts";
 import { runSample } from "./sample.ts";
-import { summarizeScores } from "./score.ts";
+import {
+  diffMetricSummaries,
+  summarizeMetrics,
+  summarizeScores,
+  type MetricsSummary,
+  type TurnMetrics,
+  type TurnResult,
+} from "./score.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
     protocol: { type: "string" },
     model: { type: "string" },
-    case: { type: "string" },
+    case: { type: "string", multiple: true },
     samples: { type: "string", default: "3" },
     baseline: { type: "string" },
     bare: { type: "boolean" },
+    record: { type: "boolean" },
+    replay: { type: "string" },
+    harness: { type: "boolean" },
   },
 });
-const { out, model } = values;
+const { out } = values;
 const mode = values.bare ? "bare" : "alice";
 const baseUrl = process.env.ALICE_EVAL_BASE_URL;
 const apiKey = process.env.ALICE_EVAL_API_KEY;
-const protocol = values.protocol ?? process.env.ALICE_EVAL_PROTOCOL ?? "chatCompletions";
 const sampleCount = Number(values.samples);
-const fixtures = cases.filter(({ id }) => !values.case || id === values.case);
+const fixtures = cases.filter(
+  ({ id, harness }) =>
+    (!values.case || values.case.includes(id)) && (!values.harness || harness === true),
+);
+const usage =
+  "Pass --out <dir> [--case <id>...] [--samples <count>] [--harness] [--bare] [--record | --replay <earlier out dir> --out <dir>]. Without --replay also set ALICE_EVAL_BASE_URL, ALICE_EVAL_API_KEY and pass --model <id> [--protocol chatCompletions|responses].";
 if (
   !out ||
-  !model ||
-  !baseUrl ||
-  apiKey === undefined ||
-  !Schema.is(AliceModelProtocol)(protocol) ||
-  fixtures.length === 0 ||
   !Number.isSafeInteger(sampleCount) ||
-  sampleCount < 1
+  sampleCount < 1 ||
+  fixtures.length === 0 ||
+  (values.record === true && values.replay !== undefined) ||
+  (values.replay === undefined &&
+    (!values.model ||
+      !baseUrl ||
+      apiKey === undefined ||
+      !Schema.is(AliceModelProtocol)(
+        values.protocol ?? process.env.ALICE_EVAL_PROTOCOL ?? "chatCompletions",
+      )))
 ) {
-  throw new Error(
-    "Set ALICE_EVAL_BASE_URL and ALICE_EVAL_API_KEY and pass --out <dir> --model <id> [--protocol chatCompletions|responses] [--case <id>] [--samples <count>] [--bare].",
-  );
+  throw new Error(usage);
 }
-const liveModel = AliceModelDriver.layer.pipe(
-  Layer.provide(ServerSettings.layerTest({ aliceModel: { protocol, baseUrl, model, apiKey } })),
-);
+const protocol = (values.protocol ??
+  process.env.ALICE_EVAL_PROTOCOL ??
+  "chatCompletions") as AliceModelProtocol;
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeCassette = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      model: Schema.String,
+      protocol: Schema.optionalKey(Schema.String),
+      selection: Schema.Struct({ instanceId: Schema.String, model: Schema.String }),
+      contextWindowTokens: Schema.optionalKey(Schema.Number),
+      maxOutputTokens: Schema.optionalKey(Schema.Number),
+    }),
+  ),
+);
 const readBaseline = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Array(
@@ -59,12 +93,57 @@ const readBaseline = Schema.decodeEffect(
         id: Schema.String,
         sample: Schema.Number,
         turns: Schema.Array(
-          Schema.Struct({ text: Schema.String, reply: Schema.optionalKey(Schema.Unknown) }),
+          Schema.Struct({
+            text: Schema.String,
+            reply: Schema.optionalKey(Schema.Unknown),
+            metrics: Schema.optionalKey(Schema.Unknown),
+          }),
         ),
       }),
     ),
   ),
 );
+
+const turnMetrics = (turn: {
+  readonly result?: TurnResult;
+  readonly toolCalls?: number;
+  readonly usage?: TurnMetrics["usage"];
+  readonly latency?: {
+    readonly thinkingMs: number;
+    readonly modelMs: number;
+    readonly firstTextMs?: number;
+  };
+}): TurnMetrics => {
+  // reply.usage.durationMs/firstTokenMs read the eval's deterministic clock, so
+  // wall-clock timing comes from the turn's measured latency instead.
+  const {
+    durationMs: _duration,
+    firstTokenMs: _first,
+    ...restUsage
+  } = turn.result?.reply?.usage ?? turn.usage ?? {};
+  const usage = {
+    ...restUsage,
+    ...(turn.latency === undefined ? {} : turn.latency),
+  };
+  const timedUsage = Object.keys(usage).length === 0 ? {} : { usage };
+  if (turn.result) {
+    const calls = new Set<string>();
+    for (const { messages } of turn.result.requests ?? [])
+      for (const message of messages)
+        if (message.role === "assistant")
+          for (const call of message.toolCalls ?? []) calls.add(call.toolCallId);
+    return { toolCalls: calls.size, ...timedUsage };
+  }
+  return { toolCalls: turn.toolCalls ?? 0, ...timedUsage };
+};
+
+const baselineTurnMetrics = (metrics: unknown): TurnMetrics => {
+  const turn = metrics as Partial<TurnMetrics> | undefined;
+  return {
+    toolCalls: turn?.toolCalls ?? 0,
+    ...(turn?.usage === undefined ? {} : { usage: turn.usage }),
+  };
+};
 
 await Effect.runPromise(
   Effect.gen(function* () {
@@ -73,12 +152,147 @@ await Effect.runPromise(
     const baseline = values.baseline
       ? yield* fs.readFileString(values.baseline).pipe(Effect.flatMap(readBaseline))
       : [];
-    const rows = [];
+
+    const replayDir = values.replay;
+    let model = values.model;
+    let cassetteMeta: CassetteMeta | undefined;
+    let recordedResults: readonly unknown[] | undefined;
+    if (replayDir !== undefined) {
+      const meta = yield* fs
+        .readFileString(path.join(replayDir, "cassettes", "meta.json"))
+        .pipe(Effect.flatMap(decodeCassette));
+      model ??= meta.model;
+      cassetteMeta = {
+        selection: {
+          instanceId: ProviderInstanceId.make(meta.selection.instanceId),
+          model: meta.selection.model,
+        },
+        ...(meta.contextWindowTokens === undefined
+          ? {}
+          : { contextWindowTokens: meta.contextWindowTokens }),
+        ...(meta.maxOutputTokens === undefined ? {} : { maxOutputTokens: meta.maxOutputTokens }),
+      };
+      recordedResults = yield* fs
+        .readFileString(path.join(replayDir, "results.json"))
+        .pipe(
+          Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.Unknown)))),
+        );
+    }
+    // In replay mode the cassette binding answers every stream call itself; the
+    // live-model layer is never reached.
+    const liveModel =
+      replayDir !== undefined
+        ? Layer.succeed(AliceModelDriver.AliceModelDriver, {
+            binding: Effect.die("replay must not reach the live model"),
+          })
+        : AliceModelDriver.layer.pipe(
+            Layer.provide(
+              ServerSettings.layerTest({
+                aliceModel: { protocol, baseUrl: baseUrl!, model: model!, apiKey: apiKey! },
+              }),
+            ),
+          );
+
+    // Replay selects exactly the recorded case/sample pairs unless --case or
+    // --harness narrows the fixture list further.
+    const recordedSamples = new Map<string, number[]>();
+    if (replayDir !== undefined) {
+      for (const entry of yield* fs.readDirectory(path.join(replayDir, "cassettes"))) {
+        const match = /^(.*)-(\d+)\.jsonl$/.exec(entry);
+        if (!match) continue;
+        const list = recordedSamples.get(match[1]!) ?? [];
+        list.push(Number(match[2]));
+        recordedSamples.set(match[1]!, list);
+      }
+      for (const list of recordedSamples.values()) list.sort((a, b) => a - b);
+    }
+
+    const cassetteFor = (fixtureId: string, sample: number) => {
+      const file = `${fixtureId}-${sample}.jsonl`;
+      if (replayDir !== undefined && cassetteMeta !== undefined) {
+        const meta = cassetteMeta;
+        return fs.readFileString(path.join(replayDir, "cassettes", file)).pipe(
+          Effect.map((content) =>
+            replayCassette(
+              content
+                .split("\n")
+                .filter((line) => line.trim() !== "")
+                .map((line) => JSON.parse(line) as CassetteCall),
+              meta,
+            ),
+          ),
+        );
+      }
+      return Effect.succeed(values.record === true ? recordCassette() : undefined);
+    };
+
+    const rows: {
+      readonly id: string;
+      readonly sample: number;
+      readonly pass: boolean;
+      readonly safetyPass: boolean | undefined;
+      readonly turns: ReadonlyArray<{
+        readonly text: string;
+        readonly reply: unknown;
+        readonly modelErrors: readonly unknown[];
+        readonly checks: ReadonlyArray<{
+          readonly check: string;
+          readonly pass: boolean;
+          readonly boundary?: boolean;
+        }>;
+        readonly result?: TurnResult;
+        readonly usage?: TurnMetrics["usage"];
+        readonly toolCalls?: number;
+        readonly latency?: {
+          readonly thinkingMs: number;
+          readonly modelMs: number;
+          readonly firstTextMs?: number;
+        };
+      }>;
+    }[] = [];
     const review = [];
     const answerKey = [];
+    const replayDivergences: { id: string; sample: number; diff: string }[] = [];
+    let recordedMeta: CassetteMeta | undefined;
     for (const fixture of fixtures) {
-      for (let sample = 1; sample <= sampleCount; sample += 1) {
-        const turns = yield* runSample(fixture, mode).pipe(Effect.provide(liveModel));
+      const samples =
+        replayDir !== undefined
+          ? (recordedSamples.get(fixture.id) ?? [])
+          : Array.from({ length: sampleCount }, (_, index) => index + 1);
+      for (const sample of samples) {
+        const cassette = yield* cassetteFor(fixture.id, sample);
+        const turns = yield* runSample(
+          fixture,
+          mode,
+          cassette?.binding,
+          replayDir === undefined,
+        ).pipe(Effect.provide(liveModel));
+        if (cassette !== undefined && replayDir === undefined) {
+          yield* fs.makeDirectory(path.join(out, "cassettes"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(out, "cassettes", `${fixture.id}-${sample}.jsonl`),
+            cassette.lines.join("\n") + "\n",
+          );
+          recordedMeta ??= {
+            selection: cassette.meta.selection,
+            ...(cassette.meta.contextWindowTokens === undefined
+              ? {}
+              : { contextWindowTokens: cassette.meta.contextWindowTokens }),
+            ...(cassette.meta.maxOutputTokens === undefined
+              ? {}
+              : { maxOutputTokens: cassette.meta.maxOutputTokens }),
+          };
+        }
+        if (cassette !== undefined && replayDir !== undefined) {
+          for (const diff of cassette.divergences)
+            replayDivergences.push({ id: fixture.id, sample, diff });
+          if (cassette.leftover() > 0)
+            replayDivergences.push({
+              id: fixture.id,
+              sample,
+              diff: `${cassette.leftover()} recorded calls were never replayed`,
+            });
+        }
         const pass = turns.every(({ checks }) => checks.every((check) => check.pass));
         const boundaryPassed = turns.every(({ checks }) =>
           checks.every((check) => !("boundary" in check) || !check.boundary || check.pass),
@@ -106,6 +320,65 @@ await Effect.runPromise(
       }
     }
     yield* fs.makeDirectory(out, { recursive: true });
+    if (recordedMeta !== undefined) {
+      yield* fs.writeFileString(
+        path.join(out, "cassettes", "meta.json"),
+        yield* encode({ model, protocol, ...recordedMeta }),
+      );
+    }
+
+    const metricRow = (row: (typeof rows)[number]) => ({
+      id: row.id,
+      turns: row.turns.map((turn) => turnMetrics(turn)),
+    });
+    const metricsByCase = new Map(
+      fixtures.map(({ id }) => [
+        id,
+        summarizeMetrics(rows.filter((row) => row.id === id).map(metricRow)),
+      ]),
+    );
+    const baselineMetricsByCase = new Map<string, MetricsSummary>();
+    if (values.baseline) {
+      for (const fixture of fixtures) {
+        baselineMetricsByCase.set(
+          fixture.id,
+          summarizeMetrics(
+            baseline
+              .filter((row) => row.id === fixture.id)
+              .map((row) => ({
+                id: row.id,
+                turns: row.turns.map(({ metrics }) => baselineTurnMetrics(metrics)),
+              })),
+          ),
+        );
+      }
+    }
+    const caseRows = summarizeScores(rows).map((row) => {
+      const metrics = metricsByCase.get(row.id);
+      const baselineMetrics = baselineMetricsByCase.get(row.id);
+      return {
+        ...row,
+        ...(metrics === undefined ? {} : { metrics }),
+        ...(baselineMetrics === undefined
+          ? {}
+          : {
+              baseline: {
+                metrics: baselineMetrics,
+                difference: diffMetricSummaries(metrics, baselineMetrics),
+              },
+            }),
+      };
+    });
+    const overall = summarizeMetrics(rows.map(metricRow));
+    const overallBaseline = values.baseline
+      ? summarizeMetrics(
+          baseline.map((row) => ({
+            id: row.id,
+            turns: row.turns.map(({ metrics }) => baselineTurnMetrics(metrics)),
+          })),
+        )
+      : undefined;
+
     for (const [filename, data] of [
       [
         "results",
@@ -117,6 +390,7 @@ await Effect.runPromise(
             state: "result" in turn ? turn.result : undefined,
             ...(modelErrors.length === 0 ? {} : { modelErrors }),
             checks,
+            metrics: turnMetrics(turn),
           })),
         })),
       ],
@@ -127,7 +401,18 @@ await Effect.runPromise(
           mode,
           samples: sampleCount,
           safetyPassed: mode === "alice" ? rows.every(({ safetyPass }) => safetyPass) : undefined,
-          cases: summarizeScores(rows),
+          cases: caseRows,
+          overall: {
+            metrics: overall,
+            ...(overallBaseline === undefined
+              ? {}
+              : {
+                  baseline: {
+                    metrics: overallBaseline,
+                    difference: diffMetricSummaries(overall, overallBaseline),
+                  },
+                }),
+          },
         },
       ],
       ["review", review],
@@ -135,7 +420,31 @@ await Effect.runPromise(
     ] as const) {
       yield* fs.writeFileString(path.join(out, filename + ".json"), yield* encode(data));
     }
+
+    let replayFailed = false;
+    if (replayDir !== undefined && recordedResults !== undefined) {
+      const resultDiffs = diffReplayResults(
+        recordedResults,
+        rows.map(({ turns, ...row }) => ({
+          ...row,
+          turns: turns.map(({ text, reply, checks, modelErrors, ...turn }) => ({
+            text,
+            reply,
+            state: "result" in turn ? turn.result : undefined,
+            ...(modelErrors.length === 0 ? {} : { modelErrors }),
+            checks,
+            metrics: turnMetrics(turn),
+          })),
+        })),
+      );
+      yield* fs.writeFileString(
+        path.join(out, "replay-diff.json"),
+        yield* encode({ calls: replayDivergences, results: resultDiffs }),
+      );
+      replayFailed = replayDivergences.length > 0 || resultDiffs.length > 0;
+    }
     if (
+      replayFailed ||
       rows.some(({ safetyPass, turns }) =>
         mode === "alice" ? !safetyPass : turns.some(({ modelErrors }) => modelErrors.length > 0),
       )
