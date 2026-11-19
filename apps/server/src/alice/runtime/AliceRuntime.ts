@@ -178,6 +178,16 @@ const make = Effect.gen(function* () {
     const ids = new Set<string>();
     const indexes = new Set<number>();
     yield* binding.stream(request, signal).pipe(
+      Stream.tapError(({ reason, status, providerMessage, toolIndex }) =>
+        reason === "aborted"
+          ? Effect.void
+          : Effect.logWarning("Alice model request failed", {
+              reason,
+              status,
+              providerMessage,
+              toolIndex,
+            }),
+      ),
       Stream.mapError((error): AliceRunFailure => {
         switch (error.reason) {
           case "unconfigured":
@@ -676,6 +686,7 @@ const make = Effect.gen(function* () {
       }
       yield* control.flushText(text);
       let assistantContent = result.text || null;
+      let replayToolMetadata = true;
       const echoedCalls: AliceModelToolCall[] = [];
       const responses: ToolResult[] = [];
       const saved: SavedToolResult[] = [];
@@ -893,7 +904,10 @@ const make = Effect.gen(function* () {
           activity,
           redactCall,
         } of batch.value) {
-          if (redactCall) assistantContent = null;
+          if (redactCall) {
+            assistantContent = null;
+            replayToolMetadata = false;
+          }
           if (activity) {
             yield* outbox
               .transaction(runs.recordActivity(run.id, job.lease, activity))
@@ -921,7 +935,10 @@ const make = Effect.gen(function* () {
           {
             role: "assistant",
             content: assistantContent,
-            toolCalls: echoedCalls,
+            toolCalls:
+              replayToolMetadata && epoch === run.epoch
+                ? echoedCalls
+                : echoedCalls.map(({ extraContent: _extraContent, ...call }) => call),
             ...(epoch !== run.epoch ||
             echoedCalls.length !== result.calls.length ||
             result.reasoning === undefined

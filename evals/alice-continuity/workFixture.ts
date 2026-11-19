@@ -11,7 +11,10 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { AliceDelegationService } from "../../apps/server/src/alice/execution/AliceDelegationService.ts";
-import { verifyCriteria } from "../../apps/server/src/alice/execution/AliceResultVerifier.ts";
+import {
+  readWorkFile,
+  verifyCriteria,
+} from "../../apps/server/src/alice/execution/AliceResultVerifier.ts";
 import { collectWorkFiles } from "../../apps/server/src/alice/execution/AliceWorkFiles.ts";
 import type { Case } from "./cases.ts";
 
@@ -108,6 +111,15 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
         }),
         list: Effect.fn("AliceContinuity.fixtureList")(function* (authorize, input) {
           return { works: [initial(yield* authorize, input.conversationId)] };
+        }),
+        readFile: Effect.fn("AliceContinuity.fixtureReadFile")(function* (authorize, input) {
+          const work = initial(yield* authorize, input.conversationId);
+          if (input.workId !== workId) return yield* new AliceWorkError({ reason: "notFound" });
+          if (input.expectedRevision !== work.revision) return yield* stale();
+          const delegation = work.delegation!;
+          if (input.attempt !== delegation.attempt || !delegation.result)
+            return yield* new AliceWorkError({ reason: "invalidResultState" });
+          return yield* readWorkFile(directory, delegation.result.files, input.path);
         }),
         verify: Effect.fn("AliceContinuity.fixtureVerify")(function* (authorize, input) {
           const work = initial(yield* authorize, input.conversationId);

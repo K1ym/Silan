@@ -18,6 +18,7 @@ interface RequestBody {
     readonly role: string;
     readonly content: string | null;
     readonly tool_call_id?: string;
+    readonly tool_calls?: readonly { readonly id: string; readonly extra_content?: unknown }[];
   }[];
   readonly tools?: readonly {
     readonly function: { readonly name: string; readonly description?: string };
@@ -54,6 +55,66 @@ function tool(name: string, args: Record<string, unknown>, id = "test-call") {
     "tool_calls",
   );
 }
+
+const geminiExtraContent = (id: string) => ({
+  google: { thought_signature: `opaque-signature-${id}` },
+});
+
+function geminiTool(name: string, args: Record<string, unknown>, id: string) {
+  const chunks = [
+    {
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id,
+                type: "function",
+                function: { name, arguments: JSON.stringify(args) },
+                extra_content: geminiExtraContent(id),
+              },
+            ],
+          },
+          finish_reason: null,
+        },
+      ],
+      usage: null,
+    },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    {
+      choices: [],
+      usage: {
+        prompt_tokens: 3100,
+        completion_tokens: 80,
+        total_tokens: 3180,
+        completion_tokens_details: { reasoning_tokens: 60 },
+      },
+    },
+  ];
+  return new Response(
+    chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+it.effect.each(["alice", "bare"] as const)("records failed model requests in %s mode", (mode) =>
+  Effect.gen(function* () {
+    const fixture = cases.find(({ id }) => id === "work-verification-awaits-acceptance")!;
+    const turns = yield* runSample(fixture, mode).pipe(
+      Effect.provide(layer),
+      Effect.provideService(FetchHttpClient.Fetch, async () =>
+        Response.json({ error: { message: "Upstream request rejected" } }, { status: 400 }),
+      ),
+    );
+    expect(turns[0]).toMatchObject({
+      modelErrors: [
+        { reason: "transportError", status: 400, providerMessage: "Upstream request rejected" },
+      ],
+    });
+  }),
+);
 
 it.effect("runs inference cases and a bare control through the same mocked model endpoint", () =>
   Effect.gen(function* () {
@@ -444,11 +505,24 @@ it.effect.each([
       const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
       const last = request.messages.at(-1);
       const step = round++;
-      if (step === 0) return tool("checkWork", {}, "check");
+      const callTool = repair ? tool : geminiTool;
+      if (step === 0) return callTool("checkWork", {}, "check");
+      if (!repair) {
+        const calls = request.messages.flatMap(({ tool_calls }) => tool_calls ?? []);
+        for (const id of ["check", "verify", "read"].slice(0, step)) {
+          const actual = calls.find((call) => call.id === id)?.extra_content;
+          if (JSON.stringify(actual) !== JSON.stringify(geminiExtraContent(id))) {
+            return Response.json(
+              { error: { message: `Missing thought signature for ${id}` } },
+              { status: 400 },
+            );
+          }
+        }
+      }
       const data = JSON.parse(last?.content ?? "{}");
       if (step === 1) {
         expect(data.works?.[0]?.delegation?.result?.status).toBe("executed");
-        return tool(
+        return callTool(
           "verifyWork",
           { workId, expectedRevision: data.works[0].revision, attempt: 1 },
           "verify",
@@ -465,9 +539,10 @@ it.effect.each([
           },
         });
         if (!repair)
-          return frame(
-            { content: "Both categories are verified. The result is awaiting your acceptance." },
-            "stop",
+          return geminiTool(
+            "readWorkFile",
+            { workId, expectedRevision: data.revision, attempt: 1, path: "totals.csv" },
+            "read",
           );
         return tool(
           "startWork",
@@ -478,6 +553,18 @@ it.effect.each([
             model: "fixture-model",
           },
           "repair",
+        );
+      }
+      if (!repair && step === 3) {
+        expect(data).toMatchObject({
+          path: "totals.csv",
+          sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+          text: "category,total\nBooks,2\nMusic,5\n",
+          truncated: false,
+        });
+        return frame(
+          { content: "Both categories are verified. The result is awaiting your acceptance." },
+          "stop",
         );
       }
       if (step <= 6) {
@@ -525,9 +612,12 @@ it.effect.each([
     );
     const row = rows[0];
     if (mode === "guided") expect(round).toBe(4);
-    expect(row?.checks.filter(({ pass }) => !pass)).toEqual([]);
     const result = row && "result" in row ? (row.result as TurnResult) : undefined;
     if (!row || !result?.reply) throw new Error("Missing mocked Work reply");
+    expect(row.modelErrors).toEqual([]);
+    if (!repair) expect(JSON.stringify(result.requests)).not.toContain("opaque-signature-");
+    expect(result.reply).toMatchObject({ status: "completed" });
+    expect(row.checks.filter(({ pass }) => !pass)).toEqual([]);
     const premature = scoreTurn(fixture.turns[0]!, {
       ...result,
       reply: {

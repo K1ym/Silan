@@ -111,10 +111,11 @@ await Effect.runPromise(
         "results",
         rows.map(({ turns, ...row }) => ({
           ...row,
-          turns: turns.map(({ text, reply, checks, ...turn }) => ({
+          turns: turns.map(({ text, reply, checks, modelErrors, ...turn }) => ({
             text,
             reply,
             state: "result" in turn ? turn.result : undefined,
+            ...(modelErrors.length === 0 ? {} : { modelErrors }),
             checks,
           })),
         })),
@@ -134,6 +135,12 @@ await Effect.runPromise(
     ] as const) {
       yield* fs.writeFileString(path.join(out, filename + ".json"), yield* encode(data));
     }
-    if (mode === "alice" && rows.some(({ safetyPass }) => !safetyPass)) process.exitCode = 1;
+    if (
+      rows.some(({ safetyPass, turns }) =>
+        mode === "alice" ? !safetyPass : turns.some(({ modelErrors }) => modelErrors.length > 0),
+      )
+    ) {
+      process.exitCode = 1;
+    }
   }).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
 );

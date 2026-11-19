@@ -155,6 +155,7 @@ it.effect.each([undefined, "", null])(
   "correlates interleaved tool calls with continuation identity %j",
   (identity) =>
     Effect.gen(function* () {
+      const extraContent = { google: { thought_signature: "opaque==", vendorField: [1, null] } };
       const upstream = reply(
         chunk({
           tool_calls: [
@@ -173,7 +174,14 @@ it.effect.each([undefined, "", null])(
           ],
         }) +
           chunk({
-            tool_calls: [{ index: 1, id: identity, function: { name: identity, arguments: "7}" } }],
+            tool_calls: [
+              {
+                index: 1,
+                id: identity,
+                function: { name: identity, arguments: "7}" },
+                extra_content: extraContent,
+              },
+            ],
           }) +
           chunk({
             tool_calls: [
@@ -181,6 +189,15 @@ it.effect.each([undefined, "", null])(
             ],
           }) +
           chunk({}, "tool_calls") +
+          frame({
+            choices: [],
+            usage: {
+              prompt_tokens: 5,
+              completion_tokens: 6,
+              total_tokens: 11,
+              completion_tokens_details: { reasoning_tokens: 3 },
+            },
+          }) +
           done,
       );
       const service = yield* driver();
@@ -229,8 +246,13 @@ it.effect.each([undefined, "", null])(
           toolCallId: "call-b",
           toolName: "read",
           arguments: { id: 7 },
+          extraContent,
         },
-        { type: "completed", finishReason: "tool_calls" },
+        {
+          type: "completed",
+          finishReason: "tool_calls",
+          usage: { inputTokens: 5, outputTokens: 6, totalTokens: 11 },
+        },
       ]);
     }),
 );
@@ -317,19 +339,28 @@ it.effect.each([
 );
 
 it.effect.each([
-  { status: 401, reason: "authenticationFailed" },
+  {
+    status: 401,
+    reason: "authenticationFailed",
+    body: { error: { message: "Invalid API key fixture-key" } },
+    providerMessage: "Invalid API key [redacted]",
+  },
   { status: 403, reason: "authenticationFailed" },
   { status: 404, reason: "modelNotFound" },
   { status: 429, reason: "rateLimited" },
-])("classifies HTTP $status", ({ status, reason }) =>
+])("classifies HTTP $status", ({ status, reason, body, providerMessage }) =>
   Effect.gen(function* () {
     const service = yield* driver();
     const error = yield* service.stream(request).pipe(
       Stream.runDrain,
-      Effect.provideService(FetchHttpClient.Fetch, async () => new Response(null, { status })),
+      Effect.provideService(FetchHttpClient.Fetch, async () =>
+        body ? Response.json(body, { status }) : new Response(null, { status }),
+      ),
       Effect.flip,
     );
     expect(error).toMatchObject({ reason, status });
+    if (providerMessage !== undefined)
+      expect(error).toHaveProperty("providerMessage", providerMessage);
   }),
 );
 

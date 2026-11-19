@@ -5,10 +5,53 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 const HEADERS_TIMEOUT = "2 minutes";
 const IDLE_TIMEOUT = "2 minutes";
+const MAX_ERROR_BODY_BYTES = 16_384;
+const MAX_ERROR_MESSAGE_LENGTH = 512;
+
+const decodeError = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
+);
+
+export function providerErrorMessage(body: string, apiKey: string, plainText = false) {
+  const decoded = decodeError(body);
+  const message = Result.isSuccess(decoded) ? decoded.success.error.message : plainText ? body : "";
+  const key = apiKey.trim();
+  const redacted = key === "" ? message : message.replaceAll(key, "[redacted]");
+  return (
+    redacted
+      .replace(/[\s\p{Cc}]+/gu, " ")
+      .trim()
+      .slice(0, MAX_ERROR_MESSAGE_LENGTH) || undefined
+  );
+}
+
+const readError = Effect.fn("AliceOpenAI.readError")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+  apiKey: string,
+) {
+  let bytes = 0;
+  const body = yield* response.stream.pipe(
+    Stream.takeUntil((chunk) => (bytes += chunk.byteLength) > MAX_ERROR_BODY_BYTES, {
+      excludeLast: true,
+    }),
+    Stream.decodeText(),
+    Stream.runFold(
+      () => "",
+      (body, chunk) => body + chunk,
+    ),
+    Effect.orElseSucceed(() => ""),
+    Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.succeed("") }),
+  );
+  if (bytes > MAX_ERROR_BODY_BYTES) return;
+  const mediaType = response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+  return providerErrorMessage(body, apiKey, mediaType === "text/plain");
+});
 
 const statusReason = (status: number): AliceModelError["reason"] => {
   switch (status) {
@@ -61,16 +104,17 @@ export const openModelStream = Effect.fn("AliceOpenAI.openModelStream")(function
         orElse: () => Effect.fail(new AliceModelError({ reason: "transportError" })),
       }),
     );
-  if (response.status < 200 || response.status >= 300) {
-    return yield* new AliceModelError({
-      reason: statusReason(response.status),
-      status: response.status,
-    });
-  }
+  const success = response.status >= 200 && response.status < 300;
   if (
+    !success ||
     response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream"
   ) {
-    return yield* new AliceModelError({ reason: "protocolError" });
+    const providerMessage = yield* readError(response, apiKey);
+    return yield* new AliceModelError({
+      reason: success ? "protocolError" : statusReason(response.status),
+      status: response.status,
+      ...(providerMessage === undefined ? {} : { providerMessage }),
+    });
   }
 
   return response;

@@ -918,6 +918,7 @@ export const AliceModelToolCall = Schema.Struct({
   index: NonNegativeInt,
   ...modelToolIdentity,
   arguments: Schema.JsonObject,
+  extraContent: Schema.optionalKey(Schema.JsonObject),
 });
 export type AliceModelToolCall = typeof AliceModelToolCall.Type;
 
@@ -1030,6 +1031,7 @@ export class AliceModelError extends Schema.TaggedError<AliceModelError>()("Alic
   ]),
   status: Schema.optionalKey(PositiveInt),
   toolIndex: Schema.optionalKey(NonNegativeInt),
+  providerMessage: Schema.optionalKey(Schema.String),
 }) {
   override get message(): string {
     switch (this.reason) {

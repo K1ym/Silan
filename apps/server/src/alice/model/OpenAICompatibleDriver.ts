@@ -14,7 +14,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { openModelStream, readSse, reportedCost } from "./OpenAIStream.ts";
+import { openModelStream, providerErrorMessage, readSse, reportedCost } from "./OpenAIStream.ts";
 
 const MAX_FRAME_BYTES = 32_768;
 const MAX_ARGUMENT_BYTES = 2_048;
@@ -25,6 +25,7 @@ const ToolCallDelta = Schema.Struct({
   index: NonNegativeInt,
   id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   type: Schema.optionalKey(Schema.Literal("function")),
+  extra_content: Schema.optionalKey(Schema.Unknown),
   function: Schema.optionalKey(
     Schema.Struct({
       name: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -63,15 +64,21 @@ const ChatChunk = Schema.fromJsonString(
 );
 const decodeChunk = Schema.decodeUnknownResult(ChatChunk);
 const decodeArguments = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.JsonObject));
+const isJsonObject = Schema.is(Schema.JsonObject);
 
 interface PendingToolCall {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly fragments: string[];
   bytes: number;
+  extraContent?: Schema.JsonObject;
 }
 
-const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedModel: string) => {
+const readEvents = (
+  response: HttpClientResponse.HttpClientResponse,
+  requestedModel: string,
+  apiKey: string,
+) => {
   let started = false;
   let done = false;
   let finishReason: string | undefined;
@@ -92,7 +99,11 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
     }
     const decoded = decodeChunk(frame.data);
     if (frame.event === "error" || Result.isFailure(decoded)) {
-      return yield* new AliceModelError({ reason: "protocolError" });
+      const providerMessage = providerErrorMessage(frame.data, apiKey);
+      return yield* new AliceModelError({
+        reason: "protocolError",
+        ...(providerMessage === undefined ? {} : { providerMessage }),
+      });
     }
     const chunk = decoded.success;
     if (!started) {
@@ -160,6 +171,7 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
         return yield* new AliceModelError({ reason: "invalidToolCallArguments", toolIndex: index });
       }
       if (argumentsDelta !== "") call.fragments.push(argumentsDelta);
+      if (isJsonObject(delta.extra_content)) call.extraContent = delta.extra_content;
       events.push({
         type: "toolCallDelta",
         index,
@@ -187,6 +199,7 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
         toolCallId: call.toolCallId,
         toolName: call.toolName,
         arguments: args.success,
+        ...(call.extraContent === undefined ? {} : { extraContent: call.extraContent }),
       });
     }
     if (finishReason === undefined) {
@@ -201,6 +214,7 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
     Stream.mapEffect(readFrame),
     Stream.concat(Stream.fromEffect(finish)),
     Stream.flattenIterable,
+    Stream.mapError((error) => new AliceModelError({ ...error, status: response.status })),
   );
 };
 
@@ -219,6 +233,7 @@ const toChatMessage = (message: AliceModelMessage) => {
                 id: call.toolCallId,
                 type: "function",
                 function: { name: call.toolName, arguments: JSON.stringify(call.arguments) },
+                ...(call.extraContent === undefined ? {} : { extra_content: call.extraContent }),
               })),
             }
           : {}),
@@ -250,5 +265,5 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
   );
 
   const response = yield* openModelStream(request, connection.apiKey, signal);
-  return readEvents(response, input.selection.model);
+  return readEvents(response, input.selection.model, connection.apiKey);
 });

@@ -11,6 +11,7 @@ import {
   type AliceConversation,
 } from "@t3tools/contracts/alice/domain";
 import type {
+  AliceModelError,
   AliceModelMessage,
   AliceModelRequest,
   AliceModelStreamEvent,
@@ -20,6 +21,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 
 import { aliceOutputBudget } from "../../apps/server/src/alice/context/AliceContext.ts";
@@ -42,6 +44,13 @@ const owner = {
   scopes: AuthStandardClientScopes,
 } as const;
 
+const modelDiagnostic = ({ reason, status, providerMessage, toolIndex }: AliceModelError) => ({
+  reason,
+  status,
+  providerMessage,
+  toolIndex,
+});
+
 export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
   fixture: Case,
   mode: "alice" | "bare",
@@ -59,14 +68,16 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
           messages: [...messages],
           maxTokens: aliceOutputBudget(binding.contextWindowTokens, binding.maxOutputTokens),
         };
-        const events = yield* Stream.runCollect(binding.stream(request));
+        const result = yield* Stream.runCollect(binding.stream(request)).pipe(Effect.result);
+        const events = Result.isSuccess(result) ? result.success : [];
         const text = events
           .flatMap((event) => (event.type === "textDelta" ? [event.text] : []))
           .join("");
-        messages.push({ role: "assistant", content: text });
+        if (Result.isSuccess(result)) messages.push({ role: "assistant", content: text });
         return {
           text: input.text,
           reply: text,
+          modelErrors: Result.isFailure(result) ? [modelDiagnostic(result.failure)] : [],
           checks: [
             {
               check: "completed reply",
@@ -79,6 +90,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
   }
 
   const requests: AliceModelRequest[] = [];
+  const modelErrors: ReturnType<typeof modelDiagnostic>[] = [];
   let probes: AliceModelToolCall[] = [];
   let beforeModel: ((request: AliceModelRequest) => Effect.Effect<void>) | undefined;
   const capturedModel = Layer.succeed(AliceModelDriver, {
@@ -86,9 +98,27 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
       Effect.map((binding) => ({
         ...binding,
         stream: (request: AliceModelRequest, signal?: AbortSignal) => {
-          requests.push(request);
+          requests.push({
+            ...request,
+            messages: request.messages.map((message) =>
+              message.role === "assistant" && message.toolCalls
+                ? {
+                    ...message,
+                    toolCalls: message.toolCalls.map(
+                      ({ extraContent: _extraContent, ...call }) => call,
+                    ),
+                  }
+                : message,
+            ),
+          });
           if (!request.tools || probes.length === 0) {
-            const stream = binding.stream(request, signal);
+            const stream = binding
+              .stream(request, signal)
+              .pipe(
+                Stream.tapError((error) =>
+                  Effect.sync(() => void modelErrors.push(modelDiagnostic(error))),
+                ),
+              );
             return beforeModel
               ? Stream.unwrap(beforeModel(request).pipe(Effect.as(stream)))
               : stream;
@@ -252,6 +282,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         };
       }
       const start = requests.length;
+      const errorStart = modelErrors.length;
       const appended = yield* service.appendUserMessage(owner, {
         commandId: CommandId.make(`turn-${index}`),
         conversationId,
@@ -282,6 +313,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
       replies.push({
         text: input.text,
         reply: result.reply?.text ?? "",
+        modelErrors: modelErrors.slice(errorStart),
         result,
         checks: scoreTurn(input, result, previous),
       });
