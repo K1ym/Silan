@@ -19,12 +19,25 @@ const MAX_ERROR_BODY_BYTES = 16_384;
 const MAX_ERROR_MESSAGE_LENGTH = 512;
 
 const decodeError = Schema.decodeUnknownResult(
-  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.Struct({
+        message: Schema.optionalKey(Schema.String),
+        code: Schema.optionalKey(Schema.Union([Schema.Number, Schema.String])),
+        status: Schema.optionalKey(Schema.String),
+      }),
+    }),
+  ),
 );
 
 export function providerErrorMessage(body: string, apiKey: string, plainText = false) {
   const decoded = decodeError(body);
-  const message = Result.isSuccess(decoded) ? decoded.success.error.message : plainText ? body : "";
+  const message =
+    Result.isSuccess(decoded) && decoded.success.error.message !== undefined
+      ? decoded.success.error.message
+      : plainText
+        ? body
+        : "";
   const key = apiKey.trim();
   const redacted = key === "" ? message : message.replaceAll(key, "[redacted]");
   return (
@@ -32,6 +45,20 @@ export function providerErrorMessage(body: string, apiKey: string, plainText = f
       .replace(/[\s\p{Cc}]+/gu, " ")
       .trim()
       .slice(0, MAX_ERROR_MESSAGE_LENGTH) || undefined
+  );
+}
+
+// Some OpenAI-compatible endpoints send quota and rate-limit rejections as
+// HTTP 200 with a JSON error body instead of a 429 or an SSE stream.
+const RATE_LIMIT_PATTERN = /quota|rate.?limit|usage.?limit|high.?demand|resource.?exhausted/i;
+
+function isRateLimitErrorBody(body: string): boolean {
+  const decoded = decodeError(body);
+  if (Result.isFailure(decoded)) return false;
+  const { code, status, message } = decoded.success.error;
+  if (code === 429 || code === "429") return true;
+  return [code, status, message].some(
+    (value) => typeof value === "string" && RATE_LIMIT_PATTERN.test(value),
   );
 }
 
@@ -54,7 +81,10 @@ const readError = Effect.fn("AliceOpenAI.readError")(function* (
   );
   if (bytes > MAX_ERROR_BODY_BYTES) return;
   const mediaType = response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
-  return providerErrorMessage(body, apiKey, mediaType === "text/plain");
+  return {
+    providerMessage: providerErrorMessage(body, apiKey, mediaType === "text/plain"),
+    rateLimited: isRateLimitErrorBody(body),
+  };
 });
 
 const statusReason = (status: number): AliceModelError["reason"] => {
@@ -115,11 +145,16 @@ export const openModelStream = Effect.fn("AliceOpenAI.openModelStream")(function
     !success ||
     response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream"
   ) {
-    const providerMessage = yield* readError(response, apiKey);
+    const error = yield* readError(response, apiKey);
+    const reason = success
+      ? error?.rateLimited === true
+        ? "rateLimited"
+        : "protocolError"
+      : statusReason(response.status);
     return yield* new AliceModelError({
-      reason: success ? "protocolError" : statusReason(response.status),
+      reason,
       status: response.status,
-      ...(providerMessage === undefined ? {} : { providerMessage }),
+      ...(error?.providerMessage === undefined ? {} : { providerMessage: error.providerMessage }),
     });
   }
 

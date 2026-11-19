@@ -25,6 +25,7 @@ describe("AliceRunFailure", () => {
     expect(decode("someFutureFailure")).toBe("modelFailed");
     expect(decode("modelTimeout")).toBe("modelTimeout");
     expect(decode("budgetExceeded")).toBe("budgetExceeded");
+    expect(decode("rateLimited")).toBe("rateLimited");
   });
 
   it("keeps encoding strict: only known literals can be written", () => {
@@ -60,6 +61,7 @@ describe("AliceRunSummary wire compatibility", () => {
 describe("isAliceRunRetryable", () => {
   it.each([
     { name: "a retryable failure", input: run("modelTimeout"), expected: true },
+    { name: "a rate limit", input: run("rateLimited"), expected: true },
     {
       name: "retry-safe activity",
       input: {

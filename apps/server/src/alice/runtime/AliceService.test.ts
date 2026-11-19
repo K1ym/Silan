@@ -3193,6 +3193,7 @@ it.effect("reports a model first-output timeout as a retryable modelTimeout fail
 
 it.effect.each([
   { name: "modelTimeout", failure: "modelTimeout", tool: undefined, retryable: true },
+  { name: "a rate limit", failure: "rateLimited", tool: undefined, retryable: true },
   { name: "a plan activity", failure: "invalidResponse", tool: "updatePlan", retryable: true },
   { name: "a note write", failure: "invalidResponse", tool: "createNote", retryable: false },
 ] as const)(
@@ -3202,8 +3203,8 @@ it.effect.each([
     const driver = makeAliceLayer(() => {
       requests += 1;
       if (requests === 1) {
-        if (failure === "modelTimeout")
-          return Stream.fail(new AliceModelError({ reason: "modelTimeout" }));
+        if (failure === "modelTimeout" || failure === "rateLimited")
+          return Stream.fail(new AliceModelError({ reason: failure }));
         return tool === "updatePlan"
           ? toolReply("updatePlan", { steps: [{ step: "Check work", status: "done" }] })
           : toolReply("createNote", { title: "A durable note" });

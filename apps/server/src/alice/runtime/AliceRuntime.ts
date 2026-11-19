@@ -296,6 +296,8 @@ const make = Effect.gen(function* () {
         switch (error.reason) {
           case "unconfigured":
             return "modelUnavailable";
+          case "rateLimited":
+            return "rateLimited";
           case "protocolError":
           case "invalidToolCallArguments":
             return "invalidResponse";

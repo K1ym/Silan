@@ -410,15 +410,63 @@ it.effect.each([
   { status: 404, reason: "modelNotFound" },
   { status: 429, reason: "rateLimited" },
   { status: 503, reason: "transportError" },
-])("classifies Responses HTTP $status", ({ status, reason }) =>
+  {
+    status: 200,
+    reason: "rateLimited",
+    body: {
+      error: {
+        message:
+          "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://example.invalid/docs. To monitor your current usage, head to: https://example.invalid/usage",
+        code: 429,
+        status: "RESOURCE_EXHAUSTED",
+      },
+    },
+    providerMessage:
+      "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://example.invalid/docs. To monitor your current usage, head to: https://example.invalid/usage",
+  },
+  {
+    status: 200,
+    reason: "rateLimited",
+    body: { error: { message: "Service temporarily unavailable", status: "RESOURCE_EXHAUSTED" } },
+  },
+  {
+    status: 200,
+    reason: "rateLimited",
+    body: {
+      error: {
+        message:
+          "You've reached your usage limit for this model (resets in 15 hours, 45 minutes). Retry with an alternative Gemini model or upgrade your Google AI plan for higher limits.",
+      },
+    },
+  },
+  {
+    status: 200,
+    reason: "rateLimited",
+    body: {
+      error: {
+        message:
+          "Service unavailable: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+      },
+    },
+  },
+  {
+    status: 200,
+    reason: "protocolError",
+    body: { error: { message: "The request was invalid." } },
+  },
+])("classifies Responses HTTP $status", ({ status, reason, body, providerMessage }) =>
   Effect.gen(function* () {
     const binding = yield* bind();
     const error = yield* binding.stream({ selection: binding.selection, messages }).pipe(
       Stream.runDrain,
-      Effect.provideService(FetchHttpClient.Fetch, async () => new Response(null, { status })),
+      Effect.provideService(FetchHttpClient.Fetch, async () =>
+        body ? Response.json(body, { status }) : new Response(null, { status }),
+      ),
       Effect.flip,
     );
     expect(error).toMatchObject({ reason, status });
+    if (providerMessage !== undefined)
+      expect(error).toHaveProperty("providerMessage", providerMessage);
   }),
 );
 

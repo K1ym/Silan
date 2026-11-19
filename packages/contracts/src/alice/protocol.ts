@@ -180,6 +180,7 @@ const ALICE_RUN_FAILURES = [
   "modelUnavailable",
   "modelFailed",
   "modelTimeout",
+  "rateLimited",
   "budgetExceeded",
   "invalidResponse",
   "accessChanged",
@@ -316,6 +317,7 @@ export const ALICE_RETRYABLE_FAILURES = [
   "modelFailed",
   "modelUnavailable",
   "modelTimeout",
+  "rateLimited",
   "invalidResponse",
 ] as const satisfies ReadonlyArray<AliceRunFailure>;
 
