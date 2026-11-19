@@ -1049,18 +1049,33 @@ export const AliceModelSettingsWrite = Schema.Struct({
 });
 export type AliceModelSettingsWrite = typeof AliceModelSettingsWrite.Type;
 
-const ALICE_DELEGATION_DEFAULT_MAX_ATTEMPTS = 3;
-const ALICE_DELEGATION_DEFAULT_MAX_MINUTES = 60;
-const ALICE_DELEGATION_DEFAULT_MAX_CONCURRENT = 2;
+export const ALICE_DELEGATION_MAX_ATTEMPTS_MIN = 1;
+export const ALICE_DELEGATION_MAX_ATTEMPTS_DEFAULT = 3;
+export const ALICE_DELEGATION_MAX_ATTEMPTS_MAX = ALICE_WORK_MAX_BUDGET;
+export const ALICE_DELEGATION_MAX_MINUTES_MIN = 1;
+export const ALICE_DELEGATION_MAX_MINUTES_DEFAULT = 60;
+export const ALICE_DELEGATION_MAX_MINUTES_MAX = ALICE_WORK_MAX_MINUTES;
+export const ALICE_DELEGATION_MAX_CONCURRENT_MIN = 1;
+export const ALICE_DELEGATION_MAX_CONCURRENT_DEFAULT = 2;
+export const ALICE_DELEGATION_MAX_CONCURRENT_MAX = ALICE_DELEGATION_MAX_CONCURRENT;
 
 const delegationAttempts = Schema.Int.check(
-  Schema.isBetween({ minimum: 1, maximum: ALICE_WORK_MAX_BUDGET }),
+  Schema.isBetween({
+    minimum: ALICE_DELEGATION_MAX_ATTEMPTS_MIN,
+    maximum: ALICE_DELEGATION_MAX_ATTEMPTS_MAX,
+  }),
 );
 const delegationMinutes = Schema.Int.check(
-  Schema.isBetween({ minimum: 1, maximum: ALICE_WORK_MAX_MINUTES }),
+  Schema.isBetween({
+    minimum: ALICE_DELEGATION_MAX_MINUTES_MIN,
+    maximum: ALICE_DELEGATION_MAX_MINUTES_MAX,
+  }),
 );
 const delegationConcurrent = Schema.Int.check(
-  Schema.isBetween({ minimum: 1, maximum: ALICE_DELEGATION_MAX_CONCURRENT }),
+  Schema.isBetween({
+    minimum: ALICE_DELEGATION_MAX_CONCURRENT_MIN,
+    maximum: ALICE_DELEGATION_MAX_CONCURRENT_MAX,
+  }),
 );
 const delegationExecutors = Schema.Array(ProviderInstanceId).check(
   Schema.isMaxLength(ALICE_DELEGATION_MAX_EXECUTORS),
@@ -1082,13 +1097,13 @@ export const AliceDelegationSettings = Schema.Struct({
   executors: Schema.optionalKey(delegationExecutors),
   askBefore: delegationAskRules.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   maxAttempts: delegationAttempts.pipe(
-    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_DEFAULT_MAX_ATTEMPTS)),
+    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_MAX_ATTEMPTS_DEFAULT)),
   ),
   maxMinutes: delegationMinutes.pipe(
-    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_DEFAULT_MAX_MINUTES)),
+    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_MAX_MINUTES_DEFAULT)),
   ),
   maxConcurrent: delegationConcurrent.pipe(
-    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_DEFAULT_MAX_CONCURRENT)),
+    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_MAX_CONCURRENT_DEFAULT)),
   ),
 });
 export type AliceDelegationSettings = typeof AliceDelegationSettings.Type;

@@ -8,6 +8,15 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
+  ALICE_DELEGATION_MAX_ATTEMPTS_DEFAULT,
+  ALICE_DELEGATION_MAX_ATTEMPTS_MAX,
+  ALICE_DELEGATION_MAX_ATTEMPTS_MIN,
+  ALICE_DELEGATION_MAX_CONCURRENT_DEFAULT,
+  ALICE_DELEGATION_MAX_CONCURRENT_MAX,
+  ALICE_DELEGATION_MAX_CONCURRENT_MIN,
+  ALICE_DELEGATION_MAX_MINUTES_DEFAULT,
+  ALICE_DELEGATION_MAX_MINUTES_MAX,
+  ALICE_DELEGATION_MAX_MINUTES_MIN,
   ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
   ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
   aliceRunWallClockBudgetMs,
@@ -588,6 +597,45 @@ describe("Alice first-output timeout contract", () => {
   ])("derives a wall-clock budget of $expected ms for $seconds s", ({ seconds, expected }) => {
     expect(aliceRunWallClockBudgetMs(seconds)).toBe(expected);
   });
+
+  it.each([
+    {
+      field: "maxAttempts",
+      min: ALICE_DELEGATION_MAX_ATTEMPTS_MIN,
+      max: ALICE_DELEGATION_MAX_ATTEMPTS_MAX,
+      fallback: ALICE_DELEGATION_MAX_ATTEMPTS_DEFAULT,
+    },
+    {
+      field: "maxMinutes",
+      min: ALICE_DELEGATION_MAX_MINUTES_MIN,
+      max: ALICE_DELEGATION_MAX_MINUTES_MAX,
+      fallback: ALICE_DELEGATION_MAX_MINUTES_DEFAULT,
+    },
+    {
+      field: "maxConcurrent",
+      min: ALICE_DELEGATION_MAX_CONCURRENT_MIN,
+      max: ALICE_DELEGATION_MAX_CONCURRENT_MAX,
+      fallback: ALICE_DELEGATION_MAX_CONCURRENT_DEFAULT,
+    },
+  ] as const)(
+    "enforces the exported delegation bounds on $field",
+    ({ field, min, max, fallback }) => {
+      for (const [value, valid] of [
+        [min, true],
+        [max, true],
+        [min - 1, false],
+        [max + 1, false],
+      ] as const) {
+        const decode = () => decodeServerSettingsPatch({ aliceDelegation: { [field]: value } });
+        if (!valid) {
+          expect(decode).toThrow();
+          continue;
+        }
+        expect(decode().aliceDelegation?.[field]).toBe(value);
+      }
+      expect(decodeServerSettings({}).aliceDelegation?.[field]).toBe(fallback);
+    },
+  );
 
   it("ignores a removed projectDirectories key in saved delegation settings", () => {
     const delegation = decodeServerSettings({
