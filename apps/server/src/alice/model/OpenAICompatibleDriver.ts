@@ -56,6 +56,20 @@ const ChatChunk = Schema.fromJsonString(
           prompt_tokens: NonNegativeInt,
           completion_tokens: NonNegativeInt,
           total_tokens: NonNegativeInt,
+          prompt_tokens_details: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                cached_tokens: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+              }),
+            ),
+          ),
+          completion_tokens_details: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                reasoning_tokens: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+              }),
+            ),
+          ),
           cost: Schema.optionalKey(Schema.Unknown),
         }),
       ),
@@ -115,10 +129,14 @@ const readEvents = (
       });
     }
     if (chunk.usage != null) {
+      const cached = chunk.usage.prompt_tokens_details?.cached_tokens;
+      const reasoning = chunk.usage.completion_tokens_details?.reasoning_tokens;
       usage = {
         inputTokens: chunk.usage.prompt_tokens,
         outputTokens: chunk.usage.completion_tokens,
         totalTokens: chunk.usage.total_tokens,
+        ...(typeof cached === "number" ? { cachedInputTokens: cached } : {}),
+        ...(typeof reasoning === "number" ? { reasoningTokens: reasoning } : {}),
         ...reportedCost(chunk.usage),
       };
     }

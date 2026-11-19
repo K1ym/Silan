@@ -2,6 +2,7 @@ import { CommandId } from "@t3tools/contracts";
 import {
   isWellFormedUnicode,
   type AliceConversationId,
+  type AliceRunId,
   type AliceWorkObjectId,
 } from "@t3tools/contracts/alice/domain";
 import type {
@@ -12,6 +13,7 @@ import type {
   AliceModelTokenUsage,
   AliceRunBudget,
   AliceRunFailure,
+  AliceRunUsage,
 } from "@t3tools/contracts/alice/protocol";
 import { AliceWorkError } from "@t3tools/contracts/alice/work";
 import { stableStringify } from "@t3tools/shared/relaySigning";
@@ -153,6 +155,20 @@ type CompactedResult = {
   readonly resultTokens: number;
 };
 type SavedToolResult = { readonly reference: CompactedResult; readonly content: string };
+// Per-run model usage accumulates in memory and is persisted once when the run settles.
+interface RunUsage {
+  modelCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  sawCached: boolean;
+  sawReasoning: boolean;
+  sawCost: boolean;
+  firstTextAt?: number;
+  readonly startedAt: number;
+}
 type RunExchange =
   | {
       readonly messages: ReadonlyArray<AliceModelMessage>;
@@ -195,6 +211,39 @@ const make = Effect.gen(function* () {
     readonly outcome?: AliceRunOutcome;
   };
   const pending = new Map<string, PendingTerminal>();
+  // Summary jobs report into the executing run's accumulator; once it is gone
+  // (the run settled or never started), they merge straight into the stored row.
+  const usageByRun = new Map<AliceRunId, RunUsage>();
+  const addCallUsage = (acc: RunUsage, usage: AliceModelTokenUsage | undefined) => {
+    acc.modelCalls += 1;
+    if (usage === undefined) return;
+    acc.inputTokens += usage.inputTokens;
+    acc.outputTokens += usage.outputTokens;
+    if (usage.cachedInputTokens !== undefined) {
+      acc.cachedInputTokens += usage.cachedInputTokens;
+      acc.sawCached = true;
+    }
+    if (usage.reasoningTokens !== undefined) {
+      acc.reasoningTokens += usage.reasoningTokens;
+      acc.sawReasoning = true;
+    }
+    if (usage.costUsd !== undefined) {
+      acc.costUsd += usage.costUsd;
+      acc.sawCost = true;
+    }
+  };
+  const settleUsage = (acc: RunUsage, endedAt: number): AliceRunUsage => ({
+    modelCalls: acc.modelCalls,
+    inputTokens: acc.inputTokens,
+    outputTokens: acc.outputTokens,
+    ...(acc.sawCached ? { cachedInputTokens: acc.cachedInputTokens } : {}),
+    ...(acc.sawReasoning ? { reasoningTokens: acc.reasoningTokens } : {}),
+    ...(acc.sawCost ? { costUsd: acc.costUsd } : {}),
+    durationMs: Math.max(0, endedAt - acc.startedAt),
+    ...(acc.firstTextAt === undefined
+      ? {}
+      : { firstTokenMs: Math.max(0, acc.firstTextAt - acc.startedAt) }),
+  });
 
   const fence = Effect.fn("AliceRuntime.fence")(
     control.fence,
@@ -418,6 +467,19 @@ const make = Effect.gen(function* () {
   ) {
     let epoch = initial.epoch;
     const signal = yield* control.signal(initial.id);
+    const usage: RunUsage = {
+      modelCalls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+      costUsd: 0,
+      sawCached: false,
+      sawReasoning: false,
+      sawCost: false,
+      startedAt: yield* Clock.currentTimeMillis,
+    };
+    usageByRun.set(initial.id, usage);
     let basis: Effect.Success<ReturnType<typeof loadBasis>> | undefined;
     let exchangeEpoch: number | undefined;
     let visibleText = initial.text;
@@ -477,6 +539,7 @@ const make = Effect.gen(function* () {
         ).pipe(Effect.result);
         if (Result.isFailure(child)) break;
         const result = child.success;
+        addCallUsage(usage, result.usage);
         usedTokens +=
           (result.usage?.totalTokens ??
             inputTokens + Math.ceil(estimateAliceText(encodeJson(result)))) -
@@ -750,7 +813,13 @@ const make = Effect.gen(function* () {
               },
               binding,
               signal,
-              (delta) => pushText(delta, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2),
+              (delta) =>
+                Effect.gen(function* () {
+                  if (usage.firstTextAt === undefined) {
+                    usage.firstTextAt = yield* Clock.currentTimeMillis;
+                  }
+                  yield* pushText(delta, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2);
+                }),
               control.flushText(text),
               selected.length === 0
                 ? Effect.void
@@ -785,6 +854,7 @@ const make = Effect.gen(function* () {
       const finishTurn = hooks.emit({ phase: "turnEnd", runId: initial.id, turn: iteration + 1 });
       if (finalizing || Result.isFailure(answer) || !answer.success.calls.length) yield* finishTurn;
       if (finalizing) {
+        if (Result.isSuccess(answer)) addCallUsage(usage, answer.success.usage);
         if (Result.isFailure(answer) && answer.failure === "accessChanged")
           return yield* Effect.fail(answer.failure);
         if (Result.isFailure(answer) || !visibleText.slice(answerStart).trim()) {
@@ -816,6 +886,7 @@ const make = Effect.gen(function* () {
         continue;
       }
       const result = answer.success;
+      addCallUsage(usage, result.usage);
       usedTokens +=
         result.usage?.totalTokens ??
         Math.ceil((context?.estimatedInput ?? 0) + estimateAliceText(encodeJson(result)));
@@ -1256,6 +1327,29 @@ const make = Effect.gen(function* () {
       Effect.option,
     );
 
+    if (summary._tag === "Some") {
+      const acc = usageByRun.get(run.id);
+      if (acc) {
+        addCallUsage(acc, summary.value.usage);
+      } else {
+        const callUsage = summary.value.usage;
+        yield* outbox.transaction(
+          runs.mergeUsage(run.id, {
+            modelCalls: 1,
+            inputTokens: callUsage?.inputTokens ?? 0,
+            outputTokens: callUsage?.outputTokens ?? 0,
+            ...(callUsage?.cachedInputTokens === undefined
+              ? {}
+              : { cachedInputTokens: callUsage.cachedInputTokens }),
+            ...(callUsage?.reasoningTokens === undefined
+              ? {}
+              : { reasoningTokens: callUsage.reasoningTokens }),
+            ...(callUsage?.costUsd === undefined ? {} : { costUsd: callUsage.costUsd }),
+            durationMs: 0,
+          }),
+        );
+      }
+    }
     if (summary._tag === "None" || summary.value.truncated) return;
     const anchors = plan.anchors(summary.value.text);
     if (!anchors) return;
@@ -1283,6 +1377,7 @@ const make = Effect.gen(function* () {
     terminal: PendingTerminal,
   ) {
     const { job, run, text, status, failure, outcome } = terminal;
+    const usage = usageByRun.get(run.id);
     yield* control.synchronizeText(
       Effect.gen(function* () {
         yield* outbox.transaction(
@@ -1299,6 +1394,10 @@ const make = Effect.gen(function* () {
             } else if (text.deltas.length) {
               yield* runs.skipText(run, text.sequence + 1);
             }
+            if (usage && usage.modelCalls > 0) {
+              const endedAt = yield* Clock.currentTimeMillis;
+              yield* runs.mergeUsage(run.id, settleUsage(usage, endedAt));
+            }
             yield* runs.settle(
               run.id,
               job.lease,
@@ -1309,6 +1408,9 @@ const make = Effect.gen(function* () {
             yield* outbox.finish(job);
           }),
         );
+        // Usage is durable only after the terminal transaction commits; a failed
+        // commit is retried from the pending map, so the accumulator stays until then.
+        usageByRun.delete(run.id);
         control.closeText(text);
         pending.delete(job.lease);
         yield* runs.publish(run.conversationId);

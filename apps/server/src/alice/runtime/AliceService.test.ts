@@ -3137,6 +3137,94 @@ it.effect.each(["no write", "committed title"] as const)(
   },
 );
 
+it.effect("keeps usage on a failed run and merges the retry into one entry", () => {
+  let requests = 0;
+  const driver = makeAliceLayer((request) => {
+    requests += 1;
+    // Aggregated usage is a run summary field, never part of model context.
+    assert.notInclude(JSON.stringify(request.messages), '"kind":"usage"');
+    if (requests === 1) {
+      return Stream.fromIterable<AliceModelStreamEvent>([
+        started,
+        {
+          type: "toolCallCompleted",
+          index: 0,
+          toolCallId: "lookup",
+          toolName: "listUnderstanding",
+          arguments: {},
+        },
+        {
+          type: "completed",
+          finishReason: "tool_calls",
+          usage: {
+            inputTokens: 10,
+            outputTokens: 5,
+            totalTokens: 15,
+            cachedInputTokens: 4,
+            reasoningTokens: 4,
+          },
+        },
+      ]);
+    }
+    if (requests === 2) {
+      // Ends without a completed event, so the run fails as invalidResponse.
+      return Stream.fromIterable<AliceModelStreamEvent>([
+        started,
+        { type: "textDelta", text: "One " },
+      ]);
+    }
+    return reply("two.");
+  });
+  return Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    const sql = yield* SqlClient.SqlClient;
+    yield* registerOwner();
+    yield* service.createConversation(owner, createInput);
+    const accepted = yield* service.appendUserMessage(owner, generatingInput);
+    yield* runtime.drain("foreground");
+    assert.ok(accepted.runId);
+    const before = yield* service.getConversation(owner, {
+      conversationId: accepted.conversation.id,
+      includeRuns: true,
+    });
+    assert.include(before.runs?.[0], { status: "failed", failure: "invalidResponse" });
+    assert.include(before.runs?.[0]?.usage, {
+      modelCalls: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedInputTokens: 4,
+      reasoningTokens: 4,
+    });
+    const retry = yield* service.appendUserMessage(owner, {
+      conversationId: accepted.conversation.id,
+      commandId: CommandId.make("retry failed response"),
+      expectedRevision: before.conversation.revision,
+      continueFromRunId: accepted.runId,
+    });
+    assert.notEqual(retry.runId, accepted.runId);
+    yield* runtime.drain("foreground");
+    const after = yield* service.getConversation(owner, {
+      conversationId: accepted.conversation.id,
+      includeRuns: true,
+    });
+    assert.include(after.runs?.[0], { status: "completed", failure: null, text: "One two." });
+    assert.include(after.runs?.[0]?.usage, {
+      modelCalls: 2,
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedInputTokens: 4,
+      reasoningTokens: 4,
+    });
+    const entries = yield* sql<{ count: number }>`
+      SELECT count(*) AS count FROM alice_runs r, json_each(r.activity_json)
+      WHERE r.run_id = ${retry.runId} AND json_extract(value, '$.kind') = 'usage'
+    `;
+    assert.equal(entries[0]?.count, 1);
+    assert.equal(requests, 3);
+  }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+});
+
 it.effect("reconciles a failed terminal commit without repeating the model request", () => {
   let requests = 0;
   const driver = makeAliceLayer(() => {
@@ -4018,8 +4106,10 @@ it.effect("publishes and replaces the run checklist on a plan revision", () =>
 it.effect.each(["tokens", "cost"] as const)(
   "finalizes when reported usage reaches the %s budget",
   (limit) => {
-    const driver = makeAliceLayer((request) =>
-      request.tools
+    const driver = makeAliceLayer((request) => {
+      // Run usage is persisted on the run summary, never fed back into model messages.
+      assert.notInclude(JSON.stringify(request.messages), '"kind":"usage"');
+      return request.tools
         ? Stream.make<ReadonlyArray<AliceModelStreamEvent>>(
             started,
             {
@@ -4040,8 +4130,17 @@ it.effect.each(["tokens", "cost"] as const)(
               },
             },
           )
-        : reply("I reached the limit before checking."),
-    );
+        : Stream.drain(Stream.fromEffect(TestClock.adjust(300))).pipe(
+            Stream.concat(
+              Stream.fromIterable<AliceModelStreamEvent>([
+                started,
+                { type: "textDelta", text: "I reached the limit before checking." },
+              ]),
+            ),
+            Stream.concat(Stream.drain(Stream.fromEffect(TestClock.adjust(100)))),
+            Stream.concat(Stream.fromIterable<AliceModelStreamEvent>([completed])),
+          );
+    });
     return Effect.gen(function* () {
       yield* registerOwner();
       const service = yield* AliceService.AliceService;
@@ -4064,6 +4163,16 @@ it.effect.each(["tokens", "cost"] as const)(
         text: "I reached the limit before checking.",
       });
       assert.deepEqual(runs?.[0]?.activity, [{ kind: "budget", limit }]);
+      assert.include(runs?.[0]?.usage, {
+        modelCalls: 2,
+        inputTokens: limit === "tokens" ? 1_000_000 : 10,
+        outputTokens: 10,
+        durationMs: 400,
+        firstTokenMs: 300,
+        ...(limit === "cost" ? { costUsd: 1 } : {}),
+      });
+      assert.isUndefined(runs?.[0]?.usage?.cachedInputTokens);
+      if (limit === "tokens") assert.isUndefined(runs?.[0]?.usage?.costUsd);
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   },
 );
@@ -7290,6 +7399,15 @@ it.effect(
           { kind: "budget", limit: "cost" },
         ],
       );
+      // Five model calls ran (parent rounds plus the delegated subtask); only the
+      // subtask's final call reported usage, and it all lands on the parent run.
+      assert.include(runs?.[0]?.usage, {
+        modelCalls: 5,
+        inputTokens: 800,
+        outputTokens: 10,
+        costUsd: 1,
+      });
+      assert.isUndefined(runs?.[0]?.usage?.cachedInputTokens);
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   },
 );

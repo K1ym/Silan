@@ -124,6 +124,8 @@ it.effect.each([
                           prompt_tokens: 5,
                           completion_tokens: 2,
                           total_tokens: 7,
+                          prompt_tokens_details: { cached_tokens: 3 },
+                          completion_tokens_details: { reasoning_tokens: 4 },
                           cost: 0.013,
                         },
                       }) + done,
@@ -145,7 +147,14 @@ it.effect.each([
       {
         type: "completed",
         finishReason: "stop",
-        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7, costUsd: 0.013 },
+        usage: {
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 7,
+          cachedInputTokens: 3,
+          reasoningTokens: 4,
+          costUsd: 0.013,
+        },
       },
     ]);
   }),
@@ -195,6 +204,7 @@ it.effect.each([undefined, "", null])(
               prompt_tokens: 5,
               completion_tokens: 6,
               total_tokens: 11,
+              prompt_tokens_details: null,
               completion_tokens_details: { reasoning_tokens: 3 },
             },
           }) +
@@ -251,7 +261,7 @@ it.effect.each([undefined, "", null])(
         {
           type: "completed",
           finishReason: "tool_calls",
-          usage: { inputTokens: 5, outputTokens: 6, totalTokens: 11 },
+          usage: { inputTokens: 5, outputTokens: 6, totalTokens: 11, reasoningTokens: 3 },
         },
       ]);
     }),

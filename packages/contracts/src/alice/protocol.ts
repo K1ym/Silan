@@ -211,7 +211,19 @@ const AliceRunRecovery = Schema.Struct({
 });
 export type AliceRunRecovery = typeof AliceRunRecovery.Type;
 
-const AliceRunActivity = Schema.Union([
+export const AliceRunUsage = Schema.Struct({
+  modelCalls: NonNegativeInt,
+  inputTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  cachedInputTokens: Schema.optionalKey(NonNegativeInt),
+  reasoningTokens: Schema.optionalKey(NonNegativeInt),
+  costUsd: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  durationMs: NonNegativeInt,
+  firstTokenMs: Schema.optionalKey(NonNegativeInt),
+});
+export type AliceRunUsage = typeof AliceRunUsage.Type;
+
+export const AliceRunActivity = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("subtask"),
     status: Schema.Literals(["completed", "failed"]),
@@ -273,6 +285,7 @@ export const AliceRunSummary = Schema.Struct({
   materialNames: Schema.Array(Schema.String),
   recovered: Schema.optionalKey(AliceRunRecovery),
   activity: Schema.optionalKey(Schema.Array(AliceRunActivity)),
+  usage: Schema.optionalKey(AliceRunUsage),
 });
 export type AliceRunSummary = typeof AliceRunSummary.Type;
 
@@ -1004,6 +1017,8 @@ export const AliceModelTokenUsage = Schema.Struct({
   inputTokens: NonNegativeInt,
   outputTokens: NonNegativeInt,
   totalTokens: NonNegativeInt,
+  cachedInputTokens: Schema.optionalKey(NonNegativeInt),
+  reasoningTokens: Schema.optionalKey(NonNegativeInt),
   costUsd: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type AliceModelTokenUsage = typeof AliceModelTokenUsage.Type;

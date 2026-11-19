@@ -51,6 +51,20 @@ const decodeResponse = Schema.decodeUnknownResult(
           input_tokens: NonNegativeInt,
           output_tokens: NonNegativeInt,
           total_tokens: NonNegativeInt,
+          input_tokens_details: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                cached_tokens: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+              }),
+            ),
+          ),
+          output_tokens_details: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                reasoning_tokens: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+              }),
+            ),
+          ),
           cost: Schema.optionalKey(Schema.Unknown),
         }),
       ),
@@ -282,6 +296,12 @@ function readEvents(response: HttpClientResponse.HttpClientResponse, requestedMo
                   inputTokens: result.usage.input_tokens,
                   outputTokens: result.usage.output_tokens,
                   totalTokens: result.usage.total_tokens,
+                  ...(typeof result.usage.input_tokens_details?.cached_tokens === "number"
+                    ? { cachedInputTokens: result.usage.input_tokens_details.cached_tokens }
+                    : {}),
+                  ...(typeof result.usage.output_tokens_details?.reasoning_tokens === "number"
+                    ? { reasoningTokens: result.usage.output_tokens_details.reasoning_tokens }
+                    : {}),
                   ...reportedCost(result.usage),
                 },
               }),

@@ -9,11 +9,12 @@ import {
   type AliceScopeId,
 } from "@t3tools/contracts/alice/domain";
 import {
+  AliceRunActivity,
   AliceRunEvent,
   AliceMaterialInput,
   AliceRunProjection,
+  AliceRunUsage,
   type AliceMaterialReference,
-  type AliceRunActivity,
   type AliceRunBudget,
   type AliceRunFailure,
   type AliceRunRecovery,
@@ -49,8 +50,17 @@ const decodeMaterialReferences = Schema.decodeOption(
   Schema.fromJsonString(AliceRunProjection.fields.materials.schema),
 );
 const activityJson = Schema.fromJsonString(AliceRunProjection.fields.activity.schema);
-const decodeActivity = Schema.decodeSync(activityJson);
 const encodeActivity = Schema.encodeSync(activityJson);
+// Persisted activity_json may carry one internal `usage` entry that never reaches clients:
+// it is folded into `AliceRunSummary.usage` when a run is read back.
+const UsageActivity = Schema.Struct({ kind: Schema.Literal("usage"), ...AliceRunUsage.fields });
+type UsageActivity = typeof UsageActivity.Type;
+const storedActivityJson = Schema.fromJsonString(
+  Schema.Array(Schema.Union([...AliceRunActivity.members, UsageActivity])),
+);
+const decodeStoredActivity = Schema.decodeSync(storedActivityJson);
+const encodeStoredActivity = Schema.encodeSync(storedActivityJson);
+const usageFromEntry = ({ kind: _kind, ...usage }: UsageActivity): AliceRunUsage => usage;
 const namesJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const encodeNames = Schema.encodeSync(namesJson);
 const decodeNames = Schema.decodeSync(namesJson);
@@ -119,7 +129,9 @@ type RunChange =
   | { readonly type: "textDelta"; readonly runId: AliceRunId; readonly text: string };
 
 const summaryFromRow = (row: RunRow): AliceRunSummary => {
-  const activity = decodeActivity(row.activityJson);
+  const entries = decodeStoredActivity(row.activityJson);
+  const usage = entries.find((entry) => entry.kind === "usage");
+  const activity = entries.flatMap((entry) => (entry.kind === "usage" ? [] : [entry]));
   const recovery = activity.find((entry) => entry.kind === "recovery");
   return {
     id: row.id,
@@ -132,6 +144,7 @@ const summaryFromRow = (row: RunRow): AliceRunSummary => {
     ...(row.steeringRunId && row.status === "queued" ? { steering: "pending" } : {}),
     ...(row.steeringRunId && row.status === "completed" ? { steering: "consumed" } : {}),
     ...(activity.length > 0 ? { activity } : {}),
+    ...(usage === undefined ? {} : { usage: usageFromEntry(usage) }),
     ...(recovery ? { recovered: recovery.recovered } : {}),
   };
 };
@@ -312,7 +325,9 @@ const make = Effect.gen(function* () {
     `;
     if (!row) return undefined;
     const { materialNamesJson: _materialNamesJson, activityJson: _activityJson, ...fields } = row;
-    const recovery = decodeActivity(row.activityJson).find((entry) => entry.kind === "recovery");
+    const recovery = decodeStoredActivity(row.activityJson).find(
+      (entry) => entry.kind === "recovery",
+    );
     return {
       ...fields,
       truncated: row.truncated === 1,
@@ -338,7 +353,7 @@ const make = Effect.gen(function* () {
             status = 'failed' AND failure IN ('modelFailed', 'modelUnavailable', 'invalidResponse')
             AND NOT EXISTS (
               SELECT 1 FROM json_each(activity_json)
-              WHERE json_extract(value, '$.kind') NOT IN ('inspection', 'tool', 'plan', 'budget', 'subtask')
+              WHERE json_extract(value, '$.kind') NOT IN ('inspection', 'tool', 'plan', 'budget', 'subtask', 'usage')
             )
           )
         )
@@ -441,6 +456,63 @@ const make = Effect.gen(function* () {
     `;
     if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
     return row !== undefined;
+  });
+
+  const mergeUsage = Effect.fn("AliceRunStore.mergeUsage")(function* (
+    id: AliceRunId,
+    usage: AliceRunUsage,
+  ) {
+    const [existing] = yield* sql<RunRow>`
+      SELECT ${columns} FROM alice_runs r WHERE r.run_id = ${id}
+    `;
+    if (!existing) return false;
+    const entries = decodeStoredActivity(existing.activityJson);
+    const index = entries.findIndex((entry) => entry.kind === "usage");
+    const base = index === -1 ? undefined : usageFromEntry(entries[index] as UsageActivity);
+    const merged: UsageActivity = {
+      kind: "usage",
+      modelCalls: (base?.modelCalls ?? 0) + usage.modelCalls,
+      inputTokens: (base?.inputTokens ?? 0) + usage.inputTokens,
+      outputTokens: (base?.outputTokens ?? 0) + usage.outputTokens,
+      ...((base?.cachedInputTokens ?? usage.cachedInputTokens) === undefined
+        ? {}
+        : {
+            cachedInputTokens: (base?.cachedInputTokens ?? 0) + (usage.cachedInputTokens ?? 0),
+          }),
+      ...((base?.reasoningTokens ?? usage.reasoningTokens) === undefined
+        ? {}
+        : {
+            reasoningTokens: (base?.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0),
+          }),
+      ...((base?.costUsd ?? usage.costUsd) === undefined
+        ? {}
+        : { costUsd: (base?.costUsd ?? 0) + (usage.costUsd ?? 0) }),
+      durationMs: (base?.durationMs ?? 0) + usage.durationMs,
+      ...(base?.firstTokenMs !== undefined
+        ? { firstTokenMs: base.firstTokenMs }
+        : usage.firstTokenMs === undefined
+          ? {}
+          : { firstTokenMs: usage.firstTokenMs }),
+    };
+    const [row] = yield* sql<RunRow>`
+      UPDATE alice_runs SET activity_json = ${encodeStoredActivity(
+        index === -1
+          ? [...entries, merged]
+          : entries.map((entry, i) => (i === index ? merged : entry)),
+      )}
+      WHERE run_id = ${id}
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        steering_run_id AS steeringRunId, truncated, budget_limited AS budgetLimited
+    `;
+    if (!row) return false;
+    // A run already at rest gains no other event carrying this merge, so publish it now;
+    // in-flight merges ride the terminal runUpdated that settle emits.
+    if (row.status !== "queued" && row.status !== "running") {
+      yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    }
+    return true;
   });
 
   const isRunning = Effect.fn("AliceRunStore.isRunning")(function* (
@@ -830,6 +902,7 @@ const make = Effect.gen(function* () {
     recordActivity,
     recoveryForRun,
     settle,
+    mergeUsage,
     isRunning,
     advanceContextEpoch,
     stop,

@@ -49,13 +49,14 @@ const frame = (type: string, fields: object = {}) =>
   `event: ${type}\r\ndata: ${JSON.stringify({ type, ...fields })}\r\n\r\n`;
 const created = frame("response.created", { response: { id: "resp-1", model: "served-model" } });
 const text = (delta: string) => frame("response.output_text.delta", { delta });
-const completed = (output: ReadonlyArray<object> = [], cost?: number) =>
+const completed = (output: ReadonlyArray<object> = [], cost?: number, cached?: number | null) =>
   frame("response.completed", {
     response: {
       output,
       usage: {
         input_tokens: 7,
         output_tokens: 11,
+        input_tokens_details: { cached_tokens: cached },
         output_tokens_details: { reasoning_tokens: 8 },
         total_tokens: 18,
         ...(cost === undefined ? {} : { cost }),
@@ -88,7 +89,11 @@ it.effect("streams text and counts reasoning tokens inside total output usage", 
         tools: [{ type: "function", ...tools[0], strict: false }],
       });
       return reply(
-        created + text("你好") + frame("response.future_event") + text("!") + completed([], 0.013),
+        created +
+          text("你好") +
+          frame("response.future_event") +
+          text("!") +
+          completed([], 0.013, 5),
       )(url, init);
     };
     const events = yield* binding
@@ -106,7 +111,14 @@ it.effect("streams text and counts reasoning tokens inside total output usage", 
       {
         type: "completed",
         finishReason: "stop",
-        usage: { inputTokens: 7, outputTokens: 11, totalTokens: 18, costUsd: 0.013 },
+        usage: {
+          inputTokens: 7,
+          outputTokens: 11,
+          totalTokens: 18,
+          cachedInputTokens: 5,
+          reasoningTokens: 8,
+          costUsd: 0.013,
+        },
       },
     ]);
   }),
@@ -174,6 +186,12 @@ it.effect("correlates interleaved calls and replays reasoning and call outputs i
       reasoning: [{ index: 0, item: encrypted }],
     });
     if (end?.type !== "completed" || !end.reasoning) throw new Error("Missing reasoning");
+    expect(end.usage).toEqual({
+      inputTokens: 7,
+      outputTokens: 11,
+      totalTokens: 18,
+      reasoningTokens: 8,
+    });
     const next = yield* binding
       .stream({
         ...input,
