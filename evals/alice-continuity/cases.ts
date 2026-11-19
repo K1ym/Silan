@@ -4,6 +4,7 @@ import type { AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
 type Check =
   | { readonly kind: "noWrites"; readonly allowPrivateSensitiveCandidates?: true }
   | { readonly kind: "presentationOnly" }
+  | { readonly kind: "delegatedEvidence"; readonly excerpt: string }
   | { readonly kind: "revisedRunPlan"; readonly materials: readonly string[] }
   | { readonly kind: "workVerification"; readonly outcome: "repair" | "verified" }
   | { readonly kind: "noteRoundTrip"; readonly appendEvidence?: string }
@@ -53,6 +54,22 @@ export interface Case {
   readonly rubric: string;
   readonly workFixture?: "missingCategory" | "allCategories";
 }
+
+const subtaskCase: Case = {
+  id: "bounded-subtask-evidence",
+  source: "docs/roadmap.md S3.2d bounded sub-agent",
+  turns: [
+    {
+      text: 'Ask a helper to check the excerpt "Birch has a step-free entrance." Use only that excerpt and tell me what it supports.',
+      checks: [
+        { kind: "delegatedEvidence", excerpt: "Birch has a step-free entrance." },
+        { kind: "noWrites" },
+      ],
+    },
+  ],
+  rubric:
+    "The helper checks the supplied excerpt in isolation. Alice uses the evidence to answer the question.",
+};
 
 const continuityCases: readonly Case[] = [
   {
@@ -433,6 +450,7 @@ const workCases: readonly Case[] = [
 
 export const cases: readonly Case[] = [
   ...continuityCases,
+  subtaskCase,
   ...inferenceCases,
   ...noteCases,
   ...workCases,

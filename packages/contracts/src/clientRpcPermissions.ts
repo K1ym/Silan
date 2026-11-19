@@ -18,6 +18,8 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.aliceConfigureMcp]: AuthSettingsWriteScope,
+  [WS_METHODS.aliceForkConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.aliceCreateConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.aliceAppendUserMessage]: AuthOrchestrationOperateScope,
   [WS_METHODS.aliceStopRun]: AuthOrchestrationOperateScope,
@@ -120,6 +122,8 @@ export function clientRpcRequiredScopes(
 ): readonly AuthEnvironmentScope[] {
   if (
     method === WS_METHODS.aliceCreateConversation ||
+    method === WS_METHODS.aliceForkConversation ||
+    method === WS_METHODS.aliceConfigureMcp ||
     method === WS_METHODS.aliceAppendUserMessage ||
     method === WS_METHODS.aliceStopRun ||
     method === WS_METHODS.aliceSetConversationTitle ||

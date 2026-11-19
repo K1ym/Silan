@@ -1,3 +1,6 @@
+import type { AliceMcpOperation } from "@t3tools/contracts/alice/mcp";
+import type { AliceModelToolCall } from "@t3tools/contracts/alice/protocol";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import type { CommandId } from "@t3tools/contracts";
 import {
   AliceRevision,
@@ -78,8 +81,15 @@ export function workParameters({
   goal,
   inputs,
   acceptance,
+  mcpOperation,
 }: AliceWork): AliceWorkParameters {
-  return { title, goal, inputs, ...(acceptance === undefined ? {} : { acceptance }) };
+  return {
+    title,
+    goal,
+    inputs,
+    ...(acceptance === undefined ? {} : { acceptance }),
+    ...(mcpOperation === undefined ? {} : { mcpOperation }),
+  };
 }
 
 function visibleWork(work: AliceWork, now: number): AliceWork {
@@ -195,6 +205,17 @@ const make = Effect.gen(function* () {
     params: AliceWorkProposal,
   ) {
     const decoded = yield* decodeProposal(params).pipe(Effect.mapError(scopeError));
+    if (
+      decoded.mcpOperation &&
+      (decoded.budget !== 1 ||
+        decoded.categories.length !== 1 ||
+        decoded.categories[0] !== "write" ||
+        decoded.acceptance ||
+        decoded.materialIds?.length ||
+        decoded.includePinnedNote ||
+        decoded.matterId)
+    )
+      return yield* scopeError();
     const acceptance: Array<NonNullable<AliceWorkProposal["acceptance"]>[number]> = [];
     for (const criterion of decoded.acceptance ?? []) {
       if (!criterion.check) {
@@ -288,7 +309,8 @@ const make = Effect.gen(function* () {
           budget: proposal.budget,
           inputs,
           ...(proposal.acceptance === undefined ? {} : { acceptance: proposal.acceptance }),
-          executor: { kind: "t3Provider" },
+          executor: { kind: proposal.mcpOperation ? "aliceMcp" : "t3Provider" },
+          ...(proposal.mcpOperation ? { mcpOperation: proposal.mcpOperation } : {}),
           resource: { kind: "sandboxDirectory", directory: sandboxLocation },
           expiresAt: DateTime.formatIso(DateTime.makeUnsafe(expiresAt)),
           status: "proposed",
@@ -686,9 +708,53 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  const approvedMcp = Effect.fn("AliceWorkPolicy.approvedMcp")(function* (
+    authorize: Authorize,
+    input: AliceListWorkInput,
+  ) {
+    const owner = yield* authorize;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const rows = yield* sql<{ json: string }>`
+      SELECT work_json AS json FROM alice_work
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+        AND principal_id = ${owner.principalId} AND conversation_id = ${input.conversationId}
+        AND status = 'approved' AND expires_at_ms > ${now} AND budget_used = 0
+        AND json_extract(work_json, '$.executor.kind') = 'aliceMcp'
+      ORDER BY rowid
+    `.pipe(Effect.catchTags({ SqlError: sqlError }));
+    return rows.flatMap(({ json }) => {
+      const work = decodeWork(json);
+      return work.mcpOperation ? [{ work, operation: work.mcpOperation }] : [];
+    });
+  });
+
+  const claimMcp = Effect.fn("AliceWorkPolicy.claimMcp")(function* (
+    authorize: Authorize,
+    input: AliceListWorkInput,
+    call: Pick<AliceModelToolCall, "toolName" | "arguments">,
+  ) {
+    const matches = ({ operation }: { operation: AliceMcpOperation }) =>
+      operation.tool === call.toolName &&
+      stableStringify(operation.arguments) === stableStringify(call.arguments);
+    const approval = (yield* approvedMcp(authorize, input)).find(matches);
+    if (!approval) return yield* fail("notApproved");
+    const { work } = approval;
+    const grantForWrite = yield* grant(authorize, work.id, "write");
+    const claimed = yield* claim(authorize, grantForWrite, {
+      workId: work.id,
+      category: "write",
+      directory: work.resource.directory,
+      parameters: workParameters(work),
+      budget: 1,
+    });
+    return { workId: work.id, claimId: claimed.id };
+  });
+
   return {
     list,
     get,
+    approvedMcp,
+    claimMcp,
     propose,
     decide,
     grant,

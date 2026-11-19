@@ -96,6 +96,7 @@ describe("V2 preview upgrade", () => {
         [114, "AliceRunBudgetLimit"],
         [115, "AliceSteering"],
         [116, "AliceRecovery"],
+        [117, "AliceExtensions"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -235,6 +236,7 @@ describe("V2 preview upgrade", () => {
         [114, "AliceRunBudgetLimit"],
         [115, "AliceSteering"],
         [116, "AliceRecovery"],
+        [117, "AliceExtensions"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -325,6 +327,7 @@ it.effect(
         [114, "AliceRunBudgetLimit"],
         [115, "AliceSteering"],
         [116, "AliceRecovery"],
+        [117, "AliceExtensions"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT matter_id, adopted, revision, status FROM alice_matters ORDER BY position`,

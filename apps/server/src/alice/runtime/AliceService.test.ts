@@ -1,3 +1,7 @@
+import { Server as McpFixtureServer } from "@modelcontextprotocol/sdk/server/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import * as AliceMcp from "../execution/AliceMcp.ts";
 import { McpSchema, McpServer } from "effect/ai";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
@@ -149,6 +153,7 @@ import * as AliceStore from "../foundation/AliceStore.ts";
 import * as Alice from "../layer.ts";
 import * as AliceService from "./AliceService.ts";
 import { AliceRunControl } from "./AliceRunControl.ts";
+import { AliceHooks } from "./AliceHooks.ts";
 
 const isConversationsInput = Schema.is(AliceListConversationsInput);
 const isMessagesInput = Schema.is(AliceListMessagesInput);
@@ -619,7 +624,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 116);
+      assert.equal(BUILD_MIGRATION_HEAD, 117);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -748,8 +753,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 116,
-        name: "AliceRecovery",
+        id: 117,
+        name: "AliceExtensions",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -7072,4 +7077,486 @@ it.effect("commits bounded note edits and history across database reopen", () =>
       assert.deepStrictEqual(yield* client.mutate(create), created);
     }).pipe(Effect.provide(fromDisk()));
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("forks visible dialogue into its own conversation and continues from the branch", () => {
+  const requests: AliceModelRequest[] = [];
+  const driver = makeAliceLayer((request) => {
+    requests.push(request);
+    return reply(requests.length === 1 ? "Original answer" : "Branch answer");
+  });
+  return Effect.gen(function* () {
+    yield* registerOwner();
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    const original = yield* service.createConversation(owner, {
+      ...createInput,
+      initialMessage: { content: "Shared question", runRequest: { materials: [] } },
+    });
+    assert.ok(original.message && original.runId);
+    yield* runtime.drain("foreground");
+    const source = yield* service.appendUserMessage(owner, {
+      ...appendInput,
+      expectedRevision: original.conversation.revision,
+      content: "Only in the original",
+    });
+    const understanding = yield* service.mutateUnderstanding(owner, {
+      conversationId: original.conversation.id,
+      commandId: CommandId.make("save shared reference"),
+      change: {
+        action: "record",
+        origin: "userStated",
+        scope: "conversation",
+        sourceMessageId: original.message.id,
+        text: "Inventory is packed",
+      },
+    });
+    yield* service.mutateUnderstanding(owner, {
+      conversationId: original.conversation.id,
+      commandId: CommandId.make("private candidate"),
+      change: {
+        action: "record",
+        origin: "aliceInferred",
+        scope: "conversation",
+        inferenceCategory: "emotion",
+        sourceMessageId: original.message.id,
+        text: "Inventory concern is upsetting",
+      },
+    });
+    const fork = {
+      commandId: CommandId.make("fork after reply"),
+      conversationId: source.conversation.id,
+      messageId: original.message.id,
+      includeReply: true,
+    };
+    const branch = yield* service.forkConversation(owner, fork);
+    assert.notEqual(branch.conversation.id, original.conversation.id);
+    assert.deepEqual(yield* service.forkConversation(owner, fork), branch);
+    const copied = yield* service.getConversation(owner, {
+      conversationId: branch.conversation.id,
+      includeRuns: true,
+    });
+    assert.deepEqual(
+      copied.messages.map(({ content }) => content),
+      ["Shared question"],
+    );
+    assert.notEqual(copied.messages[0]?.id, original.message.id);
+    assert.deepEqual(
+      copied.runs?.map(({ text }) => text),
+      ["Original answer"],
+    );
+    const memoryIndex = yield* AliceMemoryIndex;
+    assert.deepEqual(
+      (yield* memoryIndex.retrieve(
+        { ...branch.conversation, conversationId: branch.conversation.id },
+        "Inventory",
+      )).map(({ id }) => id),
+      [understanding.understanding.id],
+    );
+    yield* service.mutateUnderstanding(owner, {
+      conversationId: original.conversation.id,
+      commandId: CommandId.make("retract reference"),
+      change: {
+        action: "retract",
+        understandingId: understanding.understanding.id,
+        expectedRevision: understanding.understanding.revision,
+      },
+    });
+    assert.deepEqual(
+      yield* memoryIndex.retrieve(
+        { ...branch.conversation, conversationId: branch.conversation.id },
+        "Inventory",
+      ),
+      [],
+    );
+    yield* service.appendUserMessage(owner, {
+      ...appendInput,
+      conversationId: branch.conversation.id,
+      commandId: CommandId.make("append to branch"),
+      expectedRevision: branch.conversation.revision,
+      content: "Only in the branch",
+      runRequest: { materials: [] },
+    });
+    yield* runtime.drain("foreground");
+    assert.deepEqual(
+      requests[1]?.messages.slice(2).map(({ content }) => content),
+      ["Shared question", "Original answer", "Only in the branch"],
+    );
+    const current = yield* service.getConversation(owner, {
+      conversationId: original.conversation.id,
+    });
+    assert.deepEqual(
+      current.messages.map(({ content }) => content),
+      ["Only in the original", "Shared question"],
+    );
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
+
+it.effect(
+  "runs a bounded subtask using only its supplied excerpts and charges usage to the parent",
+  () => {
+    let requests = 0;
+    const driver = makeAliceLayer((request) => {
+      requests += 1;
+      if (requests === 1) {
+        assert.ok(request.tools?.some(({ name }) => name === "delegateSubtask"));
+        return toolReply("delegateSubtask", {
+          task: "Summarize the excerpt",
+          materials: ["The inventory contains three boxes."],
+        });
+      }
+      if (requests === 2) {
+        assert.deepEqual(
+          request.tools?.map(({ name }) => name),
+          ["inspectSubtaskMaterial"],
+        );
+        const context = JSON.stringify(request.messages);
+        assert.include(context, "Summarize the excerpt");
+        assert.notInclude(context, "Private parent context");
+        return toolReply("inspectSubtaskMaterial", { index: 0 });
+      }
+      if (requests === 3) {
+        assert.include(request.messages.at(-1)?.content, "The inventory contains three boxes.");
+        const blockedTools = [
+          "changeUnderstanding",
+          "changeMemory",
+          "startWork",
+          "delegateSubtask",
+        ];
+        return Stream.fromIterable<AliceModelStreamEvent>([
+          started,
+          ...blockedTools.map((toolName, index) => ({
+            type: "toolCallCompleted" as const,
+            toolName,
+            index,
+            toolCallId: toolName,
+            arguments: {},
+          })),
+          { type: "completed", finishReason: "tool_calls" },
+        ]);
+      }
+      if (requests === 4) {
+        assert.include(request.messages.at(-1)?.content, "toolUnavailable");
+        return Stream.fromIterable<AliceModelStreamEvent>([
+          started,
+          { type: "textDelta", text: "There are three boxes." },
+          {
+            ...completed,
+            usage: { inputTokens: 800, outputTokens: 10, totalTokens: 810, costUsd: 1 },
+          },
+        ]);
+      }
+      assert.isUndefined(request.tools);
+      assert.include(request.messages.at(-1)?.content, "There are three boxes.");
+      assert.include(request.messages.at(-1)?.content, "The inventory contains three boxes.");
+      return reply("I found three boxes.");
+    });
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const hooks = yield* AliceHooks;
+      const phases: string[] = [];
+      for (const phase of ["preTool", "postTool", "turnEnd", "runEnd"] as const) {
+        yield* hooks.register(phase, "record lifecycle", () =>
+          Effect.sync(() => void phases.push(phase)),
+        );
+      }
+      const { conversation } = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: { content: "Private parent context", runRequest: { materials: [] } },
+      });
+      yield* runtime.drain("foreground");
+      assert.deepEqual(phases, ["preTool", "postTool", "turnEnd", "turnEnd", "runEnd"]);
+      const { runs } = yield* service.getConversation(owner, {
+        conversationId: conversation.id,
+        includeRuns: true,
+      });
+      assert.include(runs?.[0], { text: "I found three boxes.", budgetLimited: true });
+      assert.includeDeepMembers(
+        [...(runs?.[0]?.activity ?? [])],
+        [
+          { kind: "subtask", status: "completed" },
+          { kind: "budget", limit: "cost" },
+        ],
+      );
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
+);
+
+const fixtureMcp = (
+  call: (tool: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<string>,
+) =>
+  AliceMcp.layer.pipe(
+    Layer.provide(
+      Layer.succeed(AliceMcp.AliceMcpConnector, {
+        connect: async () => {
+          const server = new McpFixtureServer(
+            { name: "fixture", version: "1" },
+            { capabilities: { tools: {} } },
+          );
+          server.setRequestHandler(ListToolsRequestSchema, async () => ({
+            tools: [
+              {
+                name: "lookup",
+                description: "Read fixture records",
+                inputSchema: { type: "object" },
+                annotations: { readOnlyHint: true },
+              },
+              {
+                name: "update",
+                description: "Update a fixture record",
+                inputSchema: { type: "object" },
+                annotations: { readOnlyHint: false },
+              },
+            ],
+          }));
+          server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => ({
+            content: [
+              { type: "text", text: await call(params.name, params.arguments ?? {}, signal) },
+            ],
+          }));
+          const [client, transport] = InMemoryTransport.createLinkedPair();
+          await server.connect(transport);
+          return client;
+        },
+      }),
+    ),
+    Layer.provide(NodeCrypto.layer),
+  );
+const configureMcp = Effect.fn("AliceTest.configureMcp")(function* (tool: "lookup" | "update") {
+  const alice = yield* AliceService.AliceService;
+  const {
+    servers: [entry],
+  } = yield* alice.configureMcp(owner, {
+    action: "add",
+    name: "Fixture",
+    transport: { kind: "http", url: "http://fixture.test/mcp" },
+  });
+  assert.ok(entry);
+  return yield* alice.configureMcp(owner, {
+    action: "setTool",
+    serverId: entry.id,
+    tool,
+    enabled: true,
+    category: tool === "lookup" ? "read" : "write",
+  });
+});
+
+it.effect("uses the dynamic MCP inventory and compacts large tool results", () => {
+  const requests: AliceModelRequest[] = [];
+  const calls: string[] = [];
+  const output = 'x"'.repeat(1800);
+  const driver = makeAliceLayer(
+    (request) => {
+      requests.push(request);
+      const external = request.tools?.find(({ name }) => name.startsWith("mcp_"));
+      if (!external) return reply("No external tools are enabled.");
+      if (requests.length > 4) return reply("The records are ready.");
+      return toolReply(external.name, { page: requests.length });
+    },
+    true,
+    16_384,
+  );
+  const setup = driver.pipe(
+    Layer.provide(
+      fixtureMcp(async (tool) => {
+        calls.push(tool);
+        return output;
+      }),
+    ),
+    Layer.provide(SqlitePersistence.layerMemory),
+  );
+  return Effect.gen(function* () {
+    yield* registerOwner();
+    const alice = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    const { conversation } = yield* alice.createConversation(owner, {
+      ...createInput,
+      initialMessage: { content: "Check fixture records", runRequest: { materials: [] } },
+    });
+    yield* runtime.drain("foreground");
+    yield* configureMcp("lookup");
+    yield* alice.appendUserMessage(owner, {
+      ...appendInput,
+      expectedRevision: conversation.revision,
+      content: "Check those records again",
+      runRequest: { materials: [] },
+    });
+    yield* runtime.drain("foreground");
+    assert.deepEqual(
+      calls,
+      ["lookup", "lookup", "lookup"],
+      JSON.stringify(
+        requests.map(({ tools, messages }) => ({
+          external: tools?.filter(({ name }) => name.startsWith("mcp_")),
+          last: messages.at(-1)?.role,
+        })),
+      ),
+    );
+    assert.deepEqual(requests[0]?.messages[0], requests[1]?.messages[0]);
+    assert.notInclude(requests[0]?.messages[1]?.content, "Read fixture records");
+    assert.include(requests[1]?.messages[1]?.content, "Read fixture records");
+    assert.isUndefined(
+      requests[1]?.tools?.find(({ name }) => name.startsWith("mcp_"))?.description,
+    );
+    assert.isTrue(
+      requests
+        .slice(1)
+        .some(({ messages }) =>
+          messages.some(
+            ({ content }) =>
+              content?.includes("compactedToolResults") && content.includes("resultTokens"),
+          ),
+        ),
+    );
+    for (const request of requests) {
+      assert.isAtMost(
+        estimateAliceInput(request.messages, request.tools) + (request.maxTokens ?? 0),
+        16_384,
+      );
+    }
+  }).pipe(Effect.provide(setup));
+});
+
+it.effect.each(["timeout", "stop", "restart", "success"] as const)(
+  "requires a one-call Work grant for MCP writes and handles %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const startedCall = yield* Deferred.make<void>();
+      const cancelled = yield* Deferred.make<void>();
+      const sent: Record<string, unknown>[] = [];
+      let rounds = 0;
+      let alias = "";
+      const driver = makeAliceLayer((request) => {
+        const external = request.tools?.find(({ name }) => name.startsWith("mcp_"));
+        rounds += 1;
+        if (rounds === 1) {
+          assert.isUndefined(external);
+          assert.notInclude(request.messages[1]?.content, "Update a fixture record");
+          return toolReply("proposeMcpWrite", {
+            server: "Fixture",
+            tool: "update",
+            arguments: { item: "approved" },
+            goal: "Update one record",
+          });
+        }
+        if (rounds === 2) {
+          assert.isUndefined(external);
+          return reply("Please approve the change.");
+        }
+        if (rounds === 3) {
+          assert.ok(external);
+          alias = external.name;
+          return toolReply(alias, { item: "altered" });
+        }
+        if (rounds === 4) {
+          assert.equal(external?.name, alias);
+          assert.include(request.messages.at(-1)?.content, "mcpUnavailable");
+          return toolReply(alias, { item: "approved" });
+        }
+        assert.isUndefined(external);
+        if (scenario !== "success") {
+          assert.include(JSON.stringify(request.messages), "unknown");
+        }
+        return reply("Checked the status.");
+      });
+      const serviceLayer = driver.pipe(
+        Layer.provide(
+          fixtureMcp(async (_tool, args, signal) => {
+            sent.push(args);
+            if (scenario === "success") return "Updated";
+            return new Promise<string>((_resolve, reject) => {
+              signal.addEventListener(
+                "abort",
+                () => {
+                  Deferred.doneUnsafe(cancelled, Effect.void);
+                  reject(signal.reason);
+                },
+                { once: true },
+              );
+              Deferred.doneUnsafe(startedCall, Effect.void);
+            });
+          }),
+        ),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "alice-mcp-work-" })),
+        Layer.provide(NodeServices.layer),
+      );
+      yield* Effect.gen(function* () {
+        yield* registerOwner();
+        const alice = yield* AliceService.AliceService;
+        const runtime = yield* AliceRuntime;
+        const sql = yield* SqlClient.SqlClient;
+        yield* configureMcp("update");
+        const { conversation } = yield* alice.createConversation(owner, {
+          ...createInput,
+          initialMessage: { content: "Update the fixture record.", runRequest: { materials: [] } },
+        });
+        yield* runtime.drain("foreground");
+        assert.deepEqual(sent, []);
+        const {
+          works: [proposed],
+        } = yield* alice.listWork(owner, { conversationId: conversation.id });
+        assert.ok(proposed);
+        assert.deepEqual(proposed.mcpOperation?.arguments, { item: "approved" });
+        yield* alice.approveWork(owner, {
+          conversationId: conversation.id,
+          workId: proposed.id,
+          expectedRevision: proposed.revision,
+          commandId: CommandId.make("approve MCP fixture"),
+        });
+        const next = yield* alice.appendUserMessage(owner, {
+          ...appendInput,
+          expectedRevision: conversation.revision,
+          content: "Apply the approved update.",
+          runRequest: { materials: [] },
+        });
+        assert.ok(next.runId);
+        if (scenario === "success") {
+          yield* runtime.drain("foreground");
+        } else {
+          const worker = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
+          yield* awaitToolMilestone(startedCall, worker, "MCP write sent");
+          if (scenario === "timeout") {
+            yield* TestClock.adjust("30 seconds");
+          } else if (scenario === "stop") {
+            yield* alice.stopRun(owner, {
+              runId: next.runId,
+              conversationId: conversation.id,
+              commandId: CommandId.make("stop MCP"),
+            });
+          } else {
+            yield* runtime.recover;
+          }
+          if (scenario === "restart") {
+            // Server recovery may run after losing the original worker and its transport.
+            yield* Fiber.interrupt(worker);
+          } else {
+            yield* Deferred.await(cancelled);
+            yield* Fiber.join(worker);
+          }
+        }
+        assert.deepEqual(sent, [{ item: "approved" }]);
+        const journal = yield* sql<{
+          state: string;
+        }>`SELECT state FROM alice_action_journal WHERE run_id = ${next.runId}
+        AND tool GLOB 'mcp_*' AND state != 'finished'`;
+        assert.deepEqual(
+          journal.map(({ state }) => state),
+          [scenario === "success" ? "committed" : "unknown"],
+        );
+        if (scenario === "restart" || scenario === "stop") {
+          const continued = yield* alice.appendUserMessage(owner, {
+            conversationId: conversation.id,
+            commandId: CommandId.make("continue MCP"),
+            expectedRevision: next.conversation.revision,
+            continueFromRunId: next.runId,
+          });
+          assert.ok(continued.runId);
+          yield* runtime.drain("foreground");
+          assert.deepEqual(sent, [{ item: "approved" }]);
+        }
+      }).pipe(Effect.provide(serviceLayer));
+    }),
 );

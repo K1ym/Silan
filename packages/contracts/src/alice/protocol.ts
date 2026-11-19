@@ -64,6 +64,8 @@ import {
 
 export const ALICE_WS_METHODS = {
   aliceCreateConversation: "alice.createConversation",
+  aliceForkConversation: "alice.forkConversation",
+  aliceConfigureMcp: "alice.configureMcp",
   aliceAppendUserMessage: "alice.appendUserMessage",
   aliceStopRun: "alice.stopRun",
   aliceSetConversationTitle: "alice.setConversationTitle",
@@ -210,6 +212,10 @@ const AliceRunRecovery = Schema.Struct({
 export type AliceRunRecovery = typeof AliceRunRecovery.Type;
 
 const AliceRunActivity = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("subtask"),
+    status: Schema.Literals(["completed", "failed"]),
+  }),
   Schema.Struct({ kind: Schema.Literal("plan"), steps: AliceRunPlan }),
   Schema.Struct({ kind: Schema.Literal("recovery"), recovered: AliceRunRecovery }),
   Schema.Struct({ kind: Schema.Literal("budget"), limit: AliceRunBudget }),
@@ -345,6 +351,14 @@ export const AliceCreateConversationInput = Schema.Struct({
 });
 export type AliceCreateConversationInput = typeof AliceCreateConversationInput.Type;
 
+export const AliceForkConversationInput = Schema.Struct({
+  commandId: AliceCommandId,
+  conversationId: AliceConversationId,
+  messageId: AliceMessageId,
+  includeReply: Schema.optionalKey(Schema.Boolean),
+});
+export type AliceForkConversationInput = typeof AliceForkConversationInput.Type;
+
 const appendTargetFields = {
   commandId: AliceCommandId,
   conversationId: AliceConversationId,
@@ -373,6 +387,7 @@ export type AliceSetConversationTitleInput = typeof AliceSetConversationTitleInp
 
 export const AliceOperation = Schema.Literals([
   "createConversation",
+  "forkConversation",
   "appendUserMessage",
   "stopRun",
   "setConversationTitle",
@@ -819,6 +834,7 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
       "conversationExists",
       "conversationArchived",
       "runNotFound",
+      "messageNotFound",
       "customTitle",
       "invalidPageLimit",
       "invalidUnicode",
@@ -833,6 +849,8 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
         return "The Alice conversation ID already exists.";
       case "conversationArchived":
         return "The Alice conversation is archived.";
+      case "messageNotFound":
+        return "The Alice message was not found in this conversation.";
       case "runNotFound":
         return "The Alice run was not found in this conversation.";
       case "customTitle":

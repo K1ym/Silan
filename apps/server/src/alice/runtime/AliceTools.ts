@@ -175,7 +175,39 @@ const workResultProperties = {
 };
 const workResultRequired = ["workId", "expectedRevision", "attempt"];
 const workEvidenceProperty = { type: "string", maxLength: ALICE_WORK_MAX_EVIDENCE_LENGTH };
+export const proposeMcpWriteTool = {
+  name: "proposeMcpWrite",
+  description:
+    "Request the owner's approval for one external MCP write. Use the server and tool names supplied by the owner. Specify the exact arguments and explain the intended effect in the goal.",
+  parameters: {
+    type: "object",
+    properties: {
+      server: { type: "string" },
+      tool: { type: "string" },
+      arguments: { type: "object" },
+      goal: { type: "string" },
+    },
+    required: ["server", "tool", "arguments", "goal"],
+    additionalProperties: false,
+  },
+} satisfies AliceModelToolDefinition;
+
 const toolInventory = [
+  {
+    access: "serial",
+    name: "delegateSubtask",
+    description:
+      "Ask a helper to analyze a narrow question using only the excerpts you supply. Returns a summary and the excerpts it inspected. Share only material needed for the question.",
+    parameters: {
+      type: "object",
+      properties: {
+        task: { type: "string", minLength: 1, maxLength: 512 },
+        materials: { type: "array", maxItems: 4, items: { type: "string", maxLength: 1024 } },
+      },
+      required: ["task", "materials"],
+      additionalProperties: false,
+    },
+  },
   {
     name: "inspectMaterial",
     access: "readOnly",
@@ -560,12 +592,14 @@ const toolInventory = [
       additionalProperties: false,
     },
   },
-] as const satisfies ReadonlyArray<AliceModelToolDefinition & { access: "readOnly" | "write" }>;
+] as const satisfies ReadonlyArray<
+  AliceModelToolDefinition & { access: "readOnly" | "write" | "serial" }
+>;
 
 export const ALICE_TOOLS: ReadonlyArray<AliceModelToolDefinition> = toolInventory.map(
   ({ access: _access, ...definition }) => definition,
 );
-const toolAccess = new Map<string, "readOnly" | "write">(
+const toolAccess = new Map<string, "readOnly" | "write" | "serial">(
   toolInventory.map(({ name, access }) => [name, access]),
 );
 
@@ -924,7 +958,7 @@ function privateUnderstandingCall(call: AliceModelToolCall) {
   );
 }
 
-function toolResult(
+export function toolResult(
   call: AliceModelToolCall,
   body: Record<string, unknown>,
   activity?: AliceRunActivity,

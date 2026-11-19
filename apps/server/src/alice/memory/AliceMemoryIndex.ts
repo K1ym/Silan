@@ -1,4 +1,5 @@
 import type {
+  AliceConversationId,
   AliceMatter,
   AliceMatterId,
   AliceMemory,
@@ -156,6 +157,42 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const copyForkUnderstanding = Effect.fn("AliceMemoryIndex.copyForkUnderstanding")(function* (
+    scope: AliceRunScope,
+    forkId: AliceConversationId,
+    ordinal: number,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      WITH dialogue AS (
+        SELECT message_id, ordinal, revision, row_number() OVER (ORDER BY ordinal) AS fork_ordinal
+        FROM alice_conversation_messages WHERE environment_id = ${scope.environmentId}
+          AND owner_scope = ${scope.ownerScope} AND conversation_id = ${scope.conversationId}
+          AND lifecycle = 'active' AND ordinal <= ${ordinal}
+      ), references_at_fork AS (
+        SELECT u.understanding_id, d.fork_ordinal FROM alice_understandings AS u
+        JOIN alice_experiences AS e ON e.environment_id = u.environment_id AND e.owner_scope = u.owner_scope
+          AND e.experience_id = u.experience_id AND e.revision = u.experience_revision
+        JOIN dialogue AS d ON d.message_id = e.message_id AND d.revision = e.message_revision
+        WHERE u.environment_id = ${scope.environmentId} AND u.owner_scope = ${scope.ownerScope}
+          AND u.conversation_id = ${scope.conversationId} AND e.conversation_id = u.conversation_id
+          AND u.scope = 'conversation' AND u.status = 'active'
+          AND (u.expires_at IS NULL OR u.expires_at > ${now})
+        UNION
+        SELECT f.understanding_id, d.fork_ordinal FROM alice_fork_understandings AS f
+        JOIN dialogue AS d ON d.ordinal = f.source_ordinal
+        JOIN alice_understandings AS u USING (environment_id, owner_scope, understanding_id)
+        WHERE f.environment_id = ${scope.environmentId} AND f.owner_scope = ${scope.ownerScope}
+          AND f.conversation_id = ${scope.conversationId} AND u.status = 'active'
+          AND (u.expires_at IS NULL OR u.expires_at > ${now})
+      )
+      INSERT INTO alice_fork_understandings (
+        environment_id, owner_scope, conversation_id, understanding_id, source_ordinal
+      ) SELECT ${scope.environmentId}, ${scope.ownerScope}, ${forkId}, understanding_id, fork_ordinal
+      FROM references_at_fork
+    `.pipe(Effect.orDie);
+  });
+
   const addMemory = Effect.fn("AliceMemoryIndex.addMemory")(function* (
     position: number,
     entry: AliceMemory,
@@ -266,6 +303,7 @@ const make = Effect.gen(function* () {
 
   const retrieveUnderstanding: MemoryRetriever<UnderstandingRecall>["retrieve"] = retrieve;
   return {
+    copyForkUnderstanding,
     add,
     remove,
     retrieve: retrieveUnderstanding,

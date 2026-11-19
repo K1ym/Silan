@@ -159,6 +159,18 @@ function WorkApproval({
         <span className="text-xs text-muted-foreground">{label}</span>
       </div>
       <p className="whitespace-pre-wrap wrap-anywhere">{work.goal}</p>
+      {work.mcpOperation ? (
+        <div className="space-y-1">
+          <p>
+            <T>External MCP write</T>
+            {" · "}
+            {work.mcpOperation.label}
+          </p>
+          <pre className="text-xs whitespace-pre-wrap wrap-anywhere">
+            {JSON.stringify(work.mcpOperation.arguments, null, 2)}
+          </pre>
+        </div>
+      ) : null}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <dt>
           <T>Scope</T>

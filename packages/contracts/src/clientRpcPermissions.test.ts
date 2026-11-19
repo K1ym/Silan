@@ -6,6 +6,8 @@ import { WS_METHODS } from "./rpc.ts";
 
 it.each([
   WS_METHODS.aliceCreateConversation,
+  WS_METHODS.aliceForkConversation,
+  WS_METHODS.aliceConfigureMcp,
   WS_METHODS.aliceAppendUserMessage,
   WS_METHODS.aliceStopRun,
   WS_METHODS.aliceSetConversationTitle,

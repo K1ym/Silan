@@ -110,6 +110,8 @@ function ActivityOutcome({
         </ol>
       );
     }
+    case "subtask":
+      return entry.status === "completed" ? gt("Subtask completed") : gt("Subtask failed");
     case "budget":
       return gt("The response reached its generation limit.");
     case "title":

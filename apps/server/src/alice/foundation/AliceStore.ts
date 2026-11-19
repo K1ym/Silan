@@ -45,6 +45,7 @@ import {
   AliceValidationError,
   type AliceAppendUserMessageInput,
   type AliceCreateConversationInput,
+  type AliceForkConversationInput,
   type AliceGetConversationInput,
   type AliceGetConversationResult,
   type AliceListConversationsInput,
@@ -356,6 +357,15 @@ export class AliceStore extends Context.Service<
       next: AliceCheckpoint,
       minEpoch?: number,
     ) => Effect.Effect<boolean>;
+    readonly forkConversation: (
+      caller: AliceCaller,
+      input: AliceForkConversationInput,
+      copyReferences: (
+        scope: AliceRunScope,
+        forkId: AliceConversationId,
+        ordinal: number,
+      ) => Effect.Effect<void>,
+    ) => Effect.Effect<Committed<AliceCreateConversationResult>, AliceMutationError>;
     readonly createConversation: (
       caller: AliceCaller,
       input: AliceCreateConversationInput,
@@ -1052,6 +1062,85 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: Effect.die }),
   );
 
+  const forkConversation = Effect.fn("AliceStore.forkConversation")(
+    function* (
+      caller: AliceCaller,
+      input: AliceForkConversationInput,
+      copyReferences: (
+        scope: AliceRunScope,
+        forkId: AliceConversationId,
+        ordinal: number,
+      ) => Effect.Effect<void>,
+    ) {
+      const owner = yield* resolveOwnerPrincipal(caller);
+      yield* validateWellFormed([input.commandId, input.conversationId, input.messageId]);
+      return yield* withReceipt(
+        owner,
+        resolveOwnerPrincipal(caller),
+        "forkConversation",
+        input.commandId,
+        [input.conversationId, input.messageId, input.includeReply ?? false],
+        createReceiptJson,
+        (result) => result.conversation.revision,
+        undefined,
+        (now, eventSequence) =>
+          Effect.gen(function* () {
+            const source = yield* readConversation(owner, input.conversationId);
+            const scope = { ...owner, conversationId: source.id };
+            const anchor = yield* readMessageEvidence(scope, input.messageId);
+            if (!anchor) return yield* new AliceValidationError({ reason: "messageNotFound" });
+            const boundary = yield* runs.forkBoundary(scope, input.messageId);
+            if (input.includeReply && !boundary) {
+              return yield* new AliceValidationError({ reason: "runNotFound" });
+            }
+            const ordinal = input.includeReply ? boundary!.ordinal : anchor.ordinal;
+            const sequence = yield* eventSequence;
+            const id = AliceConversationId.make(yield* random.uuidV4());
+            const [page] = yield* sql<{ count: number; last: string }>`
+            SELECT count(*) AS count, max(created_at) AS last FROM alice_conversation_messages
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+              AND conversation_id = ${source.id} AND lifecycle = 'active' AND ordinal <= ${ordinal}
+          `;
+            const conversation: AliceConversation = {
+              environmentId: owner.environmentId,
+              ownerScope: owner.ownerScope,
+              id,
+              createdByPrincipalId: owner.principalId,
+              title: source.title,
+              lifecycle: "active",
+              revision: AliceRevision.make(1),
+              messageCount: page!.count,
+              lastMessageAt: page!.last,
+              createdAt: now,
+              updatedAt: now,
+            };
+            yield* sql`
+            INSERT INTO alice_conversations (
+              environment_id, owner_scope, conversation_id, created_by_principal_id, title, lifecycle,
+              revision, message_count, last_message_at, created_sequence, created_at, updated_at
+            ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${owner.principalId},
+              ${conversation.title}, 'active', 1, ${conversation.messageCount},
+              ${conversation.lastMessageAt}, ${sequence}, ${now}, ${now})
+          `;
+            yield* sql`
+            INSERT INTO alice_conversation_messages (
+              environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+              kind, ordinal, sequence, content, lifecycle, revision, created_at, updated_at
+            ) SELECT environment_id, owner_scope, ${id}, lower(hex(randomblob(16))), author_principal_id,
+              kind, row_number() OVER (ORDER BY ordinal), ${sequence}, content, 'active', 1, created_at, ${now}
+            FROM alice_conversation_messages
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+              AND conversation_id = ${source.id} AND lifecycle = 'active' AND ordinal <= ${ordinal}
+          `;
+            yield* runs.copyForkDialogue(scope, id, ordinal, input.includeReply ?? false);
+            yield* copyReferences(scope, id, ordinal);
+            return { conversation };
+          }),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
   const createConversation = Effect.fn("AliceStore.createConversation")(
     function* (
       caller: AliceCaller,
@@ -1551,6 +1640,7 @@ const make = Effect.gen(function* () {
       Effect.catchTags({ SqlError: Effect.die }),
     ),
     createConversation,
+    forkConversation,
     appendUserMessage,
     stopRun,
     setConversationTitle,

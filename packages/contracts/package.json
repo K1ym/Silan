@@ -15,6 +15,10 @@
       "types": "./src/alice/domain.ts",
       "import": "./src/alice/domain.ts"
     },
+    "./alice/mcp": {
+      "types": "./src/alice/mcp.ts",
+      "import": "./src/alice/mcp.ts"
+    },
     "./alice/work": {
       "types": "./src/alice/work.ts",
       "import": "./src/alice/work.ts"

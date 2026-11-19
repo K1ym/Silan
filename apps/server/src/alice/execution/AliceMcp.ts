@@ -1,0 +1,399 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import {
+  AliceMcpError,
+  AliceMcpTransportConfig,
+  type AliceConfigureMcpInput,
+  type AliceConfigureMcpResult,
+  type AliceMcpCategory,
+  type AliceMcpOperation,
+} from "@t3tools/contracts/alice/mcp";
+import type { AliceAccessDeniedError } from "@t3tools/contracts/alice/protocol";
+import { stableStringify } from "@t3tools/shared/relaySigning";
+import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { ServerSecretStore } from "../../auth/ServerSecretStore.ts";
+import type { AliceOwner } from "../foundation/AliceStore.ts";
+
+const MAX_SERVERS = 8;
+const MAX_DISCOVERED_TOOLS = 64;
+const MAX_ENABLED_TOOLS = 8;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const toolCodec = Schema.Struct({
+  original: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  parameters: Schema.JsonObject,
+  requiresWrite: Schema.Boolean,
+  enabled: Schema.Boolean,
+  category: Schema.Literals(["read", "write"]),
+});
+const storedCodec = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    transport: AliceMcpTransportConfig,
+    hasSecret: Schema.Boolean,
+    status: Schema.Literals(["ready", "unavailable"]),
+    tools: Schema.Array(toolCodec),
+  }),
+);
+type Stored = typeof storedCodec.Type;
+type Tool = typeof toolCodec.Type;
+type Authorize = Effect.Effect<AliceOwner, AliceAccessDeniedError>;
+type ApprovedWrite = AliceMcpOperation;
+const encode = Schema.encodeSync(storedCodec);
+const decode = Schema.decodeUnknownSync(storedCodec);
+const decodeParameters = Schema.decodeUnknownOption(Schema.JsonObject);
+const fail = (reason: AliceMcpError["reason"]) => new AliceMcpError({ reason });
+const secretKey = (id: string) => `alice-mcp-${id}`;
+
+export class AliceMcpConnector extends Context.Service<
+  AliceMcpConnector,
+  {
+    readonly connect: (
+      transport: AliceMcpTransportConfig,
+      secret: string | undefined,
+    ) => Transport | Promise<Transport>;
+  }
+>()("t3/alice/execution/AliceMcp/AliceMcpConnector") {}
+
+export const layerConnector = Layer.succeed(AliceMcpConnector, {
+  connect: (config, secret) =>
+    config.kind === "stdio"
+      ? new StdioClientTransport({
+          command: config.command,
+          args: [...config.args],
+          ...(config.secretEnv && secret ? { env: { [config.secretEnv]: secret } } : {}),
+          stderr: "ignore",
+        })
+      : new StreamableHTTPClientTransport(new URL(config.url), {
+          requestInit: {
+            redirect: "error",
+            ...(secret ? { headers: { Authorization: `Bearer ${secret}` } } : {}),
+          },
+        }),
+});
+
+function validTransport(transport: AliceMcpTransportConfig, secret: string | undefined) {
+  if (secret?.includes("\0")) return false;
+  if (transport.kind === "stdio") {
+    return (
+      !transport.command.includes("\0") &&
+      !transport.args.some((arg) => arg.includes("\0")) &&
+      (secret === undefined || transport.secretEnv !== undefined)
+    );
+  }
+  const url = URL.parse(transport.url);
+  return (
+    url !== null &&
+    (url.protocol === "https:" || url.protocol === "http:") &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash &&
+    !/[\r\n]/u.test(secret ?? "")
+  );
+}
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
+  const connector = yield* AliceMcpConnector;
+  const secrets = yield* Effect.serviceOption(ServerSecretStore);
+  const gate = yield* Semaphore.make(1);
+
+  const list = Effect.fn("AliceMcp.list")(function* (owner: AliceOwner) {
+    const rows = yield* sql<{ config: string }>`
+      SELECT config_json AS config FROM alice_mcp_servers
+      WHERE environment_id = ${owner.environmentId} ORDER BY rowid
+    `.pipe(Effect.orDie);
+    return rows.map(({ config }) => decode(config));
+  });
+
+  const put = Effect.fn("AliceMcp.put")(function* (owner: AliceOwner, entry: Stored) {
+    yield* sql`
+      INSERT INTO alice_mcp_servers (environment_id, server_id, config_json)
+      VALUES (${owner.environmentId}, ${entry.id}, ${encode(entry)})
+      ON CONFLICT(environment_id, server_id) DO UPDATE SET config_json = excluded.config_json
+    `.pipe(Effect.orDie);
+  });
+
+  const withClient = Effect.fn("AliceMcp.withClient")(function* <A, E>(
+    entry: Stored,
+    use: (client: Client) => Effect.Effect<A, E>,
+  ) {
+    const secret =
+      entry.hasSecret && secrets._tag === "Some"
+        ? yield* secrets.value
+            .get(secretKey(entry.id))
+            .pipe(Effect.mapError(() => fail("unavailable")))
+        : undefined;
+    if (entry.hasSecret && secret?._tag !== "Some") return yield* fail("unavailable");
+    const client = yield* Effect.acquireRelease(
+      Effect.sync(() => new Client({ name: "Alice", version: "1" })),
+      (client) => Effect.promise(() => client.close().catch(() => undefined)),
+    );
+    yield* Effect.tryPromise({
+      try: async (signal) => {
+        const transport = await connector.connect(
+          entry.transport,
+          secret?._tag === "Some" ? decoder.decode(secret.value) : undefined,
+        );
+        if (signal.aborted) {
+          await transport.close();
+          signal.throwIfAborted();
+        }
+        await client.connect(transport, { signal });
+      },
+      catch: () => fail("unavailable"),
+    });
+    return yield* use(client);
+  }, Effect.scoped);
+
+  const discover = Effect.fn("AliceMcp.discover")(function* (entry: Stored) {
+    const tools = yield* withClient(entry, (client) =>
+      Effect.gen(function* () {
+        const found = new Map<string, Tool>();
+        let cursor: string | undefined;
+        for (let page = 0; page < 4; page += 1) {
+          const request = cursor ? { cursor } : undefined;
+          const result = yield* Effect.tryPromise({
+            try: (signal) => client.listTools(request, { signal }),
+            catch: () => fail("unavailable"),
+          });
+          for (const tool of result.tools) {
+            if (found.size >= MAX_DISCOVERED_TOOLS) break;
+            if (tool.name.trim() !== tool.name || !tool.name || tool.name.length > 128) continue;
+            const parameters = decodeParameters(tool.inputSchema);
+            if (
+              parameters._tag === "None" ||
+              encoder.encode(stableStringify(parameters.value)).length > 2048
+            )
+              continue;
+            const description = Array.from(tool.description ?? "")
+              .slice(0, 240)
+              .join("");
+            const requiresWrite = tool.annotations?.readOnlyHint === false;
+            const hash = yield* digest.digestHex(
+              Digest.sha256,
+              encoder.encode(
+                stableStringify([tool.name, description, parameters.value, requiresWrite]),
+              ),
+            );
+            const name = `mcp_${entry.id}_${hash.slice(0, 24)}`;
+            const previous = entry.tools.find((current) => current.name === name);
+            found.set(tool.name, {
+              original: tool.name,
+              name,
+              description,
+              parameters: parameters.value,
+              requiresWrite,
+              enabled: previous?.enabled ?? false,
+              category: previous?.category ?? (requiresWrite ? "write" : "read"),
+            });
+          }
+          cursor = result.nextCursor;
+          if (!cursor || found.size >= MAX_DISCOVERED_TOOLS) break;
+        }
+        return [...found.values()];
+      }),
+    ).pipe(
+      Effect.timeoutOption("10 seconds"),
+      Effect.orElseSucceed(() => ({ _tag: "None" }) as const),
+    );
+    return tools._tag === "Some"
+      ? { ...entry, status: "ready" as const, tools: tools.value }
+      : { ...entry, status: "unavailable" as const };
+  });
+
+  const configure = Effect.fn("AliceMcp.configure")(function* (
+    authorize: Authorize,
+    input: AliceConfigureMcpInput,
+  ) {
+    const owner = yield* authorize;
+    const entries = yield* list(owner);
+    if (input.action === "add") {
+      if (!validTransport(input.transport, input.secret)) return yield* fail("invalidConfig");
+      if (entries.length >= MAX_SERVERS) return yield* fail("limit");
+      if (entries.some(({ name }) => name === input.name)) return yield* fail("invalidConfig");
+      const id = (yield* random.uuidV4()).replaceAll("-", "").slice(0, 16);
+      const key = secretKey(id);
+      if (input.secret !== undefined) {
+        if (secrets._tag === "None") return yield* fail("unavailable");
+        yield* secrets.value
+          .set(key, encoder.encode(input.secret))
+          .pipe(Effect.mapError(() => fail("failed")));
+      }
+      yield* discover({
+        id,
+        name: input.name,
+        transport: input.transport,
+        hasSecret: input.secret !== undefined,
+        status: "unavailable",
+        tools: [],
+      }).pipe(
+        Effect.flatMap((entry) => authorize.pipe(Effect.andThen(put(owner, entry)))),
+        Effect.onError(() =>
+          input.secret !== undefined && secrets._tag === "Some"
+            ? secrets.value.remove(key).pipe(Effect.ignore)
+            : Effect.void,
+        ),
+      );
+    } else if (input.action !== "list") {
+      const entry = entries.find(({ id }) => id === input.serverId);
+      if (!entry) return yield* fail("notFound");
+      if (input.action === "remove") {
+        if (entry.hasSecret && secrets._tag === "Some") {
+          yield* secrets.value
+            .remove(secretKey(entry.id))
+            .pipe(Effect.mapError(() => fail("failed")));
+        }
+        yield* sql`DELETE FROM alice_mcp_servers WHERE environment_id = ${owner.environmentId}
+          AND server_id = ${entry.id}`.pipe(Effect.orDie);
+      } else if (input.action === "refresh") {
+        const refreshed = yield* discover(entry);
+        yield* authorize;
+        yield* put(owner, refreshed);
+      } else {
+        const tool = entry.tools.find(({ original }) => original === input.tool);
+        if (!tool) return yield* fail("notFound");
+        if (tool.requiresWrite && input.category !== "write") return yield* fail("denied");
+        const enabled = entries
+          .flatMap(({ tools }) => tools)
+          .filter(({ enabled }) => enabled).length;
+        if (input.enabled && !tool.enabled && enabled >= MAX_ENABLED_TOOLS)
+          return yield* fail("limit");
+        yield* put(owner, {
+          ...entry,
+          tools: entry.tools.map((current) =>
+            current === tool
+              ? { ...current, enabled: input.enabled, category: input.category }
+              : current,
+          ),
+        });
+      }
+    }
+    const result: AliceConfigureMcpResult = {
+      servers: (input.action === "list" ? entries : yield* list(owner)).map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        transport: entry.transport.kind,
+        status: entry.status,
+        tools: entry.tools.map((tool) => ({
+          name: tool.original,
+          enabled: tool.enabled,
+          category: tool.category,
+          requiresWrite: tool.requiresWrite,
+        })),
+      })),
+    };
+    return result;
+  }, gate.withPermit);
+
+  const available = Effect.fn("AliceMcp.available")(function* (
+    authorize: Authorize,
+    approved: ReadonlyArray<ApprovedWrite> = [],
+  ) {
+    const owner = yield* authorize;
+    const entries = yield* list(owner);
+    const ready = entries.filter(({ status }) => status === "ready");
+    const tools = ready.flatMap((entry) =>
+      entry.tools.flatMap((tool) =>
+        tool.enabled &&
+        (tool.category === "read" || approved.some(({ tool: name }) => name === tool.name))
+          ? [
+              {
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+                category: tool.category,
+                label: `${entry.name}/${tool.original}`,
+                ...(tool.category === "write"
+                  ? {
+                      approvedArguments: approved
+                        .filter(({ tool: name }) => name === tool.name)
+                        .map(({ arguments: args }) => args),
+                    }
+                  : {}),
+              },
+            ]
+          : [],
+      ),
+    );
+    return {
+      tools,
+      canProposeWrite: ready.some(({ tools }) =>
+        tools.some(({ enabled, category }) => enabled && category === "write"),
+      ),
+    };
+  });
+
+  const resolveWrite = Effect.fn("AliceMcp.resolveWrite")(function* (
+    authorize: Authorize,
+    server: string,
+    name: string,
+    args: Schema.JsonObject,
+  ): Effect.fn.Return<AliceMcpOperation, AliceMcpError | AliceAccessDeniedError> {
+    const owner = yield* authorize;
+    const entry = (yield* list(owner)).find(
+      (entry) => entry.name === server && entry.status === "ready",
+    );
+    const tool = entry?.tools.find(
+      ({ original, enabled, category }) => original === name && enabled && category === "write",
+    );
+    if (!entry || !tool) return yield* fail("denied");
+    return { tool: tool.name, label: `${entry.name}/${tool.original}`, arguments: args };
+  });
+
+  const invoke = Effect.fn("AliceMcp.invoke")(function* (
+    authorize: Authorize,
+    name: string,
+    args: Schema.JsonObject,
+    category: AliceMcpCategory = "read",
+    authorizeWrite?: Effect.Effect<void, AliceMcpError>,
+  ) {
+    const selected = Effect.gen(function* () {
+      const owner = yield* authorize;
+      const entry = (yield* list(owner)).find(({ id }) => name.startsWith(`mcp_${id}_`));
+      const tool = entry?.tools.find(
+        (tool) => tool.name === name && tool.enabled && tool.category === category,
+      );
+      if (!entry || entry.status !== "ready" || !tool) return yield* fail("denied");
+      return { entry, tool };
+    });
+    const { entry, tool } = yield* selected;
+    if (category === "write" && !authorizeWrite) return yield* fail("denied");
+    return yield* withClient(entry, (client) =>
+      Effect.gen(function* () {
+        yield* selected;
+        if (authorizeWrite) yield* authorizeWrite;
+        return yield* Effect.tryPromise({
+          try: (signal) =>
+            client.callTool({ name: tool.original, arguments: args }, undefined, { signal }),
+          catch: () => fail("failed"),
+        });
+      }),
+    );
+  });
+
+  return { configure, available, resolveWrite, invoke };
+});
+
+export class AliceMcp extends Context.Service<AliceMcp, Effect.Success<typeof make>>()(
+  "t3/alice/execution/AliceMcp",
+) {}
+
+export const layer = Layer.effect(AliceMcp, make);

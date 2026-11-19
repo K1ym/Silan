@@ -338,7 +338,7 @@ const make = Effect.gen(function* () {
             status = 'failed' AND failure IN ('modelFailed', 'modelUnavailable', 'invalidResponse')
             AND NOT EXISTS (
               SELECT 1 FROM json_each(activity_json)
-              WHERE json_extract(value, '$.kind') NOT IN ('inspection', 'tool', 'plan', 'budget')
+              WHERE json_extract(value, '$.kind') NOT IN ('inspection', 'tool', 'plan', 'budget', 'subtask')
             )
           )
         )
@@ -481,8 +481,17 @@ const make = Effect.gen(function* () {
   });
 
   const stop = Effect.fn("AliceRunStore.stop")(function* (scope: AliceRunScope, id: AliceRunId) {
+    yield* sql`
+      UPDATE alice_action_journal SET state = 'unknown', recovered = 1
+      WHERE run_id = ${id} AND tool GLOB 'mcp_*' AND state = 'executing'
+        AND EXISTS (SELECT 1 FROM alice_runs WHERE ${scoped(scope)} AND run_id = ${id} AND status = 'running')
+    `;
+    const recovered = yield* recoveryForRun(id);
+    const activity = recovered?.unknown
+      ? appendActivity({ kind: "recovery", recovered })
+      : sql`activity_json`;
     const changed = yield* sql<RunRow>`
-      UPDATE alice_runs SET status = 'interrupted', failure = NULL, lease = NULL, steering_run_id = NULL
+      UPDATE alice_runs SET status = 'interrupted', failure = NULL, lease = NULL, steering_run_id = NULL, activity_json = ${activity}
       WHERE ${scoped(scope)} AND run_id = ${id} AND status IN ('queued', 'running')
         AND steering_run_id IS NULL
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
@@ -655,6 +664,56 @@ const make = Effect.gen(function* () {
     return material ? { inputMessageId: row.inputMessageId, material } : undefined;
   });
 
+  const forkBoundary = Effect.fn("AliceRunStore.forkBoundary")(function* (
+    scope: AliceRunScope,
+    messageId: AliceMessageId,
+  ) {
+    const [row] = yield* sql<{ readonly ordinal: number }>`
+      SELECT max(m.ordinal) AS ordinal FROM alice_runs AS r
+      JOIN alice_conversation_messages AS m ON m.environment_id = r.environment_id
+        AND m.conversation_id = r.conversation_id AND m.lifecycle = 'active'
+      LEFT JOIN alice_runs AS s ON s.input_message_id = m.message_id AND s.steering_run_id = r.run_id
+      WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+        AND r.conversation_id = ${scope.conversationId} AND r.input_message_id = ${messageId} AND r.text != ''
+        AND (m.message_id = ${messageId} OR s.status = 'completed')
+      HAVING count(*) > 0
+    `;
+    return row;
+  });
+
+  const copyForkDialogue = Effect.fn("AliceRunStore.copyForkDialogue")(function* (
+    scope: AliceRunScope,
+    conversationId: AliceConversationId,
+    ordinal: number,
+    includeReply: boolean,
+  ) {
+    yield* sql`
+      WITH source AS (
+        SELECT message_id, ordinal, row_number() OVER (ORDER BY ordinal) AS fork_ordinal
+        FROM alice_conversation_messages WHERE ${scoped(scope)} AND lifecycle = 'active'
+          AND ordinal <= ${ordinal}
+      ), replies AS (
+        SELECT r.*, COALESCE((SELECT s.input_message_id FROM alice_runs AS s
+          WHERE s.steering_run_id = r.run_id AND s.status = 'completed' ORDER BY s.rowid DESC LIMIT 1),
+          r.input_message_id) AS after_message_id
+        FROM alice_runs AS r JOIN source ON source.message_id = r.input_message_id
+        WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+        AND r.conversation_id = ${scope.conversationId} AND r.steering_run_id IS NULL AND r.text != ''
+      )
+      INSERT INTO alice_runs (run_id, environment_id, owner_scope, conversation_id, input_message_id,
+        session_id, scope_context_epoch, materials_json, material_names_json, status,
+        text, sequence, created_at, truncated, context_text_offset)
+      SELECT lower(hex(randomblob(16))), r.environment_id, r.owner_scope, ${conversationId},
+        m.message_id, r.session_id, r.scope_context_epoch, '[]', '[]',
+        CASE WHEN r.status = 'completed' THEN 'completed' ELSE 'interrupted' END,
+        r.text, 0, r.created_at, r.truncated, r.context_text_offset
+      FROM replies AS r JOIN source ON source.message_id = r.after_message_id
+      JOIN alice_conversation_messages AS m ON m.environment_id = r.environment_id
+        AND m.conversation_id = ${conversationId} AND m.ordinal = source.fork_ordinal
+      WHERE (${includeReply} OR source.ordinal < ${ordinal})
+    `;
+  });
+
   const contextOutputs = Effect.fn("AliceRunStore.contextOutputs")(function* (
     scope: AliceRunScope,
     messageIds: ReadonlyArray<AliceMessageId>,
@@ -783,6 +842,8 @@ const make = Effect.gen(function* () {
     materials,
     referenceMaterial,
     contextOutputs,
+    forkBoundary,
+    copyForkDialogue,
     checkpoint,
     saveCheckpoint,
     clearScopeCheckpoints,

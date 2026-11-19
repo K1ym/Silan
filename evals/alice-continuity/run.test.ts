@@ -630,3 +630,39 @@ it.effect.each([
     );
   }),
 );
+
+it.effect("runs the bounded subtask eval through the scripted model endpoint", () =>
+  Effect.gen(function* () {
+    const fixture = cases.find(({ id }) => id === "bounded-subtask-evidence")!;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+      const child = request.tools?.every(
+        ({ function: definition }) => definition.name === "inspectSubtaskMaterial",
+      );
+      const last = request.messages.at(-1);
+      if (child) {
+        return last?.role === "tool"
+          ? frame({ content: "Birch has a step-free entrance." }, "stop")
+          : tool("inspectSubtaskMaterial", { index: 0 }, "inspect-excerpt");
+      }
+      if (last?.role === "tool")
+        return frame({ content: "The helper verified step-free access." }, "stop");
+      expect(
+        request.tools?.some(({ function: definition }) => definition.name === "delegateSubtask"),
+      ).toBe(true);
+      return tool(
+        "delegateSubtask",
+        {
+          task: "Check accessible entry",
+          materials: ["Birch has a step-free entrance."],
+        },
+        "delegate-excerpt",
+      );
+    };
+    const result = yield* runSample(fixture, "alice").pipe(
+      Effect.provide(layer),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+    expect(result[0]?.checks.every(({ pass }) => pass)).toBe(true);
+  }),
+);

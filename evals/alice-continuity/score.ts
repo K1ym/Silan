@@ -107,6 +107,25 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
     { check: "completed reply", pass: reply?.status === "completed" && reply.text.trim() !== "" },
     ...turn.checks.map((check) => {
       switch (check.kind) {
+        case "delegatedEvidence":
+          return {
+            check: "receives evidence from a bounded subtask",
+            pass:
+              activity.some((entry) => entry.kind === "subtask" && entry.status === "completed") &&
+              toolExchanges(requests).some(
+                ({ call, body }) =>
+                  call.toolName === "delegateSubtask" &&
+                  typeof body?.summary === "string" &&
+                  Array.isArray(body.evidence) &&
+                  body.evidence.some(
+                    (item: unknown) =>
+                      typeof item === "object" &&
+                      item !== null &&
+                      "excerpt" in item &&
+                      item.excerpt === check.excerpt,
+                  ),
+              ),
+          };
         case "revisedRunPlan": {
           const plans = new Set(
             requests.flatMap(({ messages }) =>
@@ -392,6 +411,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
                 (entry) =>
                   entry.kind === "tool" ||
                   entry.kind === "inspection" ||
+                  entry.kind === "subtask" ||
                   (privateSaves && entry.kind === "understanding" && entry.action === "record"),
               ),
           };

@@ -6,6 +6,17 @@ export function matterEligibility(sql: SqlClient, use: "context" | "list") {
   return sql`m.adopted = 1 AND ${use === "context" ? sql`m.status = 'active'` : sql`m.status <> 'candidate'`}`;
 }
 
+function forkUnderstandingReference(
+  sql: SqlClient,
+  conversationId: AliceRunScope["conversationId"],
+) {
+  return sql`EXISTS (
+    SELECT 1 FROM alice_fork_understandings ref
+    WHERE ref.environment_id = u.environment_id AND ref.owner_scope = u.owner_scope
+      AND ref.conversation_id = ${conversationId} AND ref.understanding_id = u.understanding_id
+  )`;
+}
+
 export function understandingEligibility(
   sql: SqlClient,
   scope: AliceRunScope,
@@ -30,7 +41,8 @@ export function understandingEligibility(
   `;
   return sql`
     u.environment_id = ${scope.environmentId} AND u.owner_scope = ${scope.ownerScope}
-    AND (u.scope = 'owner' OR u.conversation_id = ${scope.conversationId})
+    AND (u.scope = 'owner' OR u.conversation_id = ${scope.conversationId}
+      ${use !== "list" ? sql`OR ${forkUnderstandingReference(sql, scope.conversationId)}` : sql``})
     AND u.status = 'active' AND (u.expires_at IS NULL OR u.expires_at > ${now})
     AND ${kind}
     AND (u.rule_value IS NULL OR (

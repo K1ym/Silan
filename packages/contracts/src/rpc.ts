@@ -1,3 +1,4 @@
+import { AliceConfigureMcpInput, AliceConfigureMcpResult, AliceMcpError } from "./alice/mcp.ts";
 import {
   AliceCancelWorkInput,
   AliceWorkAttemptInput,
@@ -36,6 +37,7 @@ import {
   AliceRunEvent,
   AliceStreamEvent,
   AliceCreateConversationInput,
+  AliceForkConversationInput,
   AliceCreateConversationResult,
   AliceAppendUserMessageInput,
   AliceAppendUserMessageResult,
@@ -2326,6 +2328,18 @@ const WsAliceCreateConversationRpc = Rpc.make(WS_METHODS.aliceCreateConversation
   error: AliceMutationError,
 });
 
+const WsAliceForkConversationRpc = Rpc.make(WS_METHODS.aliceForkConversation, {
+  payload: AliceForkConversationInput,
+  success: AliceCreateConversationResult,
+  error: AliceMutationError,
+});
+
+const WsAliceConfigureMcpRpc = Rpc.make(WS_METHODS.aliceConfigureMcp, {
+  payload: AliceConfigureMcpInput,
+  success: AliceConfigureMcpResult,
+  error: Schema.Union([AliceAccessDeniedError, AliceMcpError]),
+});
+
 const WsAliceAppendUserMessageRpc = Rpc.make(WS_METHODS.aliceAppendUserMessage, {
   payload: AliceAppendUserMessageInput,
   success: AliceAppendUserMessageResult,
@@ -2500,6 +2514,8 @@ export const WsAliceNotesRpcGroup = RpcGroup.make(
 
 export const WsRpcGroup = RpcGroup.make(
   WsAliceCreateConversationRpc,
+  WsAliceForkConversationRpc,
+  WsAliceConfigureMcpRpc,
   WsAliceAppendUserMessageRpc,
   WsAliceStopRunRpc,
   WsAliceSetConversationTitleRpc,

@@ -1,3 +1,11 @@
+import {
+  AliceMcpError,
+  type AliceConfigureMcpError,
+  type AliceConfigureMcpInput,
+  type AliceConfigureMcpResult,
+} from "@t3tools/contracts/alice/mcp";
+import type { AliceModelToolCall } from "@t3tools/contracts/alice/protocol";
+import { AliceMcp } from "../execution/AliceMcp.ts";
 import type {
   AliceCancelWorkInput,
   AliceDecideWorkInput,
@@ -67,6 +75,7 @@ import {
   type AliceAppendUserMessageInput,
   type AliceAppendUserMessageResult,
   type AliceCreateConversationInput,
+  type AliceForkConversationInput,
   type AliceCreateConversationResult,
   type AliceGetConversationInput,
   type AliceListMessagesInput,
@@ -90,6 +99,7 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { AliceMatters } from "../memory/AliceMatters.ts";
+import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
 import { AliceOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/AliceOutbox.ts";
@@ -233,6 +243,37 @@ export class AliceService extends Context.Service<
       input: AliceMutateNotesInput,
       actor?: AliceNoteActor,
     ) => Effect.Effect<AliceMutateNotesResult, AliceNoteMutationError>;
+    readonly mcpAvailable?: true;
+    readonly configureMcp: (
+      caller: AliceStore.AliceCaller,
+      input: AliceConfigureMcpInput,
+    ) => Effect.Effect<AliceConfigureMcpResult, AliceConfigureMcpError>;
+    readonly runMcpTools: (
+      job: AliceJob,
+      run: NoteRun,
+    ) => ReturnType<AliceMcp["Service"]["available"]>;
+    readonly proposeRunMcpWrite: (
+      job: AliceJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: {
+        readonly server: string;
+        readonly tool: string;
+        readonly goal: string;
+        readonly arguments: AliceModelToolCall["arguments"];
+      },
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError | AliceMcpError>;
+    readonly invokeRunMcp: (
+      job: AliceJob,
+      run: NoteRun,
+      call: AliceModelToolCall,
+      category: "read" | "write",
+      beforeWrite: Effect.Effect<void, SqlError.SqlError | AliceAccessDeniedError>,
+    ) => ReturnType<AliceMcp["Service"]["invoke"]>;
+    readonly forkConversation: (
+      caller: AliceStore.AliceCaller,
+      input: AliceForkConversationInput,
+    ) => Effect.Effect<AliceCreateConversationResult, AliceMutationError>;
     readonly createConversation: (
       caller: AliceStore.AliceCaller,
       input: AliceCreateConversationInput,
@@ -319,6 +360,8 @@ const make = Effect.gen(function* () {
   const store = yield* AliceStore.AliceStore;
   const notes = yield* AliceNotes.AliceNotes;
   const work = yield* AliceWorkPolicy;
+  const mcp = Option.getOrUndefined(yield* Effect.serviceOption(AliceMcp));
+  const mcpUnavailable = Effect.fail(new AliceMcpError({ reason: "unavailable" }));
   const delegation = Option.getOrUndefined(yield* Effect.serviceOption(AliceDelegationService));
   const unavailable = Effect.fail(new AliceWorkError({ reason: "providerUnavailable" }));
   const runs = yield* AliceRunStore;
@@ -328,6 +371,7 @@ const make = Effect.gen(function* () {
   const model = yield* AliceModelDriver;
   const matters = yield* AliceMatters;
   const memory = yield* AliceMemoryStore;
+  const memoryIndex = yield* AliceMemoryIndex;
   const understanding = yield* AliceUnderstandingStore;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const random = yield* SecureRandom.SecureRandom;
@@ -369,6 +413,27 @@ const make = Effect.gen(function* () {
     }
     yield* PubSub.publish<AliceLiveEvent>(events, event);
   });
+
+  const forkConversation = Effect.fn("AliceService.forkConversation")(
+    function* (caller: AliceStore.AliceCaller, input: AliceForkConversationInput) {
+      const { result, replayed, sequence } = yield* store.forkConversation(
+        caller,
+        input,
+        memoryIndex.copyForkUnderstanding,
+      );
+      if (!replayed) {
+        yield* publishLiveEvent({
+          type: "conversationCreated",
+          environmentId: result.conversation.environmentId,
+          ownerScope: result.conversation.ownerScope,
+          sequence,
+          conversation: result.conversation,
+        });
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
 
   const createConversation = Effect.fn("AliceService.createConversation")(
     function* (caller: AliceStore.AliceCaller, input: AliceCreateConversationInput) {
@@ -950,6 +1015,46 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const invokeRunMcp = Effect.fn("AliceService.invokeRunMcp")(
+    function* (
+      job: AliceJob,
+      run: NoteRun,
+      call: AliceModelToolCall,
+      category: "read" | "write",
+      beforeWrite: Effect.Effect<void, SqlError.SqlError | AliceAccessDeniedError>,
+    ) {
+      if (!mcp) return yield* mcpUnavailable;
+      const authorize = control
+        .fenceRunning(job, run)
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      if (category === "read") return yield* mcp.invoke(authorize, call.toolName, call.arguments);
+      const { workId, claimId } = yield* Effect.acquireRelease(
+        work.claimMcp(authorize, run, call),
+        ({ workId, claimId }) => work.releaseClaim(workId, claimId).pipe(Effect.orDie),
+      );
+      const result = yield* mcp.invoke(
+        authorize,
+        call.toolName,
+        call.arguments,
+        "write",
+        work
+          .withClaim(authorize, workId, claimId, () => beforeWrite)
+          .pipe(Effect.mapError(() => new AliceMcpError({ reason: "denied" }))),
+      );
+      if (!result.isError) {
+        const committed = yield* work.commitResult(authorize, workId, claimId, Effect.void);
+        yield* publishWorkChange(committed.work, committed.sequence);
+      }
+      return result;
+    },
+    Effect.scoped,
+    Effect.catchTags({
+      AliceWorkError: () => Effect.fail(new AliceMcpError({ reason: "denied" })),
+      SqlError: () => Effect.fail(new AliceMcpError({ reason: "failed" })),
+      AliceConversationNotFoundError: () => Effect.fail(new AliceMcpError({ reason: "denied" })),
+    }),
+  );
+
   const publishWork = Effect.fn("AliceService.publishWork")(function* ({
     result,
     sequence,
@@ -1036,6 +1141,48 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.flatMap(publishWork)) ?? unavailable,
     ),
+    ...(mcp ? { mcpAvailable: true as const } : {}),
+    configureMcp: Effect.fn("AliceService.configureMcp")(
+      (caller, input) => mcp?.configure(actions.authorizeClient(caller), input) ?? mcpUnavailable,
+    ),
+    runMcpTools: Effect.fn("AliceService.runMcpTools")(function* (job, run) {
+      if (!mcp) return { tools: [], canProposeWrite: false };
+      const authorize = control
+        .fenceRunning(job, run)
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      const approved = yield* work
+        .approvedMcp(authorize, run)
+        .pipe(Effect.catchTags({ AliceWorkError: () => Effect.succeed([]) }));
+      return yield* mcp.available(
+        authorize,
+        approved.map(({ operation }) => operation),
+      );
+    }),
+    proposeRunMcpWrite: Effect.fn("AliceService.proposeRunMcpWrite")(
+      function* (job, run, commandId, input) {
+        if (!mcp) return yield* mcpUnavailable;
+        const authorize = control
+          .fenceRunning(job, run)
+          .pipe(Effect.catchTags({ SqlError: Effect.die }));
+        const operation = yield* mcp.resolveWrite(
+          authorize,
+          input.server,
+          input.tool,
+          input.arguments,
+        );
+        return yield* work
+          .propose(authorize, run, commandId, {
+            title: "MCP write",
+            goal: input.goal,
+            categories: ["write"],
+            budget: 1,
+            expiresInMinutes: 30,
+            mcpOperation: operation,
+          })
+          .pipe(Effect.flatMap(publishWork));
+      },
+    ),
+    invokeRunMcp,
     startRunWork: Effect.fn("AliceService.startRunWork")(
       (job, run, commandId, input) =>
         delegation
@@ -1117,6 +1264,7 @@ const make = Effect.gen(function* () {
     modelConfigured: Effect.isSuccess(model.binding),
     subscribeRuns: (caller, input) => Stream.unwrap(openRunSubscription(caller, input)),
     createConversation,
+    forkConversation,
     appendUserMessage,
     stopRun: Effect.fn("AliceService.stopRun")(control.stopRun, gate.withPermit),
     setConversationTitle,

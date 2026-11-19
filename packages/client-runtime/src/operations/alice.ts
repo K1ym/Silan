@@ -275,6 +275,43 @@ export function createAliceOperations<R, E>(
     onSuccess: onMutation,
   });
 
+  const mcpSettingsAtom = Atom.family((id: EnvironmentId) =>
+    runtime.atom((get) => {
+      if (
+        get(options.configAtom(id))?.aliceMcpSettings !== true ||
+        !get(configureMcp.permissionAtom(id))
+      )
+        return Effect.never;
+      get(sessions.sessionStateValueAtom(id));
+      return runPanelQuery(get.registry, id, WS_METHODS.aliceConfigureMcp, { action: "list" });
+    }),
+  );
+
+  const configureMcp = createEnvironmentRpcCommand(runtime, {
+    label: "alice-configure-mcp",
+    tag: WS_METHODS.aliceConfigureMcp,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceConfigureMcp, input),
+    onSuccess: (target, registry) =>
+      Effect.sync(() => {
+        if (target.input.action !== "list") registry.refresh(mcpSettingsAtom(target.environmentId));
+      }),
+  });
+
+  const forkConversation = createEnvironmentRpcCommand(runtime, {
+    label: "alice-fork-conversation",
+    tag: WS_METHODS.aliceForkConversation,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceForkConversation, input),
+    onSuccess: onMutation,
+  });
+
+  const canFork = Atom.family((id: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        get(options.configAtom(id))?.aliceConversationFork === true &&
+        get(forkConversation.permissionAtom(id)),
+    ),
+  );
+
   const appendUserMessage = createEnvironmentRpcCommand(runtime, {
     label: "alice-append-user-message",
     tag: WS_METHODS.aliceAppendUserMessage,
@@ -767,6 +804,10 @@ export function createAliceOperations<R, E>(
       memoryReferencesFamily(JSON.stringify([id, memoryId, revision])),
     mutateMemory,
     createConversation,
+    forkConversation,
+    configureMcp,
+    mcpSettingsAtom,
+    canFork,
     appendUserMessage,
     setConversationTitle,
     stopRun,

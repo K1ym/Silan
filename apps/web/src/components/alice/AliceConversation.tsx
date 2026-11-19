@@ -25,6 +25,7 @@ import {
   BookOpenIcon,
   Code2Icon,
   HistoryIcon,
+  GitForkIcon,
   NotebookPenIcon,
   ListTodoIcon,
   PlusIcon,
@@ -578,6 +579,7 @@ function AliceTimeline({
   const viewport = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const newest = messages.at(-1)?.id;
+  const canFork = useAtomValue(alice.canFork(environmentId));
   const followEnd = useStableCallback(() => {
     const element = viewport.current;
     if (element && follow.current) element.scrollTop = element.scrollHeight;
@@ -633,6 +635,9 @@ function AliceTimeline({
         {messages.map((message) => (
           <div key={message.id} className="flex flex-col gap-3">
             <article className="group/timeline-row flex items-center justify-end gap-2">
+              {conversationId && canFork && message.lifecycle === "active" ? (
+                <ForkMessage environmentId={environmentId} message={message} />
+              ) : null}
               <MessageAuthorHeading>{gt("You")}</MessageAuthorHeading>
               <TimelineRowTimestamp
                 timestampFormat={timestampFormat}
@@ -651,6 +656,7 @@ function AliceTimeline({
                 conversationId={conversationId}
                 message={message}
                 followEnd={followEnd}
+                canFork={canFork}
               />
             ) : null}
           </div>
@@ -667,14 +673,64 @@ function AliceTimeline({
   );
 }
 
+function ForkMessage({
+  environmentId,
+  message,
+  includeReply,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly message: AliceConversationMessage;
+  readonly includeReply?: true;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const fork = useAtomCommand(alice.forkConversation);
+  const [pending, setPending] = useState(false);
+  const label = gt("Fork from here");
+  const create = async () => {
+    if (pending) return;
+    setPending(true);
+    const result = await fork({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        conversationId: message.conversationId,
+        messageId: message.id,
+        ...(includeReply === undefined ? {} : { includeReply }),
+      },
+    });
+    setPending(false);
+    if (result._tag === "Success") {
+      await navigate({
+        to: "/alice",
+        search: { environmentId, conversationId: result.value.conversation.id },
+      });
+    }
+  };
+  return (
+    <Button
+      size="icon-xs"
+      variant="ghost"
+      aria-label={label}
+      title={label}
+      disabled={pending}
+      onClick={() => void create()}
+    >
+      <GitForkIcon />
+    </Button>
+  );
+}
+
 function AliceResponse({
   environmentId,
   conversationId,
   message,
   followEnd,
+  canFork,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversationId: AliceConversationId;
+  readonly canFork: boolean;
   readonly message: AliceConversationMessage;
   readonly followEnd: () => void;
 }) {
@@ -736,6 +792,11 @@ function AliceResponse({
         runId={run.id}
         streaming={run.status === "running"}
         followEnd={followEnd}
+        fork={
+          canFork && message.lifecycle === "active" ? (
+            <ForkMessage environmentId={environmentId} message={message} includeReply />
+          ) : undefined
+        }
       />
       {run.activity ? <AliceRunActivity activity={run.activity} /> : null}
     </article>
@@ -748,25 +809,30 @@ function AliceResponseText({
   runId,
   streaming,
   followEnd,
+  fork,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversationId: AliceConversationId;
   readonly runId: AliceRunId;
   readonly streaming: boolean;
+  readonly fork?: ReactNode;
   readonly followEnd: () => void;
 }) {
   const text = useAtomValue(alice.runText(environmentId)(conversationId)(runId));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a streamed reply while the viewport is at the bottom
   useLayoutEffect(followEnd, [text, followEnd]);
   return text ? (
-    <ChatMarkdown
-      text={text}
-      cwd={undefined}
-      isStreaming={streaming}
-      parseRawHtml={false}
-      embedMedia={false}
-      headingLevelOffset={3}
-    />
+    <div>
+      <ChatMarkdown
+        text={text}
+        cwd={undefined}
+        isStreaming={streaming}
+        parseRawHtml={false}
+        embedMedia={false}
+        headingLevelOffset={3}
+      />
+      {fork}
+    </div>
   ) : null;
 }
 

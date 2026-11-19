@@ -1,3 +1,4 @@
+import { AliceMcpOperation } from "./mcp.ts";
 import * as Schema from "effect/Schema";
 
 import {
@@ -112,6 +113,7 @@ const proposalFields = {
   categories,
   budget,
   acceptance: Schema.optionalKey(acceptance),
+  mcpOperation: Schema.optionalKey(AliceMcpOperation),
 };
 
 export const AliceWorkProposal = Schema.Struct({
@@ -135,7 +137,7 @@ export const AliceWorkProposal = Schema.Struct({
 );
 export type AliceWorkProposal = typeof AliceWorkProposal.Type;
 
-const executor = Schema.Struct({ kind: Schema.Literal("t3Provider") });
+const executor = Schema.Struct({ kind: Schema.Literals(["t3Provider", "aliceMcp"]) });
 const input = Schema.Struct({
   source: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("material"), materialId, revision: AliceRevision }),
@@ -150,6 +152,7 @@ export const AliceWorkParameters = Schema.Struct({
   goal,
   inputs: Schema.Array(input).check(Schema.isMaxLength(ALICE_WORK_MAX_INPUTS)),
   acceptance: proposalFields.acceptance,
+  mcpOperation: proposalFields.mcpOperation,
 });
 export type AliceWorkParameters = typeof AliceWorkParameters.Type;
 

@@ -174,11 +174,19 @@ const make = Effect.gen(function* () {
   `,
   );
 
+  const settleExternalAction = Effect.fn("AliceOutbox.settleExternalAction")(
+    (job: AliceJob, commandId: CommandId, state: "committed" | "unknown" | "finished") => sql`
+      UPDATE alice_action_journal SET state = ${state}, recovered = (${state} = 'unknown')
+      WHERE command_id = ${commandId} AND run_id = ${job.runId} AND lease = ${job.lease}
+        AND state IN ('pending', 'executing')
+    `,
+  );
+
   const recoverActions = Effect.fn("AliceOutbox.recoverActions")(function* () {
     const rows = yield* sql<{ readonly runId: AliceRunId }>`
       UPDATE alice_action_journal AS action
       SET recovered = 1, state = CASE
-        WHEN action.state = 'unknown' THEN 'unknown'
+        WHEN action.state = 'unknown' OR (action.state = 'executing' AND action.tool GLOB 'mcp_*') THEN 'unknown'
         WHEN action.state = 'committed' OR EXISTS (
           SELECT 1 FROM alice_command_receipts AS receipt
           JOIN alice_runs AS run ON run.run_id = action.run_id
@@ -218,6 +226,7 @@ const make = Effect.gen(function* () {
     prepareAction,
     startAction,
     finishAction,
+    settleExternalAction,
     recoverActions,
     recover,
     retireRun,

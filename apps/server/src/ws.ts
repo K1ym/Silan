@@ -1871,6 +1871,8 @@ export const layerWsRpc = (
         return {
           environment,
           aliceConversations: true,
+          aliceConversationFork: true as const,
+          ...(alice.mcpAvailable ? { aliceMcpSettings: true as const } : {}),
           aliceUnderstanding: true as const,
           aliceMatters: true as const,
           aliceWork: true as const,
@@ -1999,6 +2001,9 @@ export const layerWsRpc = (
       });
 
       const handlers = ServerWsRpcGroup.of({
+        [WS_METHODS.aliceForkConversation]: (input) =>
+          alice.forkConversation(currentSession, input),
+        [WS_METHODS.aliceConfigureMcp]: (input) => alice.configureMcp(currentSession, input),
         [WS_METHODS.aliceCreateConversation]: (input) =>
           alice.createConversation(currentSession, input),
         [WS_METHODS.aliceAppendUserMessage]: (input) =>

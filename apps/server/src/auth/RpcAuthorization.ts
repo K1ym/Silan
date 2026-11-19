@@ -1,3 +1,4 @@
+import { ALICE_OWNER_CLIENT_SCOPES } from "@t3tools/contracts/alice/protocol";
 import {
   CLIENT_GUARDED_RPC_SCOPES,
   type DeviceListInput,
@@ -282,6 +283,9 @@ const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
 ): ReadonlyArray<AuthEnvironmentScope> => {
+  if (method === WS_METHODS.aliceConfigureMcp || method === WS_METHODS.aliceForkConversation) {
+    return ALICE_OWNER_CLIENT_SCOPES;
+  }
   if (method === WS_METHODS.serverRetryResourceTelemetry) {
     return [AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope];
   }

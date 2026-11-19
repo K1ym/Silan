@@ -96,6 +96,7 @@ import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
+import { AliceMcpSettings } from "./AliceMcpSettings";
 import { AliceModelSettings } from "./AliceModelSettings";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
@@ -1107,6 +1108,7 @@ export function EnvironmentProviderSettings({
       ) : null}
 
       <AliceModelSettings environmentId={environmentId} model={settings.aliceModel} />
+      <AliceMcpSettings environmentId={environmentId} />
 
       <SettingsSection title="Advanced">
         <SettingsRow

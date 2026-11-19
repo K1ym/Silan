@@ -114,6 +114,27 @@ describe("Alice state", () => {
     expect(state.details.get(id)?.messages.map((entry) => entry.ordinal)).toEqual([1, 2, 3]);
   });
 
+  it("adds the fork in history and loads its copied page independently", () => {
+    const state = mergeAliceDetail(emptyAliceState, {
+      conversation: conversation(),
+      messages: [message(1)],
+      nextCursor: null,
+      sequence: 1,
+    });
+    const fork = { ...conversation(), id: AliceConversationId.make("fork") };
+    const copied = { ...message(1), id: AliceMessageId.make("copied"), conversationId: fork.id };
+    const created = applyAliceMutation(state, { conversation: fork });
+    const loaded = mergeAliceDetail(beginAliceDetail(created, fork.id), {
+      conversation: fork,
+      messages: [copied],
+      nextCursor: null,
+      sequence: 2,
+    });
+    expect(loaded.conversations).toContainEqual(fork);
+    expect(loaded.details.get(id)?.messages).toEqual([message(1)]);
+    expect(loaded.details.get(fork.id)?.messages).toEqual([copied]);
+  });
+
   it("discards stale pages on a reset, including when the server watermark moves backward", () => {
     const state = mergeAliceConversationPage(
       applyAliceEvent(emptyAliceState, { ...snapshot, reset: true, sequence: 9 }),

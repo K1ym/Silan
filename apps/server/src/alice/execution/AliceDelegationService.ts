@@ -883,6 +883,7 @@ const make = Effect.gen(function* () {
           Effect.fn("AliceDelegationService.reserve")(function* (_owner, now) {
             const { work, sourceRunId, budgetUsed } = yield* policy.get(authorize, input);
             if (work.revision !== input.expectedRevision) return yield* fail("revisionConflict");
+            if (work.executor.kind !== "t3Provider") return yield* fail("invalidScope");
             const grant = yield* policy.grant(authorize, work.id, "write");
             if (work.inputs.length > 0 && !work.categories.includes("read"))
               return yield* fail("invalidScope");

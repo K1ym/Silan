@@ -1,10 +1,13 @@
 import * as Layer from "effect/Layer";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as AliceMcp from "./execution/AliceMcp.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as AliceDelegation from "./execution/AliceDelegationService.ts";
 import * as AliceWorkPolicy from "./execution/AliceWorkPolicy.ts";
 import * as AliceWorkerScheduler from "./execution/AliceWorkerScheduler.ts";
 import * as AliceActionGate from "./execution/AliceActionGate.ts";
+import * as AliceHooks from "./runtime/AliceHooks.ts";
 import * as AliceRunControl from "./runtime/AliceRunControl.ts";
 import * as AliceOutbox from "./foundation/AliceOutbox.ts";
 import * as AliceRunStore from "./foundation/AliceRunStore.ts";
@@ -27,6 +30,7 @@ const layerRuntime = AliceRuntime.layer.pipe(
   Layer.provideMerge(AliceService.layer),
   Layer.provideMerge(AliceRunControl.layer),
   Layer.provideMerge(AliceActionGate.layer),
+  Layer.provideMerge(AliceHooks.layer),
 );
 
 const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
@@ -49,4 +53,12 @@ export const layerServicesWithDelegation = providePersistence(
   layerRuntime.pipe(Layer.provideMerge(AliceDelegation.layer)),
 );
 
-export const layer = layerServicesWithDelegation.pipe(Layer.provide(AliceModelDriver.layer));
+export const layer = layerServicesWithDelegation.pipe(
+  Layer.provide(AliceModelDriver.layer),
+  Layer.provide(
+    AliceMcp.layer.pipe(
+      Layer.provide(AliceMcp.layerConnector),
+      Layer.provide(ServerSecretStore.layer),
+    ),
+  ),
+);
