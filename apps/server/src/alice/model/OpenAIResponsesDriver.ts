@@ -18,7 +18,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { openModelStream, readSse } from "./OpenAIStream.ts";
+import { openModelStream, readSse, reportedCost } from "./OpenAIStream.ts";
 
 // The terminal event can echo the entire response, including encrypted reasoning.
 const MAX_FRAME_BYTES = 512 * 1024;
@@ -51,6 +51,7 @@ const decodeResponse = Schema.decodeUnknownResult(
           input_tokens: NonNegativeInt,
           output_tokens: NonNegativeInt,
           total_tokens: NonNegativeInt,
+          cost: Schema.optionalKey(Schema.Unknown),
         }),
       ),
     ),
@@ -281,6 +282,7 @@ function readEvents(response: HttpClientResponse.HttpClientResponse, requestedMo
                   inputTokens: result.usage.input_tokens,
                   outputTokens: result.usage.output_tokens,
                   totalTokens: result.usage.total_tokens,
+                  ...reportedCost(result.usage),
                 },
               }),
           ...(truncated || items.length === 0 ? {} : { reasoning: items }),

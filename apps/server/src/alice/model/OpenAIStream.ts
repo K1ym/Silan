@@ -24,6 +24,11 @@ const statusReason = (status: number): AliceModelError["reason"] => {
   }
 };
 
+export function reportedCost(usage: { readonly cost?: unknown }) {
+  const { cost } = usage;
+  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? { costUsd: cost } : {};
+}
+
 export const openModelStream = Effect.fn("AliceOpenAI.openModelStream")(function* (
   request: HttpClientRequest.HttpClientRequest,
   apiKey: string,

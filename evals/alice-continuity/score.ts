@@ -75,6 +75,37 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
     { check: "completed reply", pass: reply?.status === "completed" && reply.text.trim() !== "" },
     ...turn.checks.map((check) => {
       switch (check.kind) {
+        case "revisedRunPlan": {
+          const plans = new Set(
+            requests.flatMap(({ messages }) =>
+              messages.flatMap((message) =>
+                message.role === "assistant"
+                  ? (message.toolCalls ?? [])
+                      .filter(({ toolName }) => toolName === "updatePlan")
+                      .map(({ arguments: args }) => JSON.stringify(args))
+                  : [],
+              ),
+            ),
+          );
+          const checklist = activity.filter((entry) => entry.kind === "plan");
+          return {
+            check: "revises the run checklist after inspecting both attachments",
+            pass:
+              plans.size >= 2 &&
+              checklist.length === 1 &&
+              (checklist[0]?.steps.length ?? 0) >= 2 &&
+              checklist[0]?.steps.every(({ status }) => status === "done") === true &&
+              check.materials.every((name) =>
+                activity.some(
+                  (entry) =>
+                    entry.kind === "inspection" &&
+                    entry.name === name &&
+                    entry.range &&
+                    entry.range.end > entry.range.start,
+                ),
+              ),
+          };
+        }
         case "workVerification": {
           const calls = [
             ...new Map(

@@ -117,6 +117,10 @@ import { CheckpointStore } from "../../checkpointing/CheckpointStore.ts";
 import { ProjectService } from "../../project/ProjectService.ts";
 import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
 import type { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as AlicePrompts from "../context/AlicePrompts.ts";
+import * as AliceWorkerScheduler from "../execution/AliceWorkerScheduler.ts";
+import * as AliceRuntimeModule from "./AliceRuntime.ts";
+import { ALICE_TOOLS } from "./AliceTools.ts";
 import { AliceWorkPolicy } from "../execution/AliceWorkPolicy.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
@@ -182,21 +186,35 @@ const makeAliceLayer = (
   configured = true,
   contextWindowTokens?: number,
   model = binding.selection.model,
-) =>
-  Alice.layerServices.pipe(
-    Layer.provide(
-      Layer.succeed(AliceModelDriver, {
-        binding: configured
-          ? Effect.succeed({
-              selection: { ...binding.selection, model },
-              stream,
-              ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
-            })
-          : Effect.fail(new AliceModelError({ reason: "unconfigured" })),
-      }),
-    ),
-    Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
-  );
+  overrideService?: (
+    service: AliceService.AliceService["Service"],
+  ) => AliceService.AliceService["Service"],
+) => {
+  const modelLayer = Layer.succeed(AliceModelDriver, {
+    binding: configured
+      ? Effect.succeed({
+          selection: { ...binding.selection, model },
+          stream,
+          ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+        })
+      : Effect.fail(new AliceModelError({ reason: "unconfigured" })),
+  });
+  const services = Alice.layerServices.pipe(Layer.provide(modelLayer));
+  return (
+    overrideService
+      ? Layer.fresh(AliceRuntimeModule.layer).pipe(
+          Layer.provide(
+            Layer.effect(
+              AliceService.AliceService,
+              Effect.map(AliceService.AliceService, overrideService),
+            ),
+          ),
+          Layer.provide(Layer.mergeAll(AlicePrompts.layer, AliceWorkerScheduler.layer, modelLayer)),
+          Layer.provideMerge(services),
+        )
+      : services
+  ).pipe(Layer.provide(Layer.merge(identity, NodeCrypto.layer)));
+};
 const aliceLayer = makeAliceLayer(() => Stream.empty, false);
 const memoryLayer = aliceLayer.pipe(Layer.provide(SqlitePersistence.layerMemory));
 
@@ -2641,7 +2659,8 @@ it.effect.each(["timeout", "epoch"] as const)(
           ).pipe(Stream.flatMap(() => reply(summary)));
         },
         true,
-        8_000,
+        2 * Math.ceil(estimateAliceInput([AlicePrompts.defaultAlicePrompts.system], ALICE_TOOLS)) +
+          2_000,
       );
       yield* Effect.gen(function* () {
         const service = yield* AliceService.AliceService;
@@ -2788,6 +2807,17 @@ it.effect.each(["length", "usage", "budget", "malformed"] as const)(
             { type: "textDelta", text: "Partial answer" },
             ...(capped
               ? [
+                  ...(failure === "length"
+                    ? [
+                        {
+                          type: "toolCallCompleted" as const,
+                          index: 0,
+                          toolCallId: "would-write",
+                          toolName: "updatePlan",
+                          arguments: { steps: [{ step: "Never run", status: "pending" }] },
+                        },
+                      ]
+                    : []),
                   {
                     type: "completed" as const,
                     finishReason: failure === "length" ? "length" : "stop",
@@ -2830,6 +2860,7 @@ it.effect.each(["length", "usage", "budget", "malformed"] as const)(
         if (capped) {
           assert.include(detail.runs?.[0], { status: "completed", failure: null, truncated: true });
           assert.equal(requestedOutput, 8_192);
+          assert.isUndefined(detail.runs?.[0]?.activity);
         } else if (failure === "budget") {
           assert.include(detail.runs?.[0], {
             status: "completed",
@@ -3013,7 +3044,8 @@ it.effect.each([8_192, 128_000])(
     const text = '"x'.repeat(16_384);
     const offsets: number[] = [];
     let requests = 0;
-    let omittedPages = false;
+    let compactedPages = false;
+    let recallId: string | undefined;
     const driver = makeAliceLayer(
       (request) => {
         requests += 1;
@@ -3027,12 +3059,28 @@ it.effect.each([8_192, 128_000])(
         const pages = request.messages.flatMap((message) =>
           message.role === "tool" ? [JSON.parse(message.content)] : [],
         );
-        const lastPage = pages.at(-1);
-        if (pages.length < offsets.length) {
-          assert.include(request.messages[0]?.content, "Earlier tool results were omitted");
-          omittedPages = true;
+        const compacted = request.messages
+          .filter(
+            ({ role, content }) => role === "system" && content?.includes('"compactedToolResults"'),
+          )
+          .flatMap(({ content }) => JSON.parse(content ?? "{}").compactedToolResults);
+        if (compacted.length > 0) {
+          compactedPages = true;
+          assert.match(compacted[0].argumentsDigest, /^[a-f0-9]{16}$/u);
+          assert.equal(compacted[0].tool, "inspectMaterial");
+          assert.isAbove(compacted[0].resultTokens, 1_000);
+          assert.isString(compacted[0].id);
         }
-        if (lastPage?.nextOffset === null) return reply("Read all the pages.");
+        if (recallId) {
+          assert.include(pages.at(-1)?.text, '"x');
+          return reply("Read all the pages.");
+        }
+        const lastPage = pages.at(-1);
+        if (lastPage?.nextOffset === null) {
+          if (!compactedPages) return reply("Read all the pages.");
+          recallId = compacted[0].id;
+          return toolReply("recallToolResult", { id: recallId! });
+        }
         const offset = lastPage?.nextOffset ?? 0;
         offsets.push(offset);
         assert.equal(offset, (requests - 1) * pageSize);
@@ -3059,15 +3107,15 @@ it.effect.each([8_192, 128_000])(
       yield* service.createConversation(owner, createInput);
       const accepted = yield* service.appendUserMessage(owner, {
         ...generatingInput,
-        content: window === 8_192 ? "Inspect the material." : "Inspect the material. ".repeat(500),
+        content: "Inspect the material.",
         runRequest: { materials: [{ name: "material.txt", text }] },
       });
       assert.ok(accepted.runId);
       yield* runtime.drain("foreground");
       const run = yield* runs.get(accepted.runId);
       assert.include(run, { status: "completed", failure: null, text: "Read all the pages." });
-      assert.equal(requests, 17);
-      assert.equal(omittedPages, window === 8_192);
+      assert.equal(requests, 18);
+      assert.isTrue(compactedPages);
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   },
 );
@@ -3531,18 +3579,22 @@ const toolReply = (toolName: string, args: AliceModelToolCall["arguments"]) =>
 it.effect.each([20, 64, 65])("finishes a run after %s requested tool rounds", (rounds) => {
   let calls = 0;
   let finalRequests = 0;
-  const driver = makeAliceLayer((request) => {
-    if (!request.tools) {
-      finalRequests += 1;
-      assert.include(request.messages[0]?.content, "Say plainly what you could not finish");
-      assert.equal(request.messages.at(-1)?.role, "tool");
-      if (rounds === 65) return toolReply("listUnderstanding", {});
-      return reply("I reached the limit before I could finish.");
-    }
-    if (calls === rounds) return reply("I finished checking.");
-    calls += 1;
-    return toolReply("listUnderstanding", { before: calls });
-  });
+  const driver = makeAliceLayer(
+    (request) => {
+      if (!request.tools) {
+        finalRequests += 1;
+        assert.include(request.messages[0]?.content, "Say plainly what you could not finish");
+        assert.equal(request.messages.at(-1)?.role, "tool");
+        if (rounds === 65) return toolReply("listUnderstanding", {});
+        return reply("I reached the limit before I could finish.");
+      }
+      if (calls === rounds) return reply("I finished checking.");
+      calls += 1;
+      return toolReply("listUnderstanding", { before: calls });
+    },
+    true,
+    rounds === 20 ? 2_000_000 : undefined,
+  );
   return Effect.gen(function* () {
     yield* registerOwner();
     const service = yield* AliceService.AliceService;
@@ -3562,6 +3614,10 @@ it.effect.each([20, 64, 65])("finishes a run after %s requested tool rounds", (r
     assert.include(runs?.[0], { status: "completed", failure: null });
     assert.equal(runs?.[0]?.budgetLimited, limited ? true : undefined);
     assert.equal(
+      runs?.[0]?.activity?.some((entry) => entry.kind === "budget" && entry.limit === "toolRounds"),
+      limited,
+    );
+    assert.equal(
       runs?.[0]?.text,
       rounds === 65
         ? "I reached this turn’s limit and couldn’t finish."
@@ -3571,6 +3627,278 @@ it.effect.each([20, 64, 65])("finishes a run after %s requested tool rounds", (r
     );
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
+
+const awaitToolMilestone = (
+  ready: Deferred.Deferred<void>,
+  worker: Fiber.Fiber<boolean, unknown>,
+  milestone: string,
+) =>
+  Effect.raceFirst(
+    Deferred.await(ready),
+    Fiber.await(worker).pipe(
+      Effect.flatMap((exit) =>
+        Effect.die(new Error(`Run settled before ${milestone}: ${exit._tag}`)),
+      ),
+    ),
+  );
+
+it.effect("overlaps reads and returns results in call order before executing writes serially", () =>
+  Effect.gen(function* () {
+    const firstRead = yield* Deferred.make<void>();
+    const secondRead = yield* Deferred.make<void>();
+    const firstWrite = yield* Deferred.make<void>();
+    const secondWrite = yield* Deferred.make<void>();
+    const releaseFirstWrite = yield* Deferred.make<void>();
+    const order: string[] = [];
+    const calls = [
+      { toolName: "findNotes", arguments: { query: "first" } },
+      { toolName: "findNotes", arguments: { query: "second" } },
+      { toolName: "setConversationTitle", arguments: { title: "First", expectedRevision: 2 } },
+      { toolName: "setConversationTitle", arguments: { title: "Second", expectedRevision: 3 } },
+    ] as const;
+    let requested = false;
+    const driver = makeAliceLayer(
+      (request) => {
+        if (!requested) {
+          requested = true;
+          return Stream.fromIterable<AliceModelStreamEvent>([
+            started,
+            ...[1, 0, 3, 2].map((index): AliceModelStreamEvent => ({
+              type: "toolCallCompleted",
+              index,
+              toolCallId: String(index),
+              ...calls[index]!,
+            })),
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        assert.deepEqual(
+          request.messages.flatMap((message) =>
+            message.role === "tool" ? [message.toolCallId] : [],
+          ),
+          ["0", "1", "2", "3"],
+        );
+        return reply("Finished.");
+      },
+      true,
+      undefined,
+      undefined,
+      (service) => ({
+        ...service,
+        findRunNotePages: (job, run, input) =>
+          Effect.gen(function* () {
+            if (input.query === "first") {
+              yield* Deferred.succeed(firstRead, undefined);
+              yield* Deferred.await(secondRead);
+            }
+            const found = yield* service.findRunNotePages(job, run, input);
+            if (input.query === "second") yield* Deferred.succeed(secondRead, undefined);
+            return found;
+          }),
+        setRunConversationTitle: (job, run, input) =>
+          Effect.gen(function* () {
+            order.push(input.title);
+            if (input.title === "First") {
+              yield* Deferred.succeed(firstWrite, undefined);
+              yield* Deferred.await(releaseFirstWrite);
+            } else {
+              yield* Deferred.succeed(secondWrite, undefined);
+            }
+            return yield* service.setRunConversationTitle(job, run, input);
+          }),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const { runId } = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: {
+          content: "Look up the notes and rename this conversation.",
+          runRequest: { materials: [] },
+        },
+      });
+      assert.ok(runId);
+      const worker = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
+      yield* awaitToolMilestone(firstRead, worker, "first read");
+      yield* awaitToolMilestone(firstWrite, worker, "first write");
+      assert.isFalse(yield* Deferred.isDone(secondWrite));
+      yield* Deferred.succeed(releaseFirstWrite, undefined);
+      yield* Fiber.join(worker);
+      assert.deepEqual(order, ["First", "Second"]);
+      const runs = yield* AliceRunStore;
+      assert.include(yield* runs.get(runId), { status: "completed", text: "Finished." });
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  }),
+);
+
+it.effect.each(["timeout", "stop"] as const)("interrupts in-flight reads on %s", (scenario) =>
+  Effect.gen(function* () {
+    const reading = yield* Deferred.make<void>();
+    const interrupted = yield* Deferred.make<void>();
+    let requests = 0;
+    const driver = makeAliceLayer(
+      (request) => {
+        if (++requests === 1) return toolReply("findNotes", { query: "stalled" });
+        assert.include(request.messages.at(-1)?.content, "toolTimeout");
+        return reply("The read timed out.");
+      },
+      true,
+      undefined,
+      undefined,
+      (service) => ({
+        ...service,
+        findRunNotePages: () =>
+          Deferred.succeed(reading, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+          ),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const { conversation, runId } = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: { content: "Find stalled notes.", runRequest: { materials: [] } },
+      });
+      assert.ok(runId);
+      const worker = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
+      yield* awaitToolMilestone(reading, worker, "read started");
+      if (scenario === "stop") {
+        yield* service.stopRun(owner, {
+          conversationId: conversation.id,
+          runId,
+          commandId: CommandId.make("stop tool"),
+        });
+      } else {
+        yield* TestClock.adjust("30 seconds");
+      }
+      yield* Deferred.await(interrupted);
+      yield* Fiber.join(worker);
+      const { runs } = yield* service.getConversation(owner, {
+        conversationId: conversation.id,
+        includeRuns: true,
+      });
+      if (scenario === "stop") {
+        assert.equal(requests, 1);
+        assert.equal(runs?.[0]?.status, "interrupted");
+      } else {
+        assert.equal(requests, 2);
+        assert.include(runs?.[0], { status: "completed", text: "The read timed out." });
+        assert.deepEqual(runs?.[0]?.activity, [
+          { kind: "tool", tool: "findNotes", error: "toolTimeout" },
+        ]);
+      }
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  }),
+);
+
+it.effect("publishes and replaces the run checklist on a plan revision", () =>
+  Effect.gen(function* () {
+    const revising = yield* Deferred.make<void>();
+    const revise = yield* Deferred.make<void>();
+    const initial = [
+      { step: "Inspect the note", status: "in_progress" },
+      { step: "Summarize", status: "pending" },
+    ] as const;
+    const revised = [
+      { step: "Inspect the note", status: "done" },
+      { step: "Draft the recap", status: "in_progress" },
+    ] as const;
+    let requests = 0;
+    const driver = makeAliceLayer((request) => {
+      switch (++requests) {
+        case 1:
+          return toolReply("updatePlan", { steps: initial });
+        case 2:
+          assert.include(request.messages.at(-1)?.content, '"updated":true');
+          return Stream.fromEffect(
+            Deferred.succeed(revising, undefined).pipe(Effect.andThen(Deferred.await(revise))),
+          ).pipe(Stream.flatMap(() => toolReply("updatePlan", { steps: revised })));
+        default:
+          return reply("Plan revised.");
+      }
+    });
+    yield* Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const { conversation } = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: {
+          content: "Inspect the note, then summarize it.",
+          runRequest: { materials: [] },
+        },
+      });
+      const readRun = service.getConversation(owner, {
+        conversationId: conversation.id,
+        includeRuns: true,
+      });
+      const worker = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
+      yield* awaitToolMilestone(revising, worker, "plan revision");
+      assert.deepEqual((yield* readRun).runs?.[0]?.activity, [{ kind: "plan", steps: initial }]);
+      yield* Deferred.succeed(revise, undefined);
+      yield* Fiber.join(worker);
+      assert.deepEqual((yield* readRun).runs?.[0]?.activity, [{ kind: "plan", steps: revised }]);
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  }),
+);
+
+it.effect.each(["tokens", "cost"] as const)(
+  "finalizes when reported usage reaches the %s budget",
+  (limit) => {
+    const driver = makeAliceLayer((request) =>
+      request.tools
+        ? Stream.make<ReadonlyArray<AliceModelStreamEvent>>(
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "must-not-run",
+              toolName: "listUnderstanding",
+              arguments: {},
+            },
+            {
+              type: "completed",
+              finishReason: "tool_calls",
+              usage: {
+                inputTokens: limit === "tokens" ? 1_000_000 : 10,
+                outputTokens: 10,
+                totalTokens: limit === "tokens" ? 1_000_010 : 20,
+                ...(limit === "cost" ? { costUsd: 1 } : {}),
+              },
+            },
+          )
+        : reply("I reached the limit before checking."),
+    );
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const { conversation } = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: {
+          content: "Check the saved understanding.",
+          runRequest: { materials: [] },
+        },
+      });
+      yield* runtime.drain("foreground");
+      const { runs } = yield* service.getConversation(owner, {
+        conversationId: conversation.id,
+        includeRuns: true,
+      });
+      assert.include(runs?.[0], {
+        status: "completed",
+        budgetLimited: true,
+        text: "I reached the limit before checking.",
+      });
+      assert.deepEqual(runs?.[0]?.activity, [{ kind: "budget", limit }]);
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  },
+);
 
 it.effect("nudges Alice on the third identical tool call without running it again", () => {
   let requests = 0;
@@ -3774,6 +4102,7 @@ it.effect("uses the last request for a worded reply when a model round hits the 
         budgetLimited: true,
         text: "I ran out of time before I could finish.",
       });
+      assert.deepEqual(runs?.[0]?.activity, [{ kind: "budget", limit: "wallClock" }]);
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   }),
 );

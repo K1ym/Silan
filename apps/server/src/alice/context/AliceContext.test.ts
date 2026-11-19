@@ -1,3 +1,4 @@
+import { ALICE_TOOLS } from "../runtime/AliceTools.ts";
 import { defaultAlicePrompts } from "./AlicePrompts.ts";
 import {
   AliceExperienceId,
@@ -23,13 +24,14 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     input: "x".repeat(length),
     text: "reply",
   });
-  const older = turn(1, 6_000);
+  const prefix = Math.ceil(estimateAliceInput([defaultAlicePrompts.system], ALICE_TOOLS));
+  const older = turn(1, Math.max(6_000, 3 * prefix));
   const recent = turn(2, 240);
-  const window = 5_500;
+  const window = 4 * prefix + 1_000;
   const first = compileAliceContext({
     input: "What did we decide?",
     materials: [],
-    tools: [],
+    tools: ALICE_TOOLS,
     checkpoint: undefined,
     recent: [recent, older],
     exchange: [],
@@ -76,7 +78,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   const next = compileAliceContext({
     input: "What about the material?",
     materials: [{ name: "plan.md", materialId: "123", revision: 1, digest: "abc", sizeBytes: 1 }],
-    tools: [],
+    tools: ALICE_TOOLS,
     checkpoint: { through: 1, anchors: anchors ?? [] },
     recent: [recent, older],
     exchange,
@@ -128,7 +130,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     { role: "assistant", content: "I checked" },
   ]);
   expect(
-    estimateAliceInput(next?.messages ?? []) - estimateAliceExchange(exchange),
+    estimateAliceInput(next?.messages ?? [], ALICE_TOOLS) - estimateAliceExchange(exchange),
   ).toBeLessThanOrEqual(aliceBaseBudget(window) * 0.5);
   expect(
     compileAliceContext({

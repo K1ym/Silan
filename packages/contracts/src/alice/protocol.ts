@@ -181,7 +181,30 @@ export const AliceRunFailure = Schema.Literals([
 ]);
 export type AliceRunFailure = typeof AliceRunFailure.Type;
 
+export const ALICE_PLAN_MAX_STEPS = 8;
+export const ALICE_PLAN_MAX_STEP_LENGTH = 140;
+export const AliceRunPlan = Schema.Array(
+  Schema.Struct({
+    step: TrimmedNonEmptyString.check(Schema.isMaxLength(ALICE_PLAN_MAX_STEP_LENGTH)),
+    status: Schema.Literals(["pending", "in_progress", "done"]),
+  }),
+).check(Schema.isMinLength(1), Schema.isMaxLength(ALICE_PLAN_MAX_STEPS));
+export type AliceRunPlan = typeof AliceRunPlan.Type;
+
+const AliceRunBudget = Schema.Literals([
+  "wallClock",
+  "tokens",
+  "cost",
+  "toolRounds",
+  "context",
+  "output",
+  "modelEvents",
+]);
+export type AliceRunBudget = typeof AliceRunBudget.Type;
+
 const AliceRunActivity = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("plan"), steps: AliceRunPlan }),
+  Schema.Struct({ kind: Schema.Literal("budget"), limit: AliceRunBudget }),
   Schema.Struct({ kind: Schema.Literal("title"), title: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("understanding"),
@@ -953,6 +976,7 @@ export const AliceModelTokenUsage = Schema.Struct({
   inputTokens: NonNegativeInt,
   outputTokens: NonNegativeInt,
   totalTokens: NonNegativeInt,
+  costUsd: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type AliceModelTokenUsage = typeof AliceModelTokenUsage.Type;
 

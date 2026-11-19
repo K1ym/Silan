@@ -22,21 +22,38 @@ const make = Effect.gen(function* () {
   const paused = yield* Semaphore.make(MAX_PAUSED_FOREGROUND);
 
   const withForeground = Effect.fn("AliceWorkerScheduler.withForeground")(
-    <A, E, R>(run: (yieldForWork: YieldForWork) => Effect.Effect<A, E, R>) =>
+    <A, E, R>(
+      run: (
+        yieldForWork: YieldForWork,
+        resumeForeground: Effect.Effect<void>,
+      ) => Effect.Effect<A, E, R>,
+    ) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          let permit = yield* Scope.make();
-          const take = () =>
-            foreground.takeScoped(1).pipe(Effect.provideService(Scope.Scope, permit));
+          let permit: Scope.Closeable | undefined;
+          const resumeForeground = Effect.uninterruptibleMask((resume) =>
+            Effect.gen(function* () {
+              if (permit) return;
+              const next = yield* Scope.make();
+              yield* resume(
+                foreground.takeScoped(1).pipe(Effect.provideService(Scope.Scope, next)),
+              ).pipe(Effect.onInterrupt(() => Scope.close(next, Exit.void)));
+              permit = next;
+            }),
+          );
+          const releaseForeground = Effect.suspend(() => {
+            const held = permit;
+            permit = undefined;
+            return held ? Scope.close(held, Exit.void) : Effect.void;
+          });
           const yieldForWork: YieldForWork = (work) =>
             paused
               .withPermitsIfAvailable(1)(
                 Effect.uninterruptibleMask((resume) =>
                   Effect.gen(function* () {
-                    yield* Scope.close(permit, Exit.void);
-                    permit = yield* Scope.make();
+                    yield* releaseForeground;
                     const result = yield* resume(work).pipe(Effect.result);
-                    yield* resume(take());
+                    yield* resume(resumeForeground);
                     return yield* Effect.fromResult(result);
                   }),
                 ),
@@ -49,9 +66,9 @@ const make = Effect.gen(function* () {
                   }),
                 ),
               );
-          return yield* restore(take().pipe(Effect.andThen(run(yieldForWork)))).pipe(
-            Effect.ensuring(Effect.suspend(() => Scope.close(permit, Exit.void))),
-          );
+          return yield* restore(
+            resumeForeground.pipe(Effect.andThen(run(yieldForWork, resumeForeground))),
+          ).pipe(Effect.ensuring(releaseForeground));
         }),
       ),
   );

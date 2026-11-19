@@ -1,6 +1,6 @@
 import type { AliceRunActivity as Activity } from "@t3tools/contracts/alice/protocol";
 import { T, useGT } from "gt-react";
-import { ChevronRightIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon, CircleDotIcon, CircleIcon } from "lucide-react";
 
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -68,6 +68,30 @@ export function AliceRunActivity({ activity }: { readonly activity: readonly Act
 function ActivityOutcome({ entry }: { readonly entry: Exclude<Activity, { kind: "inspection" }> }) {
   const gt = useGT();
   switch (entry.kind) {
+    case "plan": {
+      const statuses = {
+        pending: { icon: CircleIcon, label: gt("Pending") },
+        in_progress: { icon: CircleDotIcon, label: gt("In progress") },
+        done: { icon: CheckIcon, label: gt("Done") },
+      };
+      return (
+        <ol aria-label={gt("Run plan")} className="space-y-0.5">
+          {entry.steps.map(({ step, status }, index) => {
+            const { icon: Icon, label } = statuses[status];
+            return (
+              // oxlint-disable-next-line react/no-array-index-key -- steps form an ordered checklist and can repeat
+              <li key={index} className="flex items-baseline gap-1.5">
+                <Icon aria-hidden="true" className="size-3 shrink-0 self-center" />
+                <span className="sr-only">{label} </span>
+                <span>{step}</span>
+              </li>
+            );
+          })}
+        </ol>
+      );
+    }
+    case "budget":
+      return gt("The response reached its generation limit.");
     case "title":
       return (
         <>

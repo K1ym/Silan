@@ -14,7 +14,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { openModelStream, readSse } from "./OpenAIStream.ts";
+import { openModelStream, readSse, reportedCost } from "./OpenAIStream.ts";
 
 const MAX_FRAME_BYTES = 32_768;
 const MAX_ARGUMENT_BYTES = 2_048;
@@ -55,6 +55,7 @@ const ChatChunk = Schema.fromJsonString(
           prompt_tokens: NonNegativeInt,
           completion_tokens: NonNegativeInt,
           total_tokens: NonNegativeInt,
+          cost: Schema.optionalKey(Schema.Unknown),
         }),
       ),
     ),
@@ -107,6 +108,7 @@ const readEvents = (response: HttpClientResponse.HttpClientResponse, requestedMo
         inputTokens: chunk.usage.prompt_tokens,
         outputTokens: chunk.usage.completion_tokens,
         totalTokens: chunk.usage.total_tokens,
+        ...reportedCost(chunk.usage),
       };
     }
 

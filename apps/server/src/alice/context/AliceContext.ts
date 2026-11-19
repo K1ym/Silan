@@ -28,10 +28,14 @@ const utf8 = new TextEncoder();
 export const bytes = (value: string) => utf8.encode(value).byteLength;
 const cjk = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/gu;
 
-function tokenUnits(value: string) {
+export function estimateAliceText(value: string) {
   let units = bytes(value);
   for (const _match of value.matchAll(cjk)) units += 1;
-  return units;
+  return units / 4;
+}
+
+export function estimateAliceToolResult(content: string) {
+  return Math.ceil(estimateAliceText(JSON.stringify(content)));
 }
 
 export function utf8Prefix(text: string, maxBytes: number) {
@@ -42,17 +46,17 @@ export function utf8Prefix(text: string, maxBytes: number) {
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(0, end));
 }
 
-const ALICE_DEFAULT_WINDOW = 128_000;
+export const ALICE_DEFAULT_WINDOW = 128_000;
 const ALICE_OUTPUT_TOKENS = 8_192;
 const ALICE_EXCHANGE_RESERVE = 6_144;
+export const aliceExchangeBudget = (window = ALICE_DEFAULT_WINDOW) =>
+  Math.min(ALICE_EXCHANGE_RESERVE, Math.floor(window / 4));
 export const aliceOutputBudget = (
   window = ALICE_DEFAULT_WINDOW,
   maxOutputTokens = ALICE_OUTPUT_TOKENS,
 ) => Math.min(maxOutputTokens, ALICE_OUTPUT_TOKENS, Math.floor(window / 4));
 export const aliceBaseBudget = (window = ALICE_DEFAULT_WINDOW, maxOutputTokens?: number) =>
-  window -
-  aliceOutputBudget(window, maxOutputTokens) -
-  Math.min(ALICE_EXCHANGE_RESERVE, Math.floor(window / 4));
+  window - aliceOutputBudget(window, maxOutputTokens) - aliceExchangeBudget(window);
 const ANCHOR_BUDGET = 1_400;
 const OWNER_CONTEXT_BUDGET = 1_600;
 const RECALL_BUDGET = 800;
@@ -68,7 +72,8 @@ export function estimateAliceInput(
   return (
     16 +
     messages.length * 4 +
-    (tokenUnits(JSON.stringify(messages)) + tokenUnits(JSON.stringify(tools))) / 4
+    estimateAliceText(JSON.stringify(messages)) +
+    estimateAliceText(JSON.stringify(tools))
   );
 }
 
@@ -389,7 +394,7 @@ const decodeSummary = Schema.decodeUnknownOption(Summary);
 function boundedAnchors(anchors: ReadonlyArray<AliceAnchor>) {
   const kept: AliceAnchor[] = [];
   for (const anchor of anchors) {
-    if (tokenUnits(JSON.stringify([...kept, anchor])) / 4 <= ANCHOR_BUDGET) kept.push(anchor);
+    if (estimateAliceText(JSON.stringify([...kept, anchor])) <= ANCHOR_BUDGET) kept.push(anchor);
   }
   return kept;
 }

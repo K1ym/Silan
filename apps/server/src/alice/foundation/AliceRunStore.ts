@@ -14,6 +14,7 @@ import {
   AliceRunProjection,
   type AliceMaterialReference,
   type AliceRunActivity,
+  type AliceRunBudget,
   type AliceRunFailure,
   type AliceRunStatus,
   type AliceRunSummary,
@@ -78,6 +79,11 @@ export interface AliceRunScope {
 
 export type AliceMaterial = typeof Material.Type;
 export type AliceAnchor = typeof Anchor.Type;
+
+export interface AliceRunOutcome {
+  readonly truncated?: boolean;
+  readonly budgetLimit?: AliceRunBudget;
+}
 
 interface RunRow
   extends AliceRunScope, Omit<AliceRunProjection, "materialNames" | "truncated" | "budgetLimited"> {
@@ -322,7 +328,7 @@ const make = Effect.gen(function* () {
             status = 'failed' AND failure IN ('modelFailed', 'modelUnavailable', 'invalidResponse')
             AND NOT EXISTS (
               SELECT 1 FROM json_each(activity_json)
-              WHERE json_extract(value, '$.kind') NOT IN ('inspection', 'tool')
+              WHERE json_extract(value, '$.kind') NOT IN ('inspection', 'tool', 'plan', 'budget')
             )
           )
         )
@@ -366,8 +372,16 @@ const make = Effect.gen(function* () {
     lease: string,
     activity: AliceRunActivity,
   ) {
+    const encoded = encodeActivity([activity]);
+    const previous =
+      activity.kind === "plan"
+        ? sql`json_remove(activity_json, coalesce(
+          (SELECT '$[' || key || ']' FROM json_each(activity_json)
+            WHERE json_extract(value, '$.kind') = 'plan'), '$[#]'
+        ))`
+        : sql`activity_json`;
     const [row] = yield* sql<RunRow>`
-      UPDATE alice_runs SET activity_json = json_insert(activity_json, '$[#]', json_extract(${encodeActivity([activity])}, '$[0]'))
+      UPDATE alice_runs SET activity_json = json_insert(${previous}, '$[#]', json_extract(${encoded}, '$[0]'))
       WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
@@ -382,12 +396,16 @@ const make = Effect.gen(function* () {
     lease: string,
     status: Exclude<AliceRunStatus, "queued" | "running">,
     failure: AliceRunFailure | null,
-    outcome?: { readonly truncated?: boolean; readonly budgetLimited?: boolean },
+    outcome?: AliceRunOutcome,
   ) {
+    const limit = outcome?.budgetLimit;
+    const activity = limit
+      ? sql`json_insert(activity_json, '$[#]', json_extract(${encodeActivity([{ kind: "budget", limit }])}, '$[0]'))`
+      : sql`activity_json`;
     const [row] = yield* sql<RunRow>`
       UPDATE alice_runs SET status = ${status}, failure = ${failure}, lease = NULL,
         truncated = ${Number(outcome?.truncated === true)},
-        budget_limited = ${Number(outcome?.budgetLimited === true)}
+        budget_limited = ${Number(limit !== undefined)}, activity_json = ${activity}
       WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,

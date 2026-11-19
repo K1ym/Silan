@@ -120,7 +120,12 @@ it.effect.each([
                     encoder.encode(
                       frame({
                         choices,
-                        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+                        usage: {
+                          prompt_tokens: 5,
+                          completion_tokens: 2,
+                          total_tokens: 7,
+                          cost: 0.013,
+                        },
                       }) + done,
                     ),
                   );
@@ -140,7 +145,7 @@ it.effect.each([
       {
         type: "completed",
         finishReason: "stop",
-        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7, costUsd: 0.013 },
       },
     ]);
   }),

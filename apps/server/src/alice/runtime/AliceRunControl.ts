@@ -63,6 +63,24 @@ const make = Effect.gen(function* () {
     return controller.signal;
   });
 
+  const stopSignal = (signal: AbortSignal) =>
+    Effect.callback<void>((resume) => {
+      const abort = () => resume(Effect.void);
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener("abort", abort, { once: true });
+      return Effect.sync(() => signal.removeEventListener("abort", abort));
+    });
+
+  const untilStopped = <A, E, R>(effect: Effect.Effect<A, E, R>, signal: AbortSignal) =>
+    Effect.suspend(() =>
+      signal.aborted
+        ? Effect.interrupt
+        : Effect.raceFirst(effect, stopSignal(signal).pipe(Effect.andThen(Effect.interrupt))),
+    );
+
   const fence = Effect.fn("AliceRunControl.fence")(function* (
     job: AliceOutbox.AliceJob,
     run: AliceActionGate.AliceRunAuthority & { readonly id: AliceRunId },
@@ -286,6 +304,7 @@ const make = Effect.gen(function* () {
     fence,
     fenceRunning,
     signal,
+    untilStopped,
     stopRun,
     synchronizeText: textGate.withPermit,
     synchronizeAppend,

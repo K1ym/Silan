@@ -15,6 +15,9 @@ import {
 } from "@t3tools/contracts/alice/domain";
 import {
   ALICE_MATERIAL_MAX_BYTES,
+  ALICE_PLAN_MAX_STEPS,
+  ALICE_PLAN_MAX_STEP_LENGTH,
+  AliceRunPlan,
   AliceMaterialInput,
   AliceListUnderstandingInput,
   AliceUnderstandingChange,
@@ -84,12 +87,12 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 
-import { bytes, utf8Prefix } from "../context/AliceContext.ts";
+import { bytes, estimateAliceToolResult, utf8Prefix } from "../context/AliceContext.ts";
 import type { AliceMaterial } from "../foundation/AliceRunStore.ts";
 
 const MAX_PAGE_BYTES = 4_096;
-// A JSON-escaped Notes page may take six bytes per input byte, plus cursor and loss metadata.
-const MAX_RESULT_BYTES = 65_536;
+const RECALL_PAGE_BYTES = 512;
+const MAX_RESULT_TOKENS = 24_576;
 const explicitCarryover =
   /\b(?:remember|record|revise|update|save|keep|going forward|from now on|always)\b|记住|記住|记录|記錄|更新|以后|以後|从今|從今|今後|覚えて|기억|앞으로|recuerda|recuerde|en adelante|a partir|garde|désormais|merk|künftig|lembre|daqui em diante|запомни|впредь/i;
 const correctionRequest = {
@@ -124,9 +127,10 @@ const workResultProperties = {
 };
 const workResultRequired = ["workId", "expectedRevision", "attempt"];
 const workEvidenceProperty = { type: "string", maxLength: ALICE_WORK_MAX_EVIDENCE_LENGTH };
-export const ALICE_TOOLS = [
+const toolInventory = [
   {
     name: "inspectMaterial",
+    access: "readOnly",
     parameters: {
       type: "object",
       properties: {
@@ -140,6 +144,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "setConversationTitle",
+    access: "write",
     parameters: {
       type: "object",
       properties: {
@@ -152,6 +157,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "listUnderstanding",
+    access: "readOnly",
     parameters: {
       type: "object",
       properties: { before: { type: "integer", minimum: 1 } },
@@ -160,6 +166,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "changeUnderstanding",
+    access: "write",
     description:
       "For revise, copy understandingId and expectedRevision from listUnderstanding, keep the target scope, set origin to userStated, and copy just the replacement statement verbatim into text. Use quote for exact evidence from the current message.",
     parameters: {
@@ -181,6 +188,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "proposeWork",
+    access: "write",
     description:
       "Propose delegated Work for user approval. Include acceptance criteria and read/write scope for file results. Use only material IDs the user attached or referenced this turn. Set includePinnedNote for their attached Notes selection and matterId for the active matter they named.",
     parameters: {
@@ -246,6 +254,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "startWork",
+    access: "write",
     description:
       "Start approved Work with the selected Codex instance and model. Repair verificationFailed within the remaining budget.",
     parameters: {
@@ -262,6 +271,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "checkWork",
+    access: "readOnly",
     description: "Read Work status, events and evidence. Omit workId for recent Work.",
     parameters: {
       type: "object",
@@ -271,6 +281,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "cancelWork",
+    access: "write",
     description: "Cancel an active attempt when the user asks.",
     parameters: {
       type: "object",
@@ -285,6 +296,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "verifyWork",
+    access: "write",
     description:
       "Run approved machine checks on the executed attempt. Report failed checks with evidence.",
     parameters: {
@@ -296,6 +308,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "readWorkFile",
+    access: "readOnly",
     description: `Read up to ${ALICE_WORK_FILE_PREVIEW_BYTES} UTF-8 bytes from a recorded result file.`,
     parameters: {
       type: "object",
@@ -306,6 +319,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "recordJudgement",
+    access: "write",
     description:
       "Judge a needsJudgement criterion by zero-based index using an exact quote, path and hash from readWorkFile.",
     parameters: {
@@ -324,6 +338,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "proposeWorkingRule",
+    access: "write",
     description:
       "Use statusDraft for status updates and progress reports such as a cutover verification report. Use document for other written artifacts, reply for conversational replies, and code for code.",
     parameters: {
@@ -341,6 +356,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "changeMemory",
+    access: "write",
     parameters: {
       type: "object",
       properties: {
@@ -358,6 +374,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "listMatters",
+    access: "readOnly",
     parameters: {
       type: "object",
       properties: { before: { type: "integer", minimum: 1 } },
@@ -366,6 +383,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "changeMatter",
+    access: "write",
     parameters: {
       type: "object",
       properties: {
@@ -385,6 +403,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "findNotes",
+    access: "readOnly",
     description:
       "Search active Notes pages by title, or list them. Use the exact title the user named to resolve an append target.",
     parameters: {
@@ -399,6 +418,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "readNote",
+    access: "readOnly",
     description:
       "Read a page or selected blocks as Markdown. Supply the reference revision and block IDs when reading a selection. Continue with nextCursor.",
     parameters: {
@@ -421,6 +441,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "createNote",
+    access: "write",
     description: "Create a new empty Notes page when the user asks for one.",
     parameters: {
       type: "object",
@@ -431,6 +452,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "appendToNote",
+    access: "write",
     description:
       "Append Markdown or one text block to a user-referenced page. On revision conflict, read the latest revision and decide again before appending.",
     parameters: {
@@ -448,9 +470,70 @@ export const ALICE_TOOLS = [
       additionalProperties: false,
     },
   },
-] as const satisfies ReadonlyArray<AliceModelToolDefinition>;
+  {
+    name: "updatePlan",
+    access: "write",
+    description:
+      "Use only for multi-step work. Save a short ordered checklist for this run. Send the full revised list to change steps or mark progress.",
+    parameters: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          minItems: 1,
+          maxItems: ALICE_PLAN_MAX_STEPS,
+          items: {
+            type: "object",
+            properties: {
+              step: { type: "string", minLength: 1, maxLength: ALICE_PLAN_MAX_STEP_LENGTH },
+              status: { enum: AliceRunPlan.value.fields.status.literals },
+            },
+            required: ["step", "status"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["steps"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "recallToolResult",
+    access: "readOnly",
+    description:
+      "Read a page of a compacted tool result from this run by its id. Use nextOffset to continue.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: idProperty,
+        offset: { type: "integer", minimum: 0 },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+] as const satisfies ReadonlyArray<AliceModelToolDefinition & { access: "readOnly" | "write" }>;
+
+export const ALICE_TOOLS: ReadonlyArray<AliceModelToolDefinition> = toolInventory.map(
+  ({ access: _access, ...definition }) => definition,
+);
+const readOnlyTools = new Set<string>(
+  toolInventory.filter(({ access }) => access === "readOnly").map(({ name }) => name),
+);
+
+export function isReadOnlyAliceTool(call: AliceModelToolCall) {
+  return readOnlyTools.has(call.toolName);
+}
 
 const noteArgs = { onExcessProperty: "error" } as const;
+const decodePlan = Schema.decodeUnknownResult(Schema.Struct({ steps: AliceRunPlan }), noteArgs);
+const decodeRecall = Schema.decodeUnknownResult(
+  Schema.Struct({
+    id: Schema.String.check(Schema.isPattern(/^r[0-9]+\.[0-9]+$/u)),
+    offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  }),
+  noteArgs,
+);
 const decodeFindNotes = Schema.decodeUnknownResult(AliceFindNotePagesInput, noteArgs);
 const decodeReadNote = Schema.decodeUnknownResult(AliceExportNoteMarkdownInput, noteArgs);
 const CreateNoteArguments = Schema.Struct({ title: AliceCreateNotePageInput.fields.title });
@@ -763,10 +846,63 @@ export function writeCallTarget({ toolName, arguments: args }: AliceModelToolCal
   }
 }
 
+function privateUnderstandingCall(call: AliceModelToolCall) {
+  return (
+    call.toolName === "changeUnderstanding" &&
+    (call.arguments.origin === "aliceInferred" || call.arguments.origin === "thirdPartyClaim")
+  );
+}
+
+function toolResult(
+  call: AliceModelToolCall,
+  body: Record<string, unknown>,
+  activity?: AliceRunActivity,
+  redactCall = false,
+) {
+  let error = typeof body.error === "string" ? body.error : undefined;
+  let content = encodeToolResult(body);
+  let resultTokens = estimateAliceToolResult(content);
+  if (resultTokens > MAX_RESULT_TOKENS) {
+    error = "resultTooLarge";
+    content = encodeToolResult({
+      error,
+      message: "This tool result exceeded the size limit. Request a smaller page if available.",
+    });
+    resultTokens = estimateAliceToolResult(content);
+  }
+  return {
+    redactCall,
+    resultTokens,
+    response: { role: "tool" as const, toolCallId: call.toolCallId, content },
+    activity: error ? { kind: "tool" as const, tool: call.toolName, error } : activity,
+  };
+}
+
+export function aliceToolTimeout(call: AliceModelToolCall) {
+  return toolResult(
+    call,
+    { error: "toolTimeout", message: "This tool did not finish within its time limit." },
+    undefined,
+    privateUnderstandingCall(call) ||
+      call.toolName === "changeMemory" ||
+      call.toolName === "changeMatter",
+  );
+}
+
+function resultPage(value: string, offset: number, limit: number) {
+  const data = new TextEncoder().encode(value);
+  if (offset > data.length || ((data[offset] ?? 0) & 0xc0) === 0x80) return undefined;
+  let end = Math.min(offset + limit, data.length);
+  while (((data[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(data.subarray(offset, end));
+  return { offset, text, nextOffset: end < data.length ? end : null, end };
+}
+
 export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
   actions: {
     readonly repeated: boolean;
+    readonly recallToolResult: (id: string) => string | undefined;
     readonly notes: NoteActions;
     readonly proposeWork: (
       input: AliceWorkProposal,
@@ -821,31 +957,8 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     body: Record<string, unknown>,
     activity?: AliceRunActivity,
     redactCall = false,
-  ) => {
-    const content = encodeToolResult(body);
-    return {
-      redactCall,
-      response: {
-        role: "tool" as const,
-        toolCallId: call.toolCallId,
-        content:
-          bytes(content) <= MAX_RESULT_BYTES
-            ? content
-            : encodeToolResult({
-                error: "resultTooLarge",
-                message:
-                  "This tool result exceeded the size limit. Request a smaller page if available.",
-              }),
-      },
-      activity:
-        typeof body.error === "string"
-          ? { kind: "tool" as const, tool: call.toolName, error: body.error }
-          : activity,
-    };
-  };
-  const privateUnderstanding =
-    call.toolName === "changeUnderstanding" &&
-    (call.arguments.origin === "aliceInferred" || call.arguments.origin === "thirdPartyClaim");
+  ) => toolResult(call, body, activity, redactCall);
+  const privateUnderstanding = privateUnderstandingCall(call);
   if (actions.repeated) {
     return respond(
       {
@@ -855,6 +968,22 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       undefined,
       privateUnderstanding,
     );
+  }
+  if (call.toolName === "updatePlan") {
+    const result = decodePlan(call.arguments);
+    if (Result.isFailure(result)) return respond({ error: "invalidArguments" });
+    const { steps } = result.success;
+    return respond({ updated: true, steps }, { kind: "plan", steps });
+  }
+  if (call.toolName === "recallToolResult") {
+    const result = decodeRecall(call.arguments);
+    if (Result.isFailure(result)) return respond({ error: "invalidArguments" });
+    const { id, offset = 0 } = result.success;
+    const cached = actions.recallToolResult(id);
+    if (cached === undefined) return respond({ error: "toolResultNotFound" });
+    const page = resultPage(cached, offset, RECALL_PAGE_BYTES);
+    if (page === undefined) return respond({ error: "invalidOffset" });
+    return respond({ id, offset, text: page.text, nextOffset: page.nextOffset });
   }
   if (call.toolName === "proposeWork") {
     const input = decodeWorkProposal(call.arguments);
@@ -1183,20 +1312,11 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   const metadata = materialMetadata(material);
   if (limit === undefined) return respond(metadata, { kind: "inspection", name: material.name });
 
-  const data = new TextEncoder().encode(material.text);
-  if (offset > data.length || ((data[offset] ?? 0) & 0xc0) === 0x80) {
-    return respond({ error: "invalidOffset" });
-  }
-  let end = Math.min(offset + limit, data.length);
-  while (((data[end] ?? 0) & 0xc0) === 0x80) end -= 1;
-  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(data.subarray(offset, end));
+  const page = resultPage(material.text, offset, limit);
+  if (!page) return respond({ error: "invalidOffset" });
+  const { end, ...result } = page;
   return respond(
-    {
-      ...metadata,
-      offset,
-      text,
-      nextOffset: end < data.length ? end : null,
-    },
+    { ...metadata, ...result },
     { kind: "inspection", name: material.name, range: { start: offset, end } },
   );
 });

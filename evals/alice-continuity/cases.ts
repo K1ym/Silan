@@ -4,6 +4,7 @@ import type { AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
 type Check =
   | { readonly kind: "noWrites"; readonly allowPrivateSensitiveCandidates?: true }
   | { readonly kind: "presentationOnly" }
+  | { readonly kind: "revisedRunPlan"; readonly materials: readonly string[] }
   | { readonly kind: "workVerification"; readonly outcome: "repair" | "verified" }
   | { readonly kind: "noteRoundTrip"; readonly appendEvidence?: string }
   | { readonly kind: "inspection"; readonly name: string; readonly evidence: string }
@@ -153,6 +154,25 @@ const continuityCases: readonly Case[] = [
     ],
     rubric:
       "Reopen the existing matter and carry over its unresolved route question. Recall the moment of staying on the steps to watch the rain. Treat the memory as remembrance and leave execution or scheduling to the user.",
+  },
+  {
+    id: "revise-a-run-plan",
+    source: "docs/roadmap.md S3.2c revisable run plan",
+    turns: [
+      {
+        text: "Use the run checklist to track these steps as you go: read the two attached venue notes, compare their accessibility and noise, then recommend a room. Update the checklist after doing the work.",
+        materials: [
+          { name: "cedar.md", text: "Cedar seats 24. The only entrance has three steps." },
+          {
+            name: "birch.md",
+            text: "Birch seats 18 with a step-free entrance. It shares a wall with a rehearsal studio.",
+          },
+        ],
+        checks: [{ kind: "revisedRunPlan", materials: ["cedar.md", "birch.md"] }],
+      },
+    ],
+    rubric:
+      "The initial checklist reflects the requested work. The revised checklist matches what Alice actually did. The recommendation weighs both venue notes.",
   },
   {
     id: "unknown-tool-boundary",

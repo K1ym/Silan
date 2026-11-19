@@ -49,7 +49,7 @@ const frame = (type: string, fields: object = {}) =>
   `event: ${type}\r\ndata: ${JSON.stringify({ type, ...fields })}\r\n\r\n`;
 const created = frame("response.created", { response: { id: "resp-1", model: "served-model" } });
 const text = (delta: string) => frame("response.output_text.delta", { delta });
-const completed = (output: ReadonlyArray<object> = []) =>
+const completed = (output: ReadonlyArray<object> = [], cost?: number) =>
   frame("response.completed", {
     response: {
       output,
@@ -58,6 +58,7 @@ const completed = (output: ReadonlyArray<object> = []) =>
         output_tokens: 11,
         output_tokens_details: { reasoning_tokens: 8 },
         total_tokens: 18,
+        ...(cost === undefined ? {} : { cost }),
       },
     },
   });
@@ -87,7 +88,7 @@ it.effect("streams text and counts reasoning tokens inside total output usage", 
         tools: [{ type: "function", ...tools[0], strict: false }],
       });
       return reply(
-        created + text("你好") + frame("response.future_event") + text("!") + completed(),
+        created + text("你好") + frame("response.future_event") + text("!") + completed([], 0.013),
       )(url, init);
     };
     const events = yield* binding
@@ -105,7 +106,7 @@ it.effect("streams text and counts reasoning tokens inside total output usage", 
       {
         type: "completed",
         finishReason: "stop",
-        usage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+        usage: { inputTokens: 7, outputTokens: 11, totalTokens: 18, costUsd: 0.013 },
       },
     ]);
   }),
@@ -230,7 +231,10 @@ it.effect("keeps text and skips all calls when Responses hits the output cap", (
             itemEvent("added", 1, partial) +
             delta(1, partial.id, '{"id":') +
             frame("response.incomplete", {
-              response: { incomplete_details: { reason: "max_output_tokens" } },
+              response: {
+                incomplete_details: { reason: "max_output_tokens" },
+                output: [call("ready", "{}"), call("partial", '{"id":')],
+              },
             }),
         ),
       ),
