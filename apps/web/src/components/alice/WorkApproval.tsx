@@ -8,7 +8,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";
-import { formatDuration } from "../../session-logic";
+import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import { randomUUID } from "../../lib/utils";
 import { alice } from "../../state/alice";
 import { useEnvironmentQuery } from "../../state/query";

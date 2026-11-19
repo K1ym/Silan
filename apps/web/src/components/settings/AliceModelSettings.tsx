@@ -19,7 +19,7 @@ import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsSection } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 
 const decodeModel = Schema.decodeUnknownOption(AliceModelSettingsWrite);
 const defaultBaseUrl = "https://api.openai.com/v1";
@@ -32,6 +32,7 @@ export function AliceModelSettings({
   readonly model: ServerSettings["aliceModel"];
 }) {
   const gt = useGT();
+  const searchableSetting = useSearchableSetting();
   const supportsModelSettings = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.aliceModelSettings === true,

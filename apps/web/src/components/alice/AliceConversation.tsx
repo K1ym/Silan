@@ -336,6 +336,7 @@ function AliceConversationHeading({
       ? alice.conversationTitle(environmentId, conversationId)
       : noTitle,
   );
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
   return <h1 className="min-w-0 truncate text-sm font-semibold">{title ?? "Alice"}</h1>;
 }
 
@@ -773,6 +774,7 @@ function AliceResponse({
         </p>
       ) : null}
       <div className="flex items-baseline gap-2">
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
         <h3 className="text-sm font-medium">Alice</h3>
         {status ? (
           <span
