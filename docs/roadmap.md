@@ -5,7 +5,7 @@ S0–S2.2b 已合入；2026-11-18 目的一致性审查后按 §4 末段的修�
 
 ## 1. 交付单位与产品底线
 
-仓库此前只有 [S0–S4 阶段表](direction.md#11-已确认的开发路径s0--s4)，没有初版 16 步正文。这里按 16 个工作包重建接续索引，并拆成 **37 个可分别委派、分别验收的切片**；带字母或 c1/c2/c3/c4 的编号才是该工作包的实际委派单位，不把整个工作包一次交给 Codex。Alice 专属模块、`packages/notes`、`evals/alice-continuity` 与 `scripts/scenarios/alice-*` 均为计划新增路径；后片的“扩展/复用/已有”指其前置切片交付后，不表示当前 S0 已存在。迁移编号在实施时取下一个可用编号，不修改历史迁移。
+仓库此前只有 [S0–S4 阶段表](direction.md#11-已确认的开发路径s0--s4)，没有初版 16 步正文。这里按 16 个工作包重建接续索引，并拆成 **40 个可分别委派、分别验收的切片**；带字母或 c1/c2/c3/c4 的编号才是该工作包的实际委派单位，不把整个工作包一次交给 Codex。Alice 专属模块、`packages/notes`、`evals/alice-continuity` 与 `scripts/scenarios/alice-*` 均为计划新增路径；后片的“扩展/复用/已有”指其前置切片交付后，不表示当前 S0 已存在。迁移编号在实施时取下一个可用编号，不修改历史迁移。
 
 1. **S1 就要像 Alice。** 理解、行动、关系三条连续性贯穿同一身份。闲聊、玩笑、疲惫、分歧、学习和没有产出的交流均有效；不能先交付机械工具助手，最后才安装“人格层”。没有固定的情绪分类、角色切换、共情配比或润色流水线。
 2. **能力可以小，结果必须真实。** 先完成一条自然讨论、真实读写、纠正、离开后接续的路径，再扩大 Notes、执行和协作范围。模型说完成、工具返回成功、任务进程退出和用户目标得到验证是不同事实。
@@ -96,13 +96,13 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 | S2.2 可直接操作的现场   | S2.2a → S2.2b → S2.2c                   | 真实保存、冲突、文件               |
 | S2.3 共同操作与扩展视图 | S2.3a → S2.3b → S2.3c1/c2/c3/c4 → S2.3d | Agent 写入、五视图、双链与记忆关联 |
 | S3.1 强执行委派         | S3.1a → S3.1b                           | 行动策略与一个真实 Provider        |
-| S3.2 前后台 Worker      | S3.2a → S3.2b                           | 不阻塞交流、重启可接管             |
+| S3.2 Alice 原生 harness | S3.2a → S3.2b；S3.2a → S3.2c → S3.2d/e  | 插话、恢复、工具内核、扩展、评测   |
 | S3.3 三种审批与成果验收 | S3.3a → S3.3b                           | 完整审批、独立核验                 |
 | S4.1 OpenUI             | S4.1a → S4.1b                           | 白名单渲染及真实动作               |
 | S4.2 持续合作           | S4.2a → S4.2b                           | 有界触发与经验带来的改变           |
 | S4.3 团队与 Bot 招募    | S4.3a → S4.3b → S4.3c                   | 范围隔离、真实外部协作及整体验收   |
 
-**2026-11-18 修订顺序**（目的一致性审查后由产品负责人确认）：先修复连续性、并发、流式落库、Notes 推送与独立模型设置（含 OpenAI Chat Completions 与 Responses 两种协议），再落地推断生效策略、姿态提示与体验类 eval（含裸模型对照），然后 S2.3a → 最小 S3.1a → S3.1b → 简化 S3.3b 先闭合“讨论 → 改材料 → 委托 → 核验 → 接续”的完整合作环；随后是在场层（移动端 Alice 对话、介入通知）与对外 Alice MCP，最后才是 S2.2c、S2.3b–d 与 S4。S1.4 的人工真实交互验收在姿态提示定稿后补做。下文切片正文仍是各自的验收契约。
+**2026-11-18 修订顺序**（目的一致性审查后由产品负责人确认）：先修复连续性、并发、流式落库、Notes 推送与独立模型设置（含 OpenAI Chat Completions 与 Responses 两种协议），再落地推断生效策略、姿态提示与体验类 eval（含裸模型对照），然后 S2.3a → 最小 S3.1a → S3.1b → 简化 S3.3b 先闭合“讨论 → 改材料 → 委托 → 核验 → 接续”的完整合作环；接着把 S3.2 建成对齐 Codex 级的 Alice 原生 harness；随后是在场层（移动端 Alice 对话、介入通知）与对外 Alice MCP，最后才是 S2.2c、S2.3b–d 与 S4。S1.4 的人工真实交互验收在姿态提示定稿后补做。下文切片正文仍是各自的验收契约。
 
 原默认集成顺序如下，不是日历排期。S2.1 在 S1.4 后开始；S3.1a 可借用 S1.2c 的边界，但正式委派验收依赖 S2.3a；S4.1 与 S4.2 共享 S3 出口，彼此不互为前置。团队授权 S4.3a 必须先于外部 Bot 披露材料。每次只推进一个切片；不得因可并行就自动启动多组 Agent。S2.2c 是独立附件能力，核心文本工具 S2.3a 不依赖它，首条文本闭环无须等待媒体。
 
@@ -362,23 +362,52 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 - **自动验收**：一次请求只建一个委派、输入有界且带来源版本、进度/澄清/失败/取消/结果幂等回收；记录执行者与消耗；明确每个现有 adapter 为已测、仅保留原能力或不支持，禁止静默换 Provider。
 - **真实交互**：使用最便宜适配模型完成真实小任务，如在沙箱处理 CSV 并生成可核查文件；中途澄清和失败能回到 Alice。用户可看过程、接管和取消，结果保留归属及执行环境。
 
-### S3.2a — 前台交流和后台执行分别调度
+S3.2 把 Alice 自有运行核心建成**完整、稳健、先进、对齐 Codex 级别的原生 harness**（Alice Native Harness）。“对齐”指循环稳健性、可控性、上下文工程、可恢复性与可观测性达到 Codex/Pi 一线 harness 的水准，而不是复刻其产品形态：Alice 仍以理解、行动、关系的连续性为语义核心，真实代码/数据执行默认继续委派给受限执行者（S3.1b），原生执行只在授权框内补位。参照实现：Codex（turn loop、并行工具、`update_plan`、auto-compact、rollout resume/fork、sandbox + approval policy、MCP client、hooks/notify）与 Pi `@earendil-works/pi-agent-core`（无固定轮数上限、steering/follow-up 队列、`prepareNextTurn` 轮间压缩、截断工具调用一律判失败、`finishTurn` 决策）。
+
+### S3.2a — 前台交流和后台执行分别调度，运行中可插话
 
 - **前置**：S3.1b、S1.3c。
-- **体验增量**：长任务运行时仍能聊天、读写笔记和改方向，不会等 Worker 做完才接话。
-- **路径**：新增 `apps/server/src/alice/execution/AliceWorkerScheduler.ts`，扩展 `foundation/{AliceRunStore,AliceOutbox}.ts` 的前台与后台 Worker 独立 claim 通道（不共用 T3 `EffectOutbox.ts` 的单一 `ThreadId` 串行键）；复用 `scheduling/Scheduler.ts`、Provider session 机制和共享增量订阅；新增 `apps/web/src/components/alice/WorkStatus.tsx`。
+- **体验增量**：长任务运行时仍能聊天、读写笔记和改方向；Alice 回复途中用户补一句话会被她在下一轮接住，而不是排到整条回复之后。
+- **路径**：新增 `apps/server/src/alice/execution/AliceWorkerScheduler.ts`，扩展 `foundation/{AliceRunStore,AliceOutbox}.ts` 的前台与后台 Worker 独立 claim 通道（不共用 T3 `EffectOutbox.ts` 的单一 `ThreadId` 串行键）；在 `runtime/AliceRuntime.ts` 引入 steering（轮间注入）与 follow-up（本将结束时续接）两类持久队列及中断语义；复用 `scheduling/Scheduler.ts`、Provider session 机制和共享增量订阅；新增 `apps/web/src/components/alice/WorkStatus.tsx`。
 - **不做**：固定双常驻模型/双人格、无限并发、多个 Worker 共享同一可变 Prompt、调度平台仪表盘。
-- **自动验收**：用 Deferred 锁住后台工作，前台输入仍可完成持久提交并发起模型请求；同一前台输出有序，队列有并发/预算上限，等待审批释放执行资源；对象冲突走 revision。
-- **真实交互**：运行真实长任务时闲聊并修改材料；Worker 使用过期版本的提交被拒绝且能协商接续。展示语义进度而不是逐条播报工具日志；记录前台排队和首字变化。
+- **自动验收**：用 Deferred 锁住后台工作，前台输入仍可完成持久提交并发起模型请求；运行中插入的消息在下一次模型请求前按序进入上下文且只进入一次，Stop 与插话互不吞并；同一前台输出有序，队列有并发/预算上限，等待审批释放执行资源；对象冲突走 revision。
+- **真实交互**：运行真实长任务时闲聊并修改材料；回复途中纠正方向，下一轮即生效；Worker 使用过期版本的提交被拒绝且能协商接续。展示语义进度而不是逐条播报工具日志；记录前台排队和首字变化。
 
 ### S3.2b — Worker 崩溃、重启与未知副作用
 
 - **前置**：S3.2a。
 - **体验增量**：离开或重启后知道已经做了什么、什么仍未知，可以有依据地继续或停止。
-- **路径**：扩展 `foundation/{AliceRunStore,AliceOutbox}.ts`、`execution/AliceWorkerScheduler.ts`、`runtime/AliceRunControl.ts`；新增 `apps/server/src/alice/execution/AliceRecovery.ts` 与必要迁移，借鉴 T3 `EffectOutbox.ts`、`ProviderRuntimeRecoveryService.ts` 的租约恢复模式（`execution` 仅读写 `foundation` 持久状态，不反向依赖 `runtime`）。
+- **路径**：扩展 `foundation/{AliceRunStore,AliceOutbox}.ts`、`execution/AliceWorkerScheduler.ts`、`runtime/AliceRunControl.ts`；新增 `apps/server/src/alice/execution/AliceRecovery.ts` 与必要迁移，借鉴 T3 `EffectOutbox.ts`、`ProviderRuntimeRecoveryService.ts` 的租约恢复模式（`execution` 仅读写 `foundation` 持久状态，不反向依赖 `runtime`）；对 S3.1b 委派的孤儿 attempt 做对账。
 - **不做**：保证任意外部操作恰好一次、无判断自动重发邮件/付款/远端任务、从进程存活推断有提交资格。
 - **自动验收**：在意图已提交/动作中/结果已保存各边界中断；lease/attempt fence 保证旧 Worker 失效；可查询动作先对账，未知停在需核验状态；恢复/取消命令重复执行不重复提交。
 - **真实交互**：只停止自己启动的测试进程，在隔离 home 重启；观察已完成成果保留，未知动作先核验再恢复，原失效 Worker 的迟到结果被拒绝。重启不复活已放弃事项。
+
+### S3.2c — 工具执行内核与运行内上下文工程
+
+- **前置**：S3.2a。
+- **体验增量**：复杂请求能连续多步做完，不因轮数、单个大结果或模型重复调用而中途失败；用户看得到她的计划和进展。
+- **路径**：扩展 `runtime/{AliceRuntime,AliceTools}.ts`、`context/AliceContext.ts`：无小额固定轮数上限，改为安全上限 + 时长/token/费用预算，触顶时以无工具的最终回答收束；只读工具同轮并行、写工具按声明串行；按 token 精确计量的工具结果预算与运行内增量压缩（较早结果摘要化，保留可追溯引用）；`length` 截断的工具调用一律判失败；同参重复调用检测与纠偏提示；计划工具（类 `update_plan`）作为可见、可修订的运行内计划；工具超时与取消向下传播。评估在 S3.1a 授权框内提供原生沙箱执行（bwrap）作为轻量补位，与委派执行者二选一并说明取舍。
+- **不做**：无界循环、为凑轮数拆碎回答、让计划工具成为任务化默认、绕过 `AliceActionGate`/`AliceWorkPolicy` 的任何执行。
+- **自动验收**：脚本化模型完成 ≥20 步不同工具调用；并行只读调用结果按序回填；重复调用触发纠偏且不失败；预算/安全上限触顶产生有文字的完成回复；超大工具结果被压缩而上下文不超 `B`；截断的工具调用不执行；计划修订持久且可见。
+- **真实交互**：真实模型完成一次多步资料整理（读笔记 → 多次查询 → 写回 → 核验），途中取消一次、预算触顶一次。
+
+### S3.2d — 扩展、互操作与会话分支
+
+- **前置**：S3.2c、S3.1a。
+- **体验增量**：Alice 能接入用户已有的工具与能力，并能在不丢上下文的情况下从某一点重来或分出另一种尝试。
+- **路径**：新增 `runtime/AliceHooks.ts`（pre/post tool、turn end、run end 钩子，服务端注册、有超时与错误隔离）；Alice 作为 MCP 客户端接入外部 MCP 工具（逐个工具经 `AliceWorkPolicy` 授权、结果计入预算）；受限子代理（复用 S3.1a grant 只缩不扩的规则，子代理只拿有界材料）；运行记录（rollout）支持 resume 与从某条消息 fork 新对话，fork 继承理解/记忆的引用而非复制。
+- **不做**：任意第三方代码进程内执行、子代理扩权、fork 复制敏感候选到新范围、把 MCP 工具描述直接拼进稳定前缀导致缓存失效。
+- **自动验收**：钩子超时/失败不破坏运行；未授权 MCP 工具不可见不可调；子代理越权被拒；fork 后两条对话各自修订互不影响，撤回在两边都生效。
+- **真实交互**：接入一个真实 MCP 服务完成一次查询；从历史消息 fork 一个替代方案并比较。
+
+### S3.2e — Harness 评测、回放与可观测
+
+- **前置**：S3.2c。
+- **体验增量**：harness 的改动有可比较的质量与成本证据，回归能在不花钱的情况下重放发现。
+- **路径**：扩展 `evals/alice-continuity` 为 harness 基准（多步工具正确率、长程任务完成率、插话响应、压缩后连续性、成本/延迟中位数与尾部），与裸模型及同模型的 Codex 委派对照；运行录制与确定性回放（复用 T3 Replay 思路）供回归；运行活动展示 token/费用/时长与 prompt cache 命中率。
+- **不做**：以 Agent 数量或调用次数论先进、只看平均值、把回放当真实模型验收。
+- **自动验收**：录制的真实运行可无网络回放并逐事件比对；基准报告给出每项指标与基线差异；成本与缓存命中数据进入运行记录。
+- **真实交互**：同一组长程任务分别跑 Alice harness 与 Codex 委派，比较完成度、返工、等待与成本。
 
 ### S3.3a — 完全权限、自我审批、人工审批完整可用
 
