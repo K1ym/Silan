@@ -7,6 +7,31 @@ import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 describe("WebSocket RPC contracts", () => {
+  it("takes a provider selection for Work start and an explicit Work revision for cancellation", () => {
+    const start = WsRpcGroup.requests.get(WS_METHODS.aliceStartWork);
+    const cancel = WsRpcGroup.requests.get(WS_METHODS.aliceCancelWork);
+    expect(start).toBeDefined();
+    expect(cancel).toBeDefined();
+    const work = {
+      conversationId: "conversation",
+      workId: "1".repeat(32),
+      expectedRevision: 2,
+      commandId: "run-work",
+    };
+    if (!start || !cancel) throw new Error("Missing Work delegation RPCs");
+    const decodeStart = Schema.decodeUnknownExit(start.payloadSchema);
+    const decodeCancel = Schema.decodeUnknownExit(cancel.payloadSchema);
+    expect(Exit.isFailure(decodeStart(work))).toBe(true);
+    expect(Exit.isSuccess(decodeStart({ ...work, instanceId: "codex", model: "test-model" }))).toBe(
+      true,
+    );
+    expect(Exit.isFailure(decodeCancel(work))).toBe(true);
+    expect(Exit.isSuccess(decodeCancel({ ...work, attempt: 1 }))).toBe(true);
+    expect(Exit.isFailure(decodeCancel({ ...work, attempt: 1, expectedRevision: undefined }))).toBe(
+      true,
+    );
+  });
+
   it("only accepts asset and upload URLs on their own server routes", () => {
     const decodeAsset = Schema.decodeUnknownExit(AssetCreateUrlResult);
     const decodeUpload = Schema.decodeUnknownExit(AttachmentCreateUploadUrlResult);

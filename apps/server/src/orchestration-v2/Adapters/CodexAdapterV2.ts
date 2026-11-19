@@ -799,6 +799,7 @@ function codexCyberAccess(
 export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTurnStartParams")(
   function* (input: {
     readonly nativeThreadId: string;
+    readonly isolatedWork?: boolean;
     readonly codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly modelSelection: ModelSelection;
@@ -813,13 +814,23 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
   }) {
-    const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
-    const approvalPolicy =
-      input.runtimePolicy.approvalPolicy === undefined
+    const runtimeModeDefaults = codexRuntimeModeTurnDefaults(
+      input.isolatedWork ? "auto-accept-edits" : input.runtimePolicy.runtimeMode,
+    );
+    const approvalPolicy = input.isolatedWork
+      ? "never"
+      : input.runtimePolicy.approvalPolicy === undefined
         ? runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
-    const sandboxPolicy =
-      input.runtimePolicy.sandboxPolicy === undefined
+    const sandboxPolicy = input.isolatedWork
+      ? {
+          type: "workspaceWrite" as const,
+          writableRoots: [],
+          networkAccess: false,
+          excludeSlashTmp: true,
+          excludeTmpdirEnvVar: true,
+        }
+      : input.runtimePolicy.sandboxPolicy === undefined
         ? runtimeModeDefaults.sandboxPolicy
         : yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy);
     const selectedEffort =
@@ -857,7 +868,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
           )
         : undefined;
     const additionalContext =
-      t3Context === undefined && Object.keys(appContext).length === 0
+      input.isolatedWork || (t3Context === undefined && Object.keys(appContext).length === 0)
         ? undefined
         : { ...t3Context, ...appContext };
     return yield* decodeCodexTurnStartParams({
@@ -1505,6 +1516,7 @@ const CODEX_DIRECT_ONLY_T3_TOOLS = ["t3_thread_wait", "delegate_task"];
 
 function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
+  readonly disabledMcpServers?: ReadonlyArray<string>;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
@@ -1512,7 +1524,35 @@ function codexThreadRuntimeParams(input: {
   readonly cwd?: string;
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
+  readonly approvalPolicy?: "never";
+  readonly sandbox?: "workspace-write";
 } {
+  const isolatedWork = input.threadId !== null && IdAllocator.isAliceWorkThread(input.threadId);
+  if (isolatedWork) {
+    return {
+      ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
+      ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
+      approvalPolicy: "never",
+      sandbox: "workspace-write",
+      config: {
+        mcp_servers: Object.fromEntries(
+          (input.disabledMcpServers ?? []).map((name) => [name, { enabled: false }]),
+        ),
+        "features.apps": false,
+        "features.plugins": false,
+        "features.skill_mcp_dependency_install": false,
+        "features.multi_agent": false,
+        "features.multi_agent_v2": false,
+        "features.default_mode_request_user_input": true,
+        "sandbox_workspace_write.writable_roots": [],
+        "sandbox_workspace_write.network_access": false,
+        "sandbox_workspace_write.exclude_slash_tmp": true,
+        "sandbox_workspace_write.exclude_tmpdir_env_var": true,
+        "shell_environment_policy.inherit": "none",
+        web_search: "disabled",
+      },
+    };
+  }
   const { mcpSession } = input;
   const t3Server =
     mcpSession === undefined
@@ -7542,6 +7582,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               nativeThreadId: threadId,
+              isolatedWork: IdAllocator.isAliceWorkThread(turnInput.threadId),
               codexInput,
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
@@ -7743,6 +7784,36 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
         );
 
+        const resolveThreadRuntimeParams = Effect.fn("CodexAdapterV2.resolveThreadRuntimeParams")(
+          function* (params: Parameters<typeof codexThreadRuntimeParams>[0]) {
+            if (params.threadId === null || !IdAllocator.isAliceWorkThread(params.threadId)) {
+              return codexThreadRuntimeParams(params);
+            }
+            const { config } = yield* ensureInitialized.pipe(
+              Effect.andThen(
+                client.request("config/read", {
+                  cwd: params.runtimePolicy?.cwd ?? null,
+                  includeLayers: false,
+                }),
+              ),
+              Effect.mapError(
+                () =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CODEX_PROVIDER,
+                    detail: "Unable to determine the MCP servers configured for Alice Work.",
+                  }),
+              ),
+            );
+            // Codex merges per-thread config with existing MCP entries.
+            const servers = config.mcp_servers;
+            return codexThreadRuntimeParams({
+              ...params,
+              disabledMcpServers:
+                typeof servers === "object" && servers !== null ? Object.keys(servers) : [],
+            });
+          },
+        );
+
         const mcpAppsError = (detail: string) => (cause: unknown) =>
           new ProviderAdapter.ProviderAdapterProtocolError({
             driver: CODEX_PROVIDER,
@@ -7759,15 +7830,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             Effect.catchIf(isCodexThreadNotFoundError, () =>
               readMcpSession(providerThread.appThreadId).pipe(
                 Effect.flatMap((mcpSession) =>
-                  resumeNativeThread(threadId, {
-                    excludeTurns: true,
-                    ...codexThreadRuntimeParams({
-                      threadId: providerThread.appThreadId,
-                      mcpSession,
-                      modelSelection: input.modelSelection,
-                      runtimePolicy: input.runtimePolicy,
-                    }),
-                  }),
+                  resolveThreadRuntimeParams({
+                    threadId: providerThread.appThreadId,
+                    mcpSession,
+                    modelSelection: input.modelSelection,
+                    runtimePolicy: input.runtimePolicy,
+                  }).pipe(
+                    Effect.flatMap((params) =>
+                      resumeNativeThread(threadId, { excludeTurns: true, ...params }),
+                    ),
+                  ),
                 ),
                 Effect.andThen(request),
               ),
@@ -7903,18 +7975,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ensureInitialized.pipe(
               Effect.andThen(mcpSessions.read(threadInput.threadId)),
               Effect.flatMap((mcpSession) =>
-                client.request("thread/start", {
-                  ...codexThreadRuntimeParams({
-                    threadId: threadInput.threadId,
-                    mcpSession,
-                    modelSelection: threadInput.modelSelection,
-                    runtimePolicy: threadInput.runtimePolicy,
-                  }),
-                  // Codex tags the child's MCP calls with thread_source "subagent".
-                  ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                    ? { threadSource: "subagent" }
-                    : {}),
-                }),
+                resolveThreadRuntimeParams({
+                  threadId: threadInput.threadId,
+                  mcpSession,
+                  modelSelection: threadInput.modelSelection,
+                  runtimePolicy: threadInput.runtimePolicy,
+                }).pipe(
+                  Effect.flatMap((params) =>
+                    client.request("thread/start", {
+                      ...params,
+                      // Codex tags the child's MCP calls with thread_source "subagent".
+                      ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                        ? { threadSource: "subagent" }
+                        : {}),
+                    }),
+                  ),
+                ),
               ),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
@@ -7941,7 +8017,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               const resume = resumeNativeThread(nativeThreadId, {
                 excludeTurns: true,
-                ...codexThreadRuntimeParams({
+                ...(yield* resolveThreadRuntimeParams({
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   ...(threadInput.modelSelection === undefined
@@ -7950,7 +8026,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...(threadInput.runtimePolicy === undefined
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+                })),
               });
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(resume),
@@ -8775,12 +8851,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (!loaded) {
                 yield* resumeNativeThread(threadId, {
                   excludeTurns: true,
-                  ...codexThreadRuntimeParams({
+                  ...(yield* resolveThreadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
-                  }),
+                  })),
                 });
               }
               const response = yield* ensureInitialized.pipe(
@@ -8825,7 +8901,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 threadId,
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
-                ...codexThreadRuntimeParams({
+                ...(yield* resolveThreadRuntimeParams({
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   ...(threadInput.modelSelection === undefined
@@ -8834,7 +8910,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...(threadInput.runtimePolicy === undefined
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+                })),
               });
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(

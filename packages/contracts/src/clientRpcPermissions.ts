@@ -25,6 +25,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.aliceListWork]: AuthOrchestrationReadScope,
   [WS_METHODS.aliceApproveWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.aliceRevokeWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.aliceStartWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.aliceCancelWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.aliceListMatters]: AuthOrchestrationReadScope,
   [WS_METHODS.aliceMutateMatter]: AuthOrchestrationOperateScope,
   [WS_METHODS.aliceMutateNotes]: AuthOrchestrationOperateScope,
@@ -122,6 +124,8 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.aliceListWork ||
     method === WS_METHODS.aliceApproveWork ||
     method === WS_METHODS.aliceRevokeWork ||
+    method === WS_METHODS.aliceStartWork ||
+    method === WS_METHODS.aliceCancelWork ||
     method === WS_METHODS.aliceListMatters ||
     method === WS_METHODS.aliceMutateMatter ||
     method === WS_METHODS.aliceMutateNotes ||

@@ -2009,6 +2009,8 @@ export const layerWsRpc = (
         [WS_METHODS.aliceListWork]: (input) => alice.listWork(currentSession, input),
         [WS_METHODS.aliceApproveWork]: (input) => alice.approveWork(currentSession, input),
         [WS_METHODS.aliceRevokeWork]: (input) => alice.revokeWork(currentSession, input),
+        [WS_METHODS.aliceStartWork]: (input) => alice.startWork(currentSession, input),
+        [WS_METHODS.aliceCancelWork]: (input) => alice.cancelWork(currentSession, input),
         [WS_METHODS.aliceListMatters]: (input) => alice.listMatters(currentSession, input),
         [WS_METHODS.aliceMutateMatter]: (input) => alice.mutateMatter(currentSession, input),
         ...aliceNotesRpcHandlers(alice, currentSession),

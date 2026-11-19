@@ -10,6 +10,16 @@ import {
   AuthSessionId,
   AuthStandardClientScopes,
   CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  RunId,
+  RuntimeRequestId,
+  type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2ThreadProjection,
   EnvironmentId,
   ProviderInstanceId,
   WS_METHODS,
@@ -62,6 +72,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
@@ -88,6 +99,19 @@ import {
 } from "../../persistence/databaseMigrationHead.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { AliceDelegationService } from "../execution/AliceDelegationService.ts";
+import type { AliceWork, AliceWorkCategory } from "@t3tools/contracts/alice/work";
+import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
+import { emptyProjection } from "../../orchestration-v2/ProjectionStore.ts";
+import { layerFromAdapters } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  ThreadLaunchService,
+  type ThreadLaunchInput,
+} from "../../orchestration-v2/ThreadLaunchService.ts";
+import { CheckpointStore } from "../../checkpointing/CheckpointStore.ts";
+import { ProjectService } from "../../project/ProjectService.ts";
+import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
+import type { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { AliceWorkPolicy } from "../execution/AliceWorkPolicy.ts";
 import { AliceOutbox } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
@@ -558,7 +582,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 111);
+      assert.equal(BUILD_MIGRATION_HEAD, 112);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -687,8 +711,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 111,
-        name: "AliceWork",
+        id: 112,
+        name: "AliceDelegation",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -2433,7 +2457,7 @@ it.effect.each(["timeout", "epoch"] as const)(
           ).pipe(Stream.flatMap(() => reply(summary)));
         },
         true,
-        6_000,
+        7_000,
       );
       yield* Effect.gen(function* () {
         const service = yield* AliceService.AliceService;
@@ -2497,6 +2521,8 @@ it.effect.each(["timeout", "epoch"] as const)(
           });
         const third = yield* generate(corrected.conversation.revision, "trigger summary");
         assert.isTrue(yield* runtime.executeOne("foreground"));
+        assert.ok(third.runId);
+        assert.include(yield* runs.get(third.runId), { status: "completed", failure: null });
         const summarizing = yield* runtime.executeOne("summary").pipe(Effect.forkScoped);
         yield* Deferred.await(summaryStarted);
         const fourth = yield* generate(third.conversation.revision, "while summary is blocked");
@@ -3539,7 +3565,11 @@ const workLayer = memoryLayer.pipe(
   Layer.provideMerge(NodeServices.layer),
 );
 
-const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (pinnedNote = false) {
+const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (
+  pinnedNote = false,
+  categories: ReadonlyArray<AliceWorkCategory> = ["read"],
+  withMatter = false,
+) {
   yield* registerOwner();
   const service = yield* AliceService.AliceService;
   const policy = yield* AliceWorkPolicy;
@@ -3570,13 +3600,27 @@ const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (pinnedNote = f
   const authorize = store.resolveOwnerPrincipal(owner);
   const [material] = yield* runs.materials(generated.runId);
   assert.ok(material);
+  const matter = withMatter
+    ? (yield* service.mutateMatter(owner, {
+        conversationId: conversation.id,
+        commandId: CommandId.make("keep-work-matter"),
+        change: {
+          action: "create",
+          origin: "userStated",
+          title: "Meeting notes",
+          summary: "Prepare the meeting summary.",
+          sourceMessageId: generated.message.id,
+        },
+      })).matter
+    : undefined;
   const proposal = {
     title: "Summarize",
     goal: "Draft a short summary",
-    categories: ["read"] as const,
+    categories,
     budget: 2,
     expiresInMinutes: 5,
     materialIds: [material.materialId],
+    ...(matter ? { matterId: matter.id } : {}),
     ...(pinnedNote ? { includePinnedNote: true } : {}),
   };
   const propose = (key: string) => policy.propose(authorize, source, CommandId.make(key), proposal);
@@ -3610,6 +3654,7 @@ const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (pinnedNote = f
     result,
     source,
     material,
+    matter,
   };
 });
 
@@ -3841,6 +3886,351 @@ it.effect("revokes queued Work and fences late results", () =>
   }).pipe(Effect.provide(workLayer)),
 );
 
+const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const launches: ThreadLaunchInput[] = [];
+  const interrupts: CommandId[] = [];
+  const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+  const changes = yield* Queue.unbounded<AliceWork>();
+  const stopped = yield* Deferred.make<void>();
+  const provider = (driver: string): ProviderAdapterV2["Service"] => ({
+    instanceId: ProviderInstanceId.make(driver),
+    driver: ProviderDriverKind.make(driver),
+    getCapabilities: () => Effect.die("The launch fixture does not open a provider"),
+    planSelectionTransition: () => Effect.die("The launch fixture does not switch providers"),
+    openSession: () => Effect.die("The launch fixture does not open a provider"),
+  });
+  const projectId = ProjectId.make("alice-work-project");
+  const now = yield* DateTime.now;
+  const runId = RunId.make("work-run");
+  const nodeId = NodeId.make("work-node");
+  const messageId = MessageId.make("work-message");
+  let projection: OrchestrationV2ThreadProjection | undefined;
+  const deps = Layer.mergeAll(
+    layerFromAdapters([provider("codex"), provider("claudeAgent"), provider("cursor")]),
+    Layer.mock(GitVcsDriver)({ initRepo: () => Effect.void }),
+    Layer.mock(CheckpointStore)({ hasCheckpointRef: () => Effect.succeed(true) }),
+    Layer.mock(ProjectService)({
+      bootstrap: (input) =>
+        Effect.succeed({
+          project: {
+            id: projectId,
+            title: input.title,
+            workspaceRoot: input.workspaceRoot,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: DateTime.formatIso(now),
+            updatedAt: DateTime.formatIso(now),
+            deletedAt: null,
+          },
+          created: true,
+        }),
+    }),
+    Layer.mock(ThreadLaunchService)({
+      launch: Effect.fn("AliceTest.launch")((input) =>
+        Effect.sync(() => {
+          launches.push(input);
+          const threadId = input.threadId!;
+          const run: OrchestrationV2Run = {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            modelSelection: input.modelSelection,
+            providerInstanceId: input.modelSelection.instanceId,
+            providerThreadId: null,
+            userMessageId: messageId,
+            rootNodeId: nodeId,
+            activeAttemptId: null,
+            status: "preparing",
+            requestedAt: now,
+            startedAt: null,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          projection = {
+            ...emptyProjection({
+              id: EventId.make("work-created"),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: threadId,
+                projectId,
+                title: input.title,
+                modelSelection: input.modelSelection,
+                providerInstanceId: input.modelSelection.instanceId,
+                runtimeMode: input.runtimeMode,
+                interactionMode: input.interactionMode,
+                activeProviderThreadId: null,
+                branch: null,
+                worktreePath:
+                  input.workspaceStrategy.type === "existing_worktree"
+                    ? input.workspaceStrategy.worktreePath
+                    : null,
+                createdBy: input.createdBy,
+                creationSource: input.creationSource,
+                createdAt: now,
+                updatedAt: now,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+                archivedAt: null,
+                deletedAt: null,
+                forkedFrom: null,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: threadId,
+                },
+              },
+            }),
+            runs: [run],
+          };
+          return { threadId, projection, resumed: false };
+        }),
+      ),
+    }),
+    Layer.mock(OrchestratorV2)({
+      streamStoredEventsFrom: () =>
+        Stream.fromQueue(events).pipe(Stream.ensuring(Deferred.succeed(stopped, undefined))),
+      getThreadRecords: () => Effect.sync(() => projection!),
+      dispatch: (command) =>
+        Effect.sync(() => {
+          if (command.type === "run.interrupt") interrupts.push(command.commandId);
+          return { sequence: 0, storedEvents: [] };
+        }),
+    }),
+  );
+  const layer = Alice.layerServicesWithDelegation.pipe(
+    Layer.provide(deps),
+    Layer.provide(
+      Layer.succeed(AliceModelDriver, {
+        binding: Effect.fail(new AliceModelError({ reason: "unconfigured" })),
+      }),
+    ),
+    Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "alice-delegation-" })),
+    Layer.provideMerge(NodeServices.layer),
+  );
+  const prepare = Effect.fn("AliceTest.prepareDelegation")(function* (withMatter = false) {
+    const fixture = yield* prepareWork(false, ["read", "write"], withMatter);
+    const { work } = yield* fixture.approved();
+    const service = yield* AliceDelegationService;
+    const request = {
+      ...fixture.approval,
+      expectedRevision: work.revision,
+      commandId: CommandId.make("start-work"),
+      model: "test-model",
+      instanceId: ProviderInstanceId.make("codex"),
+    };
+    const start = (input = request) =>
+      service.start(fixture.authorize, input, (work) =>
+        Queue.offer(changes, work).pipe(Effect.asVoid),
+      );
+    const check = () => service.check(fixture.authorize, request);
+    return { ...fixture, service, request, start, check, work };
+  });
+  const event = Effect.fn("AliceTest.providerEvent")(function* (
+    sequence: number,
+    status: OrchestrationV2Run["status"],
+  ) {
+    const current = projection!;
+    const run = {
+      ...current.runs[0]!,
+      status,
+      startedAt: now,
+      completedAt: status === "completed" ? now : null,
+    };
+    projection = { ...current, runs: [run] };
+    yield* Queue.offer(events, {
+      sequence,
+      commandId: null,
+      event: {
+        id: EventId.make(`work-run-${sequence}`),
+        occurredAt: now,
+        runId,
+        threadId: current.thread.id,
+        type: "run.updated",
+        payload: run,
+      },
+    });
+  });
+  const clarify = Effect.fn("AliceTest.requestClarification")(function* (
+    sequence: number,
+    status: "pending" | "resolved",
+  ) {
+    const current = projection!;
+    const id = RuntimeRequestId.make("question");
+    yield* Queue.offer(events, {
+      sequence,
+      commandId: null,
+      event: {
+        id: EventId.make(`work-clarification-${sequence}`),
+        occurredAt: now,
+        runId,
+        threadId: current.thread.id,
+        type: "runtime-request.updated",
+        payload: {
+          id,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status,
+          createdAt: now,
+          resolvedAt: status === "resolved" ? now : null,
+          responseCapability: { type: "message" },
+        },
+      },
+    });
+  });
+  return { layer, launches, interrupts, changes, stopped, prepare, event, clarify, fs, path };
+}, Effect.provide(NodeServices.layer));
+
+it.effect(
+  "delegates one approved Work attempt and attributes its files, clarification and completion",
+  () =>
+    Effect.gen(function* () {
+      const harness = yield* delegationFixture();
+      yield* Effect.gen(function* () {
+        const { start, check, work, material, request, matter } = yield* harness.prepare(true);
+        assert.ok(matter);
+        for (const [driver, reason] of [
+          ["claudeAgent", "unsupportedClaude"],
+          ["cursor", "unsupportedProvider"],
+        ] as const) {
+          const error = yield* start({
+            ...request,
+            instanceId: ProviderInstanceId.make(driver),
+          }).pipe(Effect.flip);
+          expect(error).toMatchObject({ reason });
+        }
+        const [first, retry] = yield* Effect.all([start(), start()], { concurrency: 2 });
+        assert.lengthOf(harness.launches, 1);
+        assert.equal(
+          first.result.work.delegation?.threadId,
+          retry.result.work.delegation?.threadId,
+        );
+        assert.equal(first.result.work.delegation?.attempt, 1);
+        const launch = harness.launches[0]!;
+        assert.equal(launch.workspaceStrategy.type, "existing_worktree");
+        if (launch.workspaceStrategy.type !== "existing_worktree") return;
+        const cwd = launch.workspaceStrategy.worktreePath;
+        assert.equal(harness.path.dirname(cwd), work.resource.directory);
+        assert.include(launch.initialMessage?.text ?? "", "../inputs/1.txt");
+        assert.include(launch.initialMessage?.text ?? "", material.materialId);
+        assert.notInclude(launch.initialMessage?.text ?? "", material.text);
+        assert.equal(
+          yield* harness.fs.readFileString(harness.path.join(cwd, "../inputs/1.txt")),
+          material.text,
+        );
+        yield* harness.fs.writeFileString(harness.path.join(cwd, "totals.csv"), "data");
+        yield* Queue.take(harness.changes);
+        yield* harness.event(1, "running");
+        yield* harness.event(1, "running");
+        yield* harness.clarify(2, "pending");
+        yield* harness.clarify(2, "pending");
+        yield* harness.clarify(3, "resolved");
+        yield* harness.event(4, "completed");
+        const done = yield* Queue.takeN(harness.changes, 4);
+        assert.deepEqual(
+          done.map(({ delegation }) => delegation?.status),
+          ["running", "clarification", "running", "executed"],
+        );
+        const executed = yield* check();
+        expect(executed.delegation?.result).toMatchObject({
+          status: "awaitingVerification",
+          files: [
+            {
+              path: "totals.csv",
+              sizeBytes: 4,
+              sha256: "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7",
+            },
+          ],
+          experience: { experienceRevision: 1 },
+        });
+        const sql = yield* SqlClient.SqlClient;
+        expect(
+          yield* sql`SELECT work_id, conversation_id, matter_id FROM alice_work_experiences`,
+        ).toEqual([
+          { work_id: work.id, conversation_id: work.conversationId, matter_id: matter.id },
+        ]);
+        const matters = yield* AliceMatters;
+        const store = yield* AliceStore.AliceStore;
+        assert.isTrue(
+          yield* matters.isActive(yield* store.resolveOwnerPrincipal(owner), matter.id),
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect("fences a revoked Work before requesting interruption and drops a late completion", () =>
+  Effect.gen(function* () {
+    const harness = yield* delegationFixture();
+    yield* Effect.gen(function* () {
+      const { start, check, request, authorize, service } = yield* harness.prepare();
+      yield* start();
+      yield* Queue.take(harness.changes);
+      yield* harness.event(1, "running");
+      yield* Queue.take(harness.changes);
+      const revoke = { ...request, commandId: CommandId.make("revoke-running") };
+      assert.equal((yield* service.revoke(authorize, revoke)).result.work.status, "revoked");
+      assert.lengthOf(harness.interrupts, 1);
+      yield* harness.event(2, "completed");
+      yield* Deferred.await(harness.stopped);
+      assert.equal((yield* check()).delegation?.status, "cancelled");
+      const error = yield* start({
+        ...request,
+        commandId: CommandId.make("start-after-revoke"),
+      }).pipe(Effect.flip);
+      expect(error).toMatchObject({ reason: "revisionConflict" });
+      assert.lengthOf(harness.launches, 1);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect(
+  "maps provider failures and user cancellation once and rechecks approval budget and expiry",
+  () =>
+    Effect.gen(function* () {
+      const harness = yield* delegationFixture();
+      yield* Effect.gen(function* () {
+        const { start, check, request, authorize, service } = yield* harness.prepare();
+        yield* start();
+        yield* Queue.take(harness.changes);
+        yield* harness.event(1, "failed");
+        const failed = yield* Queue.take(harness.changes);
+        assert.deepEqual(
+          failed.delegation?.events.map(({ type }) => type),
+          ["starting", "failed"],
+        );
+        yield* start({ ...request, commandId: CommandId.make("start-again") });
+        const cancel = { ...request, commandId: CommandId.make("cancel-work"), attempt: 2 };
+        yield* service.cancel(authorize, cancel);
+        const work = yield* check();
+        assert.deepEqual(
+          work.delegation?.events.map(({ type }) => type),
+          ["starting", "cancelled"],
+        );
+        assert.lengthOf(harness.interrupts, 1);
+        expect(
+          yield* start({ ...request, commandId: CommandId.make("out-of-budget") }).pipe(
+            Effect.flip,
+          ),
+        ).toMatchObject({ reason: "budgetExhausted" });
+        yield* TestClock.adjust("5 minutes");
+        const error = yield* start({ ...request, commandId: CommandId.make("expired") }).pipe(
+          Effect.flip,
+        );
+        expect(error).toMatchObject({ reason: "expired" });
+        assert.lengthOf(harness.launches, 2);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
 it.effect("a model can propose Work but cannot approve or revoke its own Work", () => {
   let step = 0;
   const tool = (toolName: string, args: AliceModelToolCall["arguments"]) =>
@@ -3850,7 +4240,12 @@ it.effect("a model can propose Work but cannot approve or revoke its own Work", 
       { type: "completed", finishReason: "tool_calls" },
     ]);
   const driver = makeAliceLayer((request) => {
-    assert.include(request.tools?.map(({ name }) => name) ?? [], "proposeWork");
+    assert.includeMembers(request.tools?.map(({ name }) => name) ?? [], [
+      "proposeWork",
+      "startWork",
+      "checkWork",
+      "cancelWork",
+    ]);
     assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "approveWork");
     assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "revokeWork");
     const response = request.messages.findLast(({ role }) => role === "tool");

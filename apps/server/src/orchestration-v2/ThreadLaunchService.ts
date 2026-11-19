@@ -944,7 +944,7 @@ const make = Effect.gen(function* () {
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       const setup =
-        worktreePath === null
+        worktreePath === null || IdAllocator.isAliceWorkThread(threadId)
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({

@@ -83,6 +83,17 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const isActive = Effect.fn("AliceMatters.isActive")(function* (
+    owner: AliceOwner,
+    matterId: AliceMatterId,
+  ) {
+    const [row] = yield* sql<{ readonly present: number }>`
+      SELECT 1 AS present FROM alice_matters m WHERE ${scoped(owner)}
+        AND matter_id = ${matterId} AND ${matterEligibility(sql, "context")}
+    `.pipe(Effect.orDie);
+    return row !== undefined;
+  });
+
   const forContext = Effect.fn("AliceMatters.forContext")(
     function* (
       scope: AliceRunScope,
@@ -258,7 +269,7 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return { list, forContext, activeForContext, mutate };
+  return { list, isActive, forContext, activeForContext, mutate };
 });
 
 export class AliceMatters extends Context.Service<AliceMatters, Effect.Success<typeof make>>()(

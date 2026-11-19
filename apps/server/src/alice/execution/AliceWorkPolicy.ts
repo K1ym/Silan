@@ -34,6 +34,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ServerConfig } from "../../config.ts";
 import { AliceRunStore, type AliceMaterial } from "../foundation/AliceRunStore.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
+import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceNotes } from "../workspace/AliceNotes.ts";
 
 const workJson = Schema.fromJsonString(AliceWork);
@@ -90,6 +91,7 @@ const make = Effect.gen(function* () {
   const store = yield* AliceStore;
   const runs = yield* AliceRunStore;
   const notes = yield* AliceNotes;
+  const matters = yield* AliceMatters;
   const sql = yield* SqlClient.SqlClient;
   const hash = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
@@ -166,6 +168,16 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: sqlError }),
   );
 
+  const get = Effect.fn("AliceWorkPolicy.get")(
+    function* (authorize: Authorize, input: AliceListWorkInput & { readonly workId: AliceWorkId }) {
+      const owner = yield* authorize;
+      const row = yield* readOwned(owner, input.workId);
+      if (row.work.conversationId !== input.conversationId) return yield* fail("notFound");
+      return { ...row, work: visibleWork(row.work, DateTime.toEpochMillis(yield* DateTime.now)) };
+    },
+    Effect.catchTags({ SqlError: sqlError }),
+  );
+
   const propose = Effect.fn("AliceWorkPolicy.propose")(function* (
     authorize: Authorize,
     source: AliceListWorkInput & { readonly id: AliceRunId },
@@ -181,6 +193,9 @@ const make = Effect.gen(function* () {
       Effect.fn("AliceWorkPolicy.insertProposal")(function* (owner, now) {
         const conversation = yield* store.readConversation(owner, source.conversationId);
         if (conversation.lifecycle !== "active") return yield* fail("denied");
+        if (proposal.matterId && !(yield* matters.isActive(owner, proposal.matterId))) {
+          return yield* fail("invalidScope");
+        }
         const [count] = yield* sql<{ readonly active: number }>`
           SELECT COUNT(*) AS active FROM alice_work
           WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
@@ -234,6 +249,7 @@ const make = Effect.gen(function* () {
           ...owner,
           id,
           conversationId: conversation.id,
+          ...(proposal.matterId === undefined ? {} : { matterId: proposal.matterId }),
           title: proposal.title,
           goal: proposal.goal,
           categories: proposal.categories,
@@ -533,12 +549,12 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: sqlError }),
   );
 
-  const commitResult = Effect.fn("AliceWorkPolicy.commitResult")(
+  const withClaim = Effect.fn("AliceWorkPolicy.withClaim")(
     <A, E, R>(
       authorize: Authorize,
       workId: AliceWorkId,
       claimId: string,
-      persist: Effect.Effect<A, E, R>,
+      persist: (work: AliceWork, now: DateTime.Utc, owner: AliceOwner) => Effect.Effect<A, E, R>,
     ) =>
       sql.withTransaction(
         Effect.gen(function* () {
@@ -557,7 +573,28 @@ const make = Effect.gen(function* () {
           const now = yield* DateTime.now;
           if (claim.expiresAt <= DateTime.toEpochMillis(now)) return yield* fail("expired");
 
-          // The result writer and revocation serialize through the same database transaction.
+          return yield* persist(work, now, owner);
+        }),
+      ),
+  );
+
+  const releaseClaim = Effect.fn("AliceWorkPolicy.releaseClaim")(
+    (workId: AliceWorkId, claimId: string) =>
+      sql`DELETE FROM alice_work_claims WHERE work_id = ${workId} AND id = ${claimId}`,
+  );
+
+  const commitResult = Effect.fn("AliceWorkPolicy.commitResult")(
+    <A, E, R>(
+      authorize: Authorize,
+      workId: AliceWorkId,
+      claimId: string,
+      persist: Effect.Effect<A, E, R>,
+    ) =>
+      withClaim(
+        authorize,
+        workId,
+        claimId,
+        Effect.fn("AliceWorkPolicy.finishClaim")(function* (work, now, owner) {
           const result = yield* persist;
           const completed: AliceWork = {
             ...work,
@@ -575,7 +612,19 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return { list, propose, decide, grant, narrow, check, claim, commitResult };
+  return {
+    list,
+    get,
+    propose,
+    decide,
+    grant,
+    narrow,
+    check,
+    claim,
+    withClaim,
+    releaseClaim,
+    commitResult,
+  };
 });
 
 export class AliceWorkPolicy extends Context.Service<

@@ -5,6 +5,7 @@ import {
   type AliceExperienceRef,
   type AliceMessageId,
 } from "@t3tools/contracts/alice/domain";
+import { AliceWorkResult, type AliceWork } from "@t3tools/contracts/alice/work";
 import { AliceUnderstandingError } from "@t3tools/contracts/alice/protocol";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -15,6 +16,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { AliceRunScope } from "../foundation/AliceRunStore.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 
+const encodeWorkResult = Schema.encodeSync(Schema.fromJsonString(AliceWorkResult));
 const fromRow = Schema.decodeUnknownSync(AliceExperience);
 
 const make = Effect.gen(function* () {
@@ -79,7 +81,26 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return { captureMessage, read };
+  const captureWorkResult = Effect.fn("AliceExperiences.captureWorkResult")(function* (
+    work: AliceWork,
+    attempt: number,
+    now: string,
+    result: AliceWorkResult,
+  ) {
+    const experienceId = AliceExperienceId.make(yield* random.uuidV4());
+    yield* sql`
+      INSERT INTO alice_work_experiences (
+        experience_id, work_id, attempt, environment_id, owner_scope, conversation_id,
+        matter_id, occurred_at, result_json
+      ) VALUES (
+        ${experienceId}, ${work.id}, ${attempt}, ${work.environmentId}, ${work.ownerScope},
+        ${work.conversationId}, ${work.matterId ?? null}, ${now}, ${encodeWorkResult(result)}
+      )
+    `;
+    return { experienceId, experienceRevision: AliceRevision.make(1) };
+  });
+
+  return { captureMessage, captureWorkResult, read };
 });
 
 export class AliceExperiences extends Context.Service<

@@ -314,8 +314,17 @@
   "2881e9280d07dd53": "Carpeta aislada",
   "082d0a09f19ab761": "Carpeta de trabajo de Alice en el directorio de T3",
   "c8083122098942b3": "Archivos de solo lectura",
-  "d0da48488114e692": "No se pudo actualizar la aprobación del trabajo.",
   "f1e5c1be1ac92361": "Aprobar",
   "7c5eb60743d53f71": "Denegar",
-  "224e9839195b63b2": "Revocar"
+  "224e9839195b63b2": "Revocar",
+  "78260e99a9b53b79": "Iniciando el trabajo",
+  "4d928a13bac01509": "Trabajo en curso",
+  "b67d6bd5c4e311b7": "Necesita tu respuesta",
+  "5be118fa0260c313": "El trabajo falló",
+  "191e7405d2c199e3": "Trabajo cancelado",
+  "7fc8da7301831414": "No se pudo actualizar el trabajo.",
+  "394d68d6f43685d6": "Cancelar el trabajo",
+  "f0c6215a5b5d5cb3": "Abrir el hilo delegado",
+  "eb847c239d803c4d": "Se han omitido algunos archivos de resultados.",
+  "f5ffe992c79b29bb": "Ejecutado, pendiente de verificación"
 }

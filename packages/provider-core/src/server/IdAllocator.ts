@@ -276,6 +276,14 @@ const DELEGATED_TASK_THREAD_PREFIX = joinId("thread", "delegated-task", "");
 export const isDelegatedTaskThread = (threadId: ThreadId): boolean =>
   threadId.startsWith(DELEGATED_TASK_THREAD_PREFIX);
 
+const ALICE_WORK_THREAD_PREFIX = "thread:alice-work:";
+
+export const aliceWorkThreadId = (id: string): ThreadId =>
+  ThreadId.make(ALICE_WORK_THREAD_PREFIX + id);
+
+export const isAliceWorkThread = (threadId: ThreadId): boolean =>
+  threadId.startsWith(ALICE_WORK_THREAD_PREFIX);
+
 export const derive: IdAllocatorV2Derive = {
   providerSession: (input) =>
     ProviderSessionId.make(

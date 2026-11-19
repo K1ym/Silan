@@ -81,6 +81,8 @@ export const ALICE_WS_METHODS = {
   aliceListWork: "alice.listWork",
   aliceApproveWork: "alice.approveWork",
   aliceRevokeWork: "alice.revokeWork",
+  aliceStartWork: "alice.startWork",
+  aliceCancelWork: "alice.cancelWork",
   aliceListMatters: "alice.listMatters",
   aliceMutateMatter: "alice.mutateMatter",
   aliceListUnderstanding: "alice.listUnderstanding",
@@ -345,6 +347,8 @@ export const AliceOperation = Schema.Literals([
   "proposeWork",
   "approveWork",
   "revokeWork",
+  "startWork",
+  "cancelWork",
 ]);
 export type AliceOperation = typeof AliceOperation.Type;
 

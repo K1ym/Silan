@@ -1,13 +1,27 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import {
+  CheckpointId,
+  CheckpointRef,
+  EnvironmentId,
+  IsoDateTime,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "../baseSchemas.ts";
+import { ProviderInstanceId } from "../providerInstance.ts";
+import { OrchestrationV2ProviderTurnTokenUsage } from "../orchestrationV2.ts";
+import { TurnTokenUsage } from "../providerRuntime.ts";
 import {
   AliceConversationId,
   AliceConversationTitle,
+  AliceExperienceRef,
   AliceMatterId,
   AlicePinnedNoteReference,
   AlicePrincipalId,
   AliceRevision,
+  AliceRunId,
   AliceScopeId,
   isWellFormedUnicode,
 } from "./domain.ts";
@@ -48,6 +62,7 @@ export const AliceWorkProposal = Schema.Struct({
   expiresInMinutes: Schema.Int.check(
     Schema.isBetween({ minimum: 1, maximum: ALICE_WORK_MAX_MINUTES }),
   ),
+  matterId: Schema.optionalKey(AliceMatterId),
   includePinnedNote: Schema.optionalKey(Schema.Boolean),
   materialIds: Schema.optionalKey(
     Schema.Array(materialId).check(
@@ -85,6 +100,72 @@ const resource = Schema.Struct({
   directory: Schema.NonEmptyString,
 });
 
+const workStatus = Schema.Literals([
+  "starting",
+  "running",
+  "clarification",
+  "failed",
+  "cancelled",
+  "executed",
+]);
+export const AliceWorkEvent = Schema.Struct({
+  type: workStatus,
+  at: IsoDateTime,
+  text: Schema.optionalKey(Schema.String),
+  requestId: Schema.optionalKey(RuntimeRequestId),
+});
+export type AliceWorkEvent = typeof AliceWorkEvent.Type;
+
+export const AliceWorkResult = Schema.Struct({
+  status: Schema.Literal("awaitingVerification"),
+  files: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      sizeBytes: Schema.Int,
+      sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+    }),
+  ).check(Schema.isMaxLength(64)),
+  filesTruncated: Schema.Boolean,
+  finalMessage: Schema.String,
+  checkpoint: Schema.NullOr(
+    Schema.Struct({
+      id: CheckpointId,
+      ref: CheckpointRef,
+      parentId: Schema.NullOr(CheckpointId),
+    }),
+  ),
+});
+export type AliceWorkResult = typeof AliceWorkResult.Type;
+
+export const AliceWorkDelegation = Schema.Struct({
+  attempt: Schema.Int.check(Schema.isGreaterThan(0)),
+  threadId: ThreadId,
+  runId: Schema.optionalKey(RunId),
+  sourceRunId: AliceRunId,
+  requestedByRunId: Schema.optionalKey(AliceRunId),
+  instanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+  actualModel: Schema.optionalKey(TrimmedNonEmptyString),
+  status: workStatus,
+  requestedAt: IsoDateTime,
+  startedAt: Schema.optionalKey(IsoDateTime),
+  finishedAt: Schema.optionalKey(IsoDateTime),
+  usage: Schema.optionalKey(
+    Schema.Struct({
+      tokens: Schema.optionalKey(TurnTokenUsage),
+      snapshot: Schema.optionalKey(OrchestrationV2ProviderTurnTokenUsage),
+    }),
+  ),
+  events: Schema.Array(AliceWorkEvent).check(Schema.isMaxLength(16)),
+  result: Schema.optionalKey(
+    Schema.Struct({
+      ...AliceWorkResult.fields,
+      experience: AliceExperienceRef,
+    }),
+  ),
+});
+export type AliceWorkDelegation = typeof AliceWorkDelegation.Type;
+
 export const AliceWork = Schema.Struct({
   id: AliceWorkId,
   conversationId: AliceConversationId,
@@ -99,6 +180,7 @@ export const AliceWork = Schema.Struct({
   expiresAt: IsoDateTime,
   status: Schema.Literals(["proposed", "approved", "revoked", "expired", "completed"]),
   revision: AliceRevision,
+  delegation: Schema.optionalKey(AliceWorkDelegation),
 });
 export type AliceWork = typeof AliceWork.Type;
 
@@ -127,6 +209,19 @@ export const AliceDecideWorkInput = Schema.Struct({
 });
 export type AliceDecideWorkInput = typeof AliceDecideWorkInput.Type;
 
+export const AliceStartWorkInput = Schema.Struct({
+  ...AliceDecideWorkInput.fields,
+  instanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+});
+export type AliceStartWorkInput = typeof AliceStartWorkInput.Type;
+
+export const AliceCancelWorkInput = Schema.Struct({
+  ...AliceDecideWorkInput.fields,
+  attempt: AliceWorkDelegation.fields.attempt,
+});
+export type AliceCancelWorkInput = typeof AliceCancelWorkInput.Type;
+
 export const AliceDecideWorkResult = Schema.Struct({ work: AliceWork, receipt: AliceReceipt });
 export type AliceDecideWorkResult = typeof AliceDecideWorkResult.Type;
 
@@ -143,9 +238,25 @@ export class AliceWorkError extends Schema.TaggedError<AliceWorkError>()("AliceW
     "invalidInputs",
     "proposalLimit",
     "sandboxUnavailable",
+    "providerUnavailable",
+    "unsupportedProvider",
+    "unsupportedClaude",
+    "alreadyRunning",
+    "notRunning",
     "failed",
   ]),
-}) {}
+}) {
+  override get message() {
+    switch (this.reason) {
+      case "unsupportedClaude":
+        return "Claude does not provide the workspace confinement required for Alice Work.";
+      case "unsupportedProvider":
+        return "Alice Work currently supports Codex only.";
+      default:
+        return this.reason;
+    }
+  }
+}
 
 export const AliceWorkRpcError = Schema.Union([
   ...AliceReadError.members,

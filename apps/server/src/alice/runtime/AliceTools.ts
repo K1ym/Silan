@@ -53,6 +53,10 @@ import {
   ALICE_WORK_MAX_GOAL_LENGTH,
   ALICE_WORK_MAX_INPUTS,
   ALICE_WORK_MAX_MINUTES,
+  AliceStartWorkInput,
+  AliceCancelWorkInput,
+  AliceWorkId,
+  type AliceWork,
   AliceWorkCategory,
   AliceWorkProposal,
   type AliceDecideWorkResult,
@@ -156,7 +160,7 @@ export const ALICE_TOOLS = [
   {
     name: "proposeWork",
     description:
-      "When the user wants to delegate a concrete task, propose Work for their approval. The user will see its goal, read/write scope, attempt budget, and expiry. Use only material IDs explicitly attached or referenced by the user for this turn. Set includePinnedNote only to include the Notes selection the user attached. This creates a proposal; it cannot approve or start work.",
+      "When the user wants to delegate a concrete task, propose Work for their approval. The user will see its goal, read/write scope, attempt budget, and expiry. Use only material IDs explicitly attached or referenced by the user for this turn. Set includePinnedNote only to include the Notes selection the user attached. Include matterId when the user delegates work for a specific active matter. This creates a proposal; it cannot approve or start work.",
     parameters: {
       type: "object",
       properties: {
@@ -172,6 +176,7 @@ export const ALICE_TOOLS = [
         budget: { type: "integer", minimum: 1, maximum: ALICE_WORK_MAX_BUDGET },
         expiresInMinutes: { type: "integer", minimum: 1, maximum: ALICE_WORK_MAX_MINUTES },
         includePinnedNote: { type: "boolean" },
+        matterId: { type: "string" },
         materialIds: {
           type: "array",
           items: { type: "string", minLength: 1, maxLength: 128 },
@@ -180,6 +185,47 @@ export const ALICE_TOOLS = [
         },
       },
       required: ["title", "goal", "categories", "budget", "expiresInMinutes"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "startWork",
+    description:
+      "Start approved Work with the selected Codex instance and model. Use the current Work revision from checkWork.",
+    parameters: {
+      type: "object",
+      properties: {
+        workId: { type: "string" },
+        expectedRevision: { type: "integer", minimum: 1 },
+        instanceId: { type: "string" },
+        model: { type: "string", minLength: 1, maxLength: 256 },
+      },
+      required: ["workId", "expectedRevision", "instanceId", "model"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "checkWork",
+    description:
+      "Read the Work status, latest events and result files. Omit workId for recent Work in this conversation. Relay clarification questions to the user.",
+    parameters: {
+      type: "object",
+      properties: { workId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "cancelWork",
+    description:
+      "Cancel active Work when the user asks to stop it. Use the revision and attempt from checkWork.",
+    parameters: {
+      type: "object",
+      properties: {
+        workId: { type: "string" },
+        expectedRevision: { type: "integer", minimum: 1 },
+        attempt: { type: "integer", minimum: 1 },
+      },
+      required: ["workId", "expectedRevision", "attempt"],
       additionalProperties: false,
     },
   },
@@ -377,6 +423,27 @@ const decodeChange = Schema.decodeUnknownResult(AliceUnderstandingChange, {
 const decodeWorkProposal = Schema.decodeUnknownResult(AliceWorkProposal, {
   onExcessProperty: "error",
 });
+const WorkStartArguments = Schema.Struct({
+  workId: AliceStartWorkInput.fields.workId,
+  expectedRevision: AliceStartWorkInput.fields.expectedRevision,
+  instanceId: AliceStartWorkInput.fields.instanceId,
+  model: AliceStartWorkInput.fields.model,
+});
+const WorkCancelArguments = Schema.Struct({
+  workId: AliceCancelWorkInput.fields.workId,
+  expectedRevision: AliceCancelWorkInput.fields.expectedRevision,
+  attempt: AliceCancelWorkInput.fields.attempt,
+});
+const decodeWorkStart = Schema.decodeUnknownResult(WorkStartArguments, {
+  onExcessProperty: "error",
+});
+const decodeWorkCancel = Schema.decodeUnknownResult(WorkCancelArguments, {
+  onExcessProperty: "error",
+});
+const decodeWorkCheck = Schema.decodeUnknownResult(
+  Schema.Struct({ workId: Schema.optionalKey(AliceWorkId) }),
+  { onExcessProperty: "error" },
+);
 const decodeWorkingRule = Schema.decodeUnknownResult(AliceWorkingRuleProposal, {
   onExcessProperty: "error",
 });
@@ -516,6 +583,15 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     readonly proposeWork: (
       input: AliceWorkProposal,
     ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly startWork: (
+      input: typeof WorkStartArguments.Type,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly checkWork: (
+      workId?: AliceWorkId,
+    ) => Effect.Effect<ReadonlyArray<AliceWork>, AliceWorkRpcError>;
+    readonly cancelWork: (
+      input: typeof WorkCancelArguments.Type,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
     readonly userEvidence: { readonly id: AliceMessageId; readonly text: string };
     readonly listUnderstanding: (before: number | undefined) => Effect.Effect<
       {
@@ -570,6 +646,64 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     }
     const { id, status, expiresAt } = result.success.work;
     return respond({ workId: id, status, expiresAt });
+  }
+  if (
+    call.toolName === "startWork" ||
+    call.toolName === "checkWork" ||
+    call.toolName === "cancelWork"
+  ) {
+    const operation =
+      call.toolName === "startWork"
+        ? Result.map(decodeWorkStart(call.arguments), (input) =>
+            actions.startWork(input).pipe(Effect.map(({ work }) => [work])),
+          )
+        : call.toolName === "cancelWork"
+          ? Result.map(decodeWorkCancel(call.arguments), (input) =>
+              actions.cancelWork(input).pipe(Effect.map(({ work }) => [work])),
+            )
+          : Result.map(decodeWorkCheck(call.arguments), ({ workId }) => actions.checkWork(workId));
+    if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(operation.success);
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      if (error._tag === "AliceWorkError" && error.reason === "unsupportedClaude") {
+        return respond({
+          error: error.reason,
+          message: "Claude lacks the workspace confinement required for Work.",
+        });
+      }
+      return respond({ error: error._tag === "AliceWorkError" ? error.reason : error._tag });
+    }
+    return respond({
+      works: result.success.map(({ id, status, title, revision, delegation }) => ({
+        workId: id,
+        status,
+        title,
+        revision,
+        ...(delegation
+          ? {
+              delegation: {
+                status: delegation.status,
+                attempt: delegation.attempt,
+                instanceId: delegation.instanceId,
+                model: delegation.actualModel ?? delegation.model,
+                threadId: delegation.runId ? delegation.threadId : undefined,
+                events: delegation.events.slice(-4),
+                ...(delegation.result
+                  ? {
+                      result: {
+                        status: delegation.result.status,
+                        files: delegation.result.files,
+                        filesTruncated: delegation.result.filesTruncated,
+                        finalMessage: delegation.result.finalMessage.slice(0, 1_000),
+                      },
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      })),
+    });
   }
   if (call.toolName === "findNotes" || call.toolName === "readNote") {
     const operation: Result.Result<

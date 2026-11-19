@@ -314,8 +314,17 @@
   "2881e9280d07dd53": "Dossier isolé",
   "082d0a09f19ab761": "Dossier de travail d’Alice dans le répertoire T3",
   "c8083122098942b3": "Fichiers en lecture seule",
-  "d0da48488114e692": "Impossible de modifier l’approbation du travail.",
   "f1e5c1be1ac92361": "Approuver",
   "7c5eb60743d53f71": "Refuser",
-  "224e9839195b63b2": "Révoquer"
+  "224e9839195b63b2": "Révoquer",
+  "78260e99a9b53b79": "Démarrage du travail",
+  "4d928a13bac01509": "Travail en cours",
+  "b67d6bd5c4e311b7": "Votre réponse est nécessaire",
+  "5be118fa0260c313": "Le travail a échoué",
+  "191e7405d2c199e3": "Travail annulé",
+  "7fc8da7301831414": "Impossible de mettre à jour le travail.",
+  "394d68d6f43685d6": "Annuler le travail",
+  "f0c6215a5b5d5cb3": "Ouvrir le fil délégué",
+  "eb847c239d803c4d": "Certains fichiers de résultats sont omis.",
+  "f5ffe992c79b29bb": "Exécuté — en attente de vérification"
 }

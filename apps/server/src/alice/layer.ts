@@ -1,6 +1,7 @@
 import * as Layer from "effect/Layer";
 
 import * as AuthSessions from "../persistence/AuthSessions.ts";
+import * as AliceDelegation from "./execution/AliceDelegationService.ts";
 import * as AliceWorkPolicy from "./execution/AliceWorkPolicy.ts";
 import * as AliceActionGate from "./execution/AliceActionGate.ts";
 import * as AliceRunControl from "./runtime/AliceRunControl.ts";
@@ -21,19 +22,29 @@ import * as AliceMemoryIndex from "./memory/AliceMemoryIndex.ts";
 import * as AliceNotes from "./workspace/AliceNotes.ts";
 import * as AliceWorkObjects from "./workspace/AliceWorkObjects.ts";
 
-export const layerServices = AliceRuntime.layer.pipe(
+const layerRuntime = AliceRuntime.layer.pipe(
   Layer.provideMerge(AliceService.layer),
   Layer.provideMerge(AliceRunControl.layer),
   Layer.provideMerge(AliceActionGate.layer),
-  Layer.provideMerge(AliceWorkPolicy.layer),
-  Layer.provideMerge(AliceNotes.layer.pipe(Layer.provide(AliceWorkObjects.layer))),
-  Layer.provideMerge(
-    Layer.mergeAll(AliceUnderstanding.layer, AliceMemory.layer, AliceMatters.layer),
-  ),
-  Layer.provideMerge(Layer.merge(AliceExperiences.layer, AliceMemoryIndex.layer)),
-  Layer.provide(AlicePrompts.layer),
-  Layer.provideMerge(AliceStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
-  Layer.provideMerge(Layer.merge(AliceRunStore.layer, AliceOutbox.layer)),
 );
 
-export const layer = layerServices.pipe(Layer.provide(AliceModelDriver.layer));
+const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
+  layer.pipe(
+    Layer.provideMerge(AliceWorkPolicy.layer),
+    Layer.provideMerge(AliceNotes.layer.pipe(Layer.provide(AliceWorkObjects.layer))),
+    Layer.provideMerge(
+      Layer.mergeAll(AliceUnderstanding.layer, AliceMemory.layer, AliceMatters.layer),
+    ),
+    Layer.provideMerge(Layer.merge(AliceExperiences.layer, AliceMemoryIndex.layer)),
+    Layer.provide(AlicePrompts.layer),
+    Layer.provideMerge(AliceStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
+    Layer.provideMerge(Layer.merge(AliceRunStore.layer, AliceOutbox.layer)),
+  );
+
+export const layerServices = providePersistence(layerRuntime);
+
+export const layerServicesWithDelegation = providePersistence(
+  layerRuntime.pipe(Layer.provideMerge(AliceDelegation.layer)),
+);
+
+export const layer = layerServicesWithDelegation.pipe(Layer.provide(AliceModelDriver.layer));

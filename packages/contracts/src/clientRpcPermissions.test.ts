@@ -14,6 +14,8 @@ it.each([
   WS_METHODS.aliceListWork,
   WS_METHODS.aliceApproveWork,
   WS_METHODS.aliceRevokeWork,
+  WS_METHODS.aliceStartWork,
+  WS_METHODS.aliceCancelWork,
   WS_METHODS.aliceMutateMatter,
   WS_METHODS.aliceListMemories,
   WS_METHODS.aliceInspectMemory,

@@ -1,8 +1,10 @@
 import {
+  AliceCancelWorkInput,
   AliceDecideWorkInput,
   AliceDecideWorkResult,
   AliceListWorkInput,
   AliceListWorkResult,
+  AliceStartWorkInput,
   AliceWorkRpcError,
 } from "./alice/work.ts";
 import {
@@ -2359,6 +2361,18 @@ const WsAliceRevokeWorkRpc = Rpc.make(WS_METHODS.aliceRevokeWork, {
   error: AliceWorkRpcError,
 });
 
+const WsAliceStartWorkRpc = Rpc.make(WS_METHODS.aliceStartWork, {
+  payload: AliceStartWorkInput,
+  success: AliceDecideWorkResult,
+  error: AliceWorkRpcError,
+});
+
+const WsAliceCancelWorkRpc = Rpc.make(WS_METHODS.aliceCancelWork, {
+  payload: AliceCancelWorkInput,
+  success: AliceDecideWorkResult,
+  error: AliceWorkRpcError,
+});
+
 const WsAliceListMattersRpc = Rpc.make(WS_METHODS.aliceListMatters, {
   payload: AliceListMattersInput,
   success: AliceListMattersResult,
@@ -2479,6 +2493,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsAliceListWorkRpc,
   WsAliceApproveWorkRpc,
   WsAliceRevokeWorkRpc,
+  WsAliceStartWorkRpc,
+  WsAliceCancelWorkRpc,
   WsAliceListMattersRpc,
   WsAliceMutateMatterRpc,
   WsAliceListMemoriesRpc,

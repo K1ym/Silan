@@ -314,8 +314,17 @@
   "2881e9280d07dd53": "Sandbox folder",
   "082d0a09f19ab761": "Alice work folder in T3 home",
   "c8083122098942b3": "Read-only inputs",
-  "d0da48488114e692": "Could not update work approval.",
   "f1e5c1be1ac92361": "Approve",
   "7c5eb60743d53f71": "Deny",
-  "224e9839195b63b2": "Revoke"
+  "224e9839195b63b2": "Revoke",
+  "78260e99a9b53b79": "Starting work",
+  "4d928a13bac01509": "Work running",
+  "b67d6bd5c4e311b7": "Needs your input",
+  "5be118fa0260c313": "Work failed",
+  "191e7405d2c199e3": "Work cancelled",
+  "7fc8da7301831414": "Could not update work.",
+  "394d68d6f43685d6": "Cancel work",
+  "f0c6215a5b5d5cb3": "Open delegated thread",
+  "eb847c239d803c4d": "Some result files are omitted.",
+  "f5ffe992c79b29bb": "Executed, awaiting verification"
 }

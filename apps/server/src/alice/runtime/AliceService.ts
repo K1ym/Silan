@@ -1,12 +1,17 @@
 import type {
+  AliceCancelWorkInput,
   AliceDecideWorkInput,
   AliceDecideWorkResult,
   AliceListWorkInput,
+  AliceStartWorkInput,
   AliceWork,
+  AliceWorkId,
   AliceWorkProposal,
   AliceWorkRpcError,
 } from "@t3tools/contracts/alice/work";
 import { AliceWorkPolicy } from "../execution/AliceWorkPolicy.ts";
+import { AliceDelegationService } from "../execution/AliceDelegationService.ts";
+import { AliceWorkError } from "@t3tools/contracts/alice/work";
 import type { CommandId } from "@t3tools/contracts";
 import { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
 import {
@@ -128,6 +133,31 @@ export class AliceService extends Context.Service<
     readonly revokeWork: (
       caller: AliceStore.AliceCaller,
       input: AliceDecideWorkInput,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly startWork: (
+      caller: AliceStore.AliceCaller,
+      input: AliceStartWorkInput,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly cancelWork: (
+      caller: AliceStore.AliceCaller,
+      input: AliceCancelWorkInput,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly startRunWork: (
+      job: AliceJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: Omit<AliceStartWorkInput, "conversationId" | "commandId">,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly checkRunWork: (
+      job: AliceJob,
+      run: NoteRun,
+      workId?: AliceWorkId,
+    ) => Effect.Effect<ReadonlyArray<AliceWork>, AliceWorkRpcError>;
+    readonly cancelRunWork: (
+      job: AliceJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: Pick<AliceCancelWorkInput, "workId" | "expectedRevision" | "attempt">,
     ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
     readonly proposeRunWork: (
       job: AliceJob,
@@ -257,6 +287,8 @@ const make = Effect.gen(function* () {
   const store = yield* AliceStore.AliceStore;
   const notes = yield* AliceNotes.AliceNotes;
   const work = yield* AliceWorkPolicy;
+  const delegation = Option.getOrUndefined(yield* Effect.serviceOption(AliceDelegationService));
+  const unavailable = Effect.fail(new AliceWorkError({ reason: "providerUnavailable" }));
   const runs = yield* AliceRunStore;
   const outbox = yield* AliceOutbox;
   const actions = yield* AliceActionGate.AliceActionGate;
@@ -876,41 +908,104 @@ const make = Effect.gen(function* () {
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
+  const publishWorkChange = Effect.fn("AliceService.publishWorkChange")(function* (
+    { environmentId, ownerScope, conversationId }: AliceWork,
+    sequence: number,
+  ) {
+    yield* publishLiveEvent({
+      type: "workChanged",
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence,
+    });
+  });
+
   const publishWork = Effect.fn("AliceService.publishWork")(function* ({
     result,
     sequence,
     replayed,
   }: AliceStore.Committed<AliceDecideWorkResult>) {
-    if (!replayed) {
-      const { environmentId, ownerScope, conversationId } = result.work;
-      yield* publishLiveEvent({
-        type: "workChanged",
-        environmentId,
-        ownerScope,
-        conversationId,
-        sequence,
-      });
-    }
+    if (!replayed) yield* publishWorkChange(result.work, sequence);
     return result;
   });
 
-  const decideWork = Effect.fn("AliceService.decideWork")(
-    (caller: AliceStore.AliceCaller, input: AliceDecideWorkInput, approve: boolean) =>
+  const decideWork = Effect.fn("AliceService.decideWork")((
+    caller: AliceStore.AliceCaller,
+    input: AliceDecideWorkInput,
+    approve: boolean,
+  ) => {
+    const authorize = actions.authorizeClient(caller);
+    if (!approve && delegation)
+      return delegation.revoke(authorize, input).pipe(Effect.flatMap(publishWork));
+    return gate.withPermit(
       work
-        .decide(actions.authorizeClient(caller), input, approve)
-        .pipe(Effect.flatMap(publishWork)),
-    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
-  );
+        .decide(authorize, input, approve)
+        .pipe(Effect.flatMap(publishWork), Effect.uninterruptible),
+    );
+  });
 
   return AliceService.of({
     listWork: Effect.fn("AliceService.listWork")((caller, input) =>
-      work.list(actions.authorizeClient(caller), input),
+      (delegation ?? work).list(actions.authorizeClient(caller), input),
     ),
     approveWork: Effect.fn("AliceService.approveWork")((caller, input) =>
       decideWork(caller, input, true),
     ),
     revokeWork: Effect.fn("AliceService.revokeWork")((caller, input) =>
       decideWork(caller, input, false),
+    ),
+    startWork: Effect.fn("AliceService.startWork")(
+      (caller, input) =>
+        delegation
+          ?.start(actions.authorizeClient(caller), input, publishWorkChange)
+          .pipe(Effect.map(({ result }) => result)) ?? unavailable,
+    ),
+    cancelWork: Effect.fn("AliceService.cancelWork")(
+      (caller, input) =>
+        delegation
+          ?.cancel(actions.authorizeClient(caller), input)
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    startRunWork: Effect.fn("AliceService.startRunWork")(
+      (job, run, commandId, input) =>
+        delegation
+          ?.start(
+            authorizeNoteRun(job, run),
+            { ...input, conversationId: run.conversationId, commandId },
+            publishWorkChange,
+            run.id,
+          )
+          .pipe(Effect.map(({ result }) => result)) ?? unavailable,
+    ),
+    checkRunWork: Effect.fn("AliceService.checkRunWork")((job, run, workId) => {
+      const authorize = authorizeNoteRun(job, run);
+      if (workId === undefined) {
+        return (delegation ?? work).list(authorize, { conversationId: run.conversationId }).pipe(
+          Effect.map(({ works }) =>
+            works.slice(0, 8).map(({ delegation, ...proposal }) => {
+              if (!delegation) return proposal;
+              const { result: _result, ...state } = delegation;
+              return { ...proposal, delegation: { ...state, events: [] } };
+            }),
+          ),
+        );
+      }
+      const input = { conversationId: run.conversationId, workId };
+      return (
+        delegation?.check(authorize, input) ??
+        work.get(authorize, input).pipe(Effect.map(({ work }) => work))
+      ).pipe(Effect.map((work) => [work]));
+    }),
+    cancelRunWork: Effect.fn("AliceService.cancelRunWork")(
+      (job, run, commandId, input) =>
+        delegation
+          ?.cancel(authorizeNoteRun(job, run), {
+            ...input,
+            conversationId: run.conversationId,
+            commandId,
+          })
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
     ),
     proposeRunWork: Effect.fn("AliceService.proposeRunWork")(
       (job, run, commandId, input) =>

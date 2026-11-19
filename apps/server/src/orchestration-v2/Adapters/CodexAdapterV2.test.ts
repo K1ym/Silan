@@ -192,6 +192,35 @@ describe("CodexAdapterV2 runtime policy", () => {
       }),
   );
 
+  it.effect("keeps Alice Work write access at its cwd even with broader defaults", () =>
+    Effect.gen(function* () {
+      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "alice-work",
+        codexInput: [{ type: "text", text: "Write the output file." }],
+        isolatedWork: true,
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/work/attempt",
+          sandboxPolicy: { type: "dangerFullAccess" },
+        },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-luna" },
+        hasT3Mcp: true,
+        appContext: [{ key: "external-context", text: "private context" }],
+      });
+      assert.equal(params.cwd, "/work/attempt");
+      assert.equal(params.approvalPolicy, "never");
+      assert.deepEqual(params.sandboxPolicy, {
+        type: "workspaceWrite",
+        writableRoots: [],
+        networkAccess: false,
+        excludeSlashTmp: true,
+        excludeTmpdirEnvVar: true,
+      });
+      assert.isUndefined(params.additionalContext);
+    }),
+  );
+
   it.effect("derives concrete Codex turn policies from every T3 runtime mode", () =>
     Effect.gen(function* () {
       const build = (

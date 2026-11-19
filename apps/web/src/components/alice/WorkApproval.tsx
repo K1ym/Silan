@@ -1,16 +1,20 @@
+import { Link } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import type { AliceConversationId } from "@t3tools/contracts/alice/domain";
-import type { AliceWork } from "@t3tools/contracts/alice/work";
+import type { AliceWork, AliceWorkDelegation } from "@t3tools/contracts/alice/work";
 import { T, useGT } from "gt-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { useDeadlinePassed } from "../../hooks/useDeadline";
+import { useNowSecond } from "../../hooks/useNowSecond";
+import { formatDuration } from "../../session-logic";
 import { randomUUID } from "../../lib/utils";
 import { alice } from "../../state/alice";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
+import { workApprovalState } from "./WorkApproval.logic";
 
 export function WorkApprovals({
   environmentId,
@@ -56,49 +60,73 @@ function WorkApproval({
   const gt = useGT();
   const canApprove = useAtomValue(alice.approveWork.permissionAtom(environmentId));
   const canRevoke = useAtomValue(alice.revokeWork.permissionAtom(environmentId));
+  const canCancel = useAtomValue(alice.cancelWork.permissionAtom(environmentId));
   const approve = useAtomCommand(alice.approveWork, { reportFailure: false });
   const revoke = useAtomCommand(alice.revokeWork, { reportFailure: false });
+  const cancel = useAtomCommand(alice.cancelWork, { reportFailure: false });
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState(false);
-  const lastCommand = useRef<{ revision: number; approving: boolean; id: CommandId } | null>(null);
+  const lastCommand = useRef<{
+    revision: number;
+    action: "approve" | "revoke" | "cancel";
+    attempt?: number;
+    id: CommandId;
+  } | null>(null);
   const active = work.status === "proposed" || work.status === "approved";
   const expiresAt = Date.parse(work.expiresAt);
   const expired = useDeadlinePassed(active ? expiresAt : null);
-  const status = expired ? "expired" : work.status;
+  const delegation = work.delegation;
+  const { approval: status, label: current, running } = workApprovalState(work, expired);
   const label = {
     proposed: gt("Approval needed"),
     approved: gt("Approved"),
     revoked: gt("Revoked"),
     expired: gt("Expired"),
     completed: gt("Completed"),
-  }[status];
+    starting: gt("Starting work"),
+    running: gt("Work running"),
+    clarification: gt("Needs your input"),
+    failed: gt("Work failed"),
+    cancelled: gt("Work cancelled"),
+    executed: gt("Executed, awaiting verification"),
+  }[current];
   const scope = work.categories
     .map((category) => (category === "read" ? gt("Read files") : gt("Write files")))
     .join(" · ");
 
-  async function decide(approving: boolean) {
-    if (pending || expired || (approving ? !canApprove : !canRevoke)) return;
+  async function decide(action: "approve" | "revoke" | "cancel") {
+    if (
+      pending ||
+      (action !== "cancel" && expired) ||
+      !{ approve: canApprove, revoke: canRevoke, cancel: canCancel }[action]
+    )
+      return;
+    const attempt = action === "cancel" ? delegation?.attempt : undefined;
+    if (action === "cancel" && attempt === undefined) return;
     if (
       lastCommand.current?.revision !== work.revision ||
-      lastCommand.current.approving !== approving
+      lastCommand.current.action !== action ||
+      lastCommand.current.attempt !== attempt
     ) {
       lastCommand.current = {
         revision: work.revision,
-        approving,
+        action,
+        ...(attempt === undefined ? {} : { attempt }),
         id: CommandId.make(randomUUID()),
       };
     }
     setPending(true);
     setFailure(false);
-    const result = await (approving ? approve : revoke)({
-      environmentId,
-      input: {
-        conversationId: work.conversationId,
-        workId: work.id,
-        expectedRevision: work.revision,
-        commandId: lastCommand.current.id,
-      },
-    });
+    const input = {
+      conversationId: work.conversationId,
+      workId: work.id,
+      expectedRevision: work.revision,
+      commandId: lastCommand.current.id,
+    };
+    const result =
+      attempt === undefined
+        ? await (action === "approve" ? approve : revoke)({ environmentId, input })
+        : await cancel({ environmentId, input: { ...input, attempt } });
     setFailure(result._tag === "Failure");
     refresh();
     setPending(false);
@@ -145,31 +173,101 @@ function WorkApproval({
           </>
         ) : null}
       </dl>
+      {delegation ? (
+        <WorkExecution environmentId={environmentId} delegation={delegation} running={running} />
+      ) : null}
       {failure ? (
         <p role="alert">
-          <T>Could not update work approval.</T>
+          <T>Could not update work.</T>
         </p>
       ) : null}
       {(status === "proposed" && (canApprove || canRevoke)) ||
-      (status === "approved" && canRevoke) ? (
+      (status === "approved" && canRevoke) ||
+      (running && canCancel) ? (
         <div className="flex gap-2">
           {status === "proposed" && canApprove ? (
-            <Button size="sm" disabled={pending} onClick={() => void decide(true)}>
+            <Button size="sm" disabled={pending} onClick={() => void decide("approve")}>
               <T>Approve</T>
             </Button>
           ) : null}
-          {canRevoke ? (
+          {canRevoke && (status === "proposed" || status === "approved") ? (
             <Button
               size="sm"
               variant="outline"
               disabled={pending}
-              onClick={() => void decide(false)}
+              onClick={() => void decide("revoke")}
             >
               {status === "proposed" ? <T>Deny</T> : <T>Revoke</T>}
+            </Button>
+          ) : null}
+          {running && canCancel ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={pending}
+              onClick={() => void decide("cancel")}
+            >
+              <T>Cancel work</T>
             </Button>
           ) : null}
         </div>
       ) : null}
     </article>
+  );
+}
+
+function RunningTime({ start }: { start: number }) {
+  const now = useNowSecond();
+  return <>{formatDuration(now - start)}</>;
+}
+
+function WorkExecution({
+  environmentId,
+  delegation,
+  running,
+}: {
+  environmentId: EnvironmentId;
+  delegation: AliceWorkDelegation;
+  running: boolean;
+}) {
+  const start = Date.parse(delegation.startedAt ?? delegation.requestedAt);
+  const detail = delegation.events.at(-1)?.text;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
+        <span className="break-all">
+          {delegation.instanceId} · {delegation.actualModel ?? delegation.model}
+        </span>
+        {running ? (
+          <RunningTime start={start} />
+        ) : delegation.finishedAt ? (
+          formatDuration(Date.parse(delegation.finishedAt) - start)
+        ) : null}
+        {delegation.runId ? (
+          <Link
+            className="underline"
+            to="/$environmentId/$threadId"
+            params={{ environmentId, threadId: delegation.threadId }}
+          >
+            <T>Open delegated thread</T>
+          </Link>
+        ) : null}
+      </div>
+      {detail ? <p className="whitespace-pre-wrap wrap-anywhere">{detail}</p> : null}
+      {delegation.result?.files.length ? (
+        <ul className="list-inside list-disc text-xs">
+          {delegation.result.files.map(({ path }) => (
+            <li key={path} className="wrap-anywhere">
+              {path}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {delegation.result?.filesTruncated ? (
+        <p className="text-xs">
+          <T>Some result files are omitted.</T>
+        </p>
+      ) : null}
+    </div>
   );
 }

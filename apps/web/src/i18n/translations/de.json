@@ -314,8 +314,17 @@
   "2881e9280d07dd53": "Sandbox-Ordner",
   "082d0a09f19ab761": "Alice-Arbeitsordner im T3-Home-Verzeichnis",
   "c8083122098942b3": "Schreibgeschützte Eingaben",
-  "d0da48488114e692": "Die Arbeitsgenehmigung konnte nicht aktualisiert werden.",
   "f1e5c1be1ac92361": "Genehmigen",
   "7c5eb60743d53f71": "Ablehnen",
-  "224e9839195b63b2": "Widerrufen"
+  "224e9839195b63b2": "Widerrufen",
+  "78260e99a9b53b79": "Auftrag startet",
+  "4d928a13bac01509": "Auftrag läuft",
+  "b67d6bd5c4e311b7": "Ihre Eingabe ist erforderlich",
+  "5be118fa0260c313": "Auftrag fehlgeschlagen",
+  "191e7405d2c199e3": "Auftrag abgebrochen",
+  "7fc8da7301831414": "Der Auftrag konnte nicht aktualisiert werden.",
+  "394d68d6f43685d6": "Auftrag abbrechen",
+  "f0c6215a5b5d5cb3": "Delegierten Thread öffnen",
+  "eb847c239d803c4d": "Einige Ergebnisdateien werden nicht angezeigt.",
+  "f5ffe992c79b29bb": "Ausgeführt – Prüfung ausstehend"
 }
