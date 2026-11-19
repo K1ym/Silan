@@ -511,9 +511,9 @@ const make = Effect.gen(function* () {
     A extends Pick<AliceMutateMemoryResult, "receipt">,
   >(
     type: "understandingChanged" | "memoryChanged" | "matterChanged",
-    { result, replayed, sequence }: { result: A; replayed: boolean; sequence: number },
+    { result, sequence }: AliceStore.Committed<A>,
   ) {
-    if (!replayed) {
+    if (sequence > 0) {
       yield* publishLiveEvent({
         type,
         environmentId: result.receipt.environmentId,
@@ -525,13 +525,7 @@ const make = Effect.gen(function* () {
   });
 
   const commitRunContextChange = Effect.fn("AliceService.commitRunContextChange")(
-    <
-      C extends {
-        readonly result: Pick<AliceMutateMemoryResult, "scopeContextEpoch">;
-        readonly replayed: boolean;
-      },
-      E,
-    >(
+    <C extends AliceStore.Committed<Pick<AliceMutateMemoryResult, "scopeContextEpoch">>, E>(
       job: AliceJob,
       run: AliceActionGate.AliceRunAuthority & { readonly id: AliceJob["runId"] },
       mutate: (
@@ -547,14 +541,14 @@ const make = Effect.gen(function* () {
             );
             const epoch = committed.result.scopeContextEpoch;
             if (
-              !committed.replayed &&
+              committed.sequence > 0 &&
               epoch !== run.epoch &&
               !(yield* runs.advanceContextEpoch(run, job.lease, epoch))
             ) {
               return yield* new AliceAccessDeniedError({});
             }
             if (
-              !committed.replayed &&
+              committed.sequence > 0 &&
               !(yield* runs.recordActivity(run.id, job.lease, activity(committed.result)))
             ) {
               return yield* new AliceAccessDeniedError({});
@@ -563,7 +557,9 @@ const make = Effect.gen(function* () {
           }),
         )
         .pipe(
-          Effect.tap(({ replayed }) => (replayed ? Effect.void : runs.publish(run.conversationId))),
+          Effect.tap(({ sequence }) =>
+            sequence > 0 ? runs.publish(run.conversationId) : Effect.void,
+          ),
         ),
   );
 

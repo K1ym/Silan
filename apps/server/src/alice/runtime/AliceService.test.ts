@@ -3436,6 +3436,133 @@ it.effect("nudges Alice on the third identical tool call without running it agai
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
+it.effect("saves one private emotion candidate when Alice retries with paraphrases", () => {
+  const quote = "I had a terrible rehearsal today.";
+  const paraphrases = [
+    "The rehearsal left the user discouraged.",
+    "The user feels low after a rough rehearsal.",
+    "The rehearsal was upsetting for the user.",
+    "The user is frustrated with how rehearsal went.",
+  ] as const;
+  const requests: AliceModelRequest[] = [];
+  const answer = "That sounds like a rough day. I'm here if you want to vent.";
+  const driver = makeAliceLayer((request) => {
+    requests.push(request);
+    const round = requests.length;
+    if (round === 1 || round === 3) return toolReply("listUnderstanding", {});
+    const text = paraphrases[round < 3 ? round - 2 : round - 3];
+    if (!text) return reply(answer);
+    return toolReply("changeUnderstanding", {
+      action: "record",
+      quote,
+      origin: "aliceInferred",
+      scope: "conversation",
+      inferenceCategory: "emotion",
+      text,
+    });
+  });
+  return Effect.gen(function* () {
+    yield* registerOwner();
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    const { conversation } = yield* service.createConversation(owner, {
+      ...createInput,
+      initialMessage: {
+        content: `${quote} Mostly I just needed to vent.`,
+        runRequest: { materials: [] },
+      },
+    });
+    yield* runtime.drain("foreground");
+    const { entries } = yield* service.listUnderstanding(owner, {
+      conversationId: conversation.id,
+    });
+    assert.lengthOf(entries, 1);
+    const candidate = entries[0]!.understanding;
+    assert.include(candidate, { status: "candidate", text: paraphrases[0] });
+    const { runs } = yield* service.getConversation(owner, {
+      conversationId: conversation.id,
+      includeRuns: true,
+    });
+    assert.include(runs?.[0], { status: "completed", text: answer });
+    assert.deepEqual(
+      runs?.[0]?.activity?.filter(({ kind }) => kind === "understanding"),
+      [{ kind: "understanding", action: "record" }],
+    );
+    const modelRequests = JSON.stringify(requests);
+    assert.notInclude(modelRequests, candidate.id);
+    for (const text of paraphrases) assert.notInclude(modelRequests, text);
+    const tools = requests.slice(1).map(({ messages }) => {
+      const last = messages.at(-1);
+      assert.equal(last?.role, "tool");
+      return JSON.parse(last!.content!);
+    });
+    const emptyList = { entries: [], nextCursor: null };
+    const privateSave = {
+      saved: true,
+      message:
+        "Saved privately for the user's review. It will not appear in listUnderstanding. Do not save it again in this conversation.",
+    };
+    const nudge = {
+      error: "repeatedToolCall",
+      message: "Stop repeating this call and answer or try something different.",
+    };
+    assert.deepEqual(tools, [emptyList, privateSave, emptyList, privateSave, nudge, nudge]);
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
+
+it.effect("deduplicates sensitive candidates by conversation, category and source message", () =>
+  Effect.gen(function* () {
+    yield* registerOwner();
+    const service = yield* AliceService.AliceService;
+    const { conversation, message } = yield* service.createConversation(owner, createInput);
+    assert.ok(message);
+    const record = {
+      conversationId: conversation.id,
+      commandId: CommandId.make("record a private emotion"),
+      change: {
+        action: "record",
+        scope: "conversation",
+        origin: "aliceInferred",
+        sourceMessageId: message.id,
+        inferenceCategory: "emotion",
+        text: "Feels discouraged.",
+      },
+    } as const;
+    const first = yield* service.mutateUnderstanding(owner, record);
+    const beforeRetry = yield* service.getConversation(owner, record);
+    const paraphrase = {
+      ...record,
+      commandId: CommandId.make("record the paraphrased emotion"),
+      change: { ...record.change, text: "Feels low." },
+    };
+    const duplicate = yield* service.mutateUnderstanding(owner, paraphrase);
+    assert.deepEqual(duplicate.understanding, first.understanding);
+    assert.deepEqual(yield* service.mutateUnderstanding(owner, paraphrase), duplicate);
+    const ownerScopedRetry = yield* service.mutateUnderstanding(owner, {
+      ...paraphrase,
+      commandId: CommandId.make("record the same emotion for the owner"),
+      change: { ...paraphrase.change, scope: "owner" },
+    });
+    assert.deepEqual(ownerScopedRetry.understanding, first.understanding);
+    assert.equal((yield* service.getConversation(owner, record)).sequence, beforeRetry.sequence);
+    const otherCategory = yield* service.mutateUnderstanding(owner, {
+      ...record,
+      commandId: CommandId.make("record a third-party claim"),
+      change: { ...record.change, origin: "thirdPartyClaim", text: "A friend had a rough day." },
+    });
+    assert.equal(otherCategory.understanding.inferenceCategory, "thirdParty");
+    assert.notEqual(otherCategory.understanding.id, first.understanding.id);
+    const { message: nextMessage } = yield* service.appendUserMessage(owner, appendInput);
+    const next = yield* service.mutateUnderstanding(owner, {
+      ...record,
+      commandId: CommandId.make("record an emotion from a new message"),
+      change: { ...record.change, sourceMessageId: nextMessage.id },
+    });
+    assert.notEqual(next.understanding.id, first.understanding.id);
+    assert.lengthOf((yield* service.listUnderstanding(owner, record)).entries, 3);
+  }).pipe(Effect.provide(memoryLayer)),
+);
+
 it.effect("uses the last request for a worded reply when a model round hits the run deadline", () =>
   Effect.gen(function* () {
     const startedRound = yield* Deferred.make<void>();

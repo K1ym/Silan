@@ -302,10 +302,10 @@ export class AliceStore extends Context.Service<
       mutate: (
         owner: AliceOwner,
         now: string,
-        sequence: number,
+        eventSequence: Effect.Effect<number, SqlError.SqlError>,
       ) => Effect.Effect<
-        Omit<AliceMutateUnderstandingResult, "receipt">,
-        AliceUnderstandingError | AliceReadError
+        Omit<AliceMutateUnderstandingResult, "receipt"> & { readonly unchanged?: true },
+        AliceUnderstandingError | AliceReadError | SqlError.SqlError
       >,
     ) => Effect.Effect<
       Committed<AliceMutateUnderstandingResult>,
@@ -742,9 +742,9 @@ const make = Effect.gen(function* () {
     prepareMutation: Effect.Effect<P, PE> | undefined,
     mutate: (
       now: string,
-      sequence: number,
+      eventSequence: Effect.Effect<number, SqlError.SqlError>,
       prepared: Effect.Effect<P | undefined, PE>,
-    ) => Effect.Effect<Omit<A, "receipt">, E>,
+    ) => Effect.Effect<Omit<A, "receipt"> & { readonly unchanged?: true }, E>,
   ) {
     const payload = yield* encodeFingerprint(fingerprint).pipe(Effect.orDie);
     const payloadDigest = yield* digest.digestHex(Digest.sha256, encoder.encode(payload));
@@ -782,10 +782,17 @@ const make = Effect.gen(function* () {
         const replay = yield* readReceipt;
         if (replay) return replay;
         const now = DateTime.formatIso(yield* DateTime.now);
-        const sequence = operation === "stopRun" ? 0 : yield* nextScopeEventSequence(owner, now);
-        const result = yield* mutate(now, sequence, prepared);
+        let reservedSequence = operation === "stopRun" ? 0 : undefined;
+        const eventSequence = Effect.gen(function* () {
+          return (reservedSequence ??= yield* nextScopeEventSequence(owner, now));
+        });
+        // Notes can be written before a conversation creates the scope state.
+        if (operation !== "mutateUnderstanding") yield* eventSequence;
+        const result = yield* mutate(now, eventSequence, prepared);
+        const { unchanged, ...data } = result;
+        const sequence = unchanged ? 0 : yield* eventSequence;
         const committed = {
-          ...result,
+          ...data,
           receipt: {
             commandId,
             environmentId: owner.environmentId,
@@ -886,10 +893,10 @@ const make = Effect.gen(function* () {
       mutate: (
         owner: AliceOwner,
         now: string,
-        sequence: number,
+        eventSequence: Effect.Effect<number, SqlError.SqlError>,
       ) => Effect.Effect<
-        Omit<AliceMutateUnderstandingResult, "receipt">,
-        AliceUnderstandingError | AliceReadError
+        Omit<AliceMutateUnderstandingResult, "receipt"> & { readonly unchanged?: true },
+        AliceUnderstandingError | AliceReadError | SqlError.SqlError
       >,
     ) {
       const owner = yield* authorize;
@@ -923,7 +930,7 @@ const make = Effect.gen(function* () {
         Schema.fromJsonString(AliceMutateUnderstandingResult),
         (result) => result.understanding.revision,
         undefined,
-        (now, sequence) => mutate(owner, now, sequence),
+        (now, eventSequence) => mutate(owner, now, eventSequence),
       );
     },
     Effect.catchTags({ SqlError: Effect.die }),
@@ -1033,8 +1040,9 @@ const make = Effect.gen(function* () {
         createReceiptJson,
         (result) => result.conversation.revision,
         prepare(owner, undefined, input.initialMessage, prepareRun),
-        (now, sequence, prepared) =>
+        (now, eventSequence, prepared) =>
           Effect.gen(function* () {
+            const sequence = yield* eventSequence;
             const conversation: AliceConversation = {
               id: input.conversationId ?? AliceConversationId.make(yield* random.uuidV4()),
               environmentId: owner.environmentId,
@@ -1112,8 +1120,9 @@ const make = Effect.gen(function* () {
         appendReceiptJson,
         (result) => result.conversation.revision,
         userMessage ? prepare(owner, input.conversationId, userMessage, prepareRun) : undefined,
-        (now, sequence, prepared) =>
+        (now, eventSequence, prepared) =>
           Effect.gen(function* () {
+            const sequence = yield* eventSequence;
             const current = yield* readConversation(owner, input.conversationId);
             if (current.revision !== input.expectedRevision) {
               return yield* new AliceRevisionConflictError({

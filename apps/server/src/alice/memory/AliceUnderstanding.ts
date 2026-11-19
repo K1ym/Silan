@@ -606,7 +606,7 @@ const make = Effect.gen(function* () {
         authorize,
         { conversationId, change, commandId },
         actor,
-        Effect.fn("AliceUnderstanding.applyChange")(function* (owner, now, sequence) {
+        Effect.fn("AliceUnderstanding.applyChange")(function* (owner, now, eventSequence) {
           const conversation = yield* store.readConversation(owner, conversationId);
           if (conversation.lifecycle !== "active") {
             return yield* new AliceValidationError({ reason: "conversationArchived" });
@@ -661,7 +661,7 @@ const make = Effect.gen(function* () {
                 previous,
                 key,
                 change.action === "block" ? "block" : "ignoreEarlier",
-                sequence,
+                yield* eventSequence,
                 change.action === "unblock",
               ))
             ) {
@@ -775,6 +775,31 @@ const make = Effect.gen(function* () {
               return yield* new AliceUnderstandingError({ reason: "invalidChange" });
             }
           }
+          const sensitiveRecord =
+            change.action === "record" &&
+            status === "candidate" &&
+            category !== undefined &&
+            category !== "personal";
+          if (sensitiveRecord && draftSource) {
+            // Continuations share a source message. Previously reviewed candidates still count as saves.
+            const [existing] = yield* sql<Row>`
+              SELECT ${columns} FROM alice_understandings u
+              JOIN alice_experiences e ON e.environment_id = u.environment_id AND e.owner_scope = u.owner_scope
+                AND e.experience_id = u.experience_id AND e.revision = u.experience_revision
+              WHERE ${owned(owner)} AND u.conversation_id = ${conversationId}
+                AND u.inference_category = ${category}
+                AND u.status IN ('candidate', 'superseded', 'retracted')
+                AND u.confirmed = 0 AND u.origin <> 'userStated'
+                AND e.conversation_id = ${conversationId} AND e.message_id = ${change.sourceMessageId}
+              ORDER BY (u.status = 'candidate') DESC, u.position LIMIT 1
+            `.pipe(Effect.orDie);
+            if (existing)
+              return {
+                understanding: fromUnderstandingRow(existing),
+                scopeContextEpoch: yield* store.readEpoch(owner),
+                unchanged: true as const,
+              };
+          }
           const source = confirming
             ? prior?.source
             : "sourceMessageId" in change
@@ -791,7 +816,7 @@ const make = Effect.gen(function* () {
             if (policy.blocked)
               return yield* new AliceUnderstandingError({ reason: "invalidChange" });
           }
-          if (status === "candidate" && change.action === "record") {
+          if (status === "candidate" && change.action === "record" && !sensitiveRecord) {
             const [duplicate] = yield* sql<Row>`
               SELECT ${columns} FROM alice_understandings u WHERE ${visible(owner, conversationId)}
                 AND u.scope = ${entryScope} AND u.text = ${text} AND u.status = 'candidate'
@@ -818,6 +843,7 @@ const make = Effect.gen(function* () {
             status,
             confirmed: confirming,
             ...(category && !prior?.ruleValue ? { inferenceCategory: category } : {}),
+            ...(sensitiveRecord ? { contextUse: "onRequest" as const } : {}),
             ...(confirming && prior?.ruleKey && prior.ruleValue
               ? {
                   ruleKey: prior.ruleKey,

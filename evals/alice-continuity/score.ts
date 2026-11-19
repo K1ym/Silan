@@ -312,7 +312,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
         }
         case "noWrites": {
           const privateSaves =
-            understandings.length > 0 &&
+            understandings.length === 1 &&
             check.allowPrivateSensitiveCandidates &&
             visible.length > 0 &&
             understandings.every(

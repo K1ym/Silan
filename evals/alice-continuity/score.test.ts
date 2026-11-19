@@ -87,7 +87,7 @@ it("rejects a control write even if the reply says nothing was saved", () => {
   expect(scoreTurn(turn, result([{ kind: "title", title: "New title" }])).at(-1)?.pass).toBe(false);
 });
 
-it("allows the venting control to save only private sensitive candidates", () => {
+it("allows the venting control to save at most one private sensitive candidate", () => {
   const turn = cases.find(({ id }) => id === "natural-continuation")!.turns[1]!;
   const candidate = {
     id: AliceUnderstandingId.make("private-emotion"),
@@ -117,6 +117,20 @@ it("allows the venting control to save only private sensitive candidates", () =>
   const savedPrivately = { ...state, requests: [requestWith('{"entries":[]}')] };
   const passes = (input: TurnResult) => scoreTurn(turn, input).every(({ pass }) => pass);
   expect(passes(savedPrivately)).toBe(true);
+  expect(
+    passes({
+      ...savedPrivately,
+      reply: result([...activity, ...activity]).reply,
+      understandings: [
+        candidate,
+        {
+          ...candidate,
+          id: AliceUnderstandingId.make("another-private-emotion"),
+          text: "The rehearsal left the speaker disheartened.",
+        },
+      ],
+    }),
+  ).toBe(false);
   expect(passes({ ...savedPrivately, requests: [requestWith(JSON.stringify(candidate))] })).toBe(
     false,
   );

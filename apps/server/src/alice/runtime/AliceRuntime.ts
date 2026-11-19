@@ -53,7 +53,7 @@ import { AliceNotes } from "../workspace/AliceNotes.ts";
 import { AliceModelDriver, type AliceModelBinding } from "../model/AliceModelDriver.ts";
 import * as AliceRunControl from "./AliceRunControl.ts";
 import * as AliceService from "./AliceService.ts";
-import { ALICE_TOOLS, executeAliceTool, materialMetadata } from "./AliceTools.ts";
+import { ALICE_TOOLS, executeAliceTool, materialMetadata, writeCallTarget } from "./AliceTools.ts";
 
 const MAX_TOOL_ROUNDS = 64;
 const MAX_ROUND_CALLS = 4;
@@ -457,14 +457,20 @@ const make = Effect.gen(function* () {
       const responses: AliceModelMessage[] = [];
       for (const call of result.calls) {
         let nextEpoch = run.epoch;
-        const fingerprint = stableStringify([call.toolName, call.arguments]);
-        const count = (callCounts.get(fingerprint) ?? 0) + 1;
-        callCounts.set(fingerprint, count);
+        const fingerprints = [stableStringify([call.toolName, call.arguments])];
+        const target = writeCallTarget(call);
+        if (target) fingerprints.push(stableStringify(["write", call.toolName, target]));
+        let repeated = false;
+        for (const fingerprint of fingerprints) {
+          const count = (callCounts.get(fingerprint) ?? 0) + 1;
+          callCounts.set(fingerprint, count);
+          repeated ||= count >= 3;
+        }
         const commandId = CommandId.make(
           `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
         );
         const { response, activity, redactCall } = yield* executeAliceTool(call, {
-          repeated: count >= 3,
+          repeated,
           proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),

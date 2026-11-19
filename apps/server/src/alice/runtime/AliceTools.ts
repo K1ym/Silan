@@ -728,6 +728,41 @@ export function materialMetadata({ materialId, name, revision, digest, text }: A
   return { materialId, name, revision, digest, sizeBytes: bytes(text) };
 }
 
+export function writeCallTarget({ toolName, arguments: args }: AliceModelToolCall) {
+  switch (toolName) {
+    case "changeUnderstanding":
+      if (args.action === "record") {
+        if (args.origin === "userStated")
+          return [args.action, args.origin, args.scope, args.matterId];
+        const category = args.origin === "thirdPartyClaim" ? "thirdParty" : args.inferenceCategory;
+        return [args.action, category ?? "personal"];
+      }
+      if (args.action === "revise") return [args.action, args.understandingId, args.scope];
+      return [args.action, args.understandingId];
+    case "changeMemory":
+      return [args.action, args.action === "record" ? args.kind : args.memoryId];
+    case "changeMatter":
+      return [args.action, args.action === "create" ? args.title : args.matterId];
+    case "setConversationTitle":
+      return [];
+    case "proposeWorkingRule":
+      return [args.ruleKey];
+    case "createNote":
+      return [args.title];
+    case "appendToNote":
+      return [args.objectId];
+    case "proposeWork":
+      return [args.matterId, args.title];
+    case "startWork":
+      return [args.workId];
+    case "cancelWork":
+    case "verifyWork":
+      return [args.workId, args.attempt];
+    case "recordJudgement":
+      return [args.workId, args.attempt, args.criterion];
+  }
+}
+
 export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
   actions: {
@@ -1042,10 +1077,23 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
         privateUnderstanding,
       );
     }
-    const { id, revision, status } = result.success.understanding;
-    return status === "candidate"
-      ? respond({ saved: true }, undefined, true)
-      : respond({ id, revision, status });
+    const { id, revision, status, inferenceCategory } = result.success.understanding;
+    if (status === "candidate" || (privateUnderstanding && args.action === "record")) {
+      return respond(
+        {
+          saved: true,
+          ...(inferenceCategory && inferenceCategory !== "personal"
+            ? {
+                message:
+                  "Saved privately for the user's review. It will not appear in listUnderstanding. Do not save it again in this conversation.",
+              }
+            : {}),
+        },
+        undefined,
+        true,
+      );
+    }
+    return respond({ id, revision, status });
   }
   if (call.toolName === "listMatters") {
     const decoded = decodeListMatters(call.arguments);
