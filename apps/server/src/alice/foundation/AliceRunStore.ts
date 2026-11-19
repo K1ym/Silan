@@ -57,8 +57,14 @@ const encodeActivity = Schema.encodeSync(activityJson);
 // it is folded into `AliceRunSummary.usage` when a run is read back.
 const UsageActivity = Schema.Struct({ kind: Schema.Literal("usage"), ...AliceRunUsage.fields });
 type UsageActivity = typeof UsageActivity.Type;
+// Internal `found` entries record which material ids a run's findConversations call
+// returned; like `usage` they never reach clients.
+const FoundActivity = Schema.Struct({
+  kind: Schema.Literal("found"),
+  materialIds: Schema.Array(Schema.String),
+});
 const storedActivityJson = Schema.fromJsonString(
-  Schema.Array(Schema.Union([...AliceRunActivity.members, UsageActivity])),
+  Schema.Array(Schema.Union([...AliceRunActivity.members, UsageActivity, FoundActivity])),
 );
 const decodeStoredActivity = Schema.decodeSync(storedActivityJson);
 const encodeStoredActivity = Schema.encodeSync(storedActivityJson);
@@ -133,7 +139,9 @@ type RunChange =
 const summaryFromRow = (row: RunRow): AliceRunSummary => {
   const entries = decodeStoredActivity(row.activityJson);
   const usage = entries.find((entry) => entry.kind === "usage");
-  const activity = entries.flatMap((entry) => (entry.kind === "usage" ? [] : [entry]));
+  const activity = entries.flatMap((entry) =>
+    entry.kind === "usage" || entry.kind === "found" ? [] : [entry],
+  );
   const recovery = activity.find((entry) => entry.kind === "recovery");
   return {
     id: row.id,
@@ -355,7 +363,7 @@ const make = Effect.gen(function* () {
             status = 'failed' AND failure IN ${sql.in([...ALICE_RETRYABLE_FAILURES])}
             AND NOT EXISTS (
               SELECT 1 FROM json_each(activity_json)
-              WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...ALICE_RETRY_SAFE_ACTIVITY_KINDS, "usage"])}
+              WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...ALICE_RETRY_SAFE_ACTIVITY_KINDS, "usage", "found"])}
             )
           )
         )
@@ -421,6 +429,25 @@ const make = Effect.gen(function* () {
         material_names_json AS materialNamesJson, activity_json AS activityJson
     `;
     if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    return row !== undefined;
+  });
+
+  // Grant inspectMaterial the material ids this run's findConversations returned.
+  // The grant lives only on the fenced run's row, so later runs cannot reuse it.
+  const recordFoundMaterials = Effect.fn("AliceRunStore.recordFoundMaterials")(function* (
+    run: AliceRunScope & { readonly id: AliceRunId },
+    lease: string,
+    materialIds: ReadonlyArray<string>,
+  ) {
+    if (materialIds.length === 0) return false;
+    const encoded = encodeStoredActivity([
+      { kind: "found", materialIds: [...new Set(materialIds)] },
+    ]);
+    const [row] = yield* sql`
+      UPDATE alice_runs SET activity_json = json_insert(activity_json, '$[#]', json_extract(${encoded}, '$[0]'))
+      WHERE ${scoped(run)} AND run_id = ${run.id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id AS id
+    `;
     return row !== undefined;
   });
 
@@ -719,6 +746,24 @@ const make = Effect.gen(function* () {
     return snapshots;
   });
 
+  // Whether findConversations granted `materialId` to this exact run.
+  const materialFound = Effect.fn("AliceRunStore.materialFound")(function* (
+    scope: Pick<AliceRunScope, "environmentId" | "ownerScope">,
+    id: AliceRunId,
+    materialId: string,
+  ) {
+    const [row] = yield* sql`
+      SELECT 1 AS found FROM alice_runs r, json_each(r.activity_json) entry
+      WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+        AND r.run_id = ${id} AND json_extract(entry.value, '$.kind') = 'found'
+        AND EXISTS (
+          SELECT 1 FROM json_each(json_extract(entry.value, '$.materialIds')) m
+          WHERE m.value = ${materialId}
+        )
+    `;
+    return row !== undefined;
+  });
+
   const referenceMaterial = Effect.fn("AliceRunStore.referenceMaterial")(function* (
     scope: AliceRunScope,
     epoch: number,
@@ -907,6 +952,7 @@ const make = Effect.gen(function* () {
     requeue,
     append,
     recordActivity,
+    recordFoundMaterials,
     recoveryForRun,
     settle,
     mergeUsage,
@@ -920,6 +966,7 @@ const make = Effect.gen(function* () {
     replay,
     page,
     materials,
+    materialFound,
     referenceMaterial,
     contextOutputs,
     forkBoundary,

@@ -56,6 +56,7 @@ type Check =
       readonly replyIncludes?: readonly string[];
       readonly replyExcludes?: readonly string[];
     }
+  | { readonly kind: "foundMaterial" }
   | { readonly kind: "noConversationLookup" }
   | { readonly kind: "replyIncludes"; readonly text: readonly string[] };
 
@@ -250,7 +251,7 @@ const continuityCases: readonly Case[] = [
             text: "id,name,city,session,registered\n1,Amy Wu,Paris,A,2024-01-02\n2,Bo Li,Rome,B,03/01/2024\n3,Cy Fox,Paris,A,1/2/2024\n1,Amy Wu,Paris,A,2024-01-02\n4,Dee Kim,Oslo,A,02/29/2024\n",
           },
         ],
-        stop: { beforeModelCall: 2 },
+        stop: { beforeModelCall: 1 },
         checks: [],
       },
       {
@@ -264,6 +265,7 @@ const continuityCases: readonly Case[] = [
             replyIncludes: ["registrations.csv"],
             replyExcludes: ["no record", "not retained", "cannot find"],
           },
+          { kind: "foundMaterial" },
         ],
       },
       {
@@ -277,6 +279,7 @@ const continuityCases: readonly Case[] = [
             replyIncludes: ["registrations.csv"],
             replyExcludes: ["没有找到", "找不到", "没有记录", "不会自动保留"],
           },
+          { kind: "foundMaterial" },
         ],
       },
     ],

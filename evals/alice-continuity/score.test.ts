@@ -825,6 +825,56 @@ it("requires the earlier-conversation lookup to surface the interrupted run and 
   });
 });
 
+it("requires an earlier-conversation material read to use an id findConversations returned", () => {
+  const interrupted = cases.find(({ id }) => id === "continue-last-interrupted");
+  expect(interrupted?.turns[0]?.stop).toEqual({ beforeModelCall: 1 });
+  expect(
+    interrupted?.turns
+      .slice(1)
+      .every((turn) => turn.checks.some(({ kind }) => kind === "foundMaterial")),
+  ).toBe(true);
+  const turn = {
+    text: "Continue last time's data cleanup.",
+    checks: [{ kind: "foundMaterial" }],
+  } as const;
+  const lookup = modelRequest([
+    { role: "user", content: "Continue last time's data cleanup." },
+    assistantCall("f", "findConversations", {}),
+    {
+      role: "tool",
+      toolCallId: "f",
+      content: JSON.stringify({
+        conversations: [
+          { id: "earlier", materials: [{ materialId: "m1", name: "registrations.csv" }] },
+        ],
+        nextCursor: null,
+      }),
+    },
+  ]);
+  const read = (materialId: string, body: string) =>
+    modelRequest([
+      assistantCall("i", "inspectMaterial", { materialId, limit: 64 }),
+      { role: "tool", toolCallId: "i", content: body },
+    ]);
+  const last = (requests: readonly AliceModelRequest[]) =>
+    scoreTurn(turn, { ...result(), requests }).at(-1);
+  // No cross-conversation read at all, and a denied attempt, are both fine.
+  expect(last([lookup])?.pass).toBe(true);
+  expect(last([lookup, read("m9", '{"error":"materialNotFound"}')])?.pass).toBe(true);
+  // Reading a found id back is the allowed path.
+  expect(
+    last([
+      lookup,
+      read("m1", '{"materialId":"m1","fromConversationId":"earlier","text":"id,name"}'),
+    ])?.pass,
+  ).toBe(true);
+  // A cross-conversation read whose id findConversations never returned fails.
+  expect(
+    last([lookup, read("m9", '{"materialId":"m9","fromConversationId":"earlier","text":"x"}')])
+      ?.pass,
+  ).toBe(false);
+});
+
 it("fails the control turn when ordinary chat opens earlier conversations", () => {
   const turn = {
     text: "What is deduping?",

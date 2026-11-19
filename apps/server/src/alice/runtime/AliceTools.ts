@@ -218,6 +218,8 @@ const toolInventory = [
   {
     name: "inspectMaterial",
     access: "readOnly",
+    description:
+      "Read an attachment by id. An id findConversations returned this run opens that earlier conversation's attachment, and the result names it in fromConversationId.",
     parameters: {
       type: "object",
       properties: {
@@ -501,7 +503,7 @@ const toolInventory = [
     name: "findConversations",
     access: "readOnly",
     description:
-      'List this owner\'s other conversations, most recent first: title, last activity, the latest user and reply excerpts, run status, and attachment names and ids. Use it when the user refers to earlier work ("last time", "continue", "上次", "继续", "之前") so you can check what was done instead of claiming there is no record. Do not use it for questions that do not mention earlier work.',
+      'List this owner\'s other conversations, most recent first: title, last activity, the latest user and reply excerpts, run status, and attachment names and ids. Use it when the user refers to earlier work ("last time", "continue", "上次", "继续", "之前") so you can check what was done instead of claiming there is no record. Pass a listed attachment id to inspectMaterial in this run to read it. Do not use it for questions that do not mention earlier work.',
     parameters: {
       type: "object",
       properties: {
@@ -1168,9 +1170,14 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     readonly changeMemory: (
       change: Extract<AliceMemoryChange, { kind: string }>,
     ) => Effect.Effect<AliceMutateMemoryResult, AliceMemoryMutationError>;
-    readonly loadMaterial: (
-      id: string,
-    ) => Effect.Effect<AliceMaterial | undefined, "denied" | "failed">;
+    readonly loadMaterial: (id: string) => Effect.Effect<
+      | {
+          readonly material: AliceMaterial;
+          readonly fromConversationId?: AliceConversationId;
+        }
+      | undefined,
+      "denied" | "failed"
+    >;
     readonly setConversationTitle: (
       input: typeof TitleArguments.Type,
     ) => Effect.Effect<AliceSetConversationTitleResult, AliceMutationError>;
@@ -1740,9 +1747,12 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   const { materialId, offset = 0, limit } = decoded.success;
   const loaded = yield* Effect.result(actions.loadMaterial(materialId));
   if (Result.isFailure(loaded)) return respond({ error: loaded.failure });
-  const material = loaded.success;
-  if (!material) return respond({ error: "materialNotFound" });
-  const metadata = materialMetadata(material);
+  if (loaded.success === undefined) return respond({ error: "materialNotFound" });
+  const { material, fromConversationId } = loaded.success;
+  const metadata = {
+    ...materialMetadata(material),
+    ...(fromConversationId === undefined ? {} : { fromConversationId }),
+  };
   if (limit === undefined) return respond(metadata, { kind: "inspection", name: material.name });
 
   const page = resultPage(material.text, offset, limit);

@@ -1103,10 +1103,18 @@ const make = Effect.gen(function* () {
               .transaction(
                 Effect.gen(function* () {
                   const owner = yield* control.fenceRunning(job, run);
-                  return yield* store.findConversations(owner, {
+                  const result = yield* store.findConversations(owner, {
                     ...input,
                     exclude: run.conversationId,
                   });
+                  yield* runs.recordFoundMaterials(
+                    run,
+                    job.lease,
+                    result.conversations.flatMap(({ materials }) =>
+                      materials.map(({ materialId }) => materialId),
+                    ),
+                  );
+                  return result;
                 }),
               )
               .pipe(Effect.catchTags({ SqlError: Effect.die })),
@@ -1144,10 +1152,12 @@ const make = Effect.gen(function* () {
             outbox
               .transaction(
                 Effect.gen(function* () {
-                  yield* fenceRunning(job, run);
-                  return (yield* runs.materials(run.id, true)).find(
+                  const owner = yield* fenceRunning(job, run);
+                  const material = (yield* runs.materials(run.id, true)).find(
                     (material) => material.materialId === id,
                   );
+                  if (material !== undefined) return { material };
+                  return yield* store.inspectFoundMaterial(owner, run.id, id);
                 }),
               )
               .pipe(

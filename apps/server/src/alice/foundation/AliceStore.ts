@@ -450,6 +450,17 @@ export class AliceStore extends Context.Service<
       owner: AliceOwner,
       input: AliceFindConversationsInput,
     ) => Effect.Effect<AliceFindConversationsResult>;
+    readonly inspectFoundMaterial: (
+      owner: AliceOwner,
+      runId: AliceRunId,
+      materialId: string,
+    ) => Effect.Effect<
+      | {
+          readonly material: AliceMaterial;
+          readonly fromConversationId: AliceConversationId;
+        }
+      | undefined
+    >;
     readonly readScopeStreamPosition: (caller: AliceCaller) => Effect.Effect<
       {
         readonly environmentId: EnvironmentId;
@@ -1748,6 +1759,45 @@ const make = Effect.gen(function* () {
     (effect) => sql.withTransaction(effect).pipe(Effect.orDie),
   );
 
+  // Read an earlier conversation's attachment for inspectMaterial. The id must have
+  // been returned to this run by findConversations (AliceRunStore.materialFound), and
+  // the carrying message and its conversation must still be active — the same gate
+  // findConversations itself applies.
+  const inspectFoundMaterial = Effect.fn("AliceStore.inspectFoundMaterial")(
+    function* (owner: AliceOwner, runId: AliceRunId, materialId: string) {
+      if (!(yield* runs.materialFound(owner, runId, materialId))) return undefined;
+      const [row] = yield* sql<{
+        readonly conversationId: AliceConversationId;
+        readonly runId: AliceRunId;
+      }>`
+        SELECT r.conversation_id AS conversationId, r.run_id AS runId
+        FROM alice_runs r
+        JOIN alice_conversations c ON c.environment_id = r.environment_id
+          AND c.owner_scope = r.owner_scope AND c.conversation_id = r.conversation_id
+          AND c.lifecycle = 'active'
+        JOIN alice_conversation_messages m ON m.environment_id = r.environment_id
+          AND m.owner_scope = r.owner_scope AND m.conversation_id = r.conversation_id
+          AND m.message_id = r.input_message_id AND m.lifecycle = 'active'
+        WHERE r.environment_id = ${owner.environmentId} AND r.owner_scope = ${owner.ownerScope}
+          AND r.steering_run_id IS NULL
+          AND EXISTS (
+            SELECT 1 FROM json_each(r.materials_json) j
+            WHERE json_extract(j.value, '$.materialId') = ${materialId}
+          )
+        ORDER BY r.created_at DESC
+        LIMIT 1
+      `;
+      if (!row) return undefined;
+      const material = (yield* runs.materials(row.runId)).find(
+        (material) => material.materialId === materialId,
+      );
+      return material === undefined
+        ? undefined
+        : { material, fromConversationId: row.conversationId };
+    },
+    (effect) => sql.withTransaction(effect).pipe(Effect.orDie),
+  );
+
   const readScopeStreamPosition = Effect.fn("AliceStore.readScopeStreamPosition")(
     function* (caller: AliceCaller) {
       const owner = yield* resolveOwnerPrincipal(caller);
@@ -1831,6 +1881,7 @@ const make = Effect.gen(function* () {
     listConversations,
     listMessages,
     findConversations,
+    inspectFoundMaterial,
     readScopeStreamPosition,
     readScopeContextEpoch,
     bumpScopeContextEpoch,

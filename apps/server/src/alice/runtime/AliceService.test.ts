@@ -800,6 +800,230 @@ it.effect("scopes earlier-conversation lookups to the owner, filters candidates,
 );
 
 it.effect(
+  "inspects an earlier conversation's material only after findConversations returned it this run",
+  () =>
+    Effect.gen(function* () {
+      let staleId = "";
+      const requests: AliceModelRequest[] = [];
+      const driver = makeAliceLayer((request) => {
+        requests.push(request);
+        const toolResults = new Map(
+          request.messages.flatMap((message) =>
+            message.role === "tool" ? [[message.toolCallId, message.content]] : [],
+          ),
+        );
+        if (
+          request.messages.some(
+            (message) => message.role === "user" && message.content.includes("registrations.csv"),
+          )
+        ) {
+          return reply("Cleaned.");
+        }
+        const user = request.messages.findLast((message) => message.role === "user")?.content;
+        if (user?.includes("again") === true) {
+          return toolResults.has("inspectMaterial")
+            ? reply("Could not read it this run.")
+            : toolReply("inspectMaterial", { materialId: staleId, limit: 64 });
+        }
+        if (!toolResults.has("findConversations")) return toolReply("findConversations", {});
+        if (!toolResults.has("inspectMaterial")) {
+          const materialId =
+            /"materialId":"([^"]+)"/u.exec(toolResults.get("findConversations") ?? "")?.[1] ?? "";
+          assert.notEqual(materialId, "");
+          staleId = materialId;
+          return toolReply("inspectMaterial", { materialId, limit: 64 });
+        }
+        return reply("Read the earlier attachment.");
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* AliceService.AliceService;
+        const runtime = yield* AliceRuntime;
+        yield* registerOwner();
+        const earlier = yield* service.createConversation(owner, {
+          commandId: CommandId.make("earlier"),
+          title: "Cleanup",
+          initialMessage: {
+            content: "Clean registrations.csv.",
+            runRequest: {
+              materials: [
+                {
+                  name: "registrations.csv",
+                  text: "id,name\n1,Amy Wu\n1,Amy Wu\n",
+                },
+              ],
+            },
+          },
+        });
+        yield* runtime.drain("foreground");
+        const continuation = yield* service.createConversation(owner, {
+          commandId: CommandId.make("continuation"),
+          initialMessage: {
+            content: "Continue last time's data cleanup.",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+        const inspections = requests.flatMap(({ messages }) =>
+          messages.filter(
+            (message) =>
+              message.role === "tool" &&
+              message.toolCallId === "inspectMaterial" &&
+              message.content.includes('"text"'),
+          ),
+        );
+        assert.lengthOf(inspections, 1);
+        const found = JSON.parse(inspections[0]!.content ?? "") as {
+          readonly fromConversationId?: string;
+          readonly text?: string;
+        };
+        assert.equal(found.fromConversationId, earlier.conversation.id);
+        assert.include(found.text, "Amy Wu");
+        const { runs } = yield* service.getConversation(owner, {
+          conversationId: continuation.conversation.id,
+          includeRuns: true,
+        });
+        assert.include(runs?.[0], { status: "completed" });
+        assert.deepInclude(runs?.[0]?.activity ?? [], {
+          kind: "inspection",
+          name: "registrations.csv",
+          range: { start: 0, end: 26 },
+        });
+
+        // An id findConversations returned on an earlier run is not a grant for this run.
+        const retry = yield* service.appendUserMessage(owner, {
+          commandId: CommandId.make("retry stale id"),
+          conversationId: continuation.conversation.id,
+          expectedRevision: continuation.conversation.revision,
+          content: "Read that file again.",
+          runRequest: { materials: [] },
+        });
+        assert.ok(retry.runId);
+        yield* runtime.drain("foreground");
+        const stale = requests.flatMap(({ messages }) =>
+          messages.filter(
+            (message) =>
+              message.role === "tool" &&
+              message.toolCallId === "inspectMaterial" &&
+              message.content.includes('"error"'),
+          ),
+        );
+        assert.deepEqual(JSON.parse(stale.at(-1)?.content ?? ""), {
+          error: "materialNotFound",
+        });
+
+        // A run that never looked it up cannot read it either.
+        const blind = yield* service.createConversation(owner, {
+          commandId: CommandId.make("blind read"),
+          initialMessage: {
+            content: "Read that file again please.",
+            runRequest: { materials: [] },
+          },
+        });
+        assert.ok(blind.runId);
+        yield* runtime.drain("foreground");
+        const denied = requests.flatMap(({ messages }) =>
+          messages.filter(
+            (message) =>
+              message.role === "tool" &&
+              message.toolCallId === "inspectMaterial" &&
+              message.content.includes('"error"'),
+          ),
+        );
+        assert.deepEqual(JSON.parse(denied.at(-1)?.content ?? ""), {
+          error: "materialNotFound",
+        });
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect("gates earlier-conversation materials on scope, lifecycle and this run's lookup", () =>
+  Effect.gen(function* () {
+    const driver = makeAliceLayer((request) => {
+      const browsed = request.messages.some(
+        (message) => message.role === "user" && message.content === "Look up earlier work.",
+      );
+      const looked = request.messages.some(
+        (message) => message.role === "tool" && message.toolCallId === "findConversations",
+      );
+      return browsed && !looked ? toolReply("findConversations", {}) : reply("Done.");
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      yield* registerOwner();
+      const store = yield* AliceStore.AliceStore;
+      const runStore = yield* AliceRunStore;
+      const sql = yield* SqlClient.SqlClient;
+      const resolved = yield* store.resolveOwnerPrincipal(owner);
+      const attach = (name: string, text: string) => ({
+        content: `Summarize ${name}.`,
+        runRequest: { materials: [{ name, text }] },
+      });
+      const first = yield* service.createConversation(owner, {
+        commandId: CommandId.make("first attach"),
+        initialMessage: attach("first.md", "first attachment body"),
+      });
+      const second = yield* service.createConversation(owner, {
+        commandId: CommandId.make("second attach"),
+        initialMessage: attach("second.md", "second attachment body"),
+      });
+      const browsing = yield* service.createConversation(owner, {
+        commandId: CommandId.make("browse"),
+        initialMessage: { content: "Look up earlier work.", runRequest: { materials: [] } },
+      });
+      const idle = yield* service.createConversation(owner, {
+        commandId: CommandId.make("idle"),
+        initialMessage: { content: "Say hi.", runRequest: { materials: [] } },
+      });
+      const runtime = yield* AliceRuntime;
+      yield* runtime.drain("foreground");
+      assert.ok(first.runId);
+      assert.ok(second.runId);
+      assert.ok(browsing.runId);
+      assert.ok(idle.runId);
+      const firstId = (yield* runStore.materials(first.runId))[0]?.materialId ?? "";
+      const secondId = (yield* runStore.materials(second.runId))[0]?.materialId ?? "";
+      assert.notEqual(firstId, "");
+      assert.notEqual(secondId, "");
+
+      const found = yield* store.inspectFoundMaterial(resolved, browsing.runId, firstId);
+      assert.equal(found?.material.name, "first.md");
+      assert.equal(found?.material.text, "first attachment body");
+      assert.equal(found?.fromConversationId, first.conversation.id);
+      assert.isUndefined(
+        yield* store.inspectFoundMaterial(
+          { ...resolved, environmentId: EnvironmentId.make("other-env") },
+          browsing.runId,
+          firstId,
+        ),
+      );
+      assert.isUndefined(
+        yield* store.inspectFoundMaterial(
+          { ...resolved, ownerScope: AliceScopeId.make("personal:other") },
+          browsing.runId,
+          firstId,
+        ),
+      );
+      // A run that never called findConversations has no grant for the same id.
+      assert.isUndefined(yield* store.inspectFoundMaterial(resolved, idle.runId, firstId));
+
+      // The material is denied once the message that carried it leaves the active
+      // set, while another found material stays readable.
+      yield* sql`UPDATE alice_conversation_messages SET lifecycle = 'archived'
+        WHERE message_id = ${first.message?.id ?? ""}`;
+      assert.isUndefined(yield* store.inspectFoundMaterial(resolved, browsing.runId, firstId));
+      assert.equal(
+        (yield* store.inspectFoundMaterial(resolved, browsing.runId, secondId))?.fromConversationId,
+        second.conversation.id,
+      );
+      // An archived conversation closes its materials too.
+      yield* sql`UPDATE alice_conversations SET lifecycle = 'archived'
+        WHERE conversation_id = ${second.conversation.id}`;
+      assert.isUndefined(yield* store.inspectFoundMaterial(resolved, browsing.runId, secondId));
+    }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+  }),
+);
+
+it.effect(
   "persists results, receipts, stream sequence and the scope epoch across SQLite reopen",
   () =>
     Effect.gen(function* () {
