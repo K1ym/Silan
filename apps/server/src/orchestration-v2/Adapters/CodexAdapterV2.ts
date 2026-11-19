@@ -8228,10 +8228,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const codexInput = yield* toCodexInput(turnInput);
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
+              // Alice Work turns start without additionalContext, so their steers carry none either.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);
-              const unsentNotes = (turnInput.appContext ?? []).filter(
-                (entry) => sentContext?.[entry.key]?.value !== entry.text,
-              );
+              const unsentNotes = IdAllocator.isAliceWorkThread(turnInput.threadId)
+                ? []
+                : (turnInput.appContext ?? []).filter(
+                    (entry) => sentContext?.[entry.key]?.value !== entry.text,
+                  );
               yield* client.request("turn/steer", {
                 expectedTurnId: activeTurn.nativeTurnId,
                 input: [
