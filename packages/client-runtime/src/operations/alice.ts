@@ -33,6 +33,7 @@ import {
 } from "../rpc/client.ts";
 import {
   aliceModelConfigured,
+  aliceRunForStop,
   applyAliceEvent,
   applyAliceRunEvent,
   emptyAliceRuns,
@@ -209,14 +210,14 @@ export function createAliceOperations<R, E>(
       runTextFamily(scopedItemKey(id, conversationId, runId));
 
   const activeRunFamily = Atom.family((key: string) =>
-    Atom.map(runStructureFamily(key), (runs) =>
-      [...runs.values()].find((run) => run.status === "queued" || run.status === "running"),
-    ),
+    Atom.map(runStructureFamily(key), aliceRunForStop),
   );
   const activeRun = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
     activeRunFamily(conversationKey(id, conversationId));
   const runBusyFamily = Atom.family((key: string) =>
-    Atom.map(activeRunFamily(key), (run) => run !== undefined),
+    Atom.map(runStructureFamily(key), (runs) =>
+      [...runs.values()].some(({ status }) => status === "queued" || status === "running"),
+    ),
   );
   const runBusy = (id: EnvironmentId) => (conversationId: AliceConversationId) =>
     runBusyFamily(conversationKey(id, conversationId));
@@ -728,8 +729,8 @@ export function createAliceOperations<R, E>(
     stateAtom,
     readinessAtom,
     activeRun,
-    latestRun,
     runBusy,
+    latestRun,
     runSummary,
     runText,
     conversationTitle,

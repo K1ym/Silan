@@ -93,6 +93,15 @@ const make = Effect.gen(function* () {
     yield* sql`DELETE FROM alice_outbox WHERE run_id = ${runId}`;
   });
 
+  const retireQueuedForeground = Effect.fn("AliceOutbox.retireQueuedForeground")(function* (
+    runIds: readonly AliceRunId[],
+  ) {
+    yield* sql`
+        DELETE FROM alice_outbox
+        WHERE channel = 'foreground' AND lease IS NULL AND ${sql.in("run_id", runIds)}
+      `;
+  });
+
   const recover = Effect.fn("AliceOutbox.recover")(function* () {
     yield* sql`
       DELETE FROM alice_outbox
@@ -115,6 +124,7 @@ const make = Effect.gen(function* () {
     finish,
     recover,
     retireRun,
+    retireQueuedForeground,
     wake: (channel: AliceChannel) => Queue.offer(queue(channel), undefined),
     awaitWork: (channel: AliceChannel) => Queue.take(queue(channel)),
     transaction: sql.withTransaction,

@@ -107,6 +107,9 @@ function dynamicMessage(context: {
   readonly conversation: ConversationContext | undefined;
   readonly attachedTextSnapshots: ReadonlyArray<MaterialMetadata>;
   readonly noteReference?: NoteReferenceContext | undefined;
+  readonly steeringNotes?:
+    | ReadonlyArray<NoteReferenceContext & { readonly inputMessageId: string }>
+    | undefined;
   readonly recalledUnderstanding?: ReadonlyArray<AliceRecall> | undefined;
   readonly recalledMemories?: ReadonlyArray<MemoryRecall> | undefined;
   readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
@@ -147,6 +150,10 @@ export function compileAliceContext(options: {
   readonly conversation?: ConversationContext;
   readonly materials: ReadonlyArray<MaterialMetadata>;
   readonly noteReference?: NoteReferenceContext;
+  readonly steeringNotes?: ReadonlyArray<
+    NoteReferenceContext & { readonly inputMessageId: string }
+  >;
+  readonly steeringMessageIds?: ReadonlyArray<string>;
   readonly tools: ReadonlyArray<AliceModelToolDefinition>;
   readonly checkpoint: AliceCheckpoint | undefined;
   readonly recent: ReadonlyArray<AliceContextTurn>;
@@ -173,14 +180,20 @@ export function compileAliceContext(options: {
       conversation: options.conversation,
       attachedTextSnapshots: options.materials,
       noteReference: options.noteReference,
+      steeringNotes: options.steeringNotes,
       recalledUnderstanding: recalled,
       recalledMemories: memories,
       activeMatters: matters.length ? matters : undefined,
       workingDefaults: options.workingDefaults?.length ? options.workingDefaults : undefined,
       userEvidence: options.inputMessageId
         ? {
-            current: options.inputMessageId,
-            recent: options.recent.map(({ messageId }) => messageId),
+            current: options.steeringMessageIds?.at(-1) ?? options.inputMessageId,
+            recent: [
+              ...options.recent.map(({ messageId }) => messageId),
+              ...(options.steeringMessageIds
+                ? [options.inputMessageId, ...options.steeringMessageIds.slice(0, -1)]
+                : []),
+            ],
           }
         : undefined,
       ownerContextTruncated,

@@ -1,0 +1,67 @@
+import { AliceWorkError } from "@t3tools/contracts/alice/work";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
+
+const FOREGROUND_CONCURRENCY = 4;
+const BACKGROUND_CONCURRENCY = 1;
+const MAX_PAUSED_FOREGROUND = 4;
+export const FOREGROUND_WORKERS = FOREGROUND_CONCURRENCY + MAX_PAUSED_FOREGROUND;
+
+export type YieldForWork = <A, E, R>(
+  work: Effect.Effect<A, E, R>,
+) => Effect.Effect<A, E | AliceWorkError, R>;
+
+const make = Effect.gen(function* () {
+  const foreground = yield* Semaphore.make(FOREGROUND_CONCURRENCY);
+  const background = yield* Semaphore.make(BACKGROUND_CONCURRENCY);
+  const paused = yield* Semaphore.make(MAX_PAUSED_FOREGROUND);
+
+  const withForeground = Effect.fn("AliceWorkerScheduler.withForeground")(
+    <A, E, R>(run: (yieldForWork: YieldForWork) => Effect.Effect<A, E, R>) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          let permit = yield* Scope.make();
+          const take = () =>
+            foreground.takeScoped(1).pipe(Effect.provideService(Scope.Scope, permit));
+          const yieldForWork: YieldForWork = (work) =>
+            paused
+              .withPermitsIfAvailable(1)(
+                Effect.uninterruptibleMask((resume) =>
+                  Effect.gen(function* () {
+                    yield* Scope.close(permit, Exit.void);
+                    permit = yield* Scope.make();
+                    const result = yield* resume(work).pipe(Effect.result);
+                    yield* resume(take());
+                    return yield* Effect.fromResult(result);
+                  }),
+                ),
+              )
+              .pipe(
+                Effect.flatMap(
+                  Option.match({
+                    onNone: () => Effect.fail(new AliceWorkError({ reason: "failed" })),
+                    onSome: Effect.succeed,
+                  }),
+                ),
+              );
+          return yield* restore(take().pipe(Effect.andThen(run(yieldForWork)))).pipe(
+            Effect.ensuring(Effect.suspend(() => Scope.close(permit, Exit.void))),
+          );
+        }),
+      ),
+  );
+
+  return { withForeground, withBackground: background.withPermit };
+});
+
+export class AliceWorkerScheduler extends Context.Service<
+  AliceWorkerScheduler,
+  Effect.Success<typeof make>
+>()("t3/alice/execution/AliceWorkerScheduler") {}
+
+export const layer = Layer.effect(AliceWorkerScheduler, make);

@@ -120,6 +120,7 @@ import Migration0111 from "./Migrations/111_AliceWork.ts";
 import Migration0113 from "./Migrations/113_AliceWorkVerification.ts";
 import Migration0112 from "./Migrations/112_AliceDelegation.ts";
 import Migration0114 from "./Migrations/114_AliceRunBudgetLimit.ts";
+import Migration0115 from "./Migrations/115_AliceSteering.ts";
 import Migration0110 from "./Migrations/110_AliceInferencePolicy.ts";
 import Migration0109 from "./Migrations/109_AliceRunModelBinding.ts";
 
@@ -239,6 +240,7 @@ const migrationEntries = [
   [112, "AliceDelegation", Migration0112],
   [113, "AliceWorkVerification", Migration0113],
   [114, "AliceRunBudgetLimit", Migration0114],
+  [115, "AliceSteering", Migration0115],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

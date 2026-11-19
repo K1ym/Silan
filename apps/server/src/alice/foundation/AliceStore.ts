@@ -14,6 +14,7 @@ import {
   type AliceWorkObjectId,
   AlicePrincipalId,
   AliceRevision,
+  type AliceRunId,
   AliceScopeContextEpoch,
   AliceScopeId,
   isWellFormedUnicode,
@@ -128,6 +129,7 @@ const messageFromRow = Schema.decodeUnknownSync(AliceConversationMessage);
 type MessageRow = {
   readonly clientMetadataJson: string | null;
   readonly provenanceJson: string | null;
+  readonly wasSteering: number;
 };
 
 function decodeMessageRow(row: MessageRow) {
@@ -137,13 +139,14 @@ function decodeMessageRow(row: MessageRow) {
       ? {}
       : { clientMetadata: decodeClientMetadata(row.clientMetadataJson) }),
     ...(row.provenanceJson === null ? {} : { provenance: decodeProvenance(row.provenanceJson) }),
+    ...(row.wasSteering ? { steering: true } : {}),
   });
 }
 
 const encodeFingerprint = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const workReceiptJson = Schema.fromJsonString(AliceDecideWorkResult);
 
-type CommitWork = (
+type CommitWork = <P>(
   authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
   operation:
     | "proposeWork"
@@ -160,8 +163,13 @@ type CommitWork = (
   mutate: (
     owner: AliceOwner,
     now: string,
+    prepared: Effect.Effect<P | undefined, AliceWorkRpcError | SqlError.SqlError>,
   ) => Effect.Effect<Omit<AliceDecideWorkResult, "receipt">, AliceWorkRpcError | SqlError.SqlError>,
+  prepare?: Effect.Effect<P, AliceWorkRpcError | SqlError.SqlError>,
 ) => Effect.Effect<Committed<AliceDecideWorkResult>, AliceWorkRpcError>;
+
+type SynchronizeCommit = <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E>;
+const MAX_QUEUED_RUNS = 8;
 
 const notesReceiptJson = Schema.fromJsonString(AliceMutateNotesResult);
 const createReceiptJson = Schema.fromJsonString(AliceCreateConversationResult);
@@ -359,6 +367,7 @@ export class AliceStore extends Context.Service<
       input: AliceAppendUserMessageInput,
       prepareRun: PrepareRun,
       pinNote: PinNote,
+      synchronizeCommit: SynchronizeCommit,
     ) => Effect.Effect<Committed<AliceAppendUserMessageResult>, AliceMutationError>;
     readonly stopRun: (
       caller: AliceCaller,
@@ -598,6 +607,7 @@ const make = Effect.gen(function* () {
     caller: AliceCaller,
     message: AliceConversationMessage,
     prepared: Effect.Success<ReturnType<typeof prepare>>,
+    steeringRunId?: AliceRunId,
   ) {
     if (!prepared) return {};
     if (!caller) return yield* new AliceAccessDeniedError({});
@@ -606,7 +616,13 @@ const make = Effect.gen(function* () {
     if (prepared.referenceEpoch !== undefined && prepared.referenceEpoch !== epoch) {
       return yield* new AliceRunRequestError({ reason: "invalidMaterials" });
     }
-    const id = yield* runs.insert(message, caller.sessionId, epoch, prepared.materials);
+    const id = yield* runs.insert(
+      message,
+      caller.sessionId,
+      epoch,
+      prepared.materials,
+      steeringRunId,
+    );
     yield* outbox.enqueue("foreground", id, id);
     return { runId: id };
   });
@@ -629,7 +645,14 @@ const make = Effect.gen(function* () {
     environment_id AS environmentId, owner_scope AS ownerScope, conversation_id AS conversationId,
     message_id AS id, author_principal_id AS authorPrincipalId, kind, ordinal, content, lifecycle,
     revision, created_at AS createdAt, updated_at AS updatedAt,
-    client_metadata_json AS clientMetadataJson, provenance_json AS provenanceJson
+    client_metadata_json AS clientMetadataJson, provenance_json AS provenanceJson,
+    EXISTS (
+      SELECT 1 FROM alice_runs r
+      WHERE r.environment_id = alice_conversation_messages.environment_id
+        AND r.conversation_id = alice_conversation_messages.conversation_id
+        AND r.input_message_id = alice_conversation_messages.message_id
+        AND r.steering_run_id IS NOT NULL
+    ) AS wasSteering
   `;
 
   const readSequence = Effect.fn("AliceStore.readSequence")(function* (owner: AliceOwner) {
@@ -745,6 +768,7 @@ const make = Effect.gen(function* () {
       eventSequence: Effect.Effect<number, SqlError.SqlError>,
       prepared: Effect.Effect<P | undefined, PE>,
     ) => Effect.Effect<Omit<A, "receipt"> & { readonly unchanged?: true }, E>,
+    synchronizeCommit?: SynchronizeCommit,
   ) {
     const payload = yield* encodeFingerprint(fingerprint).pipe(Effect.orDie);
     const payloadDigest = yield* digest.digestHex(Digest.sha256, encoder.encode(payload));
@@ -776,7 +800,7 @@ const make = Effect.gen(function* () {
       prepared = Effect.fromResult(yield* Effect.result(prepareMutation));
     }
 
-    return yield* sql.withTransaction(
+    const commit = sql.withTransaction(
       Effect.gen(function* () {
         yield* authorize;
         const replay = yield* readReceipt;
@@ -819,6 +843,7 @@ const make = Effect.gen(function* () {
         };
       }),
     );
+    return yield* synchronizeCommit?.(commit) ?? commit;
   });
 
   const readSnapshot = Effect.fn("AliceStore.readSnapshot")(
@@ -829,7 +854,7 @@ const make = Effect.gen(function* () {
   );
 
   const commitWork: CommitWork = Effect.fn("AliceStore.commitWork")(
-    function* (authorize, operation, commandId, fingerprint, mutate) {
+    function* (authorize, operation, commandId, fingerprint, mutate, prepare) {
       const owner = yield* authorize;
       return yield* withReceipt(
         owner,
@@ -839,8 +864,8 @@ const make = Effect.gen(function* () {
         fingerprint,
         workReceiptJson,
         ({ work }) => work.revision,
-        undefined,
-        (now) => mutate(owner, now),
+        prepare,
+        (now, _sequence, prepared) => mutate(owner, now, prepared),
       );
     },
     Effect.catchTags({ SqlError: () => Effect.fail(new AliceWorkError({ reason: "failed" })) }),
@@ -1096,6 +1121,7 @@ const make = Effect.gen(function* () {
       input: AliceAppendUserMessageInput,
       prepareRun: PrepareRun,
       pinNote: PinNote,
+      synchronizeCommit: SynchronizeCommit,
     ) {
       const owner = yield* resolveOwnerPrincipal(caller);
       const continuation = "continueFromRunId" in input ? input.continueFromRunId : undefined;
@@ -1135,7 +1161,12 @@ const make = Effect.gen(function* () {
               return yield* new AliceValidationError({ reason: "conversationArchived" });
             }
             const scope = { ...owner, conversationId: current.id };
-            if (yield* runs.active(scope)) {
+            if (continuation !== undefined && (yield* runs.active(scope))) {
+              return yield* new AliceRunRequestError({ reason: "busy" });
+            }
+            const runnable = yield* prepared;
+            const queue = runnable ? yield* runs.queueState(scope) : undefined;
+            if (queue && queue.count >= MAX_QUEUED_RUNS) {
               return yield* new AliceRunRequestError({ reason: "busy" });
             }
             const updatedAt = now < current.updatedAt ? current.updatedAt : now;
@@ -1175,7 +1206,7 @@ const make = Effect.gen(function* () {
               return { conversation, message: decodeMessageRow(row), runId: continued.runId };
             }
             if (!userMessage) return yield* Effect.die("Missing Alice user message.");
-            const message = yield* insertMessage(
+            const inserted = yield* insertMessage(
               owner,
               conversation,
               userMessage,
@@ -1183,12 +1214,15 @@ const make = Effect.gen(function* () {
               updatedAt,
               sequence,
             );
+            const steeringRunId = queue?.steeringRunId;
+            const message = steeringRunId ? { ...inserted, steering: true as const } : inserted;
             return {
               conversation,
               message,
-              ...(yield* queueRun(owner, caller, message, yield* prepared)),
+              ...(yield* queueRun(owner, caller, message, runnable, steeringRunId)),
             };
           }),
+        synchronizeCommit,
       );
     },
     Effect.catchTags({ SqlError: Effect.die }),

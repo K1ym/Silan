@@ -52,6 +52,7 @@ import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 import { AliceExperiences } from "../memory/AliceExperiences.ts";
 import { AliceWorkPolicy, workParameters } from "./AliceWorkPolicy.ts";
 import * as AliceResultVerifier from "./AliceResultVerifier.ts";
+import { AliceWorkerScheduler } from "./AliceWorkerScheduler.ts";
 import { collectWorkFiles } from "./AliceWorkFiles.ts";
 
 type Authorize = Effect.Effect<AliceOwner, AliceAccessDeniedError>;
@@ -123,6 +124,7 @@ const make = Effect.gen(function* () {
   const sha = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const lock = yield* KeyedLock.make<AliceWorkId>();
+  const scheduler = yield* AliceWorkerScheduler;
 
   const latest = Effect.fn("AliceDelegationService.latest")(function* (workId: AliceWorkId) {
     const [row] = yield* sql<AttemptRow>`
@@ -518,7 +520,9 @@ const make = Effect.gen(function* () {
     yield* orchestrator
       .streamStoredEventsFrom({ threadId: row.delegation.threadId, afterSequence })
       .pipe(
-        Stream.mapEffect((event) => observe(owner, work, row, runId, event, notify)),
+        Stream.mapEffect((event) =>
+          scheduler.withBackground(observe(owner, work, row, runId, event, notify)),
+        ),
         Stream.takeUntil((terminal) => terminal),
         Stream.runDrain,
         Effect.timeoutOrElse({
@@ -567,18 +571,19 @@ const make = Effect.gen(function* () {
   });
 
   const readFile = Effect.fn("AliceDelegationService.readFile")(
-    (authorize: Authorize, input: AliceReadWorkFile & AliceListWorkInput) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            const owner = yield* authorize;
-            const { work, row, result } = yield* loadResult(authorize, input);
-            const directory = yield* policy.resultDirectory(owner, work.id, row.directory);
-            return yield* AliceResultVerifier.readWorkFile(directory, result.files, input.path);
-          }),
-        )
+    function* (authorize: Authorize, input: AliceReadWorkFile & AliceListWorkInput) {
+      const { work, row, result } = yield* loadResult(authorize, input);
+      const owner = yield* authorize;
+      const directory = yield* policy.resultDirectory(owner, work.id, row.directory);
+      const file = yield* AliceResultVerifier.readWorkFile(directory, result.files, input.path);
+      yield* loadResult(authorize, input);
+      yield* policy.readApproval(owner, work.id);
+      return file;
+    },
+    (effect, _authorize, input) =>
+      lock
+        .withLock(input.workId, scheduler.withBackground(effect))
         .pipe(Effect.catchTags({ SqlError: failed })),
-    (effect, _authorize, input) => lock.withLock(input.workId, effect),
   );
 
   const updateResult = Effect.fn("AliceDelegationService.updateResult")(
@@ -589,52 +594,54 @@ const make = Effect.gen(function* () {
         | { readonly operation: "verifyWork" }
         | { readonly operation: "recordJudgement"; readonly judgement: AliceRecordWorkJudgement }
         | { readonly operation: "acceptWork" | "rejectWork" },
-    ) =>
-      store.commitWork(
+    ) => {
+      const accepting = change.operation === "acceptWork";
+      const rejecting = change.operation === "rejectWork";
+      const prepare = Effect.gen(function* () {
+        const { work, row, result } = yield* loadResult(authorize, input);
+        if (
+          !work.acceptance ||
+          result.status === "userAccepted" ||
+          result.status === "userRejected"
+        )
+          return yield* fail("invalidResultState");
+        const judgement = change.operation === "recordJudgement" ? change.judgement : undefined;
+        if (judgement) {
+          const criterion = work.acceptance[judgement.criterion];
+          if (!criterion || criterion.check) return yield* fail("invalidResultState");
+        }
+        if (
+          (accepting || rejecting) &&
+          result.status !== "verified" &&
+          result.status !== "verificationFailed"
+        )
+          return yield* fail("invalidResultState");
+
+        const criteria = result.verification?.criteria ?? [];
+        if (rejecting) {
+          if (work.status === "revoked") return yield* fail("notApproved");
+          return criteria;
+        }
+        const owner = yield* authorize;
+        const directory = yield* policy.resultDirectory(owner, work.id, row.directory, accepting);
+        return yield* AliceResultVerifier.verifyCriteria(
+          directory,
+          result.files,
+          work.acceptance,
+          criteria,
+          judgement,
+        );
+      });
+      return store.commitWork(
         authorize,
         change.operation,
         input.commandId,
         [input.conversationId, input.workId, input.expectedRevision, input.attempt, change],
-        Effect.fn("AliceDelegationService.updateResult.apply")(function* (owner, now) {
+        Effect.fn("AliceDelegationService.updateResult.apply")(function* (owner, now, prepared) {
           const { work, row, result } = yield* loadResult(authorize, input);
-          if (
-            !work.acceptance ||
-            result.status === "userAccepted" ||
-            result.status === "userRejected"
-          )
-            return yield* fail("invalidResultState");
-          const judgement = change.operation === "recordJudgement" ? change.judgement : undefined;
-          if (judgement) {
-            const criterion = work.acceptance[judgement.criterion];
-            if (!criterion || criterion.check) return yield* fail("invalidResultState");
-          }
-          const accepting = change.operation === "acceptWork";
-          const rejecting = change.operation === "rejectWork";
-          if (
-            (accepting || rejecting) &&
-            result.status !== "verified" &&
-            result.status !== "verificationFailed"
-          )
-            return yield* fail("invalidResultState");
-
-          let criteria = result.verification?.criteria ?? [];
-          if (!rejecting) {
-            const directory = yield* policy.resultDirectory(
-              owner,
-              work.id,
-              row.directory,
-              accepting,
-            );
-            criteria = yield* AliceResultVerifier.verifyCriteria(
-              directory,
-              result.files,
-              work.acceptance,
-              criteria,
-              judgement,
-            );
-          } else if (work.status === "revoked") {
-            return yield* fail("notApproved");
-          }
+          const criteria = yield* prepared;
+          if (!criteria) return yield* Effect.die("Missing Alice Work verification");
+          if (!rejecting) yield* policy.readApproval(owner, work.id, accepting);
           const checked = criteria.some(({ status }) => status === "fail")
             ? "verificationFailed"
             : criteria.every(({ status }) => status === "pass")
@@ -666,8 +673,10 @@ const make = Effect.gen(function* () {
           );
           return { work: { ...next, delegation } };
         }),
-      ),
-    (effect, _authorize, input) => lock.withLock(input.workId, Effect.uninterruptible(effect)),
+        prepare,
+      );
+    },
+    (effect, _authorize, input) => lock.withLock(input.workId, scheduler.withBackground(effect)),
   );
 
   const verify = Effect.fn("AliceDelegationService.verify")(

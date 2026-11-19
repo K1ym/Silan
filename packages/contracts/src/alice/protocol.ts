@@ -232,6 +232,7 @@ export const AliceRunSummary = Schema.Struct({
   failure: Schema.NullOr(AliceRunFailure),
   truncated: Schema.optionalKey(Schema.Literal(true)),
   budgetLimited: Schema.optionalKey(Schema.Literal(true)),
+  steering: Schema.optionalKey(Schema.Literals(["pending", "consumed"])),
   materialNames: Schema.Array(Schema.String),
   activity: Schema.optionalKey(Schema.Array(AliceRunActivity)),
 });

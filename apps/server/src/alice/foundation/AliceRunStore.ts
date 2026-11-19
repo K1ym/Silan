@@ -27,6 +27,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 const REPLAY_LIMIT = 256;
+const MAX_STEERING_PER_RUN = 8;
 const eventJson = Schema.fromJsonString(AliceRunEvent);
 const decodeEvent = Schema.decodeUnknownSync(eventJson);
 const encodeEvent = Schema.encodeSync(eventJson);
@@ -87,6 +88,7 @@ interface RunRow
   readonly lease: string | null;
   readonly truncated: number;
   readonly budgetLimited: number;
+  readonly steeringRunId: AliceRunId | null;
 }
 
 export interface AliceContextTurn {
@@ -119,6 +121,8 @@ const summaryFromRow = (row: RunRow): AliceRunSummary => {
     materialNames: decodeNames(row.materialNamesJson),
     ...(row.truncated === 1 ? { truncated: true } : {}),
     ...(row.budgetLimited === 1 ? { budgetLimited: true } : {}),
+    ...(row.steeringRunId && row.status === "queued" ? { steering: "pending" } : {}),
+    ...(row.steeringRunId && row.status === "completed" ? { steering: "consumed" } : {}),
     ...(activity.length > 0 ? { activity } : {}),
   };
 };
@@ -159,7 +163,8 @@ const make = Effect.gen(function* () {
     r.conversation_id AS conversationId, r.input_message_id AS inputMessageId,
     r.session_id AS sessionId, r.scope_context_epoch AS epoch,
     r.material_names_json AS materialNamesJson, r.activity_json AS activityJson,
-    r.status, r.text, r.failure, r.sequence, r.lease, r.truncated, r.budget_limited AS budgetLimited
+    r.status, r.text, r.failure, r.sequence, r.lease, r.truncated, r.budget_limited AS budgetLimited,
+    r.steering_run_id AS steeringRunId
   `;
   const scoped = (scope: AliceRunScope) => sql`
     environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
@@ -176,12 +181,16 @@ const make = Effect.gen(function* () {
     const terminal =
       change.type === "runUpdated" &&
       change.run.status !== "queued" &&
-      change.run.status !== "running";
+      change.run.status !== "running" &&
+      change.run.steering !== "consumed";
     const [position] = yield* sql<{ readonly sequence: number }>`
       INSERT INTO alice_run_sequences (environment_id, owner_scope, conversation_id, sequence)
       VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${count})
       ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET
-        sequence = sequence + ${count}, reserved_sequence = CASE WHEN ${Number(terminal)} THEN 0 ELSE reserved_sequence END
+        sequence = sequence + ${count},
+        reserved_sequence = CASE WHEN ${Number(terminal)} AND NOT EXISTS (
+          SELECT 1 FROM alice_runs WHERE ${scoped(scope)} AND status = 'running'
+        ) THEN 0 ELSE reserved_sequence END
       RETURNING sequence
     `;
     if (!position) return yield* Effect.die("Missing Alice run sequence");
@@ -211,29 +220,81 @@ const make = Effect.gen(function* () {
     return row !== undefined;
   });
 
+  const queueState = Effect.fn("AliceRunStore.queueState")(function* (scope: AliceRunScope) {
+    const [running] = yield* sql<{ readonly id: AliceRunId }>`
+      SELECT run_id AS id FROM alice_runs WHERE ${scoped(scope)} AND status = 'running'
+    `;
+    const [queue] = yield* sql<{ readonly count: number; readonly ahead: number }>`
+      SELECT count(*) AS count,
+        count(*) FILTER (WHERE steering_run_id IS NOT ${running?.id ?? null}) AS ahead
+      FROM alice_runs WHERE ${scoped(scope)} AND status = 'queued'
+    `;
+    if (!running || queue?.ahead) return { count: queue?.count ?? 0 };
+    const [steering] = yield* sql<{ readonly count: number }>`
+      SELECT count(*) AS count FROM alice_runs WHERE steering_run_id = ${running.id}
+    `;
+    return {
+      count: queue?.count ?? 0,
+      steeringRunId: (steering?.count ?? 0) < MAX_STEERING_PER_RUN ? running.id : undefined,
+    };
+  });
+
   const insert = Effect.fn("AliceRunStore.insert")(function* (
     message: AliceConversationMessage,
     sessionId: AuthSessionId,
     epoch: number,
     materials: ReadonlyArray<AliceMaterial>,
+    steeringRunId?: AliceRunId,
   ) {
     const id = AliceRunId.make(yield* random.uuidV4());
     const materialNames = materials.map(({ name }) => name);
     yield* sql`
       INSERT INTO alice_runs (
         run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
-        scope_context_epoch, materials_json, material_names_json, status, created_at
+        scope_context_epoch, materials_json, material_names_json, status, created_at, steering_run_id
       ) VALUES (
         ${id}, ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
         ${sessionId}, ${epoch}, ${encodeMaterials(materials)},
-        ${encodeNames(materialNames)}, 'queued', ${message.createdAt}
+        ${encodeNames(materialNames)}, 'queued', ${message.createdAt}, ${steeringRunId ?? null}
       )
     `;
     yield* record(message, id, {
       type: "runUpdated",
-      run: { id, inputMessageId: message.id, status: "queued", failure: null, materialNames },
+      run: {
+        id,
+        inputMessageId: message.id,
+        status: "queued",
+        failure: null,
+        materialNames,
+        ...(steeringRunId ? { steering: "pending" } : {}),
+      },
     });
     return id;
+  });
+
+  const steering = Effect.fn("AliceRunStore.steering")(function* (
+    runId: AliceRunId,
+    status: "queued" | "completed",
+  ) {
+    return yield* sql<Pick<RunRow, "id" | "inputMessageId" | "sessionId">>`
+      SELECT run_id AS id, input_message_id AS inputMessageId, session_id AS sessionId
+      FROM alice_runs WHERE steering_run_id = ${runId} AND status = ${status}
+      ORDER BY rowid LIMIT ${MAX_STEERING_PER_RUN}
+    `;
+  });
+
+  const consumeSteering = Effect.fn("AliceRunStore.consumeSteering")(function* (
+    run: AliceRunScope & { readonly id: AliceRunId },
+    id: AliceRunId,
+  ) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE alice_runs SET status = 'completed'
+      WHERE run_id = ${id} AND steering_run_id = ${run.id} AND status = 'queued'
+      RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson, steering_run_id AS steeringRunId
+    `;
+    if (!row) return yield* Effect.die("Missing queued Alice steering message");
+    yield* record(run, id, { type: "runUpdated", run: summaryFromRow(row) });
   });
 
   const get = Effect.fn("AliceRunStore.get")(function* (id: AliceRunId) {
@@ -275,7 +336,7 @@ const make = Effect.gen(function* () {
 
   const start = Effect.fn("AliceRunStore.start")(function* (id: AliceRunId, lease: string) {
     const [row] = yield* sql<RunRow>`
-      UPDATE alice_runs AS r SET status = 'running', lease = ${lease}
+      UPDATE alice_runs AS r SET status = 'running', lease = ${lease}, steering_run_id = NULL
       WHERE run_id = ${id} AND status = 'queued'
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
@@ -376,8 +437,9 @@ const make = Effect.gen(function* () {
 
   const stop = Effect.fn("AliceRunStore.stop")(function* (scope: AliceRunScope, id: AliceRunId) {
     const changed = yield* sql<RunRow>`
-      UPDATE alice_runs SET status = 'interrupted', failure = NULL, lease = NULL
+      UPDATE alice_runs SET status = 'interrupted', failure = NULL, lease = NULL, steering_run_id = NULL
       WHERE ${scoped(scope)} AND run_id = ${id} AND status IN ('queued', 'running')
+        AND steering_run_id IS NULL
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId,
         status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson
@@ -495,11 +557,17 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const materials = Effect.fn("AliceRunStore.materials")(function* (id: AliceRunId) {
-    const [row] = yield* sql<{ readonly materialJson: string }>`
+  const materials = Effect.fn("AliceRunStore.materials")(function* (
+    id: AliceRunId,
+    includeSteering = false,
+  ) {
+    const rows = yield* sql<{ readonly materialJson: string }>`
       SELECT materials_json AS materialJson FROM alice_runs WHERE run_id = ${id}
+      ${includeSteering ? sql`OR (steering_run_id = ${id} AND status = 'completed')` : sql``}
     `;
-    return row ? yield* decodeMaterials(row.materialJson) : [];
+    const snapshots: AliceMaterial[] = [];
+    for (const row of rows) snapshots.push(...(yield* decodeMaterials(row.materialJson)));
+    return snapshots;
   });
 
   const referenceMaterial = Effect.fn("AliceRunStore.referenceMaterial")(function* (
@@ -544,11 +612,19 @@ const make = Effect.gen(function* () {
       readonly status: AliceRunStatus;
       readonly truncated: number;
     }>`
-      SELECT input_message_id AS messageId, ${output} AS text, status, truncated FROM alice_runs
-      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
-        AND conversation_id = ${scope.conversationId}
-        ${minEpoch ? sql`AND scope_context_epoch >= ${minEpoch}` : sql``}
-        AND status IN ('completed', 'interrupted') AND ${output} != '' AND input_message_id IN ${sql.in(messageIds)}
+      WITH requested AS (
+        SELECT COALESCE(steering_run_id, run_id) AS runId
+        FROM alice_runs WHERE ${scoped(scope)} AND input_message_id IN ${sql.in(messageIds)}
+      ), replies AS (
+        SELECT COALESCE((
+          SELECT s.input_message_id FROM alice_runs s
+          WHERE s.steering_run_id = r.run_id AND s.status = 'completed' ORDER BY s.rowid DESC LIMIT 1
+        ), r.input_message_id) AS messageId, ${output} AS text, status, truncated
+        FROM alice_runs r WHERE r.run_id IN (SELECT runId FROM requested)
+          ${minEpoch ? sql`AND scope_context_epoch >= ${minEpoch}` : sql``}
+          AND status IN ('completed', 'interrupted') AND ${output} != ''
+      )
+      SELECT * FROM replies WHERE messageId IN ${sql.in(messageIds)}
     `;
     return new Map(
       rows.map(({ messageId, text, status, truncated }) => [
@@ -623,7 +699,10 @@ const make = Effect.gen(function* () {
 
   return {
     active,
+    queueState,
     insert,
+    steering,
+    consumeSteering,
     get,
     start,
     requeue,

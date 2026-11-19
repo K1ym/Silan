@@ -238,7 +238,9 @@ const make = Effect.gen(function* () {
         const materials =
           materialIds.length === 0
             ? []
-            : yield* runs.materials(source.id).pipe(Effect.mapError(() => fail("invalidInputs")));
+            : yield* runs
+                .materials(source.id, true)
+                .pipe(Effect.mapError(() => fail("invalidInputs")));
         const inputs: Array<AliceWork["inputs"][number]> = [];
         for (const materialId of materialIds) {
           const material = lookupInput(materials, materialId);
@@ -255,11 +257,19 @@ const make = Effect.gen(function* () {
           });
         }
         if (proposal.includePinnedNote) {
-          const userTurn = yield* store.readRunInput(sourceRun, sourceRun.inputMessageId);
-          if (!userTurn?.noteReference) return yield* fail("invalidInputs");
-          const note = yield* exportPinnedNote(owner, userTurn.noteReference);
+          const steering = yield* runs.steering(sourceRun.id, "completed");
+          const messages = [
+            ...steering.toReversed().map(({ inputMessageId }) => inputMessageId),
+            sourceRun.inputMessageId,
+          ];
+          const references = yield* Effect.forEach(messages, (id) =>
+            store.readRunInput(sourceRun, id),
+          );
+          const reference = references.find((turn) => turn?.noteReference)?.noteReference;
+          if (!reference) return yield* fail("invalidInputs");
+          const note = yield* exportPinnedNote(owner, reference);
           inputs.push({
-            source: userTurn.noteReference,
+            source: reference,
             name: note.name,
             digest: note.digest,
             file: `inputs/${inputs.length + 1}.md`,
@@ -342,7 +352,7 @@ const make = Effect.gen(function* () {
             const materials = !work.inputs.some(({ source }) => source.kind === "material")
               ? []
               : yield* runs
-                  .materials(sourceRunId)
+                  .materials(sourceRunId, true)
                   .pipe(Effect.mapError(() => fail("invalidInputs")));
             const root = yield* sandboxBase(true);
             const directory = yield* root.fs
@@ -427,7 +437,7 @@ const make = Effect.gen(function* () {
     return { directory: canonical, identity: Option.getOrUndefined(identity(stat)) };
   });
 
-  const assertLive = Effect.fn("AliceWorkPolicy.assertLive")(function* (
+  const readApproval = Effect.fn("AliceWorkPolicy.readApproval")(function* (
     owner: AliceOwner,
     workId: AliceWorkId,
     allowExpired = false,
@@ -442,14 +452,23 @@ const make = Effect.gen(function* () {
     }
     const conversation = yield* store.readConversation(owner, work.conversationId);
     if (conversation.lifecycle !== "active") return yield* fail("denied");
+    return { ...row, approvedHash: row.approvedHash, now };
+  });
+
+  const assertLive = Effect.fn("AliceWorkPolicy.assertLive")(function* (
+    owner: AliceOwner,
+    workId: AliceWorkId,
+    allowExpired = false,
+  ) {
+    const row = yield* readApproval(owner, workId, allowExpired);
     const base = yield* sandboxBase(false);
-    const root = yield* canonicalDirectory(work.resource.directory, base.directory);
+    const root = yield* canonicalDirectory(row.work.resource.directory, base.directory);
     if (
       base.path.dirname(root.directory) !== base.directory ||
       root.identity !== row.sandboxIdentity
     )
       return yield* scopeError();
-    return { ...row, approvedHash: row.approvedHash, now };
+    return row;
   });
 
   const grant = Effect.fn("AliceWorkPolicy.grant")(
@@ -568,34 +587,51 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: sqlError }),
   );
 
-  const withClaim = Effect.fn("AliceWorkPolicy.withClaim")(
-    <A, E, R>(
-      authorize: Authorize,
-      workId: AliceWorkId,
-      claimId: string,
-      persist: (work: AliceWork, now: DateTime.Utc, owner: AliceOwner) => Effect.Effect<A, E, R>,
-    ) =>
-      sql.withTransaction(
-        Effect.gen(function* () {
-          const owner = yield* authorize;
-          const { work } = yield* assertLive(owner, workId);
-          const [claim] = yield* sql<{
-            readonly directory: string;
-            readonly expiresAt: number;
-            readonly revision: number;
-          }>`
+  const readClaim = Effect.fn("AliceWorkPolicy.readClaim")(function* (
+    work: AliceWork,
+    claimId: string,
+  ) {
+    const [claim] = yield* sql<{
+      readonly directory: string;
+      readonly expiresAt: number;
+      readonly revision: number;
+    }>`
       SELECT directory, expires_at_ms AS expiresAt, revision FROM alice_work_claims
-      WHERE id = ${claimId} AND work_id = ${workId}
+      WHERE id = ${claimId} AND work_id = ${work.id}
     `;
-          if (!claim || claim.revision !== work.revision) return yield* fail("denied");
-          yield* canonicalDirectory(claim.directory, work.resource.directory);
-          const now = yield* DateTime.now;
-          if (claim.expiresAt <= DateTime.toEpochMillis(now)) return yield* fail("expired");
+    if (!claim || claim.revision !== work.revision) return yield* fail("denied");
+    const now = yield* DateTime.now;
+    if (claim.expiresAt <= DateTime.toEpochMillis(now)) return yield* fail("expired");
+    return { ...claim, now };
+  });
 
-          return yield* persist(work, now, owner);
-        }),
-      ),
-  );
+  const withClaim = Effect.fn("AliceWorkPolicy.withClaim")(function* <A, E, R>(
+    authorize: Authorize,
+    workId: AliceWorkId,
+    claimId: string,
+    persist: (work: AliceWork, now: DateTime.Utc, owner: AliceOwner) => Effect.Effect<A, E, R>,
+  ) {
+    const owner = yield* authorize;
+    const approved = yield* assertLive(owner, workId);
+    const claim = yield* readClaim(approved.work, claimId);
+    yield* canonicalDirectory(claim.directory, approved.work.resource.directory);
+
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const owner = yield* authorize;
+        const current = yield* readApproval(owner, workId);
+        const live = yield* readClaim(current.work, claimId);
+        if (
+          current.work.revision !== approved.work.revision ||
+          current.sandboxIdentity !== approved.sandboxIdentity ||
+          live.directory !== claim.directory
+        ) {
+          return yield* fail("denied");
+        }
+        return yield* persist(current.work, live.now, owner);
+      }),
+    );
+  });
 
   const releaseClaim = Effect.fn("AliceWorkPolicy.releaseClaim")(
     (workId: AliceWorkId, claimId: string) =>
@@ -663,6 +699,7 @@ const make = Effect.gen(function* () {
     releaseClaim,
     commitResult,
     resultDirectory,
+    readApproval,
     advanceResult,
   };
 });

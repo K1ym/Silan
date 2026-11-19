@@ -71,6 +71,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -590,7 +591,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 114);
+      assert.equal(BUILD_MIGRATION_HEAD, 115);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -719,8 +720,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 114,
-        name: "AliceRunBudgetLimit",
+        id: 115,
+        name: "AliceSteering",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -770,15 +771,12 @@ it.effect("commits one generating receipt and rolls back an enqueue failure", ()
       [[first.runId, "queued"]],
     );
 
-    const busy = yield* service
-      .appendUserMessage(owner, {
-        ...generatingInput,
-        commandId: CommandId.make("try again later"),
-        expectedRevision: after.conversation.revision,
-      })
-      .pipe(Effect.flip);
-    assert.equal(busy._tag, "AliceRunRequestError");
-    if (busy._tag === "AliceRunRequestError") assert.equal(busy.reason, "busy");
+    const queued = yield* service.appendUserMessage(owner, {
+      ...generatingInput,
+      commandId: CommandId.make("queue before claim"),
+      expectedRevision: after.conversation.revision,
+    });
+    assert.ok(queued.runId);
     for (const changed of [
       appendInput,
       { ...generatingInput, runRequest: { materials: [{ name: "plan.md", text: "Changed" }] } },
@@ -788,6 +786,7 @@ it.effect("commits one generating receipt and rolls back an enqueue failure", ()
         "AliceCommandConflictError",
       );
     }
+    assert.isTrue(yield* runtime.executeOne("foreground"));
     assert.isTrue(yield* runtime.executeOne("foreground"));
     assert.isFalse(yield* runtime.executeOne("foreground"));
     yield* sessions.revoke({ sessionId: owner.sessionId, revokedAt: yield* DateTime.now });
@@ -802,6 +801,183 @@ it.effect("commits one generating receipt and rolls back an enqueue failure", ()
       ),
     ),
   ),
+);
+
+it.effect.each([
+  "tool round",
+  "final streaming",
+  "failure",
+  "steer then stop",
+  "stop then steer",
+] as const)("delivers steering across %s", (timing) =>
+  Effect.gen(function* () {
+    const receiving = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const requests: AliceModelRequest[] = [];
+    const toolCall = {
+      type: "toolCallCompleted",
+      toolCallId: "inspect",
+      toolName: "listMatters",
+      index: 0,
+      arguments: {},
+    } satisfies AliceModelStreamEvent;
+    const driver = makeAliceLayer((request) => {
+      requests.push(request);
+      if (requests.length === 1) {
+        return Stream.concat(
+          Stream.make<AliceModelStreamEvent[]>(started, { type: "textDelta", text: "First " }),
+          Stream.fromEffect(
+            Deferred.succeed(receiving, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+          ).pipe(
+            Stream.flatMap(() =>
+              timing === "failure"
+                ? Stream.fail(new AliceModelError({ reason: "protocolError" }))
+                : timing === "final streaming"
+                  ? Stream.make(completed)
+                  : Stream.make<AliceModelStreamEvent[]>(toolCall, {
+                      type: "completed",
+                      finishReason: "tool_calls",
+                    }),
+            ),
+          ),
+        );
+      }
+      if (timing === "tool round" && requests.length === 2) {
+        return Stream.make<AliceModelStreamEvent[]>(
+          started,
+          { ...toolCall, toolCallId: "inspect-again" },
+          { type: "completed", finishReason: "tool_calls" },
+        );
+      }
+      return reply("Done");
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* registerOwner();
+      yield* registerOwner(otherOwner);
+      const original = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: { content: "Start here", runRequest: { materials: [] } },
+      });
+      assert.ok(original.runId);
+      const conversationId = original.conversation.id;
+      const read = () => service.getConversation(owner, { conversationId, includeRuns: true });
+      const worker = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
+      yield* Deferred.await(receiving);
+      const stopInput = {
+        commandId: CommandId.make("steering-stop"),
+        conversationId,
+        runId: original.runId,
+      };
+      const stop = service.stopRun(owner, stopInput);
+      if (timing === "stop then steer") yield* stop;
+
+      const input = {
+        conversationId,
+        expectedRevision: original.conversation.revision,
+        commandId: CommandId.make("steering-first"),
+        content: "Change the direction",
+        runRequest: { materials: [{ name: "constraint.md", text: "Stay within the budget." }] },
+      };
+      const sent = yield* service.appendUserMessage(otherOwner, input);
+      assert.deepEqual(yield* service.appendUserMessage(otherOwner, input), sent);
+      assert.ok(sent.runId);
+      const before = yield* read();
+      assert.equal(sent.message.steering, timing === "stop then steer" ? undefined : true);
+      assert.deepEqual(
+        before.messages.toReversed().map(({ content }) => content),
+        ["Start here", input.content],
+      );
+      expect(before.runs?.find(({ id }) => id === sent.runId)).toMatchObject(
+        timing === "stop then steer"
+          ? { status: "queued" }
+          : { status: "queued", steering: "pending" },
+      );
+      const scope = { ...original.conversation, conversationId };
+      const runs = yield* AliceRunStore;
+      const events = yield* runs.replay(scope, 0);
+      assert.deepEqual(
+        events.map(({ sequence }) => sequence),
+        [1, 2, 3, 4, ...(timing === "stop then steer" ? [5] : [])],
+      );
+      assert.include(events[2], { type: "textDelta", text: "First " });
+
+      const second =
+        timing === "tool round"
+          ? yield* service.appendUserMessage(owner, {
+              ...input,
+              commandId: CommandId.make("steering-second"),
+              expectedRevision: sent.conversation.revision,
+              content: "Keep this constraint",
+              runRequest: { materials: [] },
+            })
+          : undefined;
+      if (timing === "steer then stop") yield* stop;
+      if (timing.endsWith("stop") || timing.startsWith("stop")) {
+        assert.equal((yield* stop).run.status, "interrupted");
+        assert.isFalse(yield* runtime.executeOne("foreground"));
+      }
+      yield* Deferred.succeed(resume, undefined);
+      assert.isTrue(yield* Fiber.join(worker));
+      yield* runtime.drain("foreground");
+
+      const after = yield* read();
+      const steering = after.runs?.find(({ id }) => id === sent.runId);
+      assert.equal(steering?.status, "completed");
+      if (timing === "tool round") {
+        assert.ok(second);
+        expect(steering).toMatchObject({ steering: "consumed", text: "" });
+        expect(after.runs?.find(({ id }) => id === second.runId)).toMatchObject({
+          steering: "consumed",
+          text: "",
+        });
+        assert.lengthOf(requests, 3);
+        assert.deepEqual(
+          requests[1]?.messages
+            .slice(-3)
+            .map(({ role, content }) => (role === "tool" ? role : content)),
+          ["tool", input.content, second.message.content],
+        );
+        assert.deepEqual(
+          requests[2]?.messages.filter(({ role }) => role === "user").map(({ content }) => content),
+          ["Start here", input.content, second.message.content],
+        );
+        assert.include(requests[1]?.messages[1]?.content, "constraint.md");
+        assert.include(requests[1]?.messages[1]?.content, `"current":"${second.message.id}"`);
+        const next = yield* service.appendUserMessage(owner, {
+          ...input,
+          commandId: CommandId.make("after steering"),
+          expectedRevision: after.conversation.revision,
+          content: "New turn",
+        });
+        assert.isTrue(yield* runtime.executeOne("foreground"));
+        assert.ok(next.runId);
+        assert.deepEqual(requests[3]?.messages.filter(({ role }) => role !== "system").slice(-5), [
+          { role: "user", content: "Start here" },
+          { role: "user", content: input.content },
+          { role: "user", content: second.message.content },
+          { role: "assistant", content: "First Done" },
+          { role: "user", content: "New turn" },
+        ]);
+      } else {
+        expect(steering).toMatchObject({ text: "Done" });
+        assert.isUndefined(steering?.steering);
+        assert.lengthOf(requests, 2);
+        assert.deepEqual(requests[1]?.messages.at(-1), { role: "user", content: input.content });
+        assert.equal(
+          after.runs?.find(({ id }) => id === original.runId)?.status,
+          timing === "final streaming"
+            ? "completed"
+            : timing === "failure"
+              ? "failed"
+              : "interrupted",
+        );
+      }
+      assert.deepEqual(yield* service.appendUserMessage(otherOwner, input), sent);
+      assert.isFalse(yield* runtime.executeOne("foreground"));
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  }),
 );
 
 it.effect("runs another conversation while the oldest conversation is still streaming", () =>
@@ -4256,6 +4432,7 @@ it.effect("revokes queued Work and fences late results", () =>
 
 const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
   stream?: AliceModelBinding["stream"],
+  beforeRealPath?: (path: string) => Effect.Effect<void>,
 ) {
   const { fs, path } = yield* Effect.all({ fs: FileSystem.FileSystem, path: Path.Path }).pipe(
     Effect.provide(NodeServices.layer),
@@ -4263,6 +4440,7 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
   const launches: ThreadLaunchInput[] = [];
   const interrupts: CommandId[] = [];
   const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+  const eventReads = yield* Queue.unbounded<number>();
   const changes = yield* Queue.unbounded<AliceWork>();
   const stopped = yield* Deferred.make<void>();
   const provider = (driver: string): ProviderAdapterV2["Service"] => ({
@@ -4365,7 +4543,10 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     }),
     Layer.mock(OrchestratorV2)({
       streamStoredEventsFrom: () =>
-        Stream.fromQueue(events).pipe(Stream.ensuring(Deferred.succeed(stopped, undefined))),
+        Stream.fromQueue(events).pipe(
+          Stream.tap(({ sequence }) => Queue.offer(eventReads, sequence)),
+          Stream.ensuring(Deferred.succeed(stopped, undefined)),
+        ),
       getThreadRecords: () => Effect.sync(() => projection!),
       dispatch: (command) =>
         Effect.sync(() => {
@@ -4386,6 +4567,17 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "alice-delegation-" })),
+    Layer.provide(
+      Layer.succeed(
+        FileSystem.FileSystem,
+        beforeRealPath
+          ? {
+              ...fs,
+              realPath: (path) => beforeRealPath(path).pipe(Effect.andThen(fs.realPath(path))),
+            }
+          : fs,
+      ),
+    ),
     Layer.provideMerge(NodeServices.layer),
   );
   const prepare = Effect.fn("AliceTest.prepareDelegation")(function* (
@@ -4463,8 +4655,177 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
       },
     });
   });
-  return { layer, launches, interrupts, changes, stopped, prepare, event, clarify, fs, path };
+  return {
+    layer,
+    launches,
+    interrupts,
+    changes,
+    stopped,
+    prepare,
+    event,
+    eventReads,
+    clarify,
+    fs,
+    path,
+  };
 });
+
+it.effect("reserves foreground capacity while the background Work verification slot is busy", () =>
+  Effect.gen(function* () {
+    const checking = yield* Deferred.make<boolean>();
+    const release = yield* Deferred.make<void>();
+    const otherRequest = yield* Deferred.make<void>();
+    const eventChecking = yield* Deferred.make<boolean>();
+    const releaseEvent = yield* Deferred.make<void>();
+    const duringEventRequest = yield* Deferred.make<void>();
+    let hold: { path: string; checking: typeof checking; release: typeof release } | undefined;
+    let transactionService: SqlClient.SqlClient["transactionService"];
+    let verifyArguments: AliceModelToolCall["arguments"] | undefined;
+    const harness = yield* delegationFixture(
+      (request) => {
+        const input = request.messages.at(-1)?.content;
+        if (input === "Check the work" && verifyArguments) {
+          return Stream.make<AliceModelStreamEvent[]>(
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "verify",
+              toolName: "verifyWork",
+              arguments: verifyArguments,
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          );
+        }
+        if (input === "Hold a foreground slot") return Stream.fromEffect(Effect.never);
+        if (input === "Independent conversation") {
+          return Stream.fromEffect(Deferred.succeed(otherRequest, undefined)).pipe(
+            Stream.flatMap(() => reply("Independent reply")),
+          );
+        }
+        if (input === "Conversation during Work event") {
+          return Stream.fromEffect(Deferred.succeed(duringEventRequest, undefined)).pipe(
+            Stream.flatMap(() => reply("Reply during Work event")),
+          );
+        }
+        return reply("Done");
+      },
+      (path) =>
+        Effect.suspend(() => {
+          if (path !== hold?.path) return Effect.void;
+          const { checking, release } = hold;
+          hold = undefined;
+          return Effect.serviceOption(transactionService).pipe(
+            Effect.flatMap((transaction) => Deferred.succeed(checking, Option.isNone(transaction))),
+            Effect.andThen(Deferred.await(release)),
+          );
+        }),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      transactionService = (yield* SqlClient.SqlClient).transactionService;
+      const { request, start, propose } = yield* harness.prepare(false, [
+        {
+          description: "Has one row",
+          check: { kind: "csvRowCount", path: "totals.csv", min: 1, max: 1 },
+        },
+      ]);
+      yield* runtime.drain("foreground");
+      yield* start();
+      yield* Queue.take(harness.changes);
+      const strategy = harness.launches[0]?.workspaceStrategy;
+      if (strategy?.type !== "existing_worktree") throw new Error("Missing Work workspace");
+      yield* harness.fs.writeFileString(
+        harness.path.join(strategy.worktreePath, "totals.csv"),
+        "name\nAlice\n",
+      );
+      yield* harness.event(1, "completed");
+      assert.equal(yield* Queue.take(harness.eventReads), 1);
+      const executed = yield* Queue.take(harness.changes);
+      const { result: second } = yield* propose("parallel Work");
+      const approved = yield* service.approveWork(owner, {
+        conversationId: request.conversationId,
+        workId: second.work.id,
+        expectedRevision: second.work.revision,
+        commandId: CommandId.make("approve parallel Work"),
+      });
+      yield* start({
+        ...request,
+        workId: second.work.id,
+        expectedRevision: approved.work.revision,
+        commandId: CommandId.make("start parallel Work"),
+      });
+      yield* Queue.take(harness.changes);
+      const secondStrategy = harness.launches[1]?.workspaceStrategy;
+      if (secondStrategy?.type !== "existing_worktree") throw new Error("Missing Work workspace");
+      const { conversation } = yield* service.getConversation(owner, {
+        conversationId: request.conversationId,
+      });
+      verifyArguments = { workId: executed.id, expectedRevision: executed.revision, attempt: 1 };
+      hold = { path: strategy.worktreePath, checking, release };
+      const verifying = yield* service.appendUserMessage(owner, {
+        commandId: CommandId.make("verify while other conversations are active"),
+        conversationId: conversation.id,
+        expectedRevision: conversation.revision,
+        content: "Check the work",
+        runRequest: { materials: [] },
+      });
+      for (const index of [1, 2, 3]) {
+        yield* service.createConversation(owner, {
+          commandId: CommandId.make(`hold-${index}`),
+          initialMessage: { content: "Hold a foreground slot", runRequest: { materials: [] } },
+        });
+      }
+      yield* runtime.work("foreground").pipe(Effect.forkScoped);
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      yield* Effect.addFinalizer(() => Deferred.succeed(releaseEvent, undefined));
+      assert.isTrue(yield* Deferred.await(checking), "verification must release the SQLite writer");
+      yield* harness.event(2, "running");
+      assert.equal(yield* Queue.take(harness.eventReads), 2);
+      yield* service.createConversation(owner, {
+        commandId: CommandId.make("with verification in flight"),
+        initialMessage: { content: "Independent conversation", runRequest: { materials: [] } },
+      });
+      yield* Deferred.await(otherRequest);
+      assert.isTrue(Option.isNone(yield* Queue.poll(harness.changes)));
+      hold = { path: secondStrategy.worktreePath, checking: eventChecking, release: releaseEvent };
+      yield* Deferred.succeed(release, undefined);
+      assert.isTrue(
+        yield* Deferred.await(eventChecking),
+        "Work events must release the SQLite writer",
+      );
+      yield* service.createConversation(owner, {
+        commandId: CommandId.make("with Work event in flight"),
+        initialMessage: {
+          content: "Conversation during Work event",
+          runRequest: { materials: [] },
+        },
+      });
+      yield* Deferred.await(duringEventRequest);
+      yield* Deferred.succeed(releaseEvent, undefined);
+      expect(yield* Queue.take(harness.changes)).toMatchObject({
+        id: second.work.id,
+        delegation: { status: "running" },
+      });
+      yield* service
+        .subscribeRuns(owner, { conversationId: conversation.id, afterSequence: 0 })
+        .pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "runUpdated" &&
+              event.run.id === verifying.runId &&
+              event.run.status === "completed",
+          ),
+          Stream.runHead,
+        );
+      const changes = yield* service.listWork(owner, { conversationId: conversation.id });
+      expect(changes.works.find(({ id }) => id === executed.id)?.delegation?.result).toMatchObject({
+        status: "verified",
+      });
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
 
 it.effect(
   "delegates one approved Work attempt and attributes its files, clarification and completion",

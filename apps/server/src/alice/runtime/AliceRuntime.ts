@@ -24,6 +24,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import type * as SqlError from "effect/sql/SqlError";
 
 import {
   aliceOutputBudget,
@@ -49,6 +50,11 @@ import {
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 import { resolveNamedNote } from "../execution/AliceActionGate.ts";
+import {
+  AliceWorkerScheduler,
+  FOREGROUND_WORKERS,
+  type YieldForWork,
+} from "../execution/AliceWorkerScheduler.ts";
 import { AliceNotes } from "../workspace/AliceNotes.ts";
 import { AliceModelDriver, type AliceModelBinding } from "../model/AliceModelDriver.ts";
 import * as AliceRunControl from "./AliceRunControl.ts";
@@ -63,7 +69,6 @@ const FINAL_REPLY_TIMEOUT = Duration.seconds(10);
 const FINAL_REPLY_RESERVE_MS = 15_000;
 const FINAL_REPLY_TOKENS = 512;
 const BUDGET_REPLY = "I reached this turn’s limit and couldn’t finish.";
-const FOREGROUND_CONCURRENCY = 4;
 const MAX_MODEL_EVENTS = 16_384;
 const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
 
@@ -80,10 +85,10 @@ const make = Effect.gen(function* () {
   const control = yield* AliceRunControl.AliceRunControl;
   const service = yield* AliceService.AliceService;
   const notes = yield* AliceNotes;
+  const scheduler = yield* AliceWorkerScheduler;
 
   type Run = NonNullable<Effect.Success<ReturnType<typeof runs.get>>>;
   type RunText = Effect.Success<ReturnType<typeof control.openText>>;
-  const foregroundSlots = yield* Semaphore.make(FOREGROUND_CONCURRENCY);
   const claimGate = yield* Semaphore.make(1);
   // A stopped run loses its lease before its model stream has necessarily exited.
   const executing = new Set<AliceConversationId>();
@@ -113,6 +118,7 @@ const make = Effect.gen(function* () {
     signal: AbortSignal,
     onText: (delta: string) => Effect.Effect<void, AliceRunFailure>,
     onToolCall: Effect.Effect<void, AliceRunFailure> = Effect.void,
+    onStarted: Effect.Effect<void, AliceRunFailure | SqlError.SqlError> = Effect.void,
   ) {
     const requestedAt = yield* Clock.currentTimeMillis;
     let eventCount = 0;
@@ -146,6 +152,7 @@ const make = Effect.gen(function* () {
           switch (event.type) {
             case "responseStarted":
               started = true;
+              yield* onStarted;
               break;
             case "textDelta":
               if (!isWellFormedUnicode(event.text))
@@ -211,23 +218,7 @@ const make = Effect.gen(function* () {
       minEpoch: yield* understanding.inferenceEpoch(run),
     });
     const materials = (yield* runs.materials(run.id)).map(materialMetadata);
-    const selected = runInput.noteReference;
-    const preview =
-      selected &&
-      (yield* notes
-        .exportMarkdown(Effect.succeed(owner), {
-          objectId: selected.objectId,
-          ...(selected.blockIds ? { blockIds: selected.blockIds } : {}),
-          expectedRevision: selected.revision,
-          limitBytes: 256,
-        })
-        .pipe(Effect.option));
-    const noteReference = selected && {
-      ...selected,
-      ...(preview?._tag === "Some"
-        ? { title: preview.value.title, excerpt: preview.value.markdown }
-        : { unavailableAtRevision: true as const }),
-    };
+    const noteReference = yield* loadNoteReference(owner, runInput.noteReference);
     return {
       epoch,
       checkpoint,
@@ -239,11 +230,77 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const loadNoteReference = Effect.fn("AliceRuntime.loadNoteReference")(function* (
+    owner: AliceOwner,
+    selected: NonNullable<Effect.Success<ReturnType<typeof store.readRunInput>>>["noteReference"],
+  ) {
+    const preview =
+      selected &&
+      (yield* notes
+        .exportMarkdown(Effect.succeed(owner), {
+          objectId: selected.objectId,
+          ...(selected.blockIds ? { blockIds: selected.blockIds } : {}),
+          expectedRevision: selected.revision,
+          limitBytes: 256,
+        })
+        .pipe(Effect.option));
+    return (
+      selected && {
+        ...selected,
+        ...(preview?._tag === "Some"
+          ? { title: preview.value.title, excerpt: preview.value.markdown }
+          : { unavailableAtRevision: true as const }),
+      }
+    );
+  });
+
+  const pendingSteering = Effect.fn("AliceRuntime.pendingSteering")(function* (run: Run) {
+    const pending = [];
+    for (const item of yield* runs.steering(run.id, "queued")) {
+      const owner = yield* store.resolveRunOwner(item.sessionId).pipe(Effect.option);
+      if (owner._tag === "None") break;
+      const input = yield* store.readRunInput(run, item.inputMessageId);
+      if (!input) break;
+      pending.push({
+        ...item,
+        input: input.input,
+        noteReference: yield* loadNoteReference(owner.value, input.noteReference),
+        materials: yield* runs.materials(item.id),
+      });
+    }
+    return pending;
+  });
+
+  // Keep the queued fallback until the provider acknowledges the request that carries it.
+  const consumeSteering = Effect.fn("AliceRuntime.consumeSteering")(
+    function* (
+      job: AliceJob,
+      run: Run,
+      text: RunText,
+      selected: Effect.Success<ReturnType<typeof pendingSteering>>,
+    ) {
+      if (selected.length === 0) return;
+      text.sequence = yield* outbox.transaction(
+        Effect.gen(function* () {
+          yield* fenceRunning(job, run);
+          for (const item of selected) {
+            yield* runs.consumeSteering(run, item.id);
+          }
+          yield* outbox.retireQueuedForeground(selected.map(({ id }) => id));
+          return yield* runs.position(run);
+        }),
+      );
+      yield* runs.publish(run.conversationId);
+    },
+    (effect) => control.synchronizeText(Effect.uninterruptible(effect)),
+  );
+
   const foreground = Effect.fn("AliceRuntime.foreground")(function* (
     job: AliceJob,
     initial: Run,
     text: RunText,
     binding: AliceModelBinding,
+    yieldForWork: YieldForWork,
   ) {
     let epoch = initial.epoch;
     const signal = yield* control.signal(initial.id);
@@ -259,7 +316,8 @@ const make = Effect.gen(function* () {
     const callCounts = new Map<string, number>();
     const namedNotes = new Set<AliceWorkObjectId>();
     const workFileReads = new Set<string>();
-    const exchange: AliceModelMessage[][] = [];
+    let exchange: AliceModelMessage[][] = [];
+    const steered: Effect.Success<ReturnType<typeof pendingSteering>> = [];
     const pushText = Effect.fnUntraced(function* (delta: string, maxBytes: number) {
       const byteLength = bytes(delta);
       if (outputBytes + byteLength > maxBytes) return yield* Effect.fail("budgetExceeded" as const);
@@ -282,7 +340,6 @@ const make = Effect.gen(function* () {
         ownerUnderstanding,
         ownerMatters,
         workingDefaults,
-        sequence,
       } = yield* outbox.transaction(
         Effect.gen(function* () {
           const owner = yield* fenceRunning(job, initial);
@@ -315,16 +372,14 @@ const make = Effect.gen(function* () {
             workingDefaults: yield* understanding.workingDefaults(initial),
             recalled: yield* memoryIndex.retrieve(recallScope, contextBasis.input),
             recalledMemories: yield* memory.retrieve(recallScope, contextBasis.input),
-            sequence: yield* runs.position(initial),
           };
         }),
       );
-      text.sequence = sequence;
       const rebuilt = basis !== contextBasis;
       if (rebuilt && basis) {
         partialReply = visibleText;
         if (exchangeEpoch !== contextBasis.epoch) {
-          exchange.length = 0;
+          exchange = exchange.filter((group) => group[0]?.role === "user");
           omittedToolRounds = false;
         }
       }
@@ -339,9 +394,21 @@ const make = Effect.gen(function* () {
           ? Math.min(FINAL_REPLY_TOKENS, binding.maxOutputTokens ?? FINAL_REPLY_TOKENS)
           : binding.maxOutputTokens,
       );
-      const compile = () =>
-        compileAliceContext({
+      const compile = (pending: typeof steered) => {
+        const steer = [...steered, ...pending];
+        const steeringNotes = steer.flatMap(({ inputMessageId, noteReference }) =>
+          noteReference ? [{ inputMessageId, ...noteReference }] : [],
+        );
+        return compileAliceContext({
           ...contextBasis,
+          materials: [
+            ...contextBasis.materials,
+            ...steer.flatMap(({ materials }) => materials.map(materialMetadata)),
+          ],
+          ...(steeringNotes.length ? { steeringNotes } : {}),
+          ...(steer.length
+            ? { steeringMessageIds: steer.map(({ inputMessageId }) => inputMessageId) }
+            : {}),
           partialReply,
           conversation: {
             conversationId: conversation.id,
@@ -366,32 +433,47 @@ const make = Effect.gen(function* () {
           ownerMatters,
           workingDefaults,
           tools: finalizing ? [] : ALICE_TOOLS,
-          exchange: exchange.flat(),
+          exchange: [
+            ...exchange.flat(),
+            ...pending.map(({ input }): AliceModelMessage => ({ role: "user", content: input })),
+          ],
           ...(binding.contextWindowTokens === undefined
             ? {}
             : { window: binding.contextWindowTokens }),
           maxOutputTokens: maxTokens,
         });
-      let context = compile();
-      while (!context && exchange.length > 0) {
-        const omitted = exchange.shift()!;
-        partialReply += omitted[0]?.content ?? "";
-        omittedToolRounds = true;
-        context = compile();
-      }
-      const contextAssembledAt = yield* Clock.currentTimeMillis;
-      if (rebuilt && context?.compact) {
-        yield* outbox
-          .transaction(
-            Effect.gen(function* () {
-              yield* fence(job, run);
+      };
+      const { context, selected, timeRemaining } = yield* control.synchronizeText(
+        outbox.transaction(
+          Effect.gen(function* () {
+            yield* fenceRunning(job, run);
+            const selected = yield* pendingSteering(run);
+            let context = compile(selected);
+            while (!context) {
+              const oldestToolRound = exchange.findIndex((group) => group[0]?.role === "assistant");
+              if (oldestToolRound !== -1) {
+                const [omitted] = exchange.splice(oldestToolRound, 1);
+                partialReply += omitted?.[0]?.content ?? "";
+                omittedToolRounds = true;
+              } else if (selected.length > 0) {
+                selected.pop();
+              } else {
+                break;
+              }
+              context = compile(selected);
+            }
+            const timeRemaining = toolDeadline - (yield* Clock.currentTimeMillis);
+            text.sequence = yield* runs.position(run);
+            if (rebuilt && context?.compact) {
               yield* outbox.enqueue("summary", run.conversationId, run.id);
-            }),
-          )
-          .pipe(Effect.andThen(outbox.wake("summary")), Effect.uninterruptible);
-      }
+            }
+            return { context, selected, timeRemaining };
+          }),
+        ),
+      );
+      const contextAssembledAt = yield* Clock.currentTimeMillis;
+      if (rebuilt && context?.compact) yield* outbox.wake("summary");
       const answerStart = visibleText.length;
-      const timeRemaining = toolDeadline - (yield* Clock.currentTimeMillis);
       const answer =
         context && (finalizing || timeRemaining > 0)
           ? yield* round(
@@ -405,6 +487,18 @@ const make = Effect.gen(function* () {
               signal,
               (delta) => pushText(delta, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2),
               control.flushText(text),
+              selected.length === 0
+                ? Effect.void
+                : consumeSteering(job, run, text, selected).pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        steered.push(...selected);
+                        exchange.push(
+                          selected.map(({ input }) => ({ role: "user", content: input })),
+                        );
+                      }),
+                    ),
+                  ),
             ).pipe(
               Effect.timeoutOrElse({
                 duration: finalizing ? FINAL_REPLY_TIMEOUT : Duration.millis(timeRemaining),
@@ -475,9 +569,9 @@ const make = Effect.gen(function* () {
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),
           cancelWork: (input) => service.cancelRunWork(job, run, commandId, input),
-          verifyWork: (input) => service.verifyRunWork(job, run, commandId, input),
+          verifyWork: (input) => yieldForWork(service.verifyRunWork(job, run, commandId, input)),
           readWorkFile: (input) =>
-            service.readRunWorkFile(job, run, input).pipe(
+            yieldForWork(service.readRunWorkFile(job, run, input)).pipe(
               Effect.tap(({ path, sha256 }) =>
                 Effect.sync(() => {
                   workFileReads.add(`${input.workId}:${input.attempt}:${sha256}:${path}`);
@@ -486,17 +580,23 @@ const make = Effect.gen(function* () {
             ),
           recordJudgement: (input) =>
             workFileReads.has(`${input.workId}:${input.attempt}:${input.sha256}:${input.path}`)
-              ? service.recordRunWorkJudgement(job, run, commandId, input)
+              ? yieldForWork(service.recordRunWorkJudgement(job, run, commandId, input))
               : Effect.fail(new AliceWorkError({ reason: "invalidEvidence" })),
 
-          userEvidence: { id: run.inputMessageId, text: contextBasis.input },
+          userEvidence: steered.length
+            ? { id: steered.at(-1)!.inputMessageId, text: steered.at(-1)!.input }
+            : { id: run.inputMessageId, text: contextBasis.input },
           notes: {
             findNotes: (input) =>
               service.findRunNotePages(job, run, input).pipe(
                 Effect.tap((result) =>
                   Effect.sync(() => {
                     if (input.after !== undefined) return;
-                    const named = resolveNamedNote(contextBasis.input, input.query, result);
+                    const named = resolveNamedNote(
+                      steered.at(-1)?.input ?? contextBasis.input,
+                      input.query,
+                      result,
+                    );
                     if (named) namedNotes.add(named);
                   }),
                 ),
@@ -566,7 +666,7 @@ const make = Effect.gen(function* () {
               .transaction(
                 Effect.gen(function* () {
                   yield* fenceRunning(job, run);
-                  return (yield* runs.materials(run.id)).find(
+                  return (yield* runs.materials(run.id, true)).find(
                     (material) => material.materialId === id,
                   );
                 }),
@@ -588,7 +688,7 @@ const make = Effect.gen(function* () {
           epoch = nextEpoch;
           partialReply = visibleText;
           exchangeEpoch = nextEpoch;
-          exchange.length = 0;
+          exchange = exchange.filter((group) => group[0]?.role === "user");
           omittedToolRounds = false;
           echoedCalls.length = 0;
           responses.length = 0;
@@ -771,67 +871,79 @@ const make = Effect.gen(function* () {
     return true;
   }, claimGate.withPermit);
 
-  const executeOne = Effect.fn("AliceRuntime.executeOne")((channel: AliceChannel) =>
-    Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        if (channel === "summary") {
-          const next = yield* claim(channel);
-          if (!next) return false;
-          if (next.job.key.startsWith(WORKING_RULE_JOB_PREFIX)) {
-            yield* service.mergeRunWorkingRule(next.job, next.run);
-            return true;
-          }
-          yield* restore(
+  const executeForeground = Effect.fn("AliceRuntime.executeForeground")(
+    (yieldForWork: YieldForWork) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const next = yield* nextForeground();
+          if (typeof next === "boolean") return next;
+          const { job, run, sequence } = next;
+          const text = yield* control.openText(job, run, sequence);
+          yield* runs.publish(run.conversationId);
+          yield* outbox.wake("foreground");
+          const exit = yield* restore(
             model.binding.pipe(
-              Effect.flatMap((binding) => Effect.scoped(summarize(next.job, next.run, binding))),
+              Effect.mapError(() => "modelUnavailable" as const),
+              Effect.flatMap((binding) =>
+                Effect.scoped(foreground(job, run, text, binding, yieldForWork)),
+              ),
+              Effect.raceFirst(control.flushOnTimer(text)),
+              Effect.timeoutOrElse({
+                duration: RUN_TIMEOUT,
+                orElse: () => Effect.fail("modelFailed" as const),
+              }),
             ),
           ).pipe(Effect.exit);
-          yield* outbox.finish(next.job);
+          const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+          const error = Exit.findErrorOption(exit);
+          const failure =
+            Exit.isSuccess(exit) || interrupted
+              ? null
+              : error._tag === "Some" && typeof error.value === "string"
+                ? error.value
+                : "modelFailed";
+          const terminal: PendingTerminal = {
+            job,
+            run,
+            text,
+            status: interrupted ? "interrupted" : failure === null ? "completed" : "failed",
+            failure,
+            ...(Exit.isSuccess(exit) ? { outcome: exit.value } : {}),
+          };
+          yield* claimGate.withPermit(
+            Effect.gen(function* () {
+              executing.delete(run.conversationId);
+              pending.set(job.lease, terminal);
+              yield* commitTerminal(terminal);
+            }),
+          );
+          return true;
+        }),
+      ),
+  );
+
+  const executeSummary = Effect.fn("AliceRuntime.executeSummary")(() =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const next = yield* claim("summary");
+        if (!next) return false;
+        if (next.job.key.startsWith(WORKING_RULE_JOB_PREFIX)) {
+          yield* service.mergeRunWorkingRule(next.job, next.run);
           return true;
         }
-        const next = yield* nextForeground();
-        if (typeof next === "boolean") return next;
-        const { job, run, sequence } = next;
-        const text = yield* control.openText(job, run, sequence);
-        yield* runs.publish(run.conversationId);
-        yield* outbox.wake("foreground");
-        const exit = yield* restore(
+        yield* restore(
           model.binding.pipe(
-            Effect.mapError(() => "modelUnavailable" as const),
-            Effect.flatMap((binding) => Effect.scoped(foreground(job, run, text, binding))),
-            Effect.raceFirst(control.flushOnTimer(text)),
-            Effect.timeoutOrElse({
-              duration: RUN_TIMEOUT,
-              orElse: () => Effect.fail("modelFailed" as const),
-            }),
+            Effect.flatMap((binding) => Effect.scoped(summarize(next.job, next.run, binding))),
           ),
         ).pipe(Effect.exit);
-        const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
-        const error = Exit.findErrorOption(exit);
-        const failure =
-          Exit.isSuccess(exit) || interrupted
-            ? null
-            : error._tag === "Some" && typeof error.value === "string"
-              ? error.value
-              : "modelFailed";
-        const terminal: PendingTerminal = {
-          job,
-          run,
-          text,
-          status: interrupted ? "interrupted" : failure === null ? "completed" : "failed",
-          failure,
-          ...(Exit.isSuccess(exit) ? { outcome: exit.value } : {}),
-        };
-        yield* claimGate.withPermit(
-          Effect.gen(function* () {
-            executing.delete(run.conversationId);
-            pending.set(job.lease, terminal);
-            yield* commitTerminal(terminal);
-          }),
-        );
+        yield* outbox.finish(next.job);
         return true;
       }),
-    ).pipe(channel === "foreground" ? foregroundSlots.withPermit : (effect) => effect),
+    ),
+  );
+
+  const executeOne = Effect.fn("AliceRuntime.executeOne")((channel: AliceChannel) =>
+    channel === "foreground" ? scheduler.withForeground(executeForeground) : executeSummary(),
   );
 
   const drain = Effect.fn("AliceRuntime.drain")(function* (channel: AliceChannel) {
@@ -854,7 +966,7 @@ const make = Effect.gen(function* () {
   const work = Effect.fn("AliceRuntime.work")((channel: AliceChannel) =>
     channel === "summary"
       ? workLoop(channel)
-      : Effect.forEach(Array.from({ length: FOREGROUND_CONCURRENCY }), () => workLoop(channel), {
+      : Effect.forEach(Array.from({ length: FOREGROUND_WORKERS }), () => workLoop(channel), {
           concurrency: "unbounded",
           discard: true,
         }),

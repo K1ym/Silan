@@ -403,6 +403,7 @@ const make = Effect.gen(function* () {
         input,
         prepareRun,
         notes.pinReference,
+        (commit) => control.synchronizeAppend(input.conversationId, commit),
       );
       if (!replayed) {
         yield* publishLiveEvent({

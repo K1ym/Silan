@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as AliceDelegation from "./execution/AliceDelegationService.ts";
 import * as AliceWorkPolicy from "./execution/AliceWorkPolicy.ts";
+import * as AliceWorkerScheduler from "./execution/AliceWorkerScheduler.ts";
 import * as AliceActionGate from "./execution/AliceActionGate.ts";
 import * as AliceRunControl from "./runtime/AliceRunControl.ts";
 import * as AliceOutbox from "./foundation/AliceOutbox.ts";
@@ -31,6 +32,7 @@ const layerRuntime = AliceRuntime.layer.pipe(
 const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
   layer.pipe(
     Layer.provideMerge(AliceWorkPolicy.layer),
+    Layer.provide(AliceWorkerScheduler.layer),
     Layer.provideMerge(AliceNotes.layer.pipe(Layer.provide(AliceWorkObjects.layer))),
     Layer.provideMerge(
       Layer.mergeAll(AliceUnderstanding.layer, AliceMemory.layer, AliceMatters.layer),

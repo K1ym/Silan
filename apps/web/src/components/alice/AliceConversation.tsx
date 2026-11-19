@@ -3,6 +3,7 @@ import { CommandId } from "@t3tools/contracts";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { makeAlicePendingMessage } from "@t3tools/client-runtime/operations/alice";
 import {
+  aliceSteeringStatus,
   hasAliceErrorTag,
   isAliceAccessDenied,
   resolveAliceEnvironment,
@@ -13,7 +14,6 @@ import type {
   AliceConversation as Conversation,
   AliceConversationId,
   AliceConversationMessage,
-  AliceMessageId,
   AliceRunId,
 } from "@t3tools/contracts/alice/domain";
 import { ALICE_MATERIAL_MAX_COUNT } from "@t3tools/contracts/alice/protocol";
@@ -91,7 +91,6 @@ const selectionAtom = Atom.family((environmentId: EnvironmentId | undefined) =>
 type Selection = ReturnType<typeof resolveAliceEnvironment>;
 type EnvironmentSelection = Extract<Selection, { environmentId: EnvironmentId | null }>;
 const emptyRunStream = Atom.make(null);
-const notBusy = Atom.make(false);
 const noRun = Atom.make(undefined);
 const noCapability = Atom.make(false);
 const noTitle = Atom.make(null);
@@ -371,9 +370,6 @@ function AliceEnvironmentView({
     : emptyRunStream;
   const runError = useAtomValue(runStreamAtom);
   const retryRunStream = useAtomRefresh(runStreamAtom);
-  const busy = useAtomValue(
-    conversationId ? alice.runBusy(environmentId)(conversationId) : notBusy,
-  );
   const status =
     selection.status === "ready" &&
     (streamError === "access-denied" || runError === "access-denied")
@@ -451,7 +447,6 @@ function AliceEnvironmentView({
               conversationId={conversationId}
               conversation={active?.conversation ?? null}
               modelConfigured={selection.status === "ready" && selection.modelConfigured}
-              busy={busy}
               noteReference={noteReference}
               canSave={
                 status === "ready" &&
@@ -654,7 +649,7 @@ function AliceTimeline({
               <AliceResponse
                 environmentId={environmentId}
                 conversationId={conversationId}
-                messageId={message.id}
+                message={message}
                 followEnd={followEnd}
               />
             ) : null}
@@ -675,16 +670,25 @@ function AliceTimeline({
 function AliceResponse({
   environmentId,
   conversationId,
-  messageId,
+  message,
   followEnd,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversationId: AliceConversationId;
-  readonly messageId: AliceMessageId;
+  readonly message: AliceConversationMessage;
   readonly followEnd: () => void;
 }) {
   const gt = useGT();
-  const run = useAtomValue(alice.runSummary(environmentId)(conversationId)(messageId));
+  const run = useAtomValue(alice.runSummary(environmentId)(conversationId)(message.id));
+  const steering = aliceSteeringStatus(message, run);
+  if (steering === "pending") {
+    return (
+      <p className="text-end text-xs text-muted-foreground" role="status">
+        <T>Alice will read this next.</T>
+      </p>
+    );
+  }
+  if (steering === "consumed") return null;
   if (!run) return null;
   const status =
     run.status === "completed"
@@ -822,7 +826,6 @@ function AliceComposer({
   conversation,
   modelConfigured,
   noteReference,
-  busy,
   canSave,
   onCreated,
   onConflict,
@@ -834,7 +837,6 @@ function AliceComposer({
   readonly conversation: Conversation | null;
   readonly modelConfigured: boolean;
   readonly noteReference: AliceObjectRef | null;
-  readonly busy: boolean;
   readonly canSave: boolean;
   readonly onCreated: (id: AliceConversationId) => Promise<void>;
   readonly onConflict: () => void;
@@ -878,10 +880,7 @@ function AliceComposer({
         : undefined;
   const attachedNote = draft.pending ? pendingMessage?.noteReference : noteReference;
   const pendingMaterialNames = pendingMessage?.runRequest?.materials.map(({ name }) => name);
-  const canSubmit =
-    canSave &&
-    (conversationId === null ? canCreate : canAppend) &&
-    (!busy || draft.pending !== null);
+  const canSubmit = canSave && (conversationId === null ? canCreate : canAppend);
 
   async function attach(file: File) {
     setError(null);

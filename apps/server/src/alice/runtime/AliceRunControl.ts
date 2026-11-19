@@ -225,27 +225,55 @@ const make = Effect.gen(function* () {
     };
   }
 
+  const persistPendingText = Effect.fn("AliceRunControl.persistPendingText")(function* (
+    text: RunText,
+  ) {
+    if (!text.deltas.length) return;
+    const authorized = yield* fence(text.job, text.run).pipe(
+      Effect.as(true),
+      Effect.catchTags({ AliceAccessDeniedError: () => Effect.succeed(false) }),
+    );
+    if (!authorized || !(yield* writeText(text))) {
+      yield* runs.skipText(text.run, text.sequence + 1);
+    }
+  });
+
+  const synchronizeAppend = Effect.fn("AliceRunControl.synchronizeAppend")(
+    function* <A, E>(conversationId: AliceConversationId, commit: Effect.Effect<A, E>) {
+      const text = textByConversation.get(conversationId);
+      if (!text) return yield* commit;
+      if (text.deltas.length) {
+        yield* outbox.transaction(persistPendingText(text)).pipe(Effect.orDie);
+        clearText(text);
+        yield* runs.publish(conversationId);
+      }
+      const result = yield* commit;
+      text.sequence = yield* runs.position(text.run).pipe(Effect.orDie);
+      return result;
+    },
+    (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
+  );
+
   const stopRun = Effect.fn("AliceRunControl.stopRun")(
     function* (caller: AliceStore.AliceCaller, input: AliceStopRunInput) {
       const candidate = textByConversation.get(input.conversationId);
-      const text = candidate?.run.id === input.runId ? candidate : undefined;
       const { result, replayed } = yield* store.stopRun(
         caller,
         input,
-        Effect.gen(function* () {
-          if (!text?.deltas.length) return;
-          const authorized = yield* fence(text.job, text.run).pipe(
-            Effect.as(true),
-            Effect.catchTags({ AliceAccessDeniedError: () => Effect.succeed(false) }),
-          );
-          if (!authorized || !(yield* writeText(text))) {
-            yield* runs.skipText(text.run, text.sequence + 1);
-          }
-        }),
+        candidate ? persistPendingText(candidate) : Effect.void,
       );
-      if (!replayed && result.run.status === "interrupted") {
-        if (text) closeText(text);
-        for (const controller of active.get(input.runId) ?? []) controller.abort();
+      if (!replayed) {
+        if (candidate) {
+          if (candidate.run.id === input.runId && result.run.status === "interrupted") {
+            closeText(candidate);
+          } else {
+            clearText(candidate);
+            candidate.sequence = yield* runs.position(candidate.run).pipe(Effect.orDie);
+          }
+        }
+        if (result.run.status === "interrupted") {
+          for (const controller of active.get(input.runId) ?? []) controller.abort();
+        }
       }
       yield* runs.publish(input.conversationId);
       return result;
@@ -260,6 +288,7 @@ const make = Effect.gen(function* () {
     signal,
     stopRun,
     synchronizeText: textGate.withPermit,
+    synchronizeAppend,
     openText,
     pushText,
     flushText,

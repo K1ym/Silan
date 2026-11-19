@@ -20,6 +20,8 @@ import {
   applyAliceEvent as applyEvent,
   applyAliceMutation,
   applyAliceRunEvent,
+  aliceSteeringStatus,
+  aliceRunForStop,
   emptyAliceRuns,
   mergeAliceRunsPage,
   beginAliceDetail,
@@ -499,4 +501,51 @@ it("retains the interrupted reply when a fresh continuation run is queued", () =
   expect(refreshed.runs.get(run.inputMessageId)?.id).toBe(replacement.id);
   expect(refreshed.text.get(replacement.id)?.text).toBe("Saved partial");
   expect(mergeAliceRunsPage(refreshed, { runSequence: 4, runs: [stop] }, 1, false)).toBe(refreshed);
+});
+
+it("keeps a steering message in place from append through consumption", () => {
+  const first = {
+    id: AliceRunId.make("active"),
+    inputMessageId: message(1).id,
+    status: "running" as const,
+    failure: null,
+    materialNames: [],
+  };
+  const sent = { ...message(2), steering: true as const };
+  const pending = {
+    ...first,
+    id: AliceRunId.make("steering"),
+    inputMessageId: sent.id,
+    status: "queued" as const,
+    steering: "pending" as const,
+  };
+  const page = {
+    runSequence: 3,
+    runs: [
+      { ...pending, text: "", sequence: 3 },
+      { ...first, text: "First", sequence: 2 },
+    ],
+  };
+  const state = mergeAliceRunsPage(emptyAliceRuns, page, 0, true);
+  expect(aliceSteeringStatus(sent, undefined)).toBe("pending");
+  expect(aliceSteeringStatus(sent, state.runs.get(sent.id))).toBe("pending");
+  expect(aliceRunForStop(state.runs)?.id).toBe(first.id);
+  expect(aliceRunForStop(new Map([[sent.id, pending]]))).toBeUndefined();
+  const consumed = applyAliceRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId: id,
+      type: "runUpdated",
+      sequence: 4,
+      run: { ...pending, status: "completed", steering: "consumed" },
+    },
+    environmentId,
+    id,
+  );
+  expect(aliceSteeringStatus(sent, consumed.runs.get(sent.id))).toBe("consumed");
+  expect(mergeAliceRunsPage(consumed, page, 0, false)).toBe(consumed);
+  expect([...consumed.runs.keys()]).toEqual([...state.runs.keys()]);
+  expect(consumed.text.get(first.id)).toBe(state.text.get(first.id));
 });

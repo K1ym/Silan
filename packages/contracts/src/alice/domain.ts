@@ -126,6 +126,7 @@ export const AliceConversationMessage = Schema.Struct({
   ordinal: PositiveInt,
   content: AliceMessageContent,
   clientMetadata: Schema.optionalKey(AliceMessageClientMetadata),
+  steering: Schema.optionalKey(Schema.Literal(true)),
 });
 export type AliceConversationMessage = typeof AliceConversationMessage.Type;
 

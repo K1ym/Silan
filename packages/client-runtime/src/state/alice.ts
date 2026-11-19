@@ -294,6 +294,22 @@ export const emptyAliceRuns: AliceRunsState = {
   text: new Map(),
 };
 
+export function aliceSteeringStatus(
+  message: AliceConversationMessage,
+  run: AliceRunSummary | undefined,
+) {
+  return run ? run.steering : message.steering ? "pending" : undefined;
+}
+
+export function aliceRunForStop(runs: AliceRunsState["runs"]) {
+  let queued: AliceRunSummary | undefined;
+  for (const run of runs.values()) {
+    if (run.status === "running") return run;
+    if (run.status === "queued" && run.steering !== "pending") queued ??= run;
+  }
+  return queued;
+}
+
 export function mergeAliceRunsPage(
   state: AliceRunsState,
   page: { readonly runs?: ReadonlyArray<AliceRunProjection>; readonly runSequence?: number },
