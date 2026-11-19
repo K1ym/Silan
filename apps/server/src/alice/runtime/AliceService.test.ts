@@ -3943,6 +3943,97 @@ it.effect.each([12_288, 128_000])(
   },
 );
 
+it.effect("keeps in-use material pages through compaction and recalls each result once", () => {
+  const pageSize = 2_048;
+  const window = 12_288;
+  const text = "ab".repeat(6_144);
+  const plan: ReadonlyArray<readonly [string, AliceModelToolCall["arguments"]]> = [
+    ["inspectMaterial", { offset: 0, limit: pageSize }],
+    ["inspectMaterial", { offset: 2_048, limit: pageSize }],
+    ["inspectMaterial", { offset: 4_096, limit: pageSize }],
+    ["listUnderstanding", {}],
+    ["inspectMaterial", { offset: 6_144, limit: pageSize }],
+    ["inspectMaterial", { offset: 8_192, limit: pageSize }],
+    ["inspectMaterial", { offset: 10_240, limit: pageSize }],
+    ["recallToolResult", { id: "r0.0", offset: 0 }],
+    ["recallToolResult", { id: "r0.0", offset: 512 }],
+    ["recallToolResult", { id: "r0.0", offset: 1_024 }],
+    ["recallToolResult", { id: "r0.0", offset: 1_536 }],
+    ["recallToolResult", { id: "r0.0", offset: 2_048 }],
+    ["recallToolResult", { id: "r0.0" }],
+    ["recallToolResult", { id: "r6.0" }],
+  ];
+  let requests = 0;
+  const compacted: { id: string; tool: string }[] = [];
+  const results: Record<string, unknown>[] = [];
+  const driver = makeAliceLayer(
+    (request) => {
+      requests += 1;
+      assert.isAtMost(
+        estimateAliceInput(request.messages, request.tools) + (request.maxTokens ?? 0),
+        window,
+      );
+      const materialId =
+        /"materialId":"([^"]+)"/u.exec(request.messages[1]?.content ?? "")?.[1] ?? "";
+      assert.notEqual(materialId, "");
+      const last = request.messages.at(-1);
+      if (last?.role === "tool") results.push(JSON.parse(last.content));
+      for (const entry of request.messages
+        .filter(
+          ({ role, content }) => role === "system" && content?.includes('"compactedToolResults"'),
+        )
+        .flatMap(({ content }) => JSON.parse(content ?? "{}").compactedToolResults)) {
+        if (!compacted.some((seen) => seen.id === entry.id)) compacted.push(entry);
+      }
+      const step = plan[requests - 1];
+      if (step === undefined) return reply("Cleaned the rows.");
+      const [toolName, args] = step;
+      return toolReply(toolName, toolName === "inspectMaterial" ? { ...args, materialId } : args);
+    },
+    true,
+    window,
+  );
+  return Effect.gen(function* () {
+    yield* registerOwner();
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    const runs = yield* AliceRunStore;
+    yield* service.createConversation(owner, createInput);
+    const accepted = yield* service.appendUserMessage(owner, {
+      ...generatingInput,
+      content: "Inspect the material.",
+      runRequest: { materials: [{ name: "material.txt", text }] },
+    });
+    assert.ok(accepted.runId);
+    yield* runtime.drain("foreground");
+    const run = yield* runs.get(accepted.runId);
+    assert.include(run, { status: "completed", failure: null, text: "Cleaned the rows." });
+    assert.equal(requests, plan.length + 1);
+    // The mid-paging listUnderstanding result is compactable, so it leaves before
+    // any page of the material still being read; after that the pages yield in
+    // read order once only protected results remain.
+    assert.deepEqual(
+      compacted.slice(0, 2).map(({ id, tool }) => [id, tool]),
+      [
+        ["r3.0", "listUnderstanding"],
+        ["r0.0", "inspectMaterial"],
+      ],
+    );
+    const pageOrder = compacted
+      .filter(({ tool }) => tool === "inspectMaterial")
+      .map(({ id }) => Number(id.slice(1, id.indexOf("."))));
+    assert.deepEqual(
+      pageOrder,
+      [...pageOrder].sort((a, b) => a - b),
+    );
+    // Each compacted result is recalled exactly once; a second recall and a
+    // recall of a result still in context answer with short status results.
+    assert.equal(results[12]?.status, "alreadyRecalled");
+    assert.equal(results[13]?.status, "inContext");
+    assert.notProperty(results[13] ?? {}, "text");
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
+
 it.effect("inspects only explicit file snapshots and same-conversation revision references", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

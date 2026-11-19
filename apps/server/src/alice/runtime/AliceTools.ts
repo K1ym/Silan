@@ -652,7 +652,7 @@ const toolInventory = [
     name: "recallToolResult",
     access: "readOnly",
     description:
-      "Read a page of a compacted tool result from this run by its id. Use nextOffset to continue.",
+      "Read a page of a compacted tool result from this run by its id. Use nextOffset to continue. Ids still in context or already recalled answer with a status instead of a page.",
     parameters: {
       type: "object",
       properties: {
@@ -1122,7 +1122,9 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
   actions: {
     readonly repeated: boolean;
-    readonly recallToolResult: (id: string) => string | undefined;
+    readonly recallToolResult: (
+      id: string,
+    ) => "inContext" | "alreadyRecalled" | { readonly content: string } | undefined;
     readonly notes: NoteActions;
     readonly proposeWork: (
       input: AliceWorkProposal,
@@ -1212,7 +1214,21 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     const { id, offset = 0 } = result.success;
     const cached = actions.recallToolResult(id);
     if (cached === undefined) return respond({ error: "toolResultNotFound" });
-    const page = resultPage(cached, offset, RECALL_PAGE_BYTES);
+    if (cached === "inContext") {
+      return respond({
+        id,
+        status: "inContext",
+        message: "This result is still in context; read it there.",
+      });
+    }
+    if (cached === "alreadyRecalled") {
+      return respond({
+        id,
+        status: "alreadyRecalled",
+        message: "This result was already recalled in this run and is still in context.",
+      });
+    }
+    const page = resultPage(cached.content, offset, RECALL_PAGE_BYTES);
     if (page === undefined) return respond({ error: "invalidOffset" });
     return respond({ id, offset, text: page.text, nextOffset: page.nextOffset });
   }

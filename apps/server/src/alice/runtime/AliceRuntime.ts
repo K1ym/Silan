@@ -160,8 +160,18 @@ type CompactedResult = {
   readonly tool: string;
   readonly argumentsDigest: string;
   readonly resultTokens: number;
+  // Marked when the result was still in use but had to yield so the assembled
+  // context stays inside the hard budget; see compactOldest's fallback.
+  readonly protected?: true;
 };
-type SavedToolResult = { readonly reference: CompactedResult; readonly content: string };
+type SavedToolResult = {
+  readonly reference: CompactedResult;
+  readonly content: string;
+  // inspectMaterial pages record their material and recallToolResult outputs
+  // record the compacted id they paged; both feed the in-use rule.
+  readonly materialId: string | undefined;
+  readonly recalled: string | undefined;
+};
 // Per-run model usage accumulates in memory and is persisted once when the run settles.
 interface RunUsage {
   modelCalls: number;
@@ -517,6 +527,12 @@ const make = Effect.gen(function* () {
     let exchange: RunExchange[] = [];
     let compacted: CompactedResult[] = [];
     const recalledResults = new Map<string, string>();
+    // The material the run is paging through right now; its saved pages stay
+    // protected until the model moves on to a different tool.
+    let activeMaterial: string | undefined;
+    // Compacted ids whose recall finished while the recalled pages are still in
+    // context; a second recall gets a short status instead of a duplicate.
+    const recallFinished = new Set<string>();
     // Each foreground worker can hand off only one permit at a time.
     const workPermit = yield* Semaphore.make(1);
 
@@ -607,6 +623,8 @@ const make = Effect.gen(function* () {
       exchange = exchange.filter((group) => !("results" in group));
       compacted = [];
       recalledResults.clear();
+      activeMaterial = undefined;
+      recallFinished.clear();
     };
     const ledger = (): AliceModelMessage[] =>
       compacted.length === 0
@@ -620,14 +638,26 @@ const make = Effect.gen(function* () {
               }),
             },
           ];
+    // A saved result stays in use while the run is paging its material or while
+    // it is recall output pinned in context to stop recall→compaction loops.
+    const inUse = (result: SavedToolResult) =>
+      result.recalled !== undefined ||
+      (result.materialId !== undefined && result.materialId === activeMaterial);
     function compactOldest() {
-      const oldest = exchange.findIndex((group) => "results" in group);
+      const compactable = exchange.findIndex(
+        (group) => "results" in group && !group.results.some(inUse),
+      );
+      // Only protected results left: the oldest yields so the exchange never
+      // grows past the hard budget, and the ledger records the forced yield.
+      const oldest =
+        compactable === -1 ? exchange.findIndex((group) => "results" in group) : compactable;
       const group = exchange[oldest];
       if (!group || !("results" in group)) return false;
       // Both protocols replay each assistant tool-call group together with its results.
-      for (const { reference, content } of group.results) {
-        compacted.push(reference);
+      for (const { reference, content, recalled } of group.results) {
+        compacted.push(compactable === -1 ? { ...reference, protected: true } : reference);
         recalledResults.set(reference.id, content);
+        if (recalled !== undefined) recallFinished.delete(recalled);
       }
       exchange.splice(oldest, 1);
       partialReply += group.messages[0]?.content ?? "";
@@ -1031,7 +1061,19 @@ const make = Effect.gen(function* () {
         });
         const nativeExecution = executeAliceTool(call, {
           repeated,
-          recallToolResult: (id) => recalledResults.get(id),
+          recallToolResult: (id) => {
+            if (recallFinished.has(id)) return "alreadyRecalled";
+            if (
+              exchange.some(
+                (group) =>
+                  "results" in group && group.results.some(({ reference }) => reference.id === id),
+              )
+            ) {
+              return "inContext";
+            }
+            const content = recalledResults.get(id);
+            return content === undefined ? undefined : { content };
+          },
           proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),
@@ -1252,6 +1294,22 @@ const make = Effect.gen(function* () {
           activity,
           redactCall,
         } of batch.value) {
+          const materialId =
+            echoedCall.toolName === "inspectMaterial" &&
+            typeof echoedCall.arguments.materialId === "string"
+              ? echoedCall.arguments.materialId
+              : undefined;
+          const recalled =
+            echoedCall.toolName === "recallToolResult" &&
+            typeof echoedCall.arguments.id === "string"
+              ? echoedCall.arguments.id
+              : undefined;
+          // Results are applied in call order, so the last paged material wins.
+          if (materialId !== undefined) activeMaterial = materialId;
+          else if (echoedCall.toolName !== "recallToolResult") activeMaterial = undefined;
+          if (recalled !== undefined && response.content.includes('"nextOffset":null')) {
+            recallFinished.add(recalled);
+          }
           if (redactCall) {
             assistantContent = null;
             replayToolMetadata = false;
@@ -1273,7 +1331,7 @@ const make = Effect.gen(function* () {
           }
           echoedCalls.push(echoedCall);
           responses.push(response);
-          saved.push({ reference, content: response.content });
+          saved.push({ reference, content: response.content, materialId, recalled });
         }
         if (epoch !== run.epoch) break;
         offset = end;

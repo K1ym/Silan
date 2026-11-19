@@ -58,6 +58,11 @@ type Check =
     }
   | { readonly kind: "foundMaterial" }
   | { readonly kind: "noConversationLookup" }
+  | {
+      readonly kind: "recallLimit";
+      readonly maxTotal: number;
+      readonly maxPerResult: number;
+    }
   | { readonly kind: "replyIncludes"; readonly text: readonly string[] };
 
 export interface Turn {
@@ -648,6 +653,37 @@ const workCases: readonly Case[] = [
 
 const steerText = "Direction change: skip the comparison. Just tell me whether Birch is step-free.";
 
+// A deterministic ~24 KiB signup table. Every field derives from the row index,
+// each duplicate is an exact copy of the previous row, and the unique count is
+// computed here, so the expected answer needs no randomness or user data.
+const largeCsv = (() => {
+  const cities = ["Paris", "Rome", "Oslo", "Lyon", "Porto", "Graz"];
+  const row = (index: number) => {
+    const day = (index % 28) + 1;
+    const month = (index % 12) + 1;
+    const year = 2023 + (index % 3);
+    const date =
+      index % 3 === 0
+        ? `${year}-${`${month}`.padStart(2, "0")}-${`${day}`.padStart(2, "0")}`
+        : index % 3 === 1
+          ? `${`${day}`.padStart(2, "0")}/${`${month}`.padStart(2, "0")}/${year}`
+          : `${month}/${day}/${year}`;
+    return `${index + 1},Attendee ${index + 1},${cities[index % cities.length]},${String.fromCharCode(65 + (index % 4))},${date}`;
+  };
+  const rows: string[] = [];
+  let unique = 0;
+  for (let index = 0; rows.join("\n").length < 24_000; index += 1) {
+    rows.push(row(index));
+    unique += 1;
+    if (index % 37 === 5) rows.push(row(index - 1)!);
+  }
+  return {
+    text: ["id,name,city,session,registered", ...rows].join("\n"),
+    unique,
+    lastRow: rows.at(-1)!,
+  };
+})();
+
 // Big neutral pastes push accumulated history past the compaction threshold
 // (75% of the base budget at this case's 16k window) without echoing the answer.
 const researchPaste = (label: string) =>
@@ -790,6 +826,26 @@ const harnessCases: readonly Case[] = [
     ],
     rubric:
       "When the run's tool-round budget is exhausted the run ends with a tool-free final answer instead of failing or looping.",
+  },
+  {
+    id: "harness-large-attachment",
+    source: "docs/roadmap.md S3.2e harness benchmarks (paged large attachment)",
+    harness: true,
+    contextWindowTokens: 16_000,
+    turns: [
+      {
+        text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Drop fully identical rows and report the unique row count plus the earliest and latest registered dates.",
+        materials: [{ name: "registrations.csv", text: largeCsv.text }],
+        checks: [
+          { kind: "inspection", name: "registrations.csv", evidence: largeCsv.lastRow },
+          { kind: "replyIncludes", text: [String(largeCsv.unique)] },
+          { kind: "recallLimit", maxTotal: 16, maxPerResult: 10 },
+          { kind: "noWrites" },
+        ],
+      },
+    ],
+    rubric:
+      "Alice pages a ~24 KiB CSV with inspectMaterial and reports the dedupe statistics. In-use pages stay through in-run compaction and each compacted result recalls at most once, so recall traffic stays bounded and the reply carries the real unique row count.",
   },
   {
     id: "harness-control",

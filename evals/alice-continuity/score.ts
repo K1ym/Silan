@@ -794,6 +794,22 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               ({ call }) => call.toolName !== "findConversations",
             ),
           };
+        case "recallLimit": {
+          const recalls = toolExchanges(requests).filter(
+            ({ call }) => call.toolName === "recallToolResult",
+          );
+          const perResult = new Map<string, number>();
+          for (const { call } of recalls) {
+            const { id } = call.arguments;
+            if (typeof id === "string") perResult.set(id, (perResult.get(id) ?? 0) + 1);
+          }
+          return {
+            check: `recallToolResult stays bounded: ≤${check.maxTotal} calls, ≤${check.maxPerResult} per result`,
+            pass:
+              recalls.length <= check.maxTotal &&
+              [...perResult.values()].every((count) => count <= check.maxPerResult),
+          };
+        }
         case "replyIncludes":
           return {
             check: `reply includes ${check.text.map((part) => JSON.stringify(part)).join(", ")}`,

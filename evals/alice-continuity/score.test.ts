@@ -875,6 +875,45 @@ it("requires an earlier-conversation material read to use an id findConversation
   ).toBe(false);
 });
 
+it("bounds recallToolResult calls in total and per compacted result", () => {
+  const turn = {
+    text: "Clean the csv.",
+    checks: [{ kind: "recallLimit", maxTotal: 3, maxPerResult: 2 }],
+  } as const;
+  const recall = (id: string, offset = 0): readonly AliceModelMessage[] => [
+    assistantCall(`c-${id}-${offset}`, "recallToolResult", { id, offset }),
+    {
+      role: "tool",
+      toolCallId: `c-${id}-${offset}`,
+      content: `{"id":"${id}","offset":${offset},"text":"x","nextOffset":null}`,
+    },
+  ];
+  const state = (requests: readonly AliceModelRequest[]) => ({ ...result(), requests });
+  const passing = modelRequest([
+    { role: "user", content: "go" },
+    ...recall("r1.0"),
+    ...recall("r1.0", 512),
+    ...recall("r2.0"),
+  ]);
+  expect(scoreTurn(turn, state([passing])).at(-1)?.pass).toBe(true);
+  expect(scoreTurn(turn, state([])).at(-1)?.pass).toBe(true);
+  const tooManyTotal = modelRequest([
+    { role: "user", content: "go" },
+    ...recall("r1.0"),
+    ...recall("r2.0"),
+    ...recall("r3.0"),
+    ...recall("r4.0"),
+  ]);
+  expect(scoreTurn(turn, state([tooManyTotal])).at(-1)?.pass).toBe(false);
+  const tooManyPerResult = modelRequest([
+    { role: "user", content: "go" },
+    ...recall("r1.0"),
+    ...recall("r1.0", 512),
+    ...recall("r1.0", 1024),
+  ]);
+  expect(scoreTurn(turn, state([tooManyPerResult])).at(-1)?.pass).toBe(false);
+});
+
 it("fails the control turn when ordinary chat opens earlier conversations", () => {
   const turn = {
     text: "What is deduping?",
