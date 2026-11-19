@@ -588,4 +588,12 @@ describe("Alice first-output timeout contract", () => {
   ])("derives a wall-clock budget of $expected ms for $seconds s", ({ seconds, expected }) => {
     expect(aliceRunWallClockBudgetMs(seconds)).toBe(expected);
   });
+
+  it("ignores a removed projectDirectories key in saved delegation settings", () => {
+    const delegation = decodeServerSettings({
+      aliceDelegation: { approval: "user", projectDirectories: ["/a/proj"] },
+    }).aliceDelegation;
+    expect(delegation?.approval).toBe("user");
+    expect(delegation).not.toHaveProperty("projectDirectories");
+  });
 });

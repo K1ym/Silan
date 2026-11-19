@@ -33,6 +33,7 @@ import {
 } from "../../apps/server/src/alice/model/AliceModelDriver.ts";
 import { AliceRuntime } from "../../apps/server/src/alice/runtime/AliceRuntime.ts";
 import { AliceService } from "../../apps/server/src/alice/runtime/AliceService.ts";
+import { ServerConfig } from "../../apps/server/src/config.ts";
 import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/ServerEnvironment.ts";
 import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSessions.ts";
 import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
@@ -470,6 +471,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
             getEnvironmentId: Effect.succeed(environmentId),
           }),
         ),
+        Layer.provide(ServerConfig.layerTest("/", { prefix: "t3-alice-eval-" })),
       ),
     ),
     Effect.provideService(Clock.Clock, {

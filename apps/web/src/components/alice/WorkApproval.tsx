@@ -111,6 +111,7 @@ function WorkApproval({
     executed: gt("Executed, awaiting verification"),
     verified: gt("Verified, awaiting acceptance"),
     verificationFailed: gt("Verification failed"),
+    boundaryViolation: gt("Boundary violation"),
     userAccepted: gt("Accepted"),
     userRejected: gt("Rejected"),
   }[current];

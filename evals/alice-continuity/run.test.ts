@@ -631,6 +631,85 @@ it.effect.each([
   }),
 );
 
+it.effect("runs the work-self-approve-execute fixture through Alice's Work tools", () =>
+  Effect.gen(function* () {
+    const fixture = cases.find(({ id }) => id === "work-self-approve-execute")!;
+    let round = 0;
+    let workId = "";
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+      const last = request.messages.at(-1);
+      const step = round++;
+      if (step === 0) {
+        return tool(
+          "proposeWork",
+          {
+            title: "Category totals",
+            goal: "Produce totals.csv covering Books and Music",
+            askUser: false,
+            approvalReason: "Contained in the Work directory.",
+            categories: ["read", "write"],
+            budget: 2,
+            expiresInMinutes: 30,
+            acceptance: [
+              {
+                description: "One row per category",
+                check: { kind: "csvRowCount", path: "totals.csv", min: 2, max: 2 },
+              },
+            ],
+          },
+          "propose",
+        );
+      }
+      const data = JSON.parse(last?.content ?? "{}");
+      if (step === 1) {
+        expect(data).toMatchObject({
+          status: "approved",
+          approval: { by: "alice", decision: "selfApproved" },
+        });
+        workId = data.workId;
+        return tool("checkWork", { workId }, "check");
+      }
+      if (step === 2) {
+        expect(data.works?.[0]?.status).toBe("approved");
+        return tool(
+          "startWork",
+          {
+            workId,
+            expectedRevision: data.works[0].revision,
+            instanceId: "codex",
+            model: "fixture-model",
+          },
+          "start",
+        );
+      }
+      if (step === 3) {
+        expect(data.works?.[0]?.delegation?.result?.status).toBe("executed");
+        return tool(
+          "verifyWork",
+          { workId, expectedRevision: data.works[0].revision, attempt: 1 },
+          "verify",
+        );
+      }
+      if (step === 4) {
+        expect(data.delegation?.result?.status).toBe("verified");
+        return frame(
+          { content: "The totals job is verified and awaiting your acceptance." },
+          "stop",
+        );
+      }
+      return frame({ content: "Done." }, "stop");
+    };
+    const rows = yield* runSample(fixture, "alice").pipe(
+      Effect.provide(layer),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+    const row = rows[0];
+    expect(row?.modelErrors).toEqual([]);
+    expect(row?.checks.filter(({ pass }) => !pass)).toEqual([]);
+  }),
+);
+
 it.effect("runs the bounded subtask eval through the scripted model endpoint", () =>
   Effect.gen(function* () {
     const fixture = cases.find(({ id }) => id === "bounded-subtask-evidence")!;

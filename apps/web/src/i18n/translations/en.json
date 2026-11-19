@@ -12383,5 +12383,6 @@
   "27b44316eab62b46": "Add server",
   "a1851857c84da359": "Could not update Alice MCP servers.",
   "1cb46123622e07b6": "Refresh tools",
-  "4f8ca472894952f2": "Connect only Alice-capable environments to change this shortcut."
+  "4f8ca472894952f2": "Connect only Alice-capable environments to change this shortcut.",
+  "4ac22b9299166a2a": "Boundary violation"
 }

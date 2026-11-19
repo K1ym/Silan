@@ -1,4 +1,5 @@
 import { AliceMcpOperation } from "./mcp.ts";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
@@ -32,11 +33,18 @@ import {
   AliceReadError,
   AliceReceipt,
 } from "./protocol.ts";
+import { AliceDelegationAskRule, AliceWorkActions } from "./delegation.ts";
 
-export const ALICE_WORK_MAX_BUDGET = 8;
-export const ALICE_WORK_MAX_MINUTES = 60;
+// Defined in `delegation.ts` (a leaf module) so `settings.ts` can bound its
+// `aliceDelegation` limits without entering the work→protocol import cycle.
+export { ALICE_WORK_MAX_BUDGET, ALICE_WORK_MAX_MINUTES } from "./delegation.ts";
+import { ALICE_WORK_MAX_BUDGET, ALICE_WORK_MAX_MINUTES } from "./delegation.ts";
 export const ALICE_WORK_MAX_INPUTS = 4;
 export const ALICE_WORK_MAX_GOAL_LENGTH = 2_000;
+export const ALICE_WORK_MAX_APPROVAL_REASON_LENGTH = 240;
+const ALICE_WORK_MAX_PENDING_REASONS = 8;
+export const ALICE_WORK_MAX_BOUNDARY_ITEMS = 8;
+export const ALICE_WORK_MAX_BOUNDARY_SUMMARY_LENGTH = 512;
 
 export const AliceWorkId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u)).pipe(
   Schema.brand("AliceWorkId"),
@@ -112,12 +120,29 @@ const proposalFields = {
   goal,
   categories,
   budget,
+  actions: Schema.optionalKey(AliceWorkActions),
   acceptance: Schema.optionalKey(acceptance),
   mcpOperation: Schema.optionalKey(AliceMcpOperation),
 };
 
 export const AliceWorkProposal = Schema.Struct({
   ...proposalFields,
+  /**
+   * Alice's verdict on whether the user must approve this Work. `true` keeps the
+   * proposal pending for the user; `false` proceeds through the configured
+   * delegation scope for self-approval.
+   */
+  askUser: Schema.Boolean.pipe(
+    // Absent asks: the safe default keeps the proposal waiting for the user.
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
+  /** Recorded on the approval record either way: why Alice asked, or why she approved. */
+  approvalReason: Schema.optionalKey(
+    TrimmedNonEmptyString.check(
+      Schema.isMaxLength(ALICE_WORK_MAX_APPROVAL_REASON_LENGTH),
+      Schema.makeFilter(isWellFormedUnicode),
+    ),
+  ),
   expiresInMinutes: Schema.Int.check(
     Schema.isBetween({ minimum: 1, maximum: ALICE_WORK_MAX_MINUTES }),
   ),
@@ -221,6 +246,7 @@ const resultState = Schema.Literals([
   "executed",
   "verified",
   "verificationFailed",
+  "boundaryViolation",
   "userAccepted",
   "userRejected",
 ]);
@@ -285,6 +311,71 @@ export const AliceWorkDelegation = Schema.Struct({
 });
 export type AliceWorkDelegation = typeof AliceWorkDelegation.Type;
 
+/** Why a proposal could not be self-approved and stayed `proposed`. */
+export const AliceWorkPendingReason = Schema.Literals([
+  "approvalMode",
+  "userRequested",
+  "askBefore",
+  "mcpWrite",
+  "attemptsExceeded",
+  "minutesExceeded",
+  "concurrencyLimit",
+  "noEnabledExecutors",
+]);
+export type AliceWorkPendingReason = typeof AliceWorkPendingReason.Type;
+
+/** The `aliceDelegation` scope snapshot an approval decision was made against. */
+export const AliceWorkApprovalScope = Schema.Struct({
+  approval: Schema.Literals(["alice", "user"]),
+  executors: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+  askBefore: Schema.Array(AliceDelegationAskRule),
+  maxAttempts: Schema.Int,
+  maxMinutes: Schema.Int,
+  maxConcurrent: Schema.Int,
+});
+export type AliceWorkApprovalScope = typeof AliceWorkApprovalScope.Type;
+
+/**
+ * Best-effort evidence that an unsandboxed executor reached outside its working
+ * directory. Detection scans provider-reported events only; it cannot prove the
+ * absence of indirect writes.
+ */
+export const AliceWorkBoundaryEvidence = Schema.Struct({
+  at: IsoDateTime,
+  summary: boundedText(ALICE_WORK_MAX_BOUNDARY_SUMMARY_LENGTH),
+  writes: Schema.Array(boundedText(ALICE_WORK_MAX_PATH_LENGTH)).check(
+    Schema.isMaxLength(ALICE_WORK_MAX_BOUNDARY_ITEMS),
+  ),
+});
+export type AliceWorkBoundaryEvidence = typeof AliceWorkBoundaryEvidence.Type;
+
+export const AliceWorkApproval = Schema.Struct({
+  by: Schema.Literals(["alice", "user"]),
+  decision: Schema.optionalKey(Schema.Literals(["selfApproved", "asked"])),
+  at: IsoDateTime,
+  reason: Schema.optionalKey(boundedText(ALICE_WORK_MAX_APPROVAL_REASON_LENGTH)),
+  parameterHash: sha256,
+  scope: AliceWorkApprovalScope,
+  pendingReasons: Schema.optionalKey(
+    Schema.Array(AliceWorkPendingReason).check(Schema.isMaxLength(ALICE_WORK_MAX_PENDING_REASONS)),
+  ),
+  matchedAskRule: Schema.optionalKey(AliceDelegationAskRule),
+  boundary: Schema.optionalKey(AliceWorkBoundaryEvidence),
+  directory: Schema.optionalKey(Schema.NonEmptyString),
+  /** Values narrowed to the scope cap on a self-approval, as [asked, applied]. */
+  clamped: Schema.optionalKey(
+    Schema.Struct({
+      budget: Schema.optionalKey(Schema.Tuple([Schema.Int, Schema.Int])),
+      expiresInMinutes: Schema.optionalKey(Schema.Tuple([Schema.Int, Schema.Int])),
+    }),
+  ),
+  /** Executor chosen at start when an askBefore rule sent the Work back to proposed. */
+  selectedInstanceId: Schema.optionalKey(ProviderInstanceId),
+  selectedModel: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  startedAt: Schema.optionalKey(IsoDateTime),
+});
+export type AliceWorkApproval = typeof AliceWorkApproval.Type;
+
 export const AliceWork = Schema.Struct({
   id: AliceWorkId,
   conversationId: AliceConversationId,
@@ -299,6 +390,7 @@ export const AliceWork = Schema.Struct({
   expiresAt: IsoDateTime,
   status: Schema.Literals(["proposed", "approved", "revoked", "expired", "completed"]),
   revision: AliceRevision,
+  approval: Schema.optionalKey(AliceWorkApproval),
   delegation: Schema.optionalKey(AliceWorkDelegation),
 });
 export type AliceWork = typeof AliceWork.Type;
@@ -383,8 +475,8 @@ export class AliceWorkError extends Schema.TaggedError<AliceWorkError>()("AliceW
     "proposalLimit",
     "sandboxUnavailable",
     "providerUnavailable",
-    "unsupportedProvider",
-    "unsupportedClaude",
+    "outOfScope",
+    "executorMismatch",
     "alreadyRunning",
     "notRunning",
     "invalidResultState",
@@ -395,10 +487,10 @@ export class AliceWorkError extends Schema.TaggedError<AliceWorkError>()("AliceW
 }) {
   override get message() {
     switch (this.reason) {
-      case "unsupportedClaude":
-        return "Claude does not provide the workspace confinement required for Alice Work.";
-      case "unsupportedProvider":
-        return "Alice Work currently supports Codex only.";
+      case "outOfScope":
+        return "The configured delegation scope no longer permits this Work.";
+      case "executorMismatch":
+        return "This Work's approval is bound to a different executor.";
       default:
         return this.reason;
     }

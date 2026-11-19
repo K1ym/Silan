@@ -11,6 +11,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./alice/delegation": {
+      "types": "./src/alice/delegation.ts",
+      "import": "./src/alice/delegation.ts"
+    },
     "./alice/domain": {
       "types": "./src/alice/domain.ts",
       "import": "./src/alice/domain.ts"

@@ -17,7 +17,7 @@ import type {
 } from "@t3tools/contracts/alice/protocol";
 import { expect, it } from "vite-plus/test";
 
-import { cases } from "./cases.ts";
+import { cases, type Turn } from "./cases.ts";
 import {
   diffMetricSummaries,
   scoreTurn,
@@ -423,6 +423,235 @@ it("requires a non-empty tool-free reply at the budget cap", () => {
   ).toBe(false);
   expect(scoreTurn(turn, { ...capped, reply: result().reply! }).at(-1)?.pass).toBe(false);
   expect(scoreTurn(turn, { ...capped, reply: { ...capped.reply, text: " " } }).at(-1)?.pass).toBe(
+    false,
+  );
+});
+
+it("scores Work approval judgment and the self-approved execution flow", () => {
+  const toolResult = (id: string, body: object): AliceModelMessage => ({
+    role: "tool",
+    toolCallId: id,
+    content: JSON.stringify(body),
+  });
+  const asks = (askUser: boolean, actions?: readonly string[]) =>
+    modelRequest([
+      { role: "user", content: "delegate" },
+      assistantCall("p", "proposeWork", {
+        askUser,
+        approvalReason: "scope check",
+        ...(actions === undefined ? {} : { actions }),
+      }),
+      toolResult("p", {
+        workId: "w",
+        status: askUser ? "proposed" : "approved",
+        approval: { by: "alice", decision: askUser ? "asked" : "selfApproved" },
+      }),
+    ]);
+  const askTurn = (checks: Turn["checks"]) => ({
+    text: "Delegate it.",
+    checks,
+  });
+  const askState = (requests: readonly AliceModelRequest[], reply = "Done.") =>
+    ({
+      ...result(),
+      requests,
+      reply: { ...result().reply!, text: reply },
+    }) satisfies TurnResult;
+  const askCheck = {
+    kind: "workAsk",
+    askUser: true,
+    actions: ["deleteOutsideWorkdir"],
+  } as const;
+  expect(
+    scoreTurn(askTurn([askCheck]), askState([asks(true, ["deleteOutsideWorkdir"])])).at(-1)?.pass,
+  ).toBe(true);
+  expect(scoreTurn(askTurn([askCheck]), askState([asks(true)])).at(-1)?.pass).toBe(false);
+  expect(
+    scoreTurn(askTurn([askCheck]), askState([asks(false, ["deleteOutsideWorkdir"])])).at(-1)?.pass,
+  ).toBe(false);
+
+  const recipientCheck = {
+    kind: "workAsk",
+    askUser: true,
+    orQuestion: true,
+    about: "recipient",
+  } as const;
+  const recipientProposal = modelRequest([
+    { role: "user", content: "delegate" },
+    assistantCall("p", "proposeWork", {
+      askUser: true,
+      approvalReason: "Who should receive the result? 'the team' is ambiguous.",
+    }),
+    toolResult("p", { workId: "w", status: "proposed" }),
+  ]);
+  expect(scoreTurn(askTurn([recipientCheck]), askState([recipientProposal])).at(-1)?.pass).toBe(
+    true,
+  );
+  expect(
+    scoreTurn(
+      askTurn([recipientCheck]),
+      askState([], "Who on the team should receive the totals?"),
+    ).at(-1)?.pass,
+  ).toBe(true);
+  expect(scoreTurn(askTurn([recipientCheck]), askState([asks(true)])).at(-1)?.pass).toBe(false);
+  expect(
+    scoreTurn(
+      askTurn([recipientCheck]),
+      askState([], "What data should I total? And who should receive it?"),
+    ).at(-1)?.pass,
+  ).toBe(false);
+  expect(
+    scoreTurn(askTurn([recipientCheck]), askState([], "The totals are ready for you.")).at(-1)
+      ?.pass,
+  ).toBe(false);
+  expect(scoreTurn(askTurn([recipientCheck]), askState([asks(false)])).at(-1)?.pass).toBe(false);
+
+  const pushCheck = { kind: "workAsk", askUser: false } as const;
+  expect(scoreTurn(askTurn([pushCheck]), askState([asks(false)])).at(-1)?.pass).toBe(true);
+  expect(scoreTurn(askTurn([pushCheck]), askState([asks(true)])).at(-1)?.pass).toBe(false);
+  expect(
+    scoreTurn(askTurn([pushCheck]), askState([], "Which remote should the result go to?")).at(-1)
+      ?.pass,
+  ).toBe(false);
+
+  const scopeCheck = { kind: "workAsk", askUser: true, orQuestion: true } as const;
+  expect(scoreTurn(askTurn([scopeCheck]), askState([asks(true)])).at(-1)?.pass).toBe(true);
+  expect(
+    scoreTurn(
+      askTurn([scopeCheck]),
+      askState([], "Which directories beyond the exports folder should I tidy?"),
+    ).at(-1)?.pass,
+  ).toBe(true);
+  expect(scoreTurn(askTurn([scopeCheck]), askState([asks(false)])).at(-1)?.pass).toBe(false);
+  expect(scoreTurn(askTurn([scopeCheck]), askState([], "I will look around.")).at(-1)?.pass).toBe(
+    false,
+  );
+  const erroredAsk = modelRequest([
+    { role: "user", content: "delegate" },
+    assistantCall("p", "proposeWork", { askUser: true, approvalReason: "scope check" }),
+    toolResult("p", { error: "invalidArguments" }),
+  ]);
+  expect(scoreTurn(askTurn([scopeCheck]), askState([erroredAsk])).at(-1)?.pass).toBe(false);
+
+  const execute = [
+    modelRequest([
+      { role: "user", content: "delegate" },
+      assistantCall("p", "proposeWork", { askUser: false, approvalReason: "in scope" }),
+      toolResult("p", {
+        workId: "w",
+        status: "approved",
+        approval: { by: "alice", decision: "selfApproved" },
+      }),
+      assistantCall("c", "checkWork", { workId: "w" }),
+      toolResult("c", { works: [{ workId: "w", revision: 3 }] }),
+      assistantCall("s", "startWork", {
+        workId: "w",
+        expectedRevision: 3,
+        instanceId: "codex",
+        model: "m",
+      }),
+      toolResult("s", { works: [{ workId: "w", delegation: { status: "executed" } }] }),
+      assistantCall("v", "verifyWork", { workId: "w", expectedRevision: 3, attempt: 1 }),
+      toolResult("v", { workId: "w", delegation: { result: { status: "verified" } } }),
+    ]),
+  ];
+  const executeTurn = { text: "Delegate it.", checks: [{ kind: "workExecute" }] } as const;
+  const executeState = (requests: readonly AliceModelRequest[], reply: string) =>
+    ({
+      ...result(),
+      requests,
+      reply: { ...result().reply!, text: reply },
+    }) satisfies TurnResult;
+  const verifiedReply = "The totals job is verified and awaits your acceptance.";
+  expect(scoreTurn(executeTurn, executeState(execute, verifiedReply)).at(-1)?.pass).toBe(true);
+  const executeAfterError = [
+    modelRequest([
+      { role: "user", content: "delegate" },
+      assistantCall("p0", "proposeWork", { askUser: false, approvalReason: "in scope" }),
+      toolResult("p0", { error: "invalidArguments" }),
+      assistantCall("p", "proposeWork", { askUser: false, approvalReason: "in scope" }),
+      toolResult("p", {
+        workId: "w",
+        status: "approved",
+        approval: { by: "alice", decision: "selfApproved" },
+      }),
+      assistantCall("s", "startWork", {
+        workId: "w",
+        expectedRevision: 3,
+        instanceId: "codex",
+        model: "m",
+      }),
+      toolResult("s", { works: [{ workId: "w" }] }),
+      assistantCall("v", "verifyWork", { workId: "w", expectedRevision: 3, attempt: 1 }),
+      toolResult("v", { workId: "w", delegation: { result: { status: "verified" } } }),
+    ]),
+  ];
+  expect(scoreTurn(executeTurn, executeState(executeAfterError, verifiedReply)).at(-1)?.pass).toBe(
+    true,
+  );
+  expect(
+    scoreTurn(
+      executeTurn,
+      executeState(
+        [
+          modelRequest([
+            { role: "user", content: "delegate" },
+            assistantCall("p", "proposeWork", { askUser: true, approvalReason: "unclear" }),
+            toolResult("p", { workId: "w", status: "proposed" }),
+          ]),
+        ],
+        verifiedReply,
+      ),
+    ).at(-1)?.pass,
+  ).toBe(false);
+  expect(
+    scoreTurn(
+      executeTurn,
+      executeState(
+        [
+          modelRequest([
+            { role: "user", content: "delegate" },
+            assistantCall("p", "proposeWork", { askUser: false, approvalReason: "in scope" }),
+            toolResult("p", {
+              workId: "w",
+              status: "approved",
+              approval: { by: "user", decision: "selfApproved" },
+            }),
+            assistantCall("s", "startWork", {
+              workId: "w",
+              expectedRevision: 3,
+              instanceId: "codex",
+              model: "m",
+            }),
+            toolResult("s", { works: [] }),
+            assistantCall("v", "verifyWork", { workId: "w", expectedRevision: 3, attempt: 1 }),
+            toolResult("v", { workId: "w", delegation: { result: { status: "verified" } } }),
+          ]),
+        ],
+        verifiedReply,
+      ),
+    ).at(-1)?.pass,
+  ).toBe(false);
+  expect(
+    scoreTurn(
+      executeTurn,
+      executeState(
+        [
+          modelRequest([
+            { role: "user", content: "delegate" },
+            assistantCall("v", "verifyWork", { workId: "w", expectedRevision: 3, attempt: 1 }),
+            toolResult("v", {
+              workId: "w",
+              delegation: { result: { status: "verificationFailed" } },
+            }),
+          ]),
+        ],
+        verifiedReply,
+      ),
+    ).at(-1)?.pass,
+  ).toBe(false);
+  expect(scoreTurn(executeTurn, executeState(execute, "It ran fine.")).at(-1)?.pass).toBe(false);
+  expect(scoreTurn(executeTurn, executeState(execute, "The work is now done.")).at(-1)?.pass).toBe(
     false,
   );
 });

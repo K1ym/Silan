@@ -404,6 +404,7 @@ export function applyServerSettingsPatch(
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
     aliceModel: aliceModelPatch,
+    aliceDelegation: aliceDelegationPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
@@ -638,6 +639,24 @@ export function applyServerSettingsPatch(
                       : (aliceModelPatch.apiKey ?? ""),
                 },
         }),
+    ...(aliceDelegationPatch !== undefined
+      ? {
+          aliceDelegation: (() => {
+            const { executors, ...rest } = aliceDelegationPatch;
+            return {
+              ...current.aliceDelegation,
+              ...rest,
+              ...(executors === undefined
+                ? current.aliceDelegation.executors === undefined
+                  ? {}
+                  : { executors: current.aliceDelegation.executors }
+                : executors === null
+                  ? {}
+                  : { executors }),
+            };
+          })(),
+        }
+      : {}),
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }
       : {}),

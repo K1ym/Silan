@@ -3454,7 +3454,7 @@ it.effect("accepts a 2,000-character Chinese message with the default context wi
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
-it.effect.each([8_192, 128_000])(
+it.effect.each([12_288, 128_000])(
   "bounds a 32 KiB inspection by the configured context window (%s)",
   (window) => {
     const pageSize = 2_048;
@@ -5011,10 +5011,12 @@ const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (
         },
       })).matter
     : undefined;
-  const proposal = {
+  const proposal: AliceWorkProposal = {
     title: "Summarize",
     goal: "Draft a short summary",
     categories,
+    askUser: true,
+    approvalReason: "Waiting on the user's decision.",
     budget: 2,
     expiresInMinutes: 5,
     materialIds: [material.materialId],
@@ -5320,7 +5322,13 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
   const messageId = MessageId.make("work-message");
   let projection: OrchestrationV2ThreadProjection | undefined;
   const deps = Layer.mergeAll(
-    layerFromAdapters([provider("codex"), provider("claudeAgent"), provider("cursor")]),
+    layerFromAdapters([
+      provider("codex"),
+      provider("claudeAgent"),
+      provider("cursor"),
+      provider("acpRegistry"),
+      provider("fx"),
+    ]),
     Layer.mock(GitVcsDriver)({ initRepo: () => Effect.void }),
     Layer.mock(CheckpointStore)({ hasCheckpointRef: () => Effect.succeed(true) }),
     Layer.mock(ProjectService)({
@@ -5890,18 +5898,8 @@ it.effect(
     Effect.gen(function* () {
       const harness = yield* delegationFixture();
       yield* Effect.gen(function* () {
-        const { start, check, work, material, request, matter } = yield* harness.prepare(true);
+        const { start, check, work, material, matter } = yield* harness.prepare(true);
         assert.ok(matter);
-        for (const [driver, reason] of [
-          ["claudeAgent", "unsupportedClaude"],
-          ["cursor", "unsupportedProvider"],
-        ] as const) {
-          const error = yield* start({
-            ...request,
-            instanceId: ProviderInstanceId.make(driver),
-          }).pipe(Effect.flip);
-          expect(error).toMatchObject({ reason });
-        }
         const [first, retry] = yield* Effect.all([start(), start()], { concurrency: 2 });
         assert.lengthOf(harness.launches, 1);
         assert.equal(
@@ -5958,6 +5956,144 @@ it.effect(
           yield* matters.isActive(yield* store.resolveOwnerPrincipal(owner), matter.id),
         );
       }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect.each([
+  { driver: "codex", runtimeMode: "auto-accept-edits" },
+  { driver: "cursor", runtimeMode: "auto-accept-edits" },
+  { driver: "claudeAgent", runtimeMode: "full-access" },
+  { driver: "acpRegistry", runtimeMode: "full-access" },
+  { driver: "fx", runtimeMode: "auto" },
+] as const)(
+  "launches approved Work on $driver with the directory as cwd and its runtime mode",
+  ({ driver, runtimeMode }) =>
+    Effect.gen(function* () {
+      const harness = yield* delegationFixture();
+      yield* Effect.gen(function* () {
+        const { start, request, work } = yield* harness.prepare();
+        yield* start({ ...request, instanceId: ProviderInstanceId.make(driver) });
+        const launch = harness.launches.at(-1);
+        assert.ok(launch);
+        assert.equal(launch.runtimeMode, runtimeMode);
+        assert.equal(launch.modelSelection.instanceId, ProviderInstanceId.make(driver));
+        if (launch.workspaceStrategy.type !== "existing_worktree")
+          throw new Error("Missing Work workspace");
+        assert.equal(
+          harness.path.dirname(launch.workspaceStrategy.worktreePath),
+          work.resource.directory,
+        );
+        assert.include(launch.initialMessage?.text ?? "", "Stay inside the current directory");
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect("rejects an executor outside the configured delegation scope", () =>
+  Effect.gen(function* () {
+    const harness = yield* delegationFixture();
+    yield* Effect.gen(function* () {
+      const { start, request } = yield* harness.prepare();
+      const error = yield* start({
+        ...request,
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+      }).pipe(Effect.flip);
+      expect(error).toMatchObject({ reason: "outOfScope" });
+      assert.lengthOf(harness.launches, 0);
+    }).pipe(
+      Effect.provide(
+        harness.layer.pipe(
+          Layer.provideMerge(
+            ServerSettings.ServerSettingsService.layerTest({
+              aliceDelegation: { executors: [ProviderInstanceId.make("codex")] },
+            } as never),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect.each([
+  {
+    rule: { kind: "executor", instanceId: "claudeAgent" } as const,
+    instanceId: "claudeAgent",
+    runtimeMode: "full-access",
+  },
+  {
+    rule: { kind: "path", glob: "**/workspace-*" } as const,
+    instanceId: "codex",
+    runtimeMode: "auto-accept-edits",
+  },
+])(
+  "sends a matching askBefore $rule.kind rule at start back to the user, pinned to Alice's executor",
+  ({ rule, instanceId, runtimeMode }) =>
+    Effect.gen(function* () {
+      const harness = yield* delegationFixture();
+      yield* Effect.gen(function* () {
+        const { start, request, propose, proposal } = yield* harness.prepare();
+        const service = yield* AliceService.AliceService;
+        const { result: aliceApproved } = yield* propose("alice approved Work", {
+          ...proposal,
+          askUser: false,
+        });
+        assert.equal(aliceApproved.work.status, "approved");
+        assert.equal(aliceApproved.work.approval?.by, "alice");
+        const bounced = yield* start({
+          ...request,
+          workId: aliceApproved.work.id,
+          expectedRevision: aliceApproved.work.revision,
+          commandId: CommandId.make("start bounced Work"),
+          instanceId: ProviderInstanceId.make(instanceId),
+        });
+        const reverted = bounced.result.work;
+        assert.equal(reverted.status, "proposed");
+        assert.lengthOf(harness.launches, 0);
+        expect(reverted.approval).toMatchObject({
+          by: "alice",
+          decision: "asked",
+          pendingReasons: ["askBefore"],
+          matchedAskRule: rule,
+          selectedInstanceId: instanceId,
+          selectedModel: "test-model",
+        });
+        const { work: approved } = yield* service.approveWork(owner, {
+          conversationId: request.conversationId,
+          workId: reverted.id,
+          expectedRevision: reverted.revision,
+          commandId: CommandId.make("approve bounced Work"),
+        });
+        assert.equal(approved.approval?.by, "user");
+        assert.equal(approved.approval?.selectedInstanceId, instanceId);
+        const mismatch = yield* start({
+          ...request,
+          workId: approved.id,
+          expectedRevision: approved.revision,
+          commandId: CommandId.make("start on a different executor"),
+          instanceId: ProviderInstanceId.make(instanceId === "codex" ? "claudeAgent" : "codex"),
+        }).pipe(Effect.flip);
+        expect(mismatch).toMatchObject({ reason: "executorMismatch" });
+        yield* start({
+          ...request,
+          workId: approved.id,
+          expectedRevision: approved.revision,
+          commandId: CommandId.make("start on the recorded executor"),
+          instanceId: ProviderInstanceId.make(instanceId),
+        });
+        const launch = harness.launches.at(-1);
+        assert.ok(launch);
+        assert.equal(launch.modelSelection.instanceId, ProviderInstanceId.make(instanceId));
+        assert.equal(launch.runtimeMode, runtimeMode);
+      }).pipe(
+        Effect.provide(
+          harness.layer.pipe(
+            Layer.provideMerge(
+              ServerSettings.ServerSettingsService.layerTest({
+                aliceDelegation: { askBefore: [rule] },
+              } as never),
+            ),
+          ),
+        ),
+      );
     }),
 );
 
@@ -7848,4 +7984,117 @@ it.effect.each(["timeout", "stop", "restart", "success"] as const)(
         }
       }).pipe(Effect.provide(serviceLayer));
     }),
+);
+
+const delegationLayerForTest = (aliceDelegation: object) =>
+  workLayer.pipe(
+    Layer.provideMerge(
+      ServerSettings.ServerSettingsService.layerTest({ aliceDelegation } as never),
+    ),
+  );
+
+it.effect("self-approves inside scope and records by=alice", () =>
+  Effect.gen(function* () {
+    const { propose, proposal } = yield* prepareWork(false, ["read", "write"]);
+    const { result } = yield* propose("self-approve", {
+      ...proposal,
+      askUser: false,
+      approvalReason: "Reversible edits inside the Work directory.",
+    });
+    const { work } = result;
+    assert.equal(work.status, "approved");
+    assert.equal(work.approval?.by, "alice");
+    assert.equal(work.approval?.decision, "selfApproved");
+    assert.equal(work.approval?.reason, "Reversible edits inside the Work directory.");
+    assert.equal(work.approval?.parameterHash.length, 64);
+    assert.equal(work.approval?.scope.approval, "alice");
+    assert.match(work.resource.directory, /alice[/\\]work/u);
+    assert.ok(work.resource.directory.length > "alice/work".length);
+  }).pipe(Effect.provide(delegationLayerForTest({}))),
+);
+
+it.effect("keeps askUser true pending with a userRequested reason", () =>
+  Effect.gen(function* () {
+    const { propose, proposal } = yield* prepareWork(false, ["read", "write"]);
+    const { result } = yield* propose("ask", {
+      ...proposal,
+      askUser: true,
+      approvalReason: "Recipient is ambiguous.",
+    });
+    assert.equal(result.work.status, "proposed");
+    assert.equal(result.work.approval?.decision, "asked");
+    assert.include(result.work.approval?.pendingReasons ?? [], "userRequested");
+  }).pipe(Effect.provide(delegationLayerForTest({}))),
+);
+
+it.effect("narrows a self-approved Work to the scope cap and records the clamp", () =>
+  Effect.gen(function* () {
+    const { propose, proposal } = yield* prepareWork(false, ["read", "write"]);
+    const { result } = yield* propose("clamp", {
+      ...proposal,
+      askUser: false,
+      approvalReason: "Reversible edits inside the Work directory.",
+      budget: 4,
+      expiresInMinutes: 45,
+    });
+    const { work } = result;
+    assert.equal(work.status, "approved");
+    assert.equal(work.approval?.decision, "selfApproved");
+    assert.equal(work.budget, 3);
+    assert.deepEqual(work.approval?.clamped, { budget: [4, 3] });
+    const { result: asked } = yield* propose("clamp asks instead", {
+      ...proposal,
+      askUser: true,
+      approvalReason: "Above the cap.",
+      budget: 4,
+      expiresInMinutes: 45,
+    });
+    assert.equal(asked.work.status, "proposed");
+    assert.equal(asked.work.budget, 4);
+    assert.isUndefined(asked.work.approval?.clamped);
+    assert.include(asked.work.approval?.pendingReasons ?? [], "attemptsExceeded");
+  }).pipe(Effect.provide(delegationLayerForTest({}))),
+);
+
+it.effect("askBefore rule hit keeps proposed despite askUser false", () =>
+  Effect.gen(function* () {
+    const { propose, proposal } = yield* prepareWork(false, ["read", "write"]);
+    const { result } = yield* propose("rule-hit", {
+      ...proposal,
+      askUser: false,
+      approvalReason: "Alice judged it safe.",
+      actions: ["send"],
+    });
+    assert.equal(result.work.status, "proposed");
+    assert.include(result.work.approval?.pendingReasons ?? [], "askBefore");
+    assert.deepEqual(result.work.approval?.matchedAskRule, {
+      kind: "action",
+      action: "send",
+    });
+  }).pipe(
+    Effect.provide(delegationLayerForTest({ askBefore: [{ kind: "action", action: "send" }] })),
+  ),
+);
+
+it.effect("approval mode user keeps every proposal pending", () =>
+  Effect.gen(function* () {
+    const { propose, proposal } = yield* prepareWork(false, ["read", "write"]);
+    const { result } = yield* propose("user-mode", {
+      ...proposal,
+      askUser: false,
+      approvalReason: "In scope.",
+    });
+    assert.equal(result.work.status, "proposed");
+    assert.include(result.work.approval?.pendingReasons ?? [], "approvalMode");
+  }).pipe(Effect.provide(delegationLayerForTest({ approval: "user" }))),
+);
+
+it.effect("user approval records by=user on a pending proposal", () =>
+  Effect.gen(function* () {
+    const { approved } = yield* prepareWork(false, ["read", "write"]);
+    const { work } = yield* approved();
+    assert.equal(work.status, "approved");
+    assert.equal(work.approval?.by, "user");
+    assert.equal(work.approval?.parameterHash.length, 64);
+  }).pipe(Effect.provide(delegationLayerForTest({ approval: "user" }))),
 );

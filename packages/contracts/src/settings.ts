@@ -54,6 +54,14 @@ import {
   ProviderInstanceId,
   ProviderDriverKind,
 } from "./providerInstance.ts";
+import {
+  ALICE_DELEGATION_MAX_ASK_RULES,
+  ALICE_DELEGATION_MAX_CONCURRENT,
+  ALICE_DELEGATION_MAX_EXECUTORS,
+  ALICE_WORK_MAX_BUDGET,
+  ALICE_WORK_MAX_MINUTES,
+  AliceDelegationAskRule,
+} from "./alice/delegation.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
@@ -1041,6 +1049,63 @@ export const AliceModelSettingsWrite = Schema.Struct({
 });
 export type AliceModelSettingsWrite = typeof AliceModelSettingsWrite.Type;
 
+const ALICE_DELEGATION_DEFAULT_MAX_ATTEMPTS = 3;
+const ALICE_DELEGATION_DEFAULT_MAX_MINUTES = 60;
+const ALICE_DELEGATION_DEFAULT_MAX_CONCURRENT = 2;
+
+const delegationAttempts = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: ALICE_WORK_MAX_BUDGET }),
+);
+const delegationMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: ALICE_WORK_MAX_MINUTES }),
+);
+const delegationConcurrent = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: ALICE_DELEGATION_MAX_CONCURRENT }),
+);
+const delegationExecutors = Schema.Array(ProviderInstanceId).check(
+  Schema.isMaxLength(ALICE_DELEGATION_MAX_EXECUTORS),
+);
+const delegationAskRules = Schema.Array(AliceDelegationAskRule).check(
+  Schema.isMaxLength(ALICE_DELEGATION_MAX_ASK_RULES),
+);
+
+/**
+ * The user's standing delegation scope for Alice Work. `approval: "user"`
+ * keeps every proposal pending; `"alice"` lets Alice approve Work inside this
+ * scope. Unset `executors` means every enabled instance; `askBefore` rules
+ * force a proposal to wait for the user.
+ */
+export const AliceDelegationSettings = Schema.Struct({
+  approval: Schema.Literals(["alice", "user"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("alice" as const)),
+  ),
+  executors: Schema.optionalKey(delegationExecutors),
+  askBefore: delegationAskRules.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  maxAttempts: delegationAttempts.pipe(
+    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_DEFAULT_MAX_ATTEMPTS)),
+  ),
+  maxMinutes: delegationMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_DEFAULT_MAX_MINUTES)),
+  ),
+  maxConcurrent: delegationConcurrent.pipe(
+    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_DEFAULT_MAX_CONCURRENT)),
+  ),
+});
+export type AliceDelegationSettings = typeof AliceDelegationSettings.Type;
+export const DEFAULT_ALICE_DELEGATION_SETTINGS: AliceDelegationSettings = Schema.decodeSync(
+  AliceDelegationSettings,
+)({});
+
+export const AliceDelegationSettingsWrite = Schema.Struct({
+  approval: Schema.optionalKey(Schema.Literals(["alice", "user"])),
+  executors: Schema.optionalKey(Schema.NullOr(delegationExecutors)),
+  askBefore: Schema.optionalKey(delegationAskRules),
+  maxAttempts: Schema.optionalKey(delegationAttempts),
+  maxMinutes: Schema.optionalKey(delegationMinutes),
+  maxConcurrent: Schema.optionalKey(delegationConcurrent),
+});
+export type AliceDelegationSettingsWrite = typeof AliceDelegationSettingsWrite.Type;
+
 export const TextGeneratorModel = Schema.Struct({
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
@@ -1655,6 +1720,9 @@ export const ServerSettings = Schema.Struct({
   aliceModel: Schema.NullOr(AliceModelSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  aliceDelegation: AliceDelegationSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_ALICE_DELEGATION_SETTINGS)),
+  ),
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2048,6 +2116,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Record(ProviderInstanceId, Schema.NullOr(TextGeneratorConfig)),
   ),
   aliceModel: Schema.optionalKey(Schema.NullOr(AliceModelSettingsWrite)),
+  aliceDelegation: Schema.optionalKey(AliceDelegationSettingsWrite),
   secretProviders: Schema.optionalKey(
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
   ),

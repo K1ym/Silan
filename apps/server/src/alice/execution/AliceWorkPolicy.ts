@@ -20,8 +20,13 @@ import {
   AliceWorkProposal,
   type AliceDecideWorkInput,
   type AliceListWorkInput,
+  type AliceWorkApproval,
   type AliceWorkCategory,
 } from "@t3tools/contracts/alice/work";
+import {
+  DEFAULT_ALICE_DELEGATION_SETTINGS,
+  type AliceDelegationSettings,
+} from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -35,6 +40,9 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
+import { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { evaluateSelfApproval } from "./AliceDelegationScope.ts";
 import { AliceRunStore, type AliceMaterial } from "../foundation/AliceRunStore.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 import { AliceMatters } from "../memory/AliceMatters.ts";
@@ -69,6 +77,17 @@ type WorkAction = {
   readonly parameters: AliceWorkParameters;
   readonly budget: number;
 };
+
+export const scopeSnapshot = (settings: AliceDelegationSettings): AliceWorkApproval["scope"] => ({
+  approval: settings.approval,
+  ...(settings.executors !== undefined && settings.executors.length > 0
+    ? { executors: settings.executors }
+    : {}),
+  askBefore: settings.askBefore,
+  maxAttempts: settings.maxAttempts,
+  maxMinutes: settings.maxMinutes,
+  maxConcurrent: settings.maxConcurrent,
+});
 
 const fail = (reason: AliceWorkError["reason"]) => new AliceWorkError({ reason });
 const sandboxError = () => fail("sandboxUnavailable");
@@ -118,6 +137,8 @@ const make = Effect.gen(function* () {
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
   const fs = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
   const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
+  const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
+  const registry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderAdapterRegistryV2));
   const issuedGrants = new WeakSet<AliceWorkGrant>();
   const issue = (grant: AliceWorkGrant) => {
     Object.freeze(grant.resource);
@@ -153,6 +174,91 @@ const make = Effect.gen(function* () {
       Effect.mapError(() => fail("parametersChanged")),
     );
     return yield* hash.digestHex(Digest.sha256, encoder.encode(encoded));
+  });
+
+  const delegationSettings = () =>
+    settingsService
+      ? settingsService.getSettings.pipe(
+          Effect.map(({ aliceDelegation }) => aliceDelegation),
+          Effect.mapError(() => fail("failed")),
+        )
+      : Effect.succeed(DEFAULT_ALICE_DELEGATION_SETTINGS);
+
+  /** Enabled provider instances; `undefined` when the registry cannot answer. */
+  const enabledExecutors = () =>
+    registry
+      ? registry.list().pipe(Effect.map((ids) => [...ids] as ReadonlyArray<string>))
+      : Effect.undefined;
+
+  const activeDelegations = Effect.fn("AliceWorkPolicy.activeDelegations")(function* (
+    owner: AliceOwner,
+    excludeWorkId?: AliceWorkId,
+  ) {
+    const [row] = yield* sql<{ readonly active: number }>`
+      SELECT COUNT(DISTINCT w.id) AS active
+      FROM alice_work_delegations d JOIN alice_work w ON w.id = d.work_id
+      WHERE w.environment_id = ${owner.environmentId}
+        AND d.status IN ('starting', 'running')
+        ${excludeWorkId === undefined ? sql`` : sql`AND w.id != ${excludeWorkId}`}
+    `;
+    return row?.active ?? 0;
+  });
+
+  /** Create the approved work directory and pin inputs, exactly like a user approval. */
+  const provisionWork = Effect.fn("AliceWorkPolicy.provisionWork")(function* (
+    owner: AliceOwner,
+    work: AliceWork,
+    sourceRunId: AliceRunId,
+  ) {
+    const materials = !work.inputs.some(({ source }) => source.kind === "material")
+      ? []
+      : yield* runs.materials(sourceRunId, true).pipe(Effect.mapError(() => fail("invalidInputs")));
+    const root = yield* sandboxBase(true);
+    const directory = yield* root.fs
+      .makeTempDirectory({
+        directory: root.directory,
+        prefix: work.id + "-",
+      })
+      .pipe(Effect.mapError(sandboxError));
+    const rootIdentity = Option.getOrUndefined(
+      identity(yield* root.fs.lstat(directory).pipe(Effect.mapError(sandboxError))),
+    );
+    if (!rootIdentity) return yield* sandboxError();
+    return yield* Effect.gen(function* () {
+      if (work.inputs.length > 0) {
+        const inputsDir = root.path.join(directory, "inputs");
+        yield* root.fs.makeDirectory(inputsDir, { mode: 0o700 });
+        for (const input of work.inputs) {
+          const { source } = input;
+          const snapshot =
+            source.kind === "note"
+              ? yield* exportPinnedNote(owner, source)
+              : lookupInput(materials, source.materialId);
+          if (
+            !snapshot ||
+            input.digest !== snapshot.digest ||
+            ("revision" in snapshot && source.revision !== snapshot.revision)
+          )
+            return yield* fail("invalidInputs");
+          yield* root.fs.writeFileString(root.path.join(directory, input.file), snapshot.text, {
+            flag: "wx",
+            mode: 0o400,
+          });
+        }
+      }
+      const approvedHash = yield* hashParameters(workParameters(work));
+      if (Date.parse(work.expiresAt) <= DateTime.toEpochMillis(yield* DateTime.now)) {
+        return yield* fail("expired");
+      }
+      return { directory, rootIdentity, approvedHash };
+    }).pipe(
+      Effect.catchTags({ PlatformError: () => Effect.fail(sandboxError()) }),
+      Effect.onError(() =>
+        fs
+          ? fs.remove(directory, { recursive: true, force: true }).pipe(Effect.ignore)
+          : Effect.void,
+      ),
+    );
   });
 
   const readOwned = Effect.fn("AliceWorkPolicy.readOwned")(function* (
@@ -296,8 +402,27 @@ const make = Effect.gen(function* () {
             file: `inputs/${inputs.length + 1}.md`,
           });
         }
+        const settings = yield* delegationSettings();
+        // Self-approval only ever narrows the ask: an over-scope budget or
+        // window is clamped to the configured cap and recorded, not widened.
+        const budget = proposal.askUser
+          ? proposal.budget
+          : Math.min(proposal.budget, settings.maxAttempts);
+        const expiresInMinutes = proposal.askUser
+          ? proposal.expiresInMinutes
+          : Math.min(proposal.expiresInMinutes, settings.maxMinutes);
+        const clamped = {
+          ...(proposal.budget > budget
+            ? { budget: [proposal.budget, budget] as [number, number] }
+            : {}),
+          ...(proposal.expiresInMinutes > expiresInMinutes
+            ? {
+                expiresInMinutes: [proposal.expiresInMinutes, expiresInMinutes] as [number, number],
+              }
+            : {}),
+        };
         const id = AliceWorkId.make((yield* random.uuidV4()).replaceAll("-", ""));
-        const expiresAt = Date.parse(now) + proposal.expiresInMinutes * 60_000;
+        const expiresAt = Date.parse(now) + expiresInMinutes * 60_000;
         const work: AliceWork = {
           ...owner,
           id,
@@ -306,7 +431,8 @@ const make = Effect.gen(function* () {
           title: proposal.title,
           goal: proposal.goal,
           categories: proposal.categories,
-          budget: proposal.budget,
+          budget,
+          ...(proposal.actions === undefined ? {} : { actions: proposal.actions }),
           inputs,
           ...(proposal.acceptance === undefined ? {} : { acceptance: proposal.acceptance }),
           executor: { kind: proposal.mcpOperation ? "aliceMcp" : "t3Provider" },
@@ -316,14 +442,71 @@ const make = Effect.gen(function* () {
           status: "proposed",
           revision: AliceRevision.make(1),
         };
+        const enabled = yield* enabledExecutors();
+        const active = yield* activeDelegations(owner);
+        const { pendingReasons, matchedAskRule } = evaluateSelfApproval({
+          settings,
+          askUser: proposal.askUser,
+          executorKind: work.executor.kind,
+          actions: proposal.actions ?? [],
+          budget,
+          expiresInMinutes,
+          enabledExecutors: enabled,
+          activeDelegations: active,
+          ...(config && path ? { directory: path.join(config.baseDir, "alice", "work") } : {}),
+        });
+        const parameterHash = yield* hashParameters(workParameters(work));
+        const approvalBase = {
+          at: now,
+          ...(proposal.approvalReason === undefined ? {} : { reason: proposal.approvalReason }),
+          parameterHash,
+          scope: scopeSnapshot(settings),
+          ...(Object.keys(clamped).length > 0 ? { clamped } : {}),
+        } satisfies Partial<AliceWorkApproval>;
+        if (pendingReasons.length > 0) {
+          const pending: AliceWork = {
+            ...work,
+            approval: {
+              by: "alice",
+              decision: "asked",
+              ...approvalBase,
+              pendingReasons: [...pendingReasons],
+              ...(matchedAskRule === undefined ? {} : { matchedAskRule }),
+            },
+          };
+          yield* sql`
+            INSERT INTO alice_work
+              (id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
+              expires_at_ms, status, work_json)
+            VALUES (${pending.id}, ${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId},
+              ${pending.conversationId}, ${source.id}, ${expiresAt}, ${pending.status},
+              ${encodeWork(pending)})
+          `;
+          return { work: pending };
+        }
+        const provisioned = yield* provisionWork(owner, work, source.id);
+        const approved: AliceWork = {
+          ...work,
+          status: "approved",
+          resource: { ...work.resource, directory: provisioned.directory },
+          approval: {
+            by: "alice",
+            decision: "selfApproved",
+            ...approvalBase,
+            parameterHash: provisioned.approvedHash,
+            directory: provisioned.directory,
+          },
+        };
         yield* sql`
           INSERT INTO alice_work
             (id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
-            expires_at_ms, status, work_json)
-          VALUES (${work.id}, ${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId},
-            ${work.conversationId}, ${source.id}, ${expiresAt}, ${work.status}, ${encodeWork(work)})
+            expires_at_ms, status, work_json, approved_parameter_hash, sandbox_identity)
+          VALUES (${approved.id}, ${owner.environmentId}, ${owner.ownerScope},
+            ${owner.principalId}, ${approved.conversationId}, ${source.id}, ${expiresAt},
+            ${approved.status}, ${encodeWork(approved)}, ${provisioned.approvedHash},
+            ${provisioned.rootIdentity})
         `;
-        return { work };
+        return { work: approved };
       }),
     );
   });
@@ -371,55 +554,32 @@ const make = Effect.gen(function* () {
           if (approve) {
             if (status !== "proposed" || conversation.lifecycle !== "active")
               return yield* fail("denied");
-            const materials = !work.inputs.some(({ source }) => source.kind === "material")
-              ? []
-              : yield* runs
-                  .materials(sourceRunId, true)
-                  .pipe(Effect.mapError(() => fail("invalidInputs")));
-            const root = yield* sandboxBase(true);
-            const directory = yield* root.fs
-              .makeTempDirectory({
-                directory: root.directory,
-                prefix: work.id + "-",
-              })
-              .pipe(Effect.mapError(sandboxError));
-            provisioned = directory;
-            rootIdentity = Option.getOrUndefined(
-              identity(yield* root.fs.lstat(directory).pipe(Effect.mapError(sandboxError))),
-            );
-            if (!rootIdentity) return yield* sandboxError();
-            if (work.inputs.length > 0) {
-              yield* Effect.gen(function* () {
-                const inputsDir = root.path.join(directory, "inputs");
-                yield* root.fs.makeDirectory(inputsDir, { mode: 0o700 });
-                for (const input of work.inputs) {
-                  const { source } = input;
-                  const snapshot =
-                    source.kind === "note"
-                      ? yield* exportPinnedNote(owner, source)
-                      : lookupInput(materials, source.materialId);
-                  if (
-                    !snapshot ||
-                    input.digest !== snapshot.digest ||
-                    ("revision" in snapshot && source.revision !== snapshot.revision)
-                  )
-                    return yield* fail("invalidInputs");
-                  yield* root.fs.writeFileString(
-                    root.path.join(directory, input.file),
-                    snapshot.text,
-                    {
-                      flag: "wx",
-                      mode: 0o400,
-                    },
-                  );
-                }
-              }).pipe(Effect.catchTags({ PlatformError: () => Effect.fail(sandboxError()) }));
-            }
-            approvedHash = yield* hashParameters(workParameters(work));
-            if (Date.parse(work.expiresAt) <= DateTime.toEpochMillis(yield* DateTime.now)) {
-              return yield* fail("expired");
-            }
-            next = { ...next, status: "approved", resource: { ...work.resource, directory } };
+            const provision = yield* provisionWork(owner, work, sourceRunId);
+            provisioned = provision.directory;
+            approvedHash = provision.approvedHash;
+            rootIdentity = provision.rootIdentity;
+            const scope = yield* delegationSettings().pipe(Effect.map(scopeSnapshot));
+            next = {
+              ...next,
+              status: "approved",
+              resource: { ...work.resource, directory: provision.directory },
+              approval: {
+                by: "user",
+                at: now,
+                parameterHash: provision.approvedHash,
+                scope,
+                directory: provision.directory,
+                // An askBefore-bounced start pins the executor Alice picked.
+                ...(work.approval?.selectedInstanceId === undefined
+                  ? {}
+                  : {
+                      selectedInstanceId: work.approval.selectedInstanceId,
+                      ...(work.approval.selectedModel === undefined
+                        ? {}
+                        : { selectedModel: work.approval.selectedModel }),
+                    }),
+              },
+            };
           } else if (status !== "proposed" && status !== "approved") {
             return yield* fail("denied");
           }
@@ -580,6 +740,28 @@ const make = Effect.gen(function* () {
         budgetUsed + action.budget > bounded.budget
       )
         return yield* fail("budgetExhausted");
+      // Self-approved Work re-evaluates the delegation scope at execution time:
+      // settings narrowed since approval, or an askBefore rule that now matches
+      // the allocated directory, stops the action.
+      if (work.approval?.by === "alice" && work.executor.kind === "t3Provider") {
+        const settings = yield* delegationSettings();
+        const enabled = yield* enabledExecutors();
+        const active = yield* activeDelegations(owner, action.workId);
+        const { pendingReasons } = evaluateSelfApproval({
+          settings,
+          askUser: false,
+          executorKind: work.executor.kind,
+          actions: work.actions ?? [],
+          budget: work.budget,
+          expiresInMinutes: Math.ceil(
+            (Date.parse(work.expiresAt) - Date.parse(work.approval.at)) / 60_000,
+          ),
+          enabledExecutors: enabled,
+          activeDelegations: active,
+          directory,
+        });
+        if (pendingReasons.length > 0) return yield* fail("outOfScope");
+      }
       return { work, directory, expiresAt };
     },
     Effect.catchTags({ SqlError: sqlError }),
@@ -678,8 +860,9 @@ const make = Effect.gen(function* () {
   const advanceResult = Effect.fn("AliceWorkPolicy.advanceResult")(function* (
     work: AliceWork,
     status: "approved" | "completed",
+    adjustWork: (work: AliceWork) => AliceWork = (work) => work,
   ) {
-    const next = { ...work, status, revision: nextRevision(work) };
+    const next = { ...adjustWork(work), status, revision: nextRevision(work) };
     yield* sql`
       UPDATE alice_work SET status = ${next.status}, work_json = ${encodeWork(next)}
       WHERE id = ${work.id}
@@ -693,6 +876,10 @@ const make = Effect.gen(function* () {
       workId: AliceWorkId,
       claimId: string,
       persist: Effect.Effect<A, E, R>,
+      options?: {
+        readonly status?: "approved" | "completed";
+        readonly adjustWork?: (work: AliceWork) => AliceWork;
+      },
     ) =>
       withClaim(
         authorize,
@@ -700,7 +887,11 @@ const make = Effect.gen(function* () {
         claimId,
         Effect.fn("AliceWorkPolicy.finishClaim")(function* (work, now, owner) {
           const result = yield* persist;
-          const completed = yield* advanceResult(work, work.acceptance ? "approved" : "completed");
+          const completed = yield* advanceResult(
+            work,
+            options?.status ?? (work.acceptance ? "approved" : "completed"),
+            options?.adjustWork,
+          );
           yield* sql`DELETE FROM alice_work_claims WHERE work_id = ${workId}`;
           const sequence = yield* store.nextScopeEventSequence(owner, DateTime.formatIso(now));
           return { result, work: completed, sequence };

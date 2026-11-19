@@ -1174,6 +1174,8 @@ const make = Effect.gen(function* () {
           .propose(authorize, run, commandId, {
             title: "MCP write",
             goal: input.goal,
+            askUser: true,
+            approvalReason: "External MCP writes always wait for the user's approval.",
             categories: ["write"],
             budget: 1,
             expiresInMinutes: 30,

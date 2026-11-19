@@ -62,6 +62,7 @@ import {
   type AliceReadWorkFileResult,
   AliceRecordWorkJudgement,
   AliceWorkResultTarget,
+  ALICE_WORK_MAX_APPROVAL_REASON_LENGTH,
   ALICE_WORK_MAX_GOAL_LENGTH,
   ALICE_WORK_MAX_INPUTS,
   ALICE_WORK_MAX_MINUTES,
@@ -74,6 +75,7 @@ import {
   type AliceDecideWorkResult,
   type AliceWorkRpcError,
 } from "@t3tools/contracts/alice/work";
+import { AliceWorkAction } from "@t3tools/contracts/alice/delegation";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath, isWindowsDrivePath } from "@t3tools/shared/path";
 import { stableStringify } from "@t3tools/shared/relaySigning";
@@ -270,12 +272,31 @@ const toolInventory = [
     name: "proposeWork",
     access: "write",
     description:
-      "Propose delegated Work for user approval. Include acceptance criteria and read/write scope for file results. Use only material IDs the user attached or referenced this turn. Set includePinnedNote for their attached Notes selection and matterId for the active matter they named.",
+      "Propose delegated Work. askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label. Include acceptance criteria and read/write scope for file results. Use only material IDs the user attached or referenced this turn. Set includePinnedNote for their attached Notes selection and matterId for the active matter they named.",
     parameters: {
       type: "object",
       properties: {
         title: { type: "string", minLength: 1, maxLength: 256 },
         goal: { type: "string", minLength: 1, maxLength: ALICE_WORK_MAX_GOAL_LENGTH },
+        askUser: {
+          type: "boolean",
+          description:
+            "true keeps it pending for the user; false self-approves within the configured scope.",
+        },
+        approvalReason: {
+          type: "string",
+          minLength: 1,
+          maxLength: ALICE_WORK_MAX_APPROVAL_REASON_LENGTH,
+          description: "One line: why you asked, or why you self-approved.",
+        },
+        actions: {
+          type: "array",
+          items: { enum: AliceWorkAction.literals },
+          maxItems: AliceWorkAction.literals.length,
+          uniqueItems: true,
+          description:
+            "Action labels the Work performs; send, pay or deleteOutsideWorkdir match user askBefore rules.",
+        },
         categories: {
           type: "array",
           items: { enum: AliceWorkCategory.literals },
@@ -283,8 +304,18 @@ const toolInventory = [
           maxItems: AliceWorkCategory.literals.length,
           uniqueItems: true,
         },
-        budget: { type: "integer", minimum: 1, maximum: ALICE_WORK_MAX_BUDGET },
-        expiresInMinutes: { type: "integer", minimum: 1, maximum: ALICE_WORK_MAX_MINUTES },
+        budget: {
+          type: "integer",
+          minimum: 1,
+          maximum: ALICE_WORK_MAX_BUDGET,
+          description: "Attempts; a self-approval narrows it to the configured cap.",
+        },
+        expiresInMinutes: {
+          type: "integer",
+          minimum: 1,
+          maximum: ALICE_WORK_MAX_MINUTES,
+          description: "Work lifetime; a self-approval narrows it to the configured cap.",
+        },
         acceptance: {
           type: "array",
           minItems: 1,
@@ -328,7 +359,16 @@ const toolInventory = [
           uniqueItems: true,
         },
       },
-      required: ["title", "goal", "categories", "budget", "expiresInMinutes", "acceptance"],
+      required: [
+        "title",
+        "goal",
+        "askUser",
+        "approvalReason",
+        "categories",
+        "budget",
+        "expiresInMinutes",
+        "acceptance",
+      ],
       additionalProperties: false,
     },
   },
@@ -336,7 +376,7 @@ const toolInventory = [
     name: "startWork",
     access: "write",
     description:
-      "Start approved Work with the selected Codex instance and model. Repair verificationFailed within the remaining budget.",
+      "Start approved Work with the selected provider instance and model; prefer Codex when enabled. Repair verificationFailed within the remaining budget.",
     parameters: {
       type: "object",
       properties: {
@@ -724,7 +764,7 @@ const decodeReadWorkFile = Schema.decodeUnknownResult(AliceReadWorkFile, noteArg
 const decodeJudgement = Schema.decodeUnknownResult(AliceRecordWorkJudgement, noteArgs);
 
 function workToolView(
-  { id, status, title, revision, delegation, acceptance, budget }: AliceWork,
+  { id, status, title, revision, delegation, acceptance, budget, approval }: AliceWork,
   summary = false,
 ) {
   const result = delegation?.result;
@@ -733,6 +773,24 @@ function workToolView(
     status,
     title,
     revision,
+    ...(approval
+      ? {
+          approval: {
+            by: approval.by,
+            decision: approval.decision,
+            ...(approval.pendingReasons ? { pendingReasons: approval.pendingReasons } : {}),
+            ...(approval.matchedAskRule ? { matchedRule: approval.matchedAskRule } : {}),
+            ...(approval.clamped ? { clamped: approval.clamped } : {}),
+            ...(approval.selectedInstanceId
+              ? {
+                  selectedInstanceId: approval.selectedInstanceId,
+                  ...(approval.selectedModel ? { selectedModel: approval.selectedModel } : {}),
+                }
+              : {}),
+            ...(approval.boundary ? { boundary: approval.boundary.summary } : {}),
+          },
+        }
+      : {}),
     remainingAttempts: Math.max(0, budget - (delegation?.attempt ?? 0)),
     ...(!summary && acceptance ? { acceptance } : {}),
     ...(delegation
@@ -1110,15 +1168,46 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   }
   if (call.toolName === "proposeWork") {
     const input = decodeWorkProposal(call.arguments);
-    if (Result.isFailure(input) || !input.success.acceptance)
-      return respond({ error: "invalidArguments" });
+    if (Result.isFailure(input) || !input.success.acceptance) {
+      return respond({
+        error: "invalidArguments",
+        message:
+          "acceptance is required; each item needs a description and a check object ({kind, path} plus columns, min/max or text).",
+      });
+    }
     const result = yield* Effect.result(actions.proposeWork(input.success));
     if (Result.isFailure(result)) {
       const error = result.failure;
+      if (error._tag === "AliceWorkError" && error.reason === "invalidScope") {
+        return respond({
+          error: error.reason,
+          message:
+            "Acceptance criteria need the read category alongside write, and matterId must name an active matter. Fix the proposal and resend it.",
+        });
+      }
       return respond({ error: error._tag === "AliceWorkError" ? error.reason : error._tag });
     }
-    const { id, status, expiresAt } = result.success.work;
-    return respond({ workId: id, status, expiresAt });
+    const { id, status, expiresAt, approval } = result.success.work;
+    return respond({
+      workId: id,
+      status,
+      expiresAt,
+      ...(approval
+        ? {
+            approval: {
+              by: approval.by,
+              decision: approval.decision,
+              ...(approval.pendingReasons ? { pendingReasons: approval.pendingReasons } : {}),
+              ...(approval.matchedAskRule ? { matchedRule: approval.matchedAskRule } : {}),
+              ...(approval.clamped ? { clamped: approval.clamped } : {}),
+            },
+          }
+        : {}),
+      message:
+        status === "approved"
+          ? "You approved this Work yourself. Call startWork to begin it."
+          : "This Work waits for the user's approval. Explain why and do not start it.",
+    });
   }
   if (
     call.toolName === "startWork" ||
@@ -1135,20 +1224,64 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
               actions.cancelWork(input).pipe(Effect.map(({ work }) => [work])),
             )
           : Result.map(decodeWorkCheck(call.arguments), ({ workId }) => actions.checkWork(workId));
-    if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
+    const recentWork = () =>
+      Effect.map(Effect.result(actions.checkWork(undefined)), (listed) =>
+        Result.isSuccess(listed)
+          ? { works: listed.success.map((work) => workToolView(work, true)) }
+          : {},
+      );
+    if (Result.isFailure(operation)) {
+      return respond(
+        call.toolName === "checkWork"
+          ? {
+              error: "invalidArguments",
+              hint: "Omit workId to list recent Work; never guess an id.",
+              ...(yield* recentWork()),
+            }
+          : { error: "invalidArguments" },
+      );
+    }
     const result = yield* Effect.result(operation.success);
     if (Result.isFailure(result)) {
       const error = result.failure;
-      if (error._tag === "AliceWorkError" && error.reason === "unsupportedClaude") {
+      if (
+        call.toolName === "checkWork" &&
+        error._tag === "AliceWorkError" &&
+        error.reason === "notFound"
+      ) {
+        return respond({
+          error: "unknownWorkId",
+          hint: "Omit workId to list recent Work; never guess an id.",
+          ...(yield* recentWork()),
+        });
+      }
+      if (error._tag === "AliceWorkError" && error.reason === "outOfScope") {
         return respond({
           error: error.reason,
-          message: "Claude lacks the workspace confinement required for Work.",
+          message:
+            "The configured delegation scope no longer permits this Work. Leave it for the user and say so.",
+        });
+      }
+      if (error._tag === "AliceWorkError" && error.reason === "executorMismatch") {
+        return respond({
+          error: error.reason,
+          message:
+            "This Work's approval is bound to the executor recorded on it. Call checkWork to read selectedInstanceId and start with that one.",
         });
       }
       return respond({ error: error._tag === "AliceWorkError" ? error.reason : error._tag });
     }
     const summary = call.toolName === "checkWork" && call.arguments.workId === undefined;
-    return respond({ works: result.success.map((work) => workToolView(work, summary)) });
+    const works = result.success.map((work) => workToolView(work, summary));
+    return respond({
+      works,
+      ...(call.toolName === "startWork" && works[0]?.status === "proposed"
+        ? {
+            message:
+              "A configured askBefore rule matched, so this Work now waits for the user's approval. Tell them which rule matched and do not retry startWork until it is approved.",
+          }
+        : {}),
+    });
   }
   if (call.toolName === "verifyWork" || call.toolName === "recordJudgement") {
     const verification =

@@ -156,25 +156,27 @@ export const layerFromProjectStore: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
-        if (isAliceWorkThread(input.thread.id)) {
-          if (instance?.driverKind !== "codex" || input.thread.worktreePath === null) {
-            return yield* new RuntimePolicyResolveError({
-              projectId: input.thread.projectId,
-              providerInstanceId: input.modelSelection.instanceId,
-              cause: "Alice Work requires Codex and its assigned workspace.",
-            });
-          }
-          return {
-            runtimeMode: "auto-accept-edits",
-            interactionMode: "default",
-            cwd: input.thread.worktreePath,
-            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-          };
-        }
         const supportedRuntimeModes =
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+        if (isAliceWorkThread(input.thread.id)) {
+          // The delegation service stores the per-driver Work mode on the
+          // thread; the assigned workspace is the boundary they all share.
+          if (input.thread.worktreePath === null) {
+            return yield* new RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause: "Alice Work requires its assigned workspace.",
+            });
+          }
+          return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+            interactionMode: "default",
+            cwd: input.thread.worktreePath,
+            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+          });
+        }
         const cwd =
           input.thread.worktreePath ??
           (yield* projects.get(input.thread.projectId).pipe(
