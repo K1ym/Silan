@@ -2878,9 +2878,6 @@
   "a76e3ae104cb075e": "Go home",
   "32f0bf2767460473": "Reload app",
   "e1ee7933d7e81c9e": "Error report",
-  "9fee8d9244661fdf": "Home",
-  "a1c2e064ead9e88d": "Couldn’t start a new thread",
-  "c9f0735ef91f895b": "The project is still available. Try opening the draft again.",
   "b3036052b23a9f21": "Could not open the link",
   "d504f8f37caf6483": "Reconnect {label} to set up its providers.",
   "c8380bf9638c2156": "Connect an environment to set up its providers.",
@@ -12385,5 +12382,6 @@
   "4b38d6d240fa28ea": "Arguments, one per line",
   "27b44316eab62b46": "Add server",
   "a1851857c84da359": "Could not update Alice MCP servers.",
-  "1cb46123622e07b6": "Refresh tools"
+  "1cb46123622e07b6": "Refresh tools",
+  "4f8ca472894952f2": "Connect only Alice-capable environments to change this shortcut."
 }

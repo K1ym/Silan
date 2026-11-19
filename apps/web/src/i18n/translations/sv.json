@@ -2878,9 +2878,6 @@
   "a76e3ae104cb075e": "Gå till startsidan",
   "32f0bf2767460473": "Läs in appen igen",
   "e1ee7933d7e81c9e": "Felrapport",
-  "9fee8d9244661fdf": "Hem",
-  "a1c2e064ead9e88d": "Kunde inte starta en ny tråd",
-  "c9f0735ef91f895b": "Projektet är fortfarande tillgängligt. Försök öppna utkastet igen.",
   "b3036052b23a9f21": "Kunde inte öppna länken",
   "d504f8f37caf6483": "Återanslut {label} för att konfigurera dess leverantörer.",
   "c8380bf9638c2156": "Anslut en miljö för att konfigurera dess leverantörer.",
@@ -12112,5 +12109,6 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "4f8ca472894952f2": "Anslut bara miljöer som stöder Alice för att ändra det här kortkommandot."
 }

@@ -2879,9 +2879,6 @@
   "a76e3ae104cb075e": "Zur Startseite",
   "32f0bf2767460473": "App neu laden",
   "e1ee7933d7e81c9e": "Fehlerbericht",
-  "9fee8d9244661fdf": "Start",
-  "a1c2e064ead9e88d": "Neuer Thread konnte nicht gestartet werden",
-  "c9f0735ef91f895b": "Das Projekt ist noch verfügbar. Versuche, den Entwurf erneut zu öffnen.",
   "b3036052b23a9f21": "Der Link konnte nicht geöffnet werden",
   "d504f8f37caf6483": "Verbinde {label} neu, um die Anbieter einzurichten.",
   "c8380bf9638c2156": "Verbinde eine Umgebung, um ihre Anbieter einzurichten.",
@@ -12376,5 +12373,6 @@
   "4b38d6d240fa28ea": "Ein Argument pro Zeile",
   "27b44316eab62b46": "Server hinzufügen",
   "a1851857c84da359": "Die MCP-Server für Alice konnten nicht aktualisiert werden.",
-  "1cb46123622e07b6": "Werkzeuge aktualisieren"
+  "1cb46123622e07b6": "Werkzeuge aktualisieren",
+  "4f8ca472894952f2": "Verbinde nur Alice-fähige Umgebungen, um dieses Tastenkürzel zu ändern."
 }

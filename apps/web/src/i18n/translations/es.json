@@ -2878,9 +2878,6 @@
   "a76e3ae104cb075e": "Ir al inicio",
   "32f0bf2767460473": "Recargar app",
   "e1ee7933d7e81c9e": "Informe de error",
-  "9fee8d9244661fdf": "Inicio",
-  "a1c2e064ead9e88d": "No se pudo iniciar un hilo nuevo",
-  "c9f0735ef91f895b": "El proyecto sigue disponible. Vuelve a intentar abrir el borrador.",
   "b3036052b23a9f21": "No se pudo abrir el enlace",
   "d504f8f37caf6483": "Vuelve a conectar {label} para configurar sus proveedores.",
   "c8380bf9638c2156": "Conecta un entorno para configurar sus proveedores.",
@@ -12371,5 +12368,6 @@
   "4b38d6d240fa28ea": "Un argumento por línea",
   "27b44316eab62b46": "Añadir servidor",
   "a1851857c84da359": "No se pudieron actualizar los servidores MCP de Alice.",
-  "1cb46123622e07b6": "Actualizar herramientas"
+  "1cb46123622e07b6": "Actualizar herramientas",
+  "4f8ca472894952f2": "Conecta solo entornos compatibles con Alice para cambiar este atajo."
 }

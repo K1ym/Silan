@@ -2878,9 +2878,6 @@
   "a76e3ae104cb075e": "Ir para o início",
   "32f0bf2767460473": "Recarregar o app",
   "e1ee7933d7e81c9e": "Relatório de erro",
-  "9fee8d9244661fdf": "Início",
-  "a1c2e064ead9e88d": "Não foi possível iniciar uma nova thread",
-  "c9f0735ef91f895b": "O projeto continua disponível. Tente abrir o rascunho novamente.",
   "b3036052b23a9f21": "Não foi possível abrir o link",
   "d504f8f37caf6483": "Reconecte {label} para configurar os provedores.",
   "c8380bf9638c2156": "Conecte um ambiente para configurar os provedores.",
@@ -12375,5 +12372,6 @@
   "4b38d6d240fa28ea": "Um argumento por linha",
   "27b44316eab62b46": "Adicionar servidor",
   "a1851857c84da359": "Não foi possível atualizar os servidores MCP da Alice.",
-  "1cb46123622e07b6": "Atualizar ferramentas"
+  "1cb46123622e07b6": "Atualizar ferramentas",
+  "4f8ca472894952f2": "Conecte apenas ambientes compatíveis com o Alice para alterar este atalho."
 }

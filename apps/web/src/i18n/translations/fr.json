@@ -2878,9 +2878,6 @@
   "a76e3ae104cb075e": "Revenir à l’accueil",
   "32f0bf2767460473": "Recharger l’app",
   "e1ee7933d7e81c9e": "Rapport d’erreur",
-  "9fee8d9244661fdf": "Accueil",
-  "a1c2e064ead9e88d": "Impossible de démarrer un nouveau fil",
-  "c9f0735ef91f895b": "Le projet est toujours disponible. Essayez de rouvrir le brouillon.",
   "b3036052b23a9f21": "Impossible d’ouvrir le lien",
   "d504f8f37caf6483": "Reconnectez {label} pour configurer ses fournisseurs.",
   "c8380bf9638c2156": "Connectez un environnement pour configurer ses fournisseurs.",
@@ -12376,5 +12373,6 @@
   "4b38d6d240fa28ea": "Un argument par ligne",
   "27b44316eab62b46": "Ajouter un serveur",
   "a1851857c84da359": "Impossible de mettre à jour les serveurs MCP d’Alice.",
-  "1cb46123622e07b6": "Actualiser les outils"
+  "1cb46123622e07b6": "Actualiser les outils",
+  "4f8ca472894952f2": "Connectez uniquement des environnements compatibles avec Alice pour modifier ce raccourci."
 }
