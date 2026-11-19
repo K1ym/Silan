@@ -5034,6 +5034,7 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
   const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
   const eventReads = yield* Queue.unbounded<number>();
   const changes = yield* Queue.unbounded<AliceWork>();
+  const subscribed = yield* Deferred.make<void>();
   const stopped = yield* Deferred.make<void>();
   const provider = (driver: string): ProviderAdapterV2["Service"] => ({
     instanceId: ProviderInstanceId.make(driver),
@@ -5135,7 +5136,9 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     }),
     Layer.mock(OrchestratorV2)({
       streamStoredEventsFrom: () =>
-        Stream.fromQueue(events).pipe(
+        Stream.unwrap(
+          Deferred.succeed(subscribed, undefined).pipe(Effect.as(Stream.fromQueue(events))),
+        ).pipe(
           Stream.tap(({ sequence }) => Queue.offer(eventReads, sequence)),
           Stream.ensuring(Deferred.succeed(stopped, undefined)),
         ),
@@ -5292,6 +5295,7 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     launches,
     interrupts,
     changes,
+    subscribed,
     stopped,
     prepare,
     event,
@@ -5367,6 +5371,9 @@ it.effect.each(["finished", "finished provider-turn", "running", "missing", "can
             commandId: CommandId.make("cancel before restart"),
             attempt: 1,
           });
+        // The deferred follower is only scheduled at fork; awaiting its subscription keeps the
+        // scope open until `ensuring` is installed, so closing the scope always fires `stopped`.
+        yield* Deferred.await(harness.subscribed);
         return { workOwner: yield* authorize, request, work, source };
       }).pipe(Effect.provide(harness.layer), Effect.scoped);
       yield* Deferred.await(harness.stopped);
