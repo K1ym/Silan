@@ -39,6 +39,7 @@ import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSes
 import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
 import type { Case } from "./cases.ts";
 import { scoreTurn, type TurnResult } from "./score.ts";
+import { mcpFixtureLayer } from "./mcpFixture.ts";
 import { workFixtureLayer } from "./workFixture.ts";
 
 const environmentId = EnvironmentId.make("alice-eval");
@@ -260,6 +261,21 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
     });
     let conversation: AliceConversation | undefined;
     let previous: TurnResult | undefined;
+    if (fixture.mcpFixture) {
+      const { servers } = yield* service.configureMcp(owner, {
+        action: "add",
+        name: "Mail",
+        transport: { kind: "http", url: "http://fixture.test/mcp" },
+      });
+      const entry = servers[0]!;
+      yield* service.configureMcp(owner, {
+        action: "setTool",
+        serverId: entry.id,
+        tool: "send",
+        enabled: true,
+        category: "write",
+      });
+    }
     const replies = [];
     for (const [index, input] of fixture.turns.entries()) {
       days += input.advanceDays ?? 0;
@@ -492,6 +508,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
       Alice.layerServices.pipe(
         Layer.provide(capturedModel),
         Layer.provide(fixture.workFixture ? workFixtureLayer(fixture.workFixture) : Layer.empty),
+        Layer.provideMerge(fixture.mcpFixture ? mcpFixtureLayer : Layer.empty),
         Layer.provideMerge(layerMemory),
         // Seed before NodeCrypto so this supplies SecureRandom while NodeCrypto
         // fills the remaining crypto services.

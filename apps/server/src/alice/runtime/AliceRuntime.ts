@@ -15,7 +15,11 @@ import type {
   AliceRunFailure,
   AliceRunUsage,
 } from "@t3tools/contracts/alice/protocol";
-import { AliceWorkError } from "@t3tools/contracts/alice/work";
+import {
+  ALICE_WORK_MAX_APPROVAL_REASON_LENGTH,
+  AliceWorkError,
+} from "@t3tools/contracts/alice/work";
+import { AliceWorkActions } from "@t3tools/contracts/alice/delegation";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
@@ -149,6 +153,15 @@ const decodeMcpProposal = Schema.decodeUnknownOption(
     tool: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
     arguments: Schema.JsonObject,
     goal: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+    // Default asks: an omitted askUser must never silently self-approve.
+    askUser: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+    approvalReason: Schema.optionalKey(
+      Schema.String.check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(ALICE_WORK_MAX_APPROVAL_REASON_LENGTH),
+      ),
+    ),
+    actions: Schema.optionalKey(AliceWorkActions),
   }),
   { onExcessProperty: "error" },
 );

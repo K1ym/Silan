@@ -23,6 +23,7 @@ import type {
   AliceWorkRpcError,
 } from "@t3tools/contracts/alice/work";
 import { AliceWorkPolicy } from "../execution/AliceWorkPolicy.ts";
+import type { AliceWorkAction } from "@t3tools/contracts/alice/delegation";
 import { AliceDelegationService } from "../execution/AliceDelegationService.ts";
 import { AliceWorkError } from "@t3tools/contracts/alice/work";
 import type { CommandId } from "@t3tools/contracts";
@@ -261,6 +262,9 @@ export class AliceService extends Context.Service<
         readonly tool: string;
         readonly goal: string;
         readonly arguments: AliceModelToolCall["arguments"];
+        readonly askUser: boolean;
+        readonly approvalReason?: string;
+        readonly actions?: ReadonlyArray<AliceWorkAction>;
       },
     ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError | AliceMcpError>;
     readonly invokeRunMcp: (
@@ -1171,16 +1175,25 @@ const make = Effect.gen(function* () {
           input.arguments,
         );
         return yield* work
-          .propose(authorize, run, commandId, {
-            title: "MCP write",
-            goal: input.goal,
-            askUser: true,
-            approvalReason: "External MCP writes always wait for the user's approval.",
-            categories: ["write"],
-            budget: 1,
-            expiresInMinutes: 30,
-            mcpOperation: operation,
-          })
+          .propose(
+            authorize,
+            run,
+            commandId,
+            {
+              title: "MCP write",
+              goal: input.goal,
+              askUser: input.askUser,
+              ...(input.approvalReason === undefined
+                ? {}
+                : { approvalReason: input.approvalReason }),
+              ...(input.actions === undefined ? {} : { actions: input.actions }),
+              categories: ["write"],
+              budget: 1,
+              expiresInMinutes: 30,
+              mcpOperation: operation,
+            },
+            { server: input.server, tool: input.tool },
+          )
           .pipe(Effect.flatMap(publishWork));
       },
     ),

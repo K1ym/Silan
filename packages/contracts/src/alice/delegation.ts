@@ -32,8 +32,8 @@ export const AliceWorkActions = Schema.Array(AliceWorkAction).check(
 /**
  * A user-written rule that forces a Work to wait for the user's approval.
  * `action` hits a declared label, `executor` the chosen instance, `path` a
- * directory matching `glob`; `mcp` is schema-only. Unknown kinds decode to
- * `unknown` and always match — an approval gate must fail closed.
+ * directory matching `glob`; `mcp` an MCP write to the server, narrowed to
+ * `tool` when set. Unknown kinds always match — fail closed.
  */
 export const AliceDelegationAskRule = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("action"), action: AliceWorkAction }),

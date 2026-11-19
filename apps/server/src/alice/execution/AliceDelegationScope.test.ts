@@ -45,7 +45,6 @@ it("keeps proposal pending for each user-set gate", () => {
   > = [
     [{ approval: "user" }, "approvalMode"],
     [{ askUser: true }, "userRequested"],
-    [{ executorKind: "aliceMcp" }, "mcpWrite"],
     [{ budget: 9 }, "attemptsExceeded"],
     [{ expiresInMinutes: 61 }, "minutesExceeded"],
     [{ enabledExecutors: [] }, "noEnabledExecutors"],
@@ -110,10 +109,42 @@ it("decodes unknown askBefore rule kinds to a conservative unknown", () => {
   NodeAssert.deepEqual(verdict.pendingReasons, ["askBefore"]);
 });
 
-it("mcp askBefore rules are schema-only and never match", () => {
+it("askBefore mcp rule hits the named server and tool only", () => {
+  const mcp = { executorKind: "aliceMcp" as const, mcp: { server: "mail", tool: "send" } };
+  const serverRule = scope({ askBefore: [{ kind: "mcp", server: "mail" }] });
+  const hit = evaluateSelfApproval({ ...base, settings: serverRule, ...mcp });
+  NodeAssert.deepEqual(hit.pendingReasons, ["askBefore"]);
+  NodeAssert.deepEqual(hit.matchedAskRule, { kind: "mcp", server: "mail" });
+  const miss = evaluateSelfApproval({
+    ...base,
+    settings: scope({ askBefore: [{ kind: "mcp", server: "files" }] }),
+    ...mcp,
+  });
+  NodeAssert.deepEqual(miss.pendingReasons, []);
+
+  const toolRule = scope({ askBefore: [{ kind: "mcp", server: "mail", tool: "send" }] });
+  NodeAssert.deepEqual(
+    evaluateSelfApproval({ ...base, settings: toolRule, ...mcp }).pendingReasons,
+    ["askBefore"],
+  );
+  NodeAssert.deepEqual(
+    evaluateSelfApproval({
+      ...base,
+      settings: toolRule,
+      mcp: { server: "mail", tool: "lookup" },
+    }).pendingReasons,
+    [],
+  );
+  NodeAssert.deepEqual(evaluateSelfApproval({ ...base, settings: toolRule }).pendingReasons, []);
+});
+
+it("an MCP write self-approves inside scope without executor or slot checks", () => {
   const verdict = evaluateSelfApproval({
     ...base,
-    settings: scope({ askBefore: [{ kind: "mcp", server: "mail", tool: "send" }] }),
+    executorKind: "aliceMcp",
+    mcp: { server: "mail", tool: "send" },
+    enabledExecutors: [],
+    activeDelegations: 8,
   });
   NodeAssert.deepEqual(verdict.pendingReasons, []);
 });

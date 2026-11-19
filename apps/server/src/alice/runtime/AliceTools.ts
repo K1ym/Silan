@@ -185,7 +185,7 @@ const workEvidenceProperty = { type: "string", maxLength: ALICE_WORK_MAX_EVIDENC
 export const proposeMcpWriteTool = {
   name: "proposeMcpWrite",
   description:
-    "Request the owner's approval for one external MCP write. Use the server and tool names supplied by the owner. Specify the exact arguments and explain the intended effect in the goal.",
+    "Propose one external MCP write. Use the server and tool names supplied by the owner, specify the exact arguments, and explain the intended effect in the goal. askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label.",
   parameters: {
     type: "object",
     properties: {
@@ -193,8 +193,26 @@ export const proposeMcpWriteTool = {
       tool: { type: "string" },
       arguments: { type: "object" },
       goal: { type: "string" },
+      askUser: {
+        type: "boolean",
+        description:
+          "true keeps it pending for the user; false self-approves within the configured scope.",
+      },
+      approvalReason: {
+        type: "string",
+        minLength: 1,
+        maxLength: ALICE_WORK_MAX_APPROVAL_REASON_LENGTH,
+        description: "One line: why you asked, or why you self-approved.",
+      },
+      actions: {
+        type: "array",
+        items: { enum: AliceWorkAction.literals },
+        maxItems: AliceWorkAction.literals.length,
+        uniqueItems: true,
+        description: "Action labels the write performs; send or pay match user askBefore rules.",
+      },
     },
-    required: ["server", "tool", "arguments", "goal"],
+    required: ["server", "tool", "arguments", "goal", "askUser", "approvalReason"],
     additionalProperties: false,
   },
 } satisfies AliceModelToolDefinition;

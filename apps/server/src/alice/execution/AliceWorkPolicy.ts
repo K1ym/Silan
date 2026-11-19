@@ -309,6 +309,8 @@ const make = Effect.gen(function* () {
     source: AliceListWorkInput & { readonly id: AliceRunId },
     commandId: CommandId,
     params: AliceWorkProposal,
+    /** Configured server name and original tool name for `askBefore` mcp rules. */
+    mcpTarget?: { readonly server: string; readonly tool: string },
   ) {
     const decoded = yield* decodeProposal(params).pipe(Effect.mapError(scopeError));
     if (
@@ -454,6 +456,7 @@ const make = Effect.gen(function* () {
           enabledExecutors: enabled,
           activeDelegations: active,
           ...(config && path ? { directory: path.join(config.baseDir, "alice", "work") } : {}),
+          ...(mcpTarget === undefined ? {} : { mcp: mcpTarget }),
         });
         const parameterHash = yield* hashParameters(workParameters(work));
         const approvalBase = {

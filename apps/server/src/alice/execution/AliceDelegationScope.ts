@@ -45,13 +45,15 @@ export function pathGlobToRegExp(glob: string): RegExp {
   return new RegExp(source + "$", "i");
 }
 
-/** The only place `askBefore` rules are evaluated. `mcp` is not wired yet. */
+/** The only place `askBefore` rules are evaluated. */
 export function askRuleMatches(
   rule: AliceDelegationAskRule,
   work: {
     readonly actions: ReadonlyArray<AliceWorkAction>;
     readonly instanceId?: string;
     readonly directory?: string;
+    /** Configured server name and original tool name of an MCP write. */
+    readonly mcp?: { readonly server: string; readonly tool: string };
   },
 ): boolean {
   switch (rule.kind) {
@@ -65,7 +67,11 @@ export function askRuleMatches(
         pathGlobToRegExp(rule.glob).test(normalizeSlashes(work.directory))
       );
     case "mcp":
-      return false;
+      return (
+        work.mcp !== undefined &&
+        rule.server === work.mcp.server &&
+        (rule.tool === undefined || rule.tool === work.mcp.tool)
+      );
     case "unknown":
       return true;
   }
@@ -86,6 +92,8 @@ export interface SelfApprovalInput {
   readonly instanceId?: string;
   /** Resolved directory to test path rules against, when one exists. */
   readonly directory?: string;
+  /** Configured server name and original tool name of an MCP write. */
+  readonly mcp?: { readonly server: string; readonly tool: string };
 }
 
 export interface SelfApprovalVerdict {
@@ -102,25 +110,32 @@ export function evaluateSelfApproval(input: SelfApprovalInput): SelfApprovalVerd
   const pendingReasons: AliceWorkPendingReason[] = [];
   if (settings.approval === "user") pendingReasons.push("approvalMode");
   if (input.askUser) pendingReasons.push("userRequested");
-  if (input.executorKind === "aliceMcp") pendingReasons.push("mcpWrite");
   const matchedAskRule = settings.askBefore.find((rule) =>
     askRuleMatches(rule, {
       actions: input.actions,
       ...(input.instanceId === undefined ? {} : { instanceId: input.instanceId }),
       ...(input.directory === undefined ? {} : { directory: input.directory }),
+      ...(input.mcp === undefined ? {} : { mcp: input.mcp }),
     }),
   );
   if (matchedAskRule !== undefined) pendingReasons.push("askBefore");
   if (input.budget > settings.maxAttempts) pendingReasons.push("attemptsExceeded");
   if (input.expiresInMinutes > settings.maxMinutes) pendingReasons.push("minutesExceeded");
-  const allowedExecutors =
-    settings.executors !== undefined && settings.executors.length > 0
-      ? settings.executors
-      : input.enabledExecutors;
-  if (allowedExecutors !== undefined && allowedExecutors.length === 0) {
-    pendingReasons.push("noEnabledExecutors");
+  // An MCP write runs inside the grant it carries; it needs no executor and
+  // occupies no delegation slot, so executor and concurrency bounds apply only
+  // to provider Work.
+  if (input.executorKind === "t3Provider") {
+    const allowedExecutors =
+      settings.executors !== undefined && settings.executors.length > 0
+        ? settings.executors
+        : input.enabledExecutors;
+    if (allowedExecutors !== undefined && allowedExecutors.length === 0) {
+      pendingReasons.push("noEnabledExecutors");
+    }
+    if (input.activeDelegations >= settings.maxConcurrent) {
+      pendingReasons.push("concurrencyLimit");
+    }
   }
-  if (input.activeDelegations >= settings.maxConcurrent) pendingReasons.push("concurrencyLimit");
   return { pendingReasons, matchedAskRule };
 }
 

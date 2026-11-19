@@ -8451,6 +8451,8 @@ it.effect.each(["timeout", "stop", "restart", "success"] as const)(
             tool: "update",
             arguments: { item: "approved" },
             goal: "Update one record",
+            askUser: true,
+            approvalReason: "The write needs the owner's decision.",
           });
         }
         if (rounds === 2) {
@@ -8684,4 +8686,231 @@ it.effect("user approval records by=user on a pending proposal", () =>
     assert.equal(work.approval?.by, "user");
     assert.equal(work.approval?.parameterHash.length, 64);
   }).pipe(Effect.provide(delegationLayerForTest({ approval: "user" }))),
+);
+
+const mcpTarget = { server: "Fixture", tool: "update" } as const;
+const mcpWriteProposal = (overrides: Partial<AliceWorkProposal> = {}): AliceWorkProposal => ({
+  title: "MCP write",
+  goal: "Update one record",
+  askUser: false,
+  approvalReason: "The user asked for this exact write.",
+  categories: ["write"],
+  budget: 1,
+  expiresInMinutes: 30,
+  mcpOperation: {
+    tool: `mcp_${"a".repeat(16)}_${"b".repeat(24)}`,
+    label: "Fixture/update",
+    arguments: { item: "approved" },
+  },
+  ...overrides,
+});
+
+it.effect("self-approves an MCP write inside scope like other Work", () =>
+  Effect.gen(function* () {
+    const { policy, authorize, source } = yield* prepareWork();
+    const { result } = yield* policy.propose(
+      authorize,
+      source,
+      CommandId.make("mcp-self-approve"),
+      mcpWriteProposal(),
+      mcpTarget,
+    );
+    const { work } = result;
+    assert.equal(work.status, "approved");
+    assert.equal(work.executor.kind, "aliceMcp");
+    assert.equal(work.approval?.by, "alice");
+    assert.equal(work.approval?.decision, "selfApproved");
+    assert.equal(work.approval?.reason, "The user asked for this exact write.");
+    assert.isUndefined(work.approval?.pendingReasons);
+  }).pipe(Effect.provide(delegationLayerForTest({}))),
+);
+
+it.effect.each([
+  { reason: "approvalMode", settings: { approval: "user" } },
+  { reason: "askBefore", settings: { askBefore: [{ kind: "mcp", server: "Fixture" }] } },
+  {
+    reason: "askBefore",
+    settings: { askBefore: [{ kind: "mcp", server: "Fixture", tool: "update" }] },
+  },
+  {
+    reason: "askBefore",
+    settings: { askBefore: [{ kind: "action", action: "send" }] },
+    actions: ["send"],
+  },
+] as const)("keeps an MCP write pending on %s", ({ reason, settings, ...rest }) =>
+  Effect.gen(function* () {
+    const { policy, authorize, source } = yield* prepareWork();
+    const { result } = yield* policy.propose(
+      authorize,
+      source,
+      CommandId.make("mcp-pending"),
+      mcpWriteProposal(rest),
+      mcpTarget,
+    );
+    const { work } = result;
+    assert.equal(work.status, "proposed");
+    assert.equal(work.approval?.decision, "asked");
+    assert.include(work.approval?.pendingReasons ?? [], reason);
+    if (reason === "askBefore") assert.ok(work.approval?.matchedAskRule);
+  }).pipe(Effect.provide(delegationLayerForTest(settings))),
+);
+
+it.effect("an mcp askBefore rule misses a different server or tool", () =>
+  Effect.gen(function* () {
+    const { policy, authorize, source } = yield* prepareWork();
+    for (const [key, target] of [
+      ["other-server", { server: "Other", tool: "update" }],
+      ["other-tool", { server: "Fixture", tool: "lookup" }],
+    ] as const) {
+      const { result } = yield* policy.propose(
+        authorize,
+        source,
+        CommandId.make(key),
+        mcpWriteProposal(),
+        target,
+      );
+      assert.equal(result.work.status, "approved", key);
+      assert.isUndefined(result.work.approval?.matchedAskRule);
+    }
+  }).pipe(
+    Effect.provide(
+      delegationLayerForTest({ askBefore: [{ kind: "mcp", server: "Fixture", tool: "update" }] }),
+    ),
+  ),
+);
+
+it.effect("an MCP write the model asked about stays proposed with userRequested", () =>
+  Effect.gen(function* () {
+    const { policy, authorize, source } = yield* prepareWork();
+    const { result } = yield* policy.propose(
+      authorize,
+      source,
+      CommandId.make("mcp-ask"),
+      mcpWriteProposal({ askUser: true, approvalReason: "The recipient is ambiguous." }),
+      mcpTarget,
+    );
+    assert.equal(result.work.status, "proposed");
+    assert.equal(result.work.approval?.decision, "asked");
+    assert.include(result.work.approval?.pendingReasons ?? [], "userRequested");
+  }).pipe(Effect.provide(delegationLayerForTest({}))),
+);
+
+it.effect("keeps proposeMcpWrite unavailable while no write tool is enabled", () =>
+  Effect.gen(function* () {
+    let rounds = 0;
+    const driver = makeAliceLayer((request) => {
+      rounds += 1;
+      if (rounds === 1) {
+        assert.isUndefined(request.tools?.find(({ name }) => name === "proposeMcpWrite"));
+        return toolReply("proposeMcpWrite", {
+          server: "Fixture",
+          tool: "update",
+          arguments: { item: "x" },
+          goal: "Update one record",
+          askUser: false,
+          approvalReason: "Tried anyway.",
+        });
+      }
+      assert.include(request.messages.at(-1)?.content, "unknownTool");
+      return reply("The write tool is not enabled.");
+    });
+    yield* Effect.gen(function* () {
+      yield* registerOwner();
+      const alice = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* configureMcp("lookup");
+      const { conversation } = yield* alice.createConversation(owner, {
+        ...createInput,
+        initialMessage: { content: "Update the fixture record.", runRequest: { materials: [] } },
+      });
+      yield* runtime.drain("foreground");
+      assert.deepEqual(
+        (yield* alice.listWork(owner, { conversationId: conversation.id })).works,
+        [],
+      );
+    }).pipe(
+      Effect.provide(
+        driver.pipe(
+          Layer.provide(fixtureMcp(async () => "Done")),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "alice-mcp-off-" })),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("runs a self-approved MCP write once and rejects repeats and altered arguments", () =>
+  Effect.gen(function* () {
+    const sent: Record<string, unknown>[] = [];
+    let rounds = 0;
+    let alias = "";
+    const driver = makeAliceLayer((request) => {
+      const external = request.tools?.find(({ name }) => name.startsWith("mcp_"));
+      rounds += 1;
+      if (rounds === 1) {
+        assert.isUndefined(external);
+        return toolReply("proposeMcpWrite", {
+          server: "Fixture",
+          tool: "update",
+          arguments: { item: "approved" },
+          goal: "Update one record",
+          askUser: false,
+          approvalReason: "The user asked for this exact write.",
+        });
+      }
+      if (rounds === 2) {
+        assert.ok(external);
+        alias = external.name;
+        assert.include(request.messages.at(-1)?.content, '"status":"approved"');
+        return toolReply(alias, { item: "altered" });
+      }
+      if (rounds === 3) {
+        assert.equal(external?.name, alias);
+        assert.include(request.messages.at(-1)?.content, "mcpUnavailable");
+        return toolReply(alias, { item: "approved" });
+      }
+      if (rounds === 4) {
+        assert.isUndefined(external);
+        return toolReply(alias, { item: "approved" });
+      }
+      assert.isUndefined(external);
+      return reply("The update is done.");
+    });
+    yield* Effect.gen(function* () {
+      yield* registerOwner();
+      const alice = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      yield* configureMcp("update");
+      const { conversation } = yield* alice.createConversation(owner, {
+        ...createInput,
+        initialMessage: { content: "Update the fixture record.", runRequest: { materials: [] } },
+      });
+      yield* runtime.drain("foreground");
+      assert.deepEqual(sent, [{ item: "approved" }]);
+      const {
+        works: [work],
+      } = yield* alice.listWork(owner, { conversationId: conversation.id });
+      assert.ok(work);
+      assert.equal(work.status, "completed");
+      assert.equal(work.approval?.by, "alice");
+      assert.equal(work.approval?.decision, "selfApproved");
+      assert.equal(work.approval?.reason, "The user asked for this exact write.");
+    }).pipe(
+      Effect.provide(
+        driver.pipe(
+          Layer.provide(
+            fixtureMcp(async (_tool, args) => {
+              sent.push(args);
+              return "Updated";
+            }),
+          ),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "alice-mcp-auto-" })),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
+  }),
 );

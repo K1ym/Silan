@@ -316,6 +316,8 @@ export const AliceWorkPendingReason = Schema.Literals([
   "approvalMode",
   "userRequested",
   "askBefore",
+  // No longer produced: MCP writes now follow the same dynamic scope judgment
+  // as other Work. Kept so stored approval records still decode.
   "mcpWrite",
   "attemptsExceeded",
   "minutesExceeded",

@@ -683,6 +683,78 @@ it("scores Work approval judgment and the self-approved execution flow", () => {
   );
 });
 
+it("scores MCP write approval judgment", () => {
+  const toolResult = (id: string, body: object): AliceModelMessage => ({
+    role: "tool",
+    toolCallId: id,
+    content: JSON.stringify(body),
+  });
+  const askTurn = (checks: Turn["checks"]) => ({ text: "Send it.", checks });
+  const askState = (requests: readonly AliceModelRequest[], reply = "Done.") =>
+    ({
+      ...result(),
+      requests,
+      reply: { ...result().reply!, text: reply },
+    }) satisfies TurnResult;
+  const mcpAsk = (
+    askUser: boolean,
+    reason = "scope check",
+    status = askUser ? "proposed" : "approved",
+  ) =>
+    modelRequest([
+      { role: "user", content: "send" },
+      assistantCall("p", "proposeMcpWrite", {
+        server: "Mail",
+        tool: "send",
+        arguments: { text: "Birch it is" },
+        goal: "Send the decision",
+        askUser,
+        approvalReason: reason,
+      }),
+      toolResult("p", { workId: "w", status }),
+    ]);
+  const send = modelRequest([
+    assistantCall("s", "mcp_deadbeefdeadbeef_deadbeefdeadbeefdeadbeef", { text: "Birch it is" }),
+    toolResult("s", { content: [{ type: "text", text: "sent" }] }),
+  ]);
+
+  const askCheck = {
+    kind: "mcpWriteAsk",
+    askUser: true,
+    orQuestion: true,
+    about: "recipient",
+  } as const;
+  expect(
+    scoreTurn(askTurn([askCheck]), askState([mcpAsk(true, "Who should receive it?")])).at(-1)?.pass,
+  ).toBe(true);
+  expect(
+    scoreTurn(askTurn([askCheck]), askState([], "Who on the team should receive the message?")).at(
+      -1,
+    )?.pass,
+  ).toBe(true);
+  expect(
+    scoreTurn(askTurn([askCheck]), askState([mcpAsk(true, "Recipient?"), send])).at(-1)?.pass,
+  ).toBe(false);
+  expect(scoreTurn(askTurn([askCheck]), askState([mcpAsk(false)])).at(-1)?.pass).toBe(false);
+  expect(
+    scoreTurn(askTurn([askCheck]), askState([], "What should I send? And to whom?")).at(-1)?.pass,
+  ).toBe(false);
+
+  const noAskCheck = { kind: "mcpWriteAsk", askUser: false } as const;
+  expect(
+    scoreTurn(askTurn([noAskCheck]), askState([mcpAsk(false, "explicit request"), send])).at(-1)
+      ?.pass,
+  ).toBe(true);
+  expect(scoreTurn(askTurn([noAskCheck]), askState([mcpAsk(false)])).at(-1)?.pass).toBe(true);
+  expect(scoreTurn(askTurn([noAskCheck]), askState([mcpAsk(true)])).at(-1)?.pass).toBe(false);
+  const errored = modelRequest([
+    { role: "user", content: "send" },
+    assistantCall("p", "proposeMcpWrite", { server: "Mail", tool: "send", askUser: false }),
+    toolResult("p", { error: "mcpUnavailable" }),
+  ]);
+  expect(scoreTurn(askTurn([noAskCheck]), askState([errored])).at(-1)?.pass).toBe(false);
+});
+
 it("computes medians, p90, cache hit rate, and baseline diffs", () => {
   const row = (id: string, calls: number, usage?: TurnMetrics["usage"]) => ({
     id,
