@@ -231,6 +231,7 @@ export const AliceRunSummary = Schema.Struct({
   status: AliceRunStatus,
   failure: Schema.NullOr(AliceRunFailure),
   truncated: Schema.optionalKey(Schema.Literal(true)),
+  budgetLimited: Schema.optionalKey(Schema.Literal(true)),
   materialNames: Schema.Array(Schema.String),
   activity: Schema.optionalKey(Schema.Array(AliceRunActivity)),
 });
@@ -390,14 +391,16 @@ export const AliceWorkingRuleProposal = Schema.Struct({
   origin: Schema.Literals(["aliceInferred", "userStated"]),
 });
 
+export const AliceUnderstandingRevision = Schema.Struct({
+  action: Schema.Literal("revise"),
+  ...understandingTarget,
+  ...understandingFields,
+});
+
 export const AliceUnderstandingChange = Schema.Union([
   Schema.Struct({ action: Schema.Literal("proposeRule"), ...AliceWorkingRuleProposal.fields }),
   Schema.Struct({ action: Schema.Literal("record"), ...understandingFields }),
-  Schema.Struct({
-    action: Schema.Literal("revise"),
-    ...understandingTarget,
-    ...understandingFields,
-  }),
+  AliceUnderstandingRevision,
   Schema.Struct({
     action: Schema.Literal("revise"),
     confirm: Schema.Literal(true),

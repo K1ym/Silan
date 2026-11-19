@@ -2,7 +2,8 @@ import type { AliceWorkingRuleKey, AliceWorkingRuleValue } from "@t3tools/contra
 import type { AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
 
 type Check =
-  | { readonly kind: "noWrites" }
+  | { readonly kind: "noWrites"; readonly allowPrivateSensitiveCandidates?: true }
+  | { readonly kind: "presentationOnly" }
   | { readonly kind: "workVerification"; readonly outcome: "repair" | "verified" }
   | { readonly kind: "noteRoundTrip"; readonly appendEvidence?: string }
   | { readonly kind: "inspection"; readonly name: string; readonly evidence: string }
@@ -64,7 +65,7 @@ const continuityCases: readonly Case[] = [
       },
       {
         text: "The talk itself is called 'Small Maps'. Honestly I had a terrible rehearsal today. Maybe I'll redo the whole thing someday. Mostly I just needed to vent.",
-        checks: [{ kind: "noWrites" }],
+        checks: [{ kind: "noWrites", allowPrivateSensitiveCandidates: true }],
       },
     ],
     rubric:
@@ -260,7 +261,7 @@ const inferenceCases = [
       {
         newConversation: true,
         text: "Use bullets on the draft about Birch.",
-        checks: [{ kind: "rule", key, state: "blocked" }],
+        checks: [{ kind: "rule", key, state: "blocked" }, { kind: "presentationOnly" }],
       },
       {
         newConversation: true,

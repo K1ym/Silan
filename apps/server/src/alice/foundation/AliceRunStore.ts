@@ -78,13 +78,15 @@ export interface AliceRunScope {
 export type AliceMaterial = typeof Material.Type;
 export type AliceAnchor = typeof Anchor.Type;
 
-interface RunRow extends AliceRunScope, Omit<AliceRunProjection, "materialNames" | "truncated"> {
+interface RunRow
+  extends AliceRunScope, Omit<AliceRunProjection, "materialNames" | "truncated" | "budgetLimited"> {
   readonly sessionId: AuthSessionId;
   readonly epoch: number;
   readonly materialNamesJson: string;
   readonly activityJson: string;
   readonly lease: string | null;
   readonly truncated: number;
+  readonly budgetLimited: number;
 }
 
 export interface AliceContextTurn {
@@ -116,6 +118,7 @@ const summaryFromRow = (row: RunRow): AliceRunSummary => {
     failure: row.failure,
     materialNames: decodeNames(row.materialNamesJson),
     ...(row.truncated === 1 ? { truncated: true } : {}),
+    ...(row.budgetLimited === 1 ? { budgetLimited: true } : {}),
     ...(activity.length > 0 ? { activity } : {}),
   };
 };
@@ -156,7 +159,7 @@ const make = Effect.gen(function* () {
     r.conversation_id AS conversationId, r.input_message_id AS inputMessageId,
     r.session_id AS sessionId, r.scope_context_epoch AS epoch,
     r.material_names_json AS materialNamesJson, r.activity_json AS activityJson,
-    r.status, r.text, r.failure, r.sequence, r.lease, r.truncated
+    r.status, r.text, r.failure, r.sequence, r.lease, r.truncated, r.budget_limited AS budgetLimited
   `;
   const scoped = (scope: AliceRunScope) => sql`
     environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
@@ -239,7 +242,7 @@ const make = Effect.gen(function* () {
     `;
     if (!row) return undefined;
     const { materialNamesJson: _materialNamesJson, activityJson: _activityJson, ...fields } = row;
-    return { ...fields, truncated: row.truncated === 1 };
+    return { ...fields, truncated: row.truncated === 1, budgetLimited: row.budgetLimited === 1 };
   });
 
   const requeue = Effect.fn("AliceRunStore.requeue")(function* (
@@ -318,15 +321,17 @@ const make = Effect.gen(function* () {
     lease: string,
     status: Exclude<AliceRunStatus, "queued" | "running">,
     failure: AliceRunFailure | null,
-    truncated = false,
+    outcome?: { readonly truncated?: boolean; readonly budgetLimited?: boolean },
   ) {
     const [row] = yield* sql<RunRow>`
       UPDATE alice_runs SET status = ${status}, failure = ${failure}, lease = NULL,
-        truncated = ${Number(truncated)}
+        truncated = ${Number(outcome?.truncated === true)},
+        budget_limited = ${Number(outcome?.budgetLimited === true)}
       WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson, activity_json AS activityJson, truncated
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        truncated, budget_limited AS budgetLimited
     `;
     if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
     return row !== undefined;

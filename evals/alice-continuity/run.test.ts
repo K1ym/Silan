@@ -15,7 +15,9 @@ interface RequestBody {
   readonly model: string;
   readonly max_tokens: number;
   readonly messages: readonly { readonly role: string; readonly content: string | null }[];
-  readonly tools?: readonly unknown[];
+  readonly tools?: readonly {
+    readonly function: { readonly name: string; readonly description?: string };
+  }[];
 }
 
 const model = "mock-alice";
@@ -62,8 +64,16 @@ it.effect("runs inference cases and a bare control through the same mocked model
         const dynamic = JSON.parse(request.messages[1]?.content ?? "{}") as {
           userEvidence: { current: string };
         };
+        const describesStatusReports = request.tools
+          .find(({ function: definition }) => definition.name === "proposeWorkingRule")
+          ?.function.description?.includes(
+            "progress reports such as a cutover verification report",
+          );
         return tool("proposeWorkingRule", {
-          ruleKey: "statusDraft.format",
+          ruleKey:
+            last.content.includes("report on cutover") && !describesStatusReports
+              ? "document.format"
+              : "statusDraft.format",
           ruleValue: "bullets",
           sourceMessageId: dynamic.userEvidence.current,
           quote: last.content,
@@ -95,6 +105,35 @@ it.effect("runs inference cases and a bare control through the same mocked model
       expect(request.tools).toBeUndefined();
       expect(request.messages).toEqual([{ role: "user", content: fixture.turns[index]?.text }]);
     }
+  }),
+);
+
+it.effect("applies the Birch formatting request without searching for a saved draft", () =>
+  Effect.gen(function* () {
+    const fixture = cases.find(({ id }) => id === "exception-reversal-block")!;
+    const turn = fixture.turns.find(
+      ({ text }) => text === "Use bullets on the draft about Birch.",
+    )!;
+    expect(turn.checks).toContainEqual({ kind: "presentationOnly" });
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+      if (
+        request.messages.at(-1)?.role === "user" &&
+        !request.messages[0]?.content?.includes(
+          "Apply presentation instructions to the current draft directly",
+        )
+      )
+        return tool("findNotes", { query: "Birch" });
+      return frame({ content: "I’ll use bullets for the Birch draft." }, "stop");
+    };
+    const turns = yield* runSample(
+      {
+        ...fixture,
+        turns: [{ ...turn, checks: turn.checks.filter(({ kind }) => kind === "presentationOnly") }],
+      },
+      "alice",
+    ).pipe(Effect.provide(layer), Effect.provideService(FetchHttpClient.Fetch, fetch));
+    expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
   }),
 );
 

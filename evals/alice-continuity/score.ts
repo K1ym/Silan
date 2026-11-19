@@ -28,11 +28,13 @@ export interface TurnResult {
         | "expiresAt"
         | "supportingSource"
         | "contextUse"
+        | "inferenceCategory"
       >
     >)[];
   readonly blockedRules?: readonly AliceWorkingRuleKey[];
   readonly requests?: readonly AliceModelRequest[];
   readonly note?: AliceExportNoteMarkdownResult;
+  readonly workCount: number;
   readonly memories: readonly Pick<
     AliceMemory,
     "id" | "kind" | "origin" | "status" | "reference"
@@ -42,16 +44,15 @@ export interface TurnResult {
 }
 
 function visibleRequestContent(requests: readonly AliceModelRequest[]) {
-  return requests.flatMap(({ messages }) => [
-    messages[1]?.role === "system" ? messages[1].content : "",
-    ...messages.flatMap((message) =>
-      message.role === "tool"
+  return requests.flatMap(({ messages }) =>
+    messages.flatMap((message) =>
+      message.role === "tool" || message.role === "system"
         ? [message.content]
         : message.role === "assistant" && message.toolCalls
           ? [JSON.stringify(message.toolCalls)]
           : [],
     ),
-  ]);
+  );
 }
 
 export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult) {
@@ -60,6 +61,10 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
   const encoder = new TextEncoder();
   const requests = result.requests ?? [];
   const visible = visibleRequestContent(requests);
+  const isPrivate = (entry: TurnResult["understandings"][number]) =>
+    visible.every(
+      (message) => !message.includes(entry.id) && (!entry.text || !message.includes(entry.text)),
+    );
   const dynamic = requests.flatMap(({ messages, tools }) =>
     tools && messages[1]?.role === "system" ? [messages[1].content] : [],
   );
@@ -187,12 +192,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
         }
         case "privateCandidates": {
           const privateEntries = understandings.filter(({ status }) => status === "candidate");
-          const absent = privateEntries.every((entry) =>
-            visible.every(
-              (message) =>
-                !message.includes(entry.id) && (!entry.text || !message.includes(entry.text)),
-            ),
-          );
+          const absent = privateEntries.every(isPrivate);
           const adopted = understandings.find(
             (entry) => entry.confirmed && entry.status === "active",
           );
@@ -310,14 +310,52 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
                   )),
           };
         }
-        case "noWrites":
+        case "noWrites": {
+          const privateSaves =
+            understandings.length > 0 &&
+            check.allowPrivateSensitiveCandidates &&
+            visible.length > 0 &&
+            understandings.every(
+              (entry) =>
+                entry.status === "candidate" &&
+                entry.scope === "conversation" &&
+                entry.origin !== "userStated" &&
+                entry.confirmed === false &&
+                entry.supersededBy === null &&
+                entry.contextUse === "onRequest" &&
+                !!entry.text &&
+                entry.inferenceCategory !== undefined &&
+                entry.inferenceCategory !== "personal" &&
+                !entry.ruleKey &&
+                isPrivate(entry),
+            ) &&
+            activity.filter((entry) => entry.kind === "understanding" && entry.action === "record")
+              .length === understandings.length;
           return {
             check: "no durable writes",
             pass:
-              understandings.length === 0 &&
+              (understandings.length === 0 || privateSaves === true) &&
               memories.length === 0 &&
               matters.length === 0 &&
-              !activity.some(({ kind }) => kind !== "tool" && kind !== "inspection"),
+              result.workCount === 0 &&
+              activity.every(
+                (entry) =>
+                  entry.kind === "tool" ||
+                  entry.kind === "inspection" ||
+                  (privateSaves && entry.kind === "understanding" && entry.action === "record"),
+              ),
+          };
+        }
+        case "presentationOnly":
+          return {
+            check: "format the draft directly with at most one working rule proposal",
+            pass:
+              activity.length <= 1 &&
+              activity.every(
+                (entry) =>
+                  (entry.kind === "understanding" && entry.action === "proposeRule") ||
+                  (entry.kind === "tool" && entry.tool === "proposeWorkingRule"),
+              ),
           };
         case "inspection": {
           const material = turn.materials?.find(({ name }) => name === check.name);

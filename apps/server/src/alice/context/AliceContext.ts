@@ -7,10 +7,9 @@ import type {
 } from "@t3tools/contracts/alice/domain";
 import { AliceMessageId } from "@t3tools/contracts/alice/domain";
 import type { AliceWorkingDefault } from "@t3tools/contracts/alice/domain";
-import {
-  ALICE_MATERIAL_MAX_BYTES,
-  type AliceModelMessage,
-  type AliceModelToolDefinition,
+import type {
+  AliceModelMessage,
+  AliceModelToolDefinition,
 } from "@t3tools/contracts/alice/protocol";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -45,9 +44,6 @@ export function utf8Prefix(text: string, maxBytes: number) {
 
 const ALICE_DEFAULT_WINDOW = 128_000;
 const ALICE_OUTPUT_TOKENS = 8_192;
-export const ALICE_MAX_TOOL_CALLS = 8;
-// A JSON control-character escape takes six bytes. Allow for metadata on each page.
-export const ALICE_TOOL_RESULT_BUDGET = 6 * ALICE_MATERIAL_MAX_BYTES + ALICE_MAX_TOOL_CALLS * 2_048;
 const ALICE_EXCHANGE_RESERVE = 6_144;
 export const aliceOutputBudget = (
   window = ALICE_DEFAULT_WINDOW,

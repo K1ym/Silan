@@ -25,7 +25,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
   });
   const older = turn(1, 6_000);
   const recent = turn(2, 240);
-  const window = 5_000;
+  const window = 5_500;
   const first = compileAliceContext({
     input: "What did we decide?",
     materials: [],

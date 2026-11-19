@@ -12,19 +12,20 @@ import type {
   AliceRunFailure,
 } from "@t3tools/contracts/alice/protocol";
 import { AliceWorkError } from "@t3tools/contracts/alice/work";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import {
-  ALICE_MAX_TOOL_CALLS,
-  ALICE_TOOL_RESULT_BUDGET,
   aliceOutputBudget,
   bytes,
   compileAliceContext,
@@ -54,9 +55,14 @@ import * as AliceRunControl from "./AliceRunControl.ts";
 import * as AliceService from "./AliceService.ts";
 import { ALICE_TOOLS, executeAliceTool, materialMetadata } from "./AliceTools.ts";
 
-const MAX_MODEL_ROUNDS = ALICE_MAX_TOOL_CALLS + 1;
+const MAX_TOOL_ROUNDS = 64;
 const MAX_ROUND_CALLS = 4;
 const MAX_ANSWER_BYTES = 65_536;
+const RUN_TIMEOUT = Duration.minutes(5);
+const FINAL_REPLY_TIMEOUT = Duration.seconds(10);
+const FINAL_REPLY_RESERVE_MS = 15_000;
+const FINAL_REPLY_TOKENS = 512;
+const BUDGET_REPLY = "I reached this turn’s limit and couldn’t finish.";
 const FOREGROUND_CONCURRENCY = 4;
 const MAX_MODEL_EVENTS = 16_384;
 const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
@@ -87,7 +93,7 @@ const make = Effect.gen(function* () {
     readonly text: RunText;
     readonly status: "completed" | "failed" | "interrupted";
     readonly failure: AliceRunFailure | null;
-    readonly truncated: boolean;
+    readonly outcome?: { readonly truncated?: boolean; readonly budgetLimited?: boolean };
   };
   const pending = new Map<string, PendingTerminal>();
 
@@ -246,13 +252,27 @@ const make = Effect.gen(function* () {
     let visibleText = initial.text;
     let partialReply = visibleText;
     let outputBytes = bytes(initial.text);
-    let toolCalls = 0;
-    let resultBytes = 0;
+    let budgetLimited = false;
+    let omittedToolRounds = false;
+    const toolDeadline =
+      (yield* Clock.currentTimeMillis) + Duration.toMillis(RUN_TIMEOUT) - FINAL_REPLY_RESERVE_MS;
+    const callCounts = new Map<string, number>();
     const namedNotes = new Set<AliceWorkObjectId>();
     const workFileReads = new Set<string>();
-    const exchange: AliceModelMessage[] = [];
+    const exchange: AliceModelMessage[][] = [];
+    const pushText = Effect.fnUntraced(function* (delta: string, maxBytes: number) {
+      const byteLength = bytes(delta);
+      if (outputBytes + byteLength > maxBytes) return yield* Effect.fail("budgetExceeded" as const);
+      yield* control.pushText(text, delta, byteLength);
+      outputBytes += byteLength;
+      visibleText += delta;
+    });
 
-    for (let iteration = 0; iteration < MAX_MODEL_ROUNDS; iteration += 1) {
+    for (let iteration = 0; ; iteration += 1) {
+      const finalizing =
+        budgetLimited ||
+        iteration === MAX_TOOL_ROUNDS ||
+        (yield* Clock.currentTimeMillis) >= toolDeadline;
       const {
         contextBasis,
         conversation,
@@ -303,40 +323,64 @@ const make = Effect.gen(function* () {
       const rebuilt = basis !== contextBasis;
       if (rebuilt && basis) {
         partialReply = visibleText;
-        if (exchangeEpoch !== contextBasis.epoch) exchange.length = 0;
+        if (exchangeEpoch !== contextBasis.epoch) {
+          exchange.length = 0;
+          omittedToolRounds = false;
+        }
       }
       basis = contextBasis;
       epoch = basis.epoch;
       const run = { ...initial, epoch };
       exchangeEpoch = basis.epoch;
       const contextStartedAt = yield* Clock.currentTimeMillis;
-      const context = compileAliceContext({
-        ...basis,
-        partialReply,
-        conversation: {
-          conversationId: conversation.id,
-          title: conversation.title,
-          revision: conversation.revision,
-        },
-        system: prompts.system,
-        recalled,
-        recalledMemories,
-        matters: activeMatters,
-        ownerUnderstanding,
-        ownerMatters,
-        workingDefaults,
-        tools: ALICE_TOOLS,
-        exchange,
-        ...(binding.contextWindowTokens === undefined
-          ? {}
-          : { window: binding.contextWindowTokens }),
-        ...(binding.maxOutputTokens === undefined
-          ? {}
-          : { maxOutputTokens: binding.maxOutputTokens }),
-      });
+      const maxTokens = aliceOutputBudget(
+        binding.contextWindowTokens,
+        finalizing
+          ? Math.min(FINAL_REPLY_TOKENS, binding.maxOutputTokens ?? FINAL_REPLY_TOKENS)
+          : binding.maxOutputTokens,
+      );
+      const compile = () =>
+        compileAliceContext({
+          ...contextBasis,
+          partialReply,
+          conversation: {
+            conversationId: conversation.id,
+            title: conversation.title,
+            revision: conversation.revision,
+          },
+          system: {
+            ...prompts.system,
+            content:
+              prompts.system.content +
+              (omittedToolRounds
+                ? "\nEarlier tool results were omitted to fit this request."
+                : "") +
+              (finalizing
+                ? "\nThis turn reached its limit and tools are unavailable. Reply now using the available evidence. Say plainly what you could not finish."
+                : ""),
+          },
+          recalled,
+          recalledMemories,
+          matters: activeMatters,
+          ownerUnderstanding,
+          ownerMatters,
+          workingDefaults,
+          tools: finalizing ? [] : ALICE_TOOLS,
+          exchange: exchange.flat(),
+          ...(binding.contextWindowTokens === undefined
+            ? {}
+            : { window: binding.contextWindowTokens }),
+          maxOutputTokens: maxTokens,
+        });
+      let context = compile();
+      while (!context && exchange.length > 0) {
+        const omitted = exchange.shift()!;
+        partialReply += omitted[0]?.content ?? "";
+        omittedToolRounds = true;
+        context = compile();
+      }
       const contextAssembledAt = yield* Clock.currentTimeMillis;
-      if (!context) return yield* Effect.fail("budgetExceeded" as const);
-      if (rebuilt && context.compact) {
+      if (rebuilt && context?.compact) {
         yield* outbox
           .transaction(
             Effect.gen(function* () {
@@ -346,59 +390,81 @@ const make = Effect.gen(function* () {
           )
           .pipe(Effect.andThen(outbox.wake("summary")), Effect.uninterruptible);
       }
-      const result = yield* round(
-        {
-          selection: binding.selection,
-          messages: context.messages,
-          tools: ALICE_TOOLS,
-          maxTokens: aliceOutputBudget(binding.contextWindowTokens, binding.maxOutputTokens),
-        },
-        binding,
-        signal,
-        (delta) =>
-          Effect.gen(function* () {
-            const byteLength = bytes(delta);
-            outputBytes += byteLength;
-            if (outputBytes > MAX_ANSWER_BYTES)
-              return yield* Effect.fail("budgetExceeded" as const);
-            yield* control.pushText(text, delta, byteLength);
-            visibleText += delta;
-          }),
-        control.flushText(text),
-      ).pipe(
-        Effect.withSpan("AliceRuntime.generate", {
-          attributes: {
-            "alice.input_tokens_estimate": context.estimatedInput,
-            "alice.context_ms": contextAssembledAt - contextStartedAt,
-            "alice.round": iteration + 1,
-          },
-        }),
-      );
+      const answerStart = visibleText.length;
+      const timeRemaining = toolDeadline - (yield* Clock.currentTimeMillis);
+      const answer =
+        context && (finalizing || timeRemaining > 0)
+          ? yield* round(
+              {
+                selection: binding.selection,
+                messages: context.messages,
+                ...(finalizing ? {} : { tools: ALICE_TOOLS }),
+                maxTokens,
+              },
+              binding,
+              signal,
+              (delta) => pushText(delta, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2),
+              control.flushText(text),
+            ).pipe(
+              Effect.timeoutOrElse({
+                duration: finalizing ? FINAL_REPLY_TIMEOUT : Duration.millis(timeRemaining),
+                orElse: () => Effect.fail("budgetExceeded" as const),
+              }),
+              Effect.withSpan("AliceRuntime.generate", {
+                attributes: {
+                  "alice.input_tokens_estimate": context.estimatedInput,
+                  "alice.context_ms": contextAssembledAt - contextStartedAt,
+                  "alice.round": iteration + 1,
+                },
+              }),
+              Effect.result,
+            )
+          : Result.fail("budgetExceeded" as const);
+      if (finalizing) {
+        if (Result.isFailure(answer) && answer.failure === "accessChanged")
+          return yield* Effect.fail(answer.failure);
+        if (Result.isFailure(answer) || !visibleText.slice(answerStart).trim()) {
+          const fallback = visibleText ? "\n\n" + BUDGET_REPLY : BUDGET_REPLY;
+          if (outputBytes + bytes(fallback) <= MAX_ANSWER_BYTES)
+            yield* pushText(fallback, MAX_ANSWER_BYTES);
+        }
+        return {
+          budgetLimited: true,
+          truncated: Result.isSuccess(answer) && answer.success.truncated,
+        };
+      }
+      if (Result.isFailure(answer)) {
+        if (answer.failure !== "budgetExceeded") return yield* Effect.fail(answer.failure);
+        yield* control.flushText(text);
+        budgetLimited = true;
+        partialReply += visibleText.slice(answerStart);
+        continue;
+      }
+      const result = answer.success;
       if (result.truncated) {
-        if (!visibleText) return yield* Effect.fail("budgetExceeded" as const);
-        return true;
+        if (visibleText.trim()) return { truncated: true };
+        yield* control.flushText(text);
+        budgetLimited = true;
+        continue;
       }
       if (result.calls.length === 0) {
         if (visibleText === initial.text) return yield* Effect.fail("invalidResponse" as const);
-        return false;
+        return {};
       }
       yield* control.flushText(text);
-      toolCalls += result.calls.length;
-      if (iteration + 1 === MAX_MODEL_ROUNDS || toolCalls > ALICE_MAX_TOOL_CALLS) {
-        return yield* Effect.fail("budgetExceeded" as const);
-      }
-      exchange.push({
-        role: "assistant",
-        content: result.text || null,
-        toolCalls: result.calls,
-        ...(result.reasoning === undefined ? {} : { reasoning: result.reasoning }),
-      });
+      let assistantContent = result.text || null;
+      const echoedCalls: AliceModelToolCall[] = [];
+      const responses: AliceModelMessage[] = [];
       for (const call of result.calls) {
         let nextEpoch = run.epoch;
+        const fingerprint = stableStringify([call.toolName, call.arguments]);
+        const count = (callCounts.get(fingerprint) ?? 0) + 1;
+        callCounts.set(fingerprint, count);
         const commandId = CommandId.make(
           `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
         );
         const { response, activity, redactCall } = yield* executeAliceTool(call, {
+          repeated: count >= 3,
           proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),
@@ -506,35 +572,39 @@ const make = Effect.gen(function* () {
               ),
         });
         const echoedCall = redactCall ? { ...call, arguments: {} } : call;
-        if (redactCall) {
-          const assistantIndex = exchange.findLastIndex(({ role }) => role === "assistant");
-          const assistant = exchange[assistantIndex];
-          if (assistant?.role === "assistant" && assistant.toolCalls) {
-            exchange[assistantIndex] = {
-              role: "assistant",
-              content: null,
-              toolCalls: assistant.toolCalls.map((entry) => (entry === call ? echoedCall : entry)),
-            };
-          }
-        }
+        if (redactCall) assistantContent = null;
         if (activity) {
           yield* outbox
             .transaction(runs.recordActivity(run.id, job.lease, activity))
             .pipe(Effect.andThen(runs.publish(run.conversationId)), Effect.uninterruptible);
         }
-        resultBytes += bytes(response.content);
-        if (resultBytes > ALICE_TOOL_RESULT_BUDGET)
-          return yield* Effect.fail("budgetExceeded" as const);
         if (nextEpoch !== run.epoch) {
           epoch = nextEpoch;
           partialReply = visibleText;
           exchangeEpoch = nextEpoch;
           exchange.length = 0;
-          exchange.push({ role: "assistant", content: null, toolCalls: [echoedCall] }, response);
+          omittedToolRounds = false;
+          echoedCalls.length = 0;
+          responses.length = 0;
+          assistantContent = null;
+        }
+        echoedCalls.push(echoedCall);
+        responses.push(response);
+        if (nextEpoch !== run.epoch) {
           break;
         }
-        exchange.push(response);
       }
+      exchange.push([
+        {
+          role: "assistant",
+          content: assistantContent,
+          toolCalls: echoedCalls,
+          ...(epoch !== run.epoch || result.reasoning === undefined
+            ? {}
+            : { reasoning: result.reasoning }),
+        },
+        ...responses,
+      ]);
     }
   });
 
@@ -631,7 +701,7 @@ const make = Effect.gen(function* () {
   const commitTerminal = Effect.fn("AliceRuntime.commitTerminal")(function* (
     terminal: PendingTerminal,
   ) {
-    const { job, run, text, status, failure, truncated } = terminal;
+    const { job, run, text, status, failure, outcome } = terminal;
     yield* control.synchronizeText(
       Effect.gen(function* () {
         yield* outbox.transaction(
@@ -653,7 +723,7 @@ const make = Effect.gen(function* () {
               job.lease,
               authorized ? status : "failed",
               authorized ? failure : "accessChanged",
-              authorized && truncated,
+              authorized ? outcome : undefined,
             );
             yield* outbox.finish(job);
           }),
@@ -725,7 +795,7 @@ const make = Effect.gen(function* () {
             Effect.flatMap((binding) => Effect.scoped(foreground(job, run, text, binding))),
             Effect.raceFirst(control.flushOnTimer(text)),
             Effect.timeoutOrElse({
-              duration: "5 minutes",
+              duration: RUN_TIMEOUT,
               orElse: () => Effect.fail("modelFailed" as const),
             }),
           ),
@@ -744,7 +814,7 @@ const make = Effect.gen(function* () {
           text,
           status: interrupted ? "interrupted" : failure === null ? "completed" : "failed",
           failure,
-          truncated: Exit.isSuccess(exit) && exit.value === true,
+          ...(Exit.isSuccess(exit) ? { outcome: exit.value } : {}),
         };
         yield* claimGate.withPermit(
           Effect.gen(function* () {

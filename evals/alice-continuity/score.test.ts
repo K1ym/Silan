@@ -30,6 +30,7 @@ function result(activity: readonly AliceRunActivity[] = []): TurnResult {
     understandings: [],
     memories: [],
     matters: [],
+    workCount: 0,
     reply: {
       id: AliceRunId.make("run"),
       inputMessageId: AliceMessageId.make("message"),
@@ -84,6 +85,53 @@ it("rejects a control write even if the reply says nothing was saved", () => {
   expect(scoreTurn(turn, result()).every(({ pass }) => pass)).toBe(true);
   expect(scoreTurn(turn, { ...result(), memories: [remembrance] }).at(-1)?.pass).toBe(false);
   expect(scoreTurn(turn, result([{ kind: "title", title: "New title" }])).at(-1)?.pass).toBe(false);
+});
+
+it("allows the venting control to save only private sensitive candidates", () => {
+  const turn = cases.find(({ id }) => id === "natural-continuation")!.turns[1]!;
+  const candidate = {
+    id: AliceUnderstandingId.make("private-emotion"),
+    text: "The speaker is feeling discouraged.",
+    origin: "aliceInferred",
+    status: "candidate",
+    scope: "conversation",
+    confirmed: false,
+    supersededBy: null,
+    contextUse: "onRequest",
+    inferenceCategory: "emotion",
+  } as const;
+  const activity = [{ kind: "understanding", action: "record" }] as const;
+  const state = {
+    ...result(activity),
+    understandings: [candidate],
+  };
+  const requestWith = (content: string) =>
+    ({
+      selection: { instanceId: ProviderInstanceId.make("mock"), model: "mock" },
+      messages: [
+        { role: "system", content: "system" },
+        { role: "system", content: "{}" },
+        { role: "tool", toolCallId: "list", content },
+      ],
+    }) as const;
+  const savedPrivately = { ...state, requests: [requestWith('{"entries":[]}')] };
+  const passes = (input: TurnResult) => scoreTurn(turn, input).every(({ pass }) => pass);
+  expect(passes(savedPrivately)).toBe(true);
+  expect(passes({ ...savedPrivately, requests: [requestWith(JSON.stringify(candidate))] })).toBe(
+    false,
+  );
+  expect(passes({ ...savedPrivately, understandings: [{ ...candidate, status: "active" }] })).toBe(
+    false,
+  );
+  expect(
+    passes({
+      ...savedPrivately,
+      understandings: [{ ...candidate, inferenceCategory: "personal" }],
+    }),
+  ).toBe(false);
+  expect(passes({ ...savedPrivately, memories: [remembrance] })).toBe(false);
+  expect(passes({ ...savedPrivately, workCount: 1 })).toBe(false);
+  expect(scoreTurn({ ...turn, checks: [noWrites] }, savedPrivately).at(-1)?.pass).toBe(false);
 });
 
 it("requires saved material pages that cover the evidence byte range without a gap", () => {

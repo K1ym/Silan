@@ -18,6 +18,7 @@ import {
   AliceMaterialInput,
   AliceListUnderstandingInput,
   AliceUnderstandingChange,
+  AliceUnderstandingRevision,
   AliceWorkingRuleProposal,
   AliceMemoryChange,
   AliceMatterChange,
@@ -81,11 +82,14 @@ import type {
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 
 import { bytes, utf8Prefix } from "../context/AliceContext.ts";
 import type { AliceMaterial } from "../foundation/AliceRunStore.ts";
 
 const MAX_PAGE_BYTES = 4_096;
+// A JSON-escaped Notes page may take six bytes per input byte, plus cursor and loss metadata.
+const MAX_RESULT_BYTES = 65_536;
 const explicitCarryover =
   /\b(?:remember|record|revise|update|save|keep|going forward|from now on|always)\b|记住|記住|记录|記錄|更新|以后|以後|从今|從今|今後|覚えて|기억|앞으로|recuerda|recuerde|en adelante|a partir|garde|désormais|merk|künftig|lembre|daqui em diante|запомни|впредь/i;
 const correctionRequest = {
@@ -156,6 +160,8 @@ export const ALICE_TOOLS = [
   },
   {
     name: "changeUnderstanding",
+    description:
+      "For revise, copy understandingId and expectedRevision from listUnderstanding, keep the target scope, set origin to userStated, and copy just the replacement statement verbatim into text. Use quote for exact evidence from the current message.",
     parameters: {
       type: "object",
       properties: {
@@ -318,6 +324,8 @@ export const ALICE_TOOLS = [
   },
   {
     name: "proposeWorkingRule",
+    description:
+      "Use statusDraft for status updates and progress reports such as a cutover verification report. Use document for other written artifacts, reply for conversational replies, and code for code.",
     parameters: {
       type: "object",
       properties: {
@@ -506,6 +514,17 @@ const decodeList = Schema.decodeUnknownResult(
 );
 const decodeChange = Schema.decodeUnknownResult(AliceUnderstandingChange, {
   onExcessProperty: "error",
+});
+const decodeRevision = Schema.decodeUnknownResult(AliceUnderstandingRevision, {
+  onExcessProperty: "error",
+});
+const formatChangeIssue = SchemaIssue.makeFormatterStandardSchemaV1({
+  leafHook: (issue) => {
+    if (issue._tag === "MissingKey") return "is required";
+    if (issue._tag === "UnexpectedKey") return "is not supported";
+    return "has an invalid value";
+  },
+  checkHook: () => "has an invalid value",
 });
 const decodeWorkProposal = Schema.decodeUnknownResult(AliceWorkProposal, {
   onExcessProperty: "error",
@@ -712,6 +731,7 @@ export function materialMetadata({ materialId, name, revision, digest, text }: A
 export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   call: AliceModelToolCall,
   actions: {
+    readonly repeated: boolean;
     readonly notes: NoteActions;
     readonly proposeWork: (
       input: AliceWorkProposal,
@@ -766,18 +786,41 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     body: Record<string, unknown>,
     activity?: AliceRunActivity,
     redactCall = false,
-  ) => ({
-    redactCall,
-    response: {
-      role: "tool" as const,
-      toolCallId: call.toolCallId,
-      content: encodeToolResult(body),
-    },
-    activity:
-      typeof body.error === "string"
-        ? { kind: "tool" as const, tool: call.toolName, error: body.error }
-        : activity,
-  });
+  ) => {
+    const content = encodeToolResult(body);
+    return {
+      redactCall,
+      response: {
+        role: "tool" as const,
+        toolCallId: call.toolCallId,
+        content:
+          bytes(content) <= MAX_RESULT_BYTES
+            ? content
+            : encodeToolResult({
+                error: "resultTooLarge",
+                message:
+                  "This tool result exceeded the size limit. Request a smaller page if available.",
+              }),
+      },
+      activity:
+        typeof body.error === "string"
+          ? { kind: "tool" as const, tool: call.toolName, error: body.error }
+          : activity,
+    };
+  };
+  const privateUnderstanding =
+    call.toolName === "changeUnderstanding" &&
+    (call.arguments.origin === "aliceInferred" || call.arguments.origin === "thirdPartyClaim");
+  if (actions.repeated) {
+    return respond(
+      {
+        error: "repeatedToolCall",
+        message: "Stop repeating this call and answer or try something different.",
+      },
+      undefined,
+      privateUnderstanding,
+    );
+  }
   if (call.toolName === "proposeWork") {
     const input = decodeWorkProposal(call.arguments);
     if (Result.isFailure(input) || !input.success.acceptance)
@@ -930,25 +973,29 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   }
   if (call.toolName === "changeUnderstanding") {
     const { quote, ...args } = call.arguments;
+    const invalid = (message: string) =>
+      respond({ error: "invalidArguments", message }, undefined, privateUnderstanding);
     if (
       typeof quote !== "string" ||
       quote.trim().length === 0 ||
       quote.length > 240 ||
-      !actions.userEvidence.text.includes(quote) ||
-      "confirm" in args ||
-      args.action === "unblock" ||
-      args.action === "proposeRule" ||
-      "sourceMessageId" in args
+      !actions.userEvidence.text.includes(quote)
     ) {
-      return respond({ error: "invalidArguments" });
+      return invalid(
+        "quote must be an exact excerpt of 1 to 240 characters from the current user message.",
+      );
     }
+    if ("confirm" in args) return invalid("confirm is only available in the Understanding panel.");
+    if ("sourceMessageId" in args)
+      return invalid("sourceMessageId is set automatically for this tool.");
+    if (args.action === "unblock" || args.action === "proposeRule")
+      return invalid("action must be record, revise, retract or block.");
     const correction =
       args.action === "retract" || args.action === "block" ? args.action : undefined;
     if (correction && !correctionRequest[correction].test(quote.toLowerCase())) {
-      return respond({ error: "invalidArguments" });
+      return invalid(`quote must include the user's explicit request to ${correction}.`);
     }
-    const privateRecord = args.origin === "aliceInferred" || args.origin === "thirdPartyClaim";
-    const decoded = decodeChange(
+    const decoded = (args.action === "revise" ? decodeRevision : decodeChange)(
       correction
         ? args
         : {
@@ -957,17 +1004,32 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
             sourceMessageId: actions.userEvidence.id,
           },
     );
-    if (Result.isFailure(decoded))
-      return respond({ error: "invalidArguments" }, undefined, privateRecord);
-    if (
-      args.origin === "userStated" &&
-      (!explicitCarryover.test(actions.userEvidence.text) ||
+    if (Result.isFailure(decoded)) {
+      if (args.action === "revise") {
+        const [issue] = formatChangeIssue(decoded.failure.issue).issues;
+        const field = issue?.path?.[0];
+        return invalid(
+          issue &&
+            typeof field === "string" &&
+            Object.hasOwn(AliceUnderstandingRevision.fields, field)
+            ? `${field} ${issue.message}.`
+            : "revise accepts understandingId, expectedRevision, scope, origin, text and quote.",
+        );
+      }
+      return respond({ error: "invalidArguments" }, undefined, privateUnderstanding);
+    }
+    if (args.origin === "userStated") {
+      if (!explicitCarryover.test(actions.userEvidence.text))
+        return invalid(
+          "origin userStated requires an explicit request to save or revise the understanding.",
+        );
+      if (
         typeof args.text !== "string" ||
         !actions.userEvidence.text
           .toLowerCase()
-          .includes(args.text.toLowerCase().replace(/[.!?。！？]$/u, "")))
-    ) {
-      return respond({ error: "invalidArguments" });
+          .includes(args.text.toLowerCase().replace(/[.!?。！？]$/u, ""))
+      )
+        return invalid("text must use the user's exact wording from the current message.");
     }
     const result = yield* Effect.result(actions.changeUnderstanding(decoded.success));
     if (Result.isFailure(result)) {
@@ -977,7 +1039,7 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
           error: failure._tag === "AliceUnderstandingError" ? failure.reason : failure._tag,
         },
         undefined,
-        privateRecord,
+        privateUnderstanding,
       );
     }
     const { id, revision, status } = result.success.understanding;

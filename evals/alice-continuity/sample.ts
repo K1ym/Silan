@@ -275,6 +275,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         ),
         memories: (yield* service.listMemories(owner, {})).entries,
         matters: (yield* service.listMatters(owner, {})).entries,
+        workCount: (yield* service.listWork(owner, { conversationId })).works.length,
         requests: requests.slice(start),
         ...(note ? { note: yield* service.exportNoteMarkdown(owner, { objectId }) } : {}),
       };
