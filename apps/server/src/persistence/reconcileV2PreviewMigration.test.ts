@@ -5,14 +5,18 @@ import * as Exit from "effect/Exit";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { aliceMigrationManifest } from "./aliceMigrations.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import RemoveRedundantProjectionIndexes from "./Migrations/056_RemoveRedundantProjectionIndexes.ts";
 import OrchestrationV2 from "./Migrations/055_OrchestrationV2.ts";
 
+// Preview databases predate the Alice track, so its ledger stays out of these seeds.
+const noAliceTrack = { aliceToMigrationInclusive: 0 } as const;
+
 const seedPreview = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* runMigrations({ toMigrationInclusive: 52 });
+  yield* runMigrations({ toMigrationInclusive: 52, ...noAliceTrack });
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({ "53_OrchestrationV2": OrchestrationV2 }),
   });
@@ -107,6 +111,13 @@ describe("V2 preview upgrade", () => {
         history.map((row) => [row.migration_id, row.name] as const),
         migrationManifest,
       );
+      const aliceHistory = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM alice_migrations ORDER BY migration_id
+      `;
+      assert.deepStrictEqual(
+        aliceHistory.map((row) => [row.migration_id, row.name] as const),
+        aliceMigrationManifest,
+      );
       assert.deepStrictEqual(
         yield* sql`SELECT created_at FROM effect_sql_migrations WHERE migration_id = 55`,
         [{ created_at: "2026-09-15 00:00:00" }],
@@ -125,7 +136,7 @@ describe("V2 preview upgrade", () => {
     (withIndexes) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 52 });
+        yield* runMigrations({ toMigrationInclusive: 52, ...noAliceTrack });
         yield* Migrator.make({})({
           loader: Migrator.fromRecord({
             "53_PullRequestFilesViewed": PullRequestFilesViewed,
@@ -144,6 +155,14 @@ describe("V2 preview upgrade", () => {
         assert.deepStrictEqual(
           history.map((row) => [row.migration_id, row.name] as const),
           migrationManifest,
+        );
+        const aliceHistory = yield* sql<{
+          readonly migration_id: number;
+          readonly name: string;
+        }>`SELECT migration_id, name FROM alice_migrations ORDER BY migration_id`;
+        assert.deepStrictEqual(
+          aliceHistory.map((row) => [row.migration_id, row.name] as const),
+          aliceMigrationManifest,
         );
         const columns = yield* sql<{
           readonly name: string;
@@ -261,7 +280,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 109 });
+      yield* runMigrations({ aliceToMigrationInclusive: 109 });
       yield* sql`INSERT INTO alice_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
       yield* sql`
       INSERT INTO alice_conversations (

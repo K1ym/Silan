@@ -6,6 +6,11 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
+import {
+  hasPendingAliceMigrations,
+  moveAliceMigrationRows,
+  runAliceMigrations,
+} from "./aliceMigrations.ts";
 import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
@@ -106,25 +111,6 @@ import Migration0095 from "./Migrations/095_TurnItemInlineWorkOutput.ts";
 import Migration0096 from "./Migrations/096_RepairStaleTitleRegeneration.ts";
 import Migration0097 from "./Migrations/097_IssueTrackerBindings.ts";
 import Migration0098 from "./Migrations/098_ActiveShellIndexIndexes.ts";
-import Migration0099 from "./Migrations/099_AliceFoundation.ts";
-import Migration0100 from "./Migrations/100_AliceRuns.ts";
-import Migration0101 from "./Migrations/101_AliceRunSequences.ts";
-import Migration0102 from "./Migrations/102_AliceExperiencesAndUnderstanding.ts";
-import Migration0103 from "./Migrations/103_AliceMemory.ts";
-import Migration0104 from "./Migrations/104_AliceMatters.ts";
-import Migration0105 from "./Migrations/105_AliceRunActivity.ts";
-import Migration0106 from "./Migrations/106_AliceNotesWorkspace.ts";
-import Migration0107 from "./Migrations/107_AliceRunTruncation.ts";
-import Migration0108 from "./Migrations/108_AliceLiveText.ts";
-import Migration0111 from "./Migrations/111_AliceWork.ts";
-import Migration0113 from "./Migrations/113_AliceWorkVerification.ts";
-import Migration0112 from "./Migrations/112_AliceDelegation.ts";
-import Migration0114 from "./Migrations/114_AliceRunBudgetLimit.ts";
-import Migration0115 from "./Migrations/115_AliceSteering.ts";
-import Migration0117 from "./Migrations/117_AliceExtensions.ts";
-import Migration0116 from "./Migrations/116_AliceRecovery.ts";
-import Migration0110 from "./Migrations/110_AliceInferencePolicy.ts";
-import Migration0109 from "./Migrations/109_AliceRunModelBinding.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -226,25 +212,6 @@ const migrationEntries = [
   [96, "RepairStaleTitleRegeneration", Migration0096],
   [97, "IssueTrackerBindings", Migration0097],
   [98, "ActiveShellIndexIndexes", Migration0098],
-  [99, "AliceFoundation", Migration0099],
-  [100, "AliceRuns", Migration0100],
-  [101, "AliceRunSequences", Migration0101],
-  [102, "AliceExperiencesAndUnderstanding", Migration0102],
-  [103, "AliceMemory", Migration0103],
-  [104, "AliceMatters", Migration0104],
-  [105, "AliceRunActivity", Migration0105],
-  [106, "AliceNotesWorkspace", Migration0106],
-  [107, "AliceRunTruncation", Migration0107],
-  [108, "AliceLiveText", Migration0108],
-  [109, "AliceRunModelBinding", Migration0109],
-  [110, "AliceInferencePolicy", Migration0110],
-  [111, "AliceWork", Migration0111],
-  [112, "AliceDelegation", Migration0112],
-  [113, "AliceWorkVerification", Migration0113],
-  [114, "AliceRunBudgetLimit", Migration0114],
-  [115, "AliceSteering", Migration0115],
-  [116, "AliceRecovery", Migration0116],
-  [117, "AliceExtensions", Migration0117],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -305,7 +272,8 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
 
 const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
 
-// Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
+// Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview
+// reconciliation and the Alice track, which records its own ledger.
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
@@ -319,17 +287,24 @@ export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* 
     FROM effect_sql_migrations
   `;
   const row = rows[0];
-  return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
+  return (
+    (row?.latestId ?? 0) < latestMigrationId ||
+    (row?.previewRows ?? 0) > 0 ||
+    (yield* hasPendingAliceMigrations())
+  );
 });
 
 const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
+  /** Upper bound for the Alice track only; unrelated to `toMigrationInclusive`, which bounds T3. */
+  readonly aliceToMigrationInclusive?: number | undefined;
 }
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
+  aliceToMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   // The desktop waits past its readiness budget until the finished line follows this one.
   const hasPending = yield* hasPendingMigrations();
@@ -338,6 +313,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
   const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
+  // Alice rows must leave the T3 ledger before the guards and high-watermark read it.
+  if (hasPending) yield* moveAliceMigrationRows();
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
   }
@@ -370,6 +347,9 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     }
     executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
   }
+  executedMigrations.push(
+    ...(yield* runAliceMigrations({ toMigrationInclusive: aliceToMigrationInclusive })),
+  );
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")

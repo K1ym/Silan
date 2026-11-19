@@ -2,14 +2,16 @@
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
+import { ALICE_MIGRATIONS_TABLE, aliceMigrationManifest } from "./aliceMigrations.ts";
 import { migrationManifest } from "./Migrations.ts";
 
+// The T3 track's head; upstream ids only. The Alice track heads ALICE_BUILD_MIGRATION_HEAD.
 export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
+export const ALICE_BUILD_MIGRATION_HEAD = Math.max(...aliceMigrationManifest.map(([id]) => id));
 
-/** Migrations the database records, read-only. A missing or new database records none; one that
- * exists but cannot be read is null, since its history is unknown. */
-export function recordedMigrations(
+function recordedLedger(
   databasePath: string,
+  table: "effect_sql_migrations" | typeof ALICE_MIGRATIONS_TABLE,
 ): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
   let db: NodeSqlite.DatabaseSync;
   try {
@@ -19,13 +21,11 @@ export function recordedMigrations(
   }
   try {
     const hasTable = db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
-      )
-      .get();
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(table);
     if (hasTable === undefined) return [];
     return db
-      .prepare("SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id")
+      .prepare(`SELECT migration_id, name FROM "${table}" ORDER BY migration_id`)
       .all()
       .map((row) => ({ id: Number(row.migration_id), name: String(row.name) }));
   } catch {
@@ -39,11 +39,36 @@ export function recordedMigrations(
   }
 }
 
-/** Highest migration the database holds once this build's startup migrations have run. A newer
- * build may have recorded more than this build knows. Undefined when the database is unreadable. */
+/** Migrations the T3 ledger records, read-only. Older builds recorded Alice ids 99+ here too, so
+ * callers that need the post-split view must separate those rows. A missing or new database
+ * records none; one that exists but cannot be read is null, since its history is unknown. */
+export function recordedMigrations(
+  databasePath: string,
+): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
+  return recordedLedger(databasePath, "effect_sql_migrations");
+}
+
+/** Migrations the Alice ledger records, read-only; the same missing/unreadable contract as
+ * {@link recordedMigrations}. */
+export function recordedAliceMigrations(
+  databasePath: string,
+): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
+  return recordedLedger(databasePath, ALICE_MIGRATIONS_TABLE);
+}
+
+/** Highest migration the database holds once this build's startup migrations have run, across both
+ * tracks. Release checks compare it against the highest migration file id a build ships, so both
+ * ledgers count. A newer build may have recorded more than this build knows. Undefined when the
+ * database is unreadable. */
 export function databaseMigrationHead(databasePath: string): number | undefined {
   const recorded = recordedMigrations(databasePath);
-  return recorded === null
+  const recordedAlice = recordedAliceMigrations(databasePath);
+  return recorded === null || recordedAlice === null
     ? undefined
-    : Math.max(BUILD_MIGRATION_HEAD, ...recorded.map(({ id }) => id));
+    : Math.max(
+        BUILD_MIGRATION_HEAD,
+        ALICE_BUILD_MIGRATION_HEAD,
+        ...recorded.map(({ id }) => id),
+        ...recordedAlice.map(({ id }) => id),
+      );
 }

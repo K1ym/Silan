@@ -7,9 +7,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
+  ALICE_BUILD_MIGRATION_HEAD,
   BUILD_MIGRATION_HEAD,
   databaseMigrationHead,
 } from "../persistence/databaseMigrationHead.ts";
+import { aliceMigrationManifest } from "../persistence/aliceMigrations.ts";
 import { migrationManifest } from "../persistence/Migrations.ts";
 
 import { runServicePreflight } from "./servicePreflight.ts";
@@ -57,15 +59,49 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }),
         "state.sqlite",
       );
+      const buildHead = Math.max(BUILD_MIGRATION_HEAD, ALICE_BUILD_MIGRATION_HEAD);
       const db = new NodeSqlite.DatabaseSync(databasePath);
       db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
+      db.exec("CREATE TABLE alice_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
       const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+      const insertAlice = db.prepare("INSERT INTO alice_migrations VALUES (?, ?)");
       for (const [id, name] of migrationManifest) insert.run(id, name);
       const preflight = () =>
         runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
+      // A pre-split database recorded the Alice ids in the T3 ledger; startup moves them, so an
+      // update may proceed.
+      for (const [id, name] of aliceMigrationManifest) insert.run(id, name);
       expect(preflight().status).toBe("ready");
-      expect(databaseMigrationHead(databasePath)).toBe(BUILD_MIGRATION_HEAD);
+      // Once they move, the same rows sit in the Alice ledger; rows in both ledgers are ambiguous.
+      db.exec(
+        "INSERT INTO alice_migrations SELECT migration_id, name FROM effect_sql_migrations WHERE name GLOB 'Alice*'",
+      );
+      const bothLedgers = preflight();
+      expect(bothLedgers.status).toBe("blocked");
+      db.exec("DELETE FROM effect_sql_migrations WHERE name GLOB 'Alice*'");
+      expect(preflight().status).toBe("ready");
+      expect(databaseMigrationHead(databasePath)).toBe(buildHead);
+
+      // Alice history this build does not know blocks the same way a newer T3 id does.
+      db.prepare("UPDATE alice_migrations SET name = ? WHERE migration_id = ?").run(
+        "AliceSomethingElse",
+        105,
+      );
+      const renamed = preflight();
+      expect(renamed.status).toBe("blocked");
+      expect(renamed.status === "blocked" ? renamed.reason : "").toContain("AliceSomethingElse");
+      db.prepare("UPDATE alice_migrations SET name = ? WHERE migration_id = ?").run(
+        "AliceRunActivity",
+        105,
+      );
+      insertAlice.run(buildHead + 1, "AliceNewer");
+      const newerAlice = preflight();
+      expect(newerAlice.status).toBe("blocked");
+      expect(newerAlice.status === "blocked" ? newerAlice.reason : "").toContain(
+        `${buildHead + 1}_AliceNewer`,
+      );
+      db.prepare("DELETE FROM alice_migrations WHERE migration_id = ?").run(buildHead + 1);
 
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
         "ForkMigration",
@@ -98,7 +134,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
           .status,
       ).toBe("ready");
 
-      const newerId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+      const newerId = buildHead + 1;
       insert.run(newerId, "FromNightly");
       db.close();
       const result = preflight();
@@ -119,7 +155,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       ).toBe("blocked");
       // A missing database is a fresh install.
       expect(databaseMigrationHead(path.join(path.dirname(databasePath), "missing.sqlite"))).toBe(
-        BUILD_MIGRATION_HEAD,
+        buildHead,
       );
     }),
   );

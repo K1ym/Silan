@@ -102,8 +102,8 @@ import {
 } from "../../persistence/AuthPairingLinks.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import {
-  BUILD_MIGRATION_HEAD,
-  recordedMigrations,
+  ALICE_BUILD_MIGRATION_HEAD,
+  recordedAliceMigrations,
 } from "../../persistence/databaseMigrationHead.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -624,10 +624,10 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 117);
+      assert.equal(ALICE_BUILD_MIGRATION_HEAD, 117);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
-          Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
+          Layer.effectDiscard(runMigrations({ aliceToMigrationInclusive: 99 })).pipe(
             Layer.provideMerge(NodeSqliteClient.layer({ filename: db })),
           ),
         ),
@@ -689,10 +689,13 @@ it.effect(
         return { created, oldAppend };
       }).pipe(Effect.provide(at99));
 
-      assert.deepStrictEqual(recordedMigrations(db)?.at(-1), { id: 99, name: "AliceFoundation" });
+      assert.deepStrictEqual(recordedAliceMigrations(db)?.at(-1), {
+        id: 99,
+        name: "AliceFoundation",
+      });
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 100 });
+        yield* runMigrations({ aliceToMigrationInclusive: 100 });
         yield* sql`UPDATE alice_conversations SET run_sequence = 7`;
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: db })));
       const remembered = yield* Effect.gen(function* () {
@@ -752,7 +755,7 @@ it.effect(
         );
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
-      assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
+      assert.deepStrictEqual(recordedAliceMigrations(db)?.at(-1), {
         id: 117,
         name: "AliceExtensions",
       });

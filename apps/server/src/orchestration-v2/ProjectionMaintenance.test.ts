@@ -58,7 +58,7 @@ function makeLayerTest<E>(database: Layer.Layer<SqlClient.SqlClient, E>) {
 
 const layerTest = makeLayerTest(SqlitePersistence.layerMemory);
 const layerBeforeAliceMigration = Layer.effectDiscard(
-  runMigrations({ toMigrationInclusive: 98 }),
+  runMigrations({ toMigrationInclusive: 98, aliceToMigrationInclusive: 0 }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 
 const providerInstanceId = ProviderInstanceId.make("codex");

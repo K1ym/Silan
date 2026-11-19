@@ -35,6 +35,13 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 新仓库 GitHub Actions 已关闭；上游发布、部署与外部服务配置必须经审查后再启用。
 不导入当前运行中的 T3 私人数据库、凭证或会话。
 
+## 迁移与表边界
+
+- 上游迁移只登记在 `apps/server/src/persistence/Migrations.ts`，沿用上游 id，记录到 `effect_sql_migrations`；Alice 迁移只登记在同目录的 `aliceMigrations.ts`，记录到独立的 `alice_migrations` 台账，编号从 118 起。两条轨道不共享高水位，上游新加 99 及以上的 id 不再与 Alice 冲突。
+- Alice 迁移只允许 `CREATE`/`ALTER`/`INDEX`/`REFERENCES`/`INSERT`/`UPDATE`/`DELETE`/`DROP` 作用于 `alice_*` 表，不得读写 T3 表。
+- `apps/server/src/alice/` 的运行时代码不直接以 SQL 读写 T3 表；需要 T3 数据时经由 T3 服务层访问。
+- 每次合并上游时，人工核查新增功能里只读 `effect_sql_migrations` 的代码（备份、回滚、防降级、维护工具等），把相应处理同步扩展到 `alice_migrations`。
+
 ## Terminus Notes 上游快照同步规范
 
 - `vendor/notes-upstream-2026-11-17/` 及后续 `vendor/notes-upstream*` 仅保存原版纯净快照，不在其中直接做业务魔改；既有快照的导入清理范围见 [讨论主线](direction.md#103-levagentzip-项目内容盘点与衔接要点)。

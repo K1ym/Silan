@@ -3,7 +3,17 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { BUILD_MIGRATION_HEAD, recordedMigrations } from "../persistence/databaseMigrationHead.ts";
+import {
+  ALICE_BUILD_MIGRATION_HEAD,
+  BUILD_MIGRATION_HEAD,
+  recordedAliceMigrations,
+  recordedMigrations,
+} from "../persistence/databaseMigrationHead.ts";
+import {
+  aliceMigrationManifest,
+  isAliceMigrationName,
+  skippedAliceMigrations,
+} from "../persistence/aliceMigrations.ts";
 import { skippedV2Migrations } from "../persistence/Migrations.ts";
 import { reconciledV2PreviewHistory } from "../persistence/reconcileV2PreviewMigration.ts";
 import type * as ProcessRunner from "../processRunner.ts";
@@ -59,28 +69,56 @@ export function runServicePreflight(input: {
   }
 
   const recorded = recordedMigrations(input.databasePath);
-  if (recorded === null) {
+  const recordedAlice = recordedAliceMigrations(input.databasePath);
+  if (recorded === null || recordedAlice === null) {
     return {
       status: "blocked",
       version,
       reason: `Could not read this database to confirm t3@${version} supports it.`,
     };
   }
-  const newer = recorded
-    .filter(({ id }) => id > BUILD_MIGRATION_HEAD)
-    .map(({ id, name }) => `${id}_${name}`);
-  if (newer.length > 0) {
+  const unknownMigrations = (rows: ReadonlyArray<{ readonly id: number; readonly name: string }>) =>
+    `This database has migrations that t3@${version} does not know: ${rows
+      .map(({ id, name }) => `${id}_${name}`)
+      .join(
+        ", ",
+      )}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`;
+  // Alice rows an older build left in the T3 ledger move to the Alice ledger on startup, so they
+  // are checked against the Alice manifest, not the T3 one.
+  const staleAliceRows = recorded.filter(({ name }) => isAliceMigrationName(name));
+  const aliceManifestNames = new Map<number, string>(aliceMigrationManifest);
+  const unknownAlice = staleAliceRows.filter(({ id, name }) => aliceManifestNames.get(id) !== name);
+  if (unknownAlice.length > 0) {
+    return { status: "blocked", version, reason: unknownMigrations(unknownAlice) };
+  }
+  if (staleAliceRows.length > 0 && recordedAlice.length > 0) {
     return {
       status: "blocked",
       version,
-      reason: `This database has migrations that t3@${version} does not know: ${newer.join(", ")}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`,
+      reason: `This database has Alice migrations in both migration ledgers, and t3@${version} cannot tell which ledger is current. Restore a backup, or report this migration history so an upgrade path can be added.`,
     };
+  }
+  const newerAlice = recordedAlice.filter(({ id }) => id > ALICE_BUILD_MIGRATION_HEAD);
+  if (newerAlice.length > 0) {
+    return { status: "blocked", version, reason: unknownMigrations(newerAlice) };
+  }
+  const newer = recorded.filter(
+    ({ id, name }) => id > BUILD_MIGRATION_HEAD && !isAliceMigrationName(name),
+  );
+  if (newer.length > 0) {
+    return { status: "blocked", version, reason: unknownMigrations(newer) };
   }
 
   // Startup reconciles V2 preview ids before it checks the history, so check what it will see.
   const reconciled = reconciledV2PreviewHistory(recorded);
   const incompatible =
-    reconciled === null ? ["an unexpected V2 preview history"] : skippedV2Migrations(reconciled);
+    reconciled === null
+      ? ["an unexpected V2 preview history"]
+      : [
+          // Startup moves Alice rows out of the T3 ledger before the V2 check runs.
+          ...skippedV2Migrations(reconciled.filter(({ name }) => !isAliceMigrationName(name))),
+          ...skippedAliceMigrations(recordedAlice),
+        ];
   if (incompatible.length > 0) {
     return {
       status: "blocked",

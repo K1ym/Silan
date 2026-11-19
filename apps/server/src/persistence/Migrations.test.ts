@@ -4,20 +4,42 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Migrator from "effect/sql/Migrator";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { migrationManifest, runMigrations } from "./Migrations.ts";
+import {
+  ALICE_MIGRATIONS_TABLE,
+  aliceMigrationManifest,
+  isAliceMigrationName,
+} from "./aliceMigrations.ts";
+import { hasPendingMigrations, migrationManifest, runMigrations } from "./Migrations.ts";
+import AliceFoundation from "./Migrations/099_AliceFoundation.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
+const remainingMigrations = [...v2Migrations, ...aliceMigrationManifest];
 const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+// Below the first Alice id: the track runs nothing, simulating a database written before Alice.
+const noAliceTrack = { aliceToMigrationInclusive: 0 } as const;
 
-const history = Effect.gen(function* () {
+const ledgerRows = (table: "effect_sql_migrations" | typeof ALICE_MIGRATIONS_TABLE) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+      SELECT migration_id, name FROM ${sql(table)} ORDER BY migration_id
+    `;
+    return rows.map((row) => [row.migration_id, row.name] as const);
+  });
+
+const history = ledgerRows("effect_sql_migrations");
+const aliceHistory = ledgerRows(ALICE_MIGRATIONS_TABLE);
+
+// An old build recorded Alice ids in effect_sql_migrations and had no Alice ledger at all.
+const backdateAliceLedger = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-    SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
-  `;
-  return rows.map((row) => [row.migration_id, row.name] as const);
+  yield* sql`INSERT INTO effect_sql_migrations (migration_id, name, created_at)
+    SELECT migration_id, name, created_at FROM ${sql(ALICE_MIGRATIONS_TABLE)}`;
+  yield* sql`DROP TABLE ${sql(ALICE_MIGRATIONS_TABLE)}`;
 });
 
 const v2TableCount = Effect.gen(function* () {
@@ -32,13 +54,16 @@ describe("runMigrations", () => {
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 54 });
+      yield* runMigrations({ toMigrationInclusive: 54, ...noAliceTrack });
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name) VALUES (55, 'FutureMainMigration')
       `;
       const before = yield* history;
 
-      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 54 }), []);
+      assert.deepStrictEqual(
+        yield* runMigrations({ toMigrationInclusive: 54, ...noAliceTrack }),
+        [],
+      );
       const exit = yield* Effect.exit(runMigrations());
 
       assert.isTrue(Exit.isFailure(exit));
@@ -51,7 +76,7 @@ describe("runMigrations", () => {
   it.effect("refuses to start when a later id would skip V2 migrations", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 54 });
+      yield* runMigrations({ toMigrationInclusive: 54, ...noAliceTrack });
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (${newerMigrationId}, 'FutureMainMigration')
@@ -72,9 +97,10 @@ describe("runMigrations", () => {
   it.effect("upgrades a database at exactly 54, then rechecks it without a write lock", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 54 });
-      assert.deepStrictEqual(yield* runMigrations(), v2Migrations);
+      yield* runMigrations({ toMigrationInclusive: 54, ...noAliceTrack });
+      assert.deepStrictEqual(yield* runMigrations(), remainingMigrations);
       assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(yield* aliceHistory, aliceMigrationManifest);
       assert.isAbove(yield* v2TableCount, 0);
 
       // query_only rejects BEGIN IMMEDIATE, which CLI startup would otherwise take on the live database.
@@ -87,7 +113,7 @@ describe("runMigrations", () => {
   it.effect("drops the unused correlation index and keeps correlation values", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 54 });
+      yield* runMigrations({ toMigrationInclusive: 54, ...noAliceTrack });
       yield* sql`
         INSERT INTO orchestration_events (
           event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
@@ -125,12 +151,12 @@ describe("runMigrations", () => {
   it.effect.each([30, 54])("still starts with a site-local migration at id %s", (id) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 54 });
+      yield* runMigrations({ toMigrationInclusive: 54, ...noAliceTrack });
       yield* sql`
         UPDATE effect_sql_migrations SET name = 'SiteLocalMigration' WHERE migration_id = ${id}
       `;
 
-      assert.deepStrictEqual(yield* runMigrations(), v2Migrations);
+      assert.deepStrictEqual(yield* runMigrations(), remainingMigrations);
       assert.isAbove(yield* v2TableCount, 0);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -138,15 +164,18 @@ describe("runMigrations", () => {
   it.effect("only checks V2 migrations within the requested limit", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 55 });
+      yield* runMigrations({ toMigrationInclusive: 55, ...noAliceTrack });
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (56, 'SiteLocalMigration'), (${newerMigrationId}, 'NewerV2Migration')
       `;
       const before = yield* history;
 
-      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 55 }), []);
-      const exit = yield* Effect.exit(runMigrations({ toMigrationInclusive: 56 }));
+      assert.deepStrictEqual(
+        yield* runMigrations({ toMigrationInclusive: 55, ...noAliceTrack }),
+        [],
+      );
+      const exit = yield* Effect.exit(runMigrations({ toMigrationInclusive: 56, ...noAliceTrack }));
       assert.isTrue(Exit.isFailure(exit));
       assert.include(
         String(exit),
@@ -160,7 +189,7 @@ describe("runMigrations", () => {
   it.effect("keeps the migrations that finished before a later one failed", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 81 });
+      yield* runMigrations({ toMigrationInclusive: 81, ...noAliceTrack });
       yield* sql`CREATE TABLE orchestration_v2_projection_turn_item_counts (thread_id TEXT)`;
 
       const exit = yield* Effect.exit(runMigrations());
@@ -176,13 +205,13 @@ describe("runMigrations", () => {
   it.effect("reapplies peer link migrations whose ledger rows are missing", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 72 });
+      yield* runMigrations({ toMigrationInclusive: 72, ...noAliceTrack });
       yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id BETWEEN 70 AND 72`;
 
-      assert.deepStrictEqual(
-        yield* runMigrations(),
-        migrationManifest.filter(([id]) => id >= 70),
-      );
+      assert.deepStrictEqual(yield* runMigrations(), [
+        ...migrationManifest.filter(([id]) => id >= 70),
+        ...aliceMigrationManifest,
+      ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -201,8 +230,188 @@ describe("runMigrations", () => {
   );
 });
 
+describe("Alice migration track", () => {
+  it.effect("records each track in its own ledger and stays put on restart", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* runMigrations(), [
+        ...migrationManifest,
+        ...aliceMigrationManifest,
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(yield* aliceHistory, aliceMigrationManifest);
+      assert.isFalse(yield* hasPendingMigrations());
+
+      const t3Before = yield* history;
+      const aliceBefore = yield* aliceHistory;
+      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(yield* history, t3Before);
+      assert.deepStrictEqual(yield* aliceHistory, aliceBefore);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("bounds each track independently", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 54, ...noAliceTrack });
+      assert.deepStrictEqual(
+        yield* history,
+        migrationManifest.filter(([id]) => id <= 54),
+      );
+      // The Alice track ran nothing and never created its ledger.
+      assert.deepStrictEqual(
+        yield* sql`SELECT name FROM sqlite_master WHERE name = ${ALICE_MIGRATIONS_TABLE}`,
+        [],
+      );
+
+      assert.deepStrictEqual(yield* runMigrations({ aliceToMigrationInclusive: 105 }), [
+        ...migrationManifest.filter(([id]) => id > 54),
+        ...aliceMigrationManifest.filter(([id]) => id <= 105),
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(
+        yield* aliceHistory,
+        aliceMigrationManifest.filter(([id]) => id <= 105),
+      );
+      assert.isTrue(yield* hasPendingMigrations());
+
+      yield* runMigrations();
+      assert.deepStrictEqual(yield* aliceHistory, aliceMigrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("moves a partial pre-split Alice ledger and continues the track", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // A pre-split build stopped after 110_AliceInferencePolicy: rows 99-110 sit in the T3
+      // ledger and data written at 110 is already in the Alice tables.
+      yield* runMigrations({ aliceToMigrationInclusive: 110 });
+      yield* backdateAliceLedger;
+      yield* sql`INSERT INTO alice_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
+      assert.isTrue(yield* hasPendingMigrations());
+
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        aliceMigrationManifest.filter(([id]) => id > 110),
+      );
+
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(yield* aliceHistory, aliceMigrationManifest);
+      assert.deepStrictEqual(yield* sql`SELECT owner_scope FROM alice_scope_states`, [
+        { owner_scope: "owner" },
+      ]);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("lets a new T3 id 99 run after the pre-split rows move out", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* backdateAliceLedger;
+
+      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+
+      // A merge bringing upstream's own id 99 finds the T3 watermark back below it, so the
+      // upstream migrator runs it under its original id in the T3 ledger.
+      yield* Migrator.make({})({
+        loader: Migrator.fromRecord({
+          "99_BackgroundRecoveryIndexes": Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`CREATE TABLE t3_upstream_probe (marker TEXT)`;
+          }),
+        }),
+      });
+      assert.deepStrictEqual(yield* sql`SELECT marker FROM t3_upstream_probe`, []);
+      assert.deepStrictEqual((yield* history).at(-1), [99, "BackgroundRecoveryIndexes"]);
+      assert.deepStrictEqual(yield* aliceHistory, aliceMigrationManifest);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("a pre-split build fails closed on a post-split database", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`INSERT INTO alice_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
+      const t3Before = yield* history;
+      const aliceBefore = yield* aliceHistory;
+
+      // An old build reads a T3 watermark of 98 and tries to re-run 099_AliceFoundation; its
+      // first CREATE TABLE hits the existing Alice tables and the transaction rolls back.
+      const exit = yield* Effect.exit(
+        Migrator.make({})({
+          loader: Migrator.fromRecord({ "99_AliceFoundation": AliceFoundation }),
+        }),
+      );
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.deepStrictEqual(yield* history, t3Before);
+      assert.deepStrictEqual(yield* aliceHistory, aliceBefore);
+      assert.deepStrictEqual(yield* sql`SELECT owner_scope FROM alice_scope_states`, [
+        { owner_scope: "owner" },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refuses T3-ledger rows named like Alice migrations this build does not know", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* backdateAliceLedger;
+      yield* sql`UPDATE effect_sql_migrations SET name = 'AliceSomethingElse' WHERE migration_id = 105`;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "105_AliceSomethingElse");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refuses a gap in the pre-split Alice rows", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* backdateAliceLedger;
+      yield* sql`DELETE FROM effect_sql_migrations WHERE name = 'AliceRunActivity'`;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "contiguous prefix");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refuses Alice rows recorded in both ledgers", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name, created_at)
+        SELECT migration_id, name, created_at FROM ${sql(ALICE_MIGRATIONS_TABLE)}`;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "both");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refuses a renamed row in the Alice ledger", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`UPDATE ${sql(ALICE_MIGRATIONS_TABLE)} SET name = 'AliceSomethingElse' WHERE migration_id = 105`;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "105_AliceRunActivity (recorded: AliceSomethingElse)");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+});
+
 // The npm launcher reads the highest migration id from these file names.
-it.effect("registers every migration file", () =>
+it.effect("registers every migration file in exactly one track", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -211,9 +420,67 @@ it.effect("registers every migration file", () =>
       const match = /^(\d+)_(\w+)\.ts$/.exec(name);
       return match ? [[Number(match[1]), match[2]] as const] : [];
     });
+    const combined = [...migrationManifest, ...aliceMigrationManifest].toSorted(
+      ([a], [b]) => a - b,
+    );
     assert.deepStrictEqual(
       files.toSorted(([a], [b]) => a - b),
-      migrationManifest,
+      combined,
     );
+    // Files named *_Alice* belong to the Alice track only.
+    assert.deepStrictEqual(
+      files.filter(([, name]) => name !== undefined && name.startsWith("Alice")),
+      aliceMigrationManifest,
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it("keeps each track's ids unique and its names on its own prefix", () => {
+  for (const manifest of [migrationManifest, aliceMigrationManifest]) {
+    assert.strictEqual(new Set(manifest.map(([id]) => id)).size, manifest.length);
+  }
+  assert.deepStrictEqual(
+    migrationManifest.filter(([, name]) => isAliceMigrationName(name)),
+    [],
+  );
+  assert.deepStrictEqual(
+    aliceMigrationManifest.filter(([, name]) => !isAliceMigrationName(name)),
+    [],
+  );
+});
+
+// The Alice boundary: an Alice migration may create, alter, index, or reference alice_* tables
+// only (docs/upstream.md). FROM/JOIN targets are not scanned: CTE and alias names are not tables.
+it.effect("Alice migration files only touch alice_* tables", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = path.join(import.meta.dirname, "Migrations");
+    const aliceFiles = (yield* fs.readDirectory(dir)).filter(
+      (name) => /^\d+_\w+\.ts$/.test(name) && name.includes("_Alice"),
+    );
+    assert.isAbove(aliceFiles.length, 0);
+    const tableTargets = [
+      /\bCREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`]?(\w+)/gi,
+      /\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?["'`]?(\w+)/gi,
+      /\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?["'`]?(\w+)/gi,
+      /\bREFERENCES\s+["'`]?(\w+)/gi,
+      /\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`]?\w+\s+ON\s+["'`]?(\w+)/gi,
+      /\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+["'`]?(\w+)/gi,
+      /\bUPDATE\s+["'`]?(\w+)\s+SET\b/gi,
+      /\bDELETE\s+FROM\s+["'`]?(\w+)/gi,
+    ];
+    for (const file of aliceFiles) {
+      const source = yield* fs.readFileString(path.join(dir, file));
+      for (const pattern of tableTargets) {
+        for (const match of source.matchAll(pattern)) {
+          assert.match(
+            match[1] ?? "",
+            /^alice_/,
+            `${file} targets a non-Alice table: "${match[0]}"`,
+          );
+        }
+      }
+    }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
