@@ -93,8 +93,54 @@ import type { AliceMaterial } from "../foundation/AliceRunStore.ts";
 const MAX_PAGE_BYTES = 4_096;
 const RECALL_PAGE_BYTES = 512;
 const MAX_RESULT_TOKENS = 24_576;
-const explicitCarryover =
-  /\b(?:remember|record|revise|update|save|keep|going forward|from now on|always)\b|记住|記住|记录|記錄|更新|以后|以後|从今|從今|今後|覚えて|기억|앞으로|recuerda|recuerde|en adelante|a partir|garde|désormais|merk|künftig|lembre|daqui em diante|запомни|впредь/i;
+const rememberDirective =
+  /(?:remember|commemorate)\b|(?:请\s*|請\s*)?(?:记住|記住)|覚えて|기억해|recuerd[ae]\b|garde\b|merk\b|lembre\b|запомни\b/u;
+const memoryDirective = {
+  record: new RegExp(
+    /(?:save|record|keep|preserve)\b[^.!?。！？\n]*\b(?:memor(?:y|ies)|remembrance|memento|keepsake|moment|witness|for later)\b/u
+      .source +
+      "|" +
+      rememberDirective.source,
+    "u",
+  ),
+  revise:
+    /(?:revise|update|correct|replace|edit)\b[^.!?。！？\n]*\b(?:memor(?:y|ies)|remembrance|memento|keepsake|witness)\b/u,
+};
+const understandingDirective = {
+  record: new RegExp(
+    /(?:save|record|note|keep)\b[^.!?。！？\n]*\b(?:understanding|preference|in mind|for (?:this|future) conversations?)\b|(?:(?:going forward|from now on)[,\s]+|always\s+)(?:address|answer|ask|call|format|give|keep|refer|reply|respond|show|use|write)\b|(?:en adelante|a partir de ahora|désormais|künftig|daqui em diante)\b|以后|以後|从今|從今|今後|앞으로|впредь/u
+      .source +
+      "|" +
+      rememberDirective.source,
+    "u",
+  ),
+  revise:
+    /(?:revise|update|correct|replace|edit)\b[^.!?。！？\n]*\b(?:understanding|preference)\b/u,
+};
+const matterDirective = {
+  create: /(?:create|leave|keep|save|record|start|open|add|track)\b[^.!?。！？\n]*\bmatter\b/u,
+  revise: /(?:revise|update|correct|rename|edit)\b/u,
+  pause: /(?:pause|defer|put\b[^.!?。！？\n]*\bon hold)\b/u,
+  complete: /(?:complete|close|finish|mark\b[^.!?。！？\n]*\bcomplete)\b/u,
+  abandon: /(?:abandon|drop|discard)\b/u,
+  reopen: /(?:reopen|resume)\b/u,
+};
+const candidateMatter =
+  /\bcandidate\b[^.!?。！？\n]*\bmatter\b|\bmatter\b[^.!?。！？\n]*\b(?:just|only) a lead\b/iu;
+
+function hasUserDirective(text: string, directive: RegExp, quote = text) {
+  const pattern = new RegExp(
+    String.raw`(?:^|[.!?]\s+|[。！？]|\r?\n)\s*((?:please\s+|(?:can|could|would|will) you\s+|i(?:['’]d like| (?:just )?want| would like) (?:you )?to\s+|let['’]s\s+)*(?:${directive.source}))`,
+    "giu",
+  );
+  for (const match of text.matchAll(pattern)) {
+    const clause = match[1]!;
+    const index = match.index + match[0].length - clause.length;
+    const start = text.lastIndexOf(quote, index);
+    if (start >= 0 && start + quote.length >= index + clause.length) return true;
+  }
+  return false;
+}
 const correctionRequest = {
   retract:
     /\b(?:retract|withdraw|forget|remove|delete|discard|drop|take back|no longer)\b|撤回|撤销|撤銷|删除|刪除|忘掉|不再保留/,
@@ -1028,14 +1074,43 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     return respond({ works: result.success.map((work) => workToolView(work, summary)) });
   }
   if (call.toolName === "verifyWork" || call.toolName === "recordJudgement") {
-    const operation =
-      call.toolName === "verifyWork"
-        ? Result.map(decodeVerifyWork(call.arguments), actions.verifyWork)
-        : Result.map(decodeJudgement(call.arguments), actions.recordJudgement);
+    const verification =
+      call.toolName === "verifyWork" ? decodeVerifyWork(call.arguments) : undefined;
+    const operation = verification
+      ? Result.map(verification, actions.verifyWork)
+      : Result.map(decodeJudgement(call.arguments), actions.recordJudgement);
     if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
     const result = yield* Effect.result(operation.success);
     if (Result.isFailure(result)) {
       const error = result.failure;
+      if (
+        verification &&
+        Result.isSuccess(verification) &&
+        error._tag === "AliceWorkError" &&
+        (error.reason === "revisionConflict" || error.reason === "invalidResultState")
+      ) {
+        const current = yield* Effect.result(actions.checkWork(verification.success.workId));
+        const work = Result.isSuccess(current) ? current.success[0] : undefined;
+        if (work) {
+          const { revision, delegation } = work;
+          const resultStatus = delegation?.result?.status;
+          const canVerify =
+            work.status === "approved" &&
+            delegation?.status === "executed" &&
+            resultStatus &&
+            resultStatus !== "userAccepted" &&
+            resultStatus !== "userRejected";
+          return respond({
+            error: error.reason,
+            actualRevision: revision,
+            attempt: delegation?.attempt ?? null,
+            status: delegation?.status ?? work.status,
+            message: canVerify
+              ? `Use expectedRevision ${revision} and attempt ${delegation.attempt} for the current executed result.`
+              : `The current Work revision is ${revision}. Verify only an approved, executed attempt awaiting acceptance.`,
+          });
+        }
+      }
       return respond({ error: error._tag === "AliceWorkError" ? error.reason : error._tag });
     }
     return respond(workToolView(result.success.work));
@@ -1183,7 +1258,9 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       return respond({ error: "invalidArguments" }, undefined, privateUnderstanding);
     }
     if (args.origin === "userStated") {
-      if (!explicitCarryover.test(actions.userEvidence.text))
+      const directive =
+        args.action === "revise" ? understandingDirective.revise : understandingDirective.record;
+      if (!hasUserDirective(actions.userEvidence.text, directive))
         return invalid(
           "origin userStated requires an explicit request to save or revise the understanding.",
         );
@@ -1244,22 +1321,59 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   }
   if (call.toolName === "changeMatter") {
     const { quote, ...args } = call.arguments;
+    if (args.action === "confirm")
+      return respond(
+        { error: "invalidArguments", message: "The user adopts candidates in the Matters panel." },
+        undefined,
+        true,
+      );
+    const privateMatter = args.action === "create" && args.origin === "aliceInferred";
     if (
       typeof quote !== "string" ||
       quote.trim().length === 0 ||
       quote.length > 240 ||
       !actions.userEvidence.text.includes(quote) ||
-      "sourceMessageId" in args ||
-      args.action === "confirm"
+      "sourceMessageId" in args
     ) {
-      return respond({ error: "invalidArguments" }, undefined, args.action === "confirm");
+      return respond({ error: "invalidArguments" }, undefined, privateMatter);
     }
     const decoded = decodeMatterChange(
       args.action === "create" || args.action === "revise"
         ? { ...args, sourceMessageId: actions.userEvidence.id }
         : args,
     );
-    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    if (Result.isFailure(decoded))
+      return respond({ error: "invalidArguments" }, undefined, privateMatter);
+    const action = decoded.success.action;
+    if (
+      action === "confirm" ||
+      !hasUserDirective(actions.userEvidence.text, matterDirective[action], quote)
+    ) {
+      return respond(
+        {
+          error: "invalidArguments",
+          message:
+            "Quote the current user's request for this matter change. The user adopts candidates in the Matters panel.",
+        },
+        undefined,
+        privateMatter,
+      );
+    }
+    if (
+      decoded.success.action === "create" &&
+      decoded.success.origin === "userStated" &&
+      candidateMatter.test(actions.userEvidence.text)
+    ) {
+      return respond(
+        {
+          error: "invalidArguments",
+          message:
+            "Use origin aliceInferred for a requested candidate. The user adopts candidates in the Matters panel.",
+        },
+        undefined,
+        true,
+      );
+    }
     const result = yield* Effect.result(actions.changeMatter(decoded.success));
     if (Result.isFailure(result)) {
       const { failure } = result;
@@ -1269,7 +1383,11 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     }
     const { id, revision, status } = result.success.matter;
     return status === "candidate"
-      ? respond({ saved: true }, undefined, true)
+      ? respond(
+          { saved: true, message: "Candidate saved for the user's review in the Matters panel." },
+          undefined,
+          true,
+        )
       : respond({ matterId: id, revision, status });
   }
   if (call.toolName === "changeMemory") {
@@ -1281,7 +1399,6 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       !actions.userEvidence.text.includes(quote) ||
       "sourceMessageId" in args ||
       "reference" in args ||
-      !explicitCarryover.test(quote) ||
       (args.action !== "record" && args.action !== "revise")
     ) {
       return respond({ error: "invalidArguments" });
@@ -1289,6 +1406,12 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     const decoded = decodeMemoryChange({ ...args, sourceMessageId: actions.userEvidence.id });
     if (Result.isFailure(decoded) || !("kind" in decoded.success))
       return respond({ error: "invalidArguments" });
+    if (!hasUserDirective(actions.userEvidence.text, memoryDirective[args.action], quote)) {
+      return respond({
+        error: "invalidArguments",
+        message: "Quote the current user's request to save or revise a memory.",
+      });
+    }
     const result = yield* Effect.result(actions.changeMemory(decoded.success));
     if (Result.isFailure(result)) {
       const { failure } = result;

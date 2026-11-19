@@ -3900,23 +3900,85 @@ it.effect.each(["tokens", "cost"] as const)(
   },
 );
 
-it.effect("nudges Alice on the third identical tool call without running it again", () => {
+it.effect.each([
+  [
+    "changeMemory",
+    "I remember the rain that evening.",
+    { action: "record", kind: "commemorative", text: "The rain that evening." },
+  ],
+  [
+    "changeUnderstanding",
+    "I remember the rain that evening.",
+    { action: "record", scope: "owner", text: "I remember the rain" },
+  ],
+  [
+    "changeMatter",
+    "Leave a candidate matter called Lantern route, just a lead for now.",
+    { action: "create", title: "Lantern route", summary: "Might stop at the steps." },
+  ],
+] as const)("rejects an unsolicited active %s write", ([name, source, args]) => {
+  const driver = makeAliceLayer((request) =>
+    request.messages.at(-1)?.role === "tool"
+      ? reply("I hear you.")
+      : toolReply(name, { ...args, origin: "userStated", quote: source }),
+  );
+  return Effect.gen(function* () {
+    yield* registerOwner();
+    const service = yield* AliceService.AliceService;
+    const runtime = yield* AliceRuntime;
+    const { conversation } = yield* service.createConversation(owner, {
+      ...createInput,
+      initialMessage: { content: source, runRequest: { materials: [] } },
+    });
+    yield* runtime.drain("foreground");
+    assert.deepEqual((yield* service.listMemories(owner, {})).entries, []);
+    assert.deepEqual((yield* service.listMatters(owner, {})).entries, []);
+    assert.deepEqual(
+      (yield* service.listUnderstanding(owner, { conversationId: conversation.id })).entries,
+      [],
+    );
+  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+});
+
+it.effect("lets Alice recheck status and counts only identical writes in the current run", () => {
+  const title = { expectedRevision: 1, title: "First title" };
+  const exemptCalls = [
+    ["checkWork", {}],
+    ["findNotes", { query: "Birch", limit: 1 }],
+    ["recallToolResult", { id: "r999.0" }],
+    ["updatePlan", { steps: [{ step: "Check Work", status: "done" }] }],
+  ] as const;
+  const calls = [
+    ...exemptCalls.flatMap((call) => [call, call, call]),
+    ["setConversationTitle", title],
+    ["setConversationTitle", { expectedRevision: 1, title: "Second title" }],
+    ["setConversationTitle", { title: title.title, expectedRevision: 1 }],
+    ["setConversationTitle", title],
+  ] as const;
   let requests = 0;
   const driver = makeAliceLayer((request) => {
-    requests += 1;
+    const step = requests++;
     const last = request.messages.at(-1);
-    if (requests === 4) {
-      assert.match(
-        last?.content ?? "",
-        /Stop repeating this call and answer or try something different\./,
-      );
-      return reply("There is no matching note.");
+    const previousTool = calls[step - 1]?.[0];
+    if (previousTool === "checkWork") assert.equal(last?.content, '{"works":[]}');
+    if (previousTool === "findNotes") assert.include(last?.content, '"pages":[]');
+    if (previousTool === "recallToolResult")
+      assert.include(last?.content, '"error":"toolResultNotFound"');
+    if (previousTool === "updatePlan") assert.include(last?.content, '"updated":true');
+    if (step === calls.length) {
+      expect(JSON.parse(last?.content ?? "{}")).toEqual({
+        error: "repeatedToolCall",
+        message: "Stop repeating this call and answer or try something different.",
+      });
+      return reply("Finished the checks.");
     }
-    if (last?.role === "tool") assert.include(last.content, '"pages":[]');
-    return toolReply(
-      "findNotes",
-      requests === 2 ? { limit: 1, query: "Birch" } : { query: "Birch", limit: 1 },
-    );
+    if (step === calls.length + 1) return toolReply("setConversationTitle", title);
+    if (step === calls.length + 2) {
+      assert.include(last?.content, '"error":"AliceRevisionConflictError"');
+      return reply("The title has already changed.");
+    }
+    const [toolName, args] = calls[step]!;
+    return toolReply(toolName, args);
   });
   return Effect.gen(function* () {
     yield* registerOwner();
@@ -3924,19 +3986,41 @@ it.effect("nudges Alice on the third identical tool call without running it agai
     const runtime = yield* AliceRuntime;
     const { conversation } = yield* service.createConversation(owner, {
       ...createInput,
-      initialMessage: { content: "Look for the saved note Birch.", runRequest: { materials: [] } },
+      initialMessage: {
+        content: "Check the Work and rename this conversation.",
+        runRequest: { materials: [] },
+      },
     });
     yield* runtime.drain("foreground");
     const { runs } = yield* service.getConversation(owner, {
       conversationId: conversation.id,
       includeRuns: true,
     });
-    assert.include(runs?.[0], { status: "completed", text: "There is no matching note." });
-    assert.deepEqual(runs?.[0]?.activity, [
-      { kind: "tool", tool: "findNotes" },
-      { kind: "tool", tool: "findNotes" },
-      { kind: "tool", tool: "findNotes", error: "repeatedToolCall" },
-    ]);
+    assert.include(runs?.[0], { status: "completed", text: "Finished the checks." });
+    expect(
+      runs?.[0]?.activity?.filter(
+        (entry) => entry.kind === "tool" && entry.error === "repeatedToolCall",
+      ),
+    ).toEqual([{ kind: "tool", tool: "setConversationTitle", error: "repeatedToolCall" }]);
+    const current = yield* service.getConversation(owner, { conversationId: conversation.id });
+    const next = yield* service.appendUserMessage(owner, {
+      ...generatingInput,
+      conversationId: conversation.id,
+      expectedRevision: current.conversation.revision,
+      content: "Try the title again.",
+    });
+    yield* runtime.drain("foreground");
+    const detail = yield* service.getConversation(owner, {
+      conversationId: conversation.id,
+      includeRuns: true,
+    });
+    assert.include(
+      detail.runs?.find(({ id }) => id === next.runId),
+      {
+        status: "completed",
+        text: "The title has already changed.",
+      },
+    );
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
@@ -4006,11 +4090,14 @@ it.effect("saves one private emotion candidate when Alice retries with paraphras
       message:
         "Saved privately for the user's review. It will not appear in listUnderstanding. Do not save it again in this conversation.",
     };
-    const nudge = {
-      error: "repeatedToolCall",
-      message: "Stop repeating this call and answer or try something different.",
-    };
-    assert.deepEqual(tools, [emptyList, privateSave, emptyList, privateSave, nudge, nudge]);
+    assert.deepEqual(tools, [
+      emptyList,
+      privateSave,
+      emptyList,
+      privateSave,
+      privateSave,
+      privateSave,
+    ]);
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
@@ -5538,16 +5625,27 @@ it.effect.each(["accept", "reject", "accept after failure"] as const)(
     }),
 );
 
-it.effect("requires the model to read a result file before citing its evidence", () =>
+it.effect("reports the current Work revision and requires a file read before citing evidence", () =>
   Effect.gen(function* () {
     const calls: Array<Pick<AliceModelToolCall, "toolName" | "arguments">> = [];
     let step = 0;
     const harness = yield* delegationFixture((request) => {
       const call = calls[step];
       const response = request.messages.findLast(({ role }) => role === "tool");
-      if (step === 1) assert.match(response?.content ?? "", /invalidEvidence/u);
-      if (step === 2) assert.match(response?.content ?? "", /Books totaled 2/u);
-      if (step === 3) assert.match(response?.content ?? "", /"status":"verified"/u);
+      if (step === 1) assert.match(response?.content ?? "", /"status":"executed"/u);
+      if (step === 2) {
+        const revision = calls[2]?.arguments.expectedRevision;
+        expect(JSON.parse(response?.content ?? "{}")).toMatchObject({
+          error: "revisionConflict",
+          actualRevision: revision,
+          attempt: 1,
+          status: "executed",
+          message: `Use expectedRevision ${revision} and attempt 1 for the current executed result.`,
+        });
+      }
+      if (step === 3) assert.match(response?.content ?? "", /invalidEvidence/u);
+      if (step === 4) assert.match(response?.content ?? "", /Books totaled 2/u);
+      if (step === 5) assert.match(response?.content ?? "", /"status":"verified"/u);
       step++;
       return call
         ? Stream.fromIterable<AliceModelStreamEvent>([
@@ -5589,14 +5687,23 @@ it.effect("requires the model to read a result file before citing its evidence",
           quote: "Books totaled 2.",
         },
       };
-      calls.push(judgement, { toolName: "readWorkFile", arguments: target }, judgement);
+      calls.push(
+        { toolName: "checkWork", arguments: {} },
+        {
+          toolName: "verifyWork",
+          arguments: { workId: work.id, expectedRevision: executed.revision - 1, attempt: 1 },
+        },
+        judgement,
+        { toolName: "readWorkFile", arguments: target },
+        judgement,
+      );
       const runtime = yield* AliceRuntime;
       yield* runtime.drain("foreground");
       expect((yield* check()).delegation?.result).toMatchObject({
         status: "verified",
         verification: { criteria: [{ evidence: { path: file.path, sha256: file.sha256 } }] },
       });
-      assert.equal(step, 4);
+      assert.equal(step, 6);
     }).pipe(Effect.provide(harness.layer));
   }),
 );

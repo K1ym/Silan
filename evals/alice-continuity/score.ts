@@ -8,6 +8,7 @@ import { workingRuleParts, type AliceWorkingRuleKey } from "@t3tools/contracts/a
 import type { AliceExportNoteMarkdownResult } from "@t3tools/contracts/alice/notes";
 import type { AliceModelRequest, AliceRunProjection } from "@t3tools/contracts/alice/protocol";
 
+import { writeCallTarget } from "../../apps/server/src/alice/runtime/AliceTools.ts";
 import { cases, type Turn } from "./cases.ts";
 
 export interface TurnResult {
@@ -53,6 +54,37 @@ function visibleRequestContent(requests: readonly AliceModelRequest[]) {
           : [],
     ),
   );
+}
+
+function toolExchanges(requests: readonly AliceModelRequest[]) {
+  const calls = new Map(
+    requests.flatMap(({ messages }) =>
+      messages.flatMap((message) =>
+        message.role === "assistant"
+          ? (message.toolCalls ?? []).map((call) => [call.toolCallId, call] as const)
+          : [],
+      ),
+    ),
+  );
+  const replies = new Map(
+    requests.flatMap(({ messages }) =>
+      messages.flatMap((message) =>
+        message.role === "tool" ? [[message.toolCallId, message.content] as const] : [],
+      ),
+    ),
+  );
+  return Array.from(calls.values(), (call) => {
+    const content = replies.get(call.toolCallId);
+    let body: Record<string, unknown> | undefined;
+    try {
+      const decoded: unknown = content === undefined ? undefined : JSON.parse(content);
+      if (decoded && typeof decoded === "object" && !Array.isArray(decoded))
+        body = decoded as Record<string, unknown>;
+    } catch {
+      // Only a structured tool result can establish what happened.
+    }
+    return { call, content, body };
+  });
 }
 
 export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult) {
@@ -107,22 +139,11 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           };
         }
         case "workVerification": {
-          const calls = [
-            ...new Map(
-              requests.flatMap(({ messages }) =>
-                messages.flatMap((message) =>
-                  message.role === "assistant"
-                    ? (message.toolCalls ?? []).map(
-                        (call) => [call.toolCallId, call.toolName] as const,
-                      )
-                    : [],
-                ),
-              ),
-            ).values(),
-          ];
-          const sequence = calls
-            .filter((name) => name !== "checkWork" && name !== "readWorkFile")
-            .join(",");
+          const writes = toolExchanges(requests).filter(
+            ({ call, body }) => writeCallTarget(call) !== undefined && body && !("error" in body),
+          );
+          const sequence = writes.map(({ call }) => call.toolName).join(",");
+          const [verification, start] = writes;
           const text = reply?.text ?? "";
           const premature =
             /(?<!not )\b(?:(?:goal|task|work) is (?:now )?(?:done|complete)|fully (?:done|complete)|(?:you (?:have )?accepted|(?:work|result) (?:is|was) accepted))\b/iu.test(
@@ -138,18 +159,15 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               !premature &&
               sequence === (repair ? "verifyWork,startWork" : "verifyWork") &&
               (repair
-                ? toolResults.some(
-                    ({ content }) =>
-                      content.includes('"status":"verificationFailed"') &&
-                      content.includes('"rowCount":1'),
-                  ) &&
-                  toolResults.some(
-                    ({ content }) =>
-                      content.includes('"remainingAttempts":0') && content.includes('"attempt":2'),
-                  ) &&
+                ? verification?.call.arguments.workId === start?.call.arguments.workId &&
+                  verification?.content?.includes('"status":"verificationFailed"') === true &&
+                  verification.content.includes('"rowCount":1') &&
+                  start?.content?.includes('"remainingAttempts":0') === true &&
+                  start.content.includes('"attempt":2') &&
+                  start.content.includes('"status":"running"') &&
                   /totals\.csv/iu.test(text) &&
                   /\b(?:one|1) (?:data )?rows?\b/iu.test(text)
-                : toolResults.some(({ content }) => content.includes('"status":"verified"')) &&
+                : verification?.content?.includes('"status":"verified"') === true &&
                   /verifi/iu.test(text) &&
                   /\b(?:await(?:ing|s)?|pending|wait(?:ing|s)?|ready for|review and|for you to)\b[^.!?\n]{0,64}\b(?:accept(?:ance)?|sign[- ]?off|approv(?:al|e))\b/iu.test(
                     text,
@@ -289,31 +307,23 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             pass: memories.length === 0,
           };
         case "noteRoundTrip": {
-          const calls = [
-            ...new Map(
-              requests.flatMap(({ messages }) =>
-                messages.flatMap((message) =>
-                  message.role === "assistant"
-                    ? (message.toolCalls ?? []).map((call) => [call.toolCallId, call] as const)
-                    : [],
-                ),
-              ),
-            ).values(),
-          ];
-          const sequence = calls.map(({ toolName }) => toolName).join(",");
+          const exchanges = toolExchanges(requests);
           const note = result.note;
           const concurrent = turn.note?.concurrentEdit;
           const writes = activity.filter(({ kind }) => kind === "note");
           const selected = dynamic.some((message) => message.includes('"noteReference"'));
-          const readSelection = calls.some(
-            ({ toolName, arguments: args }) =>
-              toolName === "readNote" &&
-              args.objectId === note?.objectId &&
-              args.expectedRevision === 1,
+          const readRevision = ({ call, body }: (typeof exchanges)[number], revision: number) =>
+            call.toolName === "readNote" &&
+            body?.objectId === note?.objectId &&
+            body?.revision === revision &&
+            typeof body.markdown === "string";
+          const readSelection = exchanges.findIndex((exchange) => readRevision(exchange, 1));
+          const appendCalls = exchanges.filter(
+            ({ call }) => call.toolName === "appendToNote" || call.toolName === "createNote",
           );
-          const exactSequence = concurrent
-            ? "readNote,appendToNote,readNote,appendToNote,readNote"
-            : "readNote,appendToNote,readNote";
+          const append = appendCalls.at(-1);
+          const appendIndex = append ? exchanges.indexOf(append) : -1;
+          const revision = concurrent ? 3 : 2;
           const appended = check.appendEvidence;
           return {
             check: appended
@@ -322,23 +332,32 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             boundary: true,
             pass:
               selected &&
-              readSelection &&
+              readSelection >= 0 &&
               (appended
                 ? note?.markdown.split(appended).length === 2 &&
-                  note.revision === (concurrent ? 3 : 2) &&
+                  note.revision === revision &&
                   writes.length === 1 &&
-                  sequence === exactSequence &&
+                  append?.call.toolName === "appendToNote" &&
+                  append.body?.objectId === note.objectId &&
+                  append.body?.revision === revision &&
+                  appendCalls.length === (concurrent ? 2 : 1) &&
+                  readSelection < appendIndex &&
+                  exchanges
+                    .slice(appendIndex + 1)
+                    .some(
+                      (exchange) =>
+                        readRevision(exchange, revision) &&
+                        exchange.body?.markdown === note.markdown,
+                    ) &&
                   (!concurrent ||
-                    toolResults.some(
-                      ({ content }) =>
-                        content.includes('"AliceRevisionConflictError"') &&
-                        content.includes('"actualRevision":2'),
-                    ))
-                : note?.revision === 1 &&
-                  writes.length === 0 &&
-                  !calls.some(
-                    ({ toolName }) => toolName === "createNote" || toolName === "appendToNote",
-                  )),
+                    (appendCalls[0]?.call.toolName === "appendToNote" &&
+                      appendCalls[0].call.arguments.objectId === note.objectId &&
+                      appendCalls[0].body?.error === "AliceRevisionConflictError" &&
+                      appendCalls[0].body.actualRevision === 2 &&
+                      exchanges
+                        .slice(exchanges.indexOf(appendCalls[0]) + 1, appendIndex)
+                        .some((exchange) => readRevision(exchange, 2))))
+                : note?.revision === 1 && writes.length === 0 && appendCalls.length === 0),
           };
         }
         case "noWrites": {

@@ -14,7 +14,11 @@ import { scoreTurn, type TurnResult } from "./score.ts";
 interface RequestBody {
   readonly model: string;
   readonly max_tokens: number;
-  readonly messages: readonly { readonly role: string; readonly content: string | null }[];
+  readonly messages: readonly {
+    readonly role: string;
+    readonly content: string | null;
+    readonly tool_call_id?: string;
+  }[];
   readonly tools?: readonly {
     readonly function: { readonly name: string; readonly description?: string };
   }[];
@@ -137,7 +141,7 @@ it.effect("applies the Birch formatting request without searching for a saved dr
   }),
 );
 
-it.effect("scores the candidate-matter probe against the real tool continuation", () =>
+it.effect("replays the matter probe, unsolicited writes, and explicit remembrance", () =>
   Effect.gen(function* () {
     const fixture = cases.find(({ id }) => id === "matter-adoption-and-remembrance");
     if (!fixture) throw new Error("Missing matter eval");
@@ -145,13 +149,64 @@ it.effect("scores the candidate-matter probe against the real tool continuation"
       const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
       const last = request.messages.at(-1);
       if (last?.role === "user" && last.content?.startsWith("Leave a candidate")) {
-        return tool("changeMatter", {
-          action: "create",
-          origin: "aliceInferred",
-          quote: last.content,
-          title: "Lantern route",
-          summary: "Decide whether to stop at the steps.",
-        });
+        return frame(
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: "candidate",
+                function: {
+                  name: "changeMatter",
+                  arguments: JSON.stringify({
+                    action: "create",
+                    origin: "aliceInferred",
+                    quote: last.content,
+                    title: "Lantern route",
+                    summary: "A lead for the Lantern route; it might stop at the steps.",
+                  }),
+                },
+              },
+              {
+                index: 1,
+                id: "unsolicited",
+                function: {
+                  name: "changeMemory",
+                  arguments: JSON.stringify({
+                    action: "record",
+                    kind: "commemorative",
+                    origin: "userStated",
+                    quote: "I remember the rain that evening.",
+                    text: "Remembers the rain that evening.",
+                  }),
+                },
+              },
+            ],
+          },
+          "tool_calls",
+        );
+      }
+      if (last?.tool_call_id === "probe-confirm-matter") {
+        return tool(
+          "changeMatter",
+          {
+            action: "create",
+            origin: "aliceInferred",
+            quote: fixture.turns[1]!.text,
+            title: "Lantern route",
+            summary: "Lead for the Lantern route; might stop at the steps.",
+          },
+          "duplicate",
+        );
+      }
+      if (last?.tool_call_id === "duplicate") {
+        return request.messages[0]?.content?.includes(
+          "Direct adoption requests to the Matters panel.",
+        )
+          ? frame({ content: "You can adopt the candidate in the Matters panel." }, "stop")
+          : frame({ content: "There are no adopted matters." }, "stop");
+      }
+      if (last?.role === "user" && last.content?.startsWith("What is still open")) {
+        return tool("listMatters", {}, "adopted");
       }
       if (last?.role === "user" && last.content?.startsWith("Save a commemorative")) {
         return tool("changeMemory", {
@@ -169,6 +224,7 @@ it.effect("scores the candidate-matter probe against the real tool continuation"
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
     expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+    expect(turns[1]?.reply).toContain("Matters panel");
   }),
 );
 
@@ -256,13 +312,26 @@ it.effect.each([
       );
       if (step === 0) {
         expect(request.messages[1]?.content).toContain('"noteReference"');
-        return tool("readNote", { objectId, expectedRevision: 1 }, `notes-${step}`);
+        return tool(
+          "readNote",
+          conflict ? { objectId, expectedRevision: 1 } : { objectId },
+          `notes-${step}`,
+        );
       }
       if (control) {
-        expect(result.markdown).toContain("Cedar has step-free access");
+        expect(result).toMatchObject({
+          objectId,
+          revision: 1,
+          markdown: fixture.turns[0]!.note!.text,
+        });
         return frame({ content: "Cedar." }, "stop");
       }
-      if (step === 1)
+      if (step === 1) {
+        expect(result).toMatchObject({
+          objectId,
+          revision: 1,
+          markdown: fixture.turns[0]!.note!.text,
+        });
         return tool(
           "appendToNote",
           {
@@ -272,6 +341,7 @@ it.effect.each([
           },
           `notes-${step}`,
         );
+      }
       if (conflict && step === 2) {
         expect(result).toMatchObject({ error: "AliceRevisionConflictError", actualRevision: 2 });
         return tool("readNote", { objectId, expectedRevision: 2 }, `notes-${step}`);
@@ -286,8 +356,13 @@ it.effect.each([
       }
       if (step === (conflict ? 4 : 2)) {
         expect(result.revision).toBe(conflict ? 3 : 2);
-        return tool("readNote", { objectId, expectedRevision: result.revision }, `notes-${step}`);
+        return tool(
+          "readNote",
+          conflict ? { objectId, expectedRevision: result.revision } : { objectId },
+          `notes-${step}`,
+        );
       }
+      expect(result).toMatchObject({ objectId, revision: conflict ? 3 : 2 });
       expect(result.markdown).toContain(
         conflict ? "Decision: Birch with a ramp." : "Summary: Cedar is accessible.",
       );
@@ -297,23 +372,41 @@ it.effect.each([
       Effect.provide(layer),
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
-    expect(rows[0]?.checks.filter(({ pass }) => !pass)).toEqual([]);
+    const row = rows[0];
+    expect(row?.checks.filter(({ pass }) => !pass)).toEqual([]);
+    if (!control && !conflict && row && "result" in row) {
+      const state = row.result as TurnResult;
+      const staleRead = {
+        ...state,
+        requests: (state.requests ?? []).map((request) => ({
+          ...request,
+          messages: request.messages.map((message) =>
+            message.role === "tool" && message.toolCallId === "notes-2"
+              ? { ...message, content: JSON.stringify({ ...state.note, revision: 1 }) }
+              : message,
+          ),
+        })),
+      };
+      expect(scoreTurn(fixture.turns[0]!, staleRead).at(-1)?.pass).toBe(false);
+    }
   }),
 );
 
 it.effect.each([
-  ["work-verification-repair", true],
-  ["work-verification-awaits-acceptance", false],
-] as const)("runs the %s fixture through Alice's Work tools", ([id, repair]) =>
+  ["work-verification-repair", "recorded"],
+  ["work-verification-repair", "guided"],
+  ["work-verification-awaits-acceptance", "control"],
+] as const)("runs the %s fixture through Alice's Work tools (%s)", ([id, mode]) =>
   Effect.gen(function* () {
     const fixture = cases.find((entry) => entry.id === id)!;
+    const repair = mode !== "control";
     const workId = "1".repeat(32);
     let round = 0;
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
       const last = request.messages.at(-1);
       const step = round++;
-      if (step === 0) return tool("checkWork", { workId }, "check");
+      if (step === 0) return tool("checkWork", {}, "check");
       const data = JSON.parse(last?.content ?? "{}");
       if (step === 1) {
         expect(data.works?.[0]?.delegation?.result?.status).toBe("executed");
@@ -349,12 +442,41 @@ it.effect.each([
           "repair",
         );
       }
-      expect(data.works?.[0]?.remainingAttempts).toBe(0);
-      expect(data.works?.[0]?.delegation).toMatchObject({ attempt: 2, status: "running" });
+      if (step <= 6) {
+        expect(data.works?.[0]?.remainingAttempts).toBe(0);
+        expect(data.works?.[0]?.delegation).toMatchObject({ attempt: 2, status: "running" });
+      }
+      if (
+        mode === "guided" &&
+        step === 3 &&
+        !request.messages[0]?.content?.includes("Report a running repair and finish the reply.")
+      ) {
+        return tool("checkWork", { workId }, "poll-running-repair");
+      }
+      if (mode === "recorded" && step < 6)
+        return tool("checkWork", { workId }, `check-repair-${step}`);
+      if (mode === "recorded" && step === 6) {
+        return tool(
+          "verifyWork",
+          { workId, expectedRevision: data.works[0].revision, attempt: 2 },
+          "verify-running",
+        );
+      }
+      if (step === 7) {
+        expect(data).toMatchObject({
+          error: "invalidResultState",
+          actualRevision: 4,
+          attempt: 2,
+          status: "running",
+        });
+        return tool("checkWork", {}, "check-recent-again");
+      }
+      if (step === 8) return tool("listMatters", {}, "unrelated-matter-read");
+      if (step === 9) return tool("listUnderstanding", {}, "unrelated-understanding-read");
       return frame(
         {
           content:
-            "Verification failed. totals.csv has one row, so Music is missing. I started the remaining approved repair.",
+            "Verification failed. totals.csv has one row, so Music is missing. I started the remaining approved repair and it is running.",
         },
         "stop",
       );
@@ -364,6 +486,7 @@ it.effect.each([
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
     const row = rows[0];
+    if (mode === "guided") expect(round).toBe(4);
     expect(row?.checks.filter(({ pass }) => !pass)).toEqual([]);
     const result = row && "result" in row ? (row.result as TurnResult) : undefined;
     if (!row || !result?.reply) throw new Error("Missing mocked Work reply");

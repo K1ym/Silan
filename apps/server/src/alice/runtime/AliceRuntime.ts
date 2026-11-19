@@ -674,14 +674,12 @@ const make = Effect.gen(function* () {
       const saved: SavedToolResult[] = [];
       const execute = Effect.fn("AliceRuntime.executeTool")(function* (call: AliceModelToolCall) {
         let nextEpoch = run.epoch;
-        const fingerprints = [stableStringify([call.toolName, call.arguments])];
-        const target = writeCallTarget(call);
-        if (target) fingerprints.push(stableStringify(["write", call.toolName, target]));
         let repeated = false;
-        for (const fingerprint of fingerprints) {
+        if (writeCallTarget(call) !== undefined) {
+          const fingerprint = stableStringify([call.toolName, call.arguments]);
           const count = (callCounts.get(fingerprint) ?? 0) + 1;
           callCounts.set(fingerprint, count);
-          repeated ||= count >= 3;
+          repeated = count >= 3;
         }
         const commandId = CommandId.make(
           `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,

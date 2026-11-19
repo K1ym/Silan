@@ -112,14 +112,11 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
         verify: Effect.fn("AliceContinuity.fixtureVerify")(function* (authorize, input) {
           const work = initial(yield* authorize, input.conversationId);
           const delegation = work.delegation!;
-          const result = delegation.result!;
-          if (
-            input.workId !== workId ||
-            input.expectedRevision !== work.revision ||
-            input.attempt !== delegation.attempt ||
-            !result
-          )
+          if (input.workId !== workId || input.expectedRevision !== work.revision)
             return yield* stale();
+          const result = delegation.result;
+          if (input.attempt !== delegation.attempt || !result)
+            return yield* new AliceWorkError({ reason: "invalidResultState" });
           const criteria = yield* verifyCriteria(directory, result.files, work.acceptance!, []);
           const status = criteria.every(({ status }) => status === "pass")
             ? "verified"
