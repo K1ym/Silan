@@ -62,6 +62,19 @@ function isRateLimitErrorBody(body: string): boolean {
   );
 }
 
+// Some OpenAI-compatible gateways reject exhausted quota with 401 or 403
+// instead of 429. Only the error message may override the status, and only
+// when it names quota or an empty balance — RATE_LIMIT_PATTERN's broader
+// matches ("rate limit", "high demand") would misfire on real auth failures.
+const QUOTA_PATTERN = /quota|insufficient\s+(balance|credits?|funds?)|余额|额度/i;
+
+function isQuotaErrorBody(body: string): boolean {
+  const decoded = decodeError(body);
+  if (Result.isFailure(decoded)) return false;
+  const { message } = decoded.success.error;
+  return typeof message === "string" && QUOTA_PATTERN.test(message);
+}
+
 const readError = Effect.fn("AliceOpenAI.readError")(function* (
   response: HttpClientResponse.HttpClientResponse,
   apiKey: string,
@@ -84,14 +97,15 @@ const readError = Effect.fn("AliceOpenAI.readError")(function* (
   return {
     providerMessage: providerErrorMessage(body, apiKey, mediaType === "text/plain"),
     rateLimited: isRateLimitErrorBody(body),
+    quotaExceeded: isQuotaErrorBody(body),
   };
 });
 
-const statusReason = (status: number): AliceModelError["reason"] => {
+const statusReason = (status: number, quotaExceeded: boolean): AliceModelError["reason"] => {
   switch (status) {
     case 401:
     case 403:
-      return "authenticationFailed";
+      return quotaExceeded ? "rateLimited" : "authenticationFailed";
     case 404:
       return "modelNotFound";
     case 429:
@@ -150,7 +164,7 @@ export const openModelStream = Effect.fn("AliceOpenAI.openModelStream")(function
       ? error?.rateLimited === true
         ? "rateLimited"
         : "protocolError"
-      : statusReason(response.status);
+      : statusReason(response.status, error?.quotaExceeded === true);
     return yield* new AliceModelError({
       reason,
       status: response.status,

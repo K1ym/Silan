@@ -356,7 +356,56 @@ it.effect.each([
     body: { error: { message: "Invalid API key fixture-key" } },
     providerMessage: "Invalid API key [redacted]",
   },
+  {
+    status: 401,
+    reason: "rateLimited",
+    body: {
+      error: {
+        message: "You exceeded your current quota, please check your plan and billing details.",
+      },
+    },
+    providerMessage: "You exceeded your current quota, please check your plan and billing details.",
+  },
+  {
+    status: 401,
+    reason: "authenticationFailed",
+    body: {
+      error: {
+        message: "Incorrect API key provided: sk-...",
+        type: "invalid_request_error",
+        code: "invalid_api_key",
+      },
+    },
+  },
   { status: 403, reason: "authenticationFailed" },
+  {
+    status: 403,
+    reason: "rateLimited",
+    body: {
+      error: {
+        message:
+          "token quota is not enough, token remain quota: ＄0.111160, need quota: ＄0.355350 (request id: req-1)",
+        type: "insufficient_quota",
+      },
+    },
+    providerMessage:
+      "token quota is not enough, token remain quota: ＄0.111160, need quota: ＄0.355350 (request id: req-1)",
+  },
+  {
+    status: 403,
+    reason: "rateLimited",
+    body: {
+      error: {
+        message:
+          "token quota is not enough, token remain quota: ＄0.111160, need quota: ＄0.355350 (request id: req-2)",
+      },
+    },
+  },
+  {
+    status: 403,
+    reason: "authenticationFailed",
+    body: { error: { message: "Your account is not authorized to access this model" } },
+  },
   { status: 404, reason: "modelNotFound" },
   { status: 429, reason: "rateLimited" },
   {
