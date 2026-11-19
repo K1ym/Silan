@@ -32,6 +32,7 @@ import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSes
 import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
 import type { Case } from "./cases.ts";
 import { scoreTurn, type TurnResult } from "./score.ts";
+import { workFixtureLayer } from "./workFixture.ts";
 
 const environmentId = EnvironmentId.make("alice-eval");
 const owner = {
@@ -290,6 +291,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
     Effect.provide(
       Alice.layerServices.pipe(
         Layer.provide(capturedModel),
+        Layer.provide(fixture.workFixture ? workFixtureLayer(fixture.workFixture) : Layer.empty),
         Layer.provideMerge(layerMemory),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(

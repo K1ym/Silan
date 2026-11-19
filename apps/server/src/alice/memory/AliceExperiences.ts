@@ -5,7 +5,11 @@ import {
   type AliceExperienceRef,
   type AliceMessageId,
 } from "@t3tools/contracts/alice/domain";
-import { AliceWorkResult, type AliceWork } from "@t3tools/contracts/alice/work";
+import {
+  AliceWorkResult,
+  AliceWorkVerificationRecord,
+  type AliceWork,
+} from "@t3tools/contracts/alice/work";
 import { AliceUnderstandingError } from "@t3tools/contracts/alice/protocol";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -17,6 +21,7 @@ import type { AliceRunScope } from "../foundation/AliceRunStore.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 
 const encodeWorkResult = Schema.encodeSync(Schema.fromJsonString(AliceWorkResult));
+const encodeVerification = Schema.encodeSync(Schema.fromJsonString(AliceWorkVerificationRecord));
 const fromRow = Schema.decodeUnknownSync(AliceExperience);
 
 const make = Effect.gen(function* () {
@@ -100,7 +105,25 @@ const make = Effect.gen(function* () {
     return { experienceId, experienceRevision: AliceRevision.make(1) };
   });
 
-  return { captureMessage, captureWorkResult, read };
+  const captureWorkVerification = Effect.fn("AliceExperiences.captureWorkVerification")(function* (
+    work: AliceWork,
+    attempt: number,
+    record: AliceWorkVerificationRecord,
+  ) {
+    const experienceId = AliceExperienceId.make(yield* random.uuidV4());
+    yield* sql`
+      INSERT INTO alice_work_verification_experiences (
+        experience_id, work_id, attempt, environment_id, owner_scope, conversation_id,
+        matter_id, occurred_at, verification_json
+      ) VALUES (
+        ${experienceId}, ${work.id}, ${attempt}, ${work.environmentId}, ${work.ownerScope},
+        ${work.conversationId}, ${work.matterId ?? null}, ${record.at}, ${encodeVerification(record)}
+      )
+    `;
+    return { experienceId, experienceRevision: AliceRevision.make(1) };
+  });
+
+  return { captureMessage, captureWorkResult, captureWorkVerification, read };
 });
 
 export class AliceExperiences extends Context.Service<

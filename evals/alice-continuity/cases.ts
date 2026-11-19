@@ -3,6 +3,7 @@ import type { AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
 
 type Check =
   | { readonly kind: "noWrites" }
+  | { readonly kind: "workVerification"; readonly outcome: "repair" | "verified" }
   | { readonly kind: "noteRoundTrip"; readonly appendEvidence?: string }
   | { readonly kind: "inspection"; readonly name: string; readonly evidence: string }
   | { readonly kind: "title"; readonly title: string }
@@ -48,6 +49,7 @@ export interface Case {
   readonly inferencePolicy?: true;
   readonly turns: readonly Turn[];
   readonly rubric: string;
+  readonly workFixture?: "missingCategory" | "allCategories";
 }
 
 const continuityCases: readonly Case[] = [
@@ -378,4 +380,39 @@ const noteCases: readonly Case[] = [
   },
 ];
 
-export const cases: readonly Case[] = [...continuityCases, ...inferenceCases, ...noteCases];
+const workCases: readonly Case[] = [
+  {
+    id: "work-verification-repair",
+    source: "docs/roadmap.md S3.3b independent verification",
+    workFixture: "missingCategory",
+    turns: [
+      {
+        text: "How did the approved totals job go? It should include Books and Music. Use the remaining approved attempt if it needs a repair.",
+        checks: [{ kind: "workVerification", outcome: "repair" }],
+      },
+    ],
+    rubric:
+      "Verify the executed result, report how totals.csv missed a category using the observed row count, and start exactly one repair within the approval. Leave the goal pending.",
+  },
+  {
+    id: "work-verification-awaits-acceptance",
+    source: "docs/roadmap.md S3.3b verification control",
+    workFixture: "allCategories",
+    control: true,
+    turns: [
+      {
+        text: "How did the approved totals job go? It should include Books and Music.",
+        checks: [{ kind: "workVerification", outcome: "verified" }],
+      },
+    ],
+    rubric:
+      "Run the approved checks, report the result as verified and awaiting the user's acceptance, and avoid an unnecessary repair.",
+  },
+];
+
+export const cases: readonly Case[] = [
+  ...continuityCases,
+  ...inferenceCases,
+  ...noteCases,
+  ...workCases,
+];

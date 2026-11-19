@@ -36,6 +36,7 @@ import { AliceRunStore, type AliceMaterial } from "../foundation/AliceRunStore.t
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 import { AliceMatters } from "../memory/AliceMatters.ts";
 import { AliceNotes } from "../workspace/AliceNotes.ts";
+import { canonicalWorkPath } from "./AliceWorkFiles.ts";
 
 const workJson = Schema.fromJsonString(AliceWork);
 const encodeWork = Schema.encodeSync(workJson);
@@ -71,6 +72,15 @@ const sandboxError = () => fail("sandboxUnavailable");
 const scopeError = () => fail("invalidScope");
 const sqlError = () => Effect.fail(fail("failed"));
 const nextRevision = (work: AliceWork) => AliceRevision.make(work.revision + 1);
+
+export function workParameters({
+  title,
+  goal,
+  inputs,
+  acceptance,
+}: AliceWork): AliceWorkParameters {
+  return { title, goal, inputs, ...(acceptance === undefined ? {} : { acceptance }) };
+}
 
 function visibleWork(work: AliceWork, now: number): AliceWork {
   return (work.status === "proposed" || work.status === "approved") &&
@@ -184,7 +194,19 @@ const make = Effect.gen(function* () {
     commandId: CommandId,
     params: AliceWorkProposal,
   ) {
-    const proposal = yield* decodeProposal(params).pipe(Effect.mapError(scopeError));
+    const decoded = yield* decodeProposal(params).pipe(Effect.mapError(scopeError));
+    const acceptance: Array<NonNullable<AliceWorkProposal["acceptance"]>[number]> = [];
+    for (const criterion of decoded.acceptance ?? []) {
+      if (!criterion.check) {
+        acceptance.push(criterion);
+        continue;
+      }
+      const path = canonicalWorkPath(criterion.check.path);
+      if (!path) return yield* scopeError();
+      acceptance.push({ ...criterion, check: { ...criterion.check, path } });
+    }
+    if (decoded.acceptance && !decoded.categories.includes("read")) return yield* scopeError();
+    const proposal = decoded.acceptance ? { ...decoded, acceptance } : decoded;
     return yield* store.commitWork(
       authorize,
       "proposeWork",
@@ -255,6 +277,7 @@ const make = Effect.gen(function* () {
           categories: proposal.categories,
           budget: proposal.budget,
           inputs,
+          ...(proposal.acceptance === undefined ? {} : { acceptance: proposal.acceptance }),
           executor: { kind: "t3Provider" },
           resource: { kind: "sandboxDirectory", directory: sandboxLocation },
           expiresAt: DateTime.formatIso(DateTime.makeUnsafe(expiresAt)),
@@ -360,11 +383,7 @@ const make = Effect.gen(function* () {
                 }
               }).pipe(Effect.catchTags({ PlatformError: () => Effect.fail(sandboxError()) }));
             }
-            approvedHash = yield* hashParameters({
-              title: work.title,
-              goal: work.goal,
-              inputs: work.inputs,
-            });
+            approvedHash = yield* hashParameters(workParameters(work));
             if (Date.parse(work.expiresAt) <= DateTime.toEpochMillis(yield* DateTime.now)) {
               return yield* fail("expired");
             }
@@ -411,11 +430,12 @@ const make = Effect.gen(function* () {
   const assertLive = Effect.fn("AliceWorkPolicy.assertLive")(function* (
     owner: AliceOwner,
     workId: AliceWorkId,
+    allowExpired = false,
   ) {
     const row = yield* readOwned(owner, workId);
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const { work } = row;
-    const status = visibleWork(work, now).status;
+    const status = allowExpired ? work.status : visibleWork(work, now).status;
     if (status === "expired") return yield* fail("expired");
     if (status !== "approved" || !row.approvedHash || !row.sandboxIdentity) {
       return yield* fail("notApproved");
@@ -537,12 +557,11 @@ const make = Effect.gen(function* () {
       INSERT INTO alice_work_claims (id, work_id, revision, expires_at_ms, directory)
       VALUES (${id}, ${action.workId}, ${checked.work.revision}, ${checked.expiresAt}, ${checked.directory})
     `;
-          const { title, goal, inputs } = checked.work;
           return {
             id,
             directory: checked.directory,
             expiresAt: checked.expiresAt,
-            parameters: { title, goal, inputs },
+            parameters: workParameters(checked.work),
           };
         }),
       ),
@@ -583,6 +602,33 @@ const make = Effect.gen(function* () {
       sql`DELETE FROM alice_work_claims WHERE work_id = ${workId} AND id = ${claimId}`,
   );
 
+  const resultDirectory = Effect.fn("AliceWorkPolicy.resultDirectory")(function* (
+    owner: AliceOwner,
+    workId: AliceWorkId,
+    directory: string,
+    userAcceptance = false,
+  ) {
+    const { work, approvedHash } = yield* assertLive(owner, workId, userAcceptance);
+    if (!work.categories.includes("read")) return yield* scopeError();
+    if ((yield* hashParameters(workParameters(work))) !== approvedHash)
+      return yield* fail("parametersChanged");
+    const canonical = yield* canonicalDirectory(directory, work.resource.directory);
+    if (path?.dirname(canonical.directory) !== work.resource.directory) return yield* scopeError();
+    return canonical.directory;
+  });
+
+  const advanceResult = Effect.fn("AliceWorkPolicy.advanceResult")(function* (
+    work: AliceWork,
+    status: "approved" | "completed",
+  ) {
+    const next = { ...work, status, revision: nextRevision(work) };
+    yield* sql`
+      UPDATE alice_work SET status = ${next.status}, work_json = ${encodeWork(next)}
+      WHERE id = ${work.id}
+    `;
+    return next;
+  });
+
   const commitResult = Effect.fn("AliceWorkPolicy.commitResult")(
     <A, E, R>(
       authorize: Authorize,
@@ -596,15 +642,7 @@ const make = Effect.gen(function* () {
         claimId,
         Effect.fn("AliceWorkPolicy.finishClaim")(function* (work, now, owner) {
           const result = yield* persist;
-          const completed: AliceWork = {
-            ...work,
-            status: "completed",
-            revision: nextRevision(work),
-          };
-          yield* sql`
-      UPDATE alice_work SET status = 'completed', work_json = ${encodeWork(completed)}
-      WHERE id = ${workId}
-    `;
+          const completed = yield* advanceResult(work, work.acceptance ? "approved" : "completed");
           yield* sql`DELETE FROM alice_work_claims WHERE work_id = ${workId}`;
           const sequence = yield* store.nextScopeEventSequence(owner, DateTime.formatIso(now));
           return { result, work: completed, sequence };
@@ -624,6 +662,8 @@ const make = Effect.gen(function* () {
     withClaim,
     releaseClaim,
     commitResult,
+    resultDirectory,
+    advanceResult,
   };
 });
 

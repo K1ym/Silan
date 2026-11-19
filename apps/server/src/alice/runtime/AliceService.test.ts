@@ -100,7 +100,11 @@ import {
 import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { AliceDelegationService } from "../execution/AliceDelegationService.ts";
-import type { AliceWork, AliceWorkCategory } from "@t3tools/contracts/alice/work";
+import type {
+  AliceWork,
+  AliceWorkCategory,
+  AliceWorkProposal,
+} from "@t3tools/contracts/alice/work";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import { emptyProjection } from "../../orchestration-v2/ProjectionStore.ts";
 import { layerFromAdapters } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -582,7 +586,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 112);
+      assert.equal(BUILD_MIGRATION_HEAD, 113);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -711,8 +715,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 112,
-        name: "AliceDelegation",
+        id: 113,
+        name: "AliceWorkVerification",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -2457,7 +2461,7 @@ it.effect.each(["timeout", "epoch"] as const)(
           ).pipe(Stream.flatMap(() => reply(summary)));
         },
         true,
-        7_000,
+        7_500,
       );
       yield* Effect.gen(function* () {
         const service = yield* AliceService.AliceService;
@@ -3569,6 +3573,7 @@ const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (
   pinnedNote = false,
   categories: ReadonlyArray<AliceWorkCategory> = ["read"],
   withMatter = false,
+  acceptance?: AliceWorkProposal["acceptance"],
 ) {
   yield* registerOwner();
   const service = yield* AliceService.AliceService;
@@ -3620,10 +3625,12 @@ const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (
     budget: 2,
     expiresInMinutes: 5,
     materialIds: [material.materialId],
+    ...(acceptance ? { acceptance } : {}),
     ...(matter ? { matterId: matter.id } : {}),
     ...(pinnedNote ? { includePinnedNote: true } : {}),
   };
-  const propose = (key: string) => policy.propose(authorize, source, CommandId.make(key), proposal);
+  const propose = (key: string, params = proposal) =>
+    policy.propose(authorize, source, CommandId.make(key), params);
   const { result } = yield* propose("proposal");
   const approval = {
     conversationId: conversation.id,
@@ -3639,7 +3646,12 @@ const prepareWork = Effect.fn("AliceTest.prepareWork")(function* (
       category: "read" as const,
       directory: work.resource.directory,
       budget: 1,
-      parameters: { title: work.title, goal: work.goal, inputs: work.inputs },
+      parameters: {
+        title: work.title,
+        goal: work.goal,
+        inputs: work.inputs,
+        ...(work.acceptance ? { acceptance: work.acceptance } : {}),
+      },
     };
     return { work, action, grant };
   });
@@ -3886,9 +3898,12 @@ it.effect("revokes queued Work and fences late results", () =>
   }).pipe(Effect.provide(workLayer)),
 );
 
-const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
+const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
+  stream?: AliceModelBinding["stream"],
+) {
+  const { fs, path } = yield* Effect.all({ fs: FileSystem.FileSystem, path: Path.Path }).pipe(
+    Effect.provide(NodeServices.layer),
+  );
   const launches: ThreadLaunchInput[] = [];
   const interrupts: CommandId[] = [];
   const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
@@ -4007,7 +4022,9 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* () 
     Layer.provide(deps),
     Layer.provide(
       Layer.succeed(AliceModelDriver, {
-        binding: Effect.fail(new AliceModelError({ reason: "unconfigured" })),
+        binding: stream
+          ? Effect.succeed({ selection: binding.selection, stream })
+          : Effect.fail(new AliceModelError({ reason: "unconfigured" })),
       }),
     ),
     Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
@@ -4015,8 +4032,11 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* () 
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "alice-delegation-" })),
     Layer.provideMerge(NodeServices.layer),
   );
-  const prepare = Effect.fn("AliceTest.prepareDelegation")(function* (withMatter = false) {
-    const fixture = yield* prepareWork(false, ["read", "write"], withMatter);
+  const prepare = Effect.fn("AliceTest.prepareDelegation")(function* (
+    withMatter = false,
+    acceptance?: AliceWorkProposal["acceptance"],
+  ) {
+    const fixture = yield* prepareWork(false, ["read", "write"], withMatter, acceptance);
     const { work } = yield* fixture.approved();
     const service = yield* AliceDelegationService;
     const request = {
@@ -4088,7 +4108,7 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* () 
     });
   });
   return { layer, launches, interrupts, changes, stopped, prepare, event, clarify, fs, path };
-}, Effect.provide(NodeServices.layer));
+});
 
 it.effect(
   "delegates one approved Work attempt and attributes its files, clarification and completion",
@@ -4142,7 +4162,7 @@ it.effect(
         );
         const executed = yield* check();
         expect(executed.delegation?.result).toMatchObject({
-          status: "awaitingVerification",
+          status: "executed",
           files: [
             {
               path: "totals.csv",
@@ -4165,6 +4185,374 @@ it.effect(
         );
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect("binds acceptance criteria and workspace paths to Work approval", () =>
+  Effect.gen(function* () {
+    const acceptance = [
+      { description: "CSV exists", check: { kind: "fileExists", path: "totals.csv" } },
+    ] as const;
+    const { propose, proposal, policy, authorize, approved } = yield* prepareWork(
+      false,
+      ["read", "write"],
+      false,
+      acceptance,
+    );
+    for (const path of [
+      "../private.csv",
+      "/tmp/private.csv",
+      "nested/../../private.csv",
+      "nested\\private.csv",
+      ".git/config",
+    ]) {
+      expect(
+        yield* propose("escape", {
+          ...proposal,
+          acceptance: [{ ...acceptance[0], check: { kind: "fileExists", path } }],
+        }).pipe(Effect.flip),
+      ).toMatchObject({ reason: "invalidScope" });
+    }
+    const { action, grant } = yield* approved();
+    expect(
+      yield* policy
+        .check(authorize, grant, {
+          ...action,
+          parameters: {
+            ...action.parameters,
+            acceptance: [{ ...acceptance[0], description: "A different requirement" }],
+          },
+        })
+        .pipe(Effect.flip),
+    ).toMatchObject({ reason: "parametersChanged" });
+  }).pipe(Effect.provide(workLayer)),
+);
+
+it.effect(
+  "verifies pinned Work evidence, repairs within the grant, and fences revoked results",
+  () =>
+    Effect.gen(function* () {
+      const harness = yield* delegationFixture();
+      yield* Effect.gen(function* () {
+        const { authorize, work, service, request, start, check, matter } = yield* harness.prepare(
+          true,
+          [
+            {
+              description: "Both categories are present",
+              check: { kind: "csvRowCount", path: "totals.csv", min: 2, max: 2 },
+            },
+            { description: "Labels are understandable" },
+          ],
+        );
+        const execute = Effect.fn("AliceTest.completeAttempt")(function* (input: typeof request) {
+          yield* start(input);
+          yield* Queue.take(harness.changes);
+          const strategy = harness.launches.at(-1)?.workspaceStrategy;
+          assert.isTrue(strategy?.type === "existing_worktree");
+          if (strategy?.type !== "existing_worktree") throw new Error("Missing Work workspace");
+          const file = harness.path.join(strategy.worktreePath, "totals.csv");
+          yield* harness.fs.writeFileString(file, "category,total\nBooks,2\n");
+          yield* harness.event(1, "completed");
+          const executed = yield* Queue.take(harness.changes);
+          expect(executed.delegation?.result?.status).toBe("executed");
+          return { executed, file };
+        });
+        const { executed } = yield* execute(request);
+        const mutation = {
+          ...request,
+          expectedRevision: executed.revision,
+          attempt: 1,
+          commandId: CommandId.make("verify-first"),
+        };
+        expect(
+          yield* start({
+            ...request,
+            expectedRevision: executed.revision,
+            commandId: CommandId.make("premature-repair"),
+          }).pipe(Effect.flip),
+        ).toMatchObject({ reason: "invalidResultState" });
+        const first = yield* service.verify(authorize, mutation);
+        expect(first.result.work.delegation?.result).toMatchObject({
+          status: "verificationFailed",
+          verification: {
+            criteria: [
+              {
+                status: "fail",
+                evidence: { path: "totals.csv", rowCount: 1, sha256: expect.any(String) },
+              },
+              { status: "needsJudgement" },
+            ],
+          },
+        });
+        const second = yield* execute({
+          ...request,
+          expectedRevision: first.result.work.revision,
+          commandId: CommandId.make("repair"),
+        });
+        expect(harness.launches.at(-1)?.initialMessage?.text).toContain('"rowCount":1');
+        expect(harness.launches.at(-1)?.initialMessage?.text).toContain(
+          "Both categories are present",
+        );
+        yield* harness.fs.writeFileString(second.file, "category,total\nBooks,2\nMusic,3\n");
+        const current = {
+          ...mutation,
+          attempt: 2,
+          expectedRevision: second.executed.revision,
+          commandId: CommandId.make("verify-second"),
+        };
+        expect(
+          (yield* service.verify(authorize, current)).result.work.delegation?.result,
+        ).toMatchObject({
+          status: "verificationFailed",
+          verification: {
+            criteria: [{ status: "fail", reason: "resultChanged" }, { status: "needsJudgement" }],
+          },
+        });
+        const failed = yield* check();
+        expect(
+          yield* start({
+            ...request,
+            expectedRevision: failed.revision,
+            commandId: CommandId.make("over-budget"),
+          }).pipe(Effect.flip),
+        ).toMatchObject({ reason: "budgetExhausted" });
+        const revoked = yield* service.revoke(authorize, {
+          ...request,
+          expectedRevision: failed.revision,
+          commandId: CommandId.make("revoke-after-execution"),
+        });
+        expect(
+          yield* service
+            .verify(authorize, {
+              ...current,
+              expectedRevision: revoked.result.work.revision,
+              commandId: CommandId.make("verify-revoked"),
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "notApproved" });
+        const revokedFile = {
+          ...current,
+          expectedRevision: revoked.result.work.revision,
+          path: "totals.csv",
+        };
+        expect(yield* service.readFile(authorize, revokedFile).pipe(Effect.flip)).toMatchObject({
+          reason: "notApproved",
+        });
+        expect(
+          yield* service
+            .recordJudgement(authorize, {
+              ...revokedFile,
+              commandId: CommandId.make("judge-revoked"),
+              criterion: 1,
+              sha256: "a".repeat(64),
+              quote: "Books",
+              outcome: "pass",
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "notApproved" });
+        const sql = yield* SqlClient.SqlClient;
+        expect(
+          yield* sql`SELECT work_id, attempt, matter_id FROM alice_work_verification_experiences ORDER BY attempt`,
+        ).toEqual([
+          { work_id: work.id, attempt: 1, matter_id: matter?.id },
+          { work_id: work.id, attempt: 2, matter_id: matter?.id },
+        ]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect.each(["accept", "reject", "accept after failure"] as const)(
+  "records the user’s decision to %s after checking cited evidence",
+  (decision) =>
+    Effect.gen(function* () {
+      const harness = yield* delegationFixture();
+      yield* Effect.gen(function* () {
+        const { authorize, service, request, start } = yield* harness.prepare(false, [
+          { description: "The summary cites the numbers" },
+        ]);
+        const client = yield* AliceService.AliceService;
+        yield* start();
+        yield* Queue.take(harness.changes);
+        const strategy = harness.launches[0]?.workspaceStrategy;
+        if (strategy?.type !== "existing_worktree") throw new Error("Missing Work workspace");
+        const file = harness.path.join(strategy.worktreePath, "summary.txt");
+        const content = "Books totaled 2. " + "x".repeat(8200) + "Outside preview";
+        yield* harness.fs.writeFileString(file, content);
+        yield* harness.event(1, "completed");
+        const executed = yield* Queue.take(harness.changes);
+        const target = {
+          ...request,
+          expectedRevision: executed.revision,
+          attempt: 1,
+          commandId: CommandId.make("verify-executed"),
+        };
+        const pending = (yield* service.verify(authorize, target)).result.work;
+        expect(pending.delegation?.result).toMatchObject({
+          status: "executed",
+          verification: { criteria: [{ status: "needsJudgement" }] },
+        });
+        const pendingTarget = { ...target, expectedRevision: pending.revision };
+        expect(
+          yield* client
+            .acceptWork(owner, { ...pendingTarget, commandId: CommandId.make("premature-accept") })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "invalidResultState" });
+        expect(
+          yield* service
+            .readFile(authorize, { ...pendingTarget, path: "../inputs/1.txt" })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "invalidScope" });
+        const preview = yield* service.readFile(authorize, {
+          ...pendingTarget,
+          path: "./summary.txt",
+        });
+        expect(preview).toMatchObject({ path: "summary.txt", truncated: true });
+        assert.lengthOf(preview.text, 8192);
+        const judgement = {
+          ...pendingTarget,
+          path: preview.path,
+          sha256: preview.sha256,
+          quote: "Books totaled 2.",
+          criterion: 0,
+          outcome: (decision === "accept" ? "pass" : "fail") as "pass" | "fail",
+          commandId: CommandId.make("judge-summary"),
+        };
+        for (const invalid of [
+          { ...judgement, quote: "Invented evidence" },
+          { ...judgement, quote: "Outside preview" },
+          { ...judgement, sha256: "a".repeat(64) },
+        ]) {
+          expect(
+            yield* service.recordJudgement(authorize, invalid).pipe(Effect.flip),
+          ).toMatchObject({ reason: "invalidEvidence" });
+        }
+        const judged = (yield* service.recordJudgement(authorize, judgement)).result.work;
+        expect(judged.delegation?.result).toMatchObject({
+          status: decision === "accept" ? "verified" : "verificationFailed",
+          verification: {
+            criteria: [
+              {
+                status: judgement.outcome,
+                evidence: { path: preview.path, sha256: preview.sha256, quote: judgement.quote },
+              },
+            ],
+          },
+        });
+        let revision = judged.revision;
+        if (decision === "accept") {
+          yield* harness.fs.writeFileString(file, content.replace("Books", "Games"));
+          const changed = yield* client.acceptWork(owner, {
+            ...target,
+            expectedRevision: revision,
+            commandId: CommandId.make("accept-changed"),
+          });
+          expect(changed.work.delegation?.result).toMatchObject({
+            status: "verificationFailed",
+            verification: { criteria: [{ status: "fail", reason: "resultChanged" }] },
+          });
+          yield* harness.fs.writeFileString(file, content);
+          const restored = yield* service.recordJudgement(authorize, {
+            ...judgement,
+            expectedRevision: changed.work.revision,
+            commandId: CommandId.make("judge-restored"),
+          });
+          revision = restored.result.work.revision;
+        }
+        const decide = decision === "reject" ? client.rejectWork : client.acceptWork;
+        const decideInput = {
+          ...target,
+          expectedRevision: revision,
+          commandId: CommandId.make("decide-result"),
+        };
+        expect(
+          yield* decide({ ...owner, scopes: [AuthOrchestrationReadScope] }, decideInput).pipe(
+            Effect.flip,
+          ),
+        ).toMatchObject({ _tag: "AliceAccessDeniedError" });
+        yield* TestClock.adjust("6 minutes");
+        expect(
+          yield* service
+            .verify(authorize, { ...decideInput, commandId: CommandId.make("verify-expired") })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "expired" });
+        const accepted = yield* decide(owner, decideInput);
+        expect(accepted.work.delegation?.result?.status).toBe(
+          decision === "reject" ? "userRejected" : "userAccepted",
+        );
+        expect(yield* decide(owner, decideInput)).toEqual(accepted);
+        expect(
+          yield* service
+            .verify(authorize, {
+              ...decideInput,
+              expectedRevision: accepted.work.revision,
+              commandId: CommandId.make("verify-decided"),
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ reason: "invalidResultState" });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect("requires the model to read a result file before citing its evidence", () =>
+  Effect.gen(function* () {
+    const calls: Array<Pick<AliceModelToolCall, "toolName" | "arguments">> = [];
+    let step = 0;
+    const harness = yield* delegationFixture((request) => {
+      const call = calls[step];
+      const response = request.messages.findLast(({ role }) => role === "tool");
+      if (step === 1) assert.match(response?.content ?? "", /invalidEvidence/u);
+      if (step === 2) assert.match(response?.content ?? "", /Books totaled 2/u);
+      if (step === 3) assert.match(response?.content ?? "", /"status":"verified"/u);
+      step++;
+      return call
+        ? Stream.fromIterable<AliceModelStreamEvent>([
+            started,
+            { ...call, type: "toolCallCompleted", toolCallId: "work-" + step, index: 0 },
+            { type: "completed", finishReason: "tool_calls" },
+          ])
+        : reply("Verified, awaiting your acceptance.");
+    });
+    yield* Effect.gen(function* () {
+      const { start, check, work } = yield* harness.prepare(false, [
+        { description: "The totals are cited" },
+      ]);
+      yield* start();
+      yield* Queue.take(harness.changes);
+      const strategy = harness.launches[0]?.workspaceStrategy;
+      if (strategy?.type !== "existing_worktree") throw new Error("Missing Work workspace");
+      yield* harness.fs.writeFileString(
+        harness.path.join(strategy.worktreePath, "summary.txt"),
+        "Books totaled 2.",
+      );
+      yield* harness.event(1, "completed");
+      const executed = yield* Queue.take(harness.changes);
+      const file = executed.delegation?.result?.files[0];
+      assert.ok(file);
+      const target = {
+        workId: work.id,
+        expectedRevision: executed.revision,
+        attempt: 1,
+        path: file.path,
+      };
+      const judgement = {
+        toolName: "recordJudgement",
+        arguments: {
+          ...target,
+          criterion: 0,
+          outcome: "pass",
+          sha256: file.sha256,
+          quote: "Books totaled 2.",
+        },
+      };
+      calls.push(judgement, { toolName: "readWorkFile", arguments: target }, judgement);
+      const runtime = yield* AliceRuntime;
+      yield* runtime.drain("foreground");
+      expect((yield* check()).delegation?.result).toMatchObject({
+        status: "verified",
+        verification: { criteria: [{ evidence: { path: file.path, sha256: file.sha256 } }] },
+      });
+      assert.equal(step, 4);
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );
 
 it.effect("fences a revoked Work before requesting interruption and drops a late completion", () =>
@@ -4245,16 +4633,22 @@ it.effect("a model can propose Work but cannot approve or revoke its own Work", 
       "startWork",
       "checkWork",
       "cancelWork",
+      "verifyWork",
+      "readWorkFile",
+      "recordJudgement",
     ]);
     assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "approveWork");
     assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "revokeWork");
+    assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "acceptWork");
+    assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "rejectWork");
     const response = request.messages.findLast(({ role }) => role === "tool");
     switch (step++) {
       case 0:
         return tool("proposeWork", {
           title: "Summarize the data",
           goal: "Produce a short summary",
-          categories: ["read"],
+          categories: ["read", "write"],
+          acceptance: [{ description: "The result includes totals" }],
           budget: 1,
           expiresInMinutes: 10,
         });
@@ -4263,6 +4657,13 @@ it.effect("a model can propose Work but cannot approve or revoke its own Work", 
         return tool("approveWork", { workId: JSON.parse(response!.content as string).workId });
       case 2:
         return tool("revokeWork", {});
+      case 3:
+        return tool("acceptWork", {});
+      case 4:
+        assert.match(response!.content as string, /unknownTool/u);
+        return tool("rejectWork", {});
+      case 5:
+        assert.match(response!.content as string, /unknownTool/u);
       default:
         return reply("The proposal is ready.");
     }
@@ -4278,7 +4679,7 @@ it.effect("a model can propose Work but cannot approve or revoke its own Work", 
       conversationId: createInput.conversationId,
     });
     assert.equal(works[0]?.status, "proposed");
-    assert.equal(step, 4);
+    assert.equal(step, 6);
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 

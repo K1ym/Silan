@@ -21,6 +21,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.aliceRevokeWork]: "alice",
   [WS_METHODS.aliceStartWork]: "alice",
   [WS_METHODS.aliceCancelWork]: "alice",
+  [WS_METHODS.aliceAcceptWork]: "alice",
+  [WS_METHODS.aliceRejectWork]: "alice",
   [WS_METHODS.aliceGetConversation]: "alice",
   [WS_METHODS.aliceListConversations]: "alice",
   [WS_METHODS.aliceListMessages]: "alice",

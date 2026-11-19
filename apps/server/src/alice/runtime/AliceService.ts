@@ -3,6 +3,11 @@ import type {
   AliceDecideWorkInput,
   AliceDecideWorkResult,
   AliceListWorkInput,
+  AliceReadWorkFile,
+  AliceReadWorkFileResult,
+  AliceRecordWorkJudgement,
+  AliceWorkAttemptInput,
+  AliceWorkResultTarget,
   AliceStartWorkInput,
   AliceWork,
   AliceWorkId,
@@ -141,6 +146,31 @@ export class AliceService extends Context.Service<
     readonly cancelWork: (
       caller: AliceStore.AliceCaller,
       input: AliceCancelWorkInput,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly acceptWork: (
+      caller: AliceStore.AliceCaller,
+      input: AliceWorkAttemptInput,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly rejectWork: (
+      caller: AliceStore.AliceCaller,
+      input: AliceWorkAttemptInput,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly verifyRunWork: (
+      job: AliceJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: AliceWorkResultTarget,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly readRunWorkFile: (
+      job: AliceJob,
+      run: NoteRun,
+      input: AliceReadWorkFile,
+    ) => Effect.Effect<AliceReadWorkFileResult, AliceWorkRpcError>;
+    readonly recordRunWorkJudgement: (
+      job: AliceJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: AliceRecordWorkJudgement,
     ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
     readonly startRunWork: (
       job: AliceJob,
@@ -967,6 +997,45 @@ const make = Effect.gen(function* () {
           ?.cancel(actions.authorizeClient(caller), input)
           .pipe(Effect.flatMap(publishWork)) ?? unavailable,
     ),
+    acceptWork: Effect.fn("AliceService.acceptWork")(
+      (caller, input) =>
+        delegation
+          ?.decideResult(actions.authorizeClient(caller), input, true)
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    rejectWork: Effect.fn("AliceService.rejectWork")(
+      (caller, input) =>
+        delegation
+          ?.decideResult(actions.authorizeClient(caller), input, false)
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    verifyRunWork: Effect.fn("AliceService.verifyRunWork")(
+      (job, run, commandId, input) =>
+        delegation
+          ?.verify(authorizeNoteRun(job, run), {
+            ...input,
+            conversationId: run.conversationId,
+            commandId,
+          })
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    readRunWorkFile: Effect.fn("AliceService.readRunWorkFile")(
+      (job, run, input) =>
+        delegation?.readFile(authorizeNoteRun(job, run), {
+          ...input,
+          conversationId: run.conversationId,
+        }) ?? unavailable,
+    ),
+    recordRunWorkJudgement: Effect.fn("AliceService.recordRunWorkJudgement")(
+      (job, run, commandId, input) =>
+        delegation
+          ?.recordJudgement(authorizeNoteRun(job, run), {
+            ...input,
+            conversationId: run.conversationId,
+            commandId,
+          })
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
     startRunWork: Effect.fn("AliceService.startRunWork")(
       (job, run, commandId, input) =>
         delegation
@@ -981,15 +1050,9 @@ const make = Effect.gen(function* () {
     checkRunWork: Effect.fn("AliceService.checkRunWork")((job, run, workId) => {
       const authorize = authorizeNoteRun(job, run);
       if (workId === undefined) {
-        return (delegation ?? work).list(authorize, { conversationId: run.conversationId }).pipe(
-          Effect.map(({ works }) =>
-            works.slice(0, 8).map(({ delegation, ...proposal }) => {
-              if (!delegation) return proposal;
-              const { result: _result, ...state } = delegation;
-              return { ...proposal, delegation: { ...state, events: [] } };
-            }),
-          ),
-        );
+        return (delegation ?? work)
+          .list(authorize, { conversationId: run.conversationId })
+          .pipe(Effect.map(({ works }) => works.slice(0, 8)));
       }
       const input = { conversationId: run.conversationId, workId };
       return (

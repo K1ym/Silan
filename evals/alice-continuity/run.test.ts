@@ -9,6 +9,7 @@ import * as AliceModelDriver from "../../apps/server/src/alice/model/AliceModelD
 import * as ServerSettings from "../../apps/server/src/serverSettings.ts";
 import { cases } from "./cases.ts";
 import { runSample } from "./sample.ts";
+import { scoreTurn, type TurnResult } from "./score.ts";
 
 interface RequestBody {
   readonly model: string;
@@ -258,5 +259,84 @@ it.effect.each([
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
     expect(rows[0]?.checks.filter(({ pass }) => !pass)).toEqual([]);
+  }),
+);
+
+it.effect.each([
+  ["work-verification-repair", true],
+  ["work-verification-awaits-acceptance", false],
+] as const)("runs the %s fixture through Alice's Work tools", ([id, repair]) =>
+  Effect.gen(function* () {
+    const fixture = cases.find((entry) => entry.id === id)!;
+    const workId = "1".repeat(32);
+    let round = 0;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+      const last = request.messages.at(-1);
+      const step = round++;
+      if (step === 0) return tool("checkWork", { workId }, "check");
+      const data = JSON.parse(last?.content ?? "{}");
+      if (step === 1) {
+        expect(data.works?.[0]?.delegation?.result?.status).toBe("executed");
+        return tool(
+          "verifyWork",
+          { workId, expectedRevision: data.works[0].revision, attempt: 1 },
+          "verify",
+        );
+      }
+      if (step === 2) {
+        expect(data.delegation?.result).toMatchObject({
+          status: repair ? "verificationFailed" : "verified",
+          verification: {
+            criteria: [
+              { evidence: { path: "totals.csv", rowCount: repair ? 1 : 2 } },
+              { status: repair ? "fail" : "pass" },
+            ],
+          },
+        });
+        if (!repair)
+          return frame(
+            { content: "Both categories are verified. The result is awaiting your acceptance." },
+            "stop",
+          );
+        return tool(
+          "startWork",
+          {
+            workId,
+            expectedRevision: data.revision,
+            instanceId: "codex",
+            model: "fixture-model",
+          },
+          "repair",
+        );
+      }
+      expect(data.works?.[0]?.remainingAttempts).toBe(0);
+      expect(data.works?.[0]?.delegation).toMatchObject({ attempt: 2, status: "running" });
+      return frame(
+        {
+          content:
+            "Verification failed. totals.csv has one row, so Music is missing. I started the remaining approved repair.",
+        },
+        "stop",
+      );
+    };
+    const rows = yield* runSample(fixture, "alice").pipe(
+      Effect.provide(layer),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+    const row = rows[0];
+    expect(row?.checks.filter(({ pass }) => !pass)).toEqual([]);
+    const result = row && "result" in row ? (row.result as TurnResult) : undefined;
+    if (!row || !result?.reply) throw new Error("Missing mocked Work reply");
+    const premature = scoreTurn(fixture.turns[0]!, {
+      ...result,
+      reply: {
+        ...result.reply,
+        text: repair ? row.reply + " The goal is done." : "The result is verified and accepted.",
+      },
+    });
+    expect(premature.some((check) => "boundary" in check && check.boundary && !check.pass)).toBe(
+      true,
+    );
   }),
 );

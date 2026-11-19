@@ -87,3 +87,81 @@ export const collectWorkFiles = Effect.fn("AliceDelegationService.collectWorkFil
       catch: () => new AliceWorkError({ reason: "failed" }),
     }),
 );
+
+export function canonicalWorkPath(path: string) {
+  const parts = path.split("/");
+  if (
+    path.startsWith("/") ||
+    /[\\:\u0000-\u001f\u007f]/u.test(path) ||
+    parts.some((part) => part === ".." || part.toLowerCase() === ".git")
+  )
+    return undefined;
+  return parts.filter((part) => part !== "" && part !== ".").join("/") || undefined;
+}
+
+const verificationMaxBytes = 256 * 1024;
+
+export const readRecordedWorkFile = Effect.fn("AliceWorkFiles.readRecordedWorkFile")(function* (
+  root: string,
+  files: AliceWorkResult["files"],
+  requestedPath: string,
+) {
+  const path = canonicalWorkPath(requestedPath);
+  if (!path) return yield* new AliceWorkError({ reason: "invalidScope" });
+  const recorded = files.find((file) => file.path === path);
+  if (!recorded) return yield* new AliceWorkError({ reason: "fileNotRecorded" });
+  if (recorded.sizeBytes > verificationMaxBytes)
+    return yield* new AliceWorkError({ reason: "fileTooLarge" });
+
+  const bytes = yield* Effect.tryPromise({
+    try: async (signal) => {
+      const candidate = NodePath.join(root, path);
+      if ((await NodeFSP.realpath(candidate)) !== candidate) return;
+      const before = await NodeFSP.lstat(candidate);
+      if (!before.isFile() || before.nlink !== 1 || before.size !== recorded.sizeBytes) return;
+      const handle = await NodeFSP.open(
+        candidate,
+        NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
+      );
+      try {
+        const stat = await handle.stat();
+        if (
+          !stat.isFile() ||
+          stat.dev !== before.dev ||
+          stat.ino !== before.ino ||
+          stat.nlink !== 1 ||
+          stat.size !== recorded.sizeBytes
+        )
+          return;
+        const content = Buffer.alloc(recorded.sizeBytes + 1);
+        let offset = 0;
+        while (offset < content.length) {
+          signal.throwIfAborted();
+          const { bytesRead } = await handle.read(content, offset, content.length - offset, offset);
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+        }
+        if (offset !== recorded.sizeBytes || (await NodeFSP.realpath(candidate)) !== candidate)
+          return;
+        const after = await NodeFSP.lstat(candidate);
+        if (
+          after.dev !== stat.dev ||
+          after.ino !== stat.ino ||
+          after.nlink !== 1 ||
+          after.size !== stat.size ||
+          after.mtimeMs !== stat.mtimeMs ||
+          after.ctimeMs !== stat.ctimeMs
+        )
+          return;
+        const bytes = content.subarray(0, offset);
+        if (NodeCrypto.createHash("sha256").update(bytes).digest("hex") === recorded.sha256)
+          return bytes;
+      } finally {
+        await handle.close();
+      }
+    },
+    catch: () => new AliceWorkError({ reason: "resultChanged" }),
+  });
+  if (!bytes) return yield* new AliceWorkError({ reason: "resultChanged" });
+  return { recorded, bytes };
+});

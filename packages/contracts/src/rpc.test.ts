@@ -32,6 +32,23 @@ describe("WebSocket RPC contracts", () => {
     );
   });
 
+  it.each([WS_METHODS.aliceAcceptWork, WS_METHODS.aliceRejectWork])(
+    "binds %s to a specific result attempt and Work revision",
+    (method) => {
+      const request = WsRpcGroup.requests.get(method);
+      if (!request) throw new Error("Missing Work decision RPC");
+      const decode = Schema.decodeUnknownExit(request.payloadSchema);
+      const input = {
+        conversationId: "conversation",
+        workId: "1".repeat(32),
+        commandId: "decision",
+      };
+      expect(Exit.isFailure(decode({ ...input, expectedRevision: 3 }))).toBe(true);
+      expect(Exit.isFailure(decode({ ...input, attempt: 1 }))).toBe(true);
+      expect(Exit.isSuccess(decode({ ...input, attempt: 1, expectedRevision: 3 }))).toBe(true);
+    },
+  );
+
   it("only accepts asset and upload URLs on their own server routes", () => {
     const decodeAsset = Schema.decodeUnknownExit(AssetCreateUrlResult);
     const decodeUpload = Schema.decodeUnknownExit(AttachmentCreateUploadUrlResult);

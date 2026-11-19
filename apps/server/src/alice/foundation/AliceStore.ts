@@ -145,7 +145,16 @@ const workReceiptJson = Schema.fromJsonString(AliceDecideWorkResult);
 
 type CommitWork = (
   authorize: Effect.Effect<AliceOwner, AliceAccessDeniedError>,
-  operation: "proposeWork" | "approveWork" | "revokeWork" | "startWork" | "cancelWork",
+  operation:
+    | "proposeWork"
+    | "approveWork"
+    | "revokeWork"
+    | "startWork"
+    | "cancelWork"
+    | "verifyWork"
+    | "recordJudgement"
+    | "acceptWork"
+    | "rejectWork",
   commandId: CommandId,
   fingerprint: ReadonlyArray<unknown>,
   mutate: (

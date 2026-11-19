@@ -55,7 +55,64 @@ const goal = TrimmedNonEmptyString.check(
   Schema.makeFilter(isWellFormedUnicode),
 );
 const materialId = Schema.NonEmptyString.check(Schema.isMaxLength(128));
-const proposalFields = { title: AliceConversationTitle, goal, categories, budget };
+export const ALICE_WORK_MAX_CRITERIA = 6;
+export const ALICE_WORK_FILE_PREVIEW_BYTES = 8192;
+export const ALICE_WORK_MAX_EVIDENCE_LENGTH = 256;
+const ALICE_WORK_MAX_PATH_LENGTH = 240;
+export const ALICE_WORK_MAX_CRITERION_LENGTH = 240;
+export const ALICE_WORK_MAX_COLUMNS = 16;
+export const ALICE_WORK_MAX_COLUMN_LENGTH = 80;
+
+const boundedText = (max: number) =>
+  Schema.NonEmptyString.check(Schema.isMaxLength(max), Schema.makeFilter(isWellFormedUnicode));
+const AliceWorkRelativePath = boundedText(ALICE_WORK_MAX_PATH_LENGTH);
+const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+const rowCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const columns = Schema.Array(boundedText(ALICE_WORK_MAX_COLUMN_LENGTH)).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(ALICE_WORK_MAX_COLUMNS),
+  Schema.makeFilter((values) => new Set(values).size === values.length),
+);
+const path = AliceWorkRelativePath;
+const machineCheck = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("fileExists"), path }),
+  Schema.Struct({ kind: Schema.Literal("csvColumns"), path, columns }),
+  Schema.Struct({
+    kind: Schema.Literal("csvRowCount"),
+    path,
+    min: Schema.optionalKey(rowCount),
+    max: Schema.optionalKey(rowCount),
+  }).check(
+    Schema.makeFilter(
+      ({ min, max }) =>
+        (min !== undefined || max !== undefined) && (max === undefined || (min ?? 0) <= max),
+    ),
+  ),
+  Schema.Struct({
+    kind: Schema.Literal("textContains"),
+    path,
+    text: boundedText(ALICE_WORK_MAX_EVIDENCE_LENGTH),
+  }),
+  Schema.Struct({ kind: Schema.Literal("jsonParses"), path }),
+]);
+const acceptance = Schema.Array(
+  Schema.Struct({
+    description: TrimmedNonEmptyString.check(
+      Schema.isMaxLength(ALICE_WORK_MAX_CRITERION_LENGTH),
+      Schema.makeFilter(isWellFormedUnicode),
+    ),
+    check: Schema.optionalKey(machineCheck),
+  }),
+).check(Schema.isMinLength(1), Schema.isMaxLength(ALICE_WORK_MAX_CRITERIA));
+export type AliceWorkAcceptance = typeof acceptance.Type;
+
+const proposalFields = {
+  title: AliceConversationTitle,
+  goal,
+  categories,
+  budget,
+  acceptance: Schema.optionalKey(acceptance),
+};
 
 export const AliceWorkProposal = Schema.Struct({
   ...proposalFields,
@@ -92,6 +149,7 @@ export const AliceWorkParameters = Schema.Struct({
   title: AliceConversationTitle,
   goal,
   inputs: Schema.Array(input).check(Schema.isMaxLength(ALICE_WORK_MAX_INPUTS)),
+  acceptance: proposalFields.acceptance,
 });
 export type AliceWorkParameters = typeof AliceWorkParameters.Type;
 
@@ -116,15 +174,72 @@ export const AliceWorkEvent = Schema.Struct({
 });
 export type AliceWorkEvent = typeof AliceWorkEvent.Type;
 
+export const AliceWorkEvidence = Schema.Struct({
+  path,
+  sha256,
+  sizeBytes: rowCount,
+  columns: Schema.optionalKey(
+    Schema.Array(Schema.String).check(Schema.isMaxLength(ALICE_WORK_MAX_COLUMNS)),
+  ),
+  rowCount: Schema.optionalKey(rowCount),
+  quote: Schema.optionalKey(boundedText(ALICE_WORK_MAX_EVIDENCE_LENGTH)),
+});
+export type AliceWorkEvidence = typeof AliceWorkEvidence.Type;
+
+const criterionReason = Schema.Literals([
+  "fileNotRecorded",
+  "resultChanged",
+  "fileTooLarge",
+  "invalidText",
+  "invalidCsv",
+  "invalidJson",
+  "checkMismatch",
+]);
+const criterionIdentity = { criterion: rowCount, description: Schema.String };
+export const AliceWorkCriterionOutcome = Schema.Union([
+  Schema.Struct({ ...criterionIdentity, status: Schema.Literal("needsJudgement") }),
+  Schema.Struct({
+    ...criterionIdentity,
+    status: Schema.Literal("pass"),
+    evidence: AliceWorkEvidence,
+  }),
+  Schema.Struct({
+    ...criterionIdentity,
+    status: Schema.Literal("fail"),
+    path,
+    reason: Schema.optionalKey(criterionReason),
+    evidence: Schema.optionalKey(AliceWorkEvidence),
+  }),
+]);
+export type AliceWorkCriterionOutcome = typeof AliceWorkCriterionOutcome.Type;
+
+const resultState = Schema.Literals([
+  "executed",
+  "verified",
+  "verificationFailed",
+  "userAccepted",
+  "userRejected",
+]);
+export const AliceWorkVerificationRecord = Schema.Struct({
+  status: resultState,
+  criteria: Schema.Array(AliceWorkCriterionOutcome).check(
+    Schema.isMaxLength(ALICE_WORK_MAX_CRITERIA),
+  ),
+  at: IsoDateTime,
+});
+export type AliceWorkVerificationRecord = typeof AliceWorkVerificationRecord.Type;
+
 export const AliceWorkResult = Schema.Struct({
-  status: Schema.Literal("awaitingVerification"),
-  files: Schema.Array(
+  status: Schema.Union([resultState, Schema.Literal("awaitingVerification")]),
+  verification: Schema.optionalKey(
     Schema.Struct({
-      path: Schema.String,
-      sizeBytes: Schema.Int,
-      sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+      ...AliceWorkVerificationRecord.fields,
+      experience: AliceExperienceRef,
     }),
-  ).check(Schema.isMaxLength(64)),
+  ),
+  files: Schema.Array(Schema.Struct({ path: Schema.String, sizeBytes: rowCount, sha256 })).check(
+    Schema.isMaxLength(64),
+  ),
   filesTruncated: Schema.Boolean,
   finalMessage: Schema.String,
   checkpoint: Schema.NullOr(
@@ -216,11 +331,36 @@ export const AliceStartWorkInput = Schema.Struct({
 });
 export type AliceStartWorkInput = typeof AliceStartWorkInput.Type;
 
-export const AliceCancelWorkInput = Schema.Struct({
+export const AliceWorkAttemptInput = Schema.Struct({
   ...AliceDecideWorkInput.fields,
   attempt: AliceWorkDelegation.fields.attempt,
 });
-export type AliceCancelWorkInput = typeof AliceCancelWorkInput.Type;
+export type AliceWorkAttemptInput = typeof AliceWorkAttemptInput.Type;
+export const AliceCancelWorkInput = AliceWorkAttemptInput;
+export type AliceCancelWorkInput = AliceWorkAttemptInput;
+
+export const AliceWorkResultTarget = Schema.Struct({
+  workId: AliceWorkId,
+  expectedRevision: AliceRevision,
+  attempt: AliceWorkDelegation.fields.attempt,
+});
+export type AliceWorkResultTarget = typeof AliceWorkResultTarget.Type;
+export const AliceReadWorkFile = Schema.Struct({ ...AliceWorkResultTarget.fields, path });
+export type AliceReadWorkFile = typeof AliceReadWorkFile.Type;
+export interface AliceReadWorkFileResult {
+  readonly path: string;
+  readonly sha256: string;
+  readonly text: string;
+  readonly truncated: boolean;
+}
+export const AliceRecordWorkJudgement = Schema.Struct({
+  ...AliceReadWorkFile.fields,
+  criterion: rowCount.check(Schema.isLessThan(ALICE_WORK_MAX_CRITERIA)),
+  outcome: Schema.Literals(["pass", "fail"]),
+  sha256,
+  quote: boundedText(ALICE_WORK_MAX_EVIDENCE_LENGTH),
+});
+export type AliceRecordWorkJudgement = typeof AliceRecordWorkJudgement.Type;
 
 export const AliceDecideWorkResult = Schema.Struct({ work: AliceWork, receipt: AliceReceipt });
 export type AliceDecideWorkResult = typeof AliceDecideWorkResult.Type;
@@ -243,6 +383,9 @@ export class AliceWorkError extends Schema.TaggedError<AliceWorkError>()("AliceW
     "unsupportedClaude",
     "alreadyRunning",
     "notRunning",
+    "invalidResultState",
+    "invalidEvidence",
+    ...criterionReason.literals,
     "failed",
   ]),
 }) {

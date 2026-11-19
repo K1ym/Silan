@@ -6,9 +6,22 @@ export function workApprovalState(
 ) {
   const approval = expired ? "expired" : work.status;
   const execution = work.delegation?.status;
+  const result = work.delegation?.result;
+  const resultLabel = result?.status === "awaitingVerification" ? "executed" : result?.status;
+  const reviewable =
+    (approval === "approved" || approval === "expired") &&
+    (resultLabel === "verified" || resultLabel === "verificationFailed");
+  const resultChanged = result?.verification?.criteria.some(
+    (criterion) => criterion.status === "fail" && criterion.reason === "resultChanged",
+  );
   return {
     approval,
-    label: approval === "revoked" || approval === "expired" ? approval : (execution ?? approval),
+    label:
+      approval === "revoked"
+        ? approval
+        : (resultLabel ?? (approval === "expired" ? approval : (execution ?? approval))),
+    canAccept: reviewable && !resultChanged,
+    canReject: reviewable,
     running: execution === "starting" || execution === "running" || execution === "clarification",
   };
 }

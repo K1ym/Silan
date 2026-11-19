@@ -49,7 +49,15 @@ import {
   type AliceNoteReadError,
 } from "@t3tools/contracts/alice/notes";
 import {
+  ALICE_WORK_FILE_PREVIEW_BYTES,
   ALICE_WORK_MAX_BUDGET,
+  ALICE_WORK_MAX_CRITERIA,
+  ALICE_WORK_MAX_CRITERION_LENGTH,
+  ALICE_WORK_MAX_EVIDENCE_LENGTH,
+  AliceReadWorkFile,
+  type AliceReadWorkFileResult,
+  AliceRecordWorkJudgement,
+  AliceWorkResultTarget,
   ALICE_WORK_MAX_GOAL_LENGTH,
   ALICE_WORK_MAX_INPUTS,
   ALICE_WORK_MAX_MINUTES,
@@ -104,6 +112,14 @@ const cursorProperties = {
 };
 const noteBlockKinds = AliceCreateNoteBlockInput.fields.kind.schema.literals;
 
+const workPathProperty = { type: "string" };
+const workResultProperties = {
+  workId: idProperty,
+  expectedRevision: revisionProperty,
+  attempt: revisionProperty,
+};
+const workResultRequired = ["workId", "expectedRevision", "attempt"];
+const workEvidenceProperty = { type: "string", maxLength: ALICE_WORK_MAX_EVIDENCE_LENGTH };
 export const ALICE_TOOLS = [
   {
     name: "inspectMaterial",
@@ -160,7 +176,7 @@ export const ALICE_TOOLS = [
   {
     name: "proposeWork",
     description:
-      "When the user wants to delegate a concrete task, propose Work for their approval. The user will see its goal, read/write scope, attempt budget, and expiry. Use only material IDs explicitly attached or referenced by the user for this turn. Set includePinnedNote only to include the Notes selection the user attached. Include matterId when the user delegates work for a specific active matter. This creates a proposal; it cannot approve or start work.",
+      "Propose delegated Work for user approval. Include acceptance criteria and read/write scope for file results. Use only material IDs the user attached or referenced this turn. Set includePinnedNote for their attached Notes selection and matterId for the active matter they named.",
     parameters: {
       type: "object",
       properties: {
@@ -175,6 +191,40 @@ export const ALICE_TOOLS = [
         },
         budget: { type: "integer", minimum: 1, maximum: ALICE_WORK_MAX_BUDGET },
         expiresInMinutes: { type: "integer", minimum: 1, maximum: ALICE_WORK_MAX_MINUTES },
+        acceptance: {
+          type: "array",
+          minItems: 1,
+          maxItems: ALICE_WORK_MAX_CRITERIA,
+          items: {
+            type: "object",
+            properties: {
+              description: {
+                type: "string",
+                minLength: 1,
+                maxLength: ALICE_WORK_MAX_CRITERION_LENGTH,
+              },
+              check: {
+                type: "object",
+                properties: {
+                  kind: {
+                    enum: ["fileExists", "csvColumns", "csvRowCount", "textContains", "jsonParses"],
+                  },
+                  path: workPathProperty,
+                  columns: { type: "array", items: { type: "string" } },
+                  min: { type: "integer", minimum: 0 },
+                  max: { type: "integer", minimum: 0 },
+                  text: workEvidenceProperty,
+                },
+                required: ["kind", "path"],
+                additionalProperties: false,
+                description:
+                  "Relative to the attempt workspace. Use columns, min or max, or text for the corresponding check.",
+              },
+            },
+            required: ["description"],
+            additionalProperties: false,
+          },
+        },
         includePinnedNote: { type: "boolean" },
         matterId: { type: "string" },
         materialIds: {
@@ -184,14 +234,14 @@ export const ALICE_TOOLS = [
           uniqueItems: true,
         },
       },
-      required: ["title", "goal", "categories", "budget", "expiresInMinutes"],
+      required: ["title", "goal", "categories", "budget", "expiresInMinutes", "acceptance"],
       additionalProperties: false,
     },
   },
   {
     name: "startWork",
     description:
-      "Start approved Work with the selected Codex instance and model. Use the current Work revision from checkWork.",
+      "Start approved Work with the selected Codex instance and model. Repair verificationFailed within the remaining budget.",
     parameters: {
       type: "object",
       properties: {
@@ -206,8 +256,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "checkWork",
-    description:
-      "Read the Work status, latest events and result files. Omit workId for recent Work in this conversation. Relay clarification questions to the user.",
+    description: "Read Work status, events and evidence. Omit workId for recent Work.",
     parameters: {
       type: "object",
       properties: { workId: { type: "string" } },
@@ -216,8 +265,7 @@ export const ALICE_TOOLS = [
   },
   {
     name: "cancelWork",
-    description:
-      "Cancel active Work when the user asks to stop it. Use the revision and attempt from checkWork.",
+    description: "Cancel an active attempt when the user asks.",
     parameters: {
       type: "object",
       properties: {
@@ -226,6 +274,45 @@ export const ALICE_TOOLS = [
         attempt: { type: "integer", minimum: 1 },
       },
       required: ["workId", "expectedRevision", "attempt"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "verifyWork",
+    description:
+      "Run approved machine checks on the executed attempt. Report failed checks with evidence.",
+    parameters: {
+      type: "object",
+      properties: workResultProperties,
+      required: workResultRequired,
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "readWorkFile",
+    description: `Read up to ${ALICE_WORK_FILE_PREVIEW_BYTES} UTF-8 bytes from a recorded result file.`,
+    parameters: {
+      type: "object",
+      properties: { ...workResultProperties, path: workPathProperty },
+      required: [...workResultRequired, "path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "recordJudgement",
+    description:
+      "Judge a needsJudgement criterion by zero-based index using an exact quote, path and hash from readWorkFile.",
+    parameters: {
+      type: "object",
+      properties: {
+        ...workResultProperties,
+        path: workPathProperty,
+        criterion: { type: "integer", minimum: 0, maximum: ALICE_WORK_MAX_CRITERIA - 1 },
+        outcome: { enum: ["pass", "fail"] },
+        sha256: idProperty,
+        quote: workEvidenceProperty,
+      },
+      required: [...workResultRequired, "path", "criterion", "outcome", "sha256", "quote"],
       additionalProperties: false,
     },
   },
@@ -444,6 +531,52 @@ const decodeWorkCheck = Schema.decodeUnknownResult(
   Schema.Struct({ workId: Schema.optionalKey(AliceWorkId) }),
   { onExcessProperty: "error" },
 );
+const decodeVerifyWork = Schema.decodeUnknownResult(AliceWorkResultTarget, noteArgs);
+const decodeReadWorkFile = Schema.decodeUnknownResult(AliceReadWorkFile, noteArgs);
+const decodeJudgement = Schema.decodeUnknownResult(AliceRecordWorkJudgement, noteArgs);
+
+function workToolView(
+  { id, status, title, revision, delegation, acceptance, budget }: AliceWork,
+  summary = false,
+) {
+  const result = delegation?.result;
+  return {
+    workId: id,
+    status,
+    title,
+    revision,
+    remainingAttempts: Math.max(0, budget - (delegation?.attempt ?? 0)),
+    ...(!summary && acceptance ? { acceptance } : {}),
+    ...(delegation
+      ? {
+          delegation: {
+            status: delegation.status,
+            attempt: delegation.attempt,
+            instanceId: delegation.instanceId,
+            model: delegation.actualModel ?? delegation.model,
+            ...(delegation.runId ? { threadId: delegation.threadId } : {}),
+            ...(!summary ? { events: delegation.events.slice(-4) } : {}),
+            ...(result
+              ? {
+                  result: {
+                    status: result.status === "awaitingVerification" ? "executed" : result.status,
+                    ...(!summary
+                      ? {
+                          files: result.files,
+                          filesTruncated: result.filesTruncated,
+                          finalMessage: result.finalMessage.slice(0, 1_000),
+                          ...(result.verification ? { verification: result.verification } : {}),
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 const decodeWorkingRule = Schema.decodeUnknownResult(AliceWorkingRuleProposal, {
   onExcessProperty: "error",
 });
@@ -592,6 +725,15 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     readonly cancelWork: (
       input: typeof WorkCancelArguments.Type,
     ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly verifyWork: (
+      input: AliceWorkResultTarget,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
+    readonly readWorkFile: (
+      input: AliceReadWorkFile,
+    ) => Effect.Effect<AliceReadWorkFileResult, AliceWorkRpcError>;
+    readonly recordJudgement: (
+      input: AliceRecordWorkJudgement,
+    ) => Effect.Effect<AliceDecideWorkResult, AliceWorkRpcError>;
     readonly userEvidence: { readonly id: AliceMessageId; readonly text: string };
     readonly listUnderstanding: (before: number | undefined) => Effect.Effect<
       {
@@ -638,7 +780,8 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
   });
   if (call.toolName === "proposeWork") {
     const input = decodeWorkProposal(call.arguments);
-    if (Result.isFailure(input)) return respond({ error: "invalidArguments" });
+    if (Result.isFailure(input) || !input.success.acceptance)
+      return respond({ error: "invalidArguments" });
     const result = yield* Effect.result(actions.proposeWork(input.success));
     if (Result.isFailure(result)) {
       const error = result.failure;
@@ -674,36 +817,31 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       }
       return respond({ error: error._tag === "AliceWorkError" ? error.reason : error._tag });
     }
-    return respond({
-      works: result.success.map(({ id, status, title, revision, delegation }) => ({
-        workId: id,
-        status,
-        title,
-        revision,
-        ...(delegation
-          ? {
-              delegation: {
-                status: delegation.status,
-                attempt: delegation.attempt,
-                instanceId: delegation.instanceId,
-                model: delegation.actualModel ?? delegation.model,
-                threadId: delegation.runId ? delegation.threadId : undefined,
-                events: delegation.events.slice(-4),
-                ...(delegation.result
-                  ? {
-                      result: {
-                        status: delegation.result.status,
-                        files: delegation.result.files,
-                        filesTruncated: delegation.result.filesTruncated,
-                        finalMessage: delegation.result.finalMessage.slice(0, 1_000),
-                      },
-                    }
-                  : {}),
-              },
-            }
-          : {}),
-      })),
-    });
+    const summary = call.toolName === "checkWork" && call.arguments.workId === undefined;
+    return respond({ works: result.success.map((work) => workToolView(work, summary)) });
+  }
+  if (call.toolName === "verifyWork" || call.toolName === "recordJudgement") {
+    const operation =
+      call.toolName === "verifyWork"
+        ? Result.map(decodeVerifyWork(call.arguments), actions.verifyWork)
+        : Result.map(decodeJudgement(call.arguments), actions.recordJudgement);
+    if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(operation.success);
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      return respond({ error: error._tag === "AliceWorkError" ? error.reason : error._tag });
+    }
+    return respond(workToolView(result.success.work));
+  }
+  if (call.toolName === "readWorkFile") {
+    const input = decodeReadWorkFile(call.arguments);
+    if (Result.isFailure(input)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.readWorkFile(input.success));
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      return respond({ error: error._tag === "AliceWorkError" ? error.reason : error._tag });
+    }
+    return respond({ ...result.success });
   }
   if (call.toolName === "findNotes" || call.toolName === "readNote") {
     const operation: Result.Result<

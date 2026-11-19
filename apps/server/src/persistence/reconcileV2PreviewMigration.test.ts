@@ -92,6 +92,7 @@ describe("V2 preview upgrade", () => {
         [110, "AliceInferencePolicy"],
         [111, "AliceWork"],
         [112, "AliceDelegation"],
+        [113, "AliceWorkVerification"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -227,6 +228,7 @@ describe("V2 preview upgrade", () => {
         [110, "AliceInferencePolicy"],
         [111, "AliceWork"],
         [112, "AliceDelegation"],
+        [113, "AliceWorkVerification"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -313,6 +315,7 @@ it.effect(
         [110, "AliceInferencePolicy"],
         [111, "AliceWork"],
         [112, "AliceDelegation"],
+        [113, "AliceWorkVerification"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT matter_id, adopted, revision, status FROM alice_matters ORDER BY position`,

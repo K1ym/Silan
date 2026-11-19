@@ -313,6 +313,18 @@ export function createAliceOperations<R, E>(
     execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceCancelWork, input),
   });
 
+  const acceptWork = createEnvironmentRpcCommand(runtime, {
+    label: "alice-accept-work",
+    tag: WS_METHODS.aliceAcceptWork,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceAcceptWork, input),
+  });
+
+  const rejectWork = createEnvironmentRpcCommand(runtime, {
+    label: "alice-reject-work",
+    tag: WS_METHODS.aliceRejectWork,
+    execute: (input, _registry, id) => requestAlice(id, WS_METHODS.aliceRejectWork, input),
+  });
+
   const mutateMatter = createEnvironmentRpcCommand(runtime, {
     label: "alice-mutate-matter",
     tag: WS_METHODS.aliceMutateMatter,
@@ -741,6 +753,8 @@ export function createAliceOperations<R, E>(
     revokeWork,
     startWork,
     cancelWork,
+    acceptWork,
+    rejectWork,
     mattersCapability,
     mattersAtom: (id: EnvironmentId, before: number | null) =>
       mattersFamily(JSON.stringify([id, before])),

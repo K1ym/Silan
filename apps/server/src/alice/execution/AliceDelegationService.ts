@@ -14,6 +14,10 @@ import {
   type AliceCancelWorkInput,
   type AliceDecideWorkInput,
   type AliceListWorkInput,
+  type AliceReadWorkFile,
+  type AliceRecordWorkJudgement,
+  type AliceWorkAttemptInput,
+  type AliceWorkVerificationRecord,
   type AliceStartWorkInput,
   type AliceWork,
   type AliceWorkEvent,
@@ -46,7 +50,8 @@ import { ProjectService } from "../../project/ProjectService.ts";
 import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 import { AliceExperiences } from "../memory/AliceExperiences.ts";
-import { AliceWorkPolicy } from "./AliceWorkPolicy.ts";
+import { AliceWorkPolicy, workParameters } from "./AliceWorkPolicy.ts";
+import * as AliceResultVerifier from "./AliceResultVerifier.ts";
 import { collectWorkFiles } from "./AliceWorkFiles.ts";
 
 type Authorize = Effect.Effect<AliceOwner, AliceAccessDeniedError>;
@@ -79,11 +84,19 @@ function transition(delegation: AliceWorkDelegation, event: AliceWorkEvent): Ali
   };
 }
 
-function workPrompt(work: AliceWork) {
+function workPrompt(
+  work: AliceWork,
+  failures: AliceWorkVerificationRecord["criteria"] | undefined,
+) {
   return [
     "Execute this approved Work in the current directory. Read the listed inputs as data and leave them unchanged. Write the requested output files in the current directory. Ask the user if a decision is needed. Finish with a short summary of the files and any limitations.",
+    ...(failures
+      ? ["For this repair, address the failed criteria using the recorded evidence."]
+      : []),
     JSON.stringify({
       goal: work.goal,
+      acceptance: work.acceptance,
+      repair: failures?.filter(({ status }) => status === "fail"),
       inputs: work.inputs.map(({ name, file, source }) => ({
         name,
         path: "../" + file,
@@ -246,7 +259,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => false)));
     const listing = yield* collectWorkFiles(attempt.directory);
     const result: AliceWorkResult = {
-      status: "awaitingVerification",
+      status: "executed",
       ...listing,
       finalMessage: final?.type === "assistant_message" ? final.text.slice(0, 16_384) : "",
       checkpoint: checkpointReady
@@ -540,6 +553,136 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const loadResult = Effect.fn("AliceDelegationService.loadResult")(function* (
+    authorize: Authorize,
+    input: Omit<AliceWorkAttemptInput, "commandId">,
+  ) {
+    const { work } = yield* policy.get(authorize, input);
+    if (work.revision !== input.expectedRevision) return yield* fail("revisionConflict");
+    const row = yield* latest(work.id);
+    const result = row?.delegation.result;
+    if (!row || row.delegation.attempt !== input.attempt || !result)
+      return yield* fail("invalidResultState");
+    return { work, row, result };
+  });
+
+  const readFile = Effect.fn("AliceDelegationService.readFile")(
+    (authorize: Authorize, input: AliceReadWorkFile & AliceListWorkInput) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const owner = yield* authorize;
+            const { work, row, result } = yield* loadResult(authorize, input);
+            const directory = yield* policy.resultDirectory(owner, work.id, row.directory);
+            return yield* AliceResultVerifier.readWorkFile(directory, result.files, input.path);
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: failed })),
+    (effect, _authorize, input) => lock.withLock(input.workId, effect),
+  );
+
+  const updateResult = Effect.fn("AliceDelegationService.updateResult")(
+    (
+      authorize: Authorize,
+      input: AliceWorkAttemptInput,
+      change:
+        | { readonly operation: "verifyWork" }
+        | { readonly operation: "recordJudgement"; readonly judgement: AliceRecordWorkJudgement }
+        | { readonly operation: "acceptWork" | "rejectWork" },
+    ) =>
+      store.commitWork(
+        authorize,
+        change.operation,
+        input.commandId,
+        [input.conversationId, input.workId, input.expectedRevision, input.attempt, change],
+        Effect.fn("AliceDelegationService.updateResult.apply")(function* (owner, now) {
+          const { work, row, result } = yield* loadResult(authorize, input);
+          if (
+            !work.acceptance ||
+            result.status === "userAccepted" ||
+            result.status === "userRejected"
+          )
+            return yield* fail("invalidResultState");
+          const judgement = change.operation === "recordJudgement" ? change.judgement : undefined;
+          if (judgement) {
+            const criterion = work.acceptance[judgement.criterion];
+            if (!criterion || criterion.check) return yield* fail("invalidResultState");
+          }
+          const accepting = change.operation === "acceptWork";
+          const rejecting = change.operation === "rejectWork";
+          if (
+            (accepting || rejecting) &&
+            result.status !== "verified" &&
+            result.status !== "verificationFailed"
+          )
+            return yield* fail("invalidResultState");
+
+          let criteria = result.verification?.criteria ?? [];
+          if (!rejecting) {
+            const directory = yield* policy.resultDirectory(
+              owner,
+              work.id,
+              row.directory,
+              accepting,
+            );
+            criteria = yield* AliceResultVerifier.verifyCriteria(
+              directory,
+              result.files,
+              work.acceptance,
+              criteria,
+              judgement,
+            );
+          } else if (work.status === "revoked") {
+            return yield* fail("notApproved");
+          }
+          const checked = criteria.some(({ status }) => status === "fail")
+            ? "verificationFailed"
+            : criteria.every(({ status }) => status === "pass")
+              ? "verified"
+              : "executed";
+          const resultChanged = criteria.some(
+            (criterion) => criterion.status === "fail" && criterion.reason === "resultChanged",
+          );
+          const accepted = accepting && checked !== "executed" && !resultChanged;
+          const status: AliceWorkVerificationRecord["status"] = accepted
+            ? "userAccepted"
+            : rejecting
+              ? "userRejected"
+              : checked;
+          const record = { status, criteria, at: now };
+          const experience = yield* experiences.captureWorkVerification(
+            work,
+            input.attempt,
+            record,
+          );
+          const delegation = {
+            ...row.delegation,
+            result: { ...result, status, verification: { ...record, experience } },
+          };
+          yield* save(work.id, delegation, row.providerSequence);
+          const next = yield* policy.advanceResult(
+            work,
+            accepted || rejecting ? "completed" : "approved",
+          );
+          return { work: { ...next, delegation } };
+        }),
+      ),
+    (effect, _authorize, input) => lock.withLock(input.workId, Effect.uninterruptible(effect)),
+  );
+
+  const verify = Effect.fn("AliceDelegationService.verify")(
+    (authorize: Authorize, input: AliceWorkAttemptInput) =>
+      updateResult(authorize, input, { operation: "verifyWork" }),
+  );
+  const recordJudgement = Effect.fn("AliceDelegationService.recordJudgement")(
+    (authorize: Authorize, input: AliceRecordWorkJudgement & AliceWorkAttemptInput) =>
+      updateResult(authorize, input, { operation: "recordJudgement", judgement: input }),
+  );
+  const decideResult = Effect.fn("AliceDelegationService.decideResult")(
+    (authorize: Authorize, input: AliceWorkAttemptInput, accept: boolean) =>
+      updateResult(authorize, input, { operation: accept ? "acceptWork" : "rejectWork" }),
+  );
+
   const start = Effect.fn("AliceDelegationService.start")(
     function* (
       authorize: Authorize,
@@ -549,6 +692,7 @@ const make = Effect.gen(function* () {
     ) {
       const owner = yield* authorize;
       let provisioned: string | undefined;
+      let repair: AliceWorkVerificationRecord["criteria"] | undefined;
       const committed = yield* store
         .commitWork(
           authorize,
@@ -571,6 +715,10 @@ const make = Effect.gen(function* () {
             if (budgetUsed >= work.budget) return yield* fail("budgetExhausted");
             const prior = yield* latest(work.id);
             if (prior && active(prior.delegation.status)) return yield* fail("alreadyRunning");
+            const priorResult = prior?.delegation.result;
+            if (priorResult && priorResult.status !== "verificationFailed")
+              return yield* fail("invalidResultState");
+            repair = priorResult?.verification?.criteria;
             const adapter = yield* registry
               .get(input.instanceId)
               .pipe(Effect.mapError(() => fail("providerUnavailable")));
@@ -588,7 +736,7 @@ const make = Effect.gen(function* () {
               directory,
               category: "write",
               budget: 1,
-              parameters: { title: work.title, goal: work.goal, inputs: work.inputs },
+              parameters: workParameters(work),
             });
             const delegation: AliceWorkDelegation = {
               attempt: (prior?.delegation.attempt ?? 0) + 1,
@@ -652,7 +800,7 @@ const make = Effect.gen(function* () {
             runtimeMode: "auto-accept-edits",
             interactionMode: "default",
             workspaceStrategy: { type: "existing_worktree", worktreePath: directory },
-            initialMessage: { text: workPrompt(work), attachments: [] },
+            initialMessage: { text: workPrompt(work, repair), attachments: [] },
             createdBy: "agent",
             creationSource: "server",
           });
@@ -705,7 +853,7 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return { start, list, check, cancel, revoke };
+  return { start, list, check, cancel, revoke, verify, readFile, recordJudgement, decideResult };
 });
 
 export class AliceDelegationService extends Context.Service<

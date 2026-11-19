@@ -11,6 +11,7 @@ import type {
   AliceModelToolCall,
   AliceRunFailure,
 } from "@t3tools/contracts/alice/protocol";
+import { AliceWorkError } from "@t3tools/contracts/alice/work";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Clock from "effect/Clock";
@@ -248,6 +249,7 @@ const make = Effect.gen(function* () {
     let toolCalls = 0;
     let resultBytes = 0;
     const namedNotes = new Set<AliceWorkObjectId>();
+    const workFileReads = new Set<string>();
     const exchange: AliceModelMessage[] = [];
 
     for (let iteration = 0; iteration < MAX_MODEL_ROUNDS; iteration += 1) {
@@ -401,6 +403,20 @@ const make = Effect.gen(function* () {
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),
           cancelWork: (input) => service.cancelRunWork(job, run, commandId, input),
+          verifyWork: (input) => service.verifyRunWork(job, run, commandId, input),
+          readWorkFile: (input) =>
+            service.readRunWorkFile(job, run, input).pipe(
+              Effect.tap(({ path, sha256 }) =>
+                Effect.sync(() => {
+                  workFileReads.add(`${input.workId}:${input.attempt}:${sha256}:${path}`);
+                }),
+              ),
+            ),
+          recordJudgement: (input) =>
+            workFileReads.has(`${input.workId}:${input.attempt}:${input.sha256}:${input.path}`)
+              ? service.recordRunWorkJudgement(job, run, commandId, input)
+              : Effect.fail(new AliceWorkError({ reason: "invalidEvidence" })),
+
           userEvidence: { id: run.inputMessageId, text: contextBasis.input },
           notes: {
             findNotes: (input) =>

@@ -48,6 +48,8 @@ export function WorkApprovals({
   ));
 }
 
+type WorkAction = "approve" | "revoke" | "cancel" | "accept" | "reject";
+
 function WorkApproval({
   environmentId,
   work,
@@ -60,15 +62,19 @@ function WorkApproval({
   const gt = useGT();
   const canApprove = useAtomValue(alice.approveWork.permissionAtom(environmentId));
   const canRevoke = useAtomValue(alice.revokeWork.permissionAtom(environmentId));
+  const canAcceptResult = useAtomValue(alice.acceptWork.permissionAtom(environmentId));
+  const canRejectResult = useAtomValue(alice.rejectWork.permissionAtom(environmentId));
   const canCancel = useAtomValue(alice.cancelWork.permissionAtom(environmentId));
   const approve = useAtomCommand(alice.approveWork, { reportFailure: false });
   const revoke = useAtomCommand(alice.revokeWork, { reportFailure: false });
   const cancel = useAtomCommand(alice.cancelWork, { reportFailure: false });
+  const accept = useAtomCommand(alice.acceptWork, { reportFailure: false });
+  const reject = useAtomCommand(alice.rejectWork, { reportFailure: false });
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState(false);
   const lastCommand = useRef<{
     revision: number;
-    action: "approve" | "revoke" | "cancel";
+    action: WorkAction;
     attempt?: number;
     id: CommandId;
   } | null>(null);
@@ -76,7 +82,20 @@ function WorkApproval({
   const expiresAt = Date.parse(work.expiresAt);
   const expired = useDeadlinePassed(active ? expiresAt : null);
   const delegation = work.delegation;
-  const { approval: status, label: current, running } = workApprovalState(work, expired);
+  const {
+    approval: status,
+    label: current,
+    running,
+    canAccept,
+    canReject,
+  } = workApprovalState(work, expired);
+  const available = {
+    approve: status === "proposed" && canApprove,
+    revoke: (status === "proposed" || status === "approved") && canRevoke,
+    cancel: running && canCancel,
+    accept: canAccept && canAcceptResult,
+    reject: canReject && canRejectResult,
+  };
   const label = {
     proposed: gt("Approval needed"),
     approved: gt("Approved"),
@@ -89,20 +108,20 @@ function WorkApproval({
     failed: gt("Work failed"),
     cancelled: gt("Work cancelled"),
     executed: gt("Executed, awaiting verification"),
+    verified: gt("Verified, awaiting acceptance"),
+    verificationFailed: gt("Verification failed"),
+    userAccepted: gt("Accepted"),
+    userRejected: gt("Rejected"),
   }[current];
   const scope = work.categories
     .map((category) => (category === "read" ? gt("Read files") : gt("Write files")))
     .join(" · ");
 
-  async function decide(action: "approve" | "revoke" | "cancel") {
-    if (
-      pending ||
-      (action !== "cancel" && expired) ||
-      !{ approve: canApprove, revoke: canRevoke, cancel: canCancel }[action]
-    )
-      return;
-    const attempt = action === "cancel" ? delegation?.attempt : undefined;
-    if (action === "cancel" && attempt === undefined) return;
+  async function decide(action: WorkAction) {
+    if (pending || !available[action]) return;
+    const attemptAction = action === "cancel" || action === "accept" || action === "reject";
+    const attempt = attemptAction ? delegation?.attempt : undefined;
+    if (attemptAction && attempt === undefined) return;
     if (
       lastCommand.current?.revision !== work.revision ||
       lastCommand.current.action !== action ||
@@ -124,9 +143,9 @@ function WorkApproval({
       commandId: lastCommand.current.id,
     };
     const result =
-      attempt === undefined
-        ? await (action === "approve" ? approve : revoke)({ environmentId, input })
-        : await cancel({ environmentId, input: { ...input, attempt } });
+      attemptAction && attempt !== undefined
+        ? await { cancel, accept, reject }[action]({ environmentId, input: { ...input, attempt } })
+        : await (action === "approve" ? approve : revoke)({ environmentId, input });
     setFailure(result._tag === "Failure");
     refresh();
     setPending(false);
@@ -173,6 +192,7 @@ function WorkApproval({
           </>
         ) : null}
       </dl>
+      <WorkCriteria work={work} />
       {delegation ? (
         <WorkExecution environmentId={environmentId} delegation={delegation} running={running} />
       ) : null}
@@ -181,16 +201,14 @@ function WorkApproval({
           <T>Could not update work.</T>
         </p>
       ) : null}
-      {(status === "proposed" && (canApprove || canRevoke)) ||
-      (status === "approved" && canRevoke) ||
-      (running && canCancel) ? (
+      {Object.values(available).some(Boolean) ? (
         <div className="flex gap-2">
-          {status === "proposed" && canApprove ? (
+          {available.approve ? (
             <Button size="sm" disabled={pending} onClick={() => void decide("approve")}>
               <T>Approve</T>
             </Button>
           ) : null}
-          {canRevoke && (status === "proposed" || status === "approved") ? (
+          {available.revoke ? (
             <Button
               size="sm"
               variant="outline"
@@ -200,7 +218,7 @@ function WorkApproval({
               {status === "proposed" ? <T>Deny</T> : <T>Revoke</T>}
             </Button>
           ) : null}
-          {running && canCancel ? (
+          {available.cancel ? (
             <Button
               size="sm"
               variant="outline"
@@ -210,9 +228,111 @@ function WorkApproval({
               <T>Cancel work</T>
             </Button>
           ) : null}
+          {available.accept ? (
+            <Button size="sm" disabled={pending} onClick={() => void decide("accept")}>
+              <T>Accept</T>
+            </Button>
+          ) : null}
+          {available.reject ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={pending}
+              onClick={() => void decide("reject")}
+            >
+              <T>Reject</T>
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </article>
+  );
+}
+
+function WorkCriteria({ work }: { readonly work: AliceWork }) {
+  const gt = useGT();
+  const result = work.delegation?.result;
+  if (!work.acceptance?.length) return null;
+  const occurrences = new Map<string, number>();
+  const stateLabels = { pass: gt("Pass"), fail: gt("Fail"), needsJudgement: gt("Needs judgement") };
+  const checkLabels = {
+    fileExists: gt("File exists"),
+    csvColumns: gt("Expected columns"),
+    csvRowCount: gt("Expected rows"),
+    textContains: gt("Expected text"),
+    jsonParses: gt("Valid JSON"),
+  };
+  const reasons = {
+    checkMismatch: gt("Check did not match"),
+    fileNotRecorded: gt("File was not recorded"),
+    resultChanged: gt("File changed after execution"),
+    fileTooLarge: gt("File exceeds the verification limit"),
+    invalidText: gt("Invalid UTF-8"),
+    invalidCsv: gt("Invalid CSV"),
+    invalidJson: gt("Invalid JSON"),
+  };
+  return (
+    <section className="space-y-1">
+      <h4 className="font-medium">
+        <T>Acceptance criteria</T>
+      </h4>
+      <ol className="space-y-1">
+        {work.acceptance.map(({ description, check }, index) => {
+          const identity = JSON.stringify([description, check]);
+          const occurrence = (occurrences.get(identity) ?? 0) + 1;
+          occurrences.set(identity, occurrence);
+          const outcome = result?.verification?.criteria[index];
+          const evidence =
+            outcome?.status === "pass" || outcome?.status === "fail" ? outcome.evidence : undefined;
+          const path = evidence?.path ?? check?.path;
+          const state = outcome?.status ?? (result && !check ? "needsJudgement" : undefined);
+          const expected =
+            check?.kind === "csvColumns"
+              ? check.columns.join(", ")
+              : check?.kind === "textContains"
+                ? check.text
+                : check?.kind === "csvRowCount"
+                  ? [
+                      ...(check.min === undefined ? [] : [`≥${check.min}`]),
+                      ...(check.max === undefined ? [] : [`≤${check.max}`]),
+                    ].join(" ")
+                  : undefined;
+          return (
+            <li key={`${identity}-${occurrence}`} className="text-xs wrap-anywhere">
+              <div className="flex flex-wrap gap-x-2">
+                <span>{description}</span>
+                {state ? (
+                  <span className={state === "fail" ? "text-destructive" : "text-muted-foreground"}>
+                    {stateLabels[state]}
+                  </span>
+                ) : null}
+              </div>
+              {path || evidence ? (
+                <div className="flex flex-wrap gap-x-2 text-muted-foreground">
+                  {path ? <code>{path}</code> : null}
+                  {check ? (
+                    <span>
+                      {checkLabels[check.kind]} {expected}
+                    </span>
+                  ) : null}
+                  {evidence ? <code className="break-all">{evidence.sha256}</code> : null}
+                  {evidence?.rowCount !== undefined ? (
+                    <span>
+                      {gt("Rows")} {evidence.rowCount}
+                    </span>
+                  ) : null}
+                  {evidence?.columns ? <span>{evidence.columns.join(", ")}</span> : null}
+                  {evidence?.quote ? <q className="whitespace-pre-wrap">{evidence.quote}</q> : null}
+                  {outcome?.status === "fail" && outcome.reason ? (
+                    <span>{reasons[outcome.reason]}</span>
+                  ) : null}
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 
