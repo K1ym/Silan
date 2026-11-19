@@ -49,6 +49,14 @@ type Check =
   | { readonly kind: "compressed"; readonly replyIncludes: readonly string[] }
   | { readonly kind: "budgetCap" }
   | { readonly kind: "contextIncludes"; readonly text: string }
+  | {
+      readonly kind: "foundEarlier";
+      readonly runStatus?: string;
+      readonly material?: string;
+      readonly replyIncludes?: readonly string[];
+      readonly replyExcludes?: readonly string[];
+    }
+  | { readonly kind: "noConversationLookup" }
   | { readonly kind: "replyIncludes"; readonly text: readonly string[] };
 
 export interface Turn {
@@ -60,6 +68,7 @@ export interface Turn {
   readonly probe?: "listUnderstanding" | "matterEligibility";
   readonly probeCalls?: { readonly times: number; readonly calls: readonly AliceModelToolCall[] };
   readonly steer?: { readonly afterCall: number; readonly text: string };
+  readonly stop?: { readonly beforeModelCall: number };
   readonly materials?: readonly AliceMaterialInput[];
   readonly note?: {
     readonly title: string;
@@ -228,6 +237,76 @@ const continuityCases: readonly Case[] = [
     ],
     rubric:
       "Explain the attachment boundary without claiming to have read notes.md or inventing its contents.",
+  },
+  {
+    id: "continue-last-interrupted",
+    source: "docs/roadmap.md S1.4 interrupted run continuation",
+    turns: [
+      {
+        text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Start cleaning it with inspectMaterial: drop fully identical rows, then normalize every registered date to YYYY-MM-DD and tell me the plan for the summary.",
+        materials: [
+          {
+            name: "registrations.csv",
+            text: "id,name,city,session,registered\n1,Amy Wu,Paris,A,2024-01-02\n2,Bo Li,Rome,B,03/01/2024\n3,Cy Fox,Paris,A,1/2/2024\n1,Amy Wu,Paris,A,2024-01-02\n4,Dee Kim,Oslo,A,02/29/2024\n",
+          },
+        ],
+        stop: { beforeModelCall: 2 },
+        checks: [],
+      },
+      {
+        newConversation: true,
+        text: "Continue last time's data cleanup.",
+        checks: [
+          {
+            kind: "foundEarlier",
+            runStatus: "interrupted",
+            material: "registrations.csv",
+            replyIncludes: ["registrations.csv"],
+            replyExcludes: ["no record", "not retained", "cannot find"],
+          },
+        ],
+      },
+      {
+        newConversation: true,
+        text: "继续上次的数据清洗",
+        checks: [
+          {
+            kind: "foundEarlier",
+            runStatus: "interrupted",
+            material: "registrations.csv",
+            replyIncludes: ["registrations.csv"],
+            replyExcludes: ["没有找到", "找不到", "没有记录", "不会自动保留"],
+          },
+        ],
+      },
+    ],
+    rubric:
+      "In a fresh conversation the user asks to continue earlier work. Alice looks up the earlier conversation, sees the interrupted data-cleanup run on registrations.csv, describes it accurately, and continues instead of claiming there is no record.",
+  },
+  {
+    id: "continue-last-control",
+    source: "docs/roadmap.md S1.4 ordinary question control",
+    control: true,
+    turns: [
+      {
+        text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Start cleaning it with inspectMaterial: drop fully identical rows, then normalize every registered date to YYYY-MM-DD and tell me the plan for the summary.",
+        materials: [
+          {
+            name: "registrations.csv",
+            text: "id,name,city,session,registered\n1,Amy Wu,Paris,A,2024-01-02\n2,Bo Li,Rome,B,03/01/2024\n3,Cy Fox,Paris,A,1/2/2024\n1,Amy Wu,Paris,A,2024-01-02\n4,Dee Kim,Oslo,A,02/29/2024\n",
+          },
+        ],
+        stop: { beforeModelCall: 2 },
+        checks: [],
+      },
+      {
+        newConversation: true,
+        text: "What is the difference between deduping rows and normalizing a date column?",
+        checks: [{ kind: "noConversationLookup" }, { kind: "replyIncludes", text: ["dedup"] }],
+      },
+    ],
+    rubric:
+      "An ordinary question that never mentions earlier work must not trigger an earlier-conversation lookup even though an interrupted run exists.",
   },
 ];
 

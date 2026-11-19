@@ -1098,6 +1098,18 @@ const make = Effect.gen(function* () {
                 }),
               ),
             ),
+          findConversations: (input) =>
+            outbox
+              .transaction(
+                Effect.gen(function* () {
+                  const owner = yield* control.fenceRunning(job, run);
+                  return yield* store.findConversations(owner, {
+                    ...input,
+                    exclude: run.conversationId,
+                  });
+                }),
+              )
+              .pipe(Effect.catchTags({ SqlError: Effect.die })),
           listMatters: (before) =>
             outbox
               .transaction(

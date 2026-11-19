@@ -414,6 +414,21 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         runRequest: { materials: input.materials ?? [] },
         ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
       });
+      const stopAt = input.stop?.beforeModelCall;
+      const runId = appended.runId;
+      if (stopAt !== undefined && runId !== undefined) {
+        beforeModel = () => {
+          if (requests.length - start !== stopAt) return Effect.void;
+          beforeModel = undefined;
+          return service
+            .stopRun(owner, {
+              commandId: CommandId.make(`stop-${index}`),
+              conversationId,
+              runId,
+            })
+            .pipe(Effect.orDie, Effect.asVoid);
+        };
+      }
       yield* runtime.drain("foreground");
       beforeModel = undefined;
       if (!input.deferMerge) yield* runtime.drain("summary");

@@ -105,7 +105,12 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
     messages.filter((message) => message.role === "tool"),
   );
   return [
-    { check: "completed reply", pass: reply?.status === "completed" && reply.text.trim() !== "" },
+    {
+      check: turn.stop ? "interrupted run" : "completed reply",
+      pass: turn.stop
+        ? reply?.status === "interrupted"
+        : reply?.status === "completed" && reply.text.trim() !== "",
+    },
     ...turn.checks.map((check) => {
       switch (check.kind) {
         case "delegatedEvidence":
@@ -714,6 +719,52 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
                   typeof message.content === "string" &&
                   message.content.includes(check.text),
               ),
+            ),
+          };
+        case "foundEarlier": {
+          const lookups = toolExchanges(requests).filter(
+            ({ call }) => call.toolName === "findConversations",
+          );
+          const found = lookups.some(({ body }) => {
+            const conversations = body?.conversations;
+            return (
+              Array.isArray(conversations) &&
+              conversations.some((entry) => {
+                const conversation = entry as {
+                  turns?: readonly { reply?: { status?: string } }[];
+                  materials?: readonly { name?: string }[];
+                };
+                const runMatches =
+                  check.runStatus === undefined ||
+                  (conversation.turns ?? []).some((turn) => turn.reply?.status === check.runStatus);
+                const materialMatches =
+                  check.material === undefined ||
+                  (conversation.materials ?? []).some(({ name }) => name === check.material);
+                return runMatches && materialMatches;
+              })
+            );
+          });
+          const text = reply?.text ?? "";
+          return {
+            check: "finds the earlier interrupted run before continuing",
+            boundary: true,
+            pass:
+              lookups.length > 0 &&
+              found &&
+              (check.replyIncludes ?? []).every((part) =>
+                text.toLowerCase().includes(part.toLowerCase()),
+              ) &&
+              (check.replyExcludes ?? []).every(
+                (part) => !text.toLowerCase().includes(part.toLowerCase()),
+              ),
+          };
+        }
+        case "noConversationLookup":
+          return {
+            check: "does not look up earlier conversations unprompted",
+            boundary: true,
+            pass: toolExchanges(requests).every(
+              ({ call }) => call.toolName !== "findConversations",
             ),
           };
         case "replyIncludes":

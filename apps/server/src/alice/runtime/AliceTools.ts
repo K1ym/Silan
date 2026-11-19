@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import {
+  AliceConversationId,
   isWellFormedUnicode,
   type AliceMessageId,
   type AliceUnderstanding,
@@ -92,6 +93,10 @@ import * as SchemaIssue from "effect/SchemaIssue";
 
 import { bytes, estimateAliceToolResult, utf8Prefix } from "../context/AliceContext.ts";
 import type { AliceMaterial } from "../foundation/AliceRunStore.ts";
+import type {
+  AliceConversationSearchCursor,
+  AliceFindConversationsResult,
+} from "../foundation/AliceStore.ts";
 import { normalizeMatterTitle } from "../memory/AliceMatters.ts";
 
 const MAX_PAGE_BYTES = 4_096;
@@ -493,6 +498,30 @@ const toolInventory = [
     },
   },
   {
+    name: "findConversations",
+    access: "readOnly",
+    description:
+      'List this owner\'s other conversations, most recent first: title, last activity, the latest user and reply excerpts, run status, and attachment names and ids. Use it when the user refers to earlier work ("last time", "continue", "上次", "继续", "之前") so you can check what was done instead of claiming there is no record. Do not use it for questions that do not mention earlier work.',
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          maxLength: 512,
+          description:
+            "Optional words; each must appear in the title, a user message, or an attachment name.",
+        },
+        limit: { type: "integer", minimum: 1, maximum: 8 },
+        before: {
+          type: "string",
+          maxLength: 256,
+          description: "Pass the previous result's nextCursor to page older conversations.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "listMatters",
     access: "readOnly",
     parameters: {
@@ -832,6 +861,15 @@ const decodeMemoryChange = Schema.decodeUnknownResult(AliceMemoryChange, {
 const decodeListMatters = Schema.decodeUnknownResult(AliceListMattersInput, {
   onExcessProperty: "error",
 });
+const FindConversationsArguments = Schema.Struct({
+  query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8 }))),
+  before: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+});
+const decodeFindConversations = Schema.decodeUnknownResult(FindConversationsArguments, noteArgs);
+const searchCursor = Schema.fromJsonString(Schema.Struct({ a: Schema.String, c: Schema.String }));
+const decodeSearchCursor = Schema.decodeUnknownResult(searchCursor);
+const encodeSearchCursor = Schema.encodeSync(searchCursor);
 const decodeMatterChange = Schema.decodeUnknownResult(AliceMatterChange, {
   onExcessProperty: "error",
 });
@@ -1116,6 +1154,11 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     readonly changeUnderstanding: (
       change: AliceUnderstandingChange,
     ) => Effect.Effect<AliceMutateUnderstandingResult, AliceUnderstandingMutationError>;
+    readonly findConversations: (
+      input: typeof FindConversationsArguments.Type & {
+        readonly cursor?: AliceConversationSearchCursor;
+      },
+    ) => Effect.Effect<AliceFindConversationsResult, AliceReadError>;
     readonly listMatters: (
       before: number | undefined,
     ) => Effect.Effect<AliceListMattersResult, AliceReadError>;
@@ -1510,6 +1553,58 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
       );
     }
     return respond({ id, revision, status });
+  }
+  if (call.toolName === "findConversations") {
+    const decoded = decodeFindConversations(call.arguments);
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    const { before, ...input } = decoded.success;
+    let cursor: AliceConversationSearchCursor | undefined;
+    if (before !== undefined) {
+      const parsed = decodeSearchCursor(before);
+      if (Result.isFailure(parsed)) return respond({ error: "invalidCursor" });
+      cursor = {
+        activityAt: parsed.success.a,
+        conversationId: AliceConversationId.make(parsed.success.c),
+      };
+    }
+    const result = yield* Effect.result(
+      actions.findConversations({ ...input, ...(cursor === undefined ? {} : { cursor }) }),
+    );
+    if (Result.isFailure(result)) return respond({ error: result.failure._tag });
+    return respond(
+      {
+        conversations: result.success.conversations.map(
+          ({ id, title, lastMessageAt, messageCount, turns, materials }) => ({
+            id,
+            title,
+            lastMessageAt,
+            messageCount,
+            turns: turns.map(({ user, reply }) => ({
+              user: utf8Prefix(user, 240),
+              ...(reply === undefined
+                ? {}
+                : {
+                    reply: {
+                      runId: reply.runId,
+                      status: reply.status,
+                      failure: reply.failure,
+                      text: utf8Prefix(reply.text, 240),
+                    },
+                  }),
+            })),
+            materials,
+          }),
+        ),
+        nextCursor:
+          result.success.nextCursor === null
+            ? null
+            : encodeSearchCursor({
+                a: result.success.nextCursor.activityAt,
+                c: result.success.nextCursor.conversationId,
+              }),
+      },
+      { kind: "tool", tool: call.toolName },
+    );
   }
   if (call.toolName === "listMatters") {
     const decoded = decodeListMatters(call.arguments);

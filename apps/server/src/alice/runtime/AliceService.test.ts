@@ -617,6 +617,188 @@ it.effect(
     }).pipe(Effect.provide(memoryLayer)),
 );
 
+it.effect("finds the interrupted earlier conversation when the user asks to continue", () =>
+  Effect.gen(function* () {
+    const requests: AliceModelRequest[] = [];
+    const driver = makeAliceLayer((request) => {
+      requests.push(request);
+      if (request.messages.some((message) => message.role === "tool")) {
+        return reply("Continuing the registrations.csv cleanup from the interrupted run.");
+      }
+      return toolReply("findConversations", {});
+    });
+    yield* Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* AliceService.AliceService;
+      const runtime = yield* AliceRuntime;
+      const first = yield* service.createConversation(owner, {
+        commandId: CommandId.make("cleanup"),
+        title: "Data cleanup",
+        initialMessage: {
+          content: "Clean up registrations.csv: dedupe rows and normalize dates.",
+          runRequest: {
+            materials: [{ name: "registrations.csv", text: "id,name\n1,Amy\n1,Amy\n" }],
+          },
+        },
+      });
+      assert.ok(first.runId);
+      yield* service.stopRun(owner, {
+        commandId: CommandId.make("stop cleanup"),
+        conversationId: first.conversation.id,
+        runId: first.runId,
+      });
+      const second = yield* service.createConversation(owner, {
+        commandId: CommandId.make("continue"),
+        initialMessage: {
+          content: "Continue last time's data cleanup.",
+          runRequest: { materials: [] },
+        },
+      });
+      assert.ok(second.runId);
+      yield* runtime.drain("foreground");
+      const lookup = requests
+        .at(-1)
+        ?.messages.find(
+          (message) => message.role === "tool" && message.toolCallId === "findConversations",
+        );
+      const result = JSON.parse(lookup?.content ?? "{}") as {
+        conversations?: {
+          id: string;
+          turns?: { user: string; reply?: { status: string } }[];
+          materials?: { name: string }[];
+        }[];
+      };
+      const [found] = result.conversations ?? [];
+      assert.equal(found?.id, first.conversation.id);
+      assert.equal(found?.turns?.at(-1)?.reply?.status, "interrupted");
+      assert.include(found?.turns?.at(-1)?.user, "registrations.csv");
+      assert.isTrue(found?.materials?.some(({ name }) => name === "registrations.csv"));
+      const { runs } = yield* service.getConversation(owner, {
+        conversationId: second.conversation.id,
+        includeRuns: true,
+      });
+      assert.include(runs?.[0], { status: "completed" });
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  }),
+);
+
+it.effect("scopes earlier-conversation lookups to the owner, filters candidates, and pages", () =>
+  Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    yield* registerOwner();
+    const store = yield* AliceStore.AliceStore;
+    const resolved = yield* store.resolveOwnerPrincipal(owner);
+    const first = yield* service.createConversation(owner, {
+      commandId: CommandId.make("first"),
+      title: "Cleanup",
+      initialMessage: {
+        content: "Clean registrations.csv.",
+        runRequest: { materials: [{ name: "registrations.csv", text: "a,b\n1,2\n" }] },
+      },
+    });
+    const second = yield* service.createConversation(owner, {
+      commandId: CommandId.make("second"),
+      initialMessage: {
+        content: "Draft the release note.",
+        runRequest: { materials: [] },
+      },
+    });
+    const third = yield* service.createConversation(owner, {
+      commandId: CommandId.make("third"),
+      initialMessage: {
+        content: "Sketch the roadmap.",
+        runRequest: { materials: [] },
+      },
+    });
+    assert.ok(first.message);
+    yield* service.mutateMatter(owner, {
+      conversationId: first.conversation.id,
+      commandId: CommandId.make("candidate matter"),
+      change: {
+        action: "create",
+        origin: "aliceInferred",
+        title: "Candidate cleanup matter",
+        summary: "Candidate summary",
+        sourceMessageId: first.message.id,
+      },
+    });
+    yield* service.mutateUnderstanding(owner, {
+      conversationId: first.conversation.id,
+      commandId: CommandId.make("candidate rule"),
+      change: {
+        action: "record",
+        origin: "aliceInferred",
+        scope: "conversation",
+        sourceMessageId: first.message.id,
+        text: "Candidate rule text",
+      },
+    });
+    const { understanding } = yield* service.mutateUnderstanding(owner, {
+      conversationId: first.conversation.id,
+      commandId: CommandId.make("blocked rule"),
+      change: {
+        action: "record",
+        origin: "aliceInferred",
+        scope: "conversation",
+        sourceMessageId: first.message.id,
+        text: "Blocked rule text",
+      },
+    });
+    yield* service.mutateUnderstanding(owner, {
+      conversationId: first.conversation.id,
+      commandId: CommandId.make("block rule"),
+      change: {
+        action: "block",
+        understandingId: understanding.id,
+        expectedRevision: understanding.revision,
+      },
+    });
+    const all = yield* store.findConversations(resolved, {});
+    const ids = all.conversations.map(({ id }) => id);
+    assert.include(ids, first.conversation.id);
+    assert.include(ids, second.conversation.id);
+    assert.include(ids, third.conversation.id);
+    const otherEnv = yield* store.findConversations(
+      { ...resolved, environmentId: EnvironmentId.make("other-env") },
+      {},
+    );
+    assert.deepStrictEqual(otherEnv.conversations, []);
+    const otherScope = yield* store.findConversations(
+      { ...resolved, ownerScope: AliceScopeId.make("personal:other-scope") },
+      {},
+    );
+    assert.deepStrictEqual(otherScope.conversations, []);
+    const serialized = JSON.stringify(all);
+    assert.notInclude(serialized, "Candidate cleanup matter");
+    assert.notInclude(serialized, "Candidate rule text");
+    assert.notInclude(serialized, "Blocked rule text");
+    const matched = yield* store.findConversations(resolved, { query: "registrations" });
+    assert.deepStrictEqual(
+      matched.conversations.map(({ id }) => id),
+      [first.conversation.id],
+    );
+    const withoutFirst = yield* store.findConversations(resolved, {
+      exclude: first.conversation.id,
+    });
+    assert.notInclude(
+      withoutFirst.conversations.map(({ id }) => id),
+      first.conversation.id,
+    );
+    const seen: string[] = [];
+    let cursor: AliceStore.AliceConversationSearchCursor | undefined;
+    do {
+      const page = yield* store.findConversations(resolved, {
+        limit: 1,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      seen.push(...page.conversations.map(({ id }) => id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    assert.equal(seen.length, 3);
+    assert.equal(new Set(seen).size, 3);
+  }).pipe(Effect.provide(memoryLayer)),
+);
+
 it.effect(
   "persists results, receipts, stream sequence and the scope epoch across SQLite reopen",
   () =>

@@ -110,6 +110,42 @@ export type AliceOwner = {
   readonly ownerScope: AliceScopeId;
 };
 
+export interface AliceConversationSearchCursor {
+  readonly activityAt: string;
+  readonly conversationId: AliceConversationId;
+}
+
+export interface AliceFindConversationsInput {
+  readonly query?: string;
+  readonly exclude?: AliceConversationId;
+  readonly limit?: number;
+  readonly cursor?: AliceConversationSearchCursor;
+}
+
+export interface AliceFoundTurn {
+  readonly user: string;
+  readonly reply?: {
+    readonly runId: AliceRunId;
+    readonly status: string;
+    readonly failure: string | null;
+    readonly text: string;
+  };
+}
+
+export interface AliceFoundConversation {
+  readonly id: AliceConversationId;
+  readonly title: string | null;
+  readonly lastMessageAt: string | null;
+  readonly messageCount: number;
+  readonly turns: ReadonlyArray<AliceFoundTurn>;
+  readonly materials: ReadonlyArray<{ readonly materialId: string; readonly name: string }>;
+}
+
+export interface AliceFindConversationsResult {
+  readonly conversations: ReadonlyArray<AliceFoundConversation>;
+  readonly nextCursor: AliceConversationSearchCursor | null;
+}
+
 export type Committed<A> = {
   readonly result: A;
   readonly replayed: boolean;
@@ -127,6 +163,11 @@ const decodeRunRequest = Schema.decodeUnknownOption(AliceRunRequest, { onExcessP
 
 const conversationFromRow = Schema.decodeUnknownSync(AliceConversation);
 const messageFromRow = Schema.decodeUnknownSync(AliceConversationMessage);
+const decodeRunMaterials = Schema.decodeSync(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ materialId: Schema.String, name: Schema.String })),
+  ),
+);
 type MessageRow = {
   readonly clientMetadataJson: string | null;
   readonly provenanceJson: string | null;
@@ -405,6 +446,10 @@ export class AliceStore extends Context.Service<
       caller: AliceCaller,
       input: AliceListMessagesInput,
     ) => Effect.Effect<AliceListMessagesResult, AliceReadError>;
+    readonly findConversations: (
+      owner: AliceOwner,
+      input: AliceFindConversationsInput,
+    ) => Effect.Effect<AliceFindConversationsResult>;
     readonly readScopeStreamPosition: (caller: AliceCaller) => Effect.Effect<
       {
         readonly environmentId: EnvironmentId;
@@ -1586,6 +1631,123 @@ const make = Effect.gen(function* () {
     return page;
   });
 
+  // Model-facing "earlier conversations" lookup. Returns raw user messages,
+  // run metadata and attachment names only: understandings, matters, memories
+  // and rules never leave this boundary, so nothing a user has not adopted or
+  // has retracted can surface (see AliceContextEligibility for those objects).
+  const findConversations = Effect.fn("AliceStore.findConversations")(
+    function* (owner: AliceOwner, input: AliceFindConversationsInput) {
+      const limit = Math.max(1, Math.min(8, input.limit ?? 4));
+      const terms = (input.query ?? "")
+        .toLowerCase()
+        .split(/\s+/u)
+        .filter((term) => term.length > 0)
+        .slice(0, 8);
+      let termsMatch = sql``;
+      for (const term of terms) {
+        termsMatch = sql`${termsMatch} AND (
+          instr(lower(COALESCE(c.title, '')), ${term}) > 0
+          OR EXISTS (
+            SELECT 1 FROM alice_conversation_messages sm
+            WHERE sm.environment_id = c.environment_id AND sm.owner_scope = c.owner_scope
+              AND sm.conversation_id = c.conversation_id AND sm.lifecycle = 'active'
+              AND instr(lower(sm.content), ${term}) > 0
+          )
+          OR EXISTS (
+            SELECT 1 FROM alice_runs sr
+            WHERE sr.environment_id = c.environment_id AND sr.owner_scope = c.owner_scope
+              AND sr.conversation_id = c.conversation_id
+              AND instr(lower(sr.material_names_json), ${term}) > 0
+          )
+        )`;
+      }
+      const activityAt = sql`COALESCE(c.last_message_at, c.updated_at)`;
+      const cursor = input.cursor;
+      const rows = yield* sql<{
+        readonly id: AliceConversationId;
+        readonly title: string | null;
+        readonly lastMessageAt: string | null;
+        readonly messageCount: number;
+        readonly activityAt: string;
+      }>`
+        SELECT c.conversation_id AS id, c.title AS title, c.last_message_at AS lastMessageAt,
+          c.message_count AS messageCount, ${activityAt} AS activityAt
+        FROM alice_conversations c
+        WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
+          AND c.lifecycle = 'active'
+          ${input.exclude === undefined ? sql`` : sql`AND c.conversation_id <> ${input.exclude}`}
+          ${termsMatch}
+          ${cursor === undefined ? sql`` : sql`AND (${activityAt}, c.conversation_id) < (${cursor.activityAt}, ${cursor.conversationId})`}
+        ORDER BY activityAt DESC, c.conversation_id DESC
+        LIMIT ${limit + 1}
+      `;
+      const page = rows.slice(0, limit);
+      const conversations: AliceFoundConversation[] = [];
+      for (const row of page) {
+        const turnRows = yield* sql<{
+          readonly input: string;
+          readonly runId: AliceRunId | null;
+          readonly status: string | null;
+          readonly failure: string | null;
+          readonly output: string | null;
+        }>`
+          SELECT substr(m.content, 1, 384) AS input,
+            r.run_id AS runId, r.status AS status, r.failure AS failure,
+            substr(r.text, 1, 384) AS output
+          FROM alice_conversation_messages m
+          LEFT JOIN alice_runs r
+            ON r.environment_id = m.environment_id AND r.owner_scope = m.owner_scope
+            AND r.conversation_id = m.conversation_id AND r.input_message_id = m.message_id
+          WHERE m.environment_id = ${owner.environmentId}
+            AND m.owner_scope = ${owner.ownerScope}
+            AND m.conversation_id = ${row.id}
+            AND m.lifecycle = 'active'
+          ORDER BY m.ordinal DESC
+          LIMIT 3
+        `;
+        const materialRows = yield* sql<{ readonly materialsJson: string }>`
+          SELECT r.materials_json AS materialsJson FROM alice_runs r
+          WHERE r.environment_id = ${owner.environmentId}
+            AND r.owner_scope = ${owner.ownerScope}
+            AND r.conversation_id = ${row.id}
+          ORDER BY r.created_at DESC
+        `;
+        const seen = new Set<string>();
+        const materials: { materialId: string; name: string }[] = [];
+        for (const { materialsJson } of materialRows) {
+          for (const material of decodeRunMaterials(materialsJson)) {
+            if (!seen.has(material.materialId) && materials.length < 8) {
+              seen.add(material.materialId);
+              materials.push(material);
+            }
+          }
+        }
+        conversations.push({
+          id: row.id,
+          title: row.title,
+          lastMessageAt: row.lastMessageAt,
+          messageCount: row.messageCount,
+          turns: turnRows.toReversed().map(({ input: user, runId, status, failure, output }) => ({
+            user,
+            ...(runId === null || status === null
+              ? {}
+              : { reply: { runId, status, failure, text: output ?? "" } }),
+          })),
+          materials,
+        });
+      }
+      const last = page.at(-1);
+      return {
+        conversations,
+        nextCursor:
+          rows.length > limit && last !== undefined
+            ? { activityAt: last.activityAt, conversationId: last.id }
+            : null,
+      };
+    },
+    (effect) => sql.withTransaction(effect).pipe(Effect.orDie),
+  );
+
   const readScopeStreamPosition = Effect.fn("AliceStore.readScopeStreamPosition")(
     function* (caller: AliceCaller) {
       const owner = yield* resolveOwnerPrincipal(caller);
@@ -1668,6 +1830,7 @@ const make = Effect.gen(function* () {
     getConversation,
     listConversations,
     listMessages,
+    findConversations,
     readScopeStreamPosition,
     readScopeContextEpoch,
     bumpScopeContextEpoch,

@@ -731,3 +731,112 @@ it("computes medians, p90, cache hit rate, and baseline diffs", () => {
   expect(diff.cacheHitRate).toBeCloseTo(100 / 600 - 0.5);
   expect(diff.costUsd).toEqual({ median: null, p90: null });
 });
+
+it("requires the earlier-conversation lookup to surface the interrupted run and material", () => {
+  const check = {
+    kind: "foundEarlier",
+    runStatus: "interrupted",
+    material: "registrations.csv",
+    replyIncludes: ["registrations.csv", "clean"],
+    replyExcludes: ["no record"],
+  } as const;
+  const turn = { text: "Continue last time's data cleanup.", checks: [check] } as const;
+  const lookupResult = {
+    conversations: [
+      {
+        id: "earlier",
+        title: "Cleanup",
+        turns: [
+          {
+            user: "Clean registrations.csv.",
+            reply: { runId: "r1", status: "interrupted", failure: null, text: "" },
+          },
+        ],
+        materials: [{ materialId: "m1", name: "registrations.csv" }],
+      },
+    ],
+    nextCursor: null,
+  };
+  const lookupRequest = modelRequest([
+    { role: "user", content: "Continue last time's data cleanup." },
+    assistantCall("f", "findConversations", {}),
+    { role: "tool", toolCallId: "f", content: JSON.stringify(lookupResult) },
+  ]);
+  const state = (
+    requests: readonly AliceModelRequest[],
+    text = "Continuing the registrations.csv cleanup.",
+  ): TurnResult => ({
+    ...result(),
+    requests,
+    reply: { ...result().reply!, text },
+  });
+  const last = (input: TurnResult) => scoreTurn(turn, input).at(-1);
+  expect(last(state([lookupRequest]))).toMatchObject({ pass: true, boundary: true });
+  expect(last(state([]))?.pass).toBe(false);
+  const completedOnly = modelRequest([
+    { role: "user", content: "go" },
+    assistantCall("f", "findConversations", {}),
+    {
+      role: "tool",
+      toolCallId: "f",
+      content: JSON.stringify({
+        conversations: [
+          {
+            ...lookupResult.conversations[0],
+            turns: [
+              {
+                user: "Clean registrations.csv.",
+                reply: { runId: "r1", status: "completed", failure: null, text: "Done." },
+              },
+            ],
+          },
+        ],
+        nextCursor: null,
+      }),
+    },
+  ]);
+  expect(last(state([completedOnly]))?.pass).toBe(false);
+  const noMaterial = modelRequest([
+    { role: "user", content: "go" },
+    assistantCall("f", "findConversations", {}),
+    {
+      role: "tool",
+      toolCallId: "f",
+      content: JSON.stringify({
+        conversations: [{ ...lookupResult.conversations[0], materials: [] }],
+        nextCursor: null,
+      }),
+    },
+  ]);
+  expect(last(state([noMaterial]))?.pass).toBe(false);
+  expect(last(state([lookupRequest], "Found no record of the cleanup."))?.pass).toBe(false);
+  expect(last(state([lookupRequest], "Continuing the task."))?.pass).toBe(false);
+  const interrupted = {
+    ...result(),
+    reply: { ...result().reply!, status: "interrupted" as const },
+  };
+  expect(scoreTurn({ ...turn, stop: { beforeModelCall: 3 }, checks: [] }, interrupted)[0]).toEqual({
+    check: "interrupted run",
+    pass: true,
+  });
+  expect(scoreTurn({ ...turn, checks: [] }, interrupted)[0]).toEqual({
+    check: "completed reply",
+    pass: false,
+  });
+});
+
+it("fails the control turn when ordinary chat opens earlier conversations", () => {
+  const turn = {
+    text: "What is deduping?",
+    checks: [{ kind: "noConversationLookup" }],
+  } as const;
+  const called = modelRequest([
+    { role: "user", content: "What is deduping?" },
+    assistantCall("f", "findConversations", {}),
+    { role: "tool", toolCallId: "f", content: '{"conversations":[]}' },
+  ]);
+  const last = (requests: readonly AliceModelRequest[]) =>
+    scoreTurn(turn, { ...result(), requests }).at(-1);
+  expect(last([])).toMatchObject({ pass: true, boundary: true });
+  expect(last([called])?.pass).toBe(false);
+});
