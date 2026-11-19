@@ -34,7 +34,11 @@ const make = Effect.gen(function* () {
     namedPage: boolean,
   ) {
     const owner = yield* authorize;
-    if (!namedPage && !(yield* store.hasNoteReference(run, objectId)))
+    if (
+      !namedPage &&
+      !(yield* store.hasNoteReference(run, objectId)) &&
+      !(yield* store.hasNoteCreation(run, objectId))
+    )
       return yield* new AliceAccessDeniedError({});
     return owner;
   });

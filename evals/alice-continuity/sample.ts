@@ -420,9 +420,24 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
       const detail = yield* service.getConversation(owner, { conversationId, includeRuns: true });
       conversation = detail.conversation;
       const panel = yield* service.listUnderstanding(owner, { conversationId });
+      const reply = detail.runs?.find(({ id }) => id === appended.runId);
+      const noteWrites = [
+        ...new Set(
+          (reply?.activity ?? []).flatMap((entry) =>
+            entry.kind === "note" ? [entry.objectId] : [],
+          ),
+        ),
+      ];
+      const writtenNotes = yield* Effect.forEach(noteWrites, (writtenId) =>
+        service.exportNoteMarkdown(owner, { objectId: writtenId }).pipe(Effect.result),
+      ).pipe(
+        Effect.map((exports) =>
+          exports.flatMap((exported) => (Result.isSuccess(exported) ? [exported.success] : [])),
+        ),
+      );
       const result: TurnResult = {
         conversation,
-        reply: detail.runs?.find(({ id }) => id === appended.runId),
+        reply,
         understandings: panel.entries.map(({ understanding }) => understanding),
         blockedRules: panel.entries.flatMap(({ blocked, understanding }) =>
           blocked && understanding.ruleKey ? [understanding.ruleKey] : [],
@@ -431,6 +446,7 @@ export const runSample = Effect.fn("AliceContinuity.runSample")(function* (
         matters: (yield* service.listMatters(owner, {})).entries,
         workCount: (yield* service.listWork(owner, { conversationId })).works.length,
         requests: requests.slice(start),
+        writtenNotes,
         ...(note ? { note: yield* service.exportNoteMarkdown(owner, { objectId }) } : {}),
       };
       const slice = callLatency.slice(latencyStart);

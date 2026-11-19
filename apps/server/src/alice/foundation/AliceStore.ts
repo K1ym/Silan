@@ -339,6 +339,10 @@ export class AliceStore extends Context.Service<
       scope: AliceRunScope,
       objectId: AliceWorkObjectId,
     ) => Effect.Effect<boolean>;
+    readonly hasNoteCreation: (
+      scope: AliceRunScope,
+      objectId: AliceWorkObjectId,
+    ) => Effect.Effect<boolean>;
     readonly recentContextTurns: (
       scope: AliceRunScope,
       options: {
@@ -521,6 +525,22 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
         AND conversation_id = ${scope.conversationId} AND lifecycle = 'active'
         AND json_extract(client_metadata_json, '$.noteReference.objectId') = ${objectId}
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    return row !== undefined;
+  });
+
+  const hasNoteCreation = Effect.fn("AliceStore.hasNoteCreation")(function* (
+    scope: AliceRunScope,
+    objectId: AliceWorkObjectId,
+  ) {
+    const [row] = yield* sql`
+      SELECT 1 FROM alice_runs r, json_each(r.activity_json)
+      WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+        AND r.conversation_id = ${scope.conversationId}
+        AND json_extract(value, '$.kind') = 'note'
+        AND json_extract(value, '$.tool') = 'createNote'
+        AND json_extract(value, '$.objectId') = ${objectId}
       LIMIT 1
     `.pipe(Effect.orDie);
     return row !== undefined;
@@ -1627,6 +1647,7 @@ const make = Effect.gen(function* () {
       Effect.catchTags({ SqlError: Effect.die }),
     ),
     hasNoteReference,
+    hasNoteCreation,
     readRunInput: Effect.fn("AliceStore.readRunInputPublic")(
       readRunInput,
       Effect.catchTags({ SqlError: Effect.die }),

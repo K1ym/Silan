@@ -6829,6 +6829,96 @@ it.effect("lets Alice create a page and append to a uniquely named current-turn 
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
+it.effect("lets Alice append to pages she created in this conversation, nowhere else", () =>
+  Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const outbox = yield* AliceOutbox;
+    const runs = yield* AliceRunStore;
+    yield* registerOwner();
+    yield* service.createConversation(owner, createInput);
+    const first = yield* service.appendUserMessage(owner, generatingInput);
+    assert.ok(first.runId);
+    const firstJob = yield* outbox.claim("foreground");
+    assert.ok(firstJob);
+    assert.isTrue(yield* runs.start(firstJob.runId, firstJob.lease));
+    const firstRun = yield* runs.get(firstJob.runId);
+    assert.ok(firstRun);
+    const created = yield* service.createRunNote(firstJob, firstRun, {
+      commandId: CommandId.make("create field notes"),
+      title: "Field notes",
+    });
+    const objectId = created.changes[0]!.objectId;
+    const appended = yield* service.appendRunNote(
+      firstJob,
+      firstRun,
+      {
+        commandId: CommandId.make("append field notes"),
+        objectId,
+        expectedRevision: AliceRevision.make(1),
+        text: "Line one.",
+      },
+      false,
+    );
+    assert.equal(appended.changes[0]?.revision, 2);
+    const exported = yield* service.exportNoteMarkdown(owner, { objectId });
+    assert.include(exported.markdown, "Line one.");
+
+    const userPage = AliceWorkObjectId.make("user-page");
+    yield* service.mutateNotes(owner, {
+      commandId: CommandId.make("user page"),
+      mutations: [{ action: "create", objectId: userPage, title: "User page" }],
+    });
+    const deniedUserPage = yield* service
+      .appendRunNote(
+        firstJob,
+        firstRun,
+        {
+          commandId: CommandId.make("append user page"),
+          objectId: userPage,
+          expectedRevision: AliceRevision.make(1),
+          text: "Unrequested.",
+        },
+        false,
+      )
+      .pipe(Effect.flip);
+    assert.equal(deniedUserPage._tag, "AliceAccessDeniedError");
+
+    const secondConversation = AliceConversationId.make("second-conversation");
+    yield* service.createConversation(owner, {
+      commandId: CommandId.make("create second"),
+      conversationId: secondConversation,
+      initialMessage: { content: "Another conversation." },
+    });
+    const second = yield* service.appendUserMessage(owner, {
+      commandId: CommandId.make("queue second run"),
+      conversationId: secondConversation,
+      expectedRevision: AliceRevision.make(1),
+      content: "Keep working.",
+      runRequest: { materials: [] },
+    });
+    assert.ok(second.runId);
+    const secondJob = yield* outbox.claim("foreground");
+    assert.ok(secondJob);
+    assert.isTrue(yield* runs.start(secondJob.runId, secondJob.lease));
+    const secondRun = yield* runs.get(secondJob.runId);
+    assert.ok(secondRun);
+    const deniedOther = yield* service
+      .appendRunNote(
+        secondJob,
+        secondRun,
+        {
+          commandId: CommandId.make("append other conversation"),
+          objectId,
+          expectedRevision: AliceRevision.make(2),
+          text: "Cross-talk.",
+        },
+        false,
+      )
+      .pipe(Effect.flip);
+    assert.equal(deniedOther._tag, "AliceAccessDeniedError");
+  }).pipe(Effect.provide(aliceLayer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
+);
+
 it.effect("uses owner Notes tools without a Notes client or conversation", () =>
   Effect.gen(function* () {
     const auth = yield* EnvironmentAuth.EnvironmentAuth;

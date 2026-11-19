@@ -574,7 +574,7 @@ const toolInventory = [
     name: "appendToNote",
     access: "write",
     description:
-      "Append Markdown or one text block to a user-referenced page. On revision conflict, read the latest revision and decide again before appending.",
+      "Append Markdown or one text block to a user-referenced page or one you created in this conversation. On revision conflict, read the latest revision and decide again before appending.",
     parameters: {
       type: "object",
       properties: {

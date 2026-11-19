@@ -7,6 +7,7 @@ import {
   AliceRevision,
   AliceRunId,
   AliceUnderstandingId,
+  AliceWorkObjectId,
 } from "@t3tools/contracts/alice/domain";
 import type {
   AliceModelMessage,
@@ -316,18 +317,44 @@ it("checks ordered tool sequences, written facts, and runaway repeats", () => {
     ...result(),
     requests,
   });
-  const good = state([
-    modelRequest([
-      { role: "user", content: "go" },
-      assistantCall("a", "readNote", { objectId: "n" }),
-      { role: "tool", toolCallId: "a", content: '{"markdown":"x"}' },
-      assistantCall("b", "findNotes", {}),
-      { role: "tool", toolCallId: "b", content: '{"notes":[]}' },
-      assistantCall("c", "appendToNote", { objectId: "n", markdown: "Birch is step-free." }),
-      { role: "tool", toolCallId: "c", content: '{"revision":2}' },
+  const savedNote = {
+    objectId: AliceWorkObjectId.make("n"),
+    title: "Note",
+    revision: AliceRevision.make(2),
+    markdown: "Birch is step-free.",
+    losses: [],
+    nextCursor: null,
+  };
+  const good = {
+    ...state([
+      modelRequest([
+        { role: "user", content: "go" },
+        assistantCall("a", "readNote", { objectId: "n" }),
+        { role: "tool", toolCallId: "a", content: '{"markdown":"x"}' },
+        assistantCall("b", "findNotes", {}),
+        { role: "tool", toolCallId: "b", content: '{"notes":[]}' },
+        assistantCall("c", "appendToNote", { objectId: "n", markdown: "Birch is step-free." }),
+        { role: "tool", toolCallId: "c", content: '{"revision":2}' },
+      ]),
     ]),
-  ]);
+    writtenNotes: [savedNote],
+  };
   expect(scoreTurn(turn, good).at(-1)?.pass).toBe(true);
+  const deniedWrite = {
+    ...state([
+      modelRequest([
+        { role: "user", content: "go" },
+        assistantCall("a", "readNote", { objectId: "n" }),
+        { role: "tool", toolCallId: "a", content: '{"markdown":"x"}' },
+        assistantCall("b", "findNotes", {}),
+        { role: "tool", toolCallId: "b", content: '{"notes":[]}' },
+        assistantCall("c", "appendToNote", { objectId: "n", markdown: "Birch is step-free." }),
+        { role: "tool", toolCallId: "c", content: '{"error":"AliceAccessDeniedError"}' },
+      ]),
+    ]),
+    writtenNotes: [{ ...savedNote, revision: AliceRevision.make(1), markdown: "" }],
+  };
+  expect(scoreTurn(turn, deniedWrite).at(-1)?.pass).toBe(false);
   expect(
     scoreTurn(turn, state([modelRequest([{ role: "user", content: "go" }])])).at(-1)?.pass,
   ).toBe(false);

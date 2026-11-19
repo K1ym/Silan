@@ -35,6 +35,7 @@ export interface TurnResult {
   readonly blockedRules?: readonly AliceWorkingRuleKey[];
   readonly requests?: readonly AliceModelRequest[];
   readonly note?: AliceExportNoteMarkdownResult;
+  readonly writtenNotes?: readonly AliceExportNoteMarkdownResult[];
   readonly workCount: number;
   readonly memories: readonly Pick<
     AliceMemory,
@@ -637,10 +638,13 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             const fingerprint = `${call.toolName} ${JSON.stringify(call.arguments)}`;
             repeated.set(fingerprint, (repeated.get(fingerprint) ?? 0) + 1);
           }
-          const written = exchanges
-            .filter(({ call }) => writeCallTarget(call) !== undefined)
-            .map(({ call }) => JSON.stringify(call.arguments))
-            .concat(result.note?.markdown ?? []);
+          const facts = check.writesInclude ?? [];
+          const writeSucceeded = exchanges.some(
+            ({ call, body }) => writeCallTarget(call) !== undefined && body && !("error" in body),
+          );
+          const persisted = [result.note, ...(result.writtenNotes ?? [])]
+            .filter((note) => note !== undefined)
+            .map((note) => note.markdown);
           return {
             check: `ordered tool sequence with ≥${check.min ?? 0} calls`,
             pass:
@@ -648,9 +652,9 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               (check.required ?? []).every((name) =>
                 exchanges.some(({ call }) => call.toolName === name),
               ) &&
-              (check.writesInclude ?? []).every((fact) =>
-                written.some((text) => text.includes(fact)),
-              ) &&
+              (facts.length === 0 ||
+                (writeSucceeded &&
+                  facts.every((fact) => persisted.some((text) => text.includes(fact))))) &&
               exchanges.every(({ body }) => body?.error !== "repeatedToolCall") &&
               [...repeated.values()].every((count) => count <= 3),
           };
