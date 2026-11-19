@@ -7,9 +7,25 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { projectAliceActivity } from "./AliceConversation.logic";
 
 export function AliceRunActivity({ activity }: { readonly activity: readonly Activity[] }) {
-  const { outcomes, inspected, details } = projectAliceActivity(activity);
+  const { outcomes, inspected, details, recovered } = projectAliceActivity(activity);
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
+      {recovered ? (
+        <p className="flex flex-wrap gap-x-2">
+          <span className="font-medium">
+            <T>Recovered after restart</T>
+          </span>
+          <span>
+            <T>Committed</T>: {recovered.committed}
+          </span>
+          <span>
+            <T>Retried</T>: {recovered.retried}
+          </span>
+          <span>
+            <T>Needs checking</T>: {recovered.unknown}
+          </span>
+        </p>
+      ) : null}
       {inspected.length > 0 ? (
         <p>
           <T>Inspected saved material</T>
@@ -65,7 +81,11 @@ export function AliceRunActivity({ activity }: { readonly activity: readonly Act
   );
 }
 
-function ActivityOutcome({ entry }: { readonly entry: Exclude<Activity, { kind: "inspection" }> }) {
+function ActivityOutcome({
+  entry,
+}: {
+  readonly entry: Exclude<Activity, { kind: "inspection" | "recovery" }>;
+}) {
   const gt = useGT();
   switch (entry.kind) {
     case "plan": {

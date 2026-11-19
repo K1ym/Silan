@@ -107,6 +107,7 @@ function WorkApproval({
     clarification: gt("Needs your input"),
     failed: gt("Work failed"),
     cancelled: gt("Work cancelled"),
+    needsVerification: gt("Work needs checking"),
     executed: gt("Executed, awaiting verification"),
     verified: gt("Verified, awaiting acceptance"),
     verificationFailed: gt("Verification failed"),
@@ -374,6 +375,11 @@ function WorkExecution({
         ) : null}
       </div>
       {detail ? <p className="whitespace-pre-wrap wrap-anywhere">{detail}</p> : null}
+      {delegation.status === "needsVerification" ? (
+        <p className="text-xs text-muted-foreground">
+          <T>The outcome could not be confirmed. Alice did not retry this work.</T>
+        </p>
+      ) : null}
       {delegation.result?.files.length ? (
         <ul className="list-inside list-disc text-xs">
           {delegation.result.files.map(({ path }) => (

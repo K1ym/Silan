@@ -86,6 +86,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { AliceMatters } from "../memory/AliceMatters.ts";
@@ -127,6 +128,7 @@ export class AliceService extends Context.Service<
     AliceStore.AliceStore["Service"],
     "getConversation" | "listConversations" | "listMessages"
   > & {
+    readonly recoverWork: Effect.Effect<void, SqlError.SqlError>;
     readonly listWork: (
       caller: AliceStore.AliceCaller,
       input: AliceListWorkInput,
@@ -973,6 +975,7 @@ const make = Effect.gen(function* () {
   });
 
   return AliceService.of({
+    recoverWork: delegation?.recover(publishWorkChange) ?? Effect.void,
     listWork: Effect.fn("AliceService.listWork")((caller, input) =>
       (delegation ?? work).list(actions.authorizeClient(caller), input),
     ),

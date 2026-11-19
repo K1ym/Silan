@@ -16,6 +16,7 @@ import {
   type AliceRunActivity,
   type AliceRunBudget,
   type AliceRunFailure,
+  type AliceRunRecovery,
   type AliceRunStatus,
   type AliceRunSummary,
 } from "@t3tools/contracts/alice/protocol";
@@ -119,6 +120,7 @@ type RunChange =
 
 const summaryFromRow = (row: RunRow): AliceRunSummary => {
   const activity = decodeActivity(row.activityJson);
+  const recovery = activity.find((entry) => entry.kind === "recovery");
   return {
     id: row.id,
     inputMessageId: row.inputMessageId,
@@ -130,6 +132,7 @@ const summaryFromRow = (row: RunRow): AliceRunSummary => {
     ...(row.steeringRunId && row.status === "queued" ? { steering: "pending" } : {}),
     ...(row.steeringRunId && row.status === "completed" ? { steering: "consumed" } : {}),
     ...(activity.length > 0 ? { activity } : {}),
+    ...(recovery ? { recovered: recovery.recovered } : {}),
   };
 };
 
@@ -309,7 +312,13 @@ const make = Effect.gen(function* () {
     `;
     if (!row) return undefined;
     const { materialNamesJson: _materialNamesJson, activityJson: _activityJson, ...fields } = row;
-    return { ...fields, truncated: row.truncated === 1, budgetLimited: row.budgetLimited === 1 };
+    const recovery = decodeActivity(row.activityJson).find((entry) => entry.kind === "recovery");
+    return {
+      ...fields,
+      truncated: row.truncated === 1,
+      budgetLimited: row.budgetLimited === 1,
+      ...(recovery ? { recovered: recovery.recovered } : {}),
+    };
   });
 
   const requeue = Effect.fn("AliceRunStore.requeue")(function* (
@@ -319,6 +328,7 @@ const make = Effect.gen(function* () {
     epoch: number,
   ) {
     const newRunId = AliceRunId.make(yield* random.uuidV4());
+    yield* sql`PRAGMA defer_foreign_keys = ON`;
     const [row] = yield* sql<RunRow>`
       UPDATE alice_runs SET run_id = ${newRunId}, status = 'queued', session_id = ${sessionId},
         failure = NULL, scope_context_epoch = ${epoch}
@@ -336,6 +346,8 @@ const make = Effect.gen(function* () {
         material_names_json AS materialNamesJson, activity_json AS activityJson
     `;
     if (!row) return undefined;
+    yield* sql`UPDATE alice_work SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
+    yield* sql`UPDATE alice_runs SET steering_run_id = ${newRunId} WHERE steering_run_id = ${id}`;
     yield* record(scope, newRunId, { type: "runUpdated", run: summaryFromRow(row) });
     return { runId: newRunId, inputMessageId: row.inputMessageId };
   });
@@ -367,21 +379,25 @@ const make = Effect.gen(function* () {
     return row !== undefined;
   });
 
+  function appendActivity(activity: AliceRunActivity) {
+    const encoded = encodeActivity([activity]);
+    const previous =
+      activity.kind === "plan" || activity.kind === "recovery"
+        ? sql`json_remove(activity_json, coalesce(
+          (SELECT '$[' || key || ']' FROM json_each(activity_json)
+            WHERE json_extract(value, '$.kind') = ${activity.kind}), '$[#]'
+        ))`
+        : sql`activity_json`;
+    return sql`json_insert(${previous}, '$[#]', json_extract(${encoded}, '$[0]'))`;
+  }
+
   const recordActivity = Effect.fn("AliceRunStore.recordActivity")(function* (
     id: AliceRunId,
     lease: string,
     activity: AliceRunActivity,
   ) {
-    const encoded = encodeActivity([activity]);
-    const previous =
-      activity.kind === "plan"
-        ? sql`json_remove(activity_json, coalesce(
-          (SELECT '$[' || key || ']' FROM json_each(activity_json)
-            WHERE json_extract(value, '$.kind') = 'plan'), '$[#]'
-        ))`
-        : sql`activity_json`;
     const [row] = yield* sql<RunRow>`
-      UPDATE alice_runs SET activity_json = json_insert(${previous}, '$[#]', json_extract(${encoded}, '$[0]'))
+      UPDATE alice_runs SET activity_json = ${appendActivity(activity)}
       WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
@@ -389,6 +405,17 @@ const make = Effect.gen(function* () {
     `;
     if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
     return row !== undefined;
+  });
+
+  const recoveryForRun = Effect.fn("AliceRunStore.recoveryForRun")(function* (id: AliceRunId) {
+    const [recovered] = yield* sql<AliceRunRecovery>`
+      SELECT count(*) FILTER (WHERE recovered = 1 AND state = 'committed') AS committed,
+        count(*) FILTER (WHERE retried = 1) AS retried,
+        count(*) FILTER (WHERE state = 'unknown') AS unknown
+      FROM alice_action_journal WHERE run_id = ${id} AND (recovered = 1 OR retried = 1)
+      HAVING count(*) > 0
+    `;
+    return recovered;
   });
 
   const settle = Effect.fn("AliceRunStore.settle")(function* (
@@ -493,7 +520,9 @@ const make = Effect.gen(function* () {
     yield* sql`UPDATE alice_run_sequences SET sequence = max(sequence, ${sequence}) WHERE ${scoped(scope)}`;
   });
 
-  const recover = Effect.fn("AliceRunStore.recover")(function* () {
+  const recover = Effect.fn("AliceRunStore.recover")(function* (
+    classified: ReadonlySet<AliceRunId>,
+  ) {
     // A crash can lose live text, so resume beyond every position its stream could have sent.
     yield* sql`
       UPDATE alice_run_sequences SET sequence = reserved_sequence
@@ -502,6 +531,20 @@ const make = Effect.gen(function* () {
         WHERE status IN ('queued', 'running') AND status = 'running'
       )
     `;
+    for (const id of classified) {
+      const recovered = yield* recoveryForRun(id);
+      if (!recovered) continue;
+      const [row] = yield* sql<RunRow>`
+        UPDATE alice_runs SET activity_json = ${appendActivity({ kind: "recovery", recovered })}
+        WHERE run_id = ${id}
+        RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+          conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+          material_names_json AS materialNamesJson, activity_json AS activityJson
+      `;
+      if (row?.status === "interrupted") {
+        yield* record(row, row.id, { type: "runUpdated", run: summaryFromRow(row) });
+      }
+    }
     const rows = yield* sql<RunRow>`
       UPDATE alice_runs SET status = 'interrupted', failure = NULL, lease = NULL
       WHERE status = 'running'
@@ -726,6 +769,7 @@ const make = Effect.gen(function* () {
     requeue,
     append,
     recordActivity,
+    recoveryForRun,
     settle,
     isRunning,
     advanceContextEpoch,

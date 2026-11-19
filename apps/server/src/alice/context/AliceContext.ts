@@ -10,6 +10,7 @@ import type { AliceWorkingDefault } from "@t3tools/contracts/alice/domain";
 import type {
   AliceModelMessage,
   AliceModelToolDefinition,
+  AliceRunRecovery,
 } from "@t3tools/contracts/alice/protocol";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -124,6 +125,7 @@ function dynamicMessage(context: {
     | undefined;
   readonly ownerContextTruncated?: true | undefined;
   readonly continuingPartialReply?: true | undefined;
+  readonly recoveredActions?: (AliceRunRecovery & { readonly guidance: string }) | undefined;
 }) {
   return {
     role: "system",
@@ -164,6 +166,7 @@ export function compileAliceContext(options: {
   readonly recent: ReadonlyArray<AliceContextTurn>;
   readonly exchange: ReadonlyArray<AliceModelMessage>;
   readonly partialReply?: string;
+  readonly recovered?: AliceRunRecovery;
   readonly window?: number;
   readonly maxOutputTokens?: number;
   readonly system?: typeof defaultAlicePrompts.system;
@@ -203,6 +206,11 @@ export function compileAliceContext(options: {
         : undefined,
       ownerContextTruncated,
       continuingPartialReply,
+      recoveredActions: options.recovered && {
+        ...options.recovered,
+        guidance:
+          "Continue from the committed work. Do not repeat committed writes or actions whose outcome needs verification. Read the current state when details are missing.",
+      },
     });
   const window = options.window ?? ALICE_DEFAULT_WINDOW;
   const base = aliceBaseBudget(window, options.maxOutputTokens);

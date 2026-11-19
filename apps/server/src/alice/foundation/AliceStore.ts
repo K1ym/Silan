@@ -82,7 +82,7 @@ import {
 } from "../../persistence/AuthPairingLinks.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 
-import { AliceOutbox } from "./AliceOutbox.ts";
+import { AliceJournalCommand, AliceOutbox } from "./AliceOutbox.ts";
 import {
   AliceRunStore,
   type AliceCheckpoint,
@@ -281,7 +281,7 @@ export class AliceStore extends Context.Service<
         owner: AliceOwner,
         now: string,
       ) => Effect.Effect<
-        Omit<AliceMutateMatterResult, "receipt">,
+        Omit<AliceMutateMatterResult, "receipt"> & { readonly unchanged?: true },
         AliceMatterError | AliceReadError
       >,
     ) => Effect.Effect<
@@ -811,7 +811,9 @@ const make = Effect.gen(function* () {
           return (reservedSequence ??= yield* nextScopeEventSequence(owner, now));
         });
         // Notes can be written before a conversation creates the scope state.
-        if (operation !== "mutateUnderstanding") yield* eventSequence;
+        if (operation !== "mutateUnderstanding" && operation !== "mutateMatter") {
+          yield* eventSequence;
+        }
         const result = yield* mutate(now, eventSequence, prepared);
         const { unchanged, ...data } = result;
         const sequence = unchanged ? 0 : yield* eventSequence;
@@ -836,6 +838,19 @@ const make = Effect.gen(function* () {
             ${operation}, ${payloadDigest}, ${encoded}
           )
         `;
+        const action = yield* AliceJournalCommand;
+        if (action?.commandId === commandId) {
+          const [updated] = yield* sql`
+            UPDATE alice_action_journal SET state = 'committed'
+            WHERE command_id = ${commandId} AND principal_id = ${owner.principalId} AND state = 'executing'
+              AND run_id = ${action.job.runId} AND lease = ${action.job.lease}
+              AND EXISTS (SELECT 1 FROM alice_runs WHERE run_id = ${action.job.runId}
+                AND environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                AND status = 'running' AND lease = ${action.job.lease})
+            RETURNING command_id
+          `;
+          if (!updated) return yield* new AliceAccessDeniedError({});
+        }
         return {
           result: yield* Schema.decodeEffect(codec)(encoded).pipe(Effect.orDie),
           replayed: false,
@@ -970,7 +985,7 @@ const make = Effect.gen(function* () {
         owner: AliceOwner,
         now: string,
       ) => Effect.Effect<
-        Omit<AliceMutateMatterResult, "receipt">,
+        Omit<AliceMutateMatterResult, "receipt"> & { readonly unchanged?: true },
         AliceMatterError | AliceReadError
       >,
     ) {

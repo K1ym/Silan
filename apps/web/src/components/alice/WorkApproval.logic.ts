@@ -17,9 +17,11 @@ export function workApprovalState(
   return {
     approval,
     label:
-      approval === "revoked"
-        ? approval
-        : (resultLabel ?? (approval === "expired" ? approval : (execution ?? approval))),
+      execution === "needsVerification"
+        ? execution
+        : approval === "revoked"
+          ? approval
+          : (resultLabel ?? (approval === "expired" ? approval : (execution ?? approval))),
     canAccept: reviewable && !resultChanged,
     canReject: reviewable,
     running: execution === "starting" || execution === "running" || execution === "clarification",

@@ -1,3 +1,4 @@
+import type { CommandId } from "@t3tools/contracts";
 import type { AliceConversationId, AliceRunId } from "@t3tools/contracts/alice/domain";
 import {
   AliceAccessDeniedError,
@@ -6,8 +7,10 @@ import {
   type AliceRunProjection,
   type AliceStopRunInput,
 } from "@t3tools/contracts/alice/protocol";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -39,6 +42,8 @@ const make = Effect.gen(function* () {
   const runs = yield* AliceRunStore.AliceRunStore;
   const outbox = yield* AliceOutbox.AliceOutbox;
   const gate = yield* AliceActionGate.AliceActionGate;
+  const digest = yield* Digest.Digest;
+  const encoder = new TextEncoder();
   const active = new Map<AliceRunId, Set<AbortController>>();
   const textByConversation = new Map<AliceConversationId, RunText>();
   const textGate = yield* Semaphore.make(1);
@@ -100,6 +105,56 @@ const make = Effect.gen(function* () {
       return yield* new AliceAccessDeniedError({});
     }
     return owner;
+  });
+
+  const prepareAction = Effect.fn("AliceRunControl.prepareAction")(function* (
+    job: AliceOutbox.AliceJob,
+    run: Run,
+    input: Pick<AliceOutbox.AliceActionIntent, "commandId" | "tool" | "expectedRevision"> & {
+      readonly arguments: Readonly<Record<string, unknown>>;
+      readonly target: ReadonlyArray<unknown>;
+    },
+  ) {
+    const { expectedRevision: _revision, ...action } = input.arguments;
+    const hash = (value: unknown) =>
+      digest.digestHex(Digest.sha256, encoder.encode(stableStringify(value)));
+    const argumentsDigest = yield* hash(input.arguments);
+    const actionDigest = yield* "expectedRevision" in input.arguments
+      ? hash(action)
+      : Effect.succeed(argumentsDigest);
+    return yield* outbox.transaction(
+      Effect.gen(function* () {
+        const owner = yield* fenceRunning(job, run);
+        return yield* outbox.prepareAction(job, owner.principalId, {
+          commandId: input.commandId,
+          tool: input.tool,
+          argumentsDigest,
+          actionDigest,
+          target: stableStringify(input.target),
+          expectedRevision: input.expectedRevision,
+        });
+      }),
+    );
+  });
+
+  const startAction = Effect.fn("AliceRunControl.startAction")(function* (
+    job: AliceOutbox.AliceJob,
+    run: Run,
+    commandId: CommandId,
+  ) {
+    const published = yield* outbox.transaction(
+      Effect.gen(function* () {
+        yield* fenceRunning(job, run);
+        const started = yield* outbox.startAction(job, commandId);
+        if (!started) return yield* new AliceAccessDeniedError({});
+        if (!started.retryOf) return false;
+        const recovered = yield* runs.recoveryForRun(job.runId);
+        return recovered
+          ? yield* runs.recordActivity(job.runId, job.lease, { kind: "recovery", recovered })
+          : false;
+      }),
+    );
+    if (published) yield* runs.publish(run.conversationId);
   });
 
   const openText = Effect.fn("AliceRunControl.openText")(function* (
@@ -303,6 +358,8 @@ const make = Effect.gen(function* () {
     authorizeRun: gate.authorizeRun,
     fence,
     fenceRunning,
+    prepareAction,
+    startAction,
     signal,
     untilStopped,
     stopRun,

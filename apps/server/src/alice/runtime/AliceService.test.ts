@@ -15,6 +15,9 @@ import {
   NodeId,
   ProjectId,
   ProviderDriverKind,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   type OrchestrationV2Run,
@@ -106,8 +109,14 @@ import type {
   AliceWorkCategory,
   AliceWorkProposal,
 } from "@t3tools/contracts/alice/work";
-import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
-import { emptyProjection } from "../../orchestration-v2/ProjectionStore.ts";
+import {
+  OrchestratorProjectionError,
+  OrchestratorV2,
+} from "../../orchestration-v2/Orchestrator.ts";
+import {
+  emptyProjection,
+  ProjectionStoreThreadNotFoundError,
+} from "../../orchestration-v2/ProjectionStore.ts";
 import { layerFromAdapters } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   ThreadLaunchService,
@@ -122,7 +131,7 @@ import * as AliceWorkerScheduler from "../execution/AliceWorkerScheduler.ts";
 import * as AliceRuntimeModule from "./AliceRuntime.ts";
 import { ALICE_TOOLS } from "./AliceTools.ts";
 import { AliceWorkPolicy } from "../execution/AliceWorkPolicy.ts";
-import { AliceOutbox } from "../foundation/AliceOutbox.ts";
+import { AliceJournalCommand, AliceOutbox } from "../foundation/AliceOutbox.ts";
 import { AliceRunStore } from "../foundation/AliceRunStore.ts";
 import {
   compileAliceContext,
@@ -139,6 +148,7 @@ import { AliceRuntime } from "./AliceRuntime.ts";
 import * as AliceStore from "../foundation/AliceStore.ts";
 import * as Alice from "../layer.ts";
 import * as AliceService from "./AliceService.ts";
+import { AliceRunControl } from "./AliceRunControl.ts";
 
 const isConversationsInput = Schema.is(AliceListConversationsInput);
 const isMessagesInput = Schema.is(AliceListMessagesInput);
@@ -609,7 +619,7 @@ it.effect(
       const db = path.join(directory, "alice.sqlite");
       const fromDisk = () => aliceLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(BUILD_MIGRATION_HEAD, 115);
+      assert.equal(BUILD_MIGRATION_HEAD, 116);
       const at99 = aliceLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ toMigrationInclusive: 99 })).pipe(
@@ -738,8 +748,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedMigrations(db)?.at(-1), {
-        id: 115,
-        name: "AliceSteering",
+        id: 116,
+        name: "AliceRecovery",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -2045,6 +2055,156 @@ it.effect(
         assert.include(messages[1]?.content, '"continuingPartialReply":true');
         assert.isFalse(yield* runtime.executeOne("foreground"));
       }).pipe(Effect.provide(storage("after-restart")));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["intent", "executing", "committed", "result", "worker shutdown"] as const)(
+  "recovers a Notes write interrupted at %s and continues without a duplicate write",
+  (boundary) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alice-action-restart-" });
+      const db = SqlitePersistence.layerFromPath(path.join(directory, "alice.sqlite"));
+      const parked = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const late = yield* Deferred.make<string | undefined>();
+      const args = { title: "A durable note" };
+      const committed =
+        boundary === "committed" || boundary === "result" || boundary === "worker shutdown";
+      const recoveredResults: unknown[] = [];
+      const storage = (before: boolean) =>
+        makeAliceLayer(
+          (request) => {
+            const last = request.messages.at(-1);
+            if (last?.role !== "tool") return toolReply("createNote", args);
+            if (before && boundary === "result") {
+              return Stream.unwrap(
+                Deferred.succeed(parked, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as(reply("Old result")),
+                ),
+              );
+            }
+            if (!before) {
+              recoveredResults.push(JSON.parse(last.content));
+              if (committed && recoveredResults.length < 3) return toolReply("createNote", args);
+            }
+            return reply("Done");
+          },
+          true,
+          undefined,
+          undefined,
+          before
+            ? (service) => ({
+                ...service,
+                createRunNote: (job, run, input) => {
+                  const write = service.createRunNote(job, run, input);
+                  if (boundary === "executing") {
+                    return Deferred.succeed(parked, undefined).pipe(
+                      Effect.andThen(Deferred.await(release)),
+                      Effect.andThen(write),
+                      Effect.tapError((error) => Deferred.succeed(late, error._tag)),
+                    );
+                  }
+                  return committed && boundary !== "result"
+                    ? write.pipe(
+                        Effect.tap(() =>
+                          Deferred.succeed(parked, undefined).pipe(Effect.andThen(Effect.never)),
+                        ),
+                      )
+                    : write;
+                },
+              })
+            : undefined,
+        ).pipe(Layer.provideMerge(db));
+
+      yield* Effect.gen(function* () {
+        const service = yield* AliceService.AliceService;
+        const runtime = yield* AliceRuntime;
+        const outbox = yield* AliceOutbox;
+        const runs = yield* AliceRunStore;
+        yield* registerOwner();
+        yield* service.createConversation(owner, createInput);
+        const { runId } = yield* service.appendUserMessage(owner, generatingInput);
+        assert.ok(runId);
+        if (boundary === "intent") {
+          const control = yield* AliceRunControl;
+          const job = yield* outbox.claim("foreground");
+          assert.ok(job);
+          assert.isTrue(yield* runs.start(job.runId, job.lease));
+          const run = yield* runs.get(runId);
+          assert.ok(run);
+          yield* control.prepareAction(job, run, {
+            commandId: CommandId.make("recorded-only"),
+            tool: "createNote",
+            arguments: args,
+            target: [args.title],
+            expectedRevision: null,
+          });
+        } else {
+          const worker = yield* runtime.executeOne("foreground").pipe(Effect.forkScoped);
+          yield* Deferred.await(parked);
+          if (boundary === "worker shutdown") {
+            yield* Fiber.interrupt(worker);
+            assert.equal((yield* runs.get(runId))?.status, "interrupted");
+          }
+        }
+
+        yield* Effect.gen(function* () {
+          const runtime = yield* AliceRuntime;
+          const service = yield* AliceService.AliceService;
+          const sql = yield* SqlClient.SqlClient;
+          expect(yield* sql`SELECT state FROM alice_action_journal`).toEqual([
+            { state: committed ? "committed" : boundary === "intent" ? "pending" : "executing" },
+          ]);
+          yield* runtime.recover;
+          const read = () =>
+            service.getConversation(owner, {
+              conversationId: createInput.conversationId,
+              includeRuns: true,
+            });
+          const interrupted = yield* read();
+          yield* runtime.recover;
+          assert.equal((yield* read()).runSequence, interrupted.runSequence);
+          const recovered = { committed: Number(committed), retried: 0, unknown: 0 };
+          expect(interrupted.runs?.[0]).toMatchObject({
+            status: "interrupted",
+            recovered,
+            activity: expect.arrayContaining([{ kind: "recovery", recovered }]),
+          });
+          expect(yield* sql`SELECT state FROM alice_action_journal`).toEqual([
+            { state: committed ? "committed" : "notStarted" },
+          ]);
+          if (boundary === "result") yield* Deferred.succeed(release, undefined);
+          assert.isFalse(yield* runtime.executeOne("foreground"));
+          const request = {
+            commandId: CommandId.make("continue the interrupted note"),
+            conversationId: createInput.conversationId,
+            expectedRevision: interrupted.conversation.revision,
+            continueFromRunId: runId,
+          };
+          const continued = yield* service.appendUserMessage(owner, request);
+          assert.deepEqual(yield* service.appendUserMessage(owner, request), continued);
+          assert.isTrue(yield* runtime.executeOne("foreground"));
+          expect(recoveredResults).toMatchObject(
+            committed
+              ? [{ recovery: "committed" }, { recovery: "committed" }, { recovery: "committed" }]
+              : [{ revision: 1 }],
+          );
+          if (boundary === "executing") {
+            yield* Deferred.succeed(release, undefined);
+            assert.equal(yield* Deferred.await(late), "AliceAccessDeniedError");
+          }
+          expect((yield* read()).runs?.[0]).toMatchObject({
+            status: "completed",
+            recovered: { ...recovered, retried: Number(!committed) },
+          });
+          expect(
+            yield* sql`SELECT count(*) AS count FROM alice_command_receipts WHERE operation = 'mutateNotes'`,
+          ).toEqual([{ count: 1 }]);
+        }).pipe(Effect.provide(storage(false), { local: true }));
+      }).pipe(Effect.provide(storage(true)), Effect.scoped);
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -3926,6 +4086,7 @@ it.effect.each([
     yield* registerOwner();
     const service = yield* AliceService.AliceService;
     const runtime = yield* AliceRuntime;
+    const sql = yield* SqlClient.SqlClient;
     const { conversation } = yield* service.createConversation(owner, {
       ...createInput,
       initialMessage: { content: source, runRequest: { materials: [] } },
@@ -3937,7 +4098,13 @@ it.effect.each([
       (yield* service.listUnderstanding(owner, { conversationId: conversation.id })).entries,
       [],
     );
-  }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    expect(yield* sql`SELECT tool, state FROM alice_action_journal`).toEqual([
+      { tool: name, state: "finished" },
+    ]);
+    expect(
+      yield* sql`SELECT operation FROM alice_command_receipts WHERE command_id LIKE 'alice:%'`,
+    ).toEqual([]);
+  }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
 });
 
 it.effect("lets Alice recheck status and counts only identical writes in the current run", () => {
@@ -4849,6 +5016,7 @@ it.effect("revokes queued Work and fences late results", () =>
 const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
   stream?: AliceModelBinding["stream"],
   beforeRealPath?: (path: string) => Effect.Effect<void>,
+  home?: string,
 ) {
   const { fs, path } = yield* Effect.all({ fs: FileSystem.FileSystem, path: Path.Path }).pipe(
     Effect.provide(NodeServices.layer),
@@ -4963,7 +5131,17 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
           Stream.tap(({ sequence }) => Queue.offer(eventReads, sequence)),
           Stream.ensuring(Deferred.succeed(stopped, undefined)),
         ),
-      getThreadRecords: () => Effect.sync(() => projection!),
+      getThreadRecords: (threadId) =>
+        Effect.suspend(() =>
+          projection
+            ? Effect.succeed(projection)
+            : Effect.fail(
+                new OrchestratorProjectionError({
+                  threadId,
+                  cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                }),
+              ),
+        ),
       dispatch: (command) =>
         Effect.sync(() => {
           if (command.type === "run.interrupt") interrupts.push(command.commandId);
@@ -4981,8 +5159,12 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
       }),
     ),
     Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
-    Layer.provideMerge(SqlitePersistence.layerMemory),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "alice-delegation-" })),
+    Layer.provideMerge(
+      home
+        ? SqlitePersistence.layerFromPath(path.join(home, "alice.sqlite"))
+        : SqlitePersistence.layerMemory,
+    ),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), home ?? { prefix: "alice-delegation-" })),
     Layer.provide(
       Layer.succeed(
         FileSystem.FileSystem,
@@ -5017,18 +5199,44 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     const check = () => service.check(fixture.authorize, request);
     return { ...fixture, service, request, start, check, work };
   });
-  const event = Effect.fn("AliceTest.providerEvent")(function* (
-    sequence: number,
-    status: OrchestrationV2Run["status"],
-  ) {
+  function project(status: OrchestrationV2Run["status"], finishedProviderTurn = false) {
     const current = projection!;
+    const attempt = RunAttemptId.make("work-provider-attempt");
     const run = {
       ...current.runs[0]!,
       status,
       startedAt: now,
       completedAt: status === "completed" ? now : null,
+      ...(finishedProviderTurn ? { activeAttemptId: attempt } : {}),
     };
-    projection = { ...current, runs: [run] };
+    projection = {
+      ...current,
+      runs: [run],
+      ...(finishedProviderTurn
+        ? {
+            providerTurns: [
+              {
+                id: ProviderTurnId.make("work-provider-turn"),
+                providerThreadId: ProviderThreadId.make("work-provider-thread"),
+                runAttemptId: attempt,
+                nodeId,
+                ordinal: 1,
+                nativeTurnRef: null,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            ],
+          }
+        : {}),
+    };
+    return run;
+  }
+  const event = Effect.fn("AliceTest.providerEvent")(function* (
+    sequence: number,
+    status: OrchestrationV2Run["status"],
+  ) {
+    const run = project(status);
     yield* Queue.offer(events, {
       sequence,
       commandId: null,
@@ -5036,7 +5244,7 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
         id: EventId.make(`work-run-${sequence}`),
         occurredAt: now,
         runId,
-        threadId: current.thread.id,
+        threadId: run.threadId,
         type: "run.updated",
         payload: run,
       },
@@ -5079,12 +5287,160 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     stopped,
     prepare,
     event,
+    project,
+    removeThread: () => {
+      projection = undefined;
+    },
     eventReads,
     clarify,
     fs,
     path,
   };
 });
+
+it.effect.each(["finished", "finished provider-turn", "running", "missing", "cancelled"] as const)(
+  "reconciles a %s delegated attempt without relaunching it",
+  (status) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alice-work-restart-" });
+      let args: AliceModelToolCall["arguments"] | undefined;
+      const stream: AliceModelBinding["stream"] = (request) => {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") {
+          expect(JSON.parse(last.content)).toMatchObject({ recovery: "unknown" });
+          return reply("The Work outcome still needs checking.");
+        }
+        assert.include(
+          request.messages[1]?.content,
+          '"recoveredActions":{"committed":0,"retried":0,"unknown":1',
+        );
+        return toolReply("startWork", args!);
+      };
+      const harness = yield* delegationFixture(
+        status === "missing" ? stream : undefined,
+        undefined,
+        directory,
+      );
+      const { workOwner, request, work, source } = yield* Effect.gen(function* () {
+        const { start, authorize, request, work, service, source } = yield* harness.prepare();
+        if (status === "missing") {
+          const alice = yield* AliceService.AliceService;
+          const outbox = yield* AliceOutbox;
+          const runs = yield* AliceRunStore;
+          const control = yield* AliceRunControl;
+          const job = yield* outbox.claim("foreground");
+          assert.ok(job);
+          assert.equal(job.runId, source.id);
+          assert.isTrue(yield* runs.start(job.runId, job.lease));
+          const run = yield* runs.get(job.runId);
+          assert.ok(run);
+          const { commandId, workId, expectedRevision, instanceId, model } = request;
+          args = { workId, expectedRevision, instanceId, model };
+          yield* control.prepareAction(job, run, {
+            commandId,
+            tool: "startWork",
+            arguments: args,
+            target: [workId],
+            expectedRevision,
+          });
+          yield* control.startAction(job, run, commandId);
+          yield* alice
+            .startRunWork(job, run, commandId, { workId, expectedRevision, instanceId, model })
+            .pipe(Effect.provideService(AliceJournalCommand, { job, commandId }));
+        } else yield* start();
+        if (status === "finished") {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE alice_work_delegations SET delegation_json = json_remove(delegation_json, '$.runId')`;
+        }
+        if (status === "cancelled")
+          yield* service.cancel(authorize, {
+            ...request,
+            commandId: CommandId.make("cancel before restart"),
+            attempt: 1,
+          });
+        return { workOwner: yield* authorize, request, work, source };
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+      yield* Deferred.await(harness.stopped);
+      if (status === "missing") harness.removeThread();
+      else if (status === "finished provider-turn") harness.project("cancelled", true);
+      else harness.project(status === "finished" ? "completed" : "running");
+
+      yield* Effect.gen(function* () {
+        const runtime = yield* AliceRuntime;
+        const service = yield* AliceService.AliceService;
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* AliceStore.AliceStore;
+        yield* runtime.recover;
+        yield* runtime.recover;
+        const delegation = yield* AliceDelegationService;
+        const check = () => delegation.check(Effect.succeed(workOwner), request);
+        if (status === "running") {
+          assert.equal((yield* check()).delegation?.status, "running");
+          const afterSequence = (yield* store.readScopeStreamPosition(owner)).sequence;
+          yield* harness.event(5, "completed");
+          const [finished] = yield* service
+            .subscribe(owner, {
+              includeWork: true,
+              afterSequence,
+            })
+            .pipe(
+              // A replay gap yields a reset snapshot instead of the event; clients refetch on reset.
+              Stream.filter(
+                (event) =>
+                  (event.type === "workChanged" && event.conversationId === work.conversationId) ||
+                  (event.type === "snapshot" && event.reset),
+              ),
+              Stream.take(1),
+              Stream.runCollect,
+            );
+          assert.ok(finished);
+        }
+        const executed =
+          status === "finished" || status === "finished provider-turn" || status === "running";
+        assert.equal(
+          (yield* check()).delegation?.status,
+          executed ? "executed" : "needsVerification",
+        );
+        assert.lengthOf(yield* sql`SELECT work_id FROM alice_work_experiences`, Number(executed));
+        if (!executed) {
+          expect(
+            yield* delegation
+              .start(
+                Effect.succeed(workOwner),
+                {
+                  ...request,
+                  commandId: CommandId.make("try unknown work again"),
+                },
+                () => Effect.void,
+              )
+              .pipe(Effect.flip),
+          ).toMatchObject({ reason: "invalidResultState" });
+          assert.lengthOf(yield* sql`SELECT id FROM alice_work_claims`, 0);
+        }
+        if (status === "missing") {
+          const reopened = yield* service.getConversation(owner, {
+            conversationId: work.conversationId,
+            includeRuns: true,
+          });
+          expect(reopened.runs?.[0]).toMatchObject({
+            recovered: { committed: 0, retried: 0, unknown: 1 },
+          });
+          const continued = yield* service.appendUserMessage(owner, {
+            commandId: CommandId.make("continue after uncertain Work"),
+            conversationId: work.conversationId,
+            expectedRevision: reopened.conversation.revision,
+            continueFromRunId: source.id,
+          });
+          assert.isTrue(yield* runtime.executeOne("foreground"));
+          const runs = yield* AliceRunStore;
+          expect(yield* runs.get(continued.runId!)).toMatchObject({ status: "completed" });
+        }
+        assert.lengthOf(harness.launches, 1);
+        assert.lengthOf(harness.interrupts, Number(status === "cancelled"));
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.effect("reserves foreground capacity while the background Work verification slot is busy", () =>
   Effect.gen(function* () {
@@ -5750,7 +6106,8 @@ it.effect(
         );
         yield* start({ ...request, commandId: CommandId.make("start-again") });
         const cancel = { ...request, commandId: CommandId.make("cancel-work"), attempt: 2 };
-        yield* service.cancel(authorize, cancel);
+        const cancelled = yield* service.cancel(authorize, cancel);
+        expect((yield* service.cancel(authorize, cancel)).result).toEqual(cancelled.result);
         const work = yield* check();
         assert.deepEqual(
           work.delegation?.events.map(({ type }) => type),

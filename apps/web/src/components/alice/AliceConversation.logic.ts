@@ -1,5 +1,5 @@
 import { ALICE_MATERIAL_MAX_BYTES, AliceMaterialInput } from "@t3tools/contracts/alice/protocol";
-import type { AliceRunActivity } from "@t3tools/contracts/alice/protocol";
+import type { AliceRunActivity, AliceRunRecovery } from "@t3tools/contracts/alice/protocol";
 import { EnvironmentId } from "@t3tools/contracts";
 import { AliceConversationId } from "@t3tools/contracts/alice/domain";
 import * as Option from "effect/Option";
@@ -54,18 +54,21 @@ export async function readAliceTextAttachment(file: File): Promise<AliceMaterial
 }
 
 export function projectAliceActivity(activity: readonly AliceRunActivity[]) {
-  const outcomes: Array<Exclude<AliceRunActivity, { kind: "inspection" }>> = [];
+  const outcomes: Array<Exclude<AliceRunActivity, { kind: "inspection" | "recovery" }>> = [];
   const details: Array<Extract<AliceRunActivity, { kind: "inspection" | "tool" }>> = [];
   const inspected = new Set<string>();
+  let recovered: AliceRunRecovery | undefined;
   for (const entry of activity) {
     if (entry.kind === "inspection") {
       details.push(entry);
       if (entry.range && entry.range.end > entry.range.start) inspected.add(entry.name);
+    } else if (entry.kind === "recovery") {
+      recovered = entry.recovered;
     } else if (entry.kind === "tool" && entry.error === undefined) {
       details.push(entry);
     } else {
       outcomes.push(entry);
     }
   }
-  return { outcomes, inspected: [...inspected], details };
+  return { outcomes, inspected: [...inspected], details, ...(recovered ? { recovered } : {}) };
 }

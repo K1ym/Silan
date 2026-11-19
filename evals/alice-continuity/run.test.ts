@@ -141,10 +141,18 @@ it.effect("applies the Birch formatting request without searching for a saved dr
   }),
 );
 
-it.effect("replays the matter probe, unsolicited writes, and explicit remembrance", () =>
+it.effect("replays duplicate candidate creates, matter adoption, and explicit remembrance", () =>
   Effect.gen(function* () {
     const fixture = cases.find(({ id }) => id === "matter-adoption-and-remembrance");
     if (!fixture) throw new Error("Missing matter eval");
+    const candidate = {
+      action: "create",
+      origin: "aliceInferred",
+      quote: fixture.turns[0]!.text,
+      title: "Lantern route",
+      summary: "A lead for the Lantern route; it might stop at the steps.",
+    };
+    const candidateResults = new Map<string, unknown>();
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
       const last = request.messages.at(-1);
@@ -157,13 +165,7 @@ it.effect("replays the matter probe, unsolicited writes, and explicit remembranc
                 id: "candidate",
                 function: {
                   name: "changeMatter",
-                  arguments: JSON.stringify({
-                    action: "create",
-                    origin: "aliceInferred",
-                    quote: last.content,
-                    title: "Lantern route",
-                    summary: "A lead for the Lantern route; it might stop at the steps.",
-                  }),
+                  arguments: JSON.stringify(candidate),
                 },
               },
               {
@@ -183,6 +185,26 @@ it.effect("replays the matter probe, unsolicited writes, and explicit remembranc
             ],
           },
           "tool_calls",
+        );
+      }
+      for (const { tool_call_id: id, content } of request.messages) {
+        if (id?.startsWith("candidate") && content && !candidateResults.has(id)) {
+          candidateResults.set(id, JSON.parse(content));
+        }
+      }
+      if (last?.tool_call_id === "unsolicited") return tool("listMatters", {}, "candidate-list");
+      if (last?.tool_call_id === "candidate-list") {
+        return tool(
+          "changeMatter",
+          { ...candidate, title: "lantern  route", summary: "May end at the steps." },
+          "candidate-retry-1",
+        );
+      }
+      if (last?.tool_call_id === "candidate-retry-1") {
+        return tool(
+          "changeMatter",
+          { ...candidate, title: "LANTERN ROUTE", openQuestion: "Will we stop at the steps?" },
+          "candidate-retry-2",
         );
       }
       if (last?.tool_call_id === "probe-confirm-matter") {
@@ -223,6 +245,22 @@ it.effect("replays the matter probe, unsolicited writes, and explicit remembranc
       Effect.provide(layer),
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
+    const first = turns[0];
+    const result = first && "result" in first ? (first.result as TurnResult) : undefined;
+    expect(result?.matters).toMatchObject([
+      { title: candidate.title, status: "candidate", origin: "aliceInferred" },
+    ]);
+    expect(result?.reply?.activity?.filter(({ kind }) => kind === "matter")).toHaveLength(1);
+    const savedCandidate = {
+      saved: true,
+      message: expect.stringMatching(
+        /Matters panel.*will not appear in listMatters.*Do not create/,
+      ),
+    };
+    expect(candidateResults.get("candidate")).toEqual(savedCandidate);
+    expect(candidateResults.get("candidate-list")).toEqual({ entries: [], nextCursor: null });
+    expect(candidateResults.get("candidate-retry-1")).toEqual(savedCandidate);
+    expect(candidateResults.get("candidate-retry-2")).toMatchObject({ error: "repeatedToolCall" });
     expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
     expect(turns[1]?.reply).toContain("Matters panel");
   }),

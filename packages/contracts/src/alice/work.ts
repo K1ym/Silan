@@ -164,6 +164,7 @@ const workStatus = Schema.Literals([
   "clarification",
   "failed",
   "cancelled",
+  "needsVerification",
   "executed",
 ]);
 export const AliceWorkEvent = Schema.Struct({

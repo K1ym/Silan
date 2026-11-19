@@ -76,6 +76,7 @@ import {
 } from "@t3tools/contracts/alice/work";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath, isWindowsDrivePath } from "@t3tools/shared/path";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import type * as ServerConfig from "../../config.ts";
 import type {
   AliceWorkspaceFileGrant,
@@ -89,6 +90,7 @@ import * as SchemaIssue from "effect/SchemaIssue";
 
 import { bytes, estimateAliceToolResult, utf8Prefix } from "../context/AliceContext.ts";
 import type { AliceMaterial } from "../foundation/AliceRunStore.ts";
+import { normalizeMatterTitle } from "../memory/AliceMatters.ts";
 
 const MAX_PAGE_BYTES = 4_096;
 const RECALL_PAGE_BYTES = 512;
@@ -563,12 +565,16 @@ const toolInventory = [
 export const ALICE_TOOLS: ReadonlyArray<AliceModelToolDefinition> = toolInventory.map(
   ({ access: _access, ...definition }) => definition,
 );
-const readOnlyTools = new Set<string>(
-  toolInventory.filter(({ access }) => access === "readOnly").map(({ name }) => name),
+const toolAccess = new Map<string, "readOnly" | "write">(
+  toolInventory.map(({ name, access }) => [name, access]),
 );
 
 export function isReadOnlyAliceTool(call: AliceModelToolCall) {
-  return readOnlyTools.has(call.toolName);
+  return toolAccess.get(call.toolName) === "readOnly";
+}
+
+export function isWriteAliceTool(call: AliceModelToolCall) {
+  return toolAccess.get(call.toolName) === "write";
 }
 
 const noteArgs = { onExcessProperty: "error" } as const;
@@ -857,7 +863,12 @@ export function materialMetadata({ materialId, name, revision, digest, text }: A
   return { materialId, name, revision, digest, sizeBytes: bytes(text) };
 }
 
-export function writeCallTarget({ toolName, arguments: args }: AliceModelToolCall) {
+function privateMatterCall({ toolName, arguments: args }: AliceModelToolCall) {
+  return toolName === "changeMatter" && args.action === "create" && args.origin === "aliceInferred";
+}
+
+export function writeCallTarget(call: AliceModelToolCall) {
+  const { toolName, arguments: args } = call;
   switch (toolName) {
     case "changeUnderstanding":
       if (args.action === "record") {
@@ -871,6 +882,9 @@ export function writeCallTarget({ toolName, arguments: args }: AliceModelToolCal
     case "changeMemory":
       return [args.action, args.action === "record" ? args.kind : args.memoryId];
     case "changeMatter":
+      if (privateMatterCall(call) && typeof args.title === "string") {
+        return [args.action, normalizeMatterTitle(args.title)];
+      }
       return [args.action, args.action === "create" ? args.title : args.matterId];
     case "setConversationTitle":
       return [];
@@ -890,6 +904,17 @@ export function writeCallTarget({ toolName, arguments: args }: AliceModelToolCal
     case "recordJudgement":
       return [args.workId, args.attempt, args.criterion];
   }
+}
+
+export function writeCallFingerprint(
+  call: AliceModelToolCall,
+  target: ReturnType<typeof writeCallTarget>,
+) {
+  if (target === undefined) return undefined;
+  return stableStringify([
+    call.toolName,
+    privateMatterCall(call) ? [call.arguments.origin, ...target] : call.arguments,
+  ]);
 }
 
 function privateUnderstandingCall(call: AliceModelToolCall) {
@@ -928,6 +953,23 @@ export function aliceToolTimeout(call: AliceModelToolCall) {
   return toolResult(
     call,
     { error: "toolTimeout", message: "This tool did not finish within its time limit." },
+    undefined,
+    privateUnderstandingCall(call) ||
+      call.toolName === "changeMemory" ||
+      call.toolName === "changeMatter",
+  );
+}
+
+export function aliceRecoveredTool(call: AliceModelToolCall, recovery: "committed" | "unknown") {
+  return toolResult(
+    call,
+    {
+      recovery,
+      message:
+        recovery === "committed"
+          ? "This action committed before the interruption and was not repeated. Read the current state if you need details."
+          : "This external action may have taken effect. It was not repeated. Check Work and tell the user what still needs verification.",
+    },
     undefined,
     privateUnderstandingCall(call) ||
       call.toolName === "changeMemory" ||
@@ -1005,6 +1047,7 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     redactCall = false,
   ) => toolResult(call, body, activity, redactCall);
   const privateUnderstanding = privateUnderstandingCall(call);
+  const privateMatter = privateMatterCall(call);
   if (actions.repeated) {
     return respond(
       {
@@ -1012,7 +1055,7 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
         message: "Stop repeating this call and answer or try something different.",
       },
       undefined,
-      privateUnderstanding,
+      privateUnderstanding || privateMatter,
     );
   }
   if (call.toolName === "updatePlan") {
@@ -1327,7 +1370,6 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
         undefined,
         true,
       );
-    const privateMatter = args.action === "create" && args.origin === "aliceInferred";
     if (
       typeof quote !== "string" ||
       quote.trim().length === 0 ||
@@ -1377,14 +1419,20 @@ export const executeAliceTool = Effect.fn("AliceTools.execute")(function* (
     const result = yield* Effect.result(actions.changeMatter(decoded.success));
     if (Result.isFailure(result)) {
       const { failure } = result;
-      return respond({
-        error: failure._tag === "AliceMatterError" ? failure.reason : failure._tag,
-      });
+      return respond(
+        { error: failure._tag === "AliceMatterError" ? failure.reason : failure._tag },
+        undefined,
+        privateMatter,
+      );
     }
     const { id, revision, status } = result.success.matter;
     return status === "candidate"
       ? respond(
-          { saved: true, message: "Candidate saved for the user's review in the Matters panel." },
+          {
+            saved: true,
+            message:
+              "Candidate saved for the user's review in the Matters panel. It will not appear in listMatters. Do not create this candidate again.",
+          },
           undefined,
           true,
         )

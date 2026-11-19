@@ -20,6 +20,23 @@ const work = {
 } satisfies Pick<AliceWork, "status" | "delegation">;
 
 describe("Work card", () => {
+  it.each([false, true])(
+    "shows why an uncertain attempt stopped even if expired (%s)",
+    (expired) => {
+      expect(
+        workApprovalState(
+          { ...work, delegation: { ...work.delegation, status: "needsVerification" } },
+          expired,
+        ),
+      ).toMatchObject({
+        label: "needsVerification",
+        running: false,
+        canAccept: false,
+        canReject: false,
+      });
+    },
+  );
+
   it("keeps cancellation available while a clarification or an expired turn is in flight", () => {
     expect(workApprovalState(work, false)).toEqual({
       approval: "approved",

@@ -49,6 +49,7 @@ import { AliceMemoryStore } from "../memory/AliceMemory.ts";
 import { AliceMemoryIndex } from "../memory/AliceMemoryIndex.ts";
 import { AliceUnderstandingStore } from "../memory/AliceUnderstanding.ts";
 import {
+  AliceJournalCommand,
   AliceOutbox,
   WORKING_RULE_JOB_PREFIX,
   type AliceChannel,
@@ -57,6 +58,7 @@ import {
 import { AliceRunStore, type AliceRunOutcome } from "../foundation/AliceRunStore.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 import { resolveNamedNote } from "../execution/AliceActionGate.ts";
+import { recoverRuns } from "../execution/AliceRecovery.ts";
 import {
   AliceWorkerScheduler,
   FOREGROUND_WORKERS,
@@ -68,10 +70,13 @@ import * as AliceRunControl from "./AliceRunControl.ts";
 import * as AliceService from "./AliceService.ts";
 import {
   ALICE_TOOLS,
+  aliceRecoveredTool,
   aliceToolTimeout,
   executeAliceTool,
   isReadOnlyAliceTool,
+  isWriteAliceTool,
   materialMetadata,
+  writeCallFingerprint,
   writeCallTarget,
 } from "./AliceTools.ts";
 
@@ -126,6 +131,7 @@ const make = Effect.gen(function* () {
   const service = yield* AliceService.AliceService;
   const notes = yield* AliceNotes;
   const scheduler = yield* AliceWorkerScheduler;
+  const recover = service.recoverWork.pipe(Effect.andThen(recoverRuns(runs, outbox)));
 
   type Run = NonNullable<Effect.Success<ReturnType<typeof runs.get>>>;
   type RunText = Effect.Success<ReturnType<typeof control.openText>>;
@@ -515,6 +521,7 @@ const make = Effect.gen(function* () {
           ownerUnderstanding,
           ownerMatters,
           workingDefaults,
+          ...(initial.recovered ? { recovered: initial.recovered } : {}),
           tools: finalizing ? [] : ALICE_TOOLS,
           exchange: [
             ...ledger(),
@@ -674,18 +681,43 @@ const make = Effect.gen(function* () {
       const saved: SavedToolResult[] = [];
       const execute = Effect.fn("AliceRuntime.executeTool")(function* (call: AliceModelToolCall) {
         let nextEpoch = run.epoch;
-        let repeated = false;
-        if (writeCallTarget(call) !== undefined) {
-          const fingerprint = stableStringify([call.toolName, call.arguments]);
-          const count = (callCounts.get(fingerprint) ?? 0) + 1;
-          callCounts.set(fingerprint, count);
-          repeated = count >= 3;
-        }
+        const target = writeCallTarget(call);
+        const fingerprint = writeCallFingerprint(call, target);
+        const count = fingerprint === undefined ? 0 : (callCounts.get(fingerprint) ?? 0);
+        const repeated = count >= 2;
         const commandId = CommandId.make(
           `alice:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
         );
         yield* fenceRunning(job, run);
-        const outcome = yield* executeAliceTool(call, {
+        const journalled = !repeated && isWriteAliceTool(call);
+        const expectedRevision = call.arguments.expectedRevision;
+        const state = journalled
+          ? yield* control
+              .prepareAction(job, run, {
+                commandId,
+                tool: call.toolName,
+                arguments: call.arguments,
+                target: [run.conversationId, ...(target ?? [])],
+                expectedRevision:
+                  typeof expectedRevision === "number" && Number.isSafeInteger(expectedRevision)
+                    ? expectedRevision
+                    : null,
+              })
+              .pipe(
+                Effect.catchTags({
+                  AliceAccessDeniedError: () => Effect.fail("accessChanged" as const),
+                }),
+              )
+          : undefined;
+        if (state === "pending") {
+          if (fingerprint !== undefined) callCounts.set(fingerprint, count + 1);
+          yield* control.startAction(job, run, commandId).pipe(
+            Effect.catchTags({
+              AliceAccessDeniedError: () => Effect.fail("accessChanged" as const),
+            }),
+          );
+        }
+        const execution = executeAliceTool(call, {
           repeated,
           recallToolResult: (id) => recalledResults.get(id),
           proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
@@ -800,11 +832,20 @@ const make = Effect.gen(function* () {
                 ),
               ),
         }).pipe(
+          Effect.provideService(
+            AliceJournalCommand,
+            state === "pending" ? { job, commandId } : undefined,
+          ),
           Effect.timeoutOrElse({
             duration: TOOL_TIMEOUT,
             orElse: () => Effect.succeed(aliceToolTimeout(call)),
           }),
         );
+        const outcome =
+          state === "committed" || state === "unknown"
+            ? aliceRecoveredTool(call, state)
+            : yield* execution;
+        if (state === "pending") yield* outbox.finishAction(job, commandId);
         const echoedCall = outcome.redactCall ? { ...call, arguments: {} } : call;
         const argumentsDigest = yield* digest.digestHex(
           Digest.sha256,
@@ -1164,13 +1205,6 @@ const make = Effect.gen(function* () {
           concurrency: "unbounded",
           discard: true,
         }),
-  );
-
-  const recover = outbox.transaction(
-    Effect.gen(function* () {
-      yield* runs.recover();
-      yield* outbox.recover();
-    }),
   );
 
   return { executeOne, drain, recover, work };

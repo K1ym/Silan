@@ -56,6 +56,7 @@ it("keeps outcomes and failures visible while folding lookups and inspection pag
   const failure = { kind: "tool", tool: "inspectMaterial", error: "materialNotFound" } as const;
   const plan = { kind: "plan", steps: [{ step: "Read the note", status: "done" }] } as const;
   const budget = { kind: "budget", limit: "tokens" } as const;
+  const recovered = { committed: 1, retried: 1, unknown: 1 };
   const lookup = { kind: "tool", tool: "listUnderstanding" } as const;
   const metadata = { kind: "inspection", name: "other.md" } as const;
   const page = { kind: "inspection", name: "notes.md", range: { start: 0, end: 26 } } as const;
@@ -73,10 +74,13 @@ it("keeps outcomes and failures visible while folding lookups and inspection pag
       matter,
       plan,
       budget,
+      { kind: "recovery", recovered: { ...recovered, retried: 0 } },
+      { kind: "recovery", recovered },
     ]),
   ).toEqual({
     outcomes: [title, failure, change, memory, matter, plan, budget],
     inspected: ["notes.md"],
     details: [lookup, metadata, page, nextPage],
+    recovered,
   });
 });

@@ -101,6 +101,17 @@ function makeProjection() {
 it("requires matching saved native state for an unfinished root run", () => {
   const projection = makeProjection();
   assert.equal(restartContinuationRun(projection, now)?.id, runId);
+  const workThread = IdAllocator.aliceWorkThreadId("restart-attempt");
+  assert.isUndefined(
+    restartContinuationRun(
+      {
+        ...projection,
+        thread: { ...projection.thread, id: workThread },
+        providerThreads: [{ ...projection.providerThreads[0]!, appThreadId: workThread }],
+      },
+      now,
+    ),
+  );
   for (const invalid of [
     { ...projection, thread: { ...projection.thread, archivedAt: {} } },
     { ...projection, thread: { ...projection.thread, deletedAt: {} } },

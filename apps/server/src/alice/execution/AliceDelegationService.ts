@@ -1,5 +1,6 @@
 import {
   CommandId,
+  latestProviderTurnForAttempt,
   ProjectId,
   type OrchestrationV2StoredEvent,
   type RunId,
@@ -51,6 +52,7 @@ import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
 import { AliceExperiences } from "../memory/AliceExperiences.ts";
 import { AliceWorkPolicy, workParameters } from "./AliceWorkPolicy.ts";
+import { isLiveWorkRun } from "./AliceRecovery.ts";
 import * as AliceResultVerifier from "./AliceResultVerifier.ts";
 import { AliceWorkerScheduler } from "./AliceWorkerScheduler.ts";
 import { collectWorkFiles } from "./AliceWorkFiles.ts";
@@ -62,6 +64,9 @@ type AttemptRow = {
   readonly claimId: string;
   readonly directory: string;
   readonly providerSequence: number;
+  readonly startCommandId: CommandId | null;
+  readonly stopCommandId: CommandId | null;
+  readonly stopPending: number;
 };
 
 const delegationJson = Schema.fromJsonString(AliceWorkDelegation);
@@ -125,15 +130,18 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const lock = yield* KeyedLock.make<AliceWorkId>();
   const scheduler = yield* AliceWorkerScheduler;
+  const following = new Set<string>();
 
   const latest = Effect.fn("AliceDelegationService.latest")(function* (workId: AliceWorkId) {
     const [row] = yield* sql<AttemptRow>`
       SELECT delegation_json AS json, claim_id AS claimId, directory,
-        provider_sequence AS providerSequence
+        provider_sequence AS providerSequence, start_command_id AS startCommandId,
+        stop_command_id AS stopCommandId, stop_pending AS stopPending
       FROM alice_work_delegations WHERE work_id = ${workId} ORDER BY attempt DESC LIMIT 1
     `;
     return row && { ...row, delegation: decode(row.json) };
   });
+  type Attempt = NonNullable<Effect.Success<ReturnType<typeof latest>>>;
 
   const save = Effect.fn("AliceDelegationService.save")(function* (
     workId: AliceWorkId,
@@ -316,6 +324,14 @@ const make = Effect.gen(function* () {
       return false;
     const at = DateTime.formatIso(event.occurredAt);
     if (event.type === "run.updated") {
+      if (!isLiveWorkRun(event.payload.status)) {
+        const [stopped] = yield* sql`
+          UPDATE alice_work_delegations SET stop_pending = 0
+          WHERE work_id = ${work.id} AND attempt = ${attempt.delegation.attempt} AND status = 'cancelled' AND stop_pending = 1
+          RETURNING attempt
+        `;
+        if (stopped) return true;
+      }
       if (event.payload.status === "completed") {
         yield* complete(owner, work, attempt, runId, at, sequence, notify);
         return true;
@@ -414,9 +430,14 @@ const make = Effect.gen(function* () {
     work: AliceWork,
     row: NonNullable<Effect.Success<ReturnType<typeof latest>>>,
     at: string,
+    commandId?: CommandId,
   ) {
     const delegation = transition(row.delegation, { type: "cancelled", at });
     yield* save(work.id, delegation, row.providerSequence);
+    yield* sql`
+      UPDATE alice_work_delegations SET stop_pending = 1, stop_command_id = ${commandId ?? null}
+      WHERE work_id = ${work.id} AND attempt = ${delegation.attempt}
+    `;
     yield* policy.releaseClaim(work.id, row.claimId);
     return { ...work, delegation };
   });
@@ -473,10 +494,12 @@ const make = Effect.gen(function* () {
           const row = yield* latest(work.id);
           if (!row || !active(row.delegation.status)) return yield* fail("notRunning");
           if (row.delegation.attempt !== input.attempt) return yield* fail("revisionConflict");
-          return { work: yield* fence(work, row, now) };
+          return { work: yield* fence(work, row, now, input.commandId) };
         }),
       );
-      if (committed.result.work.delegation) yield* stop(committed.result.work.delegation);
+      if (!committed.replayed && committed.result.work.delegation) {
+        yield* stop(committed.result.work.delegation);
+      }
       return committed;
     },
     (effect, _authorize, input) => lock.withLock(input.workId, Effect.uninterruptible(effect)),
@@ -505,6 +528,45 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const markUncertain = Effect.fn("AliceDelegationService.markUncertain")(function* (
+    owner: AliceOwner,
+    work: AliceWork,
+    row: Attempt,
+    notify: Notify,
+  ) {
+    const changed = yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const current = yield* latest(work.id);
+        if (
+          !current ||
+          current.claimId !== row.claimId ||
+          (!active(current.delegation.status) && current.stopPending !== 1)
+        )
+          return;
+        const at = DateTime.formatIso(yield* DateTime.now);
+        const delegation = transition(current.delegation, { type: "needsVerification", at });
+        yield* save(work.id, delegation, current.providerSequence);
+        yield* sql`
+        UPDATE alice_work_delegations SET stop_pending = 0
+        WHERE work_id = ${work.id} AND attempt = ${delegation.attempt}
+      `;
+        yield* policy.releaseClaim(work.id, current.claimId);
+        const commandId =
+          current.stopPending === 1 ? current.stopCommandId : current.startCommandId;
+        if (commandId !== null) {
+          yield* sql`
+          UPDATE alice_action_journal SET state = 'unknown', recovered = 0
+          WHERE command_id = ${commandId} AND principal_id = ${owner.principalId} AND state = 'committed'
+            AND run_id IN (SELECT run_id FROM alice_runs WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope})
+        `;
+        }
+        return { delegation, sequence: yield* store.nextScopeEventSequence(owner, at) };
+      }),
+    );
+    if (changed) yield* notify({ ...work, delegation: changed.delegation }, changed.sequence);
+  });
+
   const follow = Effect.fn("AliceDelegationService.follow")(function* (
     owner: AliceOwner,
     work: AliceWork,
@@ -512,11 +574,13 @@ const make = Effect.gen(function* () {
     runId: RunId,
     notify: Notify,
   ) {
+    if (following.has(row.claimId)) return;
     const afterSequence = row.providerSequence;
     const remaining = Math.max(
       0,
       Date.parse(work.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now),
     );
+    following.add(row.claimId);
     yield* orchestrator
       .streamStoredEventsFrom({ threadId: row.delegation.threadId, afterSequence })
       .pipe(
@@ -537,24 +601,125 @@ const make = Effect.gen(function* () {
               : Effect.logWarning("Unable to collect Alice Work events", {
                   cause,
                   workId: work.id,
-                }).pipe(
-                  Effect.andThen(DateTime.now),
-                  Effect.flatMap((now) =>
-                    update(
-                      owner,
-                      work.id,
-                      row,
-                      { type: "failed", at: DateTime.formatIso(now) },
-                      0,
-                      notify,
-                    ),
-                  ),
-                  Effect.ignore,
-                ),
+                }).pipe(Effect.andThen(markUncertain(owner, work, row, notify)), Effect.ignore),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            following.delete(row.claimId);
+          }),
         ),
         Effect.interruptible,
         Effect.forkIn(scope),
       );
+  });
+
+  const recover = Effect.fn("AliceDelegationService.recover")(function* (notify: Notify) {
+    const works = yield* sql<
+      AliceOwner & { workId: AliceWorkId; conversationId: AliceWork["conversationId"] }
+    >`
+      SELECT DISTINCT w.id AS workId, w.environment_id AS environmentId, w.owner_scope AS ownerScope,
+        w.principal_id AS principalId, w.conversation_id AS conversationId
+      FROM alice_work_delegations d JOIN alice_work w ON w.id = d.work_id
+      WHERE d.status IN ('starting', 'running', 'clarification') OR d.stop_pending = 1
+    `;
+    for (const { workId, conversationId, ...owner } of works) {
+      yield* lock
+        .withLock(
+          workId,
+          Effect.gen(function* () {
+            const row = yield* latest(workId);
+            if (
+              !row ||
+              following.has(row.claimId) ||
+              (!active(row.delegation.status) && row.stopPending !== 1)
+            )
+              return;
+            const authorize = Effect.succeed(owner);
+            const { work } = yield* policy.get(authorize, { workId, conversationId });
+            const { threadId, runId } = row.delegation;
+            const projection = Option.getOrUndefined(
+              yield* orchestrator
+                .getThreadRecords(
+                  threadId,
+                  ["runs", "providerTurns"],
+                  runId ? { runIds: [runId] } : undefined,
+                )
+                .pipe(Effect.option),
+            );
+            const run =
+              projection?.thread.deletedAt === null
+                ? projection.runs.find((run) => (runId ? run.id === runId : run.ordinal === 1))
+                : undefined;
+            const live = run && isLiveWorkRun(run.status);
+            const turn =
+              run &&
+              projection &&
+              latestProviderTurnForAttempt(
+                projection.providerTurns.filter(({ nodeId }) => nodeId === run.rootNodeId),
+                run.activeAttemptId,
+              );
+            const finished =
+              run?.status === "completed" ||
+              (!live && run?.status !== "rolled_back" && turn?.status === "completed");
+            if (row.stopPending === 1) {
+              if (finished || (!live && turn?.status === "failed")) {
+                yield* sql`UPDATE alice_work_delegations SET stop_pending = 0 WHERE work_id = ${workId} AND attempt = ${row.delegation.attempt}`;
+              } else yield* markUncertain(owner, work, row, notify);
+              return;
+            }
+            if (!run || (!finished && !live)) {
+              yield* markUncertain(owner, work, row, notify);
+              return;
+            }
+            yield* Effect.gen(function* () {
+              yield* policy.withClaim(authorize, workId, row.claimId, () => Effect.void);
+              const linked = { ...row, delegation: { ...row.delegation, runId: run.id } };
+              if (runId !== run.id) yield* save(workId, linked.delegation, linked.providerSequence);
+              if (finished) {
+                yield* scheduler.withBackground(
+                  complete(
+                    owner,
+                    work,
+                    linked,
+                    run.id,
+                    DateTime.formatIso(
+                      turn?.completedAt ?? run.completedAt ?? (yield* DateTime.now),
+                    ),
+                    row.providerSequence,
+                    notify,
+                  ),
+                );
+              } else {
+                if (run.startedAt && linked.delegation.status === "starting") {
+                  yield* update(
+                    owner,
+                    workId,
+                    linked,
+                    { type: "running", at: DateTime.formatIso(run.startedAt) },
+                    0,
+                    notify,
+                  );
+                }
+                yield* follow(owner, work, linked, run.id, notify);
+              }
+            }).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Unable to reconcile Alice Work", { workId, cause }).pipe(
+                  Effect.andThen(markUncertain(owner, work, row, notify)),
+                ),
+              ),
+            );
+          }),
+        )
+        .pipe(
+          Effect.catchTags({
+            AliceWorkError: (cause) =>
+              Effect.logWarning("Unable to read Alice Work for recovery", { workId, cause }),
+            AliceAccessDeniedError: (cause) =>
+              Effect.logWarning("Unable to authorize Alice Work recovery", { workId, cause }),
+          }),
+        );
+    }
   });
 
   const loadResult = Effect.fn("AliceDelegationService.loadResult")(function* (
@@ -724,6 +889,8 @@ const make = Effect.gen(function* () {
             if (budgetUsed >= work.budget) return yield* fail("budgetExhausted");
             const prior = yield* latest(work.id);
             if (prior && active(prior.delegation.status)) return yield* fail("alreadyRunning");
+            if (prior?.delegation.status === "needsVerification" || prior?.stopPending === 1)
+              return yield* fail("invalidResultState");
             const priorResult = prior?.delegation.result;
             if (priorResult && priorResult.status !== "verificationFailed")
               return yield* fail("invalidResultState");
@@ -759,9 +926,9 @@ const make = Effect.gen(function* () {
               events: [{ type: "starting", at: now }],
             };
             yield* sql`
-            INSERT INTO alice_work_delegations (work_id, attempt, thread_id, claim_id, directory, status, delegation_json)
+            INSERT INTO alice_work_delegations (work_id, attempt, thread_id, claim_id, directory, status, delegation_json, start_command_id)
             VALUES (${work.id}, ${delegation.attempt}, ${delegation.threadId}, ${claim.id}, ${directory},
-              ${delegation.status}, ${encode(delegation)})
+              ${delegation.status}, ${encode(delegation)}, ${input.commandId})
           `;
             return { work: { ...work, delegation } };
           }),
@@ -818,12 +985,10 @@ const make = Effect.gen(function* () {
       const runId = Result.isSuccess(launched)
         ? launched.success.projection.runs.find(({ ordinal }) => ordinal === 1)?.id
         : Option.getOrUndefined(
-            yield* orchestrator
-              .getThreadRecords(delegation.threadId, ["runs"], { latestRunLimit: 1 })
-              .pipe(
-                Effect.map((records) => records.runs[0]?.id),
-                Effect.option,
-              ),
+            yield* orchestrator.getThreadRecords(delegation.threadId, ["runs"]).pipe(
+              Effect.map((records) => records.runs.find(({ ordinal }) => ordinal === 1)?.id),
+              Effect.option,
+            ),
           );
       if (runId === undefined) {
         if (Result.isFailure(launched)) {
@@ -862,7 +1027,18 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return { start, list, check, cancel, revoke, verify, readFile, recordJudgement, decideResult };
+  return {
+    start,
+    list,
+    check,
+    cancel,
+    revoke,
+    verify,
+    readFile,
+    recordJudgement,
+    decideResult,
+    recover,
+  };
 });
 
 export class AliceDelegationService extends Context.Service<

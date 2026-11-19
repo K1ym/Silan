@@ -202,8 +202,16 @@ const AliceRunBudget = Schema.Literals([
 ]);
 export type AliceRunBudget = typeof AliceRunBudget.Type;
 
+const AliceRunRecovery = Schema.Struct({
+  committed: NonNegativeInt,
+  retried: NonNegativeInt,
+  unknown: NonNegativeInt,
+});
+export type AliceRunRecovery = typeof AliceRunRecovery.Type;
+
 const AliceRunActivity = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("plan"), steps: AliceRunPlan }),
+  Schema.Struct({ kind: Schema.Literal("recovery"), recovered: AliceRunRecovery }),
   Schema.Struct({ kind: Schema.Literal("budget"), limit: AliceRunBudget }),
   Schema.Struct({ kind: Schema.Literal("title"), title: Schema.String }),
   Schema.Struct({
@@ -257,6 +265,7 @@ export const AliceRunSummary = Schema.Struct({
   budgetLimited: Schema.optionalKey(Schema.Literal(true)),
   steering: Schema.optionalKey(Schema.Literals(["pending", "consumed"])),
   materialNames: Schema.Array(Schema.String),
+  recovered: Schema.optionalKey(AliceRunRecovery),
   activity: Schema.optionalKey(Schema.Array(AliceRunActivity)),
 });
 export type AliceRunSummary = typeof AliceRunSummary.Type;

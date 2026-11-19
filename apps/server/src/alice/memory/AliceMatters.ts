@@ -38,6 +38,10 @@ function fromRow({ experienceId, experienceRevision, adopted, ...row }: Row) {
   return decode({ ...row, adopted: adopted === 1, source: { experienceId, experienceRevision } });
 }
 
+export function normalizeMatterTitle(title: string) {
+  return title.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
 const transitions = {
   confirm: { from: ["candidate", "abandoned"], to: "active" },
   pause: { from: ["active"], to: "paused" },
@@ -168,6 +172,24 @@ const make = Effect.gen(function* () {
           const { change } = input;
           if (change.action === "create") {
             const source = yield* capture(owner, input, change.sourceMessageId, now);
+            if (change.origin === "aliceInferred") {
+              const candidates = yield* sql<Row>`
+                SELECT ${columns} FROM alice_matters WHERE ${scoped(owner)}
+                  AND origin = 'aliceInferred' AND status = 'candidate'
+                  AND experience_id = ${source.experienceId}
+                  AND experience_revision = ${source.experienceRevision}
+                ORDER BY position
+              `.pipe(Effect.orDie);
+              const title = normalizeMatterTitle(change.title);
+              const existing = candidates.find((row) => normalizeMatterTitle(row.title) === title);
+              if (existing) {
+                return {
+                  matter: fromRow(existing),
+                  scopeContextEpoch: yield* store.readEpoch(owner),
+                  unchanged: true as const,
+                };
+              }
+            }
             const matter: AliceMatter = {
               id: AliceMatterId.make(yield* random.uuidV4()),
               environmentId: owner.environmentId,
