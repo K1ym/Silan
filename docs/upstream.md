@@ -42,6 +42,23 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 - `apps/server/src/alice/` 的运行时代码不直接以 SQL 读写 T3 表；需要 T3 数据时经由 T3 服务层访问。
 - 每次合并上游时，人工核查新增功能里只读 `effect_sql_migrations` 的代码（备份、回滚、防降级、维护工具等），把相应处理同步扩展到 `alice_migrations`。
 
+## 前端改动边界
+
+上游迭代很快，合并成本主要取决于 Alice 改了多少上游已有文件。Alice 自有代码集中在新文件和新目录时，与上游的重叠很少；前端最容易破坏这一点，因为改界面往往就是直接改 T3 组件。
+
+- 产品名走 [`apps/web/src/branding.ts`](../apps/web/src/branding.ts) 与 i18n 键，不在组件里全仓替换字面量。
+- 颜色与质感通过新增主题定义（[`packages/shared/src/themePalettes.ts`](../packages/shared/src/themePalettes.ts)）调整，不在组件或 T3 样式里写死颜色。
+- 图标与启动画面替换资产文件或单一引用，不逐处改用法。
+- Alice 特有界面放在新文件（如 `components/alice/`、Alice 自己的路由），不在 T3 组件里加 Alice 分支。
+- 布局确需改动 T3 组件时，只开最小接缝（插槽、参数、`components/ui` 的 variant），Alice 内容放在接缝之外；能通用的改进优先回馈上游，消除这份差异。
+- 前端合入请求列出改动触及的上游已有文件；数量明显增加时先说明理由。与最近一次合入的上游提交比较（先 `git fetch upstream`），合并上游后数字依然只反映 Alice 自己的改动：
+
+  ```sh
+  git diff --name-only --diff-filter=M "$(git merge-base HEAD upstream/main)" HEAD -- apps packages
+  ```
+
+- 合并上游后，用真实组件截图对比主要界面，确认 Alice 外观没有被上游改动带偏。
+
 ## Terminus Notes 上游快照同步规范
 
 - `vendor/notes-upstream-2026-11-17/` 及后续 `vendor/notes-upstream*` 仅保存原版纯净快照，不在其中直接做业务魔改；既有快照的导入清理范围见 [讨论主线](direction.md#103-levagentzip-项目内容盘点与衔接要点)。
