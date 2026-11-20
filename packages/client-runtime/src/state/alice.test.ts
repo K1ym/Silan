@@ -525,6 +525,50 @@ it("retains the interrupted reply when a fresh continuation run is queued", () =
   expect(mergeAliceRunsPage(refreshed, { runSequence: 4, runs: [stop] }, 1, false)).toBe(refreshed);
 });
 
+it("skips run events it cannot read without breaking the stream", () => {
+  const conversationId = AliceConversationId.make("run-conversation");
+  const runId = AliceRunId.make("run-1");
+  const run = {
+    id: runId,
+    inputMessageId: AliceMessageId.make("run-input"),
+    status: "running" as const,
+    failure: null,
+    materialNames: [],
+    sequence: 2,
+    text: "First",
+  };
+  const state = mergeAliceRunsPage(emptyAliceRuns, { runSequence: 2, runs: [run] }, 0, true);
+  const ignored = applyAliceRunEvent(
+    state,
+    { environmentId, ownerScope, conversationId, type: "ignored", sequence: 3 },
+    environmentId,
+    conversationId,
+  );
+  expect(ignored.afterSequence).toBe(3);
+  expect(ignored.runs).toBe(state.runs);
+  expect(ignored.text).toBe(state.text);
+
+  const delta = {
+    environmentId,
+    ownerScope,
+    conversationId,
+    type: "textDelta" as const,
+    sequence: 4,
+    runId,
+    text: " word",
+  };
+  const next = applyAliceRunEvent(ignored, delta, environmentId, conversationId);
+  expect(next.text.get(runId)?.text).toBe("First word");
+
+  const gap = applyAliceRunEvent(
+    ignored,
+    { environmentId, ownerScope, conversationId, type: "ignored", sequence: 9 },
+    environmentId,
+    conversationId,
+  );
+  expect(gap.needsPageReset).toBe("gap");
+});
+
 it("keeps a steering message in place from append through consumption", () => {
   const first = {
     id: AliceRunId.make("active"),

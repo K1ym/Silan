@@ -377,6 +377,9 @@ export function applyAliceRunEvent(
   if (first !== after + 1) return reset;
 
   const next = { ...state, afterSequence: event.sequence };
+  // A type this build doesn't know decodes to `ignored`: drop the payload but
+  // keep the sequence so the stream stays continuous.
+  if (event.type === "ignored") return next;
   const id = event.type === "runUpdated" ? event.run.id : event.runId;
   const previous = state.text.get(id);
   if (previous && previous.sequence >= event.sequence) return next;
@@ -390,7 +393,6 @@ export function applyAliceRunEvent(
       }),
     };
   }
-
   const previousRun = state.runs.get(event.run.inputMessageId);
   if (previousRun && previousRun.id !== id) {
     const previousText = state.text.get(previousRun.id);

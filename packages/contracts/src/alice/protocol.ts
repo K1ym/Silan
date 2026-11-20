@@ -3,6 +3,7 @@ import { AliceReasoningEffort } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
@@ -24,6 +25,8 @@ import {
 import {
   CommandId,
   EnvironmentId,
+  ForwardCompatibleUnionArray,
+  hasUnknownUnionTag,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -307,7 +310,9 @@ export const AliceRunSummary = Schema.Struct({
   steering: Schema.optionalKey(Schema.Literals(["pending", "consumed"])),
   materialNames: Schema.Array(Schema.String),
   recovered: Schema.optionalKey(AliceRunRecovery),
-  activity: Schema.optionalKey(Schema.Array(AliceRunActivity)),
+  // Entries of a kind a newer server added are dropped on decode; an entry of a
+  // known kind that fails to decode still fails the whole summary.
+  activity: Schema.optionalKey(ForwardCompatibleUnionArray(AliceRunActivity.members, "kind")),
   usage: Schema.optionalKey(AliceRunUsage),
 });
 export type AliceRunSummary = typeof AliceRunSummary.Type;
@@ -377,7 +382,7 @@ const runPosition = {
   sequence: NonNegativeInt,
 };
 
-export const AliceRunEvent = Schema.Union([
+const aliceRunEventMembers = [
   Schema.Struct({ ...runPosition, type: Schema.Literal("snapshot"), reset: Schema.Boolean }),
   Schema.Struct({ ...runPosition, type: Schema.Literal("runUpdated"), run: AliceRunSummary }),
   Schema.Struct({
@@ -387,6 +392,29 @@ export const AliceRunEvent = Schema.Union([
     runId: AliceRunId,
     text: Schema.String,
   }),
+];
+const isUnknownRunEvent = hasUnknownUnionTag(aliceRunEventMembers, "type");
+export const AliceRunEvent = Schema.Union([
+  ...aliceRunEventMembers,
+  // Event types a newer server emits decode to `ignored`, keeping the position
+  // so the client can drop the payload while its sequence still advances. An
+  // event of a known type that fails to decode still fails the stream instead
+  // of hiding the defect, and `ignored` is decode-only: the server never sends it.
+  Schema.Struct({ ...runPosition, type: Schema.String })
+    .check(
+      Schema.makeFilter(
+        (event) => isUnknownRunEvent(event) || "A known run event type must decode in full.",
+      ),
+    )
+    .pipe(
+      Schema.decodeTo(Schema.Struct({ ...runPosition, type: Schema.Literal("ignored") }), {
+        decode: SchemaGetter.transform(({ type: _type, ...position }) => ({
+          ...position,
+          type: "ignored" as const,
+        })),
+        encode: SchemaGetter.forbidden(() => "Ignored run events are never sent."),
+      }),
+    ),
 ]);
 export type AliceRunEvent = typeof AliceRunEvent.Type;
 

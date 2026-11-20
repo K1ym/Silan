@@ -683,15 +683,18 @@ const make = Effect.gen(function* () {
       WHERE ${scoped(scope)} AND sequence > ${after}
       ORDER BY sequence LIMIT ${REPLAY_LIMIT}
     `;
-    return rows.map(({ eventJson, textOffsets }): AliceRunEvent => {
+    return rows.flatMap(({ eventJson, textOffsets }): AliceRunEvent[] => {
       const event = decodeEvent(eventJson);
-      if (event.type !== "textDelta" || textOffsets === null) return event;
+      // A newer build may have written events this build cannot read back. Skip
+      // them here; the client's sequence gap handling then rebases from a page.
+      if (event.type === "ignored") return [];
+      if (event.type !== "textDelta" || textOffsets === null) return [event];
       // Keep the original chunk boundaries so a cursor inside the batch can resume at its suffix.
       const offsets = decodeOffsets(textOffsets);
       const first = event.sequence - offsets.length;
       const fromSequence = Math.max(first, after + 1);
       const offset = offsets[fromSequence - first - 1] ?? 0;
-      return { ...event, fromSequence, text: event.text.slice(offset) };
+      return [{ ...event, fromSequence, text: event.text.slice(offset) }];
     });
   });
 

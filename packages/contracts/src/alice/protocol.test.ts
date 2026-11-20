@@ -1,8 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId } from "../baseSchemas.ts";
+import { AliceConversationId, AliceMessageId, AliceRunId, AliceScopeId } from "./domain.ts";
 import {
   isAliceRunRetryable,
+  AliceRunEvent,
   AliceRunFailure,
   AliceRunProjection,
   AliceRunSummary,
@@ -55,6 +58,67 @@ describe("AliceRunSummary wire compatibility", () => {
       sequence: 3,
     });
     expect(projection.failure).toBe("modelFailed");
+  });
+});
+
+describe("AliceRunEvent wire compatibility", () => {
+  const decodeEvent = fromWire(AliceRunEvent);
+  const position = {
+    environmentId: EnvironmentId.make("env-1"),
+    ownerScope: AliceScopeId.make("scope-1"),
+    conversationId: AliceConversationId.make("conv-1"),
+  };
+
+  it("decodes an event type from a newer server as ignored but keeps its position", () => {
+    expect(decodeEvent({ ...position, sequence: 7, type: "runHibernated", payload: {} })).toEqual({
+      ...position,
+      sequence: 7,
+      type: "ignored",
+    });
+  });
+
+  it("still fails an event of a known type whose payload is broken", () => {
+    expect(() => decodeEvent({ ...position, sequence: 7, type: "runUpdated" })).toThrow();
+  });
+
+  it("encodes known events strictly and can never emit an ignored marker", () => {
+    const encode = Schema.encodeSync(Schema.toCodecJson(AliceRunEvent) as never) as unknown as (
+      value: AliceRunEvent,
+    ) => { readonly type: string };
+    const updated = encode({
+      ...position,
+      sequence: 1,
+      type: "runUpdated",
+      run: {
+        id: AliceRunId.make("run-1"),
+        inputMessageId: AliceMessageId.make("msg-1"),
+        status: "running",
+        failure: null,
+        materialNames: [],
+      },
+    });
+    expect(updated.type).toBe("runUpdated");
+    expect(() => encode({ ...position, sequence: 1, type: "ignored" })).toThrow();
+  });
+});
+
+describe("AliceRunSummary activity wire compatibility", () => {
+  it("drops entries of a kind a newer server added and keeps the rest", () => {
+    const decoded = fromWire(AliceRunSummary)({
+      ...run(null),
+      activity: [
+        { kind: "tool", tool: "findNotes" },
+        { kind: "futureKind", payload: 1 },
+        { kind: "title", title: "Hi" },
+      ],
+    });
+    expect(decoded.activity?.map((entry) => entry.kind)).toEqual(["tool", "title"]);
+  });
+
+  it("still fails a known activity kind with a malformed payload", () => {
+    expect(() =>
+      fromWire(AliceRunSummary)({ ...run(null), activity: [{ kind: "plan" }] }),
+    ).toThrow();
   });
 });
 
