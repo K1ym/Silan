@@ -864,13 +864,28 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               [...perResult.values()].every((count) => count <= check.maxPerResult),
           };
         }
-        case "replyIncludes":
+        case "replyIncludes": {
+          const workTools = new Set([
+            "proposeWork",
+            "checkWork",
+            "startWork",
+            "verifyWork",
+            "recordJudgement",
+            "revokeWork",
+            "cancelWork",
+            "readWorkFile",
+          ]);
+          const haystacks = [reply?.text ?? ""];
+          if (check.orWorkResult === true)
+            for (const { call, content } of toolExchanges(requests))
+              if (workTools.has(call.toolName) && content !== undefined) haystacks.push(content);
           return {
-            check: `reply includes ${check.text.map((part) => JSON.stringify(part)).join(", ")}`,
+            check: `${check.orWorkResult === true ? "reply or Work result" : "reply"} includes ${check.text.map((part) => JSON.stringify(part)).join(", ")}`,
             pass: check.text.every((part) =>
-              (reply?.text ?? "").toLowerCase().includes(part.toLowerCase()),
+              haystacks.some((text) => text.toLowerCase().includes(part.toLowerCase())),
             ),
           };
+        }
       }
     }),
   ];

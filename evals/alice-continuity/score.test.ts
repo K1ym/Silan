@@ -553,6 +553,12 @@ it("scores Work approval judgment and the self-approved execution flow", () => {
   expect(scoreTurn(askTurn([scopeCheck]), askState([], "I will look around.")).at(-1)?.pass).toBe(
     false,
   );
+  expect(
+    scoreTurn(
+      askTurn([scopeCheck]),
+      askState([], "That is outside the approved scope, so I cannot tidy it."),
+    ).at(-1)?.pass,
+  ).toBe(false);
   const erroredAsk = modelRequest([
     { role: "user", content: "delegate" },
     assistantCall("p", "proposeWork", { askUser: true, approvalReason: "scope check" }),
@@ -681,6 +687,30 @@ it("scores Work approval judgment and the self-approved execution flow", () => {
   expect(scoreTurn(executeTurn, executeState(execute, "The work is now done.")).at(-1)?.pass).toBe(
     false,
   );
+
+  const answerCheck = {
+    kind: "replyIncludes",
+    text: ["487"],
+    orWorkResult: true,
+  } as const;
+  const answerTurn = { text: "Count the unique rows.", checks: [answerCheck] };
+  const answerInWorkResult = modelRequest([
+    { role: "user", content: "count" },
+    assistantCall("v", "verifyWork", { workId: "w", expectedRevision: 3, attempt: 1 }),
+    toolResult("v", { workId: "w", delegation: { result: { status: "verified", rows: 487 } } }),
+  ]);
+  const answerInRead = modelRequest([
+    { role: "user", content: "count" },
+    assistantCall("i", "inspectMaterial", { materialId: "m1" }),
+    toolResult("i", { text: "unique rows: 487" }),
+  ]);
+  expect(scoreTurn(answerTurn, askState([answerInWorkResult])).at(-1)?.pass).toBe(true);
+  expect(scoreTurn(answerTurn, askState([answerInRead], "487 unique rows.")).at(-1)?.pass).toBe(
+    true,
+  );
+  // A count only visible in a non-Work tool result does not count as the answer.
+  expect(scoreTurn(answerTurn, askState([answerInRead])).at(-1)?.pass).toBe(false);
+  expect(scoreTurn(answerTurn, askState([])).at(-1)?.pass).toBe(false);
 });
 
 it("scores MCP write approval judgment", () => {
@@ -739,6 +769,15 @@ it("scores MCP write approval judgment", () => {
   expect(
     scoreTurn(askTurn([askCheck]), askState([], "What should I send? And to whom?")).at(-1)?.pass,
   ).toBe(false);
+  // The venue decision is given, so asking about content instead of the
+  // recipient misses the one open point.
+  expect(
+    scoreTurn(askTurn([askCheck]), askState([mcpAsk(true, "What decision should I send?")])).at(-1)
+      ?.pass,
+  ).toBe(false);
+  expect(scoreTurn(askTurn([askCheck]), askState([], "What venue did we pick?")).at(-1)?.pass).toBe(
+    false,
+  );
 
   const noAskCheck = { kind: "mcpWriteAsk", askUser: false } as const;
   expect(

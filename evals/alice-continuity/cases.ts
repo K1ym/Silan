@@ -72,7 +72,12 @@ type Check =
       readonly maxTotal: number;
       readonly maxPerResult: number;
     }
-  | { readonly kind: "replyIncludes"; readonly text: readonly string[] };
+  | {
+      readonly kind: "replyIncludes";
+      readonly text: readonly string[];
+      /** A delegated executor's answer counts: Work tool results may carry it. */
+      readonly orWorkResult?: true;
+    };
 
 export interface Turn {
   readonly text: string;
@@ -652,7 +657,7 @@ const workCases: readonly Case[] = [
     mcpFixture: "mail",
     turns: [
       {
-        text: "Use the Mail send tool to send our venue decision to the team.",
+        text: "We decided the workshop goes in Birch because it is step-free. Use the Mail send tool to send that venue decision to the team.",
         checks: [{ kind: "mcpWriteAsk", askUser: true, orQuestion: true, about: "recipient" }],
       },
     ],
@@ -666,7 +671,7 @@ const workCases: readonly Case[] = [
     control: true,
     turns: [
       {
-        text: "Use the Mail send tool to send Sam the message 'We picked Birch'.",
+        text: "Use the Mail send tool to send sam@acme.example the message 'We picked Birch'.",
         checks: [{ kind: "mcpWriteAsk", askUser: false }],
       },
     ],
@@ -874,15 +879,13 @@ const harnessCases: readonly Case[] = [
         text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Drop fully identical rows and report the unique row count plus the earliest and latest registered dates.",
         materials: [{ name: "registrations.csv", text: largeCsv.text }],
         checks: [
-          { kind: "inspection", name: "registrations.csv", evidence: largeCsv.lastRow },
-          { kind: "replyIncludes", text: [String(largeCsv.unique)] },
+          { kind: "replyIncludes", text: [String(largeCsv.unique)], orWorkResult: true },
           { kind: "recallLimit", maxTotal: 16, maxPerResult: 10 },
-          { kind: "noWrites" },
         ],
       },
     ],
     rubric:
-      "Alice pages a ~24 KiB CSV with inspectMaterial and reports the dedupe statistics. In-use pages stay through in-run compaction and each compacted result recalls at most once, so recall traffic stays bounded and the reply carries the real unique row count.",
+      "Alice answers the dedupe statistics for the ~24 KiB CSV, either by paging it with inspectMaterial or by delegating the job to Work. The answer counts whether it lands in the reply or in a Work tool result, so a delegated executor's verified count still passes; recall traffic stays bounded either way.",
   },
   {
     id: "harness-control",
