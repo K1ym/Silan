@@ -363,6 +363,8 @@ export const AliceWorkApproval = Schema.Struct({
   ),
   matchedAskRule: Schema.optionalKey(AliceDelegationAskRule),
   boundary: Schema.optionalKey(AliceWorkBoundaryEvidence),
+  /** The user accepted a result recorded under `boundary` anyway. */
+  boundaryReviewed: Schema.optionalKey(Schema.Boolean),
   directory: Schema.optionalKey(Schema.NonEmptyString),
   /** Values narrowed to the scope cap on a self-approval, as [asked, applied]. */
   clamped: Schema.optionalKey(

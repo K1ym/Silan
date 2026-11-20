@@ -841,6 +841,7 @@ function workToolView(
         }
       : {}),
     remainingAttempts: Math.max(0, budget - (delegation?.attempt ?? 0)),
+    ...(approval?.boundary ? { boundary: { summary: approval.boundary.summary } } : {}),
     ...(!summary && acceptance ? { acceptance } : {}),
     ...(delegation
       ? {

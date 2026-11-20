@@ -6141,6 +6141,10 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     prepare,
     event,
     project,
+    turnItems: (items: ReadonlyArray<Record<string, unknown>>) => {
+      const current = projection!;
+      projection = { ...current, turnItems: [...items] as never };
+    },
     removeThread: () => {
       projection = undefined;
     },
@@ -6970,6 +6974,155 @@ it.effect.each(["accept", "reject", "accept after failure"] as const)(
             })
             .pipe(Effect.flip),
         ).toMatchObject({ reason: "invalidResultState" });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect.each(["accept", "reject", "repair"] as const)(
+  "lets the user %s a boundary-flagged result",
+  (decision) =>
+    Effect.gen(function* () {
+      const harness = yield* delegationFixture();
+      yield* Effect.gen(function* () {
+        const { authorize, service, request, start } = yield* harness.prepare(false, [
+          {
+            description: "Both categories are present",
+            check: { kind: "csvRowCount", path: "totals.csv", min: 2, max: 2 },
+          },
+          { description: "Labels are understandable" },
+        ]);
+        const client = yield* AliceService.AliceService;
+        yield* start();
+        yield* Queue.take(harness.changes);
+        const first = harness.launches.at(-1)?.workspaceStrategy;
+        if (first?.type !== "existing_worktree") throw new Error("Missing Work workspace");
+        yield* harness.fs.writeFileString(
+          harness.path.join(first.worktreePath, "totals.csv"),
+          "category,total\nBooks,2\n",
+        );
+        // The executor's reported turn items include a write outside its directory.
+        harness.turnItems([{ type: "file_change", fileName: "/etc/hostname" }]);
+        yield* harness.event(1, "completed");
+        const flagged = yield* Queue.take(harness.changes);
+        expect(flagged.delegation?.result?.status).toBe("boundaryViolation");
+        const boundary = flagged.approval?.boundary;
+        assert.ok(boundary);
+        expect(boundary.summary).toContain("/etc/hostname");
+        const target = { ...request, attempt: 1, expectedRevision: flagged.revision };
+
+        if (decision === "reject") {
+          const rejected = yield* client.rejectWork(owner, {
+            ...target,
+            commandId: CommandId.make("reject-flagged"),
+          });
+          expect(rejected.work.delegation?.result?.status).toBe("userRejected");
+          expect(rejected.work.status).toBe("completed");
+          expect(rejected.work.approval?.boundaryReviewed).toBeUndefined();
+          expect(
+            yield* service
+              .verify(authorize, {
+                ...target,
+                expectedRevision: rejected.work.revision,
+                commandId: CommandId.make("verify-rejected"),
+              })
+              .pipe(Effect.flip),
+          ).toMatchObject({ reason: "invalidResultState" });
+          return;
+        }
+
+        if (decision === "repair") {
+          // A boundary-flagged result is repairable like a failed verification.
+          yield* start({ ...target, commandId: CommandId.make("repair-flagged") });
+          const repairing = yield* Queue.take(harness.changes);
+          expect(repairing.delegation).toMatchObject({ attempt: 2, status: "starting" });
+          return;
+        }
+
+        // verifyWork still runs on the flagged result and reports the flag back.
+        const checked = (yield* service.verify(authorize, {
+          ...target,
+          commandId: CommandId.make("verify-flagged"),
+        })).result.work;
+        expect(checked.delegation?.result).toMatchObject({
+          status: "verificationFailed",
+          verification: {
+            criteria: [{ status: "fail", evidence: { rowCount: 1 } }, { status: "needsJudgement" }],
+          },
+        });
+        expect(checked.approval?.boundary?.summary).toBe(boundary.summary);
+        const preview = yield* service.readFile(authorize, {
+          ...target,
+          expectedRevision: checked.revision,
+          path: "totals.csv",
+        });
+        const judged = (yield* service.recordJudgement(authorize, {
+          ...target,
+          expectedRevision: checked.revision,
+          criterion: 1,
+          path: preview.path,
+          sha256: preview.sha256,
+          quote: "Books",
+          outcome: "pass",
+          commandId: CommandId.make("judge-flagged"),
+        })).result.work;
+        expect(judged.delegation?.result?.status).toBe("verificationFailed");
+
+        yield* start({
+          ...request,
+          expectedRevision: judged.revision,
+          commandId: CommandId.make("repair-flagged"),
+        });
+        const repairing = yield* Queue.take(harness.changes);
+        expect(repairing.delegation).toMatchObject({ attempt: 2, status: "starting" });
+        const second = harness.launches.at(-1)?.workspaceStrategy;
+        if (second?.type !== "existing_worktree") throw new Error("Missing Work workspace");
+        yield* harness.fs.writeFileString(
+          harness.path.join(second.worktreePath, "totals.csv"),
+          "category,total\nBooks,2\nMusic,5\n",
+        );
+        harness.turnItems([]);
+        yield* harness.event(2, "completed");
+        const repaired = yield* Queue.take(harness.changes);
+        expect(repaired.delegation?.result?.status).toBe("executed");
+        // The flag belongs to the approval, not the result, so a clean repair
+        // does not re-flag but also does not erase the disclosure.
+        expect(repaired.approval?.boundary?.summary).toBe(boundary.summary);
+        const secondTarget = { ...target, attempt: 2, expectedRevision: repaired.revision };
+        const reChecked = (yield* service.verify(authorize, {
+          ...secondTarget,
+          commandId: CommandId.make("verify-repaired"),
+        })).result.work;
+        expect(reChecked.delegation?.result).toMatchObject({
+          status: "executed",
+          verification: {
+            criteria: [{ status: "pass" }, { status: "needsJudgement" }],
+          },
+        });
+        const rePreview = yield* service.readFile(authorize, {
+          ...secondTarget,
+          expectedRevision: reChecked.revision,
+          path: "totals.csv",
+        });
+        const reVerified = (yield* service.recordJudgement(authorize, {
+          ...secondTarget,
+          expectedRevision: reChecked.revision,
+          criterion: 1,
+          path: rePreview.path,
+          sha256: rePreview.sha256,
+          quote: "Music",
+          outcome: "pass",
+          commandId: CommandId.make("judge-repaired"),
+        })).result.work;
+        // Verified still waits for the user: the flag never auto-accepts.
+        expect(reVerified.delegation?.result?.status).toBe("verified");
+        expect(reVerified.status).toBe("approved");
+        const accepted = yield* client.acceptWork(owner, {
+          ...secondTarget,
+          expectedRevision: reVerified.revision,
+          commandId: CommandId.make("accept-flagged"),
+        });
+        expect(accepted.work.delegation?.result?.status).toBe("userAccepted");
+        expect(accepted.work.approval?.boundaryReviewed).toBe(true);
       }).pipe(Effect.provide(harness.layer));
     }),
 );

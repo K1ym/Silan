@@ -840,8 +840,7 @@ const make = Effect.gen(function* () {
         if (
           !work.acceptance ||
           result.status === "userAccepted" ||
-          result.status === "userRejected" ||
-          result.status === "boundaryViolation"
+          result.status === "userRejected"
         )
           return yield* fail("invalidResultState");
         const judgement = change.operation === "recordJudgement" ? change.judgement : undefined;
@@ -849,10 +848,14 @@ const make = Effect.gen(function* () {
           const criterion = work.acceptance[judgement.criterion];
           if (!criterion || criterion.check) return yield* fail("invalidResultState");
         }
+        // The user decides a flagged result the same way as any other: reject
+        // directly, or verify it before accepting. Verification and repair
+        // stay open so the flag is disclosed, not a dead end.
         if (
           (accepting || rejecting) &&
           result.status !== "verified" &&
-          result.status !== "verificationFailed"
+          result.status !== "verificationFailed" &&
+          !(rejecting && result.status === "boundaryViolation")
         )
           return yield* fail("invalidResultState");
 
@@ -909,6 +912,12 @@ const make = Effect.gen(function* () {
           const next = yield* policy.advanceResult(
             work,
             accepted || rejecting ? "completed" : "approved",
+            accepted && work.approval?.boundary !== undefined
+              ? (current): AliceWork =>
+                  current.approval === undefined
+                    ? current
+                    : { ...current, approval: { ...current.approval, boundaryReviewed: true } }
+              : undefined,
           );
           return { work: { ...next, delegation } };
         }),
@@ -968,7 +977,13 @@ const make = Effect.gen(function* () {
             if (prior?.delegation.status === "needsVerification" || prior?.stopPending === 1)
               return yield* fail("invalidResultState");
             const priorResult = prior?.delegation.result;
-            if (priorResult && priorResult.status !== "verificationFailed")
+            // A flagged or failed result is repairable; the flag itself stays
+            // on the approval and is still disclosed to the user.
+            if (
+              priorResult &&
+              priorResult.status !== "verificationFailed" &&
+              priorResult.status !== "boundaryViolation"
+            )
               return yield* fail("invalidResultState");
             repair = priorResult?.verification?.criteria;
             if (
