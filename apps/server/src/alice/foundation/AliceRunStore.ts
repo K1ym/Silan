@@ -134,6 +134,12 @@ export interface AliceCheckpoint {
 
 type RunChange =
   | { readonly type: "runUpdated"; readonly run: AliceRunSummary }
+  | {
+      readonly type: "activityAppended";
+      readonly runId: AliceRunId;
+      readonly index: number;
+      readonly activity: AliceRunActivity;
+    }
   | { readonly type: "textDelta"; readonly runId: AliceRunId; readonly text: string };
 
 const summaryFromRow = (row: RunRow): AliceRunSummary => {
@@ -428,7 +434,15 @@ const make = Effect.gen(function* () {
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
         material_names_json AS materialNamesJson, activity_json AS activityJson
     `;
-    if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    if (row) {
+      // The appended entry is always the last client-visible one; internal
+      // `usage`/`found` entries share the array but are never pushed or counted.
+      const index =
+        decodeStoredActivity(row.activityJson).filter(
+          (entry) => entry.kind !== "usage" && entry.kind !== "found",
+        ).length - 1;
+      yield* record(row, id, { type: "activityAppended", runId: id, index, activity });
+    }
     return row !== undefined;
   });
 

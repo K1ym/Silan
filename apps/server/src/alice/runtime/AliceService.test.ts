@@ -1808,6 +1808,72 @@ it.effect("batches live text writes and resumes across a flush without repeating
   }),
 );
 
+it.effect("pushes run activity incrementally instead of the full summary", () =>
+  Effect.gen(function* () {
+    const service = yield* AliceService.AliceService;
+    const runs = yield* AliceRunStore;
+    yield* registerOwner();
+    yield* service.createConversation(owner, createInput);
+    const appended = yield* service.appendUserMessage(owner, {
+      ...appendInput,
+      runRequest: { materials: [] },
+    });
+    const runId = appended.runId;
+    assert.ok(runId);
+    const tools = ["findNotes", "readNote", "updatePlan"];
+    assert.isTrue(yield* runs.start(runId, "lease"));
+    for (const tool of tools) {
+      assert.isTrue(yield* runs.recordActivity(runId, "lease", { kind: "tool", tool }));
+    }
+    assert.isTrue(yield* runs.settle(runId, "lease", "completed", null));
+
+    const events = yield* service
+      .subscribeRuns(owner, { conversationId: createInput.conversationId, afterSequence: 0 })
+      .pipe(
+        Stream.takeUntil(
+          (event) => event.type === "runUpdated" && event.run.status === "completed",
+        ),
+        Stream.runCollect,
+      );
+    const appends = events.flatMap((event) => (event.type === "activityAppended" ? [event] : []));
+    assert.deepEqual(
+      appends.map((event) => event.index),
+      tools.map((_, index) => index),
+    );
+    assert.deepEqual(
+      appends.map((event) => event.activity),
+      tools.map((tool) => ({ kind: "tool" as const, tool })),
+    );
+    assert.isTrue(appends.every((event) => event.runId === runId));
+
+    // Nothing but the terminal runUpdated may carry activity entries, and the
+    // in-flight pushes moved exactly N entries — not one full summary per append.
+    const updates = events.flatMap((event) => (event.type === "runUpdated" ? [event.run] : []));
+    assert.deepEqual(
+      updates.map(({ status }) => status),
+      ["queued", "running", "completed"],
+    );
+    const transferred = events
+      .filter((event) => !(event.type === "runUpdated" && event.run.status === "completed"))
+      .reduce(
+        (count, event) =>
+          count +
+          (event.type === "activityAppended"
+            ? 1
+            : event.type === "runUpdated"
+              ? (event.run.activity?.length ?? 0)
+              : 0),
+        0,
+      );
+    assert.equal(transferred, tools.length);
+    const terminal = updates.at(-1);
+    assert.deepEqual(
+      terminal?.activity,
+      tools.map((tool) => ({ kind: "tool" as const, tool })),
+    );
+  }).pipe(Effect.provide(memoryLayer)),
+);
+
 it.effect("publishes committed Notes revisions to authorized owner devices", () =>
   Effect.gen(function* () {
     const service = yield* AliceService.AliceService;

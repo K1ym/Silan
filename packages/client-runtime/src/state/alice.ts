@@ -1,4 +1,4 @@
-import { type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import { isUnknownUnionMember, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import type {
   AliceConversation,
   AliceConversationId,
@@ -393,6 +393,31 @@ export function applyAliceRunEvent(
       }),
     };
   }
+  if (event.type === "activityAppended") {
+    const activity = event.activity;
+    // A kind a newer server added decodes as unknown; drop just this entry.
+    if (isUnknownUnionMember(activity)) return next;
+    for (const [messageId, run] of state.runs) {
+      if (run.id !== event.runId) continue;
+      const entries = run.activity ?? [];
+      // The entry must be the next client-visible index; anything else means a
+      // gap, a duplicate, or a replaced entry — take the gap path and refetch.
+      if (event.index !== entries.length) return reset;
+      return {
+        ...next,
+        runs: new Map(state.runs).set(messageId, {
+          ...run,
+          activity: [...entries, activity],
+        }),
+        text: new Map(state.text).set(id, {
+          text: previous?.text ?? "",
+          sequence: event.sequence,
+        }),
+      };
+    }
+    return reset;
+  }
+
   const previousRun = state.runs.get(event.run.inputMessageId);
   if (previousRun && previousRun.id !== id) {
     const previousText = state.text.get(previousRun.id);

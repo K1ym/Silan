@@ -25,6 +25,7 @@ import {
 import {
   CommandId,
   EnvironmentId,
+  ForwardCompatibleUnion,
   ForwardCompatibleUnionArray,
   hasUnknownUnionTag,
   IsoDateTime,
@@ -391,6 +392,16 @@ const aliceRunEventMembers = [
     fromSequence: Schema.optionalKey(NonNegativeInt),
     runId: AliceRunId,
     text: Schema.String,
+  }),
+  Schema.Struct({
+    ...runPosition,
+    type: Schema.Literal("activityAppended"),
+    runId: AliceRunId,
+    /** Position of this entry in the run's client-visible activity list. */
+    index: NonNegativeInt,
+    // An entry of a kind a newer server added decodes to a droppable marker
+    // instead of failing the event.
+    activity: ForwardCompatibleUnion(AliceRunActivity.members, "kind"),
   }),
 ];
 const isUnknownRunEvent = hasUnknownUnionTag(aliceRunEventMembers, "type");

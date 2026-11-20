@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId } from "../baseSchemas.ts";
+import { EnvironmentId, isUnknownUnionMember } from "../baseSchemas.ts";
 import { AliceConversationId, AliceMessageId, AliceRunId, AliceScopeId } from "./domain.ts";
 import {
   isAliceRunRetryable,
@@ -79,6 +79,7 @@ describe("AliceRunEvent wire compatibility", () => {
 
   it("still fails an event of a known type whose payload is broken", () => {
     expect(() => decodeEvent({ ...position, sequence: 7, type: "runUpdated" })).toThrow();
+    expect(() => decodeEvent({ ...position, sequence: 7, type: "activityAppended" })).toThrow();
   });
 
   it("encodes known events strictly and can never emit an ignored marker", () => {
@@ -99,6 +100,21 @@ describe("AliceRunEvent wire compatibility", () => {
     });
     expect(updated.type).toBe("runUpdated");
     expect(() => encode({ ...position, sequence: 1, type: "ignored" })).toThrow();
+  });
+
+  it("decodes an appended activity of an unknown kind to a droppable marker", () => {
+    const event = decodeEvent({
+      ...position,
+      sequence: 3,
+      type: "activityAppended",
+      runId: "run-1",
+      index: 0,
+      activity: { kind: "futureKind", payload: 1 },
+    });
+    expect(event.type).toBe("activityAppended");
+    if (event.type !== "activityAppended") return;
+    expect(event.index).toBe(0);
+    expect(isUnknownUnionMember(event.activity)).toBe(true);
   });
 });
 

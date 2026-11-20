@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, UnknownUnionMember } from "@t3tools/contracts";
 import {
   AliceConversationId,
   AliceMessageId,
@@ -523,6 +523,82 @@ it("retains the interrupted reply when a fresh continuation run is queued", () =
   expect(refreshed.runs.get(run.inputMessageId)?.id).toBe(replacement.id);
   expect(refreshed.text.get(replacement.id)?.text).toBe("Saved partial");
   expect(mergeAliceRunsPage(refreshed, { runSequence: 4, runs: [stop] }, 1, false)).toBe(refreshed);
+});
+
+it("applies appended activity incrementally and rebases on gaps, duplicates and terminal updates", () => {
+  const conversationId = AliceConversationId.make("run-conversation");
+  const runId = AliceRunId.make("run-1");
+  const inputMessageId = AliceMessageId.make("run-input");
+  const baseRun = {
+    id: runId,
+    inputMessageId,
+    status: "running" as const,
+    failure: null,
+    materialNames: [],
+    activity: [{ kind: "tool" as const, tool: "alpha" }],
+    sequence: 2,
+    text: "First",
+  };
+  const state = mergeAliceRunsPage(emptyAliceRuns, { runSequence: 2, runs: [baseRun] }, 0, true);
+  const append = (index: number, tool: string, sequence: number) =>
+    ({
+      environmentId,
+      ownerScope,
+      conversationId,
+      type: "activityAppended",
+      runId,
+      index,
+      activity: { kind: "tool", tool },
+      sequence,
+    }) as const;
+
+  const first = applyAliceRunEvent(state, append(1, "beta", 3), environmentId, conversationId);
+  expect(first.afterSequence).toBe(3);
+  expect(first.runs.get(inputMessageId)?.activity).toEqual([
+    { kind: "tool", tool: "alpha" },
+    { kind: "tool", tool: "beta" },
+  ]);
+  expect(first.text.get(runId)?.text).toBe("First");
+
+  const second = applyAliceRunEvent(first, append(2, "gamma", 4), environmentId, conversationId);
+  expect(second.runs.get(inputMessageId)?.activity).toHaveLength(3);
+  expect(second.text.get(runId)?.sequence).toBe(4);
+
+  for (const bad of [
+    append(4, "delta", 5),
+    append(1, "beta", 5),
+    { ...append(0, "delta", 5), runId: AliceRunId.make("other") },
+  ]) {
+    const next = applyAliceRunEvent(second, bad, environmentId, conversationId);
+    expect(next.needsPageReset).toBe("gap");
+    expect(next.generation).toBe(second.generation + 1);
+  }
+
+  const unknownKind = {
+    ...append(3, "delta", 5),
+    activity: new UnknownUnionMember("kind", "futureKind"),
+  };
+  const skipped = applyAliceRunEvent(second, unknownKind, environmentId, conversationId);
+  expect(skipped.afterSequence).toBe(5);
+  expect(skipped.runs).toBe(second.runs);
+
+  const terminal = {
+    ...baseRun,
+    status: "completed" as const,
+    activity: [
+      { kind: "tool" as const, tool: "alpha" },
+      { kind: "tool" as const, tool: "beta" },
+      { kind: "budget" as const, limit: "toolRounds" as const },
+    ],
+    sequence: 6,
+  };
+  const settled = applyAliceRunEvent(
+    skipped,
+    { environmentId, ownerScope, conversationId, type: "runUpdated", sequence: 6, run: terminal },
+    environmentId,
+    conversationId,
+  );
+  expect(settled.runs.get(inputMessageId)).toBe(terminal);
 });
 
 it("skips run events it cannot read without breaking the stream", () => {
