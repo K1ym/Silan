@@ -1,0 +1,776 @@
+{
+  "light": [
+    {
+      "fg": "text",
+      "bg": "canvas",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#FFFFFF",
+      "ratio": 17.22,
+      "min": 7,
+      "kind": "正文",
+      "ok": true
+    },
+    {
+      "fg": "text",
+      "bg": "surfaceRaised",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#FFFFFF",
+      "ratio": 17.22,
+      "min": 7,
+      "kind": "正文",
+      "ok": true
+    },
+    {
+      "fg": "textMuted",
+      "bg": "canvas",
+      "fgHex": "#5B5B5B",
+      "bgHex": "#FFFFFF",
+      "ratio": 6.79,
+      "min": 4.5,
+      "kind": "次要文字",
+      "ok": true
+    },
+    {
+      "fg": "textMuted",
+      "bg": "surfaceRaised",
+      "fgHex": "#5B5B5B",
+      "bgHex": "#FFFFFF",
+      "ratio": 6.79,
+      "min": 4.5,
+      "kind": "次要文字",
+      "ok": true
+    },
+    {
+      "fg": "secondaryLabel",
+      "bg": "canvas",
+      "fgHex": "#5B5B5B",
+      "bgHex": "#FFFFFF",
+      "ratio": 6.79,
+      "min": 4.5,
+      "kind": "次要文字",
+      "ok": true
+    },
+    {
+      "fg": "placeholder",
+      "bg": "canvas",
+      "fgHex": "#7A7A7A",
+      "bgHex": "#FFFFFF",
+      "ratio": 4.29,
+      "min": 3,
+      "kind": "占位",
+      "ok": true
+    },
+    {
+      "fg": "iconMuted",
+      "bg": "canvas",
+      "fgHex": "#7A7A7A",
+      "bgHex": "#FFFFFF",
+      "ratio": 4.29,
+      "min": 3,
+      "kind": "图标",
+      "ok": true
+    },
+    {
+      "fg": "input",
+      "bg": "canvas",
+      "fgHex": "#CACACA",
+      "bgHex": "#FFFFFF",
+      "ratio": 1.64,
+      "min": 1.5,
+      "kind": "输入框边",
+      "ok": true
+    },
+    {
+      "fg": "focus",
+      "bg": "canvas",
+      "fgHex": "#2F5FA8",
+      "bgHex": "#FFFFFF",
+      "ratio": 6.32,
+      "min": 3,
+      "kind": "焦点环",
+      "ok": true
+    },
+    {
+      "fg": "accentForeground",
+      "bg": "accent",
+      "fgHex": "#FFFFFF",
+      "bgHex": "#2F5FA8",
+      "ratio": 6.32,
+      "min": 4.5,
+      "kind": "主按钮",
+      "ok": true
+    },
+    {
+      "fg": "accent",
+      "bg": "canvas",
+      "fgHex": "#2F5FA8",
+      "bgHex": "#FFFFFF",
+      "ratio": 6.32,
+      "min": 4.5,
+      "kind": "强调文字",
+      "ok": true
+    },
+    {
+      "fg": "secondaryForeground",
+      "bg": "secondary",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#F0F0F0",
+      "ratio": 15.11,
+      "min": 4.5,
+      "kind": "次按钮",
+      "ok": true
+    },
+    {
+      "fg": "mutedForeground",
+      "bg": "muted",
+      "fgHex": "#5B5B5B",
+      "bgHex": "#F7F7F7",
+      "ratio": 6.34,
+      "min": 4.5,
+      "kind": "次要文字",
+      "ok": true
+    },
+    {
+      "fg": "errorForeground",
+      "bg": "canvas",
+      "fgHex": "#8C352A",
+      "bgHex": "#FFFFFF",
+      "ratio": 7.9,
+      "min": 4.5,
+      "kind": "错误",
+      "ok": true
+    },
+    {
+      "fg": "errorForeground",
+      "bg": "errorSurface",
+      "fgHex": "#8C352A",
+      "bgHex": "#FFF0ED",
+      "ratio": 7.13,
+      "min": 4.5,
+      "kind": "错误",
+      "ok": true
+    },
+    {
+      "fg": "error",
+      "bg": "canvas",
+      "fgHex": "#AB4235",
+      "bgHex": "#FFFFFF",
+      "ratio": 5.9,
+      "min": 3,
+      "kind": "错误图标",
+      "ok": true
+    },
+    {
+      "fg": "warningForeground",
+      "bg": "canvas",
+      "fgHex": "#745002",
+      "bgHex": "#FFFFFF",
+      "ratio": 7.26,
+      "min": 4.5,
+      "kind": "警告",
+      "ok": true
+    },
+    {
+      "fg": "warningForeground",
+      "bg": "warningSurface",
+      "fgHex": "#745002",
+      "bgHex": "#FEF6E8",
+      "ratio": 6.77,
+      "min": 4.5,
+      "kind": "警告",
+      "ok": true
+    },
+    {
+      "fg": "warning",
+      "bg": "canvas",
+      "fgHex": "#C8963E",
+      "bgHex": "#FFFFFF",
+      "ratio": 2.66,
+      "min": 2,
+      "kind": "警告图标(赭)",
+      "ok": true
+    },
+    {
+      "fg": "updateForeground",
+      "bg": "updateSurface",
+      "fgHex": "#254C88",
+      "bgHex": "#F0F6FF",
+      "ratio": 7.83,
+      "min": 4.5,
+      "kind": "更新",
+      "ok": true
+    },
+    {
+      "fg": "accentSurfaceForeground",
+      "bg": "accentSurface",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#F0F6FF",
+      "ratio": 15.86,
+      "min": 4.5,
+      "kind": "强调底",
+      "ok": true
+    },
+    {
+      "fg": "messageForeground",
+      "bg": "messageSurface",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#F0F0F0",
+      "ratio": 15.11,
+      "min": 7,
+      "kind": "用户消息",
+      "ok": true
+    },
+    {
+      "fg": "messageActionForeground",
+      "bg": "messageAction",
+      "fgHex": "#FFFFFF",
+      "bgHex": "#2F5FA8",
+      "ratio": 6.32,
+      "min": 4.5,
+      "kind": "发送",
+      "ok": true
+    },
+    {
+      "fg": "messageActionForeground",
+      "bg": "messageActionHover",
+      "fgHex": "#FFFFFF",
+      "bgHex": "#254C88",
+      "ratio": 8.51,
+      "min": 4.5,
+      "kind": "发送悬停",
+      "ok": true
+    },
+    {
+      "fg": "codeForeground",
+      "bg": "codeBackground",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#F7F7F7",
+      "ratio": 16.08,
+      "min": 7,
+      "kind": "代码",
+      "ok": true
+    },
+    {
+      "fg": "sidebarForeground",
+      "bg": "sidebar",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#F7F7F7",
+      "ratio": 16.08,
+      "min": 7,
+      "kind": "侧栏",
+      "ok": true
+    },
+    {
+      "fg": "sidebarMutedForeground",
+      "bg": "sidebar",
+      "fgHex": "#5B5B5B",
+      "bgHex": "#F7F7F7",
+      "ratio": 6.34,
+      "min": 4.5,
+      "kind": "侧栏次要",
+      "ok": true
+    },
+    {
+      "fg": "sidebarForeground",
+      "bg": "sidebarRowSelected",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#E9E9E9",
+      "ratio": 14.19,
+      "min": 7,
+      "kind": "侧栏选中",
+      "ok": true
+    },
+    {
+      "fg": "sidebarMutedForeground",
+      "bg": "sidebarRowHover",
+      "fgHex": "#5B5B5B",
+      "bgHex": "#F0F0F0",
+      "ratio": 5.96,
+      "min": 4.5,
+      "kind": "侧栏悬停",
+      "ok": true
+    },
+    {
+      "fg": "searchMatchForeground",
+      "bg": "searchMatchBackground",
+      "fgHex": "#3D2A08",
+      "bgHex": "#F6D6A3",
+      "ratio": 9.83,
+      "min": 4.5,
+      "kind": "搜索命中",
+      "ok": true
+    },
+    {
+      "fg": "searchMatchActiveForeground",
+      "bg": "searchMatchActiveBackground",
+      "fgHex": "#281D0B",
+      "bgHex": "#E2B66D",
+      "ratio": 8.77,
+      "min": 4.5,
+      "kind": "当前命中",
+      "ok": true
+    },
+    {
+      "fg": "terminalForeground",
+      "bg": "terminalBackground",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#FFFFFF",
+      "ratio": 17.22,
+      "min": 7,
+      "kind": "终端",
+      "ok": true
+    },
+    {
+      "fg": "terminalForeground",
+      "bg": "terminalSelection",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#DEEBFE",
+      "ratio": 14.29,
+      "min": 4.5,
+      "kind": "终端选区",
+      "ok": true
+    },
+    {
+      "fg": "toolbarControlForeground",
+      "bg": "toolbarControlHover",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#F7F7F7",
+      "ratio": 16.08,
+      "min": 4.5,
+      "kind": "工具栏",
+      "ok": true
+    }
+  ],
+  "dark": [
+    {
+      "fg": "text",
+      "bg": "canvas",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#1B1B1B",
+      "ratio": 15.11,
+      "min": 7,
+      "kind": "正文",
+      "ok": true
+    },
+    {
+      "fg": "text",
+      "bg": "surfaceRaised",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#242424",
+      "ratio": 13.62,
+      "min": 7,
+      "kind": "正文",
+      "ok": true
+    },
+    {
+      "fg": "textMuted",
+      "bg": "canvas",
+      "fgHex": "#9E9E9E",
+      "bgHex": "#1B1B1B",
+      "ratio": 6.43,
+      "min": 4.5,
+      "kind": "次要文字",
+      "ok": true
+    },
+    {
+      "fg": "textMuted",
+      "bg": "surfaceRaised",
+      "fgHex": "#9E9E9E",
+      "bgHex": "#242424",
+      "ratio": 5.79,
+      "min": 4.5,
+      "kind": "次要文字",
+      "ok": true
+    },
+    {
+      "fg": "secondaryLabel",
+      "bg": "canvas",
+      "fgHex": "#9E9E9E",
+      "bgHex": "#1B1B1B",
+      "ratio": 6.43,
+      "min": 4.5,
+      "kind": "次要文字",
+      "ok": true
+    },
+    {
+      "fg": "placeholder",
+      "bg": "canvas",
+      "fgHex": "#7A7A7A",
+      "bgHex": "#1B1B1B",
+      "ratio": 4.01,
+      "min": 3,
+      "kind": "占位",
+      "ok": true
+    },
+    {
+      "fg": "iconMuted",
+      "bg": "canvas",
+      "fgHex": "#9E9E9E",
+      "bgHex": "#1B1B1B",
+      "ratio": 6.43,
+      "min": 3,
+      "kind": "图标",
+      "ok": true
+    },
+    {
+      "fg": "input",
+      "bg": "canvas",
+      "fgHex": "#424242",
+      "bgHex": "#1B1B1B",
+      "ratio": 1.71,
+      "min": 1.5,
+      "kind": "输入框边",
+      "ok": true
+    },
+    {
+      "fg": "focus",
+      "bg": "canvas",
+      "fgHex": "#95B9F1",
+      "bgHex": "#1B1B1B",
+      "ratio": 8.6,
+      "min": 3,
+      "kind": "焦点环",
+      "ok": true
+    },
+    {
+      "fg": "accentForeground",
+      "bg": "accent",
+      "fgHex": "#0E1D34",
+      "bgHex": "#95B9F1",
+      "ratio": 8.43,
+      "min": 4.5,
+      "kind": "主按钮",
+      "ok": true
+    },
+    {
+      "fg": "accent",
+      "bg": "canvas",
+      "fgHex": "#95B9F1",
+      "bgHex": "#1B1B1B",
+      "ratio": 8.6,
+      "min": 4.5,
+      "kind": "强调文字",
+      "ok": true
+    },
+    {
+      "fg": "secondaryForeground",
+      "bg": "secondary",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#242424",
+      "ratio": 13.62,
+      "min": 4.5,
+      "kind": "次按钮",
+      "ok": true
+    },
+    {
+      "fg": "mutedForeground",
+      "bg": "muted",
+      "fgHex": "#9E9E9E",
+      "bgHex": "#242424",
+      "ratio": 5.79,
+      "min": 4.5,
+      "kind": "次要文字",
+      "ok": true
+    },
+    {
+      "fg": "errorForeground",
+      "bg": "canvas",
+      "fgHex": "#EA998B",
+      "bgHex": "#1B1B1B",
+      "ratio": 7.73,
+      "min": 4.5,
+      "kind": "错误",
+      "ok": true
+    },
+    {
+      "fg": "errorForeground",
+      "bg": "errorSurface",
+      "fgHex": "#EA998B",
+      "bgHex": "#2D1511",
+      "ratio": 7.68,
+      "min": 4.5,
+      "kind": "错误",
+      "ok": true
+    },
+    {
+      "fg": "error",
+      "bg": "canvas",
+      "fgHex": "#D67161",
+      "bgHex": "#1B1B1B",
+      "ratio": 5.24,
+      "min": 3,
+      "kind": "错误图标",
+      "ok": true
+    },
+    {
+      "fg": "warningForeground",
+      "bg": "canvas",
+      "fgHex": "#E2B66D",
+      "bgHex": "#1B1B1B",
+      "ratio": 9.14,
+      "min": 4.5,
+      "kind": "警告",
+      "ok": true
+    },
+    {
+      "fg": "warningForeground",
+      "bg": "warningSurface",
+      "fgHex": "#E2B66D",
+      "bgHex": "#281D0B",
+      "ratio": 8.77,
+      "min": 4.5,
+      "kind": "警告",
+      "ok": true
+    },
+    {
+      "fg": "warning",
+      "bg": "canvas",
+      "fgHex": "#C8963E",
+      "bgHex": "#1B1B1B",
+      "ratio": 6.47,
+      "min": 2,
+      "kind": "警告图标(赭)",
+      "ok": true
+    },
+    {
+      "fg": "updateForeground",
+      "bg": "updateSurface",
+      "fgHex": "#BDD6FC",
+      "bgHex": "#0E1D34",
+      "ratio": 11.41,
+      "min": 4.5,
+      "kind": "更新",
+      "ok": true
+    },
+    {
+      "fg": "accentSurfaceForeground",
+      "bg": "accentSurface",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#0E1D34",
+      "ratio": 14.81,
+      "min": 4.5,
+      "kind": "强调底",
+      "ok": true
+    },
+    {
+      "fg": "messageForeground",
+      "bg": "messageSurface",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#2E2E2E",
+      "ratio": 11.92,
+      "min": 7,
+      "kind": "用户消息",
+      "ok": true
+    },
+    {
+      "fg": "messageActionForeground",
+      "bg": "messageAction",
+      "fgHex": "#0E1D34",
+      "bgHex": "#95B9F1",
+      "ratio": 8.43,
+      "min": 4.5,
+      "kind": "发送",
+      "ok": true
+    },
+    {
+      "fg": "messageActionForeground",
+      "bg": "messageActionHover",
+      "fgHex": "#0E1D34",
+      "bgHex": "#BDD6FC",
+      "ratio": 11.41,
+      "min": 4.5,
+      "kind": "发送悬停",
+      "ok": true
+    },
+    {
+      "fg": "codeForeground",
+      "bg": "codeBackground",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#242424",
+      "ratio": 13.62,
+      "min": 7,
+      "kind": "代码",
+      "ok": true
+    },
+    {
+      "fg": "sidebarForeground",
+      "bg": "sidebar",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#121212",
+      "ratio": 16.44,
+      "min": 7,
+      "kind": "侧栏",
+      "ok": true
+    },
+    {
+      "fg": "sidebarMutedForeground",
+      "bg": "sidebar",
+      "fgHex": "#9E9E9E",
+      "bgHex": "#121212",
+      "ratio": 6.99,
+      "min": 4.5,
+      "kind": "侧栏次要",
+      "ok": true
+    },
+    {
+      "fg": "sidebarForeground",
+      "bg": "sidebarRowSelected",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#2E2E2E",
+      "ratio": 11.92,
+      "min": 7,
+      "kind": "侧栏选中",
+      "ok": true
+    },
+    {
+      "fg": "sidebarMutedForeground",
+      "bg": "sidebarRowHover",
+      "fgHex": "#9E9E9E",
+      "bgHex": "#242424",
+      "ratio": 5.79,
+      "min": 4.5,
+      "kind": "侧栏悬停",
+      "ok": true
+    },
+    {
+      "fg": "searchMatchForeground",
+      "bg": "searchMatchBackground",
+      "fgHex": "#FEF6E8",
+      "bgHex": "#583D07",
+      "ratio": 9.38,
+      "min": 4.5,
+      "kind": "搜索命中",
+      "ok": true
+    },
+    {
+      "fg": "searchMatchActiveForeground",
+      "bg": "searchMatchActiveBackground",
+      "fgHex": "#281D0B",
+      "bgHex": "#C8963E",
+      "ratio": 6.21,
+      "min": 4.5,
+      "kind": "当前命中",
+      "ok": true
+    },
+    {
+      "fg": "terminalForeground",
+      "bg": "terminalBackground",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#1B1B1B",
+      "ratio": 15.11,
+      "min": 7,
+      "kind": "终端",
+      "ok": true
+    },
+    {
+      "fg": "terminalForeground",
+      "bg": "terminalSelection",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#12284B",
+      "ratio": 12.88,
+      "min": 4.5,
+      "kind": "终端选区",
+      "ok": true
+    },
+    {
+      "fg": "toolbarControlForeground",
+      "bg": "toolbarControlHover",
+      "fgHex": "#F0F0F0",
+      "bgHex": "#2E2E2E",
+      "ratio": 11.92,
+      "min": 4.5,
+      "kind": "工具栏",
+      "ok": true
+    }
+  ],
+  "brand": [
+    {
+      "fg": "white",
+      "bg": "cobalt",
+      "fgHex": "#FFFFFF",
+      "bgHex": "#2F5FA8",
+      "ratio": 6.32,
+      "kind": "图标、钴蓝底字标"
+    },
+    {
+      "fg": "ink",
+      "bg": "mist",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#F7F7F7",
+      "ratio": 16.08,
+      "kind": "雾底正文"
+    },
+    {
+      "fg": "ink",
+      "bg": "white",
+      "fgHex": "#1B1B1B",
+      "bgHex": "#FFFFFF",
+      "ratio": 17.22,
+      "kind": "白底正文"
+    },
+    {
+      "fg": "white",
+      "bg": "ink",
+      "fgHex": "#FFFFFF",
+      "bgHex": "#1B1B1B",
+      "ratio": 17.22,
+      "kind": "墨底正文"
+    },
+    {
+      "fg": "mute",
+      "bg": "white",
+      "fgHex": "#5B5B5B",
+      "bgHex": "#FFFFFF",
+      "ratio": 6.79,
+      "kind": "次要文字"
+    },
+    {
+      "fg": "mute",
+      "bg": "mist",
+      "fgHex": "#5B5B5B",
+      "bgHex": "#F7F7F7",
+      "ratio": 6.34,
+      "kind": "雾底次要"
+    },
+    {
+      "fg": "cobalt",
+      "bg": "white",
+      "fgHex": "#2F5FA8",
+      "bgHex": "#FFFFFF",
+      "ratio": 6.32,
+      "kind": "钴蓝文字"
+    },
+    {
+      "fg": "cobalt",
+      "bg": "mist",
+      "fgHex": "#2F5FA8",
+      "bgHex": "#F7F7F7",
+      "ratio": 5.9,
+      "kind": "雾底钴蓝"
+    },
+    {
+      "fg": "ochre",
+      "bg": "white",
+      "fgHex": "#C8963E",
+      "bgHex": "#FFFFFF",
+      "ratio": 2.66,
+      "kind": "赭（装饰）"
+    },
+    {
+      "fg": "ochre",
+      "bg": "ink",
+      "fgHex": "#C8963E",
+      "bgHex": "#1B1B1B",
+      "ratio": 6.47,
+      "kind": "墨底赭"
+    },
+    {
+      "fg": "cobalt",
+      "bg": "ink",
+      "fgHex": "#2F5FA8",
+      "bgHex": "#1B1B1B",
+      "ratio": 2.73,
+      "kind": "墨底钴蓝"
+    }
+  ]
+}
