@@ -6475,9 +6475,18 @@ it.effect(
         if (launch.workspaceStrategy.type !== "existing_worktree") return;
         const cwd = launch.workspaceStrategy.worktreePath;
         assert.equal(harness.path.dirname(cwd), work.resource.directory);
-        assert.include(launch.initialMessage?.text ?? "", "../inputs/1.txt");
+        assert.include(launch.initialMessage?.text ?? "", "inputs/1.txt");
+        assert.notInclude(launch.initialMessage?.text ?? "", "../inputs");
         assert.include(launch.initialMessage?.text ?? "", material.materialId);
         assert.notInclude(launch.initialMessage?.text ?? "", material.text);
+        // Each attempt gets a read-only copy of the pinned inputs inside its
+        // own directory; the digest-verified original stays at the Work root.
+        assert.equal(
+          yield* harness.fs.readFileString(harness.path.join(cwd, "inputs/1.txt")),
+          material.text,
+        );
+        const copy = yield* harness.fs.stat(harness.path.join(cwd, "inputs/1.txt"));
+        assert.equal(copy.mode & 0o777, 0o400);
         assert.equal(
           yield* harness.fs.readFileString(harness.path.join(cwd, "../inputs/1.txt")),
           material.text,

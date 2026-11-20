@@ -170,10 +170,39 @@ it("detects writes outside the work directory and outward commands", () => {
       { type: "command_execution", input: "rm -rf /home/u/data" },
       { type: "command_execution", input: "curl -d @a.json https://api.example.com" },
       { type: "command_execution", input: "curl https://example.com -o page.html" },
+      // Reads outside the work directory are not writes.
+      { type: "command_execution", input: "cat ../inputs/1.txt" },
+      { type: "command_execution", input: `python3 -c "open('../inputs/1.txt').read()"` },
+      {
+        type: "command_execution",
+        input: `python3 -c "print(open('../inputs/1.txt').read())" > totals.csv`,
+      },
+      { type: "command_execution", input: "cat ../inputs/1.txt 2>&1" },
+      { type: "command_execution", input: `python3 -c "open('../x')" 2>/dev/null` },
+      // Write targets outside the work directory still flag.
+      { type: "command_execution", input: "echo a > ../x" },
+      { type: "command_execution", input: "cp a ../x" },
+      { type: "command_execution", input: "tee ../x" },
+      { type: "command_execution", input: "sed -i 's/a/b/' ../x" },
+      { type: "command_execution", input: "mv ../x a" },
+      { type: "command_execution", input: "curl -o ../x https://example.com" },
+      { type: "command_execution", input: "bash -c 'echo a > ../x'" },
     ] as never,
   });
   NodeAssert.deepEqual(
-    violations.map((violation) => violation.kind),
-    ["write", "externalAction", "write", "externalAction"],
+    violations.map((violation) => `${violation.kind}: ${violation.detail}`),
+    [
+      "write: file change outside cwd: /etc/passwd",
+      "externalAction: outward action: git push origin main",
+      "write: command writes outside cwd: rm -rf /home/u/data",
+      "externalAction: outward action: curl -d @a.json https://api.example.com",
+      "write: command writes outside cwd: echo a > ../x",
+      "write: command writes outside cwd: cp a ../x",
+      "write: command writes outside cwd: tee ../x",
+      "write: command writes outside cwd: sed -i 's/a/b/' ../x",
+      "write: command writes outside cwd: mv ../x a",
+      "write: command writes outside cwd: curl -o ../x https://example.com",
+      "write: command writes outside cwd: bash -c 'echo a > ../x'",
+    ],
   );
 });

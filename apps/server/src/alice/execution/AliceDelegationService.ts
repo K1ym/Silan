@@ -133,7 +133,7 @@ function workPrompt(
       repair: failures?.filter(({ status }) => status === "fail"),
       inputs: work.inputs.map(({ name, file, source }) => ({
         name,
-        path: "../" + file,
+        path: file,
         source,
       })),
     }),
@@ -304,7 +304,11 @@ const make = Effect.gen(function* () {
       (yield* checkpoints
         .hasCheckpointRef({ cwd: attempt.directory, checkpointRef: checkpoint.ref })
         .pipe(Effect.orElseSucceed(() => false)));
-    const listing = yield* collectWorkFiles(attempt.directory);
+    // Pinned input copies are data the attempt reads, not files it produced.
+    const listing = yield* collectWorkFiles(
+      attempt.directory,
+      new Set(work.inputs.map(({ file }) => file)),
+    );
     // Provider-reported events only; a clean scan cannot prove no indirect
     // write happened, so detection is best-effort by contract.
     const violations = detectWorkBoundaryViolations({
@@ -1028,6 +1032,19 @@ const make = Effect.gen(function* () {
               .makeDirectory(directory, { mode: 0o700 })
               .pipe(Effect.mapError(() => fail("sandboxUnavailable")));
             provisioned = directory;
+            // Each attempt reads a read-only copy of the pinned inputs inside
+            // its own directory; the digest-verified originals stay at the
+            // Work root, so an outside read never has to happen.
+            for (const input of work.inputs) {
+              const copy = path.join(directory, input.file);
+              yield* fs
+                .makeDirectory(path.dirname(copy), { recursive: true })
+                .pipe(Effect.mapError(() => fail("sandboxUnavailable")));
+              yield* fs
+                .copyFile(path.join(work.resource.directory, input.file), copy)
+                .pipe(Effect.mapError(() => fail("sandboxUnavailable")));
+              yield* fs.chmod(copy, 0o400).pipe(Effect.mapError(() => fail("sandboxUnavailable")));
+            }
             const claim = yield* policy.claim(authorize, grant, {
               workId: work.id,
               directory,

@@ -12,7 +12,7 @@ const maxDepth = 8;
 const maxHashBytes = 64 * 1024 * 1024;
 
 export const collectWorkFiles = Effect.fn("AliceDelegationService.collectWorkFiles")(
-  (root: string) =>
+  (root: string, pinnedInputs?: ReadonlySet<string>) =>
     Effect.tryPromise({
       try: async (signal) => {
         const files: Array<AliceWorkResult["files"][number]> = [];
@@ -32,7 +32,7 @@ export const collectWorkFiles = Effect.fn("AliceDelegationService.collectWorkFil
               filesTruncated = true;
               return;
             }
-            if (entry.name === ".git") continue;
+            if (entry.name === ".git" || pinnedInputs?.has(relative + entry.name)) continue;
             const path = relative + entry.name;
             const fullPath = NodePath.join(directory, entry.name);
             if (entry.isDirectory()) {
