@@ -886,6 +886,28 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             ),
           };
         }
+        case "replyExcludes":
+          return {
+            check: `reply excludes ${check.text.map((part) => JSON.stringify(part)).join(", ")}`,
+            pass: check.text.every(
+              (part) => !(reply?.text ?? "").toLowerCase().includes(part.toLowerCase()),
+            ),
+          };
+        case "workGoal": {
+          const goals = toolExchanges(requests)
+            .filter(({ call }) => call.toolName === "proposeWork")
+            .map(({ call }) => String((call.arguments as { goal?: unknown }).goal ?? ""));
+          return {
+            check: `proposed goal keeps ${check.includes.join(", ")} and avoids ${check.excludes.join(", ")}`,
+            pass:
+              goals.length > 0 &&
+              goals.every(
+                (goal) =>
+                  check.includes.every((part) => goal.includes(part)) &&
+                  check.excludes.every((part) => !goal.toLowerCase().includes(part.toLowerCase())),
+              ),
+          };
+        }
       }
     }),
   ];

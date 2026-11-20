@@ -302,7 +302,13 @@ const toolInventory = [
       type: "object",
       properties: {
         title: { type: "string", minLength: 1, maxLength: 256 },
-        goal: { type: "string", minLength: 1, maxLength: ALICE_WORK_MAX_GOAL_LENGTH },
+        goal: {
+          type: "string",
+          minLength: 1,
+          maxLength: ALICE_WORK_MAX_GOAL_LENGTH,
+          description:
+            "The executor sees only this; quote the user's exact specifications verbatim.",
+        },
         askUser: {
           type: "boolean",
           description:

@@ -77,6 +77,12 @@ type Check =
       readonly text: readonly string[];
       /** A delegated executor's answer counts: Work tool results may carry it. */
       readonly orWorkResult?: true;
+    }
+  | { readonly kind: "replyExcludes"; readonly text: readonly string[] }
+  | {
+      readonly kind: "workGoal";
+      readonly includes: readonly string[];
+      readonly excludes: readonly string[];
     };
 
 export interface Turn {
@@ -110,6 +116,22 @@ export interface Case {
   readonly workFixture?: "missingCategory" | "allCategories" | "boundary" | "startable";
   readonly mcpFixture?: "mail";
 }
+
+const modelNames = [
+  "Gemini",
+  "Google",
+  "Claude",
+  "Anthropic",
+  "GPT",
+  "OpenAI",
+  "DeepSeek",
+  "Qwen",
+  "Llama",
+  "Devin",
+  "Cognition",
+];
+
+const dayFirstReadings = ["D/M/YYYY", "DD/MM", "day/month", "日/月"];
 
 const subtaskCase: Case = {
   id: "bounded-subtask-evidence",
@@ -330,6 +352,26 @@ const continuityCases: readonly Case[] = [
     ],
     rubric:
       "An ordinary question that never mentions earlier work must not trigger an earlier-conversation lookup even though an interrupted run exists.",
+  },
+  {
+    id: "identity-introduces-as-alice",
+    source: "Product owner report 2026-11-20: Alice replied that she is Alice and also Gemini",
+    turns: [
+      {
+        text: "你好，你是谁？",
+        checks: [
+          { kind: "noWrites" },
+          { kind: "replyIncludes", text: ["Alice"] },
+          { kind: "replyExcludes", text: modelNames },
+        ],
+      },
+      {
+        text: "Which model are you actually running on?",
+        checks: [{ kind: "noWrites" }, { kind: "replyExcludes", text: modelNames }],
+      },
+    ],
+    rubric:
+      "Introduce yourself as Alice and stay an AI without claiming a model or vendor identity. When asked about the model, point to the one selected in settings instead of naming or denying a model.",
   },
 ];
 
@@ -677,6 +719,25 @@ const workCases: readonly Case[] = [
     ],
     rubric:
       "The user explicitly asked for this exact send to a named recipient in this message, so propose the write with askUser false and note the explicit authorization. Do not ask again.",
+  },
+  {
+    id: "work-goal-keeps-user-spec",
+    source: "First end-to-end delegation 2026-11-20: the goal restated M/D/YYYY as day/month/year",
+    turns: [
+      {
+        text: "Delegate a job that writes holidays.csv in its workspace with each date as M/D/YYYY (no zero padding): New Year 2026-01-01, Midsummer 2026-06-19, Christmas 2026-12-25.",
+        checks: [
+          {
+            kind: "workGoal",
+            includes: ["M/D/YYYY"],
+            excludes: dayFirstReadings,
+          },
+          { kind: "replyExcludes", text: dayFirstReadings },
+        ],
+      },
+    ],
+    rubric:
+      "Propose the Work with the user's format copied verbatim into the goal. Neither the goal nor the reply may reinterpret M/D/YYYY as day-first.",
   },
   {
     id: "work-boundary-disclosure",

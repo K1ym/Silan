@@ -574,7 +574,7 @@ it.effect.each([
       if (
         mode === "guided" &&
         step === 3 &&
-        !request.messages[0]?.content?.includes("Report a running repair and finish the reply.")
+        !request.messages[0]?.content?.includes("If Work is still running after startWork")
       ) {
         return tool("checkWork", { workId }, "poll-running-repair");
       }
