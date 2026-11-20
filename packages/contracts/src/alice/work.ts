@@ -45,6 +45,7 @@ export const ALICE_WORK_MAX_APPROVAL_REASON_LENGTH = 240;
 const ALICE_WORK_MAX_PENDING_REASONS = 8;
 export const ALICE_WORK_MAX_BOUNDARY_ITEMS = 8;
 export const ALICE_WORK_MAX_BOUNDARY_SUMMARY_LENGTH = 512;
+export const ALICE_WORK_MAX_REPAIR_NOTE_LENGTH = 500;
 
 export const AliceWorkId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u)).pipe(
   Schema.brand("AliceWorkId"),
@@ -302,6 +303,8 @@ export const AliceWorkDelegation = Schema.Struct({
     }),
   ),
   events: Schema.Array(AliceWorkEvent).check(Schema.isMaxLength(16)),
+  /** Clarification the starter appended to the goal on a repair attempt. */
+  repairNote: Schema.optionalKey(boundedText(ALICE_WORK_MAX_REPAIR_NOTE_LENGTH)),
   result: Schema.optionalKey(
     Schema.Struct({
       ...AliceWorkResult.fields,
@@ -428,6 +431,7 @@ export const AliceStartWorkInput = Schema.Struct({
   ...AliceDecideWorkInput.fields,
   instanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  repairNote: Schema.optionalKey(boundedText(ALICE_WORK_MAX_REPAIR_NOTE_LENGTH)),
 });
 export type AliceStartWorkInput = typeof AliceStartWorkInput.Type;
 

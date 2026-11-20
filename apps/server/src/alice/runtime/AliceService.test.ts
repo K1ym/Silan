@@ -6044,7 +6044,7 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
       model: "test-model",
       instanceId: ProviderInstanceId.make("codex"),
     };
-    const start = (input = request) =>
+    const start = (input: typeof request & { readonly repairNote?: string } = request) =>
       service.start(fixture.authorize, input, (work) =>
         Queue.offer(changes, work).pipe(Effect.asVoid),
       );
@@ -7125,6 +7125,74 @@ it.effect.each(["accept", "reject", "repair"] as const)(
         expect(accepted.work.approval?.boundaryReviewed).toBe(true);
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect("carries a short repairNote into the repair attempt without changing the approval", () =>
+  Effect.gen(function* () {
+    const harness = yield* delegationFixture();
+    yield* Effect.gen(function* () {
+      const { authorize, service, request, start, work } = yield* harness.prepare(false, [
+        {
+          description: "Both categories are present",
+          check: { kind: "csvRowCount", path: "totals.csv", min: 2, max: 2 },
+        },
+      ]);
+      // A repairNote on a non-repair start is rejected as inconsistent input.
+      expect(
+        yield* start({
+          ...request,
+          repairNote: "Include Music",
+          commandId: CommandId.make("note-first"),
+        }).pipe(Effect.flip),
+      ).toMatchObject({ reason: "invalidInputs" });
+      yield* start();
+      yield* Queue.take(harness.changes);
+      const first = harness.launches.at(-1)?.workspaceStrategy;
+      if (first?.type !== "existing_worktree") throw new Error("Missing Work workspace");
+      yield* harness.fs.writeFileString(
+        harness.path.join(first.worktreePath, "totals.csv"),
+        "category,total\nBooks,2\n",
+      );
+      yield* harness.event(1, "completed");
+      const executed = yield* Queue.take(harness.changes);
+      const target = { ...request, attempt: 1, expectedRevision: executed.revision };
+      const checked = (yield* service.verify(authorize, {
+        ...target,
+        commandId: CommandId.make("verify"),
+      })).result.work;
+      expect(checked.delegation?.result?.status).toBe("verificationFailed");
+      // An overlong repairNote is rejected even on a repair.
+      expect(
+        yield* start({
+          ...request,
+          expectedRevision: checked.revision,
+          repairNote: "x".repeat(501),
+          commandId: CommandId.make("note-long"),
+        }).pipe(Effect.flip),
+      ).toMatchObject({ reason: "invalidInputs" });
+      yield* start({
+        ...request,
+        expectedRevision: checked.revision,
+        repairNote: "Add the Music row too",
+        commandId: CommandId.make("repair-note"),
+      });
+      const repairing = yield* Queue.take(harness.changes);
+      expect(repairing.delegation).toMatchObject({
+        attempt: 2,
+        repairNote: "Add the Music row too",
+      });
+      // The note follows the original goal behind a precedence prefix; the approval is untouched.
+      const prompt = harness.launches.at(-1)?.initialMessage?.text ?? "";
+      assert.include(
+        prompt,
+        `${work.goal}\\n\\nCorrection from Alice (takes precedence over the goal above):\\nAdd the Music row too`,
+      );
+      expect(repairing.approval?.parameterHash).toBe(work.approval?.parameterHash);
+      assert.deepEqual(repairing.approval?.scope, work.approval?.scope);
+      const persisted = yield* service.check(authorize, request);
+      expect(persisted.delegation?.repairNote).toBe("Add the Music row too");
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );
 
 it.effect("reports the current Work revision and requires a file read before citing evidence", () =>

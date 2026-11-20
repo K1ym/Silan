@@ -401,7 +401,7 @@ const toolInventory = [
     name: "startWork",
     access: "write",
     description:
-      "Start approved Work with the selected provider instance and model; prefer Codex when enabled. Repair verificationFailed within the remaining budget.",
+      "Start approved Work with the selected provider instance and model; prefer Codex when enabled. Repair verificationFailed or boundaryViolation results within the remaining budget; you may add a short repairNote saying what the next attempt must fix. A repairNote cannot change the directory, executor, budget or approved scope. Correcting how the goal restated the user's words is a repair; when what the user wants changes, propose new Work.",
     parameters: {
       type: "object",
       properties: {
@@ -409,6 +409,13 @@ const toolInventory = [
         expectedRevision: { type: "integer", minimum: 1 },
         instanceId: { type: "string" },
         model: { type: "string", minLength: 1, maxLength: 256 },
+        repairNote: {
+          type: "string",
+          minLength: 1,
+          maxLength: 500,
+          description:
+            "Repair only: a short clarification appended to the original goal for this attempt. Name the part of the goal it corrects, and quote the user's exact words for any specification.",
+        },
       },
       required: ["workId", "expectedRevision", "instanceId", "model"],
       additionalProperties: false,
@@ -792,6 +799,7 @@ const WorkStartArguments = Schema.Struct({
   expectedRevision: AliceStartWorkInput.fields.expectedRevision,
   instanceId: AliceStartWorkInput.fields.instanceId,
   model: AliceStartWorkInput.fields.model,
+  repairNote: AliceStartWorkInput.fields.repairNote,
 });
 const WorkCancelArguments = Schema.Struct({
   workId: AliceCancelWorkInput.fields.workId,
