@@ -284,15 +284,16 @@ describe("Alice migration track", () => {
       const sql = yield* SqlClient.SqlClient;
       // A pre-split build stopped after 110_AliceInferencePolicy: rows 99-110 sit in the T3
       // ledger and data written at 110 is already in the Alice tables.
-      yield* runMigrations({ aliceToMigrationInclusive: 110 });
+      yield* runMigrations({ toMigrationInclusive: 98, aliceToMigrationInclusive: 110 });
       yield* backdateAliceLedger;
       yield* sql`INSERT INTO alice_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
       assert.isTrue(yield* hasPendingMigrations());
 
-      assert.deepStrictEqual(
-        yield* runMigrations(),
-        aliceMigrationManifest.filter(([id]) => id > 110),
-      );
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [99, "BackgroundRecoveryIndexes"],
+        [100, "TurnStartReadIndexes"],
+        ...aliceMigrationManifest.filter(([id]) => id > 110),
+      ]);
 
       assert.deepStrictEqual(yield* history, migrationManifest);
       assert.deepStrictEqual(yield* aliceHistory, aliceMigrationManifest);
@@ -303,36 +304,40 @@ describe("Alice migration track", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("lets a new T3 id 99 run after the pre-split rows move out", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations();
-      yield* backdateAliceLedger;
+  it.effect.each([true, false])(
+    "runs upstream 99 and 100 once on a database built before them (pre-split ledger: %s)",
+    (preSplit) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        // The previous Alice build ended the T3 track at 98 and recorded Alice 99–117.
+        yield* runMigrations({ toMigrationInclusive: 98 });
+        if (preSplit) yield* backdateAliceLedger;
+        yield* sql`INSERT INTO alice_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
 
-      assert.deepStrictEqual(yield* runMigrations(), []);
-      assert.deepStrictEqual(yield* history, migrationManifest);
-
-      // A merge bringing upstream's own id 99 finds the T3 watermark back below it, so the
-      // upstream migrator runs it under its original id in the T3 ledger.
-      yield* Migrator.make({})({
-        loader: Migrator.fromRecord({
-          "99_BackgroundRecoveryIndexes": Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            yield* sql`CREATE TABLE t3_upstream_probe (marker TEXT)`;
-          }),
-        }),
-      });
-      assert.deepStrictEqual(yield* sql`SELECT marker FROM t3_upstream_probe`, []);
-      assert.deepStrictEqual((yield* history).at(-1), [99, "BackgroundRecoveryIndexes"]);
-      assert.deepStrictEqual(yield* aliceHistory, aliceMigrationManifest);
-      assert.deepStrictEqual(yield* runMigrations(), []);
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+        assert.deepStrictEqual(yield* runMigrations(), [
+          [99, "BackgroundRecoveryIndexes"],
+          [100, "TurnStartReadIndexes"],
+        ]);
+        assert.deepStrictEqual(yield* history, migrationManifest);
+        assert.deepStrictEqual(yield* aliceHistory, aliceMigrationManifest);
+        assert.deepStrictEqual(yield* sql`SELECT owner_scope FROM alice_scope_states`, [
+          { owner_scope: "owner" },
+        ]);
+        assert.lengthOf(
+          yield* sql`
+            SELECT name FROM sqlite_master
+            WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_usage_limit_idx'
+          `,
+          1,
+        );
+        assert.deepStrictEqual(yield* runMigrations(), []);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("a pre-split build fails closed on a post-split database", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 98 });
       yield* sql`INSERT INTO alice_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
       const t3Before = yield* history;
       const aliceBefore = yield* aliceHistory;
@@ -357,7 +362,7 @@ describe("Alice migration track", () => {
   it.effect("refuses T3-ledger rows named like Alice migrations this build does not know", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 98 });
       yield* backdateAliceLedger;
       yield* sql`UPDATE effect_sql_migrations SET name = 'AliceSomethingElse' WHERE migration_id = 105`;
 
@@ -371,7 +376,7 @@ describe("Alice migration track", () => {
   it.effect("refuses a gap in the pre-split Alice rows", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 98 });
       yield* backdateAliceLedger;
       yield* sql`DELETE FROM effect_sql_migrations WHERE name = 'AliceRunActivity'`;
 
@@ -385,7 +390,7 @@ describe("Alice migration track", () => {
   it.effect("refuses Alice rows recorded in both ledgers", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 98 });
       yield* sql`INSERT INTO effect_sql_migrations (migration_id, name, created_at)
         SELECT migration_id, name, created_at FROM ${sql(ALICE_MIGRATIONS_TABLE)}`;
 
@@ -420,12 +425,13 @@ it.effect("registers every migration file in exactly one track", () =>
       const match = /^(\d+)_(\w+)\.ts$/.exec(name);
       return match ? [[Number(match[1]), match[2]] as const] : [];
     });
-    const combined = [...migrationManifest, ...aliceMigrationManifest].toSorted(
-      ([a], [b]) => a - b,
-    );
+    const byIdThenName = (
+      [a, aName]: readonly [number, string | undefined],
+      [b, bName]: readonly [number, string | undefined],
+    ) => a - b || (aName ?? "").localeCompare(bName ?? "");
     assert.deepStrictEqual(
-      files.toSorted(([a], [b]) => a - b),
-      combined,
+      files.toSorted(byIdThenName),
+      [...migrationManifest, ...aliceMigrationManifest].toSorted(byIdThenName),
     );
     // Files named *_Alice* belong to the Alice track only.
     assert.deepStrictEqual(

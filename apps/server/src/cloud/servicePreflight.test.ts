@@ -65,12 +65,12 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       db.exec("CREATE TABLE alice_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
       const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
       const insertAlice = db.prepare("INSERT INTO alice_migrations VALUES (?, ?)");
-      for (const [id, name] of migrationManifest) insert.run(id, name);
       const preflight = () =>
         runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
-      // A pre-split database recorded the Alice ids in the T3 ledger; startup moves them, so an
-      // update may proceed.
+      // A pre-split database ended the T3 track at 98 and recorded the Alice ids in the T3
+      // ledger; startup moves them and then runs upstream's later ids, so an update may proceed.
+      for (const [id, name] of migrationManifest.filter(([id]) => id <= 98)) insert.run(id, name);
       for (const [id, name] of aliceMigrationManifest) insert.run(id, name);
       expect(preflight().status).toBe("ready");
       // Once they move, the same rows sit in the Alice ledger; rows in both ledgers are ambiguous.
@@ -80,6 +80,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const bothLedgers = preflight();
       expect(bothLedgers.status).toBe("blocked");
       db.exec("DELETE FROM effect_sql_migrations WHERE name GLOB 'Alice*'");
+      for (const [id, name] of migrationManifest.filter(([id]) => id > 98)) insert.run(id, name);
       expect(preflight().status).toBe("ready");
       expect(databaseMigrationHead(databasePath)).toBe(buildHead);
 
@@ -101,6 +102,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       expect(newerAlice.status === "blocked" ? newerAlice.reason : "").toContain(
         `${buildHead + 1}_AliceNewer`,
       );
+      expect(databaseMigrationHead(databasePath)).toBe(buildHead + 1);
       db.prepare("DELETE FROM alice_migrations WHERE migration_id = ?").run(buildHead + 1);
 
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
