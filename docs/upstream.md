@@ -37,7 +37,7 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 
 ## 迁移与表边界
 
-- 上游迁移只登记在 `apps/server/src/persistence/Migrations.ts`，沿用上游 id，记录到 `effect_sql_migrations`；Silan 迁移只登记在同目录的 `silanMigrations.ts`，记录到独立的 `silan_migrations` 台账，编号从 118 起。两条轨道不共享高水位，上游新加 99 及以上的 id 不再与 Silan 冲突。
+- 上游迁移只登记在 `apps/server/src/persistence/Migrations.ts`，沿用上游 id，记录到 `effect_sql_migrations`；Silan 迁移只登记在同目录的 `silanMigrations.ts`，记录到独立的 `silan_migrations` 台账，编号从 118 起。两条轨道不共享高水位，上游新加 99 及以上的 id 不再与 Silan 冲突。改名前构建把 Silan 行记在 `effect_sql_migrations` 的数据库不迁移、不兼容，开发数据库直接重建。
 - Silan 迁移只允许 `CREATE`/`ALTER`/`INDEX`/`REFERENCES`/`INSERT`/`UPDATE`/`DELETE`/`DROP` 作用于 `silan_*` 表，不得读写 T3 表。
 - `apps/server/src/silan/` 的运行时代码不直接以 SQL 读写 T3 表；需要 T3 数据时经由 T3 服务层访问。
 - 每次合并上游时，人工核查新增功能里只读 `effect_sql_migrations` 的代码（备份、回滚、防降级、维护工具等），把相应处理同步扩展到 `silan_migrations`。
