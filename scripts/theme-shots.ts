@@ -8,12 +8,14 @@ import { vitePlusCommand } from "./check-changed-command.ts";
 const HELP = `Usage:
   node scripts/theme-shots.ts [--out <dir>] [--theme <file>]...
 
-Runs the web theme screenshot bench (apps/web/test/themeShots.renders.tsx, vitest
-project "renders"): the real AppRoot — sidebar, timeline, composer — mounted on the
-fake environment once per candidate theme, in light and dark.
+Runs the web theme screenshot benches (apps/web/test/themeShots.renders.tsx and
+apps/web/test/silanParts.renders.tsx, vitest project "renders"): the real AppRoot —
+sidebar, timeline, composer — and the Silan parts gallery, mounted on the fake
+environment once per candidate theme, in light and dark.
 
-Screenshots land in <dir> as <themeId>-<light|dark>.png, plus baseline-<light|dark>.png
-for the built-in default theme. <dir> defaults to /tmp/alice-theme-shots/<timestamp>;
+Screenshots land in <dir> as <themeId>-<light|dark>.png, parts-<themeId>-<mode>.png
+and overlays-<themeId>-<mode>.png, plus baseline-<light|dark>.png for the built-in
+default theme. <dir> defaults to /tmp/alice-theme-shots/<timestamp>;
 T3CODE_THEME_SHOTS_OUT overrides it, and --out wins over both.
 
 Each --theme file holds one ThemeDefinition object or an array of them; repeat the
@@ -99,6 +101,7 @@ const [command, commandArgs] = vitePlusCommand([
   "test",
   "run",
   "test/themeShots.renders.tsx",
+  "test/silanParts.renders.tsx",
   "--project",
   "renders",
 ]);

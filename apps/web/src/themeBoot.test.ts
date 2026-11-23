@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import indexHtml from "../index.html?raw";
+import aliceThemeRaw from "../../../assets/alice/color/alice-theme.json?raw";
 import {
   CUSTOM_THEMES_STORAGE_KEY,
   ENVIRONMENT_THEMES_STORAGE_KEY,
@@ -19,6 +20,11 @@ import {
   THEME_FOLLOW_SYSTEM_STORAGE_KEY,
   toCanonicalThemeColor,
 } from "./themePalette";
+
+const ALICE_THEME = JSON.parse(aliceThemeRaw) as {
+  colors: Record<string, string>;
+  variants?: Record<string, Record<string, string>>;
+};
 
 const THEME_STORAGE_KEY = "t3code:theme";
 const DEFAULT_DARK_CHROME = getDefaultThemeColors("dark").chrome;
@@ -395,6 +401,19 @@ describe("index.html boot script", () => {
     expect(boot.bootVariables["--boot-accent"]).toBe(getDefaultThemeColors("dark").accent);
     expect(boot.backgroundColor).toBe(DEFAULT_DARK_CHROME);
     expect(boot.metaContent).toBe(DEFAULT_DARK_CHROME);
+  });
+
+  it("paints the Silan splash from alice-theme.json when nothing is selected", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const colors =
+        mode === "dark" ? (ALICE_THEME.variants?.dark ?? ALICE_THEME.colors) : ALICE_THEME.colors;
+      const boot = runBootScript({ storage: {}, prefersDark: mode === "dark" });
+      expect(boot.isDark).toBe(mode === "dark");
+      expect(boot.themeId).toBeUndefined();
+      expect(boot.themeSelected).toBeUndefined();
+      expect(boot.backgroundColor).toBe(colors.chrome);
+      expect(boot.metaContent).toBe(colors.chrome);
+    }
   });
 
   it("follows the OS appearance when storage is unavailable", () => {

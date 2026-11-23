@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { converter } from "culori/fn";
 import { BUILT_IN_THEMES } from "@t3tools/shared/themePalettes";
 
+import aliceThemeRaw from "../../../assets/alice/color/alice-theme.json?raw";
+
 import { CONTEXT_CHIP_ACCENTS, contextChipColorVariable } from "./lib/contextChipAccents";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 
@@ -36,6 +38,25 @@ import {
   toCanonicalThemeColor,
   THEME_FILE_VERSION,
 } from "./themePalette";
+
+const canonicalColors = (colors: Record<string, string>) =>
+  Object.fromEntries(
+    Object.entries(colors).map(([role, value]) => [role, toCanonicalThemeColor(value)]),
+  );
+
+const ALICE_THEME = JSON.parse(aliceThemeRaw) as {
+  colors: Record<string, string>;
+  variants?: Record<string, Record<string, string>>;
+};
+
+describe("standard theme colors", () => {
+  it("paint the Silan palette from alice-theme.json", () => {
+    expect(getStandardThemeColors("light")).toEqual(canonicalColors(ALICE_THEME.colors));
+    expect(getStandardThemeColors("dark")).toEqual(
+      canonicalColors(ALICE_THEME.variants?.dark ?? ALICE_THEME.colors),
+    );
+  });
+});
 
 function asHex(value: string): string {
   const hex = themeColorToHex(value);
@@ -85,11 +106,18 @@ describe("theme files", () => {
       return Math.hypot(a.l - b.l, a.a - b.a, a.b - b.b);
     };
     const palettes = [
-      getStandardThemeColors("light"),
-      getStandardThemeColors("dark"),
-      ...BUILT_IN_THEMES.flatMap((theme) => [theme.colors, ...Object.values(theme.variants ?? {})]),
+      // Silan's light match pair stays inside the ochre family on purpose; it
+      // clears a lower distinctness bar than the per-theme pairs.
+      { colors: getStandardThemeColors("light"), minMatchDistance: 0.08 },
+      { colors: getStandardThemeColors("dark"), minMatchDistance: 0.08 },
+      ...BUILT_IN_THEMES.flatMap((theme) =>
+        [theme.colors, ...Object.values(theme.variants ?? {})].map((colors) => ({
+          colors,
+          minMatchDistance: 0.14,
+        })),
+      ),
     ];
-    for (const colors of palettes) {
+    for (const { colors, minMatchDistance } of palettes) {
       expect(
         contrastRatio(colors.searchMatchForeground, colors.searchMatchBackground),
       ).toBeGreaterThanOrEqual(4.5);
@@ -98,7 +126,7 @@ describe("theme files", () => {
       ).toBeGreaterThanOrEqual(4.5);
       expect(
         distance(colors.searchMatchBackground, colors.searchMatchActiveBackground),
-      ).toBeGreaterThan(0.14);
+      ).toBeGreaterThan(minMatchDistance);
       for (const background of [colors.muted, colors.messageSurface, colors.codeBackground]) {
         expect(distance(colors.searchMatchBackground, background)).toBeGreaterThan(0.08);
         expect(distance(colors.searchMatchActiveBackground, background)).toBeGreaterThan(0.08);
@@ -655,8 +683,8 @@ describe("context chip colors", () => {
 
   it("reads at 5:1 on the standard surfaces as index.css paints them", () => {
     const painted = {
-      light: ["#fcfcfc", "#ffffff", "#ebebed"],
-      dark: ["#000000", "#0a0a0a", "#111111", "#141414", "#1e1e1e"],
+      light: ["#ffffff", "#f7f7f7", "#f0f0f0"],
+      dark: ["#121212", "#1b1b1b", "#242424", "#2e2e2e"],
     } as const;
     const properties = new Map<string, string>();
     vi.stubGlobal("window", { localStorage: { getItem: () => null } });

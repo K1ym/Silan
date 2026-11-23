@@ -2,7 +2,8 @@ import { converter } from "culori/fn";
 import { describe, expect, it } from "vite-plus/test";
 
 import "~/index.css";
-import { getStandardPaintedThemeColors } from "./themePalette";
+import { applyThemePalette, getStandardPaintedThemeColors } from "./themePalette";
+import { SILAN_THEME_ID } from "./silan/silanTheme";
 
 const toRgb = converter("rgb");
 
@@ -27,6 +28,7 @@ describe("standard painted theme colors", () => {
     try {
       for (const appearance of ["light", "dark"] as const) {
         root.classList.toggle("dark", appearance === "dark");
+        applyThemePalette("system", appearance);
         const colors = getStandardPaintedThemeColors(appearance);
         const canvas = paintedChannels("--background");
         for (const [variable, role] of [
@@ -45,6 +47,19 @@ describe("standard painted theme colors", () => {
         }
       }
     } finally {
+      root.classList.remove("dark");
+    }
+  });
+
+  it("scopes the Silan palette when the standard preference applies", () => {
+    const root = document.documentElement;
+    try {
+      applyThemePalette("system", "light");
+      expect(root.dataset.themeId).toBe(SILAN_THEME_ID);
+      applyThemePalette("system", "dark");
+      expect(root.dataset.themeId).toBe(SILAN_THEME_ID);
+    } finally {
+      delete root.dataset.themeId;
       root.classList.remove("dark");
     }
   });

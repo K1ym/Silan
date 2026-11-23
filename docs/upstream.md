@@ -46,12 +46,52 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 
 上游迭代很快，合并成本主要取决于 Alice 改了多少上游已有文件。Alice 自有代码集中在新文件和新目录时，与上游的重叠很少；前端最容易破坏这一点，因为改界面往往就是直接改 T3 组件。
 
+2026-11-23 起，零件库 `apps/web/src/components/ui/` 归我们（见 [UI/UX 方向](silan/uiux-direction.md) 第 2 节）：只换主题不够，Tailwind 4 把阴影、圆角和动效编译成固定值，主题变量换不掉，所以零件的外观直接在零件文件里按[《Silan 零件规范》](silan/parts-spec.md)重做。其余 T3 文件照旧按最小差异的原则改。
+
 - 产品名走 [`apps/web/src/branding.ts`](../apps/web/src/branding.ts) 与 i18n 键，不在组件里全仓替换字面量。
-- 颜色与质感通过新增主题定义（[`packages/shared/src/themePalettes.ts`](../packages/shared/src/themePalettes.ts)）调整，不在组件或 T3 样式里写死颜色。
+- 颜色只从 `assets/alice/color/` 取：`alice-theme.json` 是 Web 和桌面端的默认主题，经 T3 原有的主题路径生效；主题角色里没有的颜色（苔绿、品牌钴蓝等）用 `tokens.css` 的色阶，由 `apps/web/src/silan/` 映射成 Silan 语义变量。零件、外壳和 T3 组件里都不写死颜色。移动端和 `packages/shared` 的主题不动。
+- `components/ui/` 的规则：
+  - 对外接口（导出名、variant、size、props、`data-slot`）与 T3 保持一致，只改外观；需要新的外观时加 variant，不在调用处用 className 改样式。
+  - 合并上游时，双方都改过的零件文件以我们为准，由 `.gitattributes` 的 `merge=silan-ours` 完成。这是自定义驱动，要配合本地 git 配置才生效。每个要合并上游的克隆都配一次，同一克隆下的 worktree 共用这份配置：
+
+    ```sh
+    git config merge.silan-ours.name "Silan owns components/ui"
+    git config merge.silan-ours.driver true
+    ```
+
+  - 没配的时候，git 会退回普通的三方合并，而且不报错：上游不重叠的改动被自动并进我们的零件，只有重叠处才冲突。所以每次合并上游之前，先确认驱动已经生效：
+
+    ```sh
+    git check-attr merge -- apps/web/src/components/ui/button.tsx   # 应输出 merge: silan-ours
+    git config --get merge.silan-ours.driver                         # 应输出 true
+    ```
+
+  - 驱动管不到的几种情况：
+    - 只有上游改了、我们没改的零件文件，照常合入；
+    - 上游新加的零件文件，照常进来；
+    - 上游删掉我们改过的文件，会报修改/删除冲突，人工处理。
+  - 驱动生效时，上游对这些文件的改动会在合并时整份丢弃。所以每次合并上游以后，要逐个提交读一遍上游在这个目录里的改动，并分类处理：
+    - 交互和可访问性修复，移植过来；
+    - 新的 variant、props、零件，按零件规范实现；
+    - 纯样式改动，忽略。
+
+    下面三条命令里的 `<旧>`、`<新>` 是上次和这次合入的上游提交：
+
+    ```sh
+    # 上游在零件目录里的全部改动，按提交读
+    git log -p <旧>..<新> -- apps/web/src/components/ui
+    # 新增、删除、改名的零件文件（A/D/R）
+    git diff --name-status --diff-filter=ADR <旧> <新> -- apps/web/src/components/ui
+    # 导出名、variant、size、props 的变化
+    git diff <旧> <新> -- apps/web/src/components/ui | rg '^[-+].*(export |variants?:|size:|Props\b|interface |type )'
+    ```
+
+  - 上游在调用处用到我们这里没有的 variant、size 或 props 时，`vp run --filter @t3tools/web typecheck` 会报错。上游新增的零件文件不会报错，要靠上面的 `--diff-filter=ADR` 和 theme:shots 截图来发现。
+  - 验证：受影响包的 typecheck、`components/ui` 旁的浏览器测试、`vp run theme:shots` 深浅两套的前后对比。只有没有先例的新零件需要用户看截图拍板。
 - 图标与启动画面替换资产文件或单一引用，不逐处改用法。
-- Alice 特有界面放在新文件（如 `components/alice/`、Alice 自己的路由），不在 T3 组件里加 Alice 分支。
+- Alice 特有界面（外壳、对话面、她的页面）放在新文件和新目录（如 `components/alice/`、`apps/web/src/silan/`、Alice 自己的路由），用 `components/ui` 搭，不在 T3 组件里加 Alice 分支。T3 的线程、diff、终端、设置不重写，零件换了它们就跟着换装；外观和版式可以按 Silan 改，功能不能坏。
 - 布局确需改动 T3 组件时，只开最小接缝（插槽、参数、`components/ui` 的 variant），Alice 内容放在接缝之外；能通用的改进优先回馈上游，消除这份差异。
-- 前端合入请求列出改动触及的上游已有文件；数量明显增加时先说明理由。与最近一次合入的上游提交比较（先 `git fetch upstream`），合并上游后数字依然只反映 Alice 自己的改动：
+- 前端合入请求列出改动触及的上游已有文件，`components/ui/` 单独列一组；其余文件数量明显增加时先说明理由。与最近一次合入的上游提交比较（先 `git fetch upstream`），合并上游后数字依然只反映 Alice 自己的改动：
 
   ```sh
   git diff --name-only --diff-filter=M "$(git merge-base HEAD upstream/main)" HEAD -- apps packages

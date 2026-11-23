@@ -82,7 +82,7 @@ export function WizardSteps({
   const Step = onStepChange ? "button" : "div";
   return (
     <ol
-      className="grid auto-cols-fr grid-flow-col gap-1 rounded-xl bg-background p-1 ring-1 ring-black/5 dark:bg-white/4 dark:ring-white/5"
+      className="grid auto-cols-fr grid-flow-col gap-1 rounded-xl bg-silan-mist p-1"
       role="list"
       aria-label={gt("Setup progress")}
     >
@@ -95,9 +95,8 @@ export function WizardSteps({
             className={cn(
               "flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-sm:justify-center max-sm:px-2",
               onStepChange &&
-                "cursor-pointer hover:bg-card disabled:cursor-default disabled:hover:bg-transparent",
-              index === currentStep &&
-                "bg-card text-foreground shadow-xs ring-1 ring-inset ring-black/5 hover:bg-card dark:shadow-none dark:ring-white/5",
+                "cursor-pointer hover:bg-silan-row disabled:cursor-default disabled:hover:bg-transparent",
+              index === currentStep && "bg-background text-foreground hover:bg-background",
             )}
             aria-current={index === currentStep ? "step" : undefined}
             aria-label={
@@ -118,7 +117,7 @@ export function WizardSteps({
                   ? "bg-primary text-primary-foreground ring-primary"
                   : index === currentStep
                     ? "bg-primary/10 text-primary ring-primary/30"
-                    : "bg-card text-muted-foreground ring-black/10 dark:bg-white/5 dark:ring-white/10",
+                    : "bg-card text-muted-foreground ring-silan-line",
               )}
               aria-hidden
             >
@@ -154,10 +153,7 @@ export function WizardPanel({
   return (
     <div
       data-slot="dialog-panel"
-      className={cn(
-        "min-w-0 space-y-4 bg-background/80 px-6 py-5 ring-1 ring-black/5 dark:bg-white/2 dark:ring-white/5",
-        className,
-      )}
+      className={cn("min-w-0 space-y-4 bg-silan-mist px-6 py-5", className)}
     >
       <AnimatedHeight holdHeight={holdHeight}>{children}</AnimatedHeight>
     </div>
