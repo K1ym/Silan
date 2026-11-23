@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import indexHtml from "../index.html?raw";
-import aliceThemeRaw from "../../../assets/alice/color/alice-theme.json?raw";
+import silanThemeRaw from "../../../assets/silan/color/silan-theme.json?raw";
 import {
   CUSTOM_THEMES_STORAGE_KEY,
   ENVIRONMENT_THEMES_STORAGE_KEY,
@@ -21,7 +21,7 @@ import {
   toCanonicalThemeColor,
 } from "./themePalette";
 
-const ALICE_THEME = JSON.parse(aliceThemeRaw) as {
+const SILAN_THEME = JSON.parse(silanThemeRaw) as {
   colors: Record<string, string>;
   variants?: Record<string, Record<string, string>>;
 };
@@ -403,10 +403,10 @@ describe("index.html boot script", () => {
     expect(boot.metaContent).toBe(DEFAULT_DARK_CHROME);
   });
 
-  it("paints the Silan splash from alice-theme.json when nothing is selected", () => {
+  it("paints the Silan splash from silan-theme.json when nothing is selected", () => {
     for (const mode of ["light", "dark"] as const) {
       const colors =
-        mode === "dark" ? (ALICE_THEME.variants?.dark ?? ALICE_THEME.colors) : ALICE_THEME.colors;
+        mode === "dark" ? (SILAN_THEME.variants?.dark ?? SILAN_THEME.colors) : SILAN_THEME.colors;
       const boot = runBootScript({ storage: {}, prefersDark: mode === "dark" });
       expect(boot.isDark).toBe(mode === "dark");
       expect(boot.themeId).toBeUndefined();

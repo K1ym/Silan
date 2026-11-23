@@ -7,10 +7,10 @@ import {
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
 import {
-  hasPendingAliceMigrations,
-  moveAliceMigrationRows,
-  runAliceMigrations,
-} from "./aliceMigrations.ts";
+  hasPendingSilanMigrations,
+  moveSilanMigrationRows,
+  runSilanMigrations,
+} from "./silanMigrations.ts";
 import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
@@ -277,7 +277,7 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
 const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
 
 // Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview
-// reconciliation and the Alice track, which records its own ledger.
+// reconciliation and the Silan track, which records its own ledger.
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
@@ -294,7 +294,7 @@ export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* 
   return (
     (row?.latestId ?? 0) < latestMigrationId ||
     (row?.previewRows ?? 0) > 0 ||
-    (yield* hasPendingAliceMigrations())
+    (yield* hasPendingSilanMigrations())
   );
 });
 
@@ -302,13 +302,13 @@ const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
-  /** Upper bound for the Alice track only; unrelated to `toMigrationInclusive`, which bounds T3. */
-  readonly aliceToMigrationInclusive?: number | undefined;
+  /** Upper bound for the Silan track only; unrelated to `toMigrationInclusive`, which bounds T3. */
+  readonly silanToMigrationInclusive?: number | undefined;
 }
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
-  aliceToMigrationInclusive,
+  silanToMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   // The desktop waits past its readiness budget until the finished line follows this one.
   const hasPending = yield* hasPendingMigrations();
@@ -317,8 +317,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
   const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
-  // Alice rows must leave the T3 ledger before the guards and high-watermark read it.
-  if (hasPending) yield* moveAliceMigrationRows();
+  // Silan rows must leave the T3 ledger before the guards and high-watermark read it.
+  if (hasPending) yield* moveSilanMigrationRows();
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
   }
@@ -352,7 +352,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
   }
   executedMigrations.push(
-    ...(yield* runAliceMigrations({ toMigrationInclusive: aliceToMigrationInclusive })),
+    ...(yield* runSilanMigrations({ toMigrationInclusive: silanToMigrationInclusive })),
   );
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
   yield* migrations.length === 0

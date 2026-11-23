@@ -403,8 +403,8 @@ export function applyServerSettingsPatch(
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
-    aliceModel: aliceModelPatch,
-    aliceDelegation: aliceDelegationPatch,
+    silanModel: silanModelPatch,
+    silanDelegation: silanDelegationPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
@@ -625,31 +625,31 @@ export function applyServerSettingsPatch(
     ...(textGeneratorsPatch !== undefined
       ? { textGenerators: mergeSettingsEntries(current.textGenerators, textGeneratorsPatch) }
       : {}),
-    ...(aliceModelPatch === undefined
+    ...(silanModelPatch === undefined
       ? {}
       : {
-          aliceModel:
-            aliceModelPatch === null
+          silanModel:
+            silanModelPatch === null
               ? null
               : {
-                  ...aliceModelPatch,
+                  ...silanModelPatch,
                   apiKey:
-                    aliceModelPatch.apiKey === undefined
-                      ? (current.aliceModel?.apiKey ?? "")
-                      : (aliceModelPatch.apiKey ?? ""),
+                    silanModelPatch.apiKey === undefined
+                      ? (current.silanModel?.apiKey ?? "")
+                      : (silanModelPatch.apiKey ?? ""),
                 },
         }),
-    ...(aliceDelegationPatch !== undefined
+    ...(silanDelegationPatch !== undefined
       ? {
-          aliceDelegation: (() => {
-            const { executors, ...rest } = aliceDelegationPatch;
+          silanDelegation: (() => {
+            const { executors, ...rest } = silanDelegationPatch;
             return {
-              ...current.aliceDelegation,
+              ...current.silanDelegation,
               ...rest,
               ...(executors === undefined
-                ? current.aliceDelegation.executors === undefined
+                ? current.silanDelegation.executors === undefined
                   ? {}
-                  : { executors: current.aliceDelegation.executors }
+                  : { executors: current.silanDelegation.executors }
                 : executors === null
                   ? {}
                   : { executors }),

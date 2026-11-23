@@ -85,8 +85,8 @@ import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
-import * as AliceNotesHandlers from "./toolkits/aliceNotes/handlers.ts";
-import { AliceNotesToolkit } from "./toolkits/aliceNotes/tools.ts";
+import * as SilanNotesHandlers from "./toolkits/silanNotes/handlers.ts";
+import { SilanNotesToolkit } from "./toolkits/silanNotes/tools.ts";
 import * as DeviceHandlers from "./toolkits/device/handlers.ts";
 import {
   DeviceScreenshotTool,
@@ -1427,7 +1427,7 @@ const layerToolExposure = Layer.effect(
     return McpToolExposure.make(
       () =>
         server.tools
-          .filter(({ tool }) => !Object.hasOwn(AliceNotesToolkit.tools, tool.name))
+          .filter(({ tool }) => !Object.hasOwn(SilanNotesToolkit.tools, tool.name))
           .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1462,17 +1462,17 @@ export const layerToolSearch = Layer.mergeAll(
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
 
-export const layerAliceNotesToolkit = toolkitRegistration(
-  AliceNotesToolkit,
-  AliceNotesHandlers.layer,
+export const layerSilanNotesToolkit = toolkitRegistration(
+  SilanNotesToolkit,
+  SilanNotesHandlers.layer,
 );
 
 const layerOwnerNotesVisibility = McpServer.visibility(
   Effect.succeed(
     Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const owner = Option.getOrUndefined(scope)?.aliceOwner;
-      const notesTool = Object.hasOwn(AliceNotesToolkit.tools, target);
+      const owner = Option.getOrUndefined(scope)?.silanOwner;
+      const notesTool = Object.hasOwn(SilanNotesToolkit.tools, target);
       if (owner) return notesTool;
       return method !== "tools/list" || !notesTool;
     }),
@@ -1481,5 +1481,5 @@ const layerOwnerNotesVisibility = McpServer.visibility(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerAliceNotesToolkit, layerOwnerNotesVisibility),
+  Layer.mergeAll(layerTools, layerToolSearch, layerSilanNotesToolkit, layerOwnerNotesVisibility),
 );

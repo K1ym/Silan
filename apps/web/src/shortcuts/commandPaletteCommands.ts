@@ -6,7 +6,7 @@ import {
   isCommandPaletteMounted,
   useCommandPaletteStore,
 } from "../commandPaletteStore";
-import { aliceShortcutSearch } from "../components/alice/AliceConversation.logic";
+import { silanShortcutSearch } from "../components/silan/SilanConversation.logic";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
@@ -62,15 +62,15 @@ export function installCommandPaletteCommands(
     },
   );
 
-  const openAlice =
+  const openSilan =
     (action: "open" | "new"): CommandHandler =>
     (event) => {
       consume(event);
       if (event.repeat) return;
       dispatchCommandPalette({ _tag: "SetOpen", open: false });
       void router.navigate({
-        to: "/alice",
-        search: aliceShortcutSearch(router.state.location, action),
+        to: "/silan",
+        search: silanShortcutSearch(router.state.location, action),
       });
     };
 
@@ -107,8 +107,8 @@ export function installCommandPaletteCommands(
         const { theme, themeHalves, resolvedTheme } = getThemeSnapshot();
         toggleThemeEditorForTheme({ theme, themeHalves, initialAppearance: resolvedTheme });
       },
-      "alice.open": openAlice("open"),
-      "alice.new": openAlice("new"),
+      "silan.open": openSilan("open"),
+      "silan.new": openSilan("new"),
       "usage.open": (event) => {
         consume(event);
         dispatchCommandPalette({ _tag: "SetOpen", open: false });

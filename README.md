@@ -21,11 +21,11 @@ Silan 本身是可以交流与委托的 AI 合作者；完整的软件环境支�
 
 ## 当前状态
 
-产品和她在 2026-11-21 由 Alice 改名为 Silan。界面文字和模型看到的名字已经改成 Silan，代码标识符、目录和仓库名仍用 `alice`。
+产品和她在 2026-11-21 由 Silan 改名为 Silan。界面文字和模型看到的名字已经改成 Silan，代码标识符、目录和仓库名仍用 `silan`。
 
 - 进度以 [Roadmap](docs/roadmap.md) 开头的合入记录为准：S0–S3 的主要切片已合入，2026-11-20 第一条完整合作环（她委派、执行者完成、核验、用户接受）在真实环境跑通。
 - 当前阶段是 Web 与桌面端的 UI/UX 大改，方向、零件规范和文案见 [`docs/silan/`](docs/silan/uiux-direction.md)；后端只为对话面补必要的接口。
-- 品牌资产在 [`assets/alice/`](assets/alice/README.md)。
+- 品牌资产在 [`assets/silan/`](assets/silan/README.md)。
 - 私有仓库：[K1ym/Alice](https://github.com/K1ym/Alice)
 - 上游：[pingdotgg/t3code](https://github.com/pingdotgg/t3code)，保留 MIT 许可证与版权声明。[上游基线与同步方式](docs/upstream.md)；[T3 原版 README](docs/upstream-t3-readme.md) 只作工程参考。
 

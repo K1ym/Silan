@@ -1,0 +1,1305 @@
+import {
+  SilanMcpError,
+  type SilanConfigureMcpError,
+  type SilanConfigureMcpInput,
+  type SilanConfigureMcpResult,
+} from "@t3tools/contracts/silan/mcp";
+import type { SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
+import { SilanMcp } from "../execution/SilanMcp.ts";
+import type {
+  SilanCancelWorkInput,
+  SilanDecideWorkInput,
+  SilanDecideWorkResult,
+  SilanListWorkInput,
+  SilanReadWorkFile,
+  SilanReadWorkFileResult,
+  SilanRecordWorkJudgement,
+  SilanWorkAttemptInput,
+  SilanWorkResultTarget,
+  SilanStartWorkInput,
+  SilanWork,
+  SilanWorkId,
+  SilanWorkProposal,
+  SilanWorkRpcError,
+} from "@t3tools/contracts/silan/work";
+import { SilanWorkPolicy } from "../execution/SilanWorkPolicy.ts";
+import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
+import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
+import { SilanWorkError } from "@t3tools/contracts/silan/work";
+import type { CommandId } from "@t3tools/contracts";
+import { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanNoteError,
+  type SilanCreateNoteBlockInput,
+  type SilanCreateNotePageInput,
+  type SilanExportNoteMarkdownInput,
+  type SilanFindNotePagesInput,
+  type SilanImportNoteMarkdownInput,
+  type SilanMutateNotesInput,
+  type SilanMutateNotesResult,
+  type SilanNoteActor,
+  type SilanNoteMutationError,
+  type SilanNoteReadError,
+  type SilanFindNotePagesResult,
+  type SilanExportNoteMarkdownResult,
+} from "@t3tools/contracts/silan/notes";
+import {
+  SilanAccessDeniedError,
+  type SilanInspectMemoryInput,
+  type SilanInspectMemoryResult,
+  type SilanListMemoriesInput,
+  type SilanListMemoriesResult,
+  type SilanMemoryError,
+  type SilanListMattersInput,
+  type SilanListMattersResult,
+  type SilanMatterMutationError,
+  type SilanMutateMatterInput,
+  type SilanMutateMatterResult,
+  type SilanMemoryMutationError,
+  type SilanMutateMemoryInput,
+  type SilanMutateMemoryResult,
+  type SilanListUnderstandingInput,
+  type SilanListUnderstandingResult,
+  type SilanMutateUnderstandingInput,
+  type SilanMutateUnderstandingResult,
+  type SilanUnderstandingMutationError,
+  type SilanStopRunInput,
+  type SilanStopRunResult,
+  type SilanSetConversationTitleInput,
+  type SilanSetConversationTitleResult,
+  type SilanRunRequest,
+  type SilanReadError,
+  type SilanRunEvent,
+  type SilanRunActivity,
+  type SilanMemoryChange,
+  type SilanSubscribeRunsInput,
+  type SilanAppendUserMessageInput,
+  type SilanAppendUserMessageResult,
+  type SilanCreateConversationInput,
+  type SilanForkConversationInput,
+  type SilanCreateConversationResult,
+  type SilanGetConversationInput,
+  type SilanListMessagesInput,
+  type SilanMutationError,
+  type SilanStreamEvent,
+  type SilanSubscribeInput,
+  type SilanRunProjection,
+} from "@t3tools/contracts/silan/protocol";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Digest from "effect/crypto/Digest";
+import * as Option from "effect/Option";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as Result from "effect/Result";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import type * as SqlError from "effect/sql/SqlError";
+
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { SilanMatters } from "../memory/SilanMatters.ts";
+import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
+import { SilanMemoryStore } from "../memory/SilanMemory.ts";
+import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
+import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.ts";
+import * as ServerConfig from "../../config.ts";
+import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
+import { SilanModelDriver } from "../model/SilanModelDriver.ts";
+import { snapshotWorkspaceFile } from "./SilanTools.ts";
+import * as SilanActionGate from "../execution/SilanActionGate.ts";
+import * as SilanRunControl from "./SilanRunControl.ts";
+import type { SilanJob } from "../foundation/SilanOutbox.ts";
+import * as SilanStore from "../foundation/SilanStore.ts";
+
+import * as SilanNotes from "../workspace/SilanNotes.ts";
+
+const REPLAY_BUFFER_CAPACITY = 256;
+type RunMemoryChange = Extract<SilanMemoryChange, { kind: string }>;
+type RunMemoryInput = Omit<SilanMutateMemoryInput, "conversationId" | "change"> & {
+  readonly change: RunMemoryChange;
+};
+
+type NoteRun = SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] };
+type NoteRunRead<Input, A> = (
+  job: SilanJob,
+  run: NoteRun,
+  input: Input,
+) => Effect.Effect<A, SilanNoteReadError>;
+
+type NoteOperation<Input> = (
+  caller: SilanStore.SilanCaller,
+  input: Input,
+) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+
+export class SilanService extends Context.Service<
+  SilanService,
+  Pick<
+    SilanStore.SilanStore["Service"],
+    "getConversation" | "listConversations" | "listMessages"
+  > & {
+    readonly recoverWork: Effect.Effect<void, SqlError.SqlError>;
+    readonly listWork: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListWorkInput,
+    ) => Effect.Effect<{ readonly works: ReadonlyArray<SilanWork> }, SilanWorkRpcError>;
+    readonly approveWork: (
+      caller: SilanStore.SilanCaller,
+      input: SilanDecideWorkInput,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly revokeWork: (
+      caller: SilanStore.SilanCaller,
+      input: SilanDecideWorkInput,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly startWork: (
+      caller: SilanStore.SilanCaller,
+      input: SilanStartWorkInput,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly cancelWork: (
+      caller: SilanStore.SilanCaller,
+      input: SilanCancelWorkInput,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly acceptWork: (
+      caller: SilanStore.SilanCaller,
+      input: SilanWorkAttemptInput,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly rejectWork: (
+      caller: SilanStore.SilanCaller,
+      input: SilanWorkAttemptInput,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly verifyRunWork: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: SilanWorkResultTarget,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly readRunWorkFile: (
+      job: SilanJob,
+      run: NoteRun,
+      input: SilanReadWorkFile,
+    ) => Effect.Effect<SilanReadWorkFileResult, SilanWorkRpcError>;
+    readonly recordRunWorkJudgement: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: SilanRecordWorkJudgement,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly startRunWork: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: Omit<SilanStartWorkInput, "conversationId" | "commandId">,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly checkRunWork: (
+      job: SilanJob,
+      run: NoteRun,
+      workId?: SilanWorkId,
+    ) => Effect.Effect<ReadonlyArray<SilanWork>, SilanWorkRpcError>;
+    readonly cancelRunWork: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: Pick<SilanCancelWorkInput, "workId" | "expectedRevision" | "attempt">,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly proposeRunWork: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: SilanWorkProposal,
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly listNotes: SilanNotes.SilanNotes["Service"]["list"];
+    readonly getNote: SilanNotes.SilanNotes["Service"]["get"];
+    readonly listNoteHistory: SilanNotes.SilanNotes["Service"]["listHistory"];
+    readonly getNoteHistory: SilanNotes.SilanNotes["Service"]["getHistory"];
+    readonly findNotePages: (
+      caller: SilanStore.SilanCaller,
+      input: SilanFindNotePagesInput,
+    ) => ReturnType<SilanNotes.SilanNotes["Service"]["findPages"]>;
+    readonly exportNoteMarkdown: (
+      caller: SilanStore.SilanCaller,
+      input: SilanExportNoteMarkdownInput,
+    ) => ReturnType<SilanNotes.SilanNotes["Service"]["exportMarkdown"]>;
+    readonly createNotePage: NoteOperation<SilanCreateNotePageInput>;
+    readonly createNoteBlock: NoteOperation<SilanCreateNoteBlockInput>;
+    readonly importNoteMarkdown: NoteOperation<SilanImportNoteMarkdownInput>;
+    readonly findRunNotePages: NoteRunRead<SilanFindNotePagesInput, SilanFindNotePagesResult>;
+    readonly exportRunNoteMarkdown: NoteRunRead<
+      SilanExportNoteMarkdownInput,
+      SilanExportNoteMarkdownResult
+    >;
+    readonly createRunNote: (
+      job: SilanJob,
+      run: NoteRun,
+      input: Omit<SilanCreateNotePageInput, "objectId">,
+    ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+    readonly appendRunNote: (
+      job: SilanJob,
+      run: NoteRun,
+      input: SilanCreateNoteBlockInput | SilanImportNoteMarkdownInput,
+      namedPage: boolean,
+    ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+    readonly mutateNotes: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateNotesInput,
+      actor?: SilanNoteActor,
+    ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+    readonly mcpAvailable?: true;
+    readonly configureMcp: (
+      caller: SilanStore.SilanCaller,
+      input: SilanConfigureMcpInput,
+    ) => Effect.Effect<SilanConfigureMcpResult, SilanConfigureMcpError>;
+    readonly runMcpTools: (
+      job: SilanJob,
+      run: NoteRun,
+    ) => ReturnType<SilanMcp["Service"]["available"]>;
+    readonly proposeRunMcpWrite: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: {
+        readonly server: string;
+        readonly tool: string;
+        readonly goal: string;
+        readonly arguments: SilanModelToolCall["arguments"];
+        readonly askUser: boolean;
+        readonly approvalReason?: string;
+        readonly actions?: ReadonlyArray<SilanWorkAction>;
+      },
+    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError | SilanMcpError>;
+    readonly invokeRunMcp: (
+      job: SilanJob,
+      run: NoteRun,
+      call: SilanModelToolCall,
+      category: "read" | "write",
+      beforeWrite: Effect.Effect<void, SqlError.SqlError | SilanAccessDeniedError>,
+    ) => ReturnType<SilanMcp["Service"]["invoke"]>;
+    readonly forkConversation: (
+      caller: SilanStore.SilanCaller,
+      input: SilanForkConversationInput,
+    ) => Effect.Effect<SilanCreateConversationResult, SilanMutationError>;
+    readonly createConversation: (
+      caller: SilanStore.SilanCaller,
+      input: SilanCreateConversationInput,
+    ) => Effect.Effect<SilanCreateConversationResult, SilanMutationError>;
+    readonly appendUserMessage: (
+      caller: SilanStore.SilanCaller,
+      input: SilanAppendUserMessageInput,
+    ) => Effect.Effect<SilanAppendUserMessageResult, SilanMutationError>;
+    readonly stopRun: (
+      caller: SilanStore.SilanCaller,
+      input: SilanStopRunInput,
+    ) => Effect.Effect<SilanStopRunResult, SilanMutationError>;
+    readonly setConversationTitle: (
+      caller: SilanStore.SilanCaller,
+      input: SilanSetConversationTitleInput,
+    ) => Effect.Effect<SilanSetConversationTitleResult, SilanMutationError>;
+    readonly setRunConversationTitle: (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      input: Omit<SilanSetConversationTitleInput, "conversationId">,
+    ) => Effect.Effect<SilanSetConversationTitleResult, SilanMutationError>;
+    readonly listMemories: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListMemoriesInput,
+    ) => Effect.Effect<SilanListMemoriesResult, SilanAccessDeniedError>;
+    readonly listMatters: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListMattersInput,
+    ) => Effect.Effect<SilanListMattersResult, SilanAccessDeniedError>;
+    readonly mutateMatter: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateMatterInput,
+    ) => Effect.Effect<SilanMutateMatterResult, SilanMatterMutationError>;
+    readonly mutateRunMatter: (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      input: Omit<SilanMutateMatterInput, "conversationId">,
+    ) => Effect.Effect<SilanMutateMatterResult, SilanMatterMutationError>;
+    readonly inspectMemory: (
+      caller: SilanStore.SilanCaller,
+      input: SilanInspectMemoryInput,
+    ) => Effect.Effect<SilanInspectMemoryResult, SilanAccessDeniedError | SilanMemoryError>;
+    readonly mutateMemory: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateMemoryInput,
+    ) => Effect.Effect<SilanMutateMemoryResult, SilanMemoryMutationError>;
+    readonly mutateRunMemory: (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      input: RunMemoryInput,
+    ) => Effect.Effect<SilanMutateMemoryResult, SilanMemoryMutationError>;
+    readonly listUnderstanding: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListUnderstandingInput,
+    ) => Effect.Effect<SilanListUnderstandingResult, SilanReadError>;
+    readonly mutateUnderstanding: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateUnderstandingInput,
+    ) => Effect.Effect<SilanMutateUnderstandingResult, SilanUnderstandingMutationError>;
+    readonly mutateRunUnderstanding: (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id" | "inputMessageId">,
+      input: Omit<SilanMutateUnderstandingInput, "conversationId">,
+    ) => Effect.Effect<SilanMutateUnderstandingResult, SilanUnderstandingMutationError>;
+    readonly mergeRunWorkingRule: (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id">,
+    ) => Effect.Effect<void>;
+    readonly modelConfigured: Effect.Effect<boolean>;
+    readonly subscribeRuns: (
+      caller: SilanStore.SilanCaller,
+      input: SilanSubscribeRunsInput,
+    ) => Stream.Stream<SilanRunEvent, SilanReadError>;
+    readonly subscribe: (
+      caller: SilanStore.SilanCaller,
+      input?: SilanSubscribeInput,
+    ) => Stream.Stream<SilanStreamEvent, SilanAccessDeniedError>;
+  }
+>()("t3/silan/runtime/SilanService") {}
+
+type SilanLiveEvent = Exclude<SilanStreamEvent, { readonly type: "snapshot" }>;
+
+const make = Effect.gen(function* () {
+  const store = yield* SilanStore.SilanStore;
+  const notes = yield* SilanNotes.SilanNotes;
+  const work = yield* SilanWorkPolicy;
+  const mcp = Option.getOrUndefined(yield* Effect.serviceOption(SilanMcp));
+  const mcpUnavailable = Effect.fail(new SilanMcpError({ reason: "unavailable" }));
+  const delegation = Option.getOrUndefined(yield* Effect.serviceOption(SilanDelegationService));
+  const unavailable = Effect.fail(new SilanWorkError({ reason: "providerUnavailable" }));
+  const runs = yield* SilanRunStore;
+  const outbox = yield* SilanOutbox;
+  const actions = yield* SilanActionGate.SilanActionGate;
+  const control = yield* SilanRunControl.SilanRunControl;
+  const model = yield* SilanModelDriver;
+  const matters = yield* SilanMatters;
+  const memory = yield* SilanMemoryStore;
+  const memoryIndex = yield* SilanMemoryIndex;
+  const understanding = yield* SilanUnderstandingStore;
+  const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
+  const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
+  const encoder = new TextEncoder();
+  const prepareRun = Effect.fn("SilanService.prepareRun")(function* (
+    request: SilanRunRequest,
+    references: ReadonlyArray<SilanMaterial>,
+  ) {
+    const files = yield* Effect.forEach(request.workspaceFiles ?? [], (grant) =>
+      snapshotWorkspaceFile(grant, config),
+    );
+    const snapshots = yield* Effect.forEach([...request.materials, ...files], (snapshot) =>
+      Effect.gen(function* () {
+        return {
+          ...snapshot,
+          revision: 1 as const,
+          materialId: yield* random.uuidV4(),
+          digest: yield* digest.digestHex(Digest.sha256, encoder.encode(snapshot.text)),
+        };
+      }),
+    );
+    return [...snapshots, ...references];
+  });
+  // The store binds this service instance to one environment and its single owner scope.
+  const events = yield* Effect.acquireRelease(
+    PubSub.sliding<SilanLiveEvent>(REPLAY_BUFFER_CAPACITY),
+    PubSub.shutdown,
+  );
+  const gate = yield* Semaphore.make(1);
+  const replayBuffer: Array<SilanLiveEvent> = [];
+
+  const publishLiveEvent = Effect.fn("SilanService.publishLiveEvent")(function* (
+    event: SilanLiveEvent,
+  ) {
+    replayBuffer.push(event);
+    if (replayBuffer.length > REPLAY_BUFFER_CAPACITY) {
+      replayBuffer.shift();
+    }
+    yield* PubSub.publish<SilanLiveEvent>(events, event);
+  });
+
+  const forkConversation = Effect.fn("SilanService.forkConversation")(
+    function* (caller: SilanStore.SilanCaller, input: SilanForkConversationInput) {
+      const { result, replayed, sequence } = yield* store.forkConversation(
+        caller,
+        input,
+        memoryIndex.copyForkUnderstanding,
+      );
+      if (!replayed) {
+        yield* publishLiveEvent({
+          type: "conversationCreated",
+          environmentId: result.conversation.environmentId,
+          ownerScope: result.conversation.ownerScope,
+          sequence,
+          conversation: result.conversation,
+        });
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const createConversation = Effect.fn("SilanService.createConversation")(
+    function* (caller: SilanStore.SilanCaller, input: SilanCreateConversationInput) {
+      const { result, replayed, sequence } = yield* store.createConversation(
+        caller,
+        input,
+        prepareRun,
+        notes.pinReference,
+      );
+      if (!replayed) {
+        yield* publishLiveEvent({
+          type: "conversationCreated",
+          environmentId: result.conversation.environmentId,
+          ownerScope: result.conversation.ownerScope,
+          sequence,
+          conversation: result.conversation,
+          ...(result.message ? { message: result.message } : {}),
+        });
+      }
+      if (!replayed && result.runId) {
+        yield* runs.publish(result.conversation.id);
+        yield* outbox.wake("foreground");
+      }
+      return result;
+    },
+    // Keep commit and publication ordered even if the originating socket disconnects.
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const appendUserMessage = Effect.fn("SilanService.appendUserMessage")(
+    function* (caller: SilanStore.SilanCaller, input: SilanAppendUserMessageInput) {
+      const { result, replayed, sequence } = yield* store.appendUserMessage(
+        caller,
+        input,
+        prepareRun,
+        notes.pinReference,
+        (commit) => control.synchronizeAppend(input.conversationId, commit),
+      );
+      if (!replayed) {
+        yield* publishLiveEvent({
+          ...("continueFromRunId" in input
+            ? { type: "conversationUpdated" as const }
+            : { type: "messageAppended" as const, message: result.message }),
+          environmentId: result.conversation.environmentId,
+          ownerScope: result.conversation.ownerScope,
+          sequence,
+          conversation: result.conversation,
+        });
+      }
+      if (!replayed && result.runId) {
+        yield* runs.publish(result.conversation.id);
+        yield* outbox.wake("foreground");
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const writeTitle = Effect.fn("SilanService.writeTitle")(
+    function* (
+      authorize: ReturnType<typeof control.fenceRunning>,
+      input: SilanSetConversationTitleInput,
+      job?: SilanJob,
+    ) {
+      const { result, replayed, sequence } = yield* outbox
+        .transaction(
+          Effect.gen(function* () {
+            const owner = yield* authorize;
+            const committed = yield* store.setConversationTitle(
+              owner,
+              input,
+              job ? "silan" : "client",
+            );
+            const { title } = committed.result.conversation;
+            if (job && !committed.replayed && title !== null) {
+              if (!(yield* runs.recordActivity(job.runId, job.lease, { kind: "title", title }))) {
+                return yield* new SilanAccessDeniedError({});
+              }
+            }
+            return committed;
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      if (!replayed) {
+        if (job) yield* runs.publish(input.conversationId);
+        const { conversation } = result;
+        yield* publishLiveEvent({
+          type: "conversationUpdated",
+          environmentId: conversation.environmentId,
+          ownerScope: conversation.ownerScope,
+          sequence,
+          conversation,
+        });
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const setConversationTitle = Effect.fn("SilanService.setConversationTitle")(
+    (caller: SilanStore.SilanCaller, input: SilanSetConversationTitleInput) =>
+      writeTitle(actions.authorizeClient(caller), input),
+  );
+
+  const setRunConversationTitle = Effect.fn("SilanService.setRunConversationTitle")(function* (
+    job: SilanJob,
+    run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+    input: Omit<SilanSetConversationTitleInput, "conversationId">,
+  ) {
+    return yield* writeTitle(
+      control.fenceRunning(job, run),
+      {
+        ...input,
+        conversationId: run.conversationId,
+      },
+      job,
+    );
+  });
+
+  const listUnderstanding = Effect.fn("SilanService.listUnderstanding")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListUnderstandingInput,
+  ) {
+    const owner = yield* store.resolveOwnerPrincipal(caller);
+    return yield* understanding.list(owner, input);
+  });
+
+  const listMemories = Effect.fn("SilanService.listMemories")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListMemoriesInput,
+  ) {
+    return yield* memory.list(yield* actions.authorizeClient(caller), input);
+  });
+
+  const inspectMemory = Effect.fn("SilanService.inspectMemory")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanInspectMemoryInput,
+  ) {
+    return yield* memory.inspect(yield* actions.authorizeClient(caller), input);
+  });
+
+  const publishContextChange = Effect.fn("SilanService.publishContextChange")(function* <
+    A extends Pick<SilanMutateMemoryResult, "receipt">,
+  >(
+    type: "understandingChanged" | "memoryChanged" | "matterChanged",
+    { result, sequence }: SilanStore.Committed<A>,
+  ) {
+    if (sequence > 0) {
+      yield* publishLiveEvent({
+        type,
+        environmentId: result.receipt.environmentId,
+        ownerScope: result.receipt.targetScope,
+        sequence,
+      });
+    }
+    return result;
+  });
+
+  const commitRunContextChange = Effect.fn("SilanService.commitRunContextChange")(
+    <C extends SilanStore.Committed<Pick<SilanMutateMemoryResult, "scopeContextEpoch">>, E>(
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      mutate: (
+        authorize: Effect.Effect<SilanStore.SilanOwner, SilanAccessDeniedError>,
+      ) => Effect.Effect<C, E>,
+      activity: (result: C["result"]) => SilanRunActivity,
+    ) =>
+      outbox
+        .transaction(
+          Effect.gen(function* () {
+            const committed = yield* mutate(
+              control.fenceRunning(job, run).pipe(Effect.catchTags({ SqlError: Effect.die })),
+            );
+            const epoch = committed.result.scopeContextEpoch;
+            if (
+              committed.sequence > 0 &&
+              epoch !== run.epoch &&
+              !(yield* runs.advanceContextEpoch(run, job.lease, epoch))
+            ) {
+              return yield* new SilanAccessDeniedError({});
+            }
+            if (
+              committed.sequence > 0 &&
+              !(yield* runs.recordActivity(run.id, job.lease, activity(committed.result)))
+            ) {
+              return yield* new SilanAccessDeniedError({});
+            }
+            return committed;
+          }),
+        )
+        .pipe(
+          Effect.tap(({ sequence }) =>
+            sequence > 0 ? runs.publish(run.conversationId) : Effect.void,
+          ),
+        ),
+  );
+
+  const listMatters = Effect.fn("SilanService.listMatters")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListMattersInput,
+  ) {
+    return yield* matters.list(yield* actions.authorizeClient(caller), input);
+  });
+
+  const mutateMatter = Effect.fn("SilanService.mutateMatter")(
+    (caller: SilanStore.SilanCaller, input: SilanMutateMatterInput) =>
+      matters
+        .mutate(actions.authorizeClient(caller), input, "client")
+        .pipe(Effect.flatMap((committed) => publishContextChange("matterChanged", committed))),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateRunMatter = Effect.fn("SilanService.mutateRunMatter")(
+    (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      input: Omit<SilanMutateMatterInput, "conversationId">,
+    ) =>
+      commitRunContextChange(
+        job,
+        run,
+        (authorize) =>
+          matters.mutate(authorize, { ...input, conversationId: run.conversationId }, "silan"),
+        ({ matter }) => ({
+          kind: "matter",
+          action: input.change.action,
+          title: matter.title,
+          status: matter.status,
+        }),
+      ).pipe(
+        Effect.catchTags({ SqlError: Effect.die }),
+        Effect.flatMap((committed) => publishContextChange("matterChanged", committed)),
+      ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateMemory = Effect.fn("SilanService.mutateMemory")(
+    (caller: SilanStore.SilanCaller, input: SilanMutateMemoryInput) =>
+      memory
+        .mutate(actions.authorizeClient(caller), input, "client")
+        .pipe(Effect.flatMap((committed) => publishContextChange("memoryChanged", committed))),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateRunMemory = Effect.fn("SilanService.mutateRunMemory")(
+    (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      input: RunMemoryInput,
+    ) =>
+      commitRunContextChange(
+        job,
+        run,
+        (authorize) =>
+          memory.mutate(authorize, { ...input, conversationId: run.conversationId }, "silan"),
+        () => ({ kind: "memory", action: input.change.action, memoryKind: input.change.kind }),
+      ).pipe(
+        Effect.catchTags({ SqlError: Effect.die }),
+        Effect.flatMap((committed) => publishContextChange("memoryChanged", committed)),
+      ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateUnderstanding = Effect.fn("SilanService.mutateUnderstanding")(
+    (caller: SilanStore.SilanCaller, input: SilanMutateUnderstandingInput) =>
+      understanding
+        .mutate(actions.authorizeClient(caller), input, "client")
+        .pipe(
+          Effect.flatMap((committed) => publishContextChange("understandingChanged", committed)),
+        ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateRunUnderstanding = Effect.fn("SilanService.mutateRunUnderstanding")(
+    (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id" | "inputMessageId">,
+      input: Omit<SilanMutateUnderstandingInput, "conversationId">,
+    ) =>
+      commitRunContextChange(
+        job,
+        run,
+        (authorize) =>
+          understanding
+            .mutate(
+              authorize,
+              { ...input, conversationId: run.conversationId },
+              "silan",
+              run.inputMessageId,
+            )
+            .pipe(
+              Effect.tap(({ result, replayed }) =>
+                !replayed &&
+                input.change.action === "proposeRule" &&
+                input.change.origin === "silanInferred"
+                  ? outbox.enqueue(
+                      "summary",
+                      WORKING_RULE_JOB_PREFIX + result.understanding.id,
+                      run.id,
+                    )
+                  : Effect.void,
+              ),
+            ),
+        () => ({ kind: "understanding", action: input.change.action }),
+      ).pipe(
+        Effect.catchTags({ SqlError: Effect.die }),
+        Effect.flatMap((committed) => publishContextChange("understandingChanged", committed)),
+        Effect.tap(() =>
+          input.change.action === "proposeRule" && input.change.origin === "silanInferred"
+            ? outbox.wake("summary")
+            : Effect.void,
+        ),
+      ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mergeRunWorkingRule = Effect.fn("SilanService.mergeRunWorkingRule")(
+    function* (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id">,
+    ) {
+      const event = yield* outbox
+        .transaction(
+          Effect.gen(function* () {
+            const authorized = yield* Effect.result(control.fence(job, run));
+            if (Result.isFailure(authorized)) {
+              if (authorized.failure._tag === "SqlError") return yield* authorized.failure;
+              yield* outbox.finish(job);
+              return;
+            }
+            const owner = authorized.success;
+            const now = DateTime.formatIso(yield* DateTime.now);
+            const changed = yield* understanding.mergeWorkingRule(
+              owner,
+              run,
+              job.key.slice(WORKING_RULE_JOB_PREFIX.length),
+            );
+            yield* outbox.finish(job);
+            if (!changed) return;
+            return {
+              type: "understandingChanged" as const,
+              environmentId: owner.environmentId,
+              ownerScope: owner.ownerScope,
+              sequence: yield* store.nextScopeEventSequence(owner, now),
+            };
+          }),
+        )
+        .pipe(Effect.orDie);
+      if (event) yield* publishLiveEvent(event);
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const openSubscription = Effect.fn("SilanService.subscribe")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanSubscribeInput = {},
+  ) {
+    return yield* gate.withPermit(
+      Effect.gen(function* () {
+        const { environmentId, ownerScope, sequence } =
+          yield* store.readScopeStreamPosition(caller);
+        const subscription = yield* PubSub.subscribe(events);
+        const afterSequence = input.afterSequence;
+
+        let reset = true;
+        let replayedEvents: ReadonlyArray<SilanLiveEvent> = [];
+        if (afterSequence !== undefined) {
+          if (afterSequence === sequence) {
+            reset = false;
+          } else if (afterSequence < sequence) {
+            const firstBuffered = replayBuffer[0]?.sequence;
+            const lastBuffered = replayBuffer.at(-1)?.sequence;
+            if (
+              firstBuffered !== undefined &&
+              lastBuffered === sequence &&
+              afterSequence >= firstBuffered - 1
+            ) {
+              const candidates = replayBuffer.filter((event) => event.sequence > afterSequence);
+              if (candidates.length === sequence - afterSequence) {
+                reset = false;
+                replayedEvents = candidates;
+              }
+            }
+          }
+        }
+
+        const marker: SilanStreamEvent = {
+          type: "snapshot",
+          environmentId,
+          ownerScope,
+          sequence,
+          reset,
+        };
+        const liveStream = Stream.fromSubscription(subscription).pipe(
+          Stream.filter((event) => event.sequence > sequence),
+          Stream.mapEffect((event) => store.resolveOwnerPrincipal(caller).pipe(Effect.as(event))),
+        );
+        return Stream.concat(Stream.fromIterable([marker, ...replayedEvents]), liveStream).pipe(
+          Stream.map((event): SilanStreamEvent => {
+            if (
+              (event.type === "understandingChanged" && !input.includeUnderstanding) ||
+              (event.type === "memoryChanged" && !input.includeMemory) ||
+              (event.type === "matterChanged" && !input.includeMatters) ||
+              (event.type === "workChanged" && !input.includeWork) ||
+              (event.type === "notesChanged" && !input.includeNotes)
+            ) {
+              return {
+                type: "snapshot",
+                environmentId: event.environmentId,
+                ownerScope: event.ownerScope,
+                sequence: event.sequence,
+                reset: true,
+              };
+            }
+            return event;
+          }),
+        );
+      }),
+    );
+  });
+
+  const openRunSubscription = Effect.fn("SilanService.subscribeRuns")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanSubscribeRunsInput,
+  ) {
+    const { conversationId } = input;
+    const owner = yield* store.resolveOwnerPrincipal(caller);
+    yield* store.readConversation(owner, conversationId);
+    const subscription = yield* runs.subscribe(conversationId);
+    const scope = {
+      environmentId: owner.environmentId,
+      ownerScope: owner.ownerScope,
+      conversationId,
+    };
+    let after = input.afterSequence;
+    const read = Effect.fnUntraced(function* (first: boolean) {
+      if (!first && !subscription.durable && after !== undefined) {
+        const text = control.liveText(conversationId, after);
+        after = text.at(-1)?.sequence ?? after;
+        return text;
+      }
+      subscription.durable = false;
+      return yield* NodeSqliteClient.readOnly(
+        outbox.transaction(
+          Effect.gen(function* () {
+            yield* store.resolveOwnerPrincipal(caller);
+            const durablePosition = yield* runs.position(scope);
+            const replay =
+              after === undefined || after >= durablePosition
+                ? []
+                : yield* runs.replay(scope, after);
+            const tail = control.liveText(conversationId, Math.max(durablePosition, after ?? 0));
+            const events = [...replay, ...tail];
+            const sequence = control.livePosition(conversationId, durablePosition);
+            const previous = after;
+            let position = previous ?? sequence;
+            let reset = previous === undefined;
+            for (const event of events) {
+              const start =
+                event.type === "textDelta"
+                  ? (event.fromSequence ?? event.sequence)
+                  : event.sequence;
+              if (start !== position + 1) reset = true;
+              position = event.sequence;
+            }
+            reset ||= position !== sequence;
+            after = sequence;
+            const marker: SilanRunEvent = {
+              type: "snapshot",
+              ...scope,
+              sequence: reset ? sequence : (previous ?? sequence),
+              reset,
+            };
+            return reset ? [marker] : first ? [marker, ...events] : events;
+          }),
+        ),
+      ).pipe(Effect.catchTags({ SqlError: Effect.die }));
+    }, control.synchronizeText);
+
+    return Stream.concat(
+      Stream.fromEffect(read(true)),
+      Stream.fromQueue(subscription.queue).pipe(Stream.mapEffect(() => read(false))),
+    ).pipe(Stream.flattenIterable);
+  });
+
+  const getConversation = Effect.fn("SilanService.getConversation")((
+    caller: SilanStore.SilanCaller,
+    input: SilanGetConversationInput,
+  ) => {
+    const page = store.getConversation(caller, input);
+    return input.includeRuns
+      ? control.synchronizeText(
+          page.pipe(Effect.map((result) => control.overlayText(result, input.conversationId))),
+        )
+      : page;
+  });
+
+  const listMessages = Effect.fn("SilanService.listMessages")((
+    caller: SilanStore.SilanCaller,
+    input: SilanListMessagesInput,
+  ) => {
+    const page = store.listMessages(caller, input);
+    return input.includeRuns
+      ? control.synchronizeText(
+          page.pipe(Effect.map((result) => control.overlayText(result, input.conversationId))),
+        )
+      : page;
+  });
+
+  const publishNotes = Effect.fn("SilanService.publishNotes")(function* ({
+    result,
+    replayed,
+    sequence,
+  }: SilanStore.Committed<SilanMutateNotesResult>) {
+    if (!replayed) {
+      yield* publishLiveEvent({
+        type: "notesChanged",
+        environmentId: result.receipt.environmentId,
+        ownerScope: result.receipt.targetScope,
+        sequence,
+        changes: result.changes,
+      });
+    }
+    return result;
+  });
+
+  const clientNotes =
+    <Input>(
+      write: (
+        authorize: ReturnType<typeof actions.authorizeClient>,
+        input: Input,
+        actor: SilanNoteActor,
+      ) => Effect.Effect<SilanStore.Committed<SilanMutateNotesResult>, SilanNoteMutationError>,
+    ) =>
+    (caller: SilanStore.SilanCaller, input: Input, actor: SilanNoteActor = "client") =>
+      gate.withPermit(
+        Effect.uninterruptible(
+          write(actions.authorizeClient(caller), input, actor).pipe(Effect.flatMap(publishNotes)),
+        ),
+      );
+
+  const authorizeNoteRun = (job: SilanJob, run: NoteRun) =>
+    control.fenceRunning(job, run).pipe(Effect.catchTags({ SqlError: Effect.die }));
+
+  const commitRunNote = Effect.fn("SilanService.commitRunNote")(
+    (
+      job: SilanJob,
+      run: NoteRun,
+      tool: "createNote" | "appendToNote",
+      objectId: SilanWorkObjectId,
+      write: (
+        authorize: ReturnType<typeof authorizeNoteRun>,
+      ) => Effect.Effect<SilanStore.Committed<SilanMutateNotesResult>, SilanNoteMutationError>,
+    ) =>
+      commitRunContextChange(job, run, write, ({ changes }) => ({
+        kind: "note",
+        tool,
+        objectId: changes[0]!.objectId,
+        revision: changes[0]!.revision,
+      })).pipe(
+        Effect.catchTags({
+          SqlError: () => Effect.fail(new SilanNoteError({ objectId, reason: "saveFailed" })),
+        }),
+        Effect.flatMap(publishNotes),
+      ),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const publishWorkChange = Effect.fn("SilanService.publishWorkChange")(function* (
+    { environmentId, ownerScope, conversationId }: SilanWork,
+    sequence: number,
+  ) {
+    yield* publishLiveEvent({
+      type: "workChanged",
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence,
+    });
+  });
+
+  const invokeRunMcp = Effect.fn("SilanService.invokeRunMcp")(
+    function* (
+      job: SilanJob,
+      run: NoteRun,
+      call: SilanModelToolCall,
+      category: "read" | "write",
+      beforeWrite: Effect.Effect<void, SqlError.SqlError | SilanAccessDeniedError>,
+    ) {
+      if (!mcp) return yield* mcpUnavailable;
+      const authorize = control
+        .fenceRunning(job, run)
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      if (category === "read") return yield* mcp.invoke(authorize, call.toolName, call.arguments);
+      const { workId, claimId } = yield* Effect.acquireRelease(
+        work.claimMcp(authorize, run, call),
+        ({ workId, claimId }) => work.releaseClaim(workId, claimId).pipe(Effect.orDie),
+      );
+      const result = yield* mcp.invoke(
+        authorize,
+        call.toolName,
+        call.arguments,
+        "write",
+        work
+          .withClaim(authorize, workId, claimId, () => beforeWrite)
+          .pipe(Effect.mapError(() => new SilanMcpError({ reason: "denied" }))),
+      );
+      if (!result.isError) {
+        const committed = yield* work.commitResult(authorize, workId, claimId, Effect.void);
+        yield* publishWorkChange(committed.work, committed.sequence);
+      }
+      return result;
+    },
+    Effect.scoped,
+    Effect.catchTags({
+      SilanWorkError: () => Effect.fail(new SilanMcpError({ reason: "denied" })),
+      SqlError: () => Effect.fail(new SilanMcpError({ reason: "failed" })),
+      SilanConversationNotFoundError: () => Effect.fail(new SilanMcpError({ reason: "denied" })),
+    }),
+  );
+
+  const publishWork = Effect.fn("SilanService.publishWork")(function* ({
+    result,
+    sequence,
+    replayed,
+  }: SilanStore.Committed<SilanDecideWorkResult>) {
+    if (!replayed) yield* publishWorkChange(result.work, sequence);
+    return result;
+  });
+
+  const decideWork = Effect.fn("SilanService.decideWork")((
+    caller: SilanStore.SilanCaller,
+    input: SilanDecideWorkInput,
+    approve: boolean,
+  ) => {
+    const authorize = actions.authorizeClient(caller);
+    if (!approve && delegation)
+      return delegation.revoke(authorize, input).pipe(Effect.flatMap(publishWork));
+    return gate.withPermit(
+      work
+        .decide(authorize, input, approve)
+        .pipe(Effect.flatMap(publishWork), Effect.uninterruptible),
+    );
+  });
+
+  return SilanService.of({
+    recoverWork: delegation?.recover(publishWorkChange) ?? Effect.void,
+    listWork: Effect.fn("SilanService.listWork")((caller, input) =>
+      (delegation ?? work).list(actions.authorizeClient(caller), input),
+    ),
+    approveWork: Effect.fn("SilanService.approveWork")((caller, input) =>
+      decideWork(caller, input, true),
+    ),
+    revokeWork: Effect.fn("SilanService.revokeWork")((caller, input) =>
+      decideWork(caller, input, false),
+    ),
+    startWork: Effect.fn("SilanService.startWork")(
+      (caller, input) =>
+        delegation
+          ?.start(actions.authorizeClient(caller), input, publishWorkChange)
+          .pipe(Effect.map(({ result }) => result)) ?? unavailable,
+    ),
+    cancelWork: Effect.fn("SilanService.cancelWork")(
+      (caller, input) =>
+        delegation
+          ?.cancel(actions.authorizeClient(caller), input)
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    acceptWork: Effect.fn("SilanService.acceptWork")(
+      (caller, input) =>
+        delegation
+          ?.decideResult(actions.authorizeClient(caller), input, true)
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    rejectWork: Effect.fn("SilanService.rejectWork")(
+      (caller, input) =>
+        delegation
+          ?.decideResult(actions.authorizeClient(caller), input, false)
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    verifyRunWork: Effect.fn("SilanService.verifyRunWork")(
+      (job, run, commandId, input) =>
+        delegation
+          ?.verify(authorizeNoteRun(job, run), {
+            ...input,
+            conversationId: run.conversationId,
+            commandId,
+          })
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    readRunWorkFile: Effect.fn("SilanService.readRunWorkFile")(
+      (job, run, input) =>
+        delegation?.readFile(authorizeNoteRun(job, run), {
+          ...input,
+          conversationId: run.conversationId,
+        }) ?? unavailable,
+    ),
+    recordRunWorkJudgement: Effect.fn("SilanService.recordRunWorkJudgement")(
+      (job, run, commandId, input) =>
+        delegation
+          ?.recordJudgement(authorizeNoteRun(job, run), {
+            ...input,
+            conversationId: run.conversationId,
+            commandId,
+          })
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    ...(mcp ? { mcpAvailable: true as const } : {}),
+    configureMcp: Effect.fn("SilanService.configureMcp")(
+      (caller, input) => mcp?.configure(actions.authorizeClient(caller), input) ?? mcpUnavailable,
+    ),
+    runMcpTools: Effect.fn("SilanService.runMcpTools")(function* (job, run) {
+      if (!mcp) return { tools: [], canProposeWrite: false };
+      const authorize = control
+        .fenceRunning(job, run)
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      const approved = yield* work
+        .approvedMcp(authorize, run)
+        .pipe(Effect.catchTags({ SilanWorkError: () => Effect.succeed([]) }));
+      return yield* mcp.available(
+        authorize,
+        approved.map(({ operation }) => operation),
+      );
+    }),
+    proposeRunMcpWrite: Effect.fn("SilanService.proposeRunMcpWrite")(
+      function* (job, run, commandId, input) {
+        if (!mcp) return yield* mcpUnavailable;
+        const authorize = control
+          .fenceRunning(job, run)
+          .pipe(Effect.catchTags({ SqlError: Effect.die }));
+        const operation = yield* mcp.resolveWrite(
+          authorize,
+          input.server,
+          input.tool,
+          input.arguments,
+        );
+        return yield* work
+          .propose(
+            authorize,
+            run,
+            commandId,
+            {
+              title: "MCP write",
+              goal: input.goal,
+              askUser: input.askUser,
+              ...(input.approvalReason === undefined
+                ? {}
+                : { approvalReason: input.approvalReason }),
+              ...(input.actions === undefined ? {} : { actions: input.actions }),
+              categories: ["write"],
+              budget: 1,
+              expiresInMinutes: 30,
+              mcpOperation: operation,
+            },
+            { server: input.server, tool: input.tool },
+          )
+          .pipe(Effect.flatMap(publishWork));
+      },
+    ),
+    invokeRunMcp,
+    startRunWork: Effect.fn("SilanService.startRunWork")(
+      (job, run, commandId, input) =>
+        delegation
+          ?.start(
+            authorizeNoteRun(job, run),
+            { ...input, conversationId: run.conversationId, commandId },
+            publishWorkChange,
+            run.id,
+          )
+          .pipe(Effect.map(({ result }) => result)) ?? unavailable,
+    ),
+    checkRunWork: Effect.fn("SilanService.checkRunWork")((job, run, workId) => {
+      const authorize = authorizeNoteRun(job, run);
+      if (workId === undefined) {
+        return (delegation ?? work)
+          .list(authorize, { conversationId: run.conversationId })
+          .pipe(Effect.map(({ works }) => works.slice(0, 8)));
+      }
+      const input = { conversationId: run.conversationId, workId };
+      return (
+        delegation?.check(authorize, input) ??
+        work.get(authorize, input).pipe(Effect.map(({ work }) => work))
+      ).pipe(Effect.map((work) => [work]));
+    }),
+    cancelRunWork: Effect.fn("SilanService.cancelRunWork")(
+      (job, run, commandId, input) =>
+        delegation
+          ?.cancel(authorizeNoteRun(job, run), {
+            ...input,
+            conversationId: run.conversationId,
+            commandId,
+          })
+          .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    proposeRunWork: Effect.fn("SilanService.proposeRunWork")(
+      (job, run, commandId, input) =>
+        work
+          .propose(authorizeNoteRun(job, run), run, commandId, input)
+          .pipe(Effect.flatMap(publishWork)),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    listNotes: notes.list,
+    getNote: notes.get,
+    listNoteHistory: notes.listHistory,
+    getNoteHistory: notes.getHistory,
+    findNotePages: Effect.fn("SilanService.findNotePages")((caller, input) =>
+      notes.findPages(actions.authorizeClient(caller), input),
+    ),
+    exportNoteMarkdown: Effect.fn("SilanService.exportNoteMarkdown")((caller, input) =>
+      notes.exportMarkdown(actions.authorizeClient(caller), input),
+    ),
+    createNotePage: Effect.fn("SilanService.createNotePage")(clientNotes(notes.createPage)),
+    createNoteBlock: Effect.fn("SilanService.createNoteBlock")(clientNotes(notes.createBlock)),
+    importNoteMarkdown: Effect.fn("SilanService.importNoteMarkdown")(
+      clientNotes(notes.importMarkdown),
+    ),
+    findRunNotePages: Effect.fn("SilanService.findRunNotePages")((job, run, input) =>
+      notes.findPages(authorizeNoteRun(job, run), input),
+    ),
+    exportRunNoteMarkdown: Effect.fn("SilanService.exportRunNoteMarkdown")((job, run, input) =>
+      notes.exportMarkdown(authorizeNoteRun(job, run), input),
+    ),
+    createRunNote: Effect.fn("SilanService.createRunNote")(function* (job, run, input) {
+      const hash = yield* digest.digestHex(Digest.sha256, encoder.encode(input.commandId));
+      const objectId = SilanWorkObjectId.make(`note_${hash}`);
+      return yield* commitRunNote(job, run, "createNote", objectId, (authorize) =>
+        notes.createPage(authorize, { ...input, objectId }, "silan"),
+      );
+    }),
+    appendRunNote: Effect.fn("SilanService.appendRunNote")((job, run, input, namedPage) =>
+      commitRunNote(job, run, "appendToNote", input.objectId, (authorize) => {
+        const allowed = actions.authorizeNoteAppend(authorize, run, input.objectId, namedPage);
+        return "markdown" in input
+          ? notes.importMarkdown(allowed, input, "silan")
+          : notes.createBlock(allowed, input, "silan");
+      }),
+    ),
+    mutateNotes: Effect.fn("SilanService.mutateNotes")(clientNotes(notes.mutate)),
+    modelConfigured: Effect.isSuccess(model.binding),
+    subscribeRuns: (caller, input) => Stream.unwrap(openRunSubscription(caller, input)),
+    createConversation,
+    forkConversation,
+    appendUserMessage,
+    stopRun: Effect.fn("SilanService.stopRun")(control.stopRun, gate.withPermit),
+    setConversationTitle,
+    setRunConversationTitle,
+    listMemories,
+    listMatters,
+    mutateMatter,
+    mutateRunMatter,
+    inspectMemory,
+    mutateMemory,
+    mutateRunMemory,
+    listUnderstanding,
+    mutateUnderstanding,
+    mutateRunUnderstanding,
+    mergeRunWorkingRule,
+    getConversation,
+    listConversations: Effect.fn("SilanService.listConversations")(store.listConversations),
+    listMessages,
+    subscribe: (caller, input) => Stream.unwrap(openSubscription(caller, input)),
+  });
+});
+
+export const layer = Layer.effect(SilanService, make);

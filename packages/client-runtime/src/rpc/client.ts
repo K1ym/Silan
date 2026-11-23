@@ -1,4 +1,4 @@
-import type { ALICE_WS_METHODS } from "@t3tools/contracts/alice/protocol";
+import type { SILAN_WS_METHODS } from "@t3tools/contracts/silan/protocol";
 import { msg } from "gt-i18n";
 import {
   MarkedText,
@@ -60,8 +60,8 @@ export type EnvironmentRpcTag = keyof WsRpcProtocolClient & string;
 type RpcMethod<TTag extends EnvironmentRpcTag> = WsRpcProtocolClient[TTag];
 
 export type EnvironmentSubscriptionRpcTag =
-  | typeof WS_METHODS.aliceSubscribe
-  | typeof WS_METHODS.aliceSubscribeRuns
+  | typeof WS_METHODS.silanSubscribe
+  | typeof WS_METHODS.silanSubscribeRuns
   | typeof WS_METHODS.providerAuthSubscribe
   | typeof WS_METHODS.providerInstallSubscribe
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell
@@ -101,9 +101,9 @@ export type EnvironmentStreamRpcTag =
 
 export type EnvironmentUnaryRpcTag = Exclude<EnvironmentRpcTag, EnvironmentStreamRpcTag>;
 
-export type AliceUnaryRpcTag = Extract<
+export type SilanUnaryRpcTag = Extract<
   EnvironmentUnaryRpcTag,
-  (typeof ALICE_WS_METHODS)[keyof typeof ALICE_WS_METHODS]
+  (typeof SILAN_WS_METHODS)[keyof typeof SILAN_WS_METHODS]
 >;
 
 export interface EnvironmentRpcSubscriptionObservation {

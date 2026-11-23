@@ -8,18 +8,18 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
-  ALICE_DELEGATION_MAX_ATTEMPTS_DEFAULT,
-  ALICE_DELEGATION_MAX_ATTEMPTS_MAX,
-  ALICE_DELEGATION_MAX_ATTEMPTS_MIN,
-  ALICE_DELEGATION_MAX_CONCURRENT_DEFAULT,
-  ALICE_DELEGATION_MAX_CONCURRENT_MAX,
-  ALICE_DELEGATION_MAX_CONCURRENT_MIN,
-  ALICE_DELEGATION_MAX_MINUTES_DEFAULT,
-  ALICE_DELEGATION_MAX_MINUTES_MAX,
-  ALICE_DELEGATION_MAX_MINUTES_MIN,
-  ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
-  ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
-  aliceRunWallClockBudgetMs,
+  SILAN_DELEGATION_MAX_ATTEMPTS_DEFAULT,
+  SILAN_DELEGATION_MAX_ATTEMPTS_MAX,
+  SILAN_DELEGATION_MAX_ATTEMPTS_MIN,
+  SILAN_DELEGATION_MAX_CONCURRENT_DEFAULT,
+  SILAN_DELEGATION_MAX_CONCURRENT_MAX,
+  SILAN_DELEGATION_MAX_CONCURRENT_MIN,
+  SILAN_DELEGATION_MAX_MINUTES_DEFAULT,
+  SILAN_DELEGATION_MAX_MINUTES_MAX,
+  SILAN_DELEGATION_MAX_MINUTES_MIN,
+  SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
+  SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
+  silanRunWallClockBudgetMs,
   ClientSettingsSchema,
   ClientSettingsPatch,
   ClientServerSettingsPatch,
@@ -568,18 +568,18 @@ describe("server model preferences", () => {
   });
 });
 
-describe("Alice first-output timeout contract", () => {
+describe("Silan first-output timeout contract", () => {
   it.each([
-    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS, valid: true },
-    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS, valid: true },
-    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS - 1, valid: false },
-    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS + 1, valid: false },
+    { seconds: SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS, valid: true },
+    { seconds: SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS, valid: true },
+    { seconds: SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS - 1, valid: false },
+    { seconds: SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS + 1, valid: false },
   ])("enforces the exported bounds at $seconds seconds", ({ seconds, valid }) => {
     const input = {
-      aliceModel: {
+      silanModel: {
         protocol: "responses",
-        baseUrl: "https://alice.example.test/v1",
-        model: "alice",
+        baseUrl: "https://silan.example.test/v1",
+        model: "silan",
         firstOutputTimeoutSeconds: seconds,
       },
     };
@@ -587,35 +587,35 @@ describe("Alice first-output timeout contract", () => {
       expect(() => decodeServerSettings(input)).toThrow();
       return;
     }
-    expect(decodeServerSettings(input).aliceModel?.firstOutputTimeoutSeconds).toBe(seconds);
+    expect(decodeServerSettings(input).silanModel?.firstOutputTimeoutSeconds).toBe(seconds);
   });
 
   it.each([
     { seconds: undefined, expected: 375_000 },
-    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS, expected: 300_000 },
-    { seconds: ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS, expected: 1_200_000 },
+    { seconds: SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS, expected: 300_000 },
+    { seconds: SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS, expected: 1_200_000 },
   ])("derives a wall-clock budget of $expected ms for $seconds s", ({ seconds, expected }) => {
-    expect(aliceRunWallClockBudgetMs(seconds)).toBe(expected);
+    expect(silanRunWallClockBudgetMs(seconds)).toBe(expected);
   });
 
   it.each([
     {
       field: "maxAttempts",
-      min: ALICE_DELEGATION_MAX_ATTEMPTS_MIN,
-      max: ALICE_DELEGATION_MAX_ATTEMPTS_MAX,
-      fallback: ALICE_DELEGATION_MAX_ATTEMPTS_DEFAULT,
+      min: SILAN_DELEGATION_MAX_ATTEMPTS_MIN,
+      max: SILAN_DELEGATION_MAX_ATTEMPTS_MAX,
+      fallback: SILAN_DELEGATION_MAX_ATTEMPTS_DEFAULT,
     },
     {
       field: "maxMinutes",
-      min: ALICE_DELEGATION_MAX_MINUTES_MIN,
-      max: ALICE_DELEGATION_MAX_MINUTES_MAX,
-      fallback: ALICE_DELEGATION_MAX_MINUTES_DEFAULT,
+      min: SILAN_DELEGATION_MAX_MINUTES_MIN,
+      max: SILAN_DELEGATION_MAX_MINUTES_MAX,
+      fallback: SILAN_DELEGATION_MAX_MINUTES_DEFAULT,
     },
     {
       field: "maxConcurrent",
-      min: ALICE_DELEGATION_MAX_CONCURRENT_MIN,
-      max: ALICE_DELEGATION_MAX_CONCURRENT_MAX,
-      fallback: ALICE_DELEGATION_MAX_CONCURRENT_DEFAULT,
+      min: SILAN_DELEGATION_MAX_CONCURRENT_MIN,
+      max: SILAN_DELEGATION_MAX_CONCURRENT_MAX,
+      fallback: SILAN_DELEGATION_MAX_CONCURRENT_DEFAULT,
     },
   ] as const)(
     "enforces the exported delegation bounds on $field",
@@ -626,21 +626,21 @@ describe("Alice first-output timeout contract", () => {
         [min - 1, false],
         [max + 1, false],
       ] as const) {
-        const decode = () => decodeServerSettingsPatch({ aliceDelegation: { [field]: value } });
+        const decode = () => decodeServerSettingsPatch({ silanDelegation: { [field]: value } });
         if (!valid) {
           expect(decode).toThrow();
           continue;
         }
-        expect(decode().aliceDelegation?.[field]).toBe(value);
+        expect(decode().silanDelegation?.[field]).toBe(value);
       }
-      expect(decodeServerSettings({}).aliceDelegation?.[field]).toBe(fallback);
+      expect(decodeServerSettings({}).silanDelegation?.[field]).toBe(fallback);
     },
   );
 
   it("ignores a removed projectDirectories key in saved delegation settings", () => {
     const delegation = decodeServerSettings({
-      aliceDelegation: { approval: "user", projectDirectories: ["/a/proj"] },
-    }).aliceDelegation;
+      silanDelegation: { approval: "user", projectDirectories: ["/a/proj"] },
+    }).silanDelegation;
     expect(delegation?.approval).toBe("user");
     expect(delegation).not.toHaveProperty("projectDirectories");
   });

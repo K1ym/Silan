@@ -32,7 +32,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { HttpServerRequest } from "effect/http";
 
-import { AliceStore } from "../alice/foundation/AliceStore.ts";
+import { SilanStore } from "../silan/foundation/SilanStore.ts";
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -617,12 +617,12 @@ export const layerMcpClientAuthenticator = Layer.effect(
         ),
       ),
     );
-    const aliceStore = yield* Effect.serviceOption(AliceStore);
-    const authenticateAliceOwner = Effect.fn("McpHttpServer.authenticateAliceOwner")(function* (
+    const silanStore = yield* Effect.serviceOption(SilanStore);
+    const authenticateSilanOwner = Effect.fn("McpHttpServer.authenticateSilanOwner")(function* (
       request: HttpServerRequest.HttpServerRequest,
     ) {
       if (
-        Option.isNone(aliceStore) ||
+        Option.isNone(silanStore) ||
         request.headers.cookie ||
         !EnvironmentAuth.parseBearerToken(request)
       )
@@ -632,17 +632,17 @@ export const layerMcpClientAuthenticator = Layer.effect(
         .pipe(Effect.option);
       if (Option.isNone(authenticated) || authenticated.value.method !== "bearer-access-token")
         return undefined;
-      const aliceOwner = authenticated.value;
-      if (!(yield* Effect.isSuccess(aliceStore.value.resolveOwnerPrincipal(aliceOwner))))
+      const silanOwner = authenticated.value;
+      if (!(yield* Effect.isSuccess(silanStore.value.resolveOwnerPrincipal(silanOwner))))
         return undefined;
       return {
         environmentId,
-        requestNamespace: `alice-owner:${aliceOwner.sessionId}`,
+        requestNamespace: `silan-owner:${silanOwner.sessionId}`,
         thread: undefined,
         client: undefined,
         capabilities: new Set<never>(),
         issuedAt: yield* Clock.currentTimeMillis,
-        aliceOwner,
+        silanOwner,
       } satisfies McpInvocationContext.McpInvocationScope;
     });
     return McpHttpServer.McpClientAuthenticator.of({
@@ -673,7 +673,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
             ),
             Effect.catch((error) =>
               EnvironmentAuth.isServerAuthCredentialError(error)
-                ? authenticateAliceOwner(request)
+                ? authenticateSilanOwner(request)
                 : Effect.logWarning("MCP client authentication failed.", { cause: error }).pipe(
                     Effect.as(undefined),
                   ),

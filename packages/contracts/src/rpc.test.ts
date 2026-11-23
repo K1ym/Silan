@@ -8,8 +8,8 @@ import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 describe("WebSocket RPC contracts", () => {
   it("takes a provider selection for Work start and an explicit Work revision for cancellation", () => {
-    const start = WsRpcGroup.requests.get(WS_METHODS.aliceStartWork);
-    const cancel = WsRpcGroup.requests.get(WS_METHODS.aliceCancelWork);
+    const start = WsRpcGroup.requests.get(WS_METHODS.silanStartWork);
+    const cancel = WsRpcGroup.requests.get(WS_METHODS.silanCancelWork);
     expect(start).toBeDefined();
     expect(cancel).toBeDefined();
     const work = {
@@ -32,7 +32,7 @@ describe("WebSocket RPC contracts", () => {
     );
   });
 
-  it.each([WS_METHODS.aliceAcceptWork, WS_METHODS.aliceRejectWork])(
+  it.each([WS_METHODS.silanAcceptWork, WS_METHODS.silanRejectWork])(
     "binds %s to a specific result attempt and Work revision",
     (method) => {
       const request = WsRpcGroup.requests.get(method);

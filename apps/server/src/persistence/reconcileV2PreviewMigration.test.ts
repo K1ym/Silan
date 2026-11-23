@@ -5,18 +5,18 @@ import * as Exit from "effect/Exit";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { aliceMigrationManifest } from "./aliceMigrations.ts";
+import { silanMigrationManifest } from "./silanMigrations.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import RemoveRedundantProjectionIndexes from "./Migrations/056_RemoveRedundantProjectionIndexes.ts";
 import OrchestrationV2 from "./Migrations/055_OrchestrationV2.ts";
 
-// Preview databases predate the Alice track, so its ledger stays out of these seeds.
-const noAliceTrack = { aliceToMigrationInclusive: 0 } as const;
+// Preview databases predate the Silan track, so its ledger stays out of these seeds.
+const noSilanTrack = { silanToMigrationInclusive: 0 } as const;
 
 const seedPreview = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* runMigrations({ toMigrationInclusive: 52, ...noAliceTrack });
+  yield* runMigrations({ toMigrationInclusive: 52, ...noSilanTrack });
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({ "53_OrchestrationV2": OrchestrationV2 }),
   });
@@ -84,25 +84,25 @@ describe("V2 preview upgrade", () => {
         [98, "ActiveShellIndexIndexes"],
         [99, "BackgroundRecoveryIndexes"],
         [100, "TurnStartReadIndexes"],
-        [99, "AliceFoundation"],
-        [100, "AliceRuns"],
-        [101, "AliceRunSequences"],
-        [102, "AliceExperiencesAndUnderstanding"],
-        [103, "AliceMemory"],
-        [104, "AliceMatters"],
-        [105, "AliceRunActivity"],
-        [106, "AliceNotesWorkspace"],
-        [107, "AliceRunTruncation"],
-        [108, "AliceLiveText"],
-        [109, "AliceRunModelBinding"],
-        [110, "AliceInferencePolicy"],
-        [111, "AliceWork"],
-        [112, "AliceDelegation"],
-        [113, "AliceWorkVerification"],
-        [114, "AliceRunBudgetLimit"],
-        [115, "AliceSteering"],
-        [116, "AliceRecovery"],
-        [117, "AliceExtensions"],
+        [99, "SilanFoundation"],
+        [100, "SilanRuns"],
+        [101, "SilanRunSequences"],
+        [102, "SilanExperiencesAndUnderstanding"],
+        [103, "SilanMemory"],
+        [104, "SilanMatters"],
+        [105, "SilanRunActivity"],
+        [106, "SilanNotesWorkspace"],
+        [107, "SilanRunTruncation"],
+        [108, "SilanLiveText"],
+        [109, "SilanRunModelBinding"],
+        [110, "SilanInferencePolicy"],
+        [111, "SilanWork"],
+        [112, "SilanDelegation"],
+        [113, "SilanWorkVerification"],
+        [114, "SilanRunBudgetLimit"],
+        [115, "SilanSteering"],
+        [116, "SilanRecovery"],
+        [117, "SilanExtensions"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -113,12 +113,12 @@ describe("V2 preview upgrade", () => {
         history.map((row) => [row.migration_id, row.name] as const),
         migrationManifest,
       );
-      const aliceHistory = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-        SELECT migration_id, name FROM alice_migrations ORDER BY migration_id
+      const silanHistory = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM silan_migrations ORDER BY migration_id
       `;
       assert.deepStrictEqual(
-        aliceHistory.map((row) => [row.migration_id, row.name] as const),
-        aliceMigrationManifest,
+        silanHistory.map((row) => [row.migration_id, row.name] as const),
+        silanMigrationManifest,
       );
       assert.deepStrictEqual(
         yield* sql`SELECT created_at FROM effect_sql_migrations WHERE migration_id = 55`,
@@ -138,7 +138,7 @@ describe("V2 preview upgrade", () => {
     (withIndexes) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 52, ...noAliceTrack });
+        yield* runMigrations({ toMigrationInclusive: 52, ...noSilanTrack });
         yield* Migrator.make({})({
           loader: Migrator.fromRecord({
             "53_PullRequestFilesViewed": PullRequestFilesViewed,
@@ -158,13 +158,13 @@ describe("V2 preview upgrade", () => {
           history.map((row) => [row.migration_id, row.name] as const),
           migrationManifest,
         );
-        const aliceHistory = yield* sql<{
+        const silanHistory = yield* sql<{
           readonly migration_id: number;
           readonly name: string;
-        }>`SELECT migration_id, name FROM alice_migrations ORDER BY migration_id`;
+        }>`SELECT migration_id, name FROM silan_migrations ORDER BY migration_id`;
         assert.deepStrictEqual(
-          aliceHistory.map((row) => [row.migration_id, row.name] as const),
-          aliceMigrationManifest,
+          silanHistory.map((row) => [row.migration_id, row.name] as const),
+          silanMigrationManifest,
         );
         const columns = yield* sql<{
           readonly name: string;
@@ -241,25 +241,25 @@ describe("V2 preview upgrade", () => {
         [98, "ActiveShellIndexIndexes"],
         [99, "BackgroundRecoveryIndexes"],
         [100, "TurnStartReadIndexes"],
-        [99, "AliceFoundation"],
-        [100, "AliceRuns"],
-        [101, "AliceRunSequences"],
-        [102, "AliceExperiencesAndUnderstanding"],
-        [103, "AliceMemory"],
-        [104, "AliceMatters"],
-        [105, "AliceRunActivity"],
-        [106, "AliceNotesWorkspace"],
-        [107, "AliceRunTruncation"],
-        [108, "AliceLiveText"],
-        [109, "AliceRunModelBinding"],
-        [110, "AliceInferencePolicy"],
-        [111, "AliceWork"],
-        [112, "AliceDelegation"],
-        [113, "AliceWorkVerification"],
-        [114, "AliceRunBudgetLimit"],
-        [115, "AliceSteering"],
-        [116, "AliceRecovery"],
-        [117, "AliceExtensions"],
+        [99, "SilanFoundation"],
+        [100, "SilanRuns"],
+        [101, "SilanRunSequences"],
+        [102, "SilanExperiencesAndUnderstanding"],
+        [103, "SilanMemory"],
+        [104, "SilanMatters"],
+        [105, "SilanRunActivity"],
+        [106, "SilanNotesWorkspace"],
+        [107, "SilanRunTruncation"],
+        [108, "SilanLiveText"],
+        [109, "SilanRunModelBinding"],
+        [110, "SilanInferencePolicy"],
+        [111, "SilanWork"],
+        [112, "SilanDelegation"],
+        [113, "SilanWorkVerification"],
+        [114, "SilanRunBudgetLimit"],
+        [115, "SilanSteering"],
+        [116, "SilanRecovery"],
+        [117, "SilanExtensions"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -284,25 +284,25 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ aliceToMigrationInclusive: 109 });
-      yield* sql`INSERT INTO alice_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
+      yield* runMigrations({ silanToMigrationInclusive: 109 });
+      yield* sql`INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
       yield* sql`
-      INSERT INTO alice_conversations (
+      INSERT INTO silan_conversations (
         environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
         revision, message_count, created_sequence, created_at, updated_at
       ) VALUES ('env', 'chat', 'owner', 'owner', 'active', 1, 0, 1, 'now', 'now')
     `;
       yield* sql`
-      INSERT INTO alice_experiences VALUES ('env', 'owner', 'experience', 1, 'chat', 'message', 1, 'owner', 'now', 'now', 'Source')
+      INSERT INTO silan_experiences VALUES ('env', 'owner', 'experience', 1, 'chat', 'message', 1, 'owner', 'now', 'now', 'Source')
     `;
       yield* sql`
-      INSERT INTO alice_matters (
+      INSERT INTO silan_matters (
         position, environment_id, owner_scope, matter_id, author_principal_id, revision,
         title, summary, origin, status, experience_id, experience_revision, created_at, updated_at
       ) VALUES
-        (1, 'env', 'owner', 'client', 'alice', 2, 'Client', 'Client adoption', 'aliceInferred', 'active', 'experience', 1, 'now', 'now'),
-        (2, 'env', 'owner', 'model', 'alice', 2, 'Model', 'Model activation', 'aliceInferred', 'active', 'experience', 1, 'now', 'now'),
-        (3, 'env', 'owner', 'reopened', 'alice', 3, 'Reopened', 'Skipped adoption', 'aliceInferred', 'active', 'experience', 1, 'now', 'now')
+        (1, 'env', 'owner', 'client', 'silan', 2, 'Client', 'Client adoption', 'silanInferred', 'active', 'experience', 1, 'now', 'now'),
+        (2, 'env', 'owner', 'model', 'silan', 2, 'Model', 'Model activation', 'silanInferred', 'active', 'experience', 1, 'now', 'now'),
+        (3, 'env', 'owner', 'reopened', 'silan', 3, 'Reopened', 'Skipped adoption', 'silanInferred', 'active', 'experience', 1, 'now', 'now')
     `;
       for (const [matter, actions] of [
         [
@@ -316,7 +316,7 @@ it.effect(
           "model",
           [
             ["new-model", "candidate"],
-            ["alice:old-run:1:0:0", "active"],
+            ["silan:old-run:1:0:0", "active"],
           ],
         ],
         [
@@ -331,40 +331,40 @@ it.effect(
         for (const [index, [command, status]] of actions.entries()) {
           const receipt = JSON.stringify({ matter: { id: matter, revision: index + 1, status } });
           yield* sql`
-          INSERT INTO alice_command_receipts VALUES ('env', 'owner', 'owner', ${command}, 'mutateMatter', 'digest', ${receipt})
+          INSERT INTO silan_command_receipts VALUES ('env', 'owner', 'owner', ${command}, 'mutateMatter', 'digest', ${receipt})
         `;
         }
       }
       yield* sql`
-      INSERT INTO alice_matter_fts (rowid, tokens)
-      SELECT position, title FROM alice_matters
+      INSERT INTO silan_matter_fts (rowid, tokens)
+      SELECT position, title FROM silan_matters
     `;
       yield* sql`
-      INSERT INTO alice_matter_recall_links SELECT environment_id, owner_scope, matter_id FROM alice_matters
+      INSERT INTO silan_matter_recall_links SELECT environment_id, owner_scope, matter_id FROM silan_matters
     `;
       assert.deepEqual(yield* runMigrations(), [
-        [110, "AliceInferencePolicy"],
-        [111, "AliceWork"],
-        [112, "AliceDelegation"],
-        [113, "AliceWorkVerification"],
-        [114, "AliceRunBudgetLimit"],
-        [115, "AliceSteering"],
-        [116, "AliceRecovery"],
-        [117, "AliceExtensions"],
+        [110, "SilanInferencePolicy"],
+        [111, "SilanWork"],
+        [112, "SilanDelegation"],
+        [113, "SilanWorkVerification"],
+        [114, "SilanRunBudgetLimit"],
+        [115, "SilanSteering"],
+        [116, "SilanRecovery"],
+        [117, "SilanExtensions"],
       ]);
       assert.deepEqual(
-        yield* sql`SELECT matter_id, adopted, revision, status FROM alice_matters ORDER BY position`,
+        yield* sql`SELECT matter_id, adopted, revision, status FROM silan_matters ORDER BY position`,
         [
           { matter_id: "client", adopted: 1, revision: 2, status: "active" },
           { matter_id: "model", adopted: 0, revision: 3, status: "candidate" },
           { matter_id: "reopened", adopted: 0, revision: 4, status: "candidate" },
         ],
       );
-      assert.deepEqual(yield* sql`SELECT rowid FROM alice_matter_fts`, [{ rowid: 1 }]);
-      assert.deepEqual(yield* sql`SELECT matter_id FROM alice_matter_recall_links`, [
+      assert.deepEqual(yield* sql`SELECT rowid FROM silan_matter_fts`, [{ rowid: 1 }]);
+      assert.deepEqual(yield* sql`SELECT matter_id FROM silan_matter_recall_links`, [
         { matter_id: "client" },
       ]);
-      assert.deepEqual(yield* sql`SELECT scope_context_epoch FROM alice_scope_states`, [
+      assert.deepEqual(yield* sql`SELECT scope_context_epoch FROM silan_scope_states`, [
         { scope_context_epoch: 4 },
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

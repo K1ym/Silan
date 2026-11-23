@@ -90,7 +90,7 @@ const seedV1Database = (fixturePath: string, workspace: string) =>
       yield* sql`PRAGMA busy_timeout = 5000;`;
       yield* sql`PRAGMA foreign_keys = ON;`;
       yield* sql`PRAGMA journal_mode = WAL;`;
-      yield* runMigrations({ toMigrationInclusive: 40, aliceToMigrationInclusive: 0 });
+      yield* runMigrations({ toMigrationInclusive: 40, silanToMigrationInclusive: 0 });
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (41, 'ThreadSummaryTimeline')

@@ -1,4 +1,4 @@
-import { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
+import { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
@@ -24,7 +24,7 @@ beforeEach(() => {
   useClosedViewStore.setState({ entries: [] });
   useRightPanelStore.setState({
     byThreadKey: {},
-    aliceNotesByEnvironment: {},
+    silanNotesByEnvironment: {},
     threadPanelVisibilityByThreadKey: {},
     userActionRevisionByThreadKey: {},
     closeRevisionByThreadKey: {},
@@ -45,20 +45,20 @@ describe("rightPanelStore", () => {
   it("keeps a selected note through page navigation and clears it explicitly", () => {
     const environmentId = refA.environmentId;
     const otherEnvironment = "env-2" as EnvironmentId;
-    const objectId = AliceWorkObjectId.make("meeting");
+    const objectId = SilanWorkObjectId.make("meeting");
     const reference = { kind: "note", objectId, blockIds: ["opening"] } as const;
-    const { updateAliceNotesPanel } = useRightPanelStore.getState();
-    updateAliceNotesPanel(environmentId, { pageId: objectId, reference });
-    updateAliceNotesPanel(environmentId, { pageId: AliceWorkObjectId.make("another-page") });
-    expect(useRightPanelStore.getState().aliceNotesByEnvironment[environmentId]?.reference).toEqual(
+    const { updateSilanNotesPanel } = useRightPanelStore.getState();
+    updateSilanNotesPanel(environmentId, { pageId: objectId, reference });
+    updateSilanNotesPanel(environmentId, { pageId: SilanWorkObjectId.make("another-page") });
+    expect(useRightPanelStore.getState().silanNotesByEnvironment[environmentId]?.reference).toEqual(
       reference,
     );
     expect(
-      useRightPanelStore.getState().aliceNotesByEnvironment[otherEnvironment]?.reference,
+      useRightPanelStore.getState().silanNotesByEnvironment[otherEnvironment]?.reference,
     ).toBeUndefined();
-    updateAliceNotesPanel(environmentId, { reference: null });
+    updateSilanNotesPanel(environmentId, { reference: null });
     expect(
-      useRightPanelStore.getState().aliceNotesByEnvironment[environmentId]?.reference,
+      useRightPanelStore.getState().silanNotesByEnvironment[environmentId]?.reference,
     ).toBeNull();
   });
 

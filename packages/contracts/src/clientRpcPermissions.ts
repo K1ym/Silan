@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { ALICE_OWNER_CLIENT_SCOPES } from "./alice/protocol.ts";
+import { SILAN_OWNER_CLIENT_SCOPES } from "./silan/protocol.ts";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
@@ -18,33 +18,33 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
-  [WS_METHODS.aliceConfigureMcp]: AuthSettingsWriteScope,
-  [WS_METHODS.aliceForkConversation]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceCreateConversation]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceAppendUserMessage]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceStopRun]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceSetConversationTitle]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceListWork]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceApproveWork]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceRevokeWork]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceStartWork]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceCancelWork]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceAcceptWork]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceRejectWork]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceListMatters]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceMutateMatter]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceMutateNotes]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceListMemories]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceInspectMemory]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceMutateMemory]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceListUnderstanding]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceMutateUnderstanding]: AuthOrchestrationOperateScope,
-  [WS_METHODS.aliceSubscribeRuns]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanConfigureMcp]: AuthSettingsWriteScope,
+  [WS_METHODS.silanForkConversation]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanCreateConversation]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanAppendUserMessage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanStopRun]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanSetConversationTitle]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanListWork]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanApproveWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanRevokeWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanStartWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanCancelWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanAcceptWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanRejectWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanListMatters]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanMutateMatter]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanMutateNotes]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanListMemories]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanInspectMemory]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanMutateMemory]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanListUnderstanding]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanMutateUnderstanding]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanSubscribeRuns]: AuthOrchestrationReadScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
-  [WS_METHODS.serverUpdateAliceModelSettings]: AuthSettingsWriteScope,
+  [WS_METHODS.serverUpdateSilanModelSettings]: AuthSettingsWriteScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
   // Restarts the server, as an update does.
   [WS_METHODS.serverReclaimDatabaseSpace]: AuthEnvironmentMaintainScope,
@@ -121,30 +121,30 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   if (
-    method === WS_METHODS.aliceCreateConversation ||
-    method === WS_METHODS.aliceForkConversation ||
-    method === WS_METHODS.aliceConfigureMcp ||
-    method === WS_METHODS.aliceAppendUserMessage ||
-    method === WS_METHODS.aliceStopRun ||
-    method === WS_METHODS.aliceSetConversationTitle ||
-    method === WS_METHODS.aliceListWork ||
-    method === WS_METHODS.aliceApproveWork ||
-    method === WS_METHODS.aliceRevokeWork ||
-    method === WS_METHODS.aliceStartWork ||
-    method === WS_METHODS.aliceCancelWork ||
-    method === WS_METHODS.aliceAcceptWork ||
-    method === WS_METHODS.aliceRejectWork ||
-    method === WS_METHODS.aliceListMatters ||
-    method === WS_METHODS.aliceMutateMatter ||
-    method === WS_METHODS.aliceMutateNotes ||
-    method === WS_METHODS.aliceListMemories ||
-    method === WS_METHODS.aliceInspectMemory ||
-    method === WS_METHODS.aliceMutateMemory ||
-    method === WS_METHODS.aliceListUnderstanding ||
-    method === WS_METHODS.aliceMutateUnderstanding ||
-    method === WS_METHODS.aliceSubscribeRuns
+    method === WS_METHODS.silanCreateConversation ||
+    method === WS_METHODS.silanForkConversation ||
+    method === WS_METHODS.silanConfigureMcp ||
+    method === WS_METHODS.silanAppendUserMessage ||
+    method === WS_METHODS.silanStopRun ||
+    method === WS_METHODS.silanSetConversationTitle ||
+    method === WS_METHODS.silanListWork ||
+    method === WS_METHODS.silanApproveWork ||
+    method === WS_METHODS.silanRevokeWork ||
+    method === WS_METHODS.silanStartWork ||
+    method === WS_METHODS.silanCancelWork ||
+    method === WS_METHODS.silanAcceptWork ||
+    method === WS_METHODS.silanRejectWork ||
+    method === WS_METHODS.silanListMatters ||
+    method === WS_METHODS.silanMutateMatter ||
+    method === WS_METHODS.silanMutateNotes ||
+    method === WS_METHODS.silanListMemories ||
+    method === WS_METHODS.silanInspectMemory ||
+    method === WS_METHODS.silanMutateMemory ||
+    method === WS_METHODS.silanListUnderstanding ||
+    method === WS_METHODS.silanMutateUnderstanding ||
+    method === WS_METHODS.silanSubscribeRuns
   ) {
-    return ALICE_OWNER_CLIENT_SCOPES;
+    return SILAN_OWNER_CLIENT_SCOPES;
   }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);

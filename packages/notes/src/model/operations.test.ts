@@ -13,7 +13,7 @@ it("collects replayable page and block mutations and routes edits to the child p
     get state() {
       return state;
     },
-    author: { id: "alice", name: "Alice" },
+    author: { id: "silan", name: "Silan" },
     selectedPageId: "",
     canEdit: () => true,
     commit(writes) {

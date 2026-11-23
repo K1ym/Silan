@@ -1,0 +1,380 @@
+import * as Schema from "effect/Schema";
+
+import {
+  CommandId,
+  EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
+  PositiveInt,
+} from "../baseSchemas.ts";
+import {
+  SilanNoteChange,
+  SilanNoteBlockId,
+  SilanObjectRef,
+  SilanNoteLifecycle,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeContextEpoch,
+  SilanScopeId,
+  SilanWorkObjectId,
+  isWellFormedUnicode,
+} from "./domain.ts";
+import {
+  SilanAccessDeniedError,
+  SilanCommandConflictError,
+  SilanReceipt,
+  SilanRevisionConflictError,
+} from "./protocol.ts";
+
+export { SilanNoteBlockId, SilanObjectRef } from "./domain.ts";
+
+const noteLimit = Schema.optionalKey(PositiveInt.check(Schema.isLessThanOrEqualTo(32)));
+const title = Schema.String.check(Schema.isMaxLength(512), Schema.makeFilter(isWellFormedUnicode));
+export const SilanNoteBlockData = Schema.StructWithRest(
+  Schema.Struct({
+    id: SilanNoteBlockId,
+    parent_id: Schema.NullOr(SilanNoteBlockId),
+    order: Schema.Finite,
+    kind: Schema.Literals([
+      "text",
+      "heading1",
+      "heading2",
+      "heading3",
+      "todo",
+      "bullet",
+      "numbered",
+      "quote",
+      "callout",
+      "divider",
+      "code",
+      "file",
+      "table",
+      "group",
+      "page",
+    ]),
+    content: Schema.Array(Schema.Json),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+).check(
+  Schema.makeFilter((block) => {
+    const json = JSON.stringify(block);
+    return json.length <= 16_384 && new TextEncoder().encode(json).length <= 16_384;
+  }),
+);
+export type SilanNoteBlockData = typeof SilanNoteBlockData.Type;
+
+const actor = Schema.Literals(["client", "silan"]);
+export type SilanNoteActor = typeof actor.Type;
+const author = Schema.Struct({ principalId: SilanPrincipalId, actor });
+export type SilanNoteAuthor = typeof author.Type;
+
+const lifecycle = SilanNoteLifecycle;
+const noteAction = Schema.Literals([
+  "create",
+  "edit",
+  "setReadOnly",
+  "archive",
+  "trash",
+  "restore",
+  "permanentlyDelete",
+]);
+export const SilanWorkObject = Schema.Struct({
+  id: SilanWorkObjectId,
+  kind: Schema.Literal("note"),
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  revision: SilanRevision,
+  lifecycle,
+  readOnly: Schema.Boolean,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  createdBy: author,
+  updatedBy: author,
+  participants: Schema.Array(author),
+});
+export type SilanWorkObject = typeof SilanWorkObject.Type;
+
+export const SilanNotePageFields = Schema.Struct({
+  kind: Schema.optionalKey(Schema.Literals(["document", "database"])),
+  parent_id: Schema.optionalKey(Schema.NullOr(SilanWorkObjectId)),
+  icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  title_content: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Json))),
+  cover: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  font: Schema.optionalKey(Schema.NullOr(Schema.Literals(["default", "serif", "mono"]))),
+  full_width: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  layout: Schema.optionalKey(Schema.NullOr(Schema.Literals(["list", "gallery"]))),
+  row_order: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  properties: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+  property_files: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+  database: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+}).check(
+  Schema.makeFilter((fields) => new TextEncoder().encode(JSON.stringify(fields)).length <= 16_384),
+);
+export type SilanNotePageFields = typeof SilanNotePageFields.Type;
+
+const fields = Schema.optionalKey(SilanNotePageFields);
+const notePage = Schema.Struct({ ...SilanWorkObject.fields, title, fields });
+export type SilanNotePage = typeof notePage.Type;
+
+export const SilanListNotesInput = Schema.Struct({
+  lifecycle: Schema.optionalKey(lifecycle),
+  after: Schema.optionalKey(SilanWorkObjectId),
+  limit: noteLimit,
+});
+export type SilanListNotesInput = typeof SilanListNotesInput.Type;
+export const SilanListNotesResult = Schema.Struct({
+  pages: Schema.Array(notePage),
+  nextCursor: Schema.NullOr(SilanWorkObjectId),
+});
+export type SilanListNotesResult = typeof SilanListNotesResult.Type;
+
+const blockCursor = Schema.Struct({ revision: SilanRevision, id: SilanNoteBlockId });
+export const SilanGetNoteInput = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  limit: noteLimit,
+  sinceRevision: Schema.optionalKey(SilanRevision),
+  cursor: Schema.optionalKey(
+    Schema.Struct({
+      objectId: SilanWorkObjectId,
+      pageRevision: SilanRevision,
+      sinceRevision: Schema.NullOr(SilanRevision),
+      after: blockCursor,
+    }),
+  ),
+});
+export type SilanGetNoteInput = typeof SilanGetNoteInput.Type;
+
+const blockFields = {
+  id: SilanNoteBlockId,
+  revision: SilanRevision,
+};
+const noteBlock = Schema.Union([
+  Schema.Struct({
+    ...blockFields,
+    data: SilanNoteBlockData,
+    createdBy: author,
+    updatedBy: author,
+  }),
+  Schema.Struct({ ...blockFields, data: Schema.Null }),
+]);
+export type SilanNoteBlock = typeof noteBlock.Type;
+
+export const SilanGetNoteResult = Schema.Struct({
+  page: notePage,
+  blocks: Schema.Array(noteBlock),
+  sinceRevision: Schema.NullOr(SilanRevision),
+  nextCursor: Schema.NullOr(SilanGetNoteInput.fields.cursor.schema),
+});
+export type SilanGetNoteResult = typeof SilanGetNoteResult.Type;
+
+const blockChanges = Schema.optionalKey(
+  Schema.Array(
+    Schema.Union([
+      Schema.Struct({ action: Schema.Literal("put"), block: SilanNoteBlockData }),
+      Schema.Struct({ action: Schema.Literal("delete"), blockId: SilanNoteBlockId }),
+    ]),
+  ).check(Schema.isMaxLength(32)),
+);
+const target = { objectId: SilanWorkObjectId, expectedRevision: SilanRevision };
+const mutation = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("create"),
+    objectId: SilanWorkObjectId,
+    title,
+    fields,
+    blocks: blockChanges,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("edit"),
+    ...target,
+    title: Schema.optionalKey(title),
+    fields,
+    blocks: blockChanges,
+  }),
+  Schema.Struct({ action: Schema.Literal("setReadOnly"), ...target, readOnly: Schema.Boolean }),
+  ...(["archive", "trash", "restore", "permanentlyDelete"] as const).map((action) =>
+    Schema.Struct({ action: Schema.Literal(action), ...target }),
+  ),
+]);
+export type SilanNoteMutation = typeof mutation.Type;
+export const SilanMutateNotesInput = Schema.Struct({
+  commandId: CommandId.check(Schema.isMaxLength(128)),
+  mutations: Schema.NonEmptyArray(mutation).check(Schema.isMaxLength(16)),
+}).check(
+  Schema.makeFilter(
+    ({ mutations }) =>
+      mutations.reduce(
+        (count, change) => count + ("blocks" in change ? (change.blocks?.length ?? 0) : 0),
+        0,
+      ) <= 32,
+  ),
+);
+export type SilanMutateNotesInput = typeof SilanMutateNotesInput.Type;
+
+export const SilanMutateNotesResult = Schema.Struct({
+  receipt: SilanReceipt,
+  changes: Schema.Array(SilanNoteChange),
+  createdBlockIds: Schema.optionalKey(Schema.Array(SilanNoteBlockId)),
+  scopeContextEpoch: SilanScopeContextEpoch,
+});
+export type SilanMutateNotesResult = typeof SilanMutateNotesResult.Type;
+
+export const SilanListNoteHistoryInput = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  before: Schema.optionalKey(SilanRevision),
+  limit: noteLimit,
+});
+export type SilanListNoteHistoryInput = typeof SilanListNoteHistoryInput.Type;
+export const SilanNoteHistoryEntry = Schema.Struct({
+  revision: SilanRevision,
+  author,
+  createdAt: IsoDateTime,
+  action: noteAction,
+  partCount: PositiveInt,
+  removedBlockIds: Schema.Array(SilanNoteBlockId),
+});
+export type SilanNoteHistoryEntry = typeof SilanNoteHistoryEntry.Type;
+export const SilanListNoteHistoryResult = Schema.Struct({
+  entries: Schema.Array(SilanNoteHistoryEntry),
+  nextCursor: Schema.NullOr(SilanRevision),
+});
+export type SilanListNoteHistoryResult = typeof SilanListNoteHistoryResult.Type;
+
+export const SilanGetNoteHistoryInput = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  revision: SilanRevision,
+  afterPart: Schema.optionalKey(NonNegativeInt),
+  limit: Schema.optionalKey(PositiveInt.check(Schema.isLessThanOrEqualTo(8))),
+});
+export type SilanGetNoteHistoryInput = typeof SilanGetNoteHistoryInput.Type;
+export const SilanGetNoteHistoryResult = Schema.Struct({
+  entry: SilanNoteHistoryEntry,
+  parts: Schema.Array(
+    Schema.Struct({
+      page: SilanWorkObjectId,
+      version: Schema.String,
+      generation: Schema.String,
+      created_at: IsoDateTime,
+      part: NonNegativeInt,
+      parts: PositiveInt,
+      payload: Schema.String,
+    }),
+  ),
+  nextCursor: Schema.NullOr(NonNegativeInt),
+});
+export type SilanGetNoteHistoryResult = typeof SilanGetNoteHistoryResult.Type;
+
+export class SilanNoteError extends Schema.TaggedError<SilanNoteError>()("SilanNoteError", {
+  objectId: SilanWorkObjectId,
+  deletedRevision: Schema.optionalKey(SilanRevision),
+  reason: Schema.Literals([
+    "notFound",
+    "exists",
+    "readOnly",
+    "invalidChange",
+    "invalidCursor",
+    "pageTooLarge",
+    "saveFailed",
+  ]),
+}) {}
+
+export const SilanNoteReadError = Schema.Union([
+  SilanAccessDeniedError,
+  SilanNoteError,
+  SilanRevisionConflictError,
+]);
+export const SilanNoteMutationError = Schema.Union([
+  ...SilanNoteReadError.members,
+  SilanCommandConflictError,
+]);
+export type SilanNoteReadError = typeof SilanNoteReadError.Type;
+export type SilanNoteMutationError = typeof SilanNoteMutationError.Type;
+
+const noteText = Schema.String.check(
+  Schema.isPattern(/\S/u),
+  Schema.makeFilter(isWellFormedUnicode),
+  Schema.isMaxLength(16_384),
+  Schema.makeFilter((value) => new TextEncoder().encode(value).length <= 16_384),
+);
+const commandId = CommandId.check(Schema.isMaxLength(128));
+export const SilanFindNotePagesInput = Schema.Struct({
+  query: Schema.optionalKey(title),
+  after: Schema.optionalKey(SilanWorkObjectId),
+  limit: noteLimit,
+});
+export const SilanFindNotePagesResult = Schema.Struct({
+  pages: Schema.Array(
+    Schema.Struct({
+      objectId: SilanWorkObjectId,
+      revision: SilanRevision,
+      title,
+    }),
+  ),
+  nextCursor: Schema.NullOr(SilanWorkObjectId),
+});
+const exportCursor = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  blockIds: SilanObjectRef.fields.blockIds,
+  revision: SilanRevision,
+  offset: NonNegativeInt,
+  lossOffset: NonNegativeInt,
+});
+export const SilanExportNoteMarkdownInput = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  blockIds: SilanObjectRef.fields.blockIds,
+  expectedRevision: Schema.optionalKey(SilanRevision),
+  cursor: Schema.optionalKey(exportCursor),
+  limitBytes: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 4, maximum: 8192 }))),
+});
+export const SilanExportNoteMarkdownResult = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  title,
+  revision: SilanRevision,
+  markdown: Schema.String,
+  losses: Schema.Array(
+    Schema.Struct({
+      blockId: Schema.optionalKey(SilanNoteBlockId),
+      reason: Schema.String,
+    }),
+  ),
+  nextCursor: Schema.NullOr(exportCursor),
+});
+export const SilanCreateNotePageInput = Schema.Struct({
+  commandId,
+  objectId: SilanWorkObjectId,
+  title: title.check(Schema.isPattern(/\S/u)),
+});
+export const SilanCreateNoteBlockInput = Schema.Struct({
+  commandId,
+  ...target,
+  parentBlockId: Schema.optionalKey(SilanNoteBlockId),
+  afterBlockId: Schema.optionalKey(SilanNoteBlockId),
+  kind: Schema.optionalKey(
+    Schema.Literals([
+      "text",
+      "heading1",
+      "heading2",
+      "heading3",
+      "todo",
+      "bullet",
+      "numbered",
+      "quote",
+      "divider",
+      "code",
+    ]),
+  ),
+  text: noteText,
+}).check(Schema.makeFilter((input) => !(input.parentBlockId && input.afterBlockId)));
+export const SilanImportNoteMarkdownInput = Schema.Struct({
+  commandId,
+  ...target,
+  markdown: noteText,
+});
+
+export type SilanFindNotePagesInput = typeof SilanFindNotePagesInput.Type;
+export type SilanFindNotePagesResult = typeof SilanFindNotePagesResult.Type;
+export type SilanExportNoteMarkdownInput = typeof SilanExportNoteMarkdownInput.Type;
+export type SilanExportNoteMarkdownResult = typeof SilanExportNoteMarkdownResult.Type;
+export type SilanCreateNotePageInput = typeof SilanCreateNotePageInput.Type;
+export type SilanCreateNoteBlockInput = typeof SilanCreateNoteBlockInput.Type;
+export type SilanImportNoteMarkdownInput = typeof SilanImportNoteMarkdownInput.Type;

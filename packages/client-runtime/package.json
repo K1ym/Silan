@@ -155,13 +155,13 @@
       "types": "./src/operations/index.ts",
       "default": "./src/operations/index.ts"
     },
-    "./operations/aliceNotes": {
-      "types": "./src/operations/aliceNotes.ts",
-      "default": "./src/operations/aliceNotes.ts"
+    "./operations/silanNotes": {
+      "types": "./src/operations/silanNotes.ts",
+      "default": "./src/operations/silanNotes.ts"
     },
-    "./operations/alice": {
-      "types": "./src/operations/alice.ts",
-      "default": "./src/operations/alice.ts"
+    "./operations/silan": {
+      "types": "./src/operations/silan.ts",
+      "default": "./src/operations/silan.ts"
     },
     "./operations/projects": {
       "types": "./src/operations/projects.ts",
@@ -335,13 +335,13 @@
       "types": "./src/state/review.ts",
       "default": "./src/state/review.ts"
     },
-    "./state/aliceNotes": {
-      "types": "./src/state/aliceNotes.ts",
-      "default": "./src/state/aliceNotes.ts"
+    "./state/silanNotes": {
+      "types": "./src/state/silanNotes.ts",
+      "default": "./src/state/silanNotes.ts"
     },
-    "./state/alice": {
-      "types": "./src/state/alice.ts",
-      "default": "./src/state/alice.ts"
+    "./state/silan": {
+      "types": "./src/state/silan.ts",
+      "default": "./src/state/silan.ts"
     },
     "./state/runtime": {
       "types": "./src/state/runtime.ts",

@@ -701,16 +701,16 @@ export const ServerEventLoopStall = Schema.Struct({
 export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 
 export const ServerConfig = Schema.Struct({
-  aliceConversations: Schema.optionalKey(Schema.Boolean),
-  aliceRuns: Schema.optionalKey(Schema.Struct({ modelConfigured: Schema.Boolean })),
-  aliceUnderstanding: Schema.optionalKey(Schema.Literal(true)),
-  aliceMatters: Schema.optionalKey(Schema.Literal(true)),
-  aliceWork: Schema.optionalKey(Schema.Literal(true)),
-  aliceMemory: Schema.optionalKey(Schema.Literal(true)),
-  aliceNotes: Schema.optionalKey(Schema.Literal(true)),
-  aliceMcpSettings: Schema.optionalKey(Schema.Literal(true)),
-  aliceConversationFork: Schema.optionalKey(Schema.Literal(true)),
-  aliceModelSettings: Schema.optionalKey(Schema.Literal(true)),
+  silanConversations: Schema.optionalKey(Schema.Boolean),
+  silanRuns: Schema.optionalKey(Schema.Struct({ modelConfigured: Schema.Boolean })),
+  silanUnderstanding: Schema.optionalKey(Schema.Literal(true)),
+  silanMatters: Schema.optionalKey(Schema.Literal(true)),
+  silanWork: Schema.optionalKey(Schema.Literal(true)),
+  silanMemory: Schema.optionalKey(Schema.Literal(true)),
+  silanNotes: Schema.optionalKey(Schema.Literal(true)),
+  silanMcpSettings: Schema.optionalKey(Schema.Literal(true)),
+  silanConversationFork: Schema.optionalKey(Schema.Literal(true)),
+  silanModelSettings: Schema.optionalKey(Schema.Literal(true)),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,
@@ -841,7 +841,7 @@ export type ServerConfigProviderStatusDeltasPayload =
 
 export const ServerConfigSettingsUpdatedPayload = Schema.Struct({
   settings: ServerSettings,
-  aliceRuns: ServerConfig.fields.aliceRuns,
+  silanRuns: ServerConfig.fields.silanRuns,
 });
 export type ServerConfigSettingsUpdatedPayload = typeof ServerConfigSettingsUpdatedPayload.Type;
 

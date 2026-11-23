@@ -102,7 +102,7 @@ import {
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
-  WsAliceNotesRpcGroup,
+  WsSilanNotesRpcGroup,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import {
@@ -251,7 +251,7 @@ import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
-import * as AliceService from "./alice/runtime/AliceService.ts";
+import * as SilanService from "./silan/runtime/SilanService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
@@ -1431,16 +1431,16 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
-export function aliceNotesRpcHandlers(
-  alice: AliceService.AliceService["Service"],
+export function silanNotesRpcHandlers(
+  silan: SilanService.SilanService["Service"],
   session: EnvironmentAuth.AuthenticatedSession,
 ) {
-  return WsAliceNotesRpcGroup.of({
-    [WS_METHODS.aliceListNotes]: (input) => alice.listNotes(session, input),
-    [WS_METHODS.aliceGetNote]: (input) => alice.getNote(session, input),
-    [WS_METHODS.aliceListNoteHistory]: (input) => alice.listNoteHistory(session, input),
-    [WS_METHODS.aliceGetNoteHistory]: (input) => alice.getNoteHistory(session, input),
-    [WS_METHODS.aliceMutateNotes]: (input) => alice.mutateNotes(session, input),
+  return WsSilanNotesRpcGroup.of({
+    [WS_METHODS.silanListNotes]: (input) => silan.listNotes(session, input),
+    [WS_METHODS.silanGetNote]: (input) => silan.getNote(session, input),
+    [WS_METHODS.silanListNoteHistory]: (input) => silan.listNoteHistory(session, input),
+    [WS_METHODS.silanGetNoteHistory]: (input) => silan.getNoteHistory(session, input),
+    [WS_METHODS.silanMutateNotes]: (input) => silan.mutateNotes(session, input),
   });
 }
 
@@ -1501,7 +1501,7 @@ export const layerWsRpc = (
       const guestShares = yield* GuestShareService.GuestShareService;
       const pullRequests = yield* PullRequestService.PullRequestService;
       const issues = yield* IssueService.IssueService;
-      const alice = yield* AliceService.AliceService;
+      const silan = yield* SilanService.SilanService;
       const threadIssues = yield* ThreadIssueService.ThreadIssueService;
       const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
       const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
@@ -1873,18 +1873,18 @@ export const layerWsRpc = (
 
         return {
           environment,
-          aliceConversations: true,
-          aliceConversationFork: true as const,
-          ...(alice.mcpAvailable ? { aliceMcpSettings: true as const } : {}),
-          aliceUnderstanding: true as const,
-          aliceMatters: true as const,
-          aliceWork: true as const,
-          aliceMemory: true as const,
-          aliceNotes: true as const,
+          silanConversations: true,
+          silanConversationFork: true as const,
+          ...(silan.mcpAvailable ? { silanMcpSettings: true as const } : {}),
+          silanUnderstanding: true as const,
+          silanMatters: true as const,
+          silanWork: true as const,
+          silanMemory: true as const,
+          silanNotes: true as const,
           ...(serverSettings.managedPolicy?.limits?.providers?.allowedDrivers === undefined
-            ? { aliceModelSettings: true as const }
+            ? { silanModelSettings: true as const }
             : {}),
-          aliceRuns: { modelConfigured: yield* alice.modelConfigured },
+          silanRuns: { modelConfigured: yield* silan.modelConfigured },
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
@@ -2004,39 +2004,39 @@ export const layerWsRpc = (
       });
 
       const handlers = ServerWsRpcGroup.of({
-        [WS_METHODS.aliceForkConversation]: (input) =>
-          alice.forkConversation(currentSession, input),
-        [WS_METHODS.aliceConfigureMcp]: (input) => alice.configureMcp(currentSession, input),
-        [WS_METHODS.aliceCreateConversation]: (input) =>
-          alice.createConversation(currentSession, input),
-        [WS_METHODS.aliceAppendUserMessage]: (input) =>
-          alice.appendUserMessage(currentSession, input),
-        [WS_METHODS.aliceStopRun]: (input) => alice.stopRun(currentSession, input),
-        [WS_METHODS.aliceSetConversationTitle]: (input) =>
-          alice.setConversationTitle(currentSession, input),
-        [WS_METHODS.aliceListWork]: (input) => alice.listWork(currentSession, input),
-        [WS_METHODS.aliceApproveWork]: (input) => alice.approveWork(currentSession, input),
-        [WS_METHODS.aliceRevokeWork]: (input) => alice.revokeWork(currentSession, input),
-        [WS_METHODS.aliceStartWork]: (input) => alice.startWork(currentSession, input),
-        [WS_METHODS.aliceCancelWork]: (input) => alice.cancelWork(currentSession, input),
-        [WS_METHODS.aliceAcceptWork]: (input) => alice.acceptWork(currentSession, input),
-        [WS_METHODS.aliceRejectWork]: (input) => alice.rejectWork(currentSession, input),
-        [WS_METHODS.aliceListMatters]: (input) => alice.listMatters(currentSession, input),
-        [WS_METHODS.aliceMutateMatter]: (input) => alice.mutateMatter(currentSession, input),
-        ...aliceNotesRpcHandlers(alice, currentSession),
-        [WS_METHODS.aliceListMemories]: (input) => alice.listMemories(currentSession, input),
-        [WS_METHODS.aliceInspectMemory]: (input) => alice.inspectMemory(currentSession, input),
-        [WS_METHODS.aliceMutateMemory]: (input) => alice.mutateMemory(currentSession, input),
-        [WS_METHODS.aliceListUnderstanding]: (input) =>
-          alice.listUnderstanding(currentSession, input),
-        [WS_METHODS.aliceMutateUnderstanding]: (input) =>
-          alice.mutateUnderstanding(currentSession, input),
-        [WS_METHODS.aliceGetConversation]: (input) => alice.getConversation(currentSession, input),
-        [WS_METHODS.aliceListConversations]: (input) =>
-          alice.listConversations(currentSession, input),
-        [WS_METHODS.aliceListMessages]: (input) => alice.listMessages(currentSession, input),
-        [WS_METHODS.aliceSubscribe]: (input) => alice.subscribe(currentSession, input),
-        [WS_METHODS.aliceSubscribeRuns]: (input) => alice.subscribeRuns(currentSession, input),
+        [WS_METHODS.silanForkConversation]: (input) =>
+          silan.forkConversation(currentSession, input),
+        [WS_METHODS.silanConfigureMcp]: (input) => silan.configureMcp(currentSession, input),
+        [WS_METHODS.silanCreateConversation]: (input) =>
+          silan.createConversation(currentSession, input),
+        [WS_METHODS.silanAppendUserMessage]: (input) =>
+          silan.appendUserMessage(currentSession, input),
+        [WS_METHODS.silanStopRun]: (input) => silan.stopRun(currentSession, input),
+        [WS_METHODS.silanSetConversationTitle]: (input) =>
+          silan.setConversationTitle(currentSession, input),
+        [WS_METHODS.silanListWork]: (input) => silan.listWork(currentSession, input),
+        [WS_METHODS.silanApproveWork]: (input) => silan.approveWork(currentSession, input),
+        [WS_METHODS.silanRevokeWork]: (input) => silan.revokeWork(currentSession, input),
+        [WS_METHODS.silanStartWork]: (input) => silan.startWork(currentSession, input),
+        [WS_METHODS.silanCancelWork]: (input) => silan.cancelWork(currentSession, input),
+        [WS_METHODS.silanAcceptWork]: (input) => silan.acceptWork(currentSession, input),
+        [WS_METHODS.silanRejectWork]: (input) => silan.rejectWork(currentSession, input),
+        [WS_METHODS.silanListMatters]: (input) => silan.listMatters(currentSession, input),
+        [WS_METHODS.silanMutateMatter]: (input) => silan.mutateMatter(currentSession, input),
+        ...silanNotesRpcHandlers(silan, currentSession),
+        [WS_METHODS.silanListMemories]: (input) => silan.listMemories(currentSession, input),
+        [WS_METHODS.silanInspectMemory]: (input) => silan.inspectMemory(currentSession, input),
+        [WS_METHODS.silanMutateMemory]: (input) => silan.mutateMemory(currentSession, input),
+        [WS_METHODS.silanListUnderstanding]: (input) =>
+          silan.listUnderstanding(currentSession, input),
+        [WS_METHODS.silanMutateUnderstanding]: (input) =>
+          silan.mutateUnderstanding(currentSession, input),
+        [WS_METHODS.silanGetConversation]: (input) => silan.getConversation(currentSession, input),
+        [WS_METHODS.silanListConversations]: (input) =>
+          silan.listConversations(currentSession, input),
+        [WS_METHODS.silanListMessages]: (input) => silan.listMessages(currentSession, input),
+        [WS_METHODS.silanSubscribe]: (input) => silan.subscribe(currentSession, input),
+        [WS_METHODS.silanSubscribeRuns]: (input) => silan.subscribeRuns(currentSession, input),
         [WS_METHODS.issuesList]: (input) => issues.list(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
         [WS_METHODS.issuesComments]: (input) => issues.comments(input),
@@ -2787,9 +2787,9 @@ export const layerWsRpc = (
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
-        [WS_METHODS.serverUpdateAliceModelSettings]: ({ model }) =>
+        [WS_METHODS.serverUpdateSilanModelSettings]: ({ model }) =>
           serverSettings
-            .updateSettings({ aliceModel: model })
+            .updateSettings({ silanModel: model })
             .pipe(
               Effect.map((settings) =>
                 ServerSettings.redactServerSettingsForClient(settings, settingsClient),
@@ -3530,10 +3530,10 @@ export const layerWsRpc = (
                   ServerSettings.redactServerSettingsForClient(settings, settingsClient),
                 ),
                 Stream.mapEffect((settings) =>
-                  Effect.map(alice.modelConfigured, (modelConfigured) => ({
+                  Effect.map(silan.modelConfigured, (modelConfigured) => ({
                     version: 1 as const,
                     type: "settingsUpdated" as const,
-                    payload: { settings, aliceRuns: { modelConfigured } },
+                    payload: { settings, silanRuns: { modelConfigured } },
                   })),
                 ),
               );
@@ -3683,7 +3683,7 @@ export const layer = Layer.unwrap(
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
-    const alice = yield* AliceService.AliceService;
+    const silan = yield* SilanService.SilanService;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
@@ -3774,7 +3774,7 @@ export const layer = Layer.unwrap(
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
               Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
-              Layer.provide(Layer.succeed(AliceService.AliceService, alice)),
+              Layer.provide(Layer.succeed(SilanService.SilanService, silan)),
               Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
               Layer.provide(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),

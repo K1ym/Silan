@@ -1746,9 +1746,9 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: configConcurrency,
     }),
     updateSettings,
-    updateAliceModelSettings: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:update-alice-model-settings",
-      tag: WS_METHODS.serverUpdateAliceModelSettings,
+    updateSilanModelSettings: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:update-silan-model-settings",
+      tag: WS_METHODS.serverUpdateSilanModelSettings,
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),

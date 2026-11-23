@@ -2,16 +2,16 @@
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
-import { ALICE_MIGRATIONS_TABLE, aliceMigrationManifest } from "./aliceMigrations.ts";
+import { SILAN_MIGRATIONS_TABLE, silanMigrationManifest } from "./silanMigrations.ts";
 import { migrationManifest } from "./Migrations.ts";
 
-// The T3 track's head; upstream ids only. The Alice track heads ALICE_BUILD_MIGRATION_HEAD.
+// The T3 track's head; upstream ids only. The Silan track heads SILAN_BUILD_MIGRATION_HEAD.
 export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
-export const ALICE_BUILD_MIGRATION_HEAD = Math.max(...aliceMigrationManifest.map(([id]) => id));
+export const SILAN_BUILD_MIGRATION_HEAD = Math.max(...silanMigrationManifest.map(([id]) => id));
 
 function recordedLedger(
   databasePath: string,
-  table: "effect_sql_migrations" | typeof ALICE_MIGRATIONS_TABLE,
+  table: "effect_sql_migrations" | typeof SILAN_MIGRATIONS_TABLE,
 ): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
   let db: NodeSqlite.DatabaseSync;
   try {
@@ -39,7 +39,7 @@ function recordedLedger(
   }
 }
 
-/** Migrations the T3 ledger records, read-only. Older builds recorded Alice ids 99+ here too, so
+/** Migrations the T3 ledger records, read-only. Older builds recorded Silan ids 99+ here too, so
  * callers that need the post-split view must separate those rows. A missing or new database
  * records none; one that exists but cannot be read is null, since its history is unknown. */
 export function recordedMigrations(
@@ -48,12 +48,12 @@ export function recordedMigrations(
   return recordedLedger(databasePath, "effect_sql_migrations");
 }
 
-/** Migrations the Alice ledger records, read-only; the same missing/unreadable contract as
+/** Migrations the Silan ledger records, read-only; the same missing/unreadable contract as
  * {@link recordedMigrations}. */
-export function recordedAliceMigrations(
+export function recordedSilanMigrations(
   databasePath: string,
 ): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
-  return recordedLedger(databasePath, ALICE_MIGRATIONS_TABLE);
+  return recordedLedger(databasePath, SILAN_MIGRATIONS_TABLE);
 }
 
 /** Highest migration the database holds once this build's startup migrations have run, across both
@@ -62,13 +62,13 @@ export function recordedAliceMigrations(
  * database is unreadable. */
 export function databaseMigrationHead(databasePath: string): number | undefined {
   const recorded = recordedMigrations(databasePath);
-  const recordedAlice = recordedAliceMigrations(databasePath);
-  return recorded === null || recordedAlice === null
+  const recordedSilan = recordedSilanMigrations(databasePath);
+  return recorded === null || recordedSilan === null
     ? undefined
     : Math.max(
         BUILD_MIGRATION_HEAD,
-        ALICE_BUILD_MIGRATION_HEAD,
+        SILAN_BUILD_MIGRATION_HEAD,
         ...recorded.map(({ id }) => id),
-        ...recordedAlice.map(({ id }) => id),
+        ...recordedSilan.map(({ id }) => id),
       );
 }

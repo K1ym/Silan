@@ -1,6 +1,6 @@
 # T3 上游基线与同步
 
-Alice 基于 T3 Code 源码发展，保留上游历史，不以维持 T3 原有产品形态为目标。
+Silan 基于 T3 Code 源码发展，保留上游历史，不以维持 T3 原有产品形态为目标。
 
 ## 初始基线
 
@@ -14,18 +14,18 @@ Alice 基于 T3 Code 源码发展，保留上游历史，不以维持 T3 原有�
 
 `origin` 指向私有独立仓库 `K1ym/Alice`，`upstream` 指向 T3。
 GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是平台 Fork，但保留共同 Git 祖先以支持比较和合并。
-不要镜像推送所有本地引用；只推送 Alice 分支及明确需要的标记。
+不要镜像推送所有本地引用；只推送 Silan 分支及明确需要的标记。
 
 ## 选择性跟进
 
-1. `git fetch upstream`，比较变更；不要直接在 Alice 主线执行 `git pull upstream main`。
+1. `git fetch upstream`，比较变更；不要直接在 Silan 主线执行 `git pull upstream main`。
 2. 为每次更新建立独立分支，检查目标变更及其协议、依赖、迁移和客户端影响。
-3. 独立修复可以 cherry-pick；有依赖的变更引入必要提交组；差异过大的能力在 Alice 中适配实现。
-4. 执行相关能力测试与 Alice 回归后合入，适配提交正文记录上游来源和差异。
+3. 独立修复可以 cherry-pick；有依赖的变更引入必要提交组；差异过大的能力在 Silan 中适配实现。
+4. 执行相关能力测试与 Silan 回归后合入，适配提交正文记录上游来源和差异。
 5. 阶段性评估整体合并是否比逐项移植划算，不承诺无冲突升级。
 
 模型与 Agent 兼容、传输、取消、Diff、Preview、远程能力和安全修复值得关注；
-导航、项目与会话语义、Alice 自研核心则按产品需要判断，不自动跟随。
+导航、项目与会话语义、Silan 自研核心则按产品需要判断，不自动跟随。
 避免无收益的全仓重命名、搬目录与格式化，降低后续差异噪声。
 
 ## 初始化边界
@@ -37,19 +37,19 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 
 ## 迁移与表边界
 
-- 上游迁移只登记在 `apps/server/src/persistence/Migrations.ts`，沿用上游 id，记录到 `effect_sql_migrations`；Alice 迁移只登记在同目录的 `aliceMigrations.ts`，记录到独立的 `alice_migrations` 台账，编号从 118 起。两条轨道不共享高水位，上游新加 99 及以上的 id 不再与 Alice 冲突。
-- Alice 迁移只允许 `CREATE`/`ALTER`/`INDEX`/`REFERENCES`/`INSERT`/`UPDATE`/`DELETE`/`DROP` 作用于 `alice_*` 表，不得读写 T3 表。
-- `apps/server/src/alice/` 的运行时代码不直接以 SQL 读写 T3 表；需要 T3 数据时经由 T3 服务层访问。
-- 每次合并上游时，人工核查新增功能里只读 `effect_sql_migrations` 的代码（备份、回滚、防降级、维护工具等），把相应处理同步扩展到 `alice_migrations`。
+- 上游迁移只登记在 `apps/server/src/persistence/Migrations.ts`，沿用上游 id，记录到 `effect_sql_migrations`；Silan 迁移只登记在同目录的 `silanMigrations.ts`，记录到独立的 `silan_migrations` 台账，编号从 118 起。两条轨道不共享高水位，上游新加 99 及以上的 id 不再与 Silan 冲突。
+- Silan 迁移只允许 `CREATE`/`ALTER`/`INDEX`/`REFERENCES`/`INSERT`/`UPDATE`/`DELETE`/`DROP` 作用于 `silan_*` 表，不得读写 T3 表。
+- `apps/server/src/silan/` 的运行时代码不直接以 SQL 读写 T3 表；需要 T3 数据时经由 T3 服务层访问。
+- 每次合并上游时，人工核查新增功能里只读 `effect_sql_migrations` 的代码（备份、回滚、防降级、维护工具等），把相应处理同步扩展到 `silan_migrations`。
 
 ## 前端改动边界
 
-上游迭代很快，合并成本主要取决于 Alice 改了多少上游已有文件。Alice 自有代码集中在新文件和新目录时，与上游的重叠很少；前端最容易破坏这一点，因为改界面往往就是直接改 T3 组件。
+上游迭代很快，合并成本主要取决于 Silan 改了多少上游已有文件。Silan 自有代码集中在新文件和新目录时，与上游的重叠很少；前端最容易破坏这一点，因为改界面往往就是直接改 T3 组件。
 
 2026-11-23 起，零件库 `apps/web/src/components/ui/` 归我们（见 [UI/UX 方向](silan/uiux-direction.md) 第 2 节）：只换主题不够，Tailwind 4 把阴影、圆角和动效编译成固定值，主题变量换不掉，所以零件的外观直接在零件文件里按[《Silan 零件规范》](silan/parts-spec.md)重做。其余 T3 文件照旧按最小差异的原则改。
 
 - 产品名走 [`apps/web/src/branding.ts`](../apps/web/src/branding.ts) 与 i18n 键，不在组件里全仓替换字面量。
-- 颜色只从 `assets/alice/color/` 取：`alice-theme.json` 是 Web 和桌面端的默认主题，经 T3 原有的主题路径生效；主题角色里没有的颜色（苔绿、品牌钴蓝等）用 `tokens.css` 的色阶，由 `apps/web/src/silan/` 映射成 Silan 语义变量。零件、外壳和 T3 组件里都不写死颜色。移动端和 `packages/shared` 的主题不动。
+- 颜色只从 `assets/silan/color/` 取：`silan-theme.json` 是 Web 和桌面端的默认主题，经 T3 原有的主题路径生效；主题角色里没有的颜色（苔绿、品牌钴蓝等）用 `tokens.css` 的色阶，由 `apps/web/src/silan/` 映射成 Silan 语义变量。零件、外壳和 T3 组件里都不写死颜色。移动端和 `packages/shared` 的主题不动。
 - `components/ui/` 的规则：
   - 对外接口（导出名、variant、size、props、`data-slot`）与 T3 保持一致，只改外观；需要新的外观时加 variant，不在调用处用 className 改样式。
   - 合并上游时，双方都改过的零件文件以我们为准，由 `.gitattributes` 的 `merge=silan-ours` 完成。这是自定义驱动，要配合本地 git 配置才生效。每个要合并上游的克隆都配一次，同一克隆下的 worktree 共用这份配置：
@@ -89,20 +89,20 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
   - 上游在调用处用到我们这里没有的 variant、size 或 props 时，`vp run --filter @t3tools/web typecheck` 会报错。上游新增的零件文件不会报错，要靠上面的 `--diff-filter=ADR` 和 theme:shots 截图来发现。
   - 验证：受影响包的 typecheck、`components/ui` 旁的浏览器测试、`vp run theme:shots` 深浅两套的前后对比。只有没有先例的新零件需要用户看截图拍板。
 - 图标与启动画面替换资产文件或单一引用，不逐处改用法。
-- Alice 特有界面（外壳、对话面、她的页面）放在新文件和新目录（如 `components/alice/`、`apps/web/src/silan/`、Alice 自己的路由），用 `components/ui` 搭，不在 T3 组件里加 Alice 分支。T3 的线程、diff、终端、设置不重写，零件换了它们就跟着换装；外观和版式可以按 Silan 改，功能不能坏。
-- 布局确需改动 T3 组件时，只开最小接缝（插槽、参数、`components/ui` 的 variant），Alice 内容放在接缝之外；能通用的改进优先回馈上游，消除这份差异。
-- 前端合入请求列出改动触及的上游已有文件，`components/ui/` 单独列一组；其余文件数量明显增加时先说明理由。与最近一次合入的上游提交比较（先 `git fetch upstream`），合并上游后数字依然只反映 Alice 自己的改动：
+- Silan 特有界面（外壳、对话面、她的页面）放在新文件和新目录（如 `components/silan/`、`apps/web/src/silan/`、Silan 自己的路由），用 `components/ui` 搭，不在 T3 组件里加 Silan 分支。T3 的线程、diff、终端、设置不重写，零件换了它们就跟着换装；外观和版式可以按 Silan 改，功能不能坏。
+- 布局确需改动 T3 组件时，只开最小接缝（插槽、参数、`components/ui` 的 variant），Silan 内容放在接缝之外；能通用的改进优先回馈上游，消除这份差异。
+- 前端合入请求列出改动触及的上游已有文件，`components/ui/` 单独列一组；其余文件数量明显增加时先说明理由。与最近一次合入的上游提交比较（先 `git fetch upstream`），合并上游后数字依然只反映 Silan 自己的改动：
 
   ```sh
   git diff --name-only --diff-filter=M "$(git merge-base HEAD upstream/main)" HEAD -- apps packages
   ```
 
-- 合并上游后，用真实组件截图对比主要界面，确认 Alice 外观没有被上游改动带偏。
+- 合并上游后，用真实组件截图对比主要界面，确认 Silan 外观没有被上游改动带偏。
 
 ## Terminus Notes 上游快照同步规范
 
 - `vendor/notes-upstream-2026-11-17/` 及后续 `vendor/notes-upstream*` 仅保存原版纯净快照，不在其中直接做业务魔改；既有快照的导入清理范围见 [讨论主线](direction.md#103-levagentzip-项目内容盘点与衔接要点)。
-- 接入 Alice 时，在计划新增的 `packages/notes` 本地副本保持 `src/core/*`、`src/model/*`、`src/features/*`、`src/components/*`、`src/hooks/*` 结构 1:1 对应，逐组迁入。替换 `src/platform/*` 为 Alice 适配层，同时处理根 `schema.ts` 常量/类型、`folds.ts` 集合直连及窗口命令耦合；实际边界见 [Roadmap 源码纠偏](roadmap.md#2-源码核查后的必要纠偏)。Alice 的业务接入在快照之外进行。
+- 接入 Silan 时，在计划新增的 `packages/notes` 本地副本保持 `src/core/*`、`src/model/*`、`src/features/*`、`src/components/*`、`src/hooks/*` 结构 1:1 对应，逐组迁入。替换 `src/platform/*` 为 Silan 适配层，同时处理根 `schema.ts` 常量/类型、`folds.ts` 集合直连及窗口命令耦合；实际边界见 [Roadmap 源码纠偏](roadmap.md#2-源码核查后的必要纠偏)。Silan 的业务接入在快照之外进行。
 - 后续更新按三步吸收：
   1. 更新 vendor 快照，对比新旧快照差异，保留旧版作为合并基准。
   2. 以旧快照、本地接入版本、新快照三方合并 `src/{core,features,model}`，同步检查 `src/{components,hooks}` 的关联变化。
@@ -110,7 +110,7 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 
 ## S0 本地工程基线（2026-11-17）
 
-本轮完成 [Roadmap S0.1–S0.3](roadmap.md#6-s0环境与工程事实本轮) 的环境与文档范围。此前 Node `v24.22.1` 的验证已由下面的 Node `v26.13.1` 实测取代。**本机工程工具链已就绪；Alice 业务尚未实现，也未启动开发服务。**
+本轮完成 [Roadmap S0.1–S0.3](roadmap.md#6-s0环境与工程事实本轮) 的环境与文档范围。此前 Node `v24.22.1` 的验证已由下面的 Node `v26.13.1` 实测取代。**本机工程工具链已就绪；Silan 业务尚未实现，也未启动开发服务。**
 
 ### 工具链安装与激活
 
@@ -119,8 +119,8 @@ GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是�
 
 ```bash
 # 从官方地址下载后先检查安装脚本，再执行；固定与仓库相同的版本。
-curl -fsSL https://vite.plus/install.sh -o /tmp/alice-vp-install.sh
-VP_VERSION=1.4.0 VP_NODE_MANAGER=yes bash /tmp/alice-vp-install.sh
+curl -fsSL https://vite.plus/install.sh -o /tmp/silan-vp-install.sh
+VP_VERSION=1.4.0 VP_NODE_MANAGER=yes bash /tmp/silan-vp-install.sh
 . "$HOME/.config/vite-plus/env"
 vp env install node@26.13.1 pnpm@12.14.0
 vp env on pnpm
@@ -146,10 +146,10 @@ vp env doctor
 | 构建工具                  | GCC/G++ `15.2.0`、make、Python 3、pkg-config `2.5.1` 已具备；支持后续原生包构建                                                                                                                                                               |
 | bubblewrap                | `bwrap 0.11.1` 已存在；实际执行只读 bind、user/PID namespace、proc/dev 的 `/bin/true` 探针，退出 0                                                                                                                                            |
 | Git / SSH / forge 辅助    | git、ssh、ssh-keygen、curl、jq、gh 可调用；不改宿主凭据/Provider 配置                                                                                                                                                                         |
-| PTY                       | Node 26 下实际 `node-pty` 启动 `/bin/sh` 输出 `alice-pty-ok` 并退出 0，无 ABI 装载错误                                                                                                                                                        |
+| PTY                       | Node 26 下实际 `node-pty` 启动 `/bin/sh` 输出 `silan-pty-ok` 并退出 0，无 ABI 装载错误                                                                                                                                                        |
 | 浏览器                    | 用已锁定的 playwright-core `1.64.1` 安装 Chromium、headless shell `1248`、FFmpeg `1013` 和系统库；真实启动 Chromium `156.0.8078.4`，写入中文按钮、读取 DOM 并正常关闭                                                                         |
 
-SQLite 补充探针（Node `v26.13.1`，`node -e`，仅 `:memory:`）：`PRAGMA compile_options` 含 `ENABLE_FTS5`，未列 `DQS=0`；默认连接执行 `SELECT "alice_probe"` 报 `no such column`，确认连接行为而非编译标记。原文 `Alice 的记忆支持中文与 English 检索` 经 `Intl.Segmenter` 的 `isWordLike` 过滤、空格拼接得到 `Alice 的 记忆 支持 中文 与 English 检索`；原文的 `unicode61` / `trigram` 对 `记忆`、`中文`、`English` 命中数均为 `0/0/1`，预分词影子列的同三项查询均为 `1`（单行库 `bm25 = -0.000001`）。另验对抗输入：`Intl.Segmenter` 会将 `v2.10`、`123.45` 等保留为带点词元，裸传入 `MATCH` 会报错，`alpha OR beta` 会改变布尔语义，纯标点 `!!!` 分词为空会报错，且全表 `bm25()` 的 IDF 会受同表其他作用域行影响；因此 S1 检索契约要求将非空词元转义为双引号字面量、空词元短路，并在已按作用域与 `active` 过滤的候选集内计算相关性分数。这不是任意子串检索，也不表示 Alice 索引已实现。
+SQLite 补充探针（Node `v26.13.1`，`node -e`，仅 `:memory:`）：`PRAGMA compile_options` 含 `ENABLE_FTS5`，未列 `DQS=0`；默认连接执行 `SELECT "silan_probe"` 报 `no such column`，确认连接行为而非编译标记。原文 `Silan 的记忆支持中文与 English 检索` 经 `Intl.Segmenter` 的 `isWordLike` 过滤、空格拼接得到 `Silan 的 记忆 支持 中文 与 English 检索`；原文的 `unicode61` / `trigram` 对 `记忆`、`中文`、`English` 命中数均为 `0/0/1`，预分词影子列的同三项查询均为 `1`（单行库 `bm25 = -0.000001`）。另验对抗输入：`Intl.Segmenter` 会将 `v2.10`、`123.45` 等保留为带点词元，裸传入 `MATCH` 会报错，`alpha OR beta` 会改变布尔语义，纯标点 `!!!` 分词为空会报错，且全表 `bm25()` 的 IDF 会受同表其他作用域行影响；因此 S1 检索契约要求将非空词元转义为双引号字面量、空词元短路，并在已按作用域与 `active` 过滤的候选集内计算相关性分数。这不是任意子串检索，也不表示 Silan 索引已实现。
 
 浏览器安装命令（从 `apps/server` 执行，`--no-remove` 保留其他现有浏览器）：
 
@@ -171,7 +171,7 @@ S1 的真实模型端点/凭据、S3 的特定 Provider CLI、S4 的独立 Bot/�
 | `pdfjs-dist 6.5.438`                                                    | Web 已锁 `6.4.299`；S2.2c 核对 API/worker 同版本、懒加载与浏览器构建，再决定是否合并升级                                          |
 | React / React DOM `19.2.8`、types `19.2.x`                              | 主仓 catalog 使用 React `19.3.0` 与 types `~19.3.0`；迁入副本沿用 catalog，避免第二份 React                                       |
 | Vite `8.3.4`、plugin-react `6.0.5`、Vitest `4.1.10`、TypeScript `7.0.2` | 复用主仓 vite-plus `1.4.0`、内置 Vite `8.3.5` / Vitest `5.0.5` 和 effect-tsgo；不复制独立构建/测试工具链。适配既有 Notes 测试配置 |
-| `terminus dev`、平台字体/身份/存储、cards/web-access                    | 当前环境不提供这些托管能力；S2 替换为 Alice 平台接口，未接通入口不展示；没有原字体文件可直接复制                                  |
+| `terminus dev`、平台字体/身份/存储、cards/web-access                    | 当前环境不提供这些托管能力；S2 替换为 Silan 平台接口，未接通入口不展示；没有原字体文件可直接复制                                  |
 
 原版 Notes 因缺生成 SDK/平台并未证明独立 typecheck/build 成功；这不阻挡本轮 T3 基线，也不能被掩盖为 Notes 已可运行。S2 的独立复用、Markdown 往返、CSS/字体与 dialog/layer 兼容均是明确验收项。
 
@@ -202,8 +202,8 @@ git diff --check
 | 运行依赖探针       | node:sqlite、PTY、bwrap、Chromium 均实际运行成功，非仅检查 executable 存在                                           |
 | 最终文档变更检查   | `vp run check:changed` 与 `git diff --check` 均通过；仅文档变更不会触发代码 lint/knip/test，五包检查与构建已单独完成 |
 
-除首次基准记录（`/tmp/alice-s0-node26-*.log`）外，另在独立临时 worktree 对提交快照执行了全量无缓存复验（`/tmp/alice-s0-verify-*.log`：frozen install 31.34s、五核心包 `--no-cache` typecheck 28.70s、Web build 22.20s、Server `--no-cache` build 25.84s、`Sqlite.test.ts` 6/6 27.94s、四项原生探针 0.98s 全部退出 0），并在文档修订时单独执行 `check:changed` 格式化与空白检查。
+除首次基准记录（`/tmp/silan-s0-node26-*.log`）外，另在独立临时 worktree 对提交快照执行了全量无缓存复验（`/tmp/silan-s0-verify-*.log`：frozen install 31.34s、五核心包 `--no-cache` typecheck 28.70s、Web build 22.20s、Server `--no-cache` build 25.84s、`Sqlite.test.ts` 6/6 27.94s、四项原生探针 0.98s 全部退出 0），并在文档修订时单独执行 `check:changed` 格式化与空白检查。
 
 pnpm 另报告一个依赖自带的 `e2e` agent skill 等待 approval；本轮没有批准或接入该 skill，不影响安装和指定验证。未为消除此提示扩大 agent 权限。
 
-本次只改四份 Alice 文档，未改客户端行为、协议、Provider 或业务代码；未运行全仓测试，未启动开发服务或执行真实模型调用。没有访问、修改或清理 `/home/ubuntu/.t3/userdata`，没有终止宿主进程。构建产物留在 gitignored 目录；命令日志位于仓库外 `/tmp/alice-s0-*.log`，它们是本机证据而非随 Git 分发的永久文件。
+本次只改四份 Silan 文档，未改客户端行为、协议、Provider 或业务代码；未运行全仓测试，未启动开发服务或执行真实模型调用。没有访问、修改或清理 `/home/ubuntu/.t3/userdata`，没有终止宿主进程。构建产物留在 gitignored 目录；命令日志位于仓库外 `/tmp/silan-s0-*.log`，它们是本机证据而非随 Git 分发的永久文件。

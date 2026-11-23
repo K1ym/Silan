@@ -36,7 +36,7 @@ interface HistoryChange {
 }
 
 interface HistoryStep {
-  actor: "client" | "alice";
+  actor: "client" | "silan";
   changes: HistoryChange[];
   before: HistoryCursor | null;
   /** Unknown until the next thing the person does says where they went. */
@@ -243,7 +243,7 @@ export class WorkspaceHistory {
     return Boolean(this.open) || this.undoStack.length > 0;
   }
 
-  undoActor(): "client" | "alice" | undefined {
+  undoActor(): "client" | "silan" | undefined {
     return (this.open ?? this.undoStack.at(-1))?.actor;
   }
 
@@ -270,7 +270,7 @@ export class WorkspaceHistory {
     before: WorkspaceState,
     after: WorkspaceState,
     mutations: readonly WorkspaceMutation[],
-    actor: "client" | "alice" = "client",
+    actor: "client" | "silan" = "client",
   ): void {
     const paths = mutations.map((mutation) => mutation.path).filter(isHistoryPath);
     if (!paths.length) return;

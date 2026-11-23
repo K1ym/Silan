@@ -405,8 +405,8 @@ export function buildKeybindingCommandOptions(
 }
 
 const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
-  "alice.open": msg("Open Alice"),
-  "alice.new": msg("New Alice conversation"),
+  "silan.open": msg("Open Silan"),
+  "silan.new": msg("New Silan conversation"),
   "workspace.focusNext": msg("Focus Next Workspace Area"),
   "workspace.focusPrevious": msg("Focus Previous Workspace Area"),
   "composer.sendAlternate": msg("Composer: Opposite Queue or Steer Action"),

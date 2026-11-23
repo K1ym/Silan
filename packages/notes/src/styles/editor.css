@@ -1,15 +1,15 @@
-[data-alice-notes-surface][data-notes-editor-viewport] {
+[data-silan-notes-surface][data-notes-editor-viewport] {
   position: relative;
   container: page / inline-size;
   scroll-padding-top: 8px;
 }
-.notes-editor-scope:has(> [data-alice-notes-surface]) {
+.notes-editor-scope:has(> [data-silan-notes-surface]) {
   display: flex;
   flex: 1;
   min-height: 0;
   flex-direction: column;
 }
-:where([data-alice-notes-surface], [data-alice-notes-portal]) {
+:where([data-silan-notes-surface], [data-silan-notes-portal]) {
   --column: 700px;
   --gutter: 28px;
   --terminus-font-body: var(--notes-font-sans);
@@ -110,7 +110,7 @@
     margin: 0 calc(-1 * var(--gutter-end)) 0 calc(-1 * var(--gutter-start));
     background-position: center;
     background-size: cover;
-    animation: alice-notes-cover-in var(--t-slow) var(--e-out);
+    animation: silan-notes-cover-in var(--t-slow) var(--e-out);
   }
   .doc__cover--image {
     overflow: hidden;
@@ -394,7 +394,7 @@
     opacity: 0.2;
   }
   .remote-caret.is-called .remote-caret__name {
-    animation: alice-notes-caret-called 1.4s var(--e-out);
+    animation: silan-notes-caret-called 1.4s var(--e-out);
   }
   .block {
     position: relative;
@@ -451,7 +451,7 @@
     pointer-events: none;
   }
   .block.is-flash > :is(.block__content, .mount, .db-frame) {
-    animation: alice-notes-block-flash 1.8s var(--e-out) forwards;
+    animation: silan-notes-block-flash 1.8s var(--e-out) forwards;
   }
   @media (prefers-reduced-motion: reduce) {
     .block.is-flash > :is(.block__content, .mount, .db-frame) {
@@ -1060,7 +1060,7 @@
 
   .page-frame.is-flash {
     border-radius: var(--r-xs);
-    animation: alice-notes-block-flash 1.8s var(--e-out) forwards;
+    animation: silan-notes-block-flash 1.8s var(--e-out) forwards;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -1212,7 +1212,7 @@
     --edge: calc(0.34em + 3px);
     background: linear-gradient(var(--ink), var(--ink)) no-repeat;
     background-size: 1.5px 1.3em;
-    animation: alice-notes-code-caret 1.06s step-end infinite;
+    animation: silan-notes-code-caret 1.06s step-end infinite;
   }
 
   .block__editable code.is-before::before {
@@ -1368,7 +1368,7 @@
   }
 
   .checkbox.is-checked svg {
-    animation: alice-notes-check-in 160ms var(--e-pop);
+    animation: silan-notes-check-in 160ms var(--e-pop);
   }
 
   .block--todo.is-done .block__editable {
@@ -2669,7 +2669,7 @@
     border: 1.5px solid currentColor;
     border-right-color: transparent;
     border-radius: 50%;
-    animation: alice-notes-spin 0.8s linear infinite;
+    animation: silan-notes-spin 0.8s linear infinite;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -6537,7 +6537,7 @@
   }
 }
 
-@keyframes alice-notes-cover-in {
+@keyframes silan-notes-cover-in {
   from {
     opacity: 0;
   }
@@ -6546,7 +6546,7 @@
   }
 }
 
-@keyframes alice-notes-caret-called {
+@keyframes silan-notes-caret-called {
   0%,
   40% {
     transform: scale(1.25);
@@ -6557,7 +6557,7 @@
   }
 }
 
-@keyframes alice-notes-block-flash {
+@keyframes silan-notes-block-flash {
   0%,
   35% {
     background: var(--block-flash);
@@ -6567,13 +6567,13 @@
   }
 }
 
-@keyframes alice-notes-code-caret {
+@keyframes silan-notes-code-caret {
   50% {
     background-size: 0 0;
   }
 }
 
-@keyframes alice-notes-check-in {
+@keyframes silan-notes-check-in {
   from {
     transform: scale(0.4);
     opacity: 0;
@@ -6584,13 +6584,13 @@
   }
 }
 
-@keyframes alice-notes-spin {
+@keyframes silan-notes-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-@keyframes alice-notes-table-fade {
+@keyframes silan-notes-table-fade {
   from {
     --table-fade: 48px;
   }
@@ -6599,7 +6599,7 @@
   }
 }
 
-@keyframes alice-notes-name-edge {
+@keyframes silan-notes-name-edge {
   to {
     --name-edge: var(--hairline-strong);
   }

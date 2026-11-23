@@ -73,7 +73,7 @@ export interface SettingsSearchItem {
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
-  readonly aliceModelSettingsOnly?: boolean;
+  readonly silanModelSettingsOnly?: boolean;
   readonly secondary?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
 }
@@ -91,7 +91,7 @@ export interface SettingsSearchAvailability {
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
-  readonly hasAliceModelSettingsEnvironment?: boolean;
+  readonly hasSilanModelSettingsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
 }
 
@@ -1063,14 +1063,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     textGeneratorsOnly: true,
   },
   {
-    id: "alice-model",
-    title: msg("Alice model"),
+    id: "silan-model",
+    title: msg("Silan model"),
     to: "/settings/providers",
     searchTerms: [
-      "alice protocol openai responses chat completions model api key context window reasoning",
+      "silan protocol openai responses chat completions model api key context window reasoning",
     ],
     providerSettingsOnly: true,
-    aliceModelSettingsOnly: true,
+    silanModelSettingsOnly: true,
   },
   {
     id: "provider-health-check-interval",
@@ -1632,7 +1632,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
-      (!item.aliceModelSettingsOnly || availability.hasAliceModelSettingsEnvironment === true),
+      (!item.silanModelSettingsOnly || availability.hasSilanModelSettingsEnvironment === true),
   );
 }
 

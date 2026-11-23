@@ -55,13 +55,13 @@ import {
   ProviderDriverKind,
 } from "./providerInstance.ts";
 import {
-  ALICE_DELEGATION_MAX_ASK_RULES,
-  ALICE_DELEGATION_MAX_CONCURRENT,
-  ALICE_DELEGATION_MAX_EXECUTORS,
-  ALICE_WORK_MAX_BUDGET,
-  ALICE_WORK_MAX_MINUTES,
-  AliceDelegationAskRule,
-} from "./alice/delegation.ts";
+  SILAN_DELEGATION_MAX_ASK_RULES,
+  SILAN_DELEGATION_MAX_CONCURRENT,
+  SILAN_DELEGATION_MAX_EXECUTORS,
+  SILAN_WORK_MAX_BUDGET,
+  SILAN_WORK_MAX_MINUTES,
+  SilanDelegationAskRule,
+} from "./silan/delegation.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
@@ -986,10 +986,10 @@ export const TextGeneratorConfig = Schema.Struct({
 });
 export type TextGeneratorConfig = typeof TextGeneratorConfig.Type;
 
-export const AliceModelProtocol = Schema.Literals(["chatCompletions", "responses"]);
-export type AliceModelProtocol = typeof AliceModelProtocol.Type;
+export const SilanModelProtocol = Schema.Literals(["chatCompletions", "responses"]);
+export type SilanModelProtocol = typeof SilanModelProtocol.Type;
 
-export const AliceReasoningEffort = Schema.Literals([
+export const SilanReasoningEffort = Schema.Literals([
   "none",
   "minimal",
   "low",
@@ -997,129 +997,129 @@ export const AliceReasoningEffort = Schema.Literals([
   "high",
   "xhigh",
 ]);
-export type AliceReasoningEffort = typeof AliceReasoningEffort.Type;
+export type SilanReasoningEffort = typeof SilanReasoningEffort.Type;
 
-export const ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS = 30;
-export const ALICE_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS = 180;
-export const ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS = 900;
+export const SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS = 30;
+export const SILAN_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS = 180;
+export const SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS = 900;
 
-const ALICE_RUN_WALL_CLOCK_MIN_MS = 5 * 60_000;
-const ALICE_RUN_WALL_CLOCK_MAX_MS = 20 * 60_000;
-const ALICE_RUN_FINAL_REPLY_RESERVE_MS = 15_000;
+const SILAN_RUN_WALL_CLOCK_MIN_MS = 5 * 60_000;
+const SILAN_RUN_WALL_CLOCK_MAX_MS = 20 * 60_000;
+const SILAN_RUN_FINAL_REPLY_RESERVE_MS = 15_000;
 
 /**
- * The wall-clock budget one Alice run executes under:
+ * The wall-clock budget one Silan run executes under:
  * min(20 minutes, max(5 minutes, 2 x first-output timeout + reply reserve)).
  */
-export function aliceRunWallClockBudgetMs(
-  firstOutputTimeoutSeconds: number = ALICE_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS,
+export function silanRunWallClockBudgetMs(
+  firstOutputTimeoutSeconds: number = SILAN_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS,
 ): number {
   return Math.min(
-    ALICE_RUN_WALL_CLOCK_MAX_MS,
+    SILAN_RUN_WALL_CLOCK_MAX_MS,
     Math.max(
-      ALICE_RUN_WALL_CLOCK_MIN_MS,
-      2 * firstOutputTimeoutSeconds * 1_000 + ALICE_RUN_FINAL_REPLY_RESERVE_MS,
+      SILAN_RUN_WALL_CLOCK_MIN_MS,
+      2 * firstOutputTimeoutSeconds * 1_000 + SILAN_RUN_FINAL_REPLY_RESERVE_MS,
     ),
   );
 }
 
-const AliceModelFields = {
-  protocol: AliceModelProtocol,
+const SilanModelFields = {
+  protocol: SilanModelProtocol,
   baseUrl: ModelApiBaseUrl,
   model: TrimmedNonEmptyString,
   contextWindowTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(4))),
   maxOutputTokens: Schema.optionalKey(PositiveInt),
-  reasoningEffort: Schema.optionalKey(AliceReasoningEffort),
+  reasoningEffort: Schema.optionalKey(SilanReasoningEffort),
   firstOutputTimeoutSeconds: Schema.optionalKey(
     Schema.Int.check(
       Schema.isBetween({
-        minimum: ALICE_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
-        maximum: ALICE_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
+        minimum: SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
+        maximum: SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
       }),
     ),
   ),
 };
-export const AliceModelSettings = Schema.Struct({
-  ...AliceModelFields,
+export const SilanModelSettings = Schema.Struct({
+  ...SilanModelFields,
   apiKey: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
 });
-export const AliceModelSettingsWrite = Schema.Struct({
-  ...AliceModelFields,
+export const SilanModelSettingsWrite = Schema.Struct({
+  ...SilanModelFields,
   apiKey: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
 });
-export type AliceModelSettingsWrite = typeof AliceModelSettingsWrite.Type;
+export type SilanModelSettingsWrite = typeof SilanModelSettingsWrite.Type;
 
-export const ALICE_DELEGATION_MAX_ATTEMPTS_MIN = 1;
-export const ALICE_DELEGATION_MAX_ATTEMPTS_DEFAULT = 3;
-export const ALICE_DELEGATION_MAX_ATTEMPTS_MAX = ALICE_WORK_MAX_BUDGET;
-export const ALICE_DELEGATION_MAX_MINUTES_MIN = 1;
-export const ALICE_DELEGATION_MAX_MINUTES_DEFAULT = 60;
-export const ALICE_DELEGATION_MAX_MINUTES_MAX = ALICE_WORK_MAX_MINUTES;
-export const ALICE_DELEGATION_MAX_CONCURRENT_MIN = 1;
-export const ALICE_DELEGATION_MAX_CONCURRENT_DEFAULT = 2;
-export const ALICE_DELEGATION_MAX_CONCURRENT_MAX = ALICE_DELEGATION_MAX_CONCURRENT;
+export const SILAN_DELEGATION_MAX_ATTEMPTS_MIN = 1;
+export const SILAN_DELEGATION_MAX_ATTEMPTS_DEFAULT = 3;
+export const SILAN_DELEGATION_MAX_ATTEMPTS_MAX = SILAN_WORK_MAX_BUDGET;
+export const SILAN_DELEGATION_MAX_MINUTES_MIN = 1;
+export const SILAN_DELEGATION_MAX_MINUTES_DEFAULT = 60;
+export const SILAN_DELEGATION_MAX_MINUTES_MAX = SILAN_WORK_MAX_MINUTES;
+export const SILAN_DELEGATION_MAX_CONCURRENT_MIN = 1;
+export const SILAN_DELEGATION_MAX_CONCURRENT_DEFAULT = 2;
+export const SILAN_DELEGATION_MAX_CONCURRENT_MAX = SILAN_DELEGATION_MAX_CONCURRENT;
 
 const delegationAttempts = Schema.Int.check(
   Schema.isBetween({
-    minimum: ALICE_DELEGATION_MAX_ATTEMPTS_MIN,
-    maximum: ALICE_DELEGATION_MAX_ATTEMPTS_MAX,
+    minimum: SILAN_DELEGATION_MAX_ATTEMPTS_MIN,
+    maximum: SILAN_DELEGATION_MAX_ATTEMPTS_MAX,
   }),
 );
 const delegationMinutes = Schema.Int.check(
   Schema.isBetween({
-    minimum: ALICE_DELEGATION_MAX_MINUTES_MIN,
-    maximum: ALICE_DELEGATION_MAX_MINUTES_MAX,
+    minimum: SILAN_DELEGATION_MAX_MINUTES_MIN,
+    maximum: SILAN_DELEGATION_MAX_MINUTES_MAX,
   }),
 );
 const delegationConcurrent = Schema.Int.check(
   Schema.isBetween({
-    minimum: ALICE_DELEGATION_MAX_CONCURRENT_MIN,
-    maximum: ALICE_DELEGATION_MAX_CONCURRENT_MAX,
+    minimum: SILAN_DELEGATION_MAX_CONCURRENT_MIN,
+    maximum: SILAN_DELEGATION_MAX_CONCURRENT_MAX,
   }),
 );
 const delegationExecutors = Schema.Array(ProviderInstanceId).check(
-  Schema.isMaxLength(ALICE_DELEGATION_MAX_EXECUTORS),
+  Schema.isMaxLength(SILAN_DELEGATION_MAX_EXECUTORS),
 );
-const delegationAskRules = Schema.Array(AliceDelegationAskRule).check(
-  Schema.isMaxLength(ALICE_DELEGATION_MAX_ASK_RULES),
+const delegationAskRules = Schema.Array(SilanDelegationAskRule).check(
+  Schema.isMaxLength(SILAN_DELEGATION_MAX_ASK_RULES),
 );
 
 /**
- * The user's standing delegation scope for Alice Work. `approval: "user"`
- * keeps every proposal pending; `"alice"` lets Alice approve Work inside this
+ * The user's standing delegation scope for Silan Work. `approval: "user"`
+ * keeps every proposal pending; `"silan"` lets Silan approve Work inside this
  * scope. Unset `executors` means every enabled instance; `askBefore` rules
  * force a proposal to wait for the user.
  */
-export const AliceDelegationSettings = Schema.Struct({
-  approval: Schema.Literals(["alice", "user"]).pipe(
-    Schema.withDecodingDefault(Effect.succeed("alice" as const)),
+export const SilanDelegationSettings = Schema.Struct({
+  approval: Schema.Literals(["silan", "user"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("silan" as const)),
   ),
   executors: Schema.optionalKey(delegationExecutors),
   askBefore: delegationAskRules.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   maxAttempts: delegationAttempts.pipe(
-    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_MAX_ATTEMPTS_DEFAULT)),
+    Schema.withDecodingDefault(Effect.succeed(SILAN_DELEGATION_MAX_ATTEMPTS_DEFAULT)),
   ),
   maxMinutes: delegationMinutes.pipe(
-    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_MAX_MINUTES_DEFAULT)),
+    Schema.withDecodingDefault(Effect.succeed(SILAN_DELEGATION_MAX_MINUTES_DEFAULT)),
   ),
   maxConcurrent: delegationConcurrent.pipe(
-    Schema.withDecodingDefault(Effect.succeed(ALICE_DELEGATION_MAX_CONCURRENT_DEFAULT)),
+    Schema.withDecodingDefault(Effect.succeed(SILAN_DELEGATION_MAX_CONCURRENT_DEFAULT)),
   ),
 });
-export type AliceDelegationSettings = typeof AliceDelegationSettings.Type;
-export const DEFAULT_ALICE_DELEGATION_SETTINGS: AliceDelegationSettings = Schema.decodeSync(
-  AliceDelegationSettings,
+export type SilanDelegationSettings = typeof SilanDelegationSettings.Type;
+export const DEFAULT_SILAN_DELEGATION_SETTINGS: SilanDelegationSettings = Schema.decodeSync(
+  SilanDelegationSettings,
 )({});
 
-export const AliceDelegationSettingsWrite = Schema.Struct({
-  approval: Schema.optionalKey(Schema.Literals(["alice", "user"])),
+export const SilanDelegationSettingsWrite = Schema.Struct({
+  approval: Schema.optionalKey(Schema.Literals(["silan", "user"])),
   executors: Schema.optionalKey(Schema.NullOr(delegationExecutors)),
   askBefore: Schema.optionalKey(delegationAskRules),
   maxAttempts: Schema.optionalKey(delegationAttempts),
   maxMinutes: Schema.optionalKey(delegationMinutes),
   maxConcurrent: Schema.optionalKey(delegationConcurrent),
 });
-export type AliceDelegationSettingsWrite = typeof AliceDelegationSettingsWrite.Type;
+export type SilanDelegationSettingsWrite = typeof SilanDelegationSettingsWrite.Type;
 
 export const TextGeneratorModel = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -1732,11 +1732,11 @@ export const ServerSettings = Schema.Struct({
   textGenerators: Schema.Record(ProviderInstanceId, TextGeneratorConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
-  aliceModel: Schema.NullOr(AliceModelSettings).pipe(
+  silanModel: Schema.NullOr(SilanModelSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  aliceDelegation: AliceDelegationSettings.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_ALICE_DELEGATION_SETTINGS)),
+  silanDelegation: SilanDelegationSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SILAN_DELEGATION_SETTINGS)),
   ),
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -2130,8 +2130,8 @@ export const ServerSettingsPatch = Schema.Struct({
   textGenerators: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, Schema.NullOr(TextGeneratorConfig)),
   ),
-  aliceModel: Schema.optionalKey(Schema.NullOr(AliceModelSettingsWrite)),
-  aliceDelegation: Schema.optionalKey(AliceDelegationSettingsWrite),
+  silanModel: Schema.optionalKey(Schema.NullOr(SilanModelSettingsWrite)),
+  silanDelegation: Schema.optionalKey(SilanDelegationSettingsWrite),
   secretProviders: Schema.optionalKey(
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
   ),
@@ -2155,7 +2155,7 @@ export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
     "defaultThemeSetAt",
     "defaultAppearance",
     "defaultAppearanceSetAt",
-    "aliceModel",
+    "silanModel",
   ]),
 );
 

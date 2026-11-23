@@ -53,7 +53,7 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
-import { AliceNotesToolkit } from "../../apps/server/src/mcp/toolkits/aliceNotes/tools.ts";
+import { SilanNotesToolkit } from "../../apps/server/src/mcp/toolkits/silanNotes/tools.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
@@ -463,7 +463,7 @@ export const normalizeToolInput = (name: string, input: unknown) => {
 // McpHttpServer advertises each tool's JSON schema, and Claude Code passes the MCP name,
 // description, and schema through unchanged.
 const t3SourceTools: ReadonlyArray<Tool.Any> = [
-  AliceNotesToolkit,
+  SilanNotesToolkit,
   OrchestratorToolkit,
   ThreadToolkit,
   AttachmentToolkit,
@@ -542,7 +542,7 @@ const visibleT3Tools = (options: {
   readonly ownerNotes?: boolean;
 }) =>
   t3Tools.filter((tool) => {
-    const notesTool = Object.hasOwn(AliceNotesToolkit.tools, normalizeToolName(tool.name));
+    const notesTool = Object.hasOwn(SilanNotesToolkit.tools, normalizeToolName(tool.name));
     if (options.ownerNotes === true) return notesTool;
     return (
       !notesTool &&

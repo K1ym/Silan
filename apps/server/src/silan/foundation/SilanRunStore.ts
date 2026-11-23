@@ -1,0 +1,1017 @@
+import type { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
+import {
+  SilanMatterId,
+  SilanRevision,
+  SilanRunId,
+  SilanMessageId,
+  type SilanConversationId,
+  type SilanConversationMessage,
+  type SilanScopeId,
+} from "@t3tools/contracts/silan/domain";
+import {
+  SILAN_RETRYABLE_FAILURES,
+  SILAN_RETRY_SAFE_ACTIVITY_KINDS,
+  SilanRunActivity,
+  SilanRunEvent,
+  SilanMaterialInput,
+  SilanRunProjection,
+  SilanRunUsage,
+  type SilanMaterialReference,
+  type SilanRunBudget,
+  type SilanRunFailure,
+  type SilanRunRecovery,
+  type SilanRunStatus,
+  type SilanRunSummary,
+} from "@t3tools/contracts/silan/protocol";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+const REPLAY_LIMIT = 256;
+const MAX_STEERING_PER_RUN = 8;
+const eventJson = Schema.fromJsonString(SilanRunEvent);
+const decodeEvent = Schema.decodeUnknownSync(eventJson);
+const encodeEvent = Schema.encodeSync(eventJson);
+const offsetsJson = Schema.fromJsonString(Schema.Array(Schema.Int));
+const encodeOffsets = Schema.encodeSync(offsetsJson);
+const decodeOffsets = Schema.decodeSync(offsetsJson);
+const Material = Schema.Struct({
+  ...SilanMaterialInput.fields,
+  materialId: Schema.String,
+  digest: Schema.String,
+  revision: Schema.Literal(1),
+});
+const materialsJson = Schema.fromJsonString(Schema.Array(Material));
+const encodeMaterials = Schema.encodeSync(materialsJson);
+const decodeMaterials = Schema.decodeEffect(materialsJson);
+const decodeMaterialReferences = Schema.decodeOption(
+  Schema.fromJsonString(SilanRunProjection.fields.materials.schema),
+);
+const activityJson = Schema.fromJsonString(SilanRunProjection.fields.activity.schema);
+const encodeActivity = Schema.encodeSync(activityJson);
+// Persisted activity_json may carry one internal `usage` entry that never reaches clients:
+// it is folded into `SilanRunSummary.usage` when a run is read back.
+const UsageActivity = Schema.Struct({ kind: Schema.Literal("usage"), ...SilanRunUsage.fields });
+type UsageActivity = typeof UsageActivity.Type;
+// Internal `found` entries record which material ids a run's findConversations call
+// returned; like `usage` they never reach clients.
+const FoundActivity = Schema.Struct({
+  kind: Schema.Literal("found"),
+  materialIds: Schema.Array(Schema.String),
+});
+const storedActivityJson = Schema.fromJsonString(
+  Schema.Array(Schema.Union([...SilanRunActivity.members, UsageActivity, FoundActivity])),
+);
+const decodeStoredActivity = Schema.decodeSync(storedActivityJson);
+const encodeStoredActivity = Schema.encodeSync(storedActivityJson);
+const usageFromEntry = ({ kind: _kind, ...usage }: UsageActivity): SilanRunUsage => usage;
+const namesJson = Schema.fromJsonString(Schema.Array(Schema.String));
+const encodeNames = Schema.encodeSync(namesJson);
+const decodeNames = Schema.decodeSync(namesJson);
+const Anchor = Schema.Struct({
+  kind: Schema.Literals(["decision", "correction", "openQuestion"]),
+  text: Schema.String,
+  sources: Schema.Array(Schema.Struct({ messageId: SilanMessageId, revision: Schema.Number })),
+});
+const MatterAnchor = Schema.Struct({ matterId: SilanMatterId, revision: SilanRevision });
+export type SilanMatterAnchor = typeof MatterAnchor.Type;
+
+const anchorsJson = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(2),
+    anchors: Schema.Array(Anchor),
+    matters: Schema.optionalKey(Schema.Array(MatterAnchor).check(Schema.isMaxLength(4))),
+  }),
+);
+const encodeAnchors = Schema.encodeSync(anchorsJson);
+const decodeAnchors = Schema.decodeEffect(anchorsJson);
+
+export interface SilanRunScope {
+  readonly environmentId: EnvironmentId;
+  readonly ownerScope: SilanScopeId;
+  readonly conversationId: SilanConversationId;
+}
+
+export type SilanMaterial = typeof Material.Type;
+export type SilanAnchor = typeof Anchor.Type;
+
+export interface SilanRunOutcome {
+  readonly truncated?: boolean;
+  readonly budgetLimit?: SilanRunBudget;
+}
+
+interface RunRow
+  extends SilanRunScope, Omit<SilanRunProjection, "materialNames" | "truncated" | "budgetLimited"> {
+  readonly sessionId: AuthSessionId;
+  readonly epoch: number;
+  readonly materialNamesJson: string;
+  readonly activityJson: string;
+  readonly lease: string | null;
+  readonly truncated: number;
+  readonly budgetLimited: number;
+  readonly steeringRunId: SilanRunId | null;
+}
+
+export interface SilanContextTurn {
+  readonly messageId: SilanMessageId;
+  readonly revision: number;
+  readonly ordinal: number;
+  readonly input: string;
+  readonly text: string | null;
+  readonly interrupted?: boolean;
+  readonly truncated?: boolean;
+}
+
+export interface SilanCheckpoint {
+  readonly through: number;
+  readonly anchors: ReadonlyArray<SilanAnchor>;
+  readonly matters?: ReadonlyArray<SilanMatterAnchor>;
+}
+
+type RunChange =
+  | { readonly type: "runUpdated"; readonly run: SilanRunSummary }
+  | {
+      readonly type: "activityAppended";
+      readonly runId: SilanRunId;
+      readonly index: number;
+      readonly activity: SilanRunActivity;
+    }
+  // Progress events have no run row: `record` skips the silan_runs sequence
+  // update and only journals them for the conversation scope.
+  | Omit<Extract<SilanRunEvent, { type: "workProgress" }>, keyof SilanRunScope | "sequence">
+  | { readonly type: "textDelta"; readonly runId: SilanRunId; readonly text: string };
+
+const summaryFromRow = (row: RunRow): SilanRunSummary => {
+  const entries = decodeStoredActivity(row.activityJson);
+  const usage = entries.find((entry) => entry.kind === "usage");
+  const activity = entries.flatMap((entry) =>
+    entry.kind === "usage" || entry.kind === "found" ? [] : [entry],
+  );
+  const recovery = activity.find((entry) => entry.kind === "recovery");
+  return {
+    id: row.id,
+    inputMessageId: row.inputMessageId,
+    status: row.status,
+    failure: row.failure,
+    materialNames: decodeNames(row.materialNamesJson),
+    ...(row.truncated === 1 ? { truncated: true } : {}),
+    ...(row.budgetLimited === 1 ? { budgetLimited: true } : {}),
+    ...(row.steeringRunId && row.status === "queued" ? { steering: "pending" } : {}),
+    ...(row.steeringRunId && row.status === "completed" ? { steering: "consumed" } : {}),
+    ...(activity.length > 0 ? { activity } : {}),
+    ...(usage === undefined ? {} : { usage: usageFromEntry(usage) }),
+    ...(recovery ? { recovered: recovery.recovered } : {}),
+  };
+};
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
+  type Listener = { readonly queue: Queue.Queue<void>; durable: boolean };
+  const listeners = new Map<SilanConversationId, Set<Listener>>();
+  const subscribe = Effect.fn("SilanRunStore.subscribe")(function* (id: SilanConversationId) {
+    const queue = yield* Queue.sliding<void>(1);
+    const listener = { queue, durable: false };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const existing = listeners.get(id);
+        if (existing) existing.add(listener);
+        else listeners.set(id, new Set([listener]));
+      }),
+      () =>
+        Effect.sync(() => {
+          const existing = listeners.get(id);
+          existing?.delete(listener);
+          if (existing?.size === 0) listeners.delete(id);
+        }).pipe(Effect.andThen(Queue.shutdown(queue))),
+    );
+    return listener;
+  });
+
+  function notify(id: SilanConversationId, durable: boolean) {
+    for (const listener of listeners.get(id) ?? []) {
+      if (durable) listener.durable = true;
+      Queue.offerUnsafe(listener.queue, undefined);
+    }
+  }
+
+  const columns = sql`
+    r.run_id AS id, r.environment_id AS environmentId, r.owner_scope AS ownerScope,
+    r.conversation_id AS conversationId, r.input_message_id AS inputMessageId,
+    r.session_id AS sessionId, r.scope_context_epoch AS epoch,
+    r.material_names_json AS materialNamesJson, r.activity_json AS activityJson,
+    r.status, r.text, r.failure, r.sequence, r.lease, r.truncated, r.budget_limited AS budgetLimited,
+    r.steering_run_id AS steeringRunId
+  `;
+  const scoped = (scope: SilanRunScope) => sql`
+    environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+    AND conversation_id = ${scope.conversationId}
+  `;
+
+  const record = Effect.fn("SilanRunStore.record")(function* (
+    scope: SilanRunScope,
+    runId: SilanRunId | undefined,
+    change: RunChange,
+    offsets: readonly number[] = [],
+  ) {
+    const count = offsets.length + 1;
+    const terminal =
+      change.type === "runUpdated" &&
+      change.run.status !== "queued" &&
+      change.run.status !== "running" &&
+      change.run.steering !== "consumed";
+    const [position] = yield* sql<{ readonly sequence: number }>`
+      INSERT INTO silan_run_sequences (environment_id, owner_scope, conversation_id, sequence)
+      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${count})
+      ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET
+        sequence = sequence + ${count},
+        reserved_sequence = CASE WHEN ${Number(terminal)} AND NOT EXISTS (
+          SELECT 1 FROM silan_runs WHERE ${scoped(scope)} AND status = 'running'
+        ) THEN 0 ELSE reserved_sequence END
+      RETURNING sequence
+    `;
+    if (!position) return yield* Effect.die("Missing Silan run sequence");
+    const { sequence } = position;
+    const event = {
+      environmentId: scope.environmentId,
+      ownerScope: scope.ownerScope,
+      conversationId: scope.conversationId,
+      sequence,
+      ...change,
+    };
+    if (runId !== undefined) {
+      yield* sql`
+        UPDATE silan_runs SET sequence = ${sequence} WHERE run_id = ${runId}
+      `;
+    }
+    yield* sql`
+      INSERT INTO silan_run_events (environment_id, owner_scope, conversation_id, sequence, event_json, text_offsets)
+      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${sequence}, ${encodeEvent(event)},
+        ${offsets.length ? encodeOffsets(offsets) : null})
+    `;
+    yield* sql`DELETE FROM silan_run_events WHERE ${scoped(scope)} AND sequence <= ${sequence - REPLAY_LIMIT}`;
+  });
+
+  const recordWorkProgress = Effect.fn("SilanRunStore.recordWorkProgress")(function* (
+    scope: SilanRunScope,
+    change: Extract<RunChange, { type: "workProgress" }>,
+  ) {
+    yield* record(scope, undefined, change);
+  });
+
+  const active = Effect.fn("SilanRunStore.active")(function* (scope: SilanRunScope) {
+    const [row] = yield* sql`
+      SELECT 1 FROM silan_runs WHERE ${scoped(scope)} AND status IN ('queued', 'running')
+    `;
+    return row !== undefined;
+  });
+
+  const queueState = Effect.fn("SilanRunStore.queueState")(function* (scope: SilanRunScope) {
+    const [running] = yield* sql<{ readonly id: SilanRunId }>`
+      SELECT run_id AS id FROM silan_runs WHERE ${scoped(scope)} AND status = 'running'
+    `;
+    const [queue] = yield* sql<{ readonly count: number; readonly ahead: number }>`
+      SELECT count(*) AS count,
+        count(*) FILTER (WHERE steering_run_id IS NOT ${running?.id ?? null}) AS ahead
+      FROM silan_runs WHERE ${scoped(scope)} AND status = 'queued'
+    `;
+    if (!running || queue?.ahead) return { count: queue?.count ?? 0 };
+    const [steering] = yield* sql<{ readonly count: number }>`
+      SELECT count(*) AS count FROM silan_runs WHERE steering_run_id = ${running.id}
+    `;
+    return {
+      count: queue?.count ?? 0,
+      steeringRunId: (steering?.count ?? 0) < MAX_STEERING_PER_RUN ? running.id : undefined,
+    };
+  });
+
+  const insert = Effect.fn("SilanRunStore.insert")(function* (
+    message: SilanConversationMessage,
+    sessionId: AuthSessionId,
+    epoch: number,
+    materials: ReadonlyArray<SilanMaterial>,
+    steeringRunId?: SilanRunId,
+  ) {
+    const id = SilanRunId.make(yield* random.uuidV4());
+    const materialNames = materials.map(({ name }) => name);
+    yield* sql`
+      INSERT INTO silan_runs (
+        run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
+        scope_context_epoch, materials_json, material_names_json, status, created_at, steering_run_id
+      ) VALUES (
+        ${id}, ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
+        ${sessionId}, ${epoch}, ${encodeMaterials(materials)},
+        ${encodeNames(materialNames)}, 'queued', ${message.createdAt}, ${steeringRunId ?? null}
+      )
+    `;
+    yield* record(message, id, {
+      type: "runUpdated",
+      run: {
+        id,
+        inputMessageId: message.id,
+        status: "queued",
+        failure: null,
+        materialNames,
+        ...(steeringRunId ? { steering: "pending" } : {}),
+      },
+    });
+    return id;
+  });
+
+  const steering = Effect.fn("SilanRunStore.steering")(function* (
+    runId: SilanRunId,
+    status: "queued" | "completed",
+  ) {
+    return yield* sql<Pick<RunRow, "id" | "inputMessageId" | "sessionId">>`
+      SELECT run_id AS id, input_message_id AS inputMessageId, session_id AS sessionId
+      FROM silan_runs WHERE steering_run_id = ${runId} AND status = ${status}
+      ORDER BY rowid LIMIT ${MAX_STEERING_PER_RUN}
+    `;
+  });
+
+  const consumeSteering = Effect.fn("SilanRunStore.consumeSteering")(function* (
+    run: SilanRunScope & { readonly id: SilanRunId },
+    id: SilanRunId,
+  ) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE silan_runs SET status = 'completed'
+      WHERE run_id = ${id} AND steering_run_id = ${run.id} AND status = 'queued'
+      RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson, steering_run_id AS steeringRunId
+    `;
+    if (!row) return yield* Effect.die("Missing queued Silan steering message");
+    yield* record(run, id, { type: "runUpdated", run: summaryFromRow(row) });
+  });
+
+  const get = Effect.fn("SilanRunStore.get")(function* (id: SilanRunId) {
+    const [row] = yield* sql<RunRow>`
+      SELECT ${columns} FROM silan_runs r WHERE r.run_id = ${id}
+    `;
+    if (!row) return undefined;
+    const { materialNamesJson: _materialNamesJson, activityJson: _activityJson, ...fields } = row;
+    const recovery = decodeStoredActivity(row.activityJson).find(
+      (entry) => entry.kind === "recovery",
+    );
+    return {
+      ...fields,
+      truncated: row.truncated === 1,
+      budgetLimited: row.budgetLimited === 1,
+      ...(recovery ? { recovered: recovery.recovered } : {}),
+    };
+  });
+
+  const requeue = Effect.fn("SilanRunStore.requeue")(function* (
+    scope: SilanRunScope,
+    id: SilanRunId,
+    sessionId: AuthSessionId,
+    epoch: number,
+  ) {
+    const newRunId = SilanRunId.make(yield* random.uuidV4());
+    yield* sql`PRAGMA defer_foreign_keys = ON`;
+    const [row] = yield* sql<RunRow>`
+      UPDATE silan_runs SET run_id = ${newRunId}, status = 'queued', session_id = ${sessionId},
+        failure = NULL, scope_context_epoch = ${epoch}
+      WHERE ${scoped(scope)} AND run_id = ${id}
+        AND (
+          status = 'interrupted' OR (
+            status = 'failed' AND failure IN ${sql.in([...SILAN_RETRYABLE_FAILURES])}
+            AND NOT EXISTS (
+              SELECT 1 FROM json_each(activity_json)
+              WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...SILAN_RETRY_SAFE_ACTIVITY_KINDS, "usage", "found"])}
+            )
+          )
+        )
+      RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson
+    `;
+    if (!row) return undefined;
+    yield* sql`UPDATE silan_work SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
+    yield* sql`UPDATE silan_runs SET steering_run_id = ${newRunId} WHERE steering_run_id = ${id}`;
+    yield* record(scope, newRunId, { type: "runUpdated", run: summaryFromRow(row) });
+    return { runId: newRunId, inputMessageId: row.inputMessageId };
+  });
+
+  const start = Effect.fn("SilanRunStore.start")(function* (id: SilanRunId, lease: string) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE silan_runs AS r SET status = 'running', lease = ${lease}, steering_run_id = NULL
+      WHERE run_id = ${id} AND status = 'queued'
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson
+    `;
+    if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    return row !== undefined;
+  });
+
+  const append = Effect.fn("SilanRunStore.append")(function* (
+    id: SilanRunId,
+    lease: string,
+    text: string,
+    offsets?: readonly number[],
+  ) {
+    const [row] = yield* sql<SilanRunScope>`
+      UPDATE silan_runs SET text = text || ${text}
+      WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
+      RETURNING environment_id AS environmentId, owner_scope AS ownerScope, conversation_id AS conversationId
+    `;
+    if (row) yield* record(row, id, { type: "textDelta", runId: id, text }, offsets);
+    return row !== undefined;
+  });
+
+  function appendActivity(activity: SilanRunActivity) {
+    const encoded = encodeActivity([activity]);
+    const previous =
+      activity.kind === "plan" || activity.kind === "recovery"
+        ? sql`json_remove(activity_json, coalesce(
+          (SELECT '$[' || key || ']' FROM json_each(activity_json)
+            WHERE json_extract(value, '$.kind') = ${activity.kind}), '$[#]'
+        ))`
+        : sql`activity_json`;
+    return sql`json_insert(${previous}, '$[#]', json_extract(${encoded}, '$[0]'))`;
+  }
+
+  const recordActivity = Effect.fn("SilanRunStore.recordActivity")(function* (
+    id: SilanRunId,
+    lease: string,
+    activity: SilanRunActivity,
+  ) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE silan_runs SET activity_json = ${appendActivity(activity)}
+      WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson
+    `;
+    if (row) {
+      // The appended entry is always the last client-visible one; internal
+      // `usage`/`found` entries share the array but are never pushed or counted.
+      const index =
+        decodeStoredActivity(row.activityJson).filter(
+          (entry) => entry.kind !== "usage" && entry.kind !== "found",
+        ).length - 1;
+      yield* record(row, id, { type: "activityAppended", runId: id, index, activity });
+    }
+    return row !== undefined;
+  });
+
+  // Grant inspectMaterial the material ids this run's findConversations returned.
+  // The grant lives only on the fenced run's row, so later runs cannot reuse it.
+  const recordFoundMaterials = Effect.fn("SilanRunStore.recordFoundMaterials")(function* (
+    run: SilanRunScope & { readonly id: SilanRunId },
+    lease: string,
+    materialIds: ReadonlyArray<string>,
+  ) {
+    if (materialIds.length === 0) return false;
+    const encoded = encodeStoredActivity([
+      { kind: "found", materialIds: [...new Set(materialIds)] },
+    ]);
+    const [row] = yield* sql`
+      UPDATE silan_runs SET activity_json = json_insert(activity_json, '$[#]', json_extract(${encoded}, '$[0]'))
+      WHERE ${scoped(run)} AND run_id = ${run.id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id AS id
+    `;
+    return row !== undefined;
+  });
+
+  const recoveryForRun = Effect.fn("SilanRunStore.recoveryForRun")(function* (id: SilanRunId) {
+    const [recovered] = yield* sql<SilanRunRecovery>`
+      SELECT count(*) FILTER (WHERE recovered = 1 AND state = 'committed') AS committed,
+        count(*) FILTER (WHERE retried = 1) AS retried,
+        count(*) FILTER (WHERE state = 'unknown') AS unknown
+      FROM silan_action_journal WHERE run_id = ${id} AND (recovered = 1 OR retried = 1)
+      HAVING count(*) > 0
+    `;
+    return recovered;
+  });
+
+  const settle = Effect.fn("SilanRunStore.settle")(function* (
+    id: SilanRunId,
+    lease: string,
+    status: Exclude<SilanRunStatus, "queued" | "running">,
+    failure: SilanRunFailure | null,
+    outcome?: SilanRunOutcome,
+  ) {
+    const limit = outcome?.budgetLimit;
+    const activity = limit
+      ? sql`json_insert(activity_json, '$[#]', json_extract(${encodeActivity([{ kind: "budget", limit }])}, '$[0]'))`
+      : sql`activity_json`;
+    const [row] = yield* sql<RunRow>`
+      UPDATE silan_runs SET status = ${status}, failure = ${failure}, lease = NULL,
+        truncated = ${Number(outcome?.truncated === true)},
+        budget_limited = ${Number(limit !== undefined)}, activity_json = ${activity}
+      WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        truncated, budget_limited AS budgetLimited
+    `;
+    if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    return row !== undefined;
+  });
+
+  const mergeUsage = Effect.fn("SilanRunStore.mergeUsage")(function* (
+    id: SilanRunId,
+    usage: SilanRunUsage,
+  ) {
+    const [existing] = yield* sql<RunRow>`
+      SELECT ${columns} FROM silan_runs r WHERE r.run_id = ${id}
+    `;
+    if (!existing) return false;
+    const entries = decodeStoredActivity(existing.activityJson);
+    const index = entries.findIndex((entry) => entry.kind === "usage");
+    const base = index === -1 ? undefined : usageFromEntry(entries[index] as UsageActivity);
+    const merged: UsageActivity = {
+      kind: "usage",
+      modelCalls: (base?.modelCalls ?? 0) + usage.modelCalls,
+      inputTokens: (base?.inputTokens ?? 0) + usage.inputTokens,
+      outputTokens: (base?.outputTokens ?? 0) + usage.outputTokens,
+      ...((base?.cachedInputTokens ?? usage.cachedInputTokens) === undefined
+        ? {}
+        : {
+            cachedInputTokens: (base?.cachedInputTokens ?? 0) + (usage.cachedInputTokens ?? 0),
+          }),
+      ...((base?.reasoningTokens ?? usage.reasoningTokens) === undefined
+        ? {}
+        : {
+            reasoningTokens: (base?.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0),
+          }),
+      ...((base?.costUsd ?? usage.costUsd) === undefined
+        ? {}
+        : { costUsd: (base?.costUsd ?? 0) + (usage.costUsd ?? 0) }),
+      durationMs: (base?.durationMs ?? 0) + usage.durationMs,
+      ...(base?.firstTokenMs !== undefined
+        ? { firstTokenMs: base.firstTokenMs }
+        : usage.firstTokenMs === undefined
+          ? {}
+          : { firstTokenMs: usage.firstTokenMs }),
+      ...(base?.wallClockBudgetMs !== undefined
+        ? { wallClockBudgetMs: base.wallClockBudgetMs }
+        : usage.wallClockBudgetMs === undefined
+          ? {}
+          : { wallClockBudgetMs: usage.wallClockBudgetMs }),
+    };
+    const [row] = yield* sql<RunRow>`
+      UPDATE silan_runs SET activity_json = ${encodeStoredActivity(
+        index === -1
+          ? [...entries, merged]
+          : entries.map((entry, i) => (i === index ? merged : entry)),
+      )}
+      WHERE run_id = ${id}
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        steering_run_id AS steeringRunId, truncated, budget_limited AS budgetLimited
+    `;
+    if (!row) return false;
+    // A run already at rest gains no other event carrying this merge, so publish it now;
+    // in-flight merges ride the terminal runUpdated that settle emits.
+    if (row.status !== "queued" && row.status !== "running") {
+      yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    }
+    return true;
+  });
+
+  const isRunning = Effect.fn("SilanRunStore.isRunning")(function* (
+    run: SilanRunScope & {
+      readonly id: SilanRunId;
+      readonly sessionId: AuthSessionId;
+    },
+    lease: string,
+  ) {
+    const [row] = yield* sql`
+      SELECT 1 FROM silan_runs WHERE ${scoped(run)} AND run_id = ${run.id}
+        AND session_id = ${run.sessionId}
+        AND status = 'running' AND lease = ${lease}
+    `;
+    return row !== undefined;
+  });
+
+  const advanceContextEpoch = Effect.fn("SilanRunStore.advanceContextEpoch")(function* (
+    run: SilanRunScope & { readonly id: SilanRunId },
+    lease: string,
+    epoch: number,
+  ) {
+    const rows = yield* sql`
+      UPDATE silan_runs
+      SET scope_context_epoch = ${epoch}, context_text_offset = length(CAST(text AS BLOB))
+      WHERE ${scoped(run)} AND run_id = ${run.id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id
+    `;
+    return rows.length === 1;
+  });
+
+  const recordInterruptions = Effect.fn("SilanRunStore.recordInterruptions")(function* (
+    rows: ReadonlyArray<RunRow>,
+  ) {
+    for (const row of rows) {
+      yield* record(row, row.id, { type: "runUpdated", run: summaryFromRow(row) });
+    }
+  });
+
+  const stop = Effect.fn("SilanRunStore.stop")(function* (scope: SilanRunScope, id: SilanRunId) {
+    yield* sql`
+      UPDATE silan_action_journal SET state = 'unknown', recovered = 1
+      WHERE run_id = ${id} AND tool GLOB 'mcp_*' AND state = 'executing'
+        AND EXISTS (SELECT 1 FROM silan_runs WHERE ${scoped(scope)} AND run_id = ${id} AND status = 'running')
+    `;
+    const recovered = yield* recoveryForRun(id);
+    const activity = recovered?.unknown
+      ? appendActivity({ kind: "recovery", recovered })
+      : sql`activity_json`;
+    const changed = yield* sql<RunRow>`
+      UPDATE silan_runs SET status = 'interrupted', failure = NULL, lease = NULL, steering_run_id = NULL, activity_json = ${activity}
+      WHERE ${scoped(scope)} AND run_id = ${id} AND status IN ('queued', 'running')
+        AND steering_run_id IS NULL
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId,
+        status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson
+    `;
+    yield* recordInterruptions(changed);
+    const [row] = yield* sql<RunRow>`
+      SELECT ${columns} FROM silan_runs r WHERE ${scoped(scope)} AND run_id = ${id}
+    `;
+    return (
+      row && {
+        changed: changed.length > 0,
+        run: { ...summaryFromRow(row), text: row.text, sequence: row.sequence },
+      }
+    );
+  });
+
+  const reserveTextSequence = Effect.fn("SilanRunStore.reserveTextSequence")(function* (
+    scope: SilanRunScope,
+    budget: number,
+  ) {
+    const [row] = yield* sql<{ readonly sequence: number }>`
+      UPDATE silan_run_sequences SET reserved_sequence = sequence + ${budget}
+      WHERE ${scoped(scope)} RETURNING sequence
+    `;
+    if (!row) return yield* Effect.die("Missing Silan run sequence");
+    return row.sequence;
+  });
+
+  const skipText = Effect.fn("SilanRunStore.skipText")(function* (
+    scope: SilanRunScope,
+    sequence: number,
+  ) {
+    yield* sql`UPDATE silan_run_sequences SET sequence = max(sequence, ${sequence}) WHERE ${scoped(scope)}`;
+  });
+
+  const recover = Effect.fn("SilanRunStore.recover")(function* (
+    classified: ReadonlySet<SilanRunId>,
+  ) {
+    // A crash can lose live text, so resume beyond every position its stream could have sent.
+    yield* sql`
+      UPDATE silan_run_sequences SET sequence = reserved_sequence
+      WHERE reserved_sequence > sequence AND (environment_id, owner_scope, conversation_id) IN (
+        SELECT environment_id, owner_scope, conversation_id FROM silan_runs
+        WHERE status IN ('queued', 'running') AND status = 'running'
+      )
+    `;
+    for (const id of classified) {
+      const recovered = yield* recoveryForRun(id);
+      if (!recovered) continue;
+      const [row] = yield* sql<RunRow>`
+        UPDATE silan_runs SET activity_json = ${appendActivity({ kind: "recovery", recovered })}
+        WHERE run_id = ${id}
+        RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+          conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+          material_names_json AS materialNamesJson, activity_json AS activityJson
+      `;
+      if (row?.status === "interrupted") {
+        yield* record(row, row.id, { type: "runUpdated", run: summaryFromRow(row) });
+      }
+    }
+    const rows = yield* sql<RunRow>`
+      UPDATE silan_runs SET status = 'interrupted', failure = NULL, lease = NULL
+      WHERE status = 'running'
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId,
+        status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson
+    `;
+    yield* recordInterruptions(rows);
+  });
+
+  const position = Effect.fn("SilanRunStore.position")(function* (scope: SilanRunScope) {
+    const [row] = yield* sql<{ readonly sequence: number }>`
+      SELECT sequence FROM silan_run_sequences WHERE ${scoped(scope)}
+    `;
+    return row?.sequence ?? 0;
+  });
+
+  const replay = Effect.fn("SilanRunStore.replay")(function* (scope: SilanRunScope, after: number) {
+    const rows = yield* sql<{ readonly eventJson: string; readonly textOffsets: string | null }>`
+      SELECT event_json AS eventJson, text_offsets AS textOffsets FROM silan_run_events
+      WHERE ${scoped(scope)} AND sequence > ${after}
+      ORDER BY sequence LIMIT ${REPLAY_LIMIT}
+    `;
+    return rows.flatMap(({ eventJson, textOffsets }): SilanRunEvent[] => {
+      const event = decodeEvent(eventJson);
+      // A newer build may have written events this build cannot read back. Skip
+      // them here; the client's sequence gap handling then rebases from a page.
+      if (event.type === "ignored") return [];
+      if (event.type !== "textDelta" || textOffsets === null) return [event];
+      // Keep the original chunk boundaries so a cursor inside the batch can resume at its suffix.
+      const offsets = decodeOffsets(textOffsets);
+      const first = event.sequence - offsets.length;
+      const fromSequence = Math.max(first, after + 1);
+      const offset = offsets[fromSequence - first - 1] ?? 0;
+      return [{ ...event, fromSequence, text: event.text.slice(offset) }];
+    });
+  });
+
+  const page = Effect.fn("SilanRunStore.page")(function* (
+    scope: SilanRunScope,
+    messages: ReadonlyArray<SilanConversationMessage>,
+    includeMaterialReferences: boolean,
+  ) {
+    if (messages.length === 0) return [];
+    const references = includeMaterialReferences
+      ? sql`(
+      SELECT json_group_array(json_object(
+        'materialId', json_extract(value, '$.materialId'),
+        'name', json_extract(value, '$.name'),
+        'revision', json_extract(value, '$.revision')
+      )) FROM json_each(CASE WHEN json_valid(r.materials_json) THEN r.materials_json ELSE '[]' END)
+      WHERE type = 'object'
+    )`
+      : sql`NULL`;
+    const rows = yield* sql<RunRow & { readonly materialReferencesJson: string | null }>`
+      SELECT ${columns}, ${references} AS materialReferencesJson FROM silan_runs r
+      WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+      AND r.conversation_id = ${scope.conversationId}
+      AND r.input_message_id IN ${sql.in(messages.map(({ id }) => id))}
+    `;
+    return rows.map((row): SilanRunProjection => {
+      const materials =
+        row.materialReferencesJson === null
+          ? undefined
+          : decodeMaterialReferences(row.materialReferencesJson);
+      return {
+        ...summaryFromRow(row),
+        ...(materials?._tag === "Some" && materials.value.length > 0
+          ? { materials: materials.value }
+          : {}),
+        sequence: row.sequence,
+        text: row.text,
+      };
+    });
+  });
+
+  const materials = Effect.fn("SilanRunStore.materials")(function* (
+    id: SilanRunId,
+    includeSteering = false,
+  ) {
+    const rows = yield* sql<{ readonly materialJson: string }>`
+      SELECT materials_json AS materialJson FROM silan_runs WHERE run_id = ${id}
+      ${includeSteering ? sql`OR (steering_run_id = ${id} AND status = 'completed')` : sql``}
+    `;
+    const snapshots: SilanMaterial[] = [];
+    for (const row of rows) snapshots.push(...(yield* decodeMaterials(row.materialJson)));
+    return snapshots;
+  });
+
+  // Whether findConversations granted `materialId` to this exact run.
+  const materialFound = Effect.fn("SilanRunStore.materialFound")(function* (
+    scope: Pick<SilanRunScope, "environmentId" | "ownerScope">,
+    id: SilanRunId,
+    materialId: string,
+  ) {
+    const [row] = yield* sql`
+      SELECT 1 AS found FROM silan_runs r, json_each(r.activity_json) entry
+      WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+        AND r.run_id = ${id} AND json_extract(entry.value, '$.kind') = 'found'
+        AND EXISTS (
+          SELECT 1 FROM json_each(json_extract(entry.value, '$.materialIds')) m
+          WHERE m.value = ${materialId}
+        )
+    `;
+    return row !== undefined;
+  });
+
+  const referenceMaterial = Effect.fn("SilanRunStore.referenceMaterial")(function* (
+    scope: SilanRunScope,
+    epoch: number,
+    reference: SilanMaterialReference,
+  ) {
+    const [row] = yield* sql<{
+      readonly inputMessageId: SilanMessageId;
+      readonly materialJson: string;
+    }>`
+      SELECT r.input_message_id AS inputMessageId, r.materials_json AS materialJson
+      FROM silan_runs r
+      WHERE r.run_id = ${reference.runId} AND r.environment_id = ${scope.environmentId}
+        AND r.owner_scope = ${scope.ownerScope} AND r.conversation_id = ${scope.conversationId}
+        AND r.scope_context_epoch = ${epoch}
+    `;
+    if (!row) return undefined;
+    const materials = yield* decodeMaterials(row.materialJson);
+    const material = materials.find(
+      ({ materialId, revision }) =>
+        materialId === reference.materialId && revision === reference.revision,
+    );
+    return material ? { inputMessageId: row.inputMessageId, material } : undefined;
+  });
+
+  const forkBoundary = Effect.fn("SilanRunStore.forkBoundary")(function* (
+    scope: SilanRunScope,
+    messageId: SilanMessageId,
+  ) {
+    const [row] = yield* sql<{ readonly ordinal: number }>`
+      SELECT max(m.ordinal) AS ordinal FROM silan_runs AS r
+      JOIN silan_conversation_messages AS m ON m.environment_id = r.environment_id
+        AND m.conversation_id = r.conversation_id AND m.lifecycle = 'active'
+      LEFT JOIN silan_runs AS s ON s.input_message_id = m.message_id AND s.steering_run_id = r.run_id
+      WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+        AND r.conversation_id = ${scope.conversationId} AND r.input_message_id = ${messageId} AND r.text != ''
+        AND (m.message_id = ${messageId} OR s.status = 'completed')
+      HAVING count(*) > 0
+    `;
+    return row;
+  });
+
+  const copyForkDialogue = Effect.fn("SilanRunStore.copyForkDialogue")(function* (
+    scope: SilanRunScope,
+    conversationId: SilanConversationId,
+    ordinal: number,
+    includeReply: boolean,
+  ) {
+    yield* sql`
+      WITH source AS (
+        SELECT message_id, ordinal, row_number() OVER (ORDER BY ordinal) AS fork_ordinal
+        FROM silan_conversation_messages WHERE ${scoped(scope)} AND lifecycle = 'active'
+          AND ordinal <= ${ordinal}
+      ), replies AS (
+        SELECT r.*, COALESCE((SELECT s.input_message_id FROM silan_runs AS s
+          WHERE s.steering_run_id = r.run_id AND s.status = 'completed' ORDER BY s.rowid DESC LIMIT 1),
+          r.input_message_id) AS after_message_id
+        FROM silan_runs AS r JOIN source ON source.message_id = r.input_message_id
+        WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
+        AND r.conversation_id = ${scope.conversationId} AND r.steering_run_id IS NULL AND r.text != ''
+      )
+      INSERT INTO silan_runs (run_id, environment_id, owner_scope, conversation_id, input_message_id,
+        session_id, scope_context_epoch, materials_json, material_names_json, status,
+        text, sequence, created_at, truncated, context_text_offset)
+      SELECT lower(hex(randomblob(16))), r.environment_id, r.owner_scope, ${conversationId},
+        m.message_id, r.session_id, r.scope_context_epoch, '[]', '[]',
+        CASE WHEN r.status = 'completed' THEN 'completed' ELSE 'interrupted' END,
+        r.text, 0, r.created_at, r.truncated, r.context_text_offset
+      FROM replies AS r JOIN source ON source.message_id = r.after_message_id
+      JOIN silan_conversation_messages AS m ON m.environment_id = r.environment_id
+        AND m.conversation_id = ${conversationId} AND m.ordinal = source.fork_ordinal
+      WHERE (${includeReply} OR source.ordinal < ${ordinal})
+    `;
+  });
+
+  const contextOutputs = Effect.fn("SilanRunStore.contextOutputs")(function* (
+    scope: SilanRunScope,
+    messageIds: ReadonlyArray<SilanMessageId>,
+    forSummary = false,
+    minEpoch?: number,
+  ) {
+    const output =
+      forSummary || (minEpoch !== undefined && minEpoch > 0)
+        ? sql`CAST(substr(CAST(text AS BLOB), context_text_offset + 1) AS TEXT)`
+        : sql`text`;
+    if (messageIds.length === 0)
+      return new Map<SilanMessageId, { text: string; interrupted: boolean; truncated: boolean }>();
+    const rows = yield* sql<{
+      readonly messageId: SilanMessageId;
+      readonly text: string;
+      readonly status: SilanRunStatus;
+      readonly truncated: number;
+    }>`
+      WITH requested AS (
+        SELECT COALESCE(steering_run_id, run_id) AS runId
+        FROM silan_runs WHERE ${scoped(scope)} AND input_message_id IN ${sql.in(messageIds)}
+      ), replies AS (
+        SELECT COALESCE((
+          SELECT s.input_message_id FROM silan_runs s
+          WHERE s.steering_run_id = r.run_id AND s.status = 'completed' ORDER BY s.rowid DESC LIMIT 1
+        ), r.input_message_id) AS messageId, ${output} AS text, status, truncated
+        FROM silan_runs r WHERE r.run_id IN (SELECT runId FROM requested)
+          ${minEpoch ? sql`AND scope_context_epoch >= ${minEpoch}` : sql``}
+          AND status IN ('completed', 'interrupted') AND ${output} != ''
+      )
+      SELECT * FROM replies WHERE messageId IN ${sql.in(messageIds)}
+    `;
+    return new Map(
+      rows.map(({ messageId, text, status, truncated }) => [
+        messageId,
+        { text, interrupted: status === "interrupted", truncated: truncated === 1 },
+      ]),
+    );
+  });
+
+  const checkpoint = Effect.fn("SilanRunStore.checkpoint")(function* (
+    scope: SilanRunScope,
+    epoch: number,
+  ) {
+    const [row] = yield* sql<{ readonly through: number; readonly anchors: string }>`
+      SELECT through_ordinal AS "through", anchors_json AS anchors FROM silan_context_checkpoints
+      WHERE ${scoped(scope)} AND scope_context_epoch = ${epoch}
+    `;
+    if (!row) return undefined;
+    // Legacy checkpoints could advance over excerpts. Rebuild them from the durable dialogue.
+    const decoded = yield* decodeAnchors(row.anchors).pipe(Effect.option);
+    return decoded._tag === "Some"
+      ? {
+          through: row.through,
+          anchors: decoded.value.anchors,
+          ...(decoded.value.matters ? { matters: decoded.value.matters } : {}),
+        }
+      : undefined;
+  });
+
+  const clearScopeCheckpoints = Effect.fn("SilanRunStore.clearScopeCheckpoints")(
+    (scope: Pick<SilanRunScope, "environmentId" | "ownerScope">) =>
+      sql`
+        DELETE FROM silan_context_checkpoints
+        WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
+      `.pipe(Effect.orDie),
+  );
+
+  const saveCheckpoint = Effect.fn("SilanRunStore.saveCheckpoint")(function* (
+    scope: SilanRunScope,
+    epoch: number,
+    previous: number,
+    sources: ReadonlyArray<SilanContextTurn>,
+    existing: ReadonlyArray<SilanContextTurn>,
+    next: SilanCheckpoint,
+  ) {
+    const current = yield* checkpoint(scope, epoch);
+    if ((current?.through ?? 0) !== previous || next.through <= previous) return false;
+    if (
+      existing.length !== sources.length ||
+      existing.some(
+        (source, index) =>
+          source.messageId !== sources[index]?.messageId ||
+          source.revision !== sources[index]?.revision ||
+          source.input !== sources[index]?.input ||
+          source.text !== sources[index]?.text ||
+          source.interrupted !== sources[index]?.interrupted ||
+          source.truncated !== sources[index]?.truncated,
+      )
+    )
+      return false;
+    yield* sql`
+      INSERT INTO silan_context_checkpoints (environment_id, owner_scope, conversation_id,
+        scope_context_epoch, through_ordinal, anchors_json)
+      VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${epoch}, ${next.through},
+        ${encodeAnchors({ version: 2, anchors: next.anchors, ...(next.matters ? { matters: next.matters } : {}) })})
+      ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET
+        scope_context_epoch = excluded.scope_context_epoch, through_ordinal = excluded.through_ordinal,
+        anchors_json = excluded.anchors_json
+    `;
+    return true;
+  });
+
+  return {
+    active,
+    queueState,
+    insert,
+    steering,
+    consumeSteering,
+    get,
+    start,
+    requeue,
+    append,
+    recordActivity,
+    recordFoundMaterials,
+    recordWorkProgress,
+    recoveryForRun,
+    settle,
+    mergeUsage,
+    isRunning,
+    advanceContextEpoch,
+    stop,
+    recover,
+    reserveTextSequence,
+    skipText,
+    position,
+    replay,
+    page,
+    materials,
+    materialFound,
+    referenceMaterial,
+    contextOutputs,
+    forkBoundary,
+    copyForkDialogue,
+    checkpoint,
+    saveCheckpoint,
+    clearScopeCheckpoints,
+    subscribe,
+    notifyText: (id: SilanConversationId) => notify(id, false),
+    publish: (id: SilanConversationId) => Effect.sync(() => notify(id, true)),
+  };
+});
+
+export class SilanRunStore extends Context.Service<SilanRunStore, Effect.Success<typeof make>>()(
+  "t3/silan/foundation/SilanRunStore",
+) {}
+
+export const layer = Layer.effect(SilanRunStore, make);

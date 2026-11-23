@@ -147,11 +147,11 @@ export default mergeConfig(
         js: "#!/usr/bin/env node\n",
       },
       define: {
-        __ALICE_SYSTEM_PROMPT__: JSON.stringify(
-          NodeFS.readFileSync(new URL("./prompts/alice/system.md", import.meta.url), "utf8"),
+        __SILAN_SYSTEM_PROMPT__: JSON.stringify(
+          NodeFS.readFileSync(new URL("./prompts/silan/system.md", import.meta.url), "utf8"),
         ),
-        __ALICE_COMPACTION_PROMPT__: JSON.stringify(
-          NodeFS.readFileSync(new URL("./prompts/alice/compaction.md", import.meta.url), "utf8"),
+        __SILAN_COMPACTION_PROMPT__: JSON.stringify(
+          NodeFS.readFileSync(new URL("./prompts/silan/compaction.md", import.meta.url), "utf8"),
         ),
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),

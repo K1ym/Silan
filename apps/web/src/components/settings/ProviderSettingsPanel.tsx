@@ -102,8 +102,8 @@ import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
-import { AliceMcpSettings } from "./AliceMcpSettings";
-import { AliceModelSettings } from "./AliceModelSettings";
+import { SilanMcpSettings } from "./SilanMcpSettings";
+import { SilanModelSettings } from "./SilanModelSettings";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
@@ -1166,8 +1166,8 @@ export function EnvironmentProviderSettings({
         />
       ) : null}
 
-      <AliceModelSettings environmentId={environmentId} model={settings.aliceModel} />
-      <AliceMcpSettings environmentId={environmentId} />
+      <SilanModelSettings environmentId={environmentId} model={settings.silanModel} />
+      <SilanMcpSettings environmentId={environmentId} />
 
       <SettingsSection title={gt("Advanced")}>
         <SettingsRow

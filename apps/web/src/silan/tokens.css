@@ -1,7 +1,7 @@
-@import "../../../../assets/alice/color/tokens.css";
+@import "../../../../assets/silan/color/tokens.css";
 
 /* Silan part tokens. Values derive from the active theme so built-in and
-   custom themes stay coherent; the alice-white scopes below carry the
+   custom themes stay coherent; the silan-white scopes below carry the
    brand-only exceptions. The theme id lives in ./silanTheme.ts. */
 @theme inline {
   --color-silan-mist: var(--sidebar);
@@ -28,8 +28,8 @@
   --silan-danger: var(--destructive);
   /* The single shadow the Silan parts are allowed to draw: floating layers only. */
   --silan-overlay-shadow:
-    0 8px 24px color-mix(in srgb, var(--alice-ink) 8%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--alice-ink) 6%, transparent);
+    0 8px 24px color-mix(in srgb, var(--silan-ink) 8%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--silan-ink) 6%, transparent);
 
   @variant dark {
     --silan-overlay-shadow: 0 8px 24px rgb(0 0 0 / 40%), 0 0 0 1px var(--border);
@@ -38,17 +38,17 @@
 
 /* The primary button keeps the brand cobalt in both modes, and status green is
    moss; every other theme keeps its own action/success pigments. */
-html[data-theme-id="alice-white"] {
-  --success: var(--alice-moss-600);
-  --success-foreground: var(--alice-moss-600);
-  --silan-action: var(--alice-cobalt);
-  --silan-action-foreground: var(--alice-white);
-  --silan-action-hover: color-mix(in srgb, var(--alice-cobalt) 90%, var(--alice-ink));
+html[data-theme-id="silan-white"] {
+  --success: var(--silan-moss-600);
+  --success-foreground: var(--silan-moss-600);
+  --silan-action: var(--silan-cobalt);
+  --silan-action-foreground: var(--silan-white);
+  --silan-action-hover: color-mix(in srgb, var(--silan-cobalt) 90%, var(--silan-ink));
   /* White text on the solid delete fill needs Brick 600 in dark mode too. */
-  --silan-danger: var(--alice-brick-600);
+  --silan-danger: var(--silan-brick-600);
 
   @variant dark {
-    --success: var(--alice-moss-400);
-    --success-foreground: var(--alice-moss-400);
+    --success: var(--silan-moss-400);
+    --success-foreground: var(--silan-moss-400);
   }
 }

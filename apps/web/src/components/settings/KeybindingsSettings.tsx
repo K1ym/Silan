@@ -1501,15 +1501,15 @@ export function KeybindingsSettingsPanel() {
     })();
   };
 
-  const supportsAliceCommand = (command: KeybindingCommand) =>
-    !command.startsWith("alice.") ||
-    connectedEnvironments.every((target) => target.serverConfig?.aliceConversations === true);
+  const supportsSilanCommand = (command: KeybindingCommand) =>
+    !command.startsWith("silan.") ||
+    connectedEnvironments.every((target) => target.serverConfig?.silanConversations === true);
 
   const saveKeybinding = (input: ServerUpsertKeybindingInput) => {
-    if (!supportsAliceCommand(input.command)) {
+    if (!supportsSilanCommand(input.command)) {
       toastManager.add({
         title: gt("Unable to save keybinding"),
-        description: gt("Connect only Alice-capable environments to change this shortcut."),
+        description: gt("Connect only Silan-capable environments to change this shortcut."),
         type: "error",
       });
       return;
@@ -1555,10 +1555,10 @@ export function KeybindingsSettingsPanel() {
   };
 
   const removeKeybinding = (row: KeybindingRow) => {
-    if (!supportsAliceCommand(row.command)) {
+    if (!supportsSilanCommand(row.command)) {
       toastManager.add({
         title: gt("Unable to remove keybinding"),
-        description: gt("Connect only Alice-capable environments to change this shortcut."),
+        description: gt("Connect only Silan-capable environments to change this shortcut."),
         type: "error",
       });
       return;

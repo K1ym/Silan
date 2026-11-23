@@ -346,7 +346,7 @@ export function useMedia(editor: Editor) {
     const keep = (event: globalThis.DragEvent) => {
       if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
     };
-    const surface = blocksRef.current?.closest<HTMLElement>("[data-alice-notes-surface]");
+    const surface = blocksRef.current?.closest<HTMLElement>("[data-silan-notes-surface]");
     if (!surface) return;
     surface.addEventListener("dragover", keep);
     surface.addEventListener("drop", keep);

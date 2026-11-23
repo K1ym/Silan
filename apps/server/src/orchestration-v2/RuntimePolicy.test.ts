@@ -15,7 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
-import { aliceWorkThreadId } from "@t3tools/provider-core/server/IdAllocator";
+import { silanWorkThreadId } from "@t3tools/provider-core/server/IdAllocator";
 import { acpPermissionDisposition } from "@t3tools/provider-acp/server/clientPolicy";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -160,29 +160,29 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
   );
 
   it.effect(
-    "resolves an Alice Work thread on any in-scope executor to its stored mode and workspace",
+    "resolves an Silan Work thread on any in-scope executor to its stored mode and workspace",
     () =>
       Effect.gen(function* () {
         const policy = yield* RuntimePolicy.RuntimePolicyV2;
         const now = yield* DateTime.now;
-        const aliceThread = (runtimeMode: RuntimeMode, worktreePath: string | null) => ({
+        const silanThread = (runtimeMode: RuntimeMode, worktreePath: string | null) => ({
           ...makeThread({ now, worktreePath, runtimeMode }),
-          id: aliceWorkThreadId("runtime-policy"),
+          id: silanWorkThreadId("runtime-policy"),
         });
         const resolved = yield* policy.resolve({
-          thread: aliceThread("full-access", "/work-dir"),
+          thread: silanThread("full-access", "/work-dir"),
           modelSelection: { instanceId: antigravityInstanceId, model: "test-model" },
         });
         assert.equal(resolved.runtimeMode, "full-access");
         assert.equal(resolved.cwd, "/work-dir");
         const narrowed = yield* policy.resolve({
-          thread: aliceThread("auto-accept-edits", "/work-dir"),
+          thread: silanThread("auto-accept-edits", "/work-dir"),
           modelSelection: { instanceId: grokInstanceId, model: "test-model" },
         });
         assert.equal(narrowed.runtimeMode, "approval-required");
         const missing = yield* policy
           .resolve({
-            thread: aliceThread("full-access", null),
+            thread: silanThread("full-access", null),
             modelSelection: { instanceId: antigravityInstanceId, model: "test-model" },
           })
           .pipe(Effect.flip);

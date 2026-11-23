@@ -19,8 +19,8 @@
         const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "t3code:theme-follow-system";
         const THEME_APPEARANCE_MODE_STORAGE_KEY = "t3code:theme-appearance-mode";
         const THEME_HALVES_STORAGE_KEY = "t3code:theme-halves:v1";
-        // Silan (alice-white) is the standard palette: keep these boot copies in
-        // sync with assets/alice/color/alice-theme.json canvas/text/accent.
+        // Silan (silan-white) is the standard palette: keep these boot copies in
+        // sync with assets/silan/color/silan-theme.json canvas/text/accent.
         const SPLASH_COLORS = {
           light: {
             background: "#ffffff",
@@ -353,7 +353,7 @@
               : effectiveThemeId;
           } else {
             // data-theme-id stays unset until applyThemePalette writes the
-            // Silan (alice-white) --app-theme-* vars; setting it earlier would
+            // Silan (silan-white) --app-theme-* vars; setting it earlier would
             // leave the themed custom properties unresolved pre-mount.
             delete document.documentElement.dataset.themeId;
           }

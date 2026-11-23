@@ -74,8 +74,8 @@ export function useAvailableSettingsSearchItems() {
     hasPeerLinkHost,
     hasFastWorktreeCheckoutEnvironment,
     hasTextGeneratorsEnvironment,
-    hasAliceModelSettingsEnvironment: environments.some(
-      ({ serverConfig }) => serverConfig?.aliceModelSettings === true,
+    hasSilanModelSettingsEnvironment: environments.some(
+      ({ serverConfig }) => serverConfig?.silanModelSettings === true,
     ),
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
   });

@@ -1,71 +1,71 @@
-import { AliceConfigureMcpInput, AliceConfigureMcpResult, AliceMcpError } from "./alice/mcp.ts";
+import { SilanConfigureMcpInput, SilanConfigureMcpResult, SilanMcpError } from "./silan/mcp.ts";
 import {
-  AliceCancelWorkInput,
-  AliceWorkAttemptInput,
-  AliceDecideWorkInput,
-  AliceDecideWorkResult,
-  AliceListWorkInput,
-  AliceListWorkResult,
-  AliceStartWorkInput,
-  AliceWorkRpcError,
-} from "./alice/work.ts";
+  SilanCancelWorkInput,
+  SilanWorkAttemptInput,
+  SilanDecideWorkInput,
+  SilanDecideWorkResult,
+  SilanListWorkInput,
+  SilanListWorkResult,
+  SilanStartWorkInput,
+  SilanWorkRpcError,
+} from "./silan/work.ts";
 import {
-  ALICE_WS_METHODS,
-  AliceAccessDeniedError,
-  AliceMutationError,
-  AliceReadError,
-  AliceListMattersInput,
-  AliceListMattersResult,
-  AliceMatterMutationError,
-  AliceMutateMatterInput,
-  AliceMutateMatterResult,
-  AliceListMemoriesInput,
-  AliceListMemoriesResult,
-  AliceInspectMemoryError,
-  AliceInspectMemoryInput,
-  AliceInspectMemoryResult,
-  AliceMemoryMutationError,
-  AliceMutateMemoryInput,
-  AliceMutateMemoryResult,
-  AliceListUnderstandingInput,
-  AliceListUnderstandingResult,
-  AliceMutateUnderstandingInput,
-  AliceMutateUnderstandingResult,
-  AliceUnderstandingMutationError,
-  AliceSubscribeInput,
-  AliceSubscribeRunsInput,
-  AliceRunEvent,
-  AliceStreamEvent,
-  AliceCreateConversationInput,
-  AliceForkConversationInput,
-  AliceCreateConversationResult,
-  AliceAppendUserMessageInput,
-  AliceAppendUserMessageResult,
-  AliceStopRunInput,
-  AliceStopRunResult,
-  AliceSetConversationTitleInput,
-  AliceSetConversationTitleResult,
-  AliceGetConversationInput,
-  AliceGetConversationResult,
-  AliceListConversationsInput,
-  AliceListConversationsResult,
-  AliceListMessagesInput,
-  AliceListMessagesResult,
-} from "./alice/protocol.ts";
+  SILAN_WS_METHODS,
+  SilanAccessDeniedError,
+  SilanMutationError,
+  SilanReadError,
+  SilanListMattersInput,
+  SilanListMattersResult,
+  SilanMatterMutationError,
+  SilanMutateMatterInput,
+  SilanMutateMatterResult,
+  SilanListMemoriesInput,
+  SilanListMemoriesResult,
+  SilanInspectMemoryError,
+  SilanInspectMemoryInput,
+  SilanInspectMemoryResult,
+  SilanMemoryMutationError,
+  SilanMutateMemoryInput,
+  SilanMutateMemoryResult,
+  SilanListUnderstandingInput,
+  SilanListUnderstandingResult,
+  SilanMutateUnderstandingInput,
+  SilanMutateUnderstandingResult,
+  SilanUnderstandingMutationError,
+  SilanSubscribeInput,
+  SilanSubscribeRunsInput,
+  SilanRunEvent,
+  SilanStreamEvent,
+  SilanCreateConversationInput,
+  SilanForkConversationInput,
+  SilanCreateConversationResult,
+  SilanAppendUserMessageInput,
+  SilanAppendUserMessageResult,
+  SilanStopRunInput,
+  SilanStopRunResult,
+  SilanSetConversationTitleInput,
+  SilanSetConversationTitleResult,
+  SilanGetConversationInput,
+  SilanGetConversationResult,
+  SilanListConversationsInput,
+  SilanListConversationsResult,
+  SilanListMessagesInput,
+  SilanListMessagesResult,
+} from "./silan/protocol.ts";
 import {
-  AliceGetNoteInput,
-  AliceGetNoteResult,
-  AliceGetNoteHistoryInput,
-  AliceGetNoteHistoryResult,
-  AliceListNotesInput,
-  AliceListNotesResult,
-  AliceListNoteHistoryInput,
-  AliceListNoteHistoryResult,
-  AliceMutateNotesInput,
-  AliceMutateNotesResult,
-  AliceNoteMutationError,
-  AliceNoteReadError,
-} from "./alice/notes.ts";
+  SilanGetNoteInput,
+  SilanGetNoteResult,
+  SilanGetNoteHistoryInput,
+  SilanGetNoteHistoryResult,
+  SilanListNotesInput,
+  SilanListNotesResult,
+  SilanListNoteHistoryInput,
+  SilanListNoteHistoryResult,
+  SilanMutateNotesInput,
+  SilanMutateNotesResult,
+  SilanNoteMutationError,
+  SilanNoteReadError,
+} from "./silan/notes.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -456,7 +456,7 @@ import {
   DatabaseReclaimError,
   DatabaseStorageStatus,
   ServerSettings,
-  AliceModelSettingsWrite,
+  SilanModelSettingsWrite,
   ServerSettingsError,
   ClientServerSettingsPatch,
   ListTextGeneratorModelsInput,
@@ -510,7 +510,7 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
-  ...ALICE_WS_METHODS,
+  ...SILAN_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -621,7 +621,7 @@ export const WS_METHODS = {
   peerLinksAnswerRequest: "peerLinks.answerRequest",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
-  serverUpdateAliceModelSettings: "server.updateAliceModelSettings",
+  serverUpdateSilanModelSettings: "server.updateSilanModelSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
@@ -994,8 +994,8 @@ const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
-const WsServerUpdateAliceModelSettingsRpc = Rpc.make(WS_METHODS.serverUpdateAliceModelSettings, {
-  payload: Schema.Struct({ model: Schema.NullOr(AliceModelSettingsWrite) }),
+const WsServerUpdateSilanModelSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSilanModelSettings, {
+  payload: Schema.Struct({ model: Schema.NullOr(SilanModelSettingsWrite) }),
   success: ServerSettings,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
@@ -2331,222 +2331,222 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   { error: EnvironmentAuthorizationError },
 ) {}
 
-const WsAliceCreateConversationRpc = Rpc.make(WS_METHODS.aliceCreateConversation, {
-  payload: AliceCreateConversationInput,
-  success: AliceCreateConversationResult,
-  error: AliceMutationError,
+const WsSilanCreateConversationRpc = Rpc.make(WS_METHODS.silanCreateConversation, {
+  payload: SilanCreateConversationInput,
+  success: SilanCreateConversationResult,
+  error: SilanMutationError,
 });
 
-const WsAliceForkConversationRpc = Rpc.make(WS_METHODS.aliceForkConversation, {
-  payload: AliceForkConversationInput,
-  success: AliceCreateConversationResult,
-  error: AliceMutationError,
+const WsSilanForkConversationRpc = Rpc.make(WS_METHODS.silanForkConversation, {
+  payload: SilanForkConversationInput,
+  success: SilanCreateConversationResult,
+  error: SilanMutationError,
 });
 
-const WsAliceConfigureMcpRpc = Rpc.make(WS_METHODS.aliceConfigureMcp, {
-  payload: AliceConfigureMcpInput,
-  success: AliceConfigureMcpResult,
-  error: Schema.Union([AliceAccessDeniedError, AliceMcpError]),
+const WsSilanConfigureMcpRpc = Rpc.make(WS_METHODS.silanConfigureMcp, {
+  payload: SilanConfigureMcpInput,
+  success: SilanConfigureMcpResult,
+  error: Schema.Union([SilanAccessDeniedError, SilanMcpError]),
 });
 
-const WsAliceAppendUserMessageRpc = Rpc.make(WS_METHODS.aliceAppendUserMessage, {
-  payload: AliceAppendUserMessageInput,
-  success: AliceAppendUserMessageResult,
-  error: AliceMutationError,
+const WsSilanAppendUserMessageRpc = Rpc.make(WS_METHODS.silanAppendUserMessage, {
+  payload: SilanAppendUserMessageInput,
+  success: SilanAppendUserMessageResult,
+  error: SilanMutationError,
 });
 
-const WsAliceStopRunRpc = Rpc.make(WS_METHODS.aliceStopRun, {
-  payload: AliceStopRunInput,
-  success: AliceStopRunResult,
-  error: AliceMutationError,
+const WsSilanStopRunRpc = Rpc.make(WS_METHODS.silanStopRun, {
+  payload: SilanStopRunInput,
+  success: SilanStopRunResult,
+  error: SilanMutationError,
 });
 
-const WsAliceSetConversationTitleRpc = Rpc.make(WS_METHODS.aliceSetConversationTitle, {
-  payload: AliceSetConversationTitleInput,
-  success: AliceSetConversationTitleResult,
-  error: AliceMutationError,
+const WsSilanSetConversationTitleRpc = Rpc.make(WS_METHODS.silanSetConversationTitle, {
+  payload: SilanSetConversationTitleInput,
+  success: SilanSetConversationTitleResult,
+  error: SilanMutationError,
 });
 
-const WsAliceListWorkRpc = Rpc.make(WS_METHODS.aliceListWork, {
-  payload: AliceListWorkInput,
-  success: AliceListWorkResult,
-  error: AliceWorkRpcError,
+const WsSilanListWorkRpc = Rpc.make(WS_METHODS.silanListWork, {
+  payload: SilanListWorkInput,
+  success: SilanListWorkResult,
+  error: SilanWorkRpcError,
 });
 
-const WsAliceApproveWorkRpc = Rpc.make(WS_METHODS.aliceApproveWork, {
-  payload: AliceDecideWorkInput,
-  success: AliceDecideWorkResult,
-  error: AliceWorkRpcError,
+const WsSilanApproveWorkRpc = Rpc.make(WS_METHODS.silanApproveWork, {
+  payload: SilanDecideWorkInput,
+  success: SilanDecideWorkResult,
+  error: SilanWorkRpcError,
 });
 
-const WsAliceRevokeWorkRpc = Rpc.make(WS_METHODS.aliceRevokeWork, {
-  payload: AliceDecideWorkInput,
-  success: AliceDecideWorkResult,
-  error: AliceWorkRpcError,
+const WsSilanRevokeWorkRpc = Rpc.make(WS_METHODS.silanRevokeWork, {
+  payload: SilanDecideWorkInput,
+  success: SilanDecideWorkResult,
+  error: SilanWorkRpcError,
 });
 
-const WsAliceStartWorkRpc = Rpc.make(WS_METHODS.aliceStartWork, {
-  payload: AliceStartWorkInput,
-  success: AliceDecideWorkResult,
-  error: AliceWorkRpcError,
+const WsSilanStartWorkRpc = Rpc.make(WS_METHODS.silanStartWork, {
+  payload: SilanStartWorkInput,
+  success: SilanDecideWorkResult,
+  error: SilanWorkRpcError,
 });
 
-const WsAliceCancelWorkRpc = Rpc.make(WS_METHODS.aliceCancelWork, {
-  payload: AliceCancelWorkInput,
-  success: AliceDecideWorkResult,
-  error: AliceWorkRpcError,
+const WsSilanCancelWorkRpc = Rpc.make(WS_METHODS.silanCancelWork, {
+  payload: SilanCancelWorkInput,
+  success: SilanDecideWorkResult,
+  error: SilanWorkRpcError,
 });
 
-const WsAliceAcceptWorkRpc = Rpc.make(WS_METHODS.aliceAcceptWork, {
-  payload: AliceWorkAttemptInput,
-  success: AliceDecideWorkResult,
-  error: AliceWorkRpcError,
+const WsSilanAcceptWorkRpc = Rpc.make(WS_METHODS.silanAcceptWork, {
+  payload: SilanWorkAttemptInput,
+  success: SilanDecideWorkResult,
+  error: SilanWorkRpcError,
 });
 
-const WsAliceRejectWorkRpc = Rpc.make(WS_METHODS.aliceRejectWork, {
-  payload: AliceWorkAttemptInput,
-  success: AliceDecideWorkResult,
-  error: AliceWorkRpcError,
+const WsSilanRejectWorkRpc = Rpc.make(WS_METHODS.silanRejectWork, {
+  payload: SilanWorkAttemptInput,
+  success: SilanDecideWorkResult,
+  error: SilanWorkRpcError,
 });
 
-const WsAliceListMattersRpc = Rpc.make(WS_METHODS.aliceListMatters, {
-  payload: AliceListMattersInput,
-  success: AliceListMattersResult,
-  error: AliceAccessDeniedError,
+const WsSilanListMattersRpc = Rpc.make(WS_METHODS.silanListMatters, {
+  payload: SilanListMattersInput,
+  success: SilanListMattersResult,
+  error: SilanAccessDeniedError,
 });
 
-const WsAliceMutateMatterRpc = Rpc.make(WS_METHODS.aliceMutateMatter, {
-  payload: AliceMutateMatterInput,
-  success: AliceMutateMatterResult,
-  error: AliceMatterMutationError,
+const WsSilanMutateMatterRpc = Rpc.make(WS_METHODS.silanMutateMatter, {
+  payload: SilanMutateMatterInput,
+  success: SilanMutateMatterResult,
+  error: SilanMatterMutationError,
 });
 
-const WsAliceListNotesRpc = Rpc.make(WS_METHODS.aliceListNotes, {
-  payload: AliceListNotesInput,
-  success: AliceListNotesResult,
-  error: AliceNoteReadError,
+const WsSilanListNotesRpc = Rpc.make(WS_METHODS.silanListNotes, {
+  payload: SilanListNotesInput,
+  success: SilanListNotesResult,
+  error: SilanNoteReadError,
 });
 
-const WsAliceGetNoteRpc = Rpc.make(WS_METHODS.aliceGetNote, {
-  payload: AliceGetNoteInput,
-  success: AliceGetNoteResult,
-  error: AliceNoteReadError,
+const WsSilanGetNoteRpc = Rpc.make(WS_METHODS.silanGetNote, {
+  payload: SilanGetNoteInput,
+  success: SilanGetNoteResult,
+  error: SilanNoteReadError,
 });
 
-const WsAliceListNoteHistoryRpc = Rpc.make(WS_METHODS.aliceListNoteHistory, {
-  payload: AliceListNoteHistoryInput,
-  success: AliceListNoteHistoryResult,
-  error: AliceNoteReadError,
+const WsSilanListNoteHistoryRpc = Rpc.make(WS_METHODS.silanListNoteHistory, {
+  payload: SilanListNoteHistoryInput,
+  success: SilanListNoteHistoryResult,
+  error: SilanNoteReadError,
 });
 
-const WsAliceGetNoteHistoryRpc = Rpc.make(WS_METHODS.aliceGetNoteHistory, {
-  payload: AliceGetNoteHistoryInput,
-  success: AliceGetNoteHistoryResult,
-  error: AliceNoteReadError,
+const WsSilanGetNoteHistoryRpc = Rpc.make(WS_METHODS.silanGetNoteHistory, {
+  payload: SilanGetNoteHistoryInput,
+  success: SilanGetNoteHistoryResult,
+  error: SilanNoteReadError,
 });
 
-const WsAliceMutateNotesRpc = Rpc.make(WS_METHODS.aliceMutateNotes, {
-  payload: AliceMutateNotesInput,
-  success: AliceMutateNotesResult,
-  error: AliceNoteMutationError,
+const WsSilanMutateNotesRpc = Rpc.make(WS_METHODS.silanMutateNotes, {
+  payload: SilanMutateNotesInput,
+  success: SilanMutateNotesResult,
+  error: SilanNoteMutationError,
 });
 
-const WsAliceListMemoriesRpc = Rpc.make(WS_METHODS.aliceListMemories, {
-  payload: AliceListMemoriesInput,
-  success: AliceListMemoriesResult,
-  error: AliceAccessDeniedError,
+const WsSilanListMemoriesRpc = Rpc.make(WS_METHODS.silanListMemories, {
+  payload: SilanListMemoriesInput,
+  success: SilanListMemoriesResult,
+  error: SilanAccessDeniedError,
 });
 
-const WsAliceInspectMemoryRpc = Rpc.make(WS_METHODS.aliceInspectMemory, {
-  payload: AliceInspectMemoryInput,
-  success: AliceInspectMemoryResult,
-  error: AliceInspectMemoryError,
+const WsSilanInspectMemoryRpc = Rpc.make(WS_METHODS.silanInspectMemory, {
+  payload: SilanInspectMemoryInput,
+  success: SilanInspectMemoryResult,
+  error: SilanInspectMemoryError,
 });
 
-const WsAliceMutateMemoryRpc = Rpc.make(WS_METHODS.aliceMutateMemory, {
-  payload: AliceMutateMemoryInput,
-  success: AliceMutateMemoryResult,
-  error: AliceMemoryMutationError,
+const WsSilanMutateMemoryRpc = Rpc.make(WS_METHODS.silanMutateMemory, {
+  payload: SilanMutateMemoryInput,
+  success: SilanMutateMemoryResult,
+  error: SilanMemoryMutationError,
 });
 
-const WsAliceListUnderstandingRpc = Rpc.make(WS_METHODS.aliceListUnderstanding, {
-  payload: AliceListUnderstandingInput,
-  success: AliceListUnderstandingResult,
-  error: AliceReadError,
+const WsSilanListUnderstandingRpc = Rpc.make(WS_METHODS.silanListUnderstanding, {
+  payload: SilanListUnderstandingInput,
+  success: SilanListUnderstandingResult,
+  error: SilanReadError,
 });
 
-const WsAliceMutateUnderstandingRpc = Rpc.make(WS_METHODS.aliceMutateUnderstanding, {
-  payload: AliceMutateUnderstandingInput,
-  success: AliceMutateUnderstandingResult,
-  error: AliceUnderstandingMutationError,
+const WsSilanMutateUnderstandingRpc = Rpc.make(WS_METHODS.silanMutateUnderstanding, {
+  payload: SilanMutateUnderstandingInput,
+  success: SilanMutateUnderstandingResult,
+  error: SilanUnderstandingMutationError,
 });
 
-const WsAliceGetConversationRpc = Rpc.make(WS_METHODS.aliceGetConversation, {
-  payload: AliceGetConversationInput,
-  success: AliceGetConversationResult,
-  error: AliceReadError,
+const WsSilanGetConversationRpc = Rpc.make(WS_METHODS.silanGetConversation, {
+  payload: SilanGetConversationInput,
+  success: SilanGetConversationResult,
+  error: SilanReadError,
 });
 
-const WsAliceListConversationsRpc = Rpc.make(WS_METHODS.aliceListConversations, {
-  payload: AliceListConversationsInput,
-  success: AliceListConversationsResult,
-  error: AliceReadError,
+const WsSilanListConversationsRpc = Rpc.make(WS_METHODS.silanListConversations, {
+  payload: SilanListConversationsInput,
+  success: SilanListConversationsResult,
+  error: SilanReadError,
 });
 
-const WsAliceListMessagesRpc = Rpc.make(WS_METHODS.aliceListMessages, {
-  payload: AliceListMessagesInput,
-  success: AliceListMessagesResult,
-  error: AliceReadError,
+const WsSilanListMessagesRpc = Rpc.make(WS_METHODS.silanListMessages, {
+  payload: SilanListMessagesInput,
+  success: SilanListMessagesResult,
+  error: SilanReadError,
 });
 
-const WsAliceSubscribeRpc = Rpc.make(WS_METHODS.aliceSubscribe, {
-  payload: AliceSubscribeInput,
-  success: AliceStreamEvent,
-  error: AliceAccessDeniedError,
+const WsSilanSubscribeRpc = Rpc.make(WS_METHODS.silanSubscribe, {
+  payload: SilanSubscribeInput,
+  success: SilanStreamEvent,
+  error: SilanAccessDeniedError,
   stream: true,
 });
 
-const WsAliceSubscribeRunsRpc = Rpc.make(WS_METHODS.aliceSubscribeRuns, {
-  payload: AliceSubscribeRunsInput,
-  success: AliceRunEvent,
-  error: AliceReadError,
+const WsSilanSubscribeRunsRpc = Rpc.make(WS_METHODS.silanSubscribeRuns, {
+  payload: SilanSubscribeRunsInput,
+  success: SilanRunEvent,
+  error: SilanReadError,
   stream: true,
 });
 
-export const WsAliceNotesRpcGroup = RpcGroup.make(
-  WsAliceListNotesRpc,
-  WsAliceGetNoteRpc,
-  WsAliceListNoteHistoryRpc,
-  WsAliceGetNoteHistoryRpc,
-  WsAliceMutateNotesRpc,
+export const WsSilanNotesRpcGroup = RpcGroup.make(
+  WsSilanListNotesRpc,
+  WsSilanGetNoteRpc,
+  WsSilanListNoteHistoryRpc,
+  WsSilanGetNoteHistoryRpc,
+  WsSilanMutateNotesRpc,
 ).middleware(RpcScopeAuthorization);
 
 export const WsRpcGroup = RpcGroup.make(
-  WsAliceCreateConversationRpc,
-  WsAliceForkConversationRpc,
-  WsAliceConfigureMcpRpc,
-  WsAliceAppendUserMessageRpc,
-  WsAliceStopRunRpc,
-  WsAliceSetConversationTitleRpc,
-  WsAliceListWorkRpc,
-  WsAliceApproveWorkRpc,
-  WsAliceRevokeWorkRpc,
-  WsAliceStartWorkRpc,
-  WsAliceCancelWorkRpc,
-  WsAliceAcceptWorkRpc,
-  WsAliceRejectWorkRpc,
-  WsAliceListMattersRpc,
-  WsAliceMutateMatterRpc,
-  WsAliceListMemoriesRpc,
-  WsAliceInspectMemoryRpc,
-  WsAliceMutateMemoryRpc,
-  WsAliceListUnderstandingRpc,
-  WsAliceMutateUnderstandingRpc,
-  WsAliceGetConversationRpc,
-  WsAliceListConversationsRpc,
-  WsAliceListMessagesRpc,
-  WsAliceSubscribeRpc,
-  WsAliceSubscribeRunsRpc,
+  WsSilanCreateConversationRpc,
+  WsSilanForkConversationRpc,
+  WsSilanConfigureMcpRpc,
+  WsSilanAppendUserMessageRpc,
+  WsSilanStopRunRpc,
+  WsSilanSetConversationTitleRpc,
+  WsSilanListWorkRpc,
+  WsSilanApproveWorkRpc,
+  WsSilanRevokeWorkRpc,
+  WsSilanStartWorkRpc,
+  WsSilanCancelWorkRpc,
+  WsSilanAcceptWorkRpc,
+  WsSilanRejectWorkRpc,
+  WsSilanListMattersRpc,
+  WsSilanMutateMatterRpc,
+  WsSilanListMemoriesRpc,
+  WsSilanInspectMemoryRpc,
+  WsSilanMutateMemoryRpc,
+  WsSilanListUnderstandingRpc,
+  WsSilanMutateUnderstandingRpc,
+  WsSilanGetConversationRpc,
+  WsSilanListConversationsRpc,
+  WsSilanListMessagesRpc,
+  WsSilanSubscribeRpc,
+  WsSilanSubscribeRunsRpc,
   WsIssuesListRpc,
   WsIssuesDetailRpc,
   WsIssuesCommentsRpc,
@@ -2593,7 +2593,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
-  WsServerUpdateAliceModelSettingsRpc,
+  WsServerUpdateSilanModelSettingsRpc,
   WsPeerLinksListRpc,
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
@@ -2784,5 +2784,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
 )
-  .merge(WsAliceNotesRpcGroup)
+  .merge(WsSilanNotesRpcGroup)
   .middleware(RpcScopeAuthorization);

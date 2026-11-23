@@ -192,10 +192,10 @@ describe("CodexAdapterV2 runtime policy", () => {
       }),
   );
 
-  it.effect("keeps Alice Work write access at its cwd even with broader defaults", () =>
+  it.effect("keeps Silan Work write access at its cwd even with broader defaults", () =>
     Effect.gen(function* () {
       const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
-        nativeThreadId: "alice-work",
+        nativeThreadId: "silan-work",
         codexInput: [{ type: "text", text: "Write the output file." }],
         isolatedWork: true,
         runtimePolicy: {
@@ -2053,13 +2053,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect("steers into Alice Work threads carry no app notes", () =>
+  it.effect("steers into Silan Work threads carry no app notes", () =>
     Effect.gen(function* () {
-      const nativeThreadId = "steer-alice-work-thread";
-      const nativeTurnId = "steer-alice-work-turn";
+      const nativeThreadId = "steer-silan-work-thread";
+      const nativeTurnId = "steer-silan-work-turn";
       const harness = yield* makeCodexReplayHarness(
         makeCodexReplayTranscript({
-          scenario: "steer-alice-work",
+          scenario: "steer-silan-work",
           entries: [
             ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work." }),
             {
@@ -2093,7 +2093,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         threadId: harness.threadId,
         providerThread: harness.providerThread,
         now: yield* DateTime.now,
-        attemptId: RunAttemptId.make("steer-alice-work-attempt"),
+        attemptId: RunAttemptId.make("steer-silan-work-attempt"),
         text: "Work.",
       });
       yield* harness.runtime.startTurn(turnInput);
@@ -2111,7 +2111,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       if (providerTurnId === undefined) return;
       yield* harness.runtime.steerTurn({
         ...turnInput,
-        threadId: IdAllocator.aliceWorkThreadId("steer-alice-work"),
+        threadId: IdAllocator.silanWorkThreadId("steer-silan-work"),
         providerTurnId,
         appContext: [{ key: "mcp_app_item-1", text: "Pressed: blue" }],
         message: { ...turnInput.message, text: "What did the app report?" },

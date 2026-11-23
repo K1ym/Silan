@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AliceConversation } from "../components/alice/AliceConversation";
-import { validateAliceSearch } from "../components/alice/AliceConversation.logic";
+import { SilanConversation } from "../components/silan/SilanConversation";
+import { validateSilanSearch } from "../components/silan/SilanConversation.logic";
 import { HostedEmptyState } from "../components/HostedEmptyState";
 import { useEnvironments } from "../state/environments";
 
@@ -17,10 +17,10 @@ function ChatIndexRouteView() {
   ) {
     return <HostedEmptyState />;
   }
-  return <AliceConversation search={search} />;
+  return <SilanConversation search={search} />;
 }
 
 export const Route = createFileRoute("/_chat/")({
-  validateSearch: validateAliceSearch,
+  validateSearch: validateSilanSearch,
   component: ChatIndexRouteView,
 });

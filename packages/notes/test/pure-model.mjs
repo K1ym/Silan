@@ -54,7 +54,7 @@ const model = {
   get state() {
     return state;
   },
-  author: { id: "alice", name: "Alice" },
+  author: { id: "silan", name: "Silan" },
   selectedPageId: "",
   canEdit: () => true,
   commit(mutations) {

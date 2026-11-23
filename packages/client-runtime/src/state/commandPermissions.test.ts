@@ -178,7 +178,7 @@ describe("command permissions", () => {
   it.effect.each([
     WS_METHODS.serverCheckOtlpEndpoint,
     WS_METHODS.serverCheckSecretSource,
-    WS_METHODS.serverUpdateAliceModelSettings,
+    WS_METHODS.serverUpdateSilanModelSettings,
   ])("requires the destination settings grant for %s", (method) =>
     Effect.gen(function* () {
       const registry = yield* setup;

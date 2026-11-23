@@ -54,8 +54,8 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
-import * as Alice from "./alice/layer.ts";
-import { AliceRuntime } from "./alice/runtime/AliceRuntime.ts";
+import * as Silan from "./silan/layer.ts";
+import { SilanRuntime } from "./silan/runtime/SilanRuntime.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
@@ -813,7 +813,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = Alice.layer.pipe(
+const layerRuntimeDependencies = Silan.layer.pipe(
   Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
   Layer.provide(GitVcsDriver.layer),
   Layer.provideMerge(layerRuntimeCoreDependencies),
@@ -1331,19 +1331,19 @@ const layerMakeServer = Layer.unwrap(
       }),
     );
 
-    const layerAliceWorkers = Layer.effectDiscard(
+    const layerSilanWorkers = Layer.effectDiscard(
       Effect.gen(function* () {
-        const alice = yield* AliceRuntime;
-        yield* awaitActivation.pipe(Effect.andThen(alice.work("foreground")), Effect.forkScoped);
-        yield* awaitActivation.pipe(Effect.andThen(alice.work("summary")), Effect.forkScoped);
+        const silan = yield* SilanRuntime;
+        yield* awaitActivation.pipe(Effect.andThen(silan.work("foreground")), Effect.forkScoped);
+        yield* awaitActivation.pipe(Effect.andThen(silan.work("summary")), Effect.forkScoped);
       }),
     );
 
     const layerRuntimeServices = Layer.unwrap(
       Effect.gen(function* () {
-        const alice = yield* AliceRuntime;
+        const silan = yield* SilanRuntime;
         return ServerRuntimeStartup.layerWithOptions({
-          activate: alice.recover.pipe(
+          activate: silan.recover.pipe(
             Effect.orDie,
             Effect.andThen(Deferred.succeed(activation, undefined)),
             Effect.asVoid,
@@ -1372,7 +1372,7 @@ const layerMakeServer = Layer.unwrap(
     );
     const layerServerApplication = Layer.mergeAll(
       layerRoutes,
-      layerAliceWorkers,
+      layerSilanWorkers,
       layerHttpListening,
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),

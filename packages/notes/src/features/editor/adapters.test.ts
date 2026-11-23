@@ -83,7 +83,7 @@ it("round-trips Chinese text, nested lists, todos, code, tables, links and menti
 });
 
 it("keeps readable fallbacks and reports block and inline media loss", () => {
-  const file = { path: "files/a.png", owner: "alice", name: "a.png", type: "image/png", size: 42 };
+  const file = { path: "files/a.png", owner: "silan", name: "a.png", type: "image/png", size: 42 };
   const tree: BlockTree = {
     by_id: {
       group: createBlock("group", "group", { name: "一组", order: 1 }),

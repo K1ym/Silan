@@ -98,7 +98,7 @@ import {
   type ReactNode,
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { aliceShortcutSearch } from "./alice/AliceConversation.logic";
+import { silanShortcutSearch } from "./silan/SilanConversation.logic";
 import { useAtomValue } from "@effect/atom-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
@@ -1390,23 +1390,23 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push(
     {
       kind: "action",
-      value: "action:open-alice",
-      searchTerms: ["alice", "conversation"],
-      title: gt("Open Alice"),
+      value: "action:open-silan",
+      searchTerms: ["silan", "conversation"],
+      title: gt("Open Silan"),
       icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "alice.open",
+      shortcutCommand: "silan.open",
       run: () =>
-        navigate({ to: "/alice", search: aliceShortcutSearch(router.state.location, "open") }),
+        navigate({ to: "/silan", search: silanShortcutSearch(router.state.location, "open") }),
     },
     {
       kind: "action",
-      value: "action:new-alice-conversation",
-      searchTerms: ["alice", "conversation", "new"],
-      title: gt("New Alice conversation"),
+      value: "action:new-silan-conversation",
+      searchTerms: ["silan", "conversation", "new"],
+      title: gt("New Silan conversation"),
       icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "alice.new",
+      shortcutCommand: "silan.new",
       run: () =>
-        navigate({ to: "/alice", search: aliceShortcutSearch(router.state.location, "new") }),
+        navigate({ to: "/silan", search: silanShortcutSearch(router.state.location, "new") }),
     },
   );
 

@@ -1,6 +1,6 @@
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { isAliceWorkThread } from "@t3tools/provider-core/server/IdAllocator";
+import { isSilanWorkThread } from "@t3tools/provider-core/server/IdAllocator";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
@@ -53,7 +53,7 @@ export function restartContinuationBlocked(
 ): boolean {
   const { thread } = projection;
   if (
-    isAliceWorkThread(thread.id) ||
+    isSilanWorkThread(thread.id) ||
     thread.archivedAt !== null ||
     thread.deletedAt !== null ||
     thread.settledOverride === "settled" ||

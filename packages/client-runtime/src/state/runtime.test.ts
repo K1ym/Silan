@@ -24,24 +24,24 @@ import {
   WS_METHODS,
 } from "@t3tools/contracts";
 import {
-  AliceConversationId,
-  AliceMemoryId,
-  AliceMessageId,
-  AlicePrincipalId,
-  AliceRevision,
-  AliceRunId,
-  AliceScopeId,
-  type AliceConversation,
-  type AliceConversationMessage,
-} from "@t3tools/contracts/alice/domain";
+  SilanConversationId,
+  SilanMemoryId,
+  SilanMessageId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanRunId,
+  SilanScopeId,
+  type SilanConversation,
+  type SilanConversationMessage,
+} from "@t3tools/contracts/silan/domain";
 import {
-  ALICE_OWNER_CLIENT_SCOPES,
-  type AliceListMessagesInput,
-  type AliceRunEvent,
-  type AliceStreamEvent,
-  type AliceSubscribeInput,
-  type AliceSubscribeRunsInput,
-} from "@t3tools/contracts/alice/protocol";
+  SILAN_OWNER_CLIENT_SCOPES,
+  type SilanListMessagesInput,
+  type SilanRunEvent,
+  type SilanStreamEvent,
+  type SilanSubscribeInput,
+  type SilanSubscribeRunsInput,
+} from "@t3tools/contracts/silan/protocol";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -74,7 +74,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type * as RpcSession from "../rpc/session.ts";
-import { createAliceOperations } from "../operations/alice.ts";
+import { createSilanOperations } from "../operations/silan.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import { createOrchestrationEnvironmentAtoms } from "./orchestration.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
@@ -300,22 +300,22 @@ it.effect("keeps complete review metadata visible while a refresh is held", () =
   }),
 );
 
-it.effect("resumes Alice from its applied sequence and refreshes paged reads after a reset", () =>
+it.effect("resumes Silan from its applied sequence and refreshes paged reads after a reset", () =>
   Effect.gen(function* () {
     const environmentId = QUERY_ENVIRONMENT.environmentId;
-    const ownerScope = AliceScopeId.make("local-owner");
-    const conversationId = AliceConversationId.make("conversation");
+    const ownerScope = SilanScopeId.make("local-owner");
+    const conversationId = SilanConversationId.make("conversation");
     const config = {
-      aliceConversations: true,
-      aliceUnderstanding: true,
-      aliceMemory: true,
-      aliceMatters: true,
+      silanConversations: true,
+      silanUnderstanding: true,
+      silanMemory: true,
+      silanMatters: true,
       settings: DEFAULT_SERVER_SETTINGS,
       providers: [],
     } as unknown as ServerConfig;
     const access = {
       authenticated: true,
-      scopes: ALICE_OWNER_CLIENT_SCOPES,
+      scopes: SILAN_OWNER_CLIENT_SCOPES,
       auth: {
         policy: "remote-reachable",
         bootstrapMethods: [],
@@ -323,20 +323,20 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
         sessionCookieName: "t3_session",
       },
     } satisfies AuthSessionState;
-    const conversation = (revision: number, title: string): AliceConversation => ({
+    const conversation = (revision: number, title: string): SilanConversation => ({
       id: conversationId,
       environmentId,
       ownerScope,
       title,
       lifecycle: "active",
-      revision: AliceRevision.make(revision),
+      revision: SilanRevision.make(revision),
       createdAt: DateTime.formatIso(v2Now),
       updatedAt: DateTime.formatIso(v2Now),
       messageCount: 0,
       lastMessageAt: null,
-      createdByPrincipalId: AlicePrincipalId.make("local-owner"),
+      createdByPrincipalId: SilanPrincipalId.make("local-owner"),
     });
-    const subscribeInput = yield* Queue.unbounded<AliceSubscribeInput>();
+    const subscribeInput = yield* Queue.unbounded<SilanSubscribeInput>();
     const includePanels = {
       includeUnderstanding: true,
       includeMemory: true,
@@ -347,14 +347,14 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
     const rpcSession = (
       sequence: number,
       reset: boolean,
-      current: AliceConversation,
-      replay?: AliceConversation,
+      current: SilanConversation,
+      replay?: SilanConversation,
     ): RpcSession.RpcSession =>
       ({
         initialConfig: Effect.succeed(config),
         client: {
-          [WS_METHODS.aliceSubscribe]: (input: AliceSubscribeInput) => {
-            const events: AliceStreamEvent[] = [
+          [WS_METHODS.silanSubscribe]: (input: SilanSubscribeInput) => {
+            const events: SilanStreamEvent[] = [
               { type: "snapshot", environmentId, ownerScope, sequence, reset },
             ];
             if (replay) {
@@ -372,14 +372,14 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
               Stream.concat(Stream.never),
             );
           },
-          [WS_METHODS.aliceListConversations]: () =>
+          [WS_METHODS.silanListConversations]: () =>
             Effect.succeed({ conversations: [current], nextCursor: null, sequence }),
-          [WS_METHODS.aliceGetConversation]: () =>
+          [WS_METHODS.silanGetConversation]: () =>
             Effect.succeed({ conversation: current, messages: [], nextCursor: null, sequence }),
-          [WS_METHODS.aliceListUnderstanding]: () => Effect.succeed(emptyPage),
-          [WS_METHODS.aliceListMemories]: () => Effect.succeed(emptyPage),
-          [WS_METHODS.aliceListMatters]: () => Effect.succeed(emptyPage),
-          [WS_METHODS.aliceInspectMemory]: () => Effect.succeed(references),
+          [WS_METHODS.silanListUnderstanding]: () => Effect.succeed(emptyPage),
+          [WS_METHODS.silanListMemories]: () => Effect.succeed(emptyPage),
+          [WS_METHODS.silanListMatters]: () => Effect.succeed(emptyPage),
+          [WS_METHODS.silanInspectMemory]: () => Effect.succeed(references),
         },
       }) as unknown as RpcSession.RpcSession;
 
@@ -399,7 +399,7 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
     const registry = AtomRegistry.make();
     yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
     const phase = Atom.make<"connected" | "offline">("connected");
-    const operations = createAliceOperations(runtime, {
+    const operations = createSilanOperations(runtime, {
       configAtom: () => Atom.make(config),
       phaseAtom: () => phase,
     });
@@ -435,8 +435,8 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
             registry,
             operations.memoryReferencesAtom(
               environmentId,
-              AliceMemoryId.make("memory"),
-              AliceRevision.make(1),
+              SilanMemoryId.make("memory"),
+              SilanRevision.make(1),
             ),
           ),
         },
@@ -482,28 +482,28 @@ it.effect("resumes Alice from its applied sequence and refreshes paged reads aft
 );
 
 it.effect(
-  "streams full Alice replies across GC and keeps older pages coherent across run resets",
+  "streams full Silan replies across GC and keeps older pages coherent across run resets",
   () =>
     Effect.gen(function* () {
       NodeV8.setFlagsFromString("--expose-gc");
       const gc = NodeVM.runInNewContext("gc") as () => void;
       const environmentId = QUERY_ENVIRONMENT.environmentId;
-      const ownerScope = AliceScopeId.make("local-owner");
-      const conversationId = AliceConversationId.make("conversation-gc");
-      const newestMessageId = AliceMessageId.make("msg-2");
-      const olderMessageId = AliceMessageId.make("msg-1");
-      const newestRunId = AliceRunId.make("run-2");
-      const olderRunId = AliceRunId.make("run-1");
+      const ownerScope = SilanScopeId.make("local-owner");
+      const conversationId = SilanConversationId.make("conversation-gc");
+      const newestMessageId = SilanMessageId.make("msg-2");
+      const olderMessageId = SilanMessageId.make("msg-1");
+      const newestRunId = SilanRunId.make("run-2");
+      const olderRunId = SilanRunId.make("run-1");
       const nowIso = DateTime.formatIso(v2Now);
       const config = {
-        aliceConversations: true,
-        aliceRuns: { modelConfigured: true },
+        silanConversations: true,
+        silanRuns: { modelConfigured: true },
         settings: DEFAULT_SERVER_SETTINGS,
         providers: [],
       } as unknown as ServerConfig;
       const access = {
         authenticated: true,
-        scopes: ALICE_OWNER_CLIENT_SCOPES,
+        scopes: SILAN_OWNER_CLIENT_SCOPES,
         auth: {
           policy: "remote-reachable",
           bootstrapMethods: [],
@@ -511,51 +511,51 @@ it.effect(
           sessionCookieName: "t3_session",
         },
       } satisfies AuthSessionState;
-      const conversation: AliceConversation = {
+      const conversation: SilanConversation = {
         id: conversationId,
         environmentId,
         ownerScope,
         title: "GC stream test",
         lifecycle: "active",
-        revision: AliceRevision.make(2),
+        revision: SilanRevision.make(2),
         createdAt: nowIso,
         updatedAt: nowIso,
         messageCount: 2,
         lastMessageAt: nowIso,
-        createdByPrincipalId: AlicePrincipalId.make("local-owner"),
+        createdByPrincipalId: SilanPrincipalId.make("local-owner"),
       };
-      const makeMsg = (id: AliceMessageId, ordinal: number): AliceConversationMessage => ({
+      const makeMsg = (id: SilanMessageId, ordinal: number): SilanConversationMessage => ({
         id,
         conversationId,
         environmentId,
         ownerScope,
         ordinal,
-        revision: AliceRevision.make(1),
+        revision: SilanRevision.make(1),
         kind: "user",
         content: `Prompt ${ordinal}`,
         createdAt: nowIso,
         updatedAt: nowIso,
-        authorPrincipalId: AlicePrincipalId.make("local-owner"),
+        authorPrincipalId: SilanPrincipalId.make("local-owner"),
         lifecycle: "active",
       });
       const detailGate = yield* Deferred.make<void>();
       const olderPageStarted = yield* Deferred.make<void>();
       const releaseOlderPage = yield* Deferred.make<void>();
-      const runSubInputs = yield* Queue.unbounded<AliceSubscribeRunsInput>();
-      const liveRunEvents = yield* Queue.unbounded<AliceRunEvent>();
+      const runSubInputs = yield* Queue.unbounded<SilanSubscribeRunsInput>();
+      const liveRunEvents = yield* Queue.unbounded<SilanRunEvent>();
 
       const rpcSession = {
         initialConfig: Effect.succeed(config),
         client: {
-          [WS_METHODS.aliceSubscribe]: () =>
-            Stream.succeed<AliceStreamEvent>({
+          [WS_METHODS.silanSubscribe]: () =>
+            Stream.succeed<SilanStreamEvent>({
               type: "snapshot",
               environmentId,
               ownerScope,
               sequence: 2,
               reset: true,
             }).pipe(Stream.concat(Stream.never)),
-          [WS_METHODS.aliceGetConversation]: () =>
+          [WS_METHODS.silanGetConversation]: () =>
             Deferred.await(detailGate).pipe(
               Effect.as({
                 conversation,
@@ -576,11 +576,11 @@ it.effect(
                 ],
               }),
             ),
-          [WS_METHODS.aliceSubscribeRuns]: (input: AliceSubscribeRunsInput) =>
+          [WS_METHODS.silanSubscribeRuns]: (input: SilanSubscribeRunsInput) =>
             Stream.fromEffect(Queue.offer(runSubInputs, input)).pipe(
               Stream.drain,
               Stream.concat(
-                Stream.succeed<AliceRunEvent>({
+                Stream.succeed<SilanRunEvent>({
                   type: "snapshot",
                   environmentId,
                   ownerScope,
@@ -591,7 +591,7 @@ it.effect(
               ),
               Stream.concat(Stream.fromQueue(liveRunEvents)),
             ),
-          [WS_METHODS.aliceListMessages]: (_input: AliceListMessagesInput) =>
+          [WS_METHODS.silanListMessages]: (_input: SilanListMessagesInput) =>
             Deferred.succeed(olderPageStarted, undefined).pipe(
               Effect.andThen(Deferred.await(releaseOlderPage)),
               Effect.as({
@@ -628,7 +628,7 @@ it.effect(
       });
       const registry = AtomRegistry.make();
       yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
-      const operations = createAliceOperations(runtime, {
+      const operations = createSilanOperations(runtime, {
         configAtom: () => Atom.make(config),
         phaseAtom: () => Atom.make<"connected">("connected"),
       });

@@ -7,11 +7,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
-  ALICE_BUILD_MIGRATION_HEAD,
+  SILAN_BUILD_MIGRATION_HEAD,
   BUILD_MIGRATION_HEAD,
   databaseMigrationHead,
 } from "../persistence/databaseMigrationHead.ts";
-import { aliceMigrationManifest } from "../persistence/aliceMigrations.ts";
+import { silanMigrationManifest } from "../persistence/silanMigrations.ts";
 import { migrationManifest } from "../persistence/Migrations.ts";
 
 import { runServicePreflight } from "./servicePreflight.ts";
@@ -59,51 +59,51 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }),
         "state.sqlite",
       );
-      const buildHead = Math.max(BUILD_MIGRATION_HEAD, ALICE_BUILD_MIGRATION_HEAD);
+      const buildHead = Math.max(BUILD_MIGRATION_HEAD, SILAN_BUILD_MIGRATION_HEAD);
       const db = new NodeSqlite.DatabaseSync(databasePath);
       db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
-      db.exec("CREATE TABLE alice_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
+      db.exec("CREATE TABLE silan_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
       const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
-      const insertAlice = db.prepare("INSERT INTO alice_migrations VALUES (?, ?)");
+      const insertSilan = db.prepare("INSERT INTO silan_migrations VALUES (?, ?)");
       const preflight = () =>
         runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
-      // A pre-split database ended the T3 track at 98 and recorded the Alice ids in the T3
+      // A pre-split database ended the T3 track at 98 and recorded the Silan ids in the T3
       // ledger; startup moves them and then runs upstream's later ids, so an update may proceed.
       for (const [id, name] of migrationManifest.filter(([id]) => id <= 98)) insert.run(id, name);
-      for (const [id, name] of aliceMigrationManifest) insert.run(id, name);
+      for (const [id, name] of silanMigrationManifest) insert.run(id, name);
       expect(preflight().status).toBe("ready");
-      // Once they move, the same rows sit in the Alice ledger; rows in both ledgers are ambiguous.
+      // Once they move, the same rows sit in the Silan ledger; rows in both ledgers are ambiguous.
       db.exec(
-        "INSERT INTO alice_migrations SELECT migration_id, name FROM effect_sql_migrations WHERE name GLOB 'Alice*'",
+        "INSERT INTO silan_migrations SELECT migration_id, name FROM effect_sql_migrations WHERE name GLOB 'Silan*'",
       );
       const bothLedgers = preflight();
       expect(bothLedgers.status).toBe("blocked");
-      db.exec("DELETE FROM effect_sql_migrations WHERE name GLOB 'Alice*'");
+      db.exec("DELETE FROM effect_sql_migrations WHERE name GLOB 'Silan*'");
       for (const [id, name] of migrationManifest.filter(([id]) => id > 98)) insert.run(id, name);
       expect(preflight().status).toBe("ready");
       expect(databaseMigrationHead(databasePath)).toBe(buildHead);
 
-      // Alice history this build does not know blocks the same way a newer T3 id does.
-      db.prepare("UPDATE alice_migrations SET name = ? WHERE migration_id = ?").run(
-        "AliceSomethingElse",
+      // Silan history this build does not know blocks the same way a newer T3 id does.
+      db.prepare("UPDATE silan_migrations SET name = ? WHERE migration_id = ?").run(
+        "SilanSomethingElse",
         105,
       );
       const renamed = preflight();
       expect(renamed.status).toBe("blocked");
-      expect(renamed.status === "blocked" ? renamed.reason : "").toContain("AliceSomethingElse");
-      db.prepare("UPDATE alice_migrations SET name = ? WHERE migration_id = ?").run(
-        "AliceRunActivity",
+      expect(renamed.status === "blocked" ? renamed.reason : "").toContain("SilanSomethingElse");
+      db.prepare("UPDATE silan_migrations SET name = ? WHERE migration_id = ?").run(
+        "SilanRunActivity",
         105,
       );
-      insertAlice.run(buildHead + 1, "AliceNewer");
-      const newerAlice = preflight();
-      expect(newerAlice.status).toBe("blocked");
-      expect(newerAlice.status === "blocked" ? newerAlice.reason : "").toContain(
-        `${buildHead + 1}_AliceNewer`,
+      insertSilan.run(buildHead + 1, "SilanNewer");
+      const newerSilan = preflight();
+      expect(newerSilan.status).toBe("blocked");
+      expect(newerSilan.status === "blocked" ? newerSilan.reason : "").toContain(
+        `${buildHead + 1}_SilanNewer`,
       );
       expect(databaseMigrationHead(databasePath)).toBe(buildHead + 1);
-      db.prepare("DELETE FROM alice_migrations WHERE migration_id = ?").run(buildHead + 1);
+      db.prepare("DELETE FROM silan_migrations WHERE migration_id = ?").run(buildHead + 1);
 
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
         "ForkMigration",

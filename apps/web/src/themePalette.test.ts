@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { converter } from "culori/fn";
 import { BUILT_IN_THEMES } from "@t3tools/shared/themePalettes";
 
-import aliceThemeRaw from "../../../assets/alice/color/alice-theme.json?raw";
+import silanThemeRaw from "../../../assets/silan/color/silan-theme.json?raw";
 
 import { CONTEXT_CHIP_ACCENTS, contextChipColorVariable } from "./lib/contextChipAccents";
 import { appAtomRegistry } from "./rpc/atomRegistry";
@@ -44,16 +44,16 @@ const canonicalColors = (colors: Record<string, string>) =>
     Object.entries(colors).map(([role, value]) => [role, toCanonicalThemeColor(value)]),
   );
 
-const ALICE_THEME = JSON.parse(aliceThemeRaw) as {
+const SILAN_THEME = JSON.parse(silanThemeRaw) as {
   colors: Record<string, string>;
   variants?: Record<string, Record<string, string>>;
 };
 
 describe("standard theme colors", () => {
-  it("paint the Silan palette from alice-theme.json", () => {
-    expect(getStandardThemeColors("light")).toEqual(canonicalColors(ALICE_THEME.colors));
+  it("paint the Silan palette from silan-theme.json", () => {
+    expect(getStandardThemeColors("light")).toEqual(canonicalColors(SILAN_THEME.colors));
     expect(getStandardThemeColors("dark")).toEqual(
-      canonicalColors(ALICE_THEME.variants?.dark ?? ALICE_THEME.colors),
+      canonicalColors(SILAN_THEME.variants?.dark ?? SILAN_THEME.colors),
     );
   });
 });

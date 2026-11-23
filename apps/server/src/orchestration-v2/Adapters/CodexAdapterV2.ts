@@ -1531,7 +1531,7 @@ function codexThreadRuntimeParams(input: {
   readonly approvalPolicy?: "never";
   readonly sandbox?: "workspace-write";
 } {
-  const isolatedWork = input.threadId !== null && IdAllocator.isAliceWorkThread(input.threadId);
+  const isolatedWork = input.threadId !== null && IdAllocator.isSilanWorkThread(input.threadId);
   if (isolatedWork) {
     return {
       ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
@@ -7616,7 +7616,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               nativeThreadId: threadId,
-              isolatedWork: IdAllocator.isAliceWorkThread(turnInput.threadId),
+              isolatedWork: IdAllocator.isSilanWorkThread(turnInput.threadId),
               codexInput,
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
@@ -7821,7 +7821,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         const resolveThreadRuntimeParams = Effect.fn("CodexAdapterV2.resolveThreadRuntimeParams")(
           function* (params: Parameters<typeof codexThreadRuntimeParams>[0]) {
-            if (params.threadId === null || !IdAllocator.isAliceWorkThread(params.threadId)) {
+            if (params.threadId === null || !IdAllocator.isSilanWorkThread(params.threadId)) {
               return codexThreadRuntimeParams(params);
             }
             const { config } = yield* ensureInitialized.pipe(
@@ -7855,10 +7855,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             detail,
             payload: cause,
           });
-        // Alice Work keeps the session's cwd: its config/read must see the workspace's MCP servers
+        // Silan Work keeps the session's cwd: its config/read must see the workspace's MCP servers
         // to disable them, and Codex must not load them on resume.
-        const aliceWorkResumeSettings = (threadId: ThreadId | null) =>
-          threadId !== null && IdAllocator.isAliceWorkThread(threadId)
+        const silanWorkResumeSettings = (threadId: ThreadId | null) =>
+          threadId !== null && IdAllocator.isSilanWorkThread(threadId)
             ? { modelSelection: input.modelSelection, runtimePolicy: input.runtimePolicy }
             : {};
         // Codex unloads idle threads; MCP requests against one fail until it is resumed.
@@ -7877,7 +7877,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   resolveThreadRuntimeParams({
                     threadId: providerThread.appThreadId,
                     mcpSession,
-                    ...aliceWorkResumeSettings(providerThread.appThreadId),
+                    ...silanWorkResumeSettings(providerThread.appThreadId),
                   }).pipe(
                     Effect.flatMap((params) =>
                       resumeNativeThread(threadId, { excludeTurns: true, ...params }),
@@ -8275,9 +8275,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const codexInput = yield* toCodexInput(turnInput);
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
-              // Alice Work turns start without additionalContext, so their steers carry none either.
+              // Silan Work turns start without additionalContext, so their steers carry none either.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);
-              const unsentNotes = IdAllocator.isAliceWorkThread(turnInput.threadId)
+              const unsentNotes = IdAllocator.isSilanWorkThread(turnInput.threadId)
                 ? []
                 : (turnInput.appContext ?? []).filter(
                     (entry) => sentContext?.[entry.key]?.value !== entry.text,
@@ -8991,7 +8991,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...(yield* resolveThreadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
-                    ...aliceWorkResumeSettings(threadInput.providerThread.appThreadId),
+                    ...silanWorkResumeSettings(threadInput.providerThread.appThreadId),
                   })),
                 });
               }

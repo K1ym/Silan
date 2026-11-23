@@ -1,6 +1,6 @@
 @import "./editor.css";
 
-:where([data-alice-notes-surface], [data-alice-notes-portal]) {
+:where([data-silan-notes-surface], [data-silan-notes-portal]) {
   color-scheme: light;
 
   --ink: #37352f;
@@ -126,7 +126,7 @@
   font-family: var(--notes-font-sans);
 }
 
-:where([data-alice-notes-surface], [data-alice-notes-portal])[data-theme="dark"] {
+:where([data-silan-notes-surface], [data-silan-notes-portal])[data-theme="dark"] {
   color-scheme: dark;
 
   --ink: rgba(255, 255, 255, 0.81);
@@ -224,12 +224,12 @@
   --shadow-card-hover: rgba(0, 0, 0, 0.4) 0 2px 6px, rgba(255, 255, 255, 0.1) 0 0 0 1px;
 }
 
-[data-alice-notes-surface] {
+[data-silan-notes-surface] {
   min-inline-size: 0;
   background: var(--paper);
 }
 
-:where([data-alice-notes-surface], [data-alice-notes-portal]) {
+:where([data-silan-notes-surface], [data-silan-notes-portal]) {
   &,
   * {
     box-sizing: border-box;

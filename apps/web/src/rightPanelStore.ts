@@ -4,8 +4,8 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
-import type { AliceWorkObjectId } from "@t3tools/contracts/alice/domain";
-import type { AliceObjectRef } from "@t3tools/contracts/alice/notes";
+import type { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import type { SilanObjectRef } from "@t3tools/contracts/silan/notes";
 import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -135,14 +135,14 @@ export interface ThreadPanelVisibility {
   popoverOpen: boolean;
 }
 
-interface AliceNotesPanelState {
-  readonly pageId: AliceWorkObjectId | null;
-  readonly reference: AliceObjectRef | null;
+interface SilanNotesPanelState {
+  readonly pageId: SilanWorkObjectId | null;
+  readonly reference: SilanObjectRef | null;
 }
 
 interface RightPanelStoreState {
-  aliceNotesByEnvironment: Partial<Record<EnvironmentId, AliceNotesPanelState>>;
-  updateAliceNotesPanel: (id: EnvironmentId, patch: Partial<AliceNotesPanelState>) => void;
+  silanNotesByEnvironment: Partial<Record<EnvironmentId, SilanNotesPanelState>>;
+  updateSilanNotesPanel: (id: EnvironmentId, patch: Partial<SilanNotesPanelState>) => void;
   byThreadKey: Record<string, ThreadRightPanelState>;
   pendingMaximizeThreadKey: string | null;
   requestMaximize: (ref: ScopedThreadRef) => void;
@@ -729,12 +729,12 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
     (set, get) => ({
-      aliceNotesByEnvironment: {},
-      updateAliceNotesPanel: (id, patch) =>
+      silanNotesByEnvironment: {},
+      updateSilanNotesPanel: (id, patch) =>
         set((state) => ({
-          aliceNotesByEnvironment: {
-            ...state.aliceNotesByEnvironment,
-            [id]: { pageId: null, reference: null, ...state.aliceNotesByEnvironment[id], ...patch },
+          silanNotesByEnvironment: {
+            ...state.silanNotesByEnvironment,
+            [id]: { pageId: null, reference: null, ...state.silanNotesByEnvironment[id], ...patch },
           },
         })),
       byThreadKey: {},
@@ -1312,7 +1312,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),
       partialize: (state) => ({
-        aliceNotesByEnvironment: state.aliceNotesByEnvironment,
+        silanNotesByEnvironment: state.silanNotesByEnvironment,
         byThreadKey: Object.fromEntries(
           Object.entries(state.byThreadKey).flatMap(([threadKey, threadState]) =>
             isPullRequestsPanelKey(threadKey)

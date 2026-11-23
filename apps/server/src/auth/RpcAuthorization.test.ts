@@ -43,20 +43,20 @@ describe("RPC authorization scopes", () => {
   });
 
   it.each([
-    [WS_METHODS.serverUpdateAliceModelSettings, AuthSettingsWriteScope],
-    [WS_METHODS.aliceConfigureMcp, AuthSettingsWriteScope],
-    [WS_METHODS.aliceForkConversation, AuthOrchestrationOperateScope],
-    [WS_METHODS.aliceCreateConversation, AuthOrchestrationOperateScope],
-    [WS_METHODS.aliceAppendUserMessage, AuthOrchestrationOperateScope],
-    [WS_METHODS.aliceStopRun, AuthOrchestrationOperateScope],
-    [WS_METHODS.aliceSetConversationTitle, AuthOrchestrationOperateScope],
-    [WS_METHODS.aliceGetConversation, AuthOrchestrationReadScope],
-    [WS_METHODS.aliceListConversations, AuthOrchestrationReadScope],
-    [WS_METHODS.aliceListMessages, AuthOrchestrationReadScope],
-    [WS_METHODS.aliceListUnderstanding, AuthOrchestrationReadScope],
-    [WS_METHODS.aliceMutateUnderstanding, AuthOrchestrationOperateScope],
-    [WS_METHODS.aliceSubscribe, AuthOrchestrationReadScope],
-    [WS_METHODS.aliceSubscribeRuns, AuthOrchestrationReadScope],
+    [WS_METHODS.serverUpdateSilanModelSettings, AuthSettingsWriteScope],
+    [WS_METHODS.silanConfigureMcp, AuthSettingsWriteScope],
+    [WS_METHODS.silanForkConversation, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanCreateConversation, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanAppendUserMessage, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanStopRun, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanSetConversationTitle, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanGetConversation, AuthOrchestrationReadScope],
+    [WS_METHODS.silanListConversations, AuthOrchestrationReadScope],
+    [WS_METHODS.silanListMessages, AuthOrchestrationReadScope],
+    [WS_METHODS.silanListUnderstanding, AuthOrchestrationReadScope],
+    [WS_METHODS.silanMutateUnderstanding, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanSubscribe, AuthOrchestrationReadScope],
+    [WS_METHODS.silanSubscribeRuns, AuthOrchestrationReadScope],
   ])("requires the expected scope for %s", (method, scope) => {
     expect(requiredScopeForRpcMethod(method)).toBe(scope);
   });

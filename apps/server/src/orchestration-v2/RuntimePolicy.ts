@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { isAliceWorkThread } from "@t3tools/provider-core/server/IdAllocator";
+import { isSilanWorkThread } from "@t3tools/provider-core/server/IdAllocator";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
@@ -160,7 +160,7 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        if (isAliceWorkThread(input.thread.id)) {
+        if (isSilanWorkThread(input.thread.id)) {
           // The delegation service stores the per-driver Work mode on the
           // thread; the assigned workspace is the boundary they all share.
           if (input.thread.worktreePath === null) {

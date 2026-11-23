@@ -714,7 +714,7 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
 
 it("offers only Notes tools for an owner Notes MCP fixture", () => {
   const fixture = decodeDeviceCase(
-    NodeFS.readFileSync(new URL("./cases/alice-notes.ndjson", import.meta.url), "utf8").trim(),
+    NodeFS.readFileSync(new URL("./cases/silan-notes.ndjson", import.meta.url), "utf8").trim(),
   );
   const options = { model: "claude-sonnet-5-5", keepUserInstructions: false } as const;
   const owner = buildBase(template, { ...options, ownerNotes: fixture.setup.ownerNotes === true });

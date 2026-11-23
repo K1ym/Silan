@@ -1,0 +1,64 @@
+import * as Layer from "effect/Layer";
+
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SilanMcp from "./execution/SilanMcp.ts";
+import * as AuthSessions from "../persistence/AuthSessions.ts";
+import * as SilanDelegation from "./execution/SilanDelegationService.ts";
+import * as SilanWorkPolicy from "./execution/SilanWorkPolicy.ts";
+import * as SilanWorkerScheduler from "./execution/SilanWorkerScheduler.ts";
+import * as SilanActionGate from "./execution/SilanActionGate.ts";
+import * as SilanHooks from "./runtime/SilanHooks.ts";
+import * as SilanRunControl from "./runtime/SilanRunControl.ts";
+import * as SilanOutbox from "./foundation/SilanOutbox.ts";
+import * as SilanRunStore from "./foundation/SilanRunStore.ts";
+import * as SilanStore from "./foundation/SilanStore.ts";
+import * as SilanModelDriver from "./model/SilanModelDriver.ts";
+import * as SilanRuntime from "./runtime/SilanRuntime.ts";
+import * as SilanService from "./runtime/SilanService.ts";
+
+import * as SilanPrompts from "./context/SilanPrompts.ts";
+import * as SilanExperiences from "./memory/SilanExperiences.ts";
+import * as SilanUnderstanding from "./memory/SilanUnderstanding.ts";
+import * as SilanMatters from "./memory/SilanMatters.ts";
+import * as SilanMemory from "./memory/SilanMemory.ts";
+import * as SilanMemoryIndex from "./memory/SilanMemoryIndex.ts";
+
+import * as SilanNotes from "./workspace/SilanNotes.ts";
+import * as SilanWorkObjects from "./workspace/SilanWorkObjects.ts";
+
+const layerRuntime = SilanRuntime.layer.pipe(
+  Layer.provideMerge(SilanService.layer),
+  Layer.provideMerge(SilanRunControl.layer),
+  Layer.provideMerge(SilanActionGate.layer),
+  Layer.provideMerge(SilanHooks.layer),
+);
+
+const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
+  layer.pipe(
+    Layer.provideMerge(SilanWorkPolicy.layer),
+    Layer.provide(SilanWorkerScheduler.layer),
+    Layer.provideMerge(SilanNotes.layer.pipe(Layer.provide(SilanWorkObjects.layer))),
+    Layer.provideMerge(
+      Layer.mergeAll(SilanUnderstanding.layer, SilanMemory.layer, SilanMatters.layer),
+    ),
+    Layer.provideMerge(Layer.merge(SilanExperiences.layer, SilanMemoryIndex.layer)),
+    Layer.provide(SilanPrompts.layer),
+    Layer.provideMerge(SilanStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
+    Layer.provideMerge(Layer.merge(SilanRunStore.layer, SilanOutbox.layer)),
+  );
+
+export const layerServices = providePersistence(layerRuntime);
+
+export const layerServicesWithDelegation = providePersistence(
+  layerRuntime.pipe(Layer.provideMerge(SilanDelegation.layer)),
+);
+
+export const layer = layerServicesWithDelegation.pipe(
+  Layer.provide(SilanModelDriver.layer),
+  Layer.provide(
+    SilanMcp.layer.pipe(
+      Layer.provide(SilanMcp.layerConnector),
+      Layer.provide(ServerSecretStore.layer),
+    ),
+  ),
+);

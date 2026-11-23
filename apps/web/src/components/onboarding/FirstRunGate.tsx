@@ -26,7 +26,7 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../../state/s
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { Button } from "../ui/button";
-import { isAliceEntryPath } from "../alice/AliceConversation.logic";
+import { isSilanEntryPath } from "../silan/SilanConversation.logic";
 
 const FIRST_RUN_DECISION_TIMEOUT_MS = 4_000;
 
@@ -157,7 +157,7 @@ export function FirstRunGate({
     return () => window.clearTimeout(timer);
   }, [decision, enabled, hydrated]);
 
-  if (isAliceEntryPath(pathname)) return children;
+  if (isSilanEntryPath(pathname)) return children;
   if (settingsReadFailed) {
     return <FirstRunRecovery reason="settings" retrying={hydrationStatus === "retrying"} />;
   }

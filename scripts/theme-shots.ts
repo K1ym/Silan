@@ -15,7 +15,7 @@ environment once per candidate theme, in light and dark.
 
 Screenshots land in <dir> as <themeId>-<light|dark>.png, parts-<themeId>-<mode>.png
 and overlays-<themeId>-<mode>.png, plus baseline-<light|dark>.png for the built-in
-default theme. <dir> defaults to /tmp/alice-theme-shots/<timestamp>;
+default theme. <dir> defaults to /tmp/silan-theme-shots/<timestamp>;
 T3CODE_THEME_SHOTS_OUT overrides it, and --out wins over both.
 
 Each --theme file holds one ThemeDefinition object or an array of them; repeat the
@@ -87,7 +87,7 @@ const stamp = new Date()
 const outDir = NodePath.resolve(
   args.out ??
     process.env.T3CODE_THEME_SHOTS_OUT ??
-    NodePath.join("/tmp", "alice-theme-shots", stamp),
+    NodePath.join("/tmp", "silan-theme-shots", stamp),
 );
 
 NodeFS.mkdirSync(stagingDir, { recursive: true });

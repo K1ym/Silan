@@ -128,7 +128,7 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* sql`PRAGMA journal_mode = WAL;`;
-      yield* runMigrations({ toMigrationInclusive: 81, aliceToMigrationInclusive: 0 });
+      yield* runMigrations({ toMigrationInclusive: 81, silanToMigrationInclusive: 0 });
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
     const startedBefore = workerData.length;
 
@@ -197,8 +197,8 @@ const migrateTo = (toMigrationInclusive?: number) =>
     const { dbPath } = yield* ServerConfig.ServerConfig;
     yield* runMigrations({
       toMigrationInclusive,
-      // The same bound on the Alice track, so a partial run models a database an older build wrote.
-      aliceToMigrationInclusive: toMigrationInclusive,
+      // The same bound on the Silan track, so a partial run models a database an older build wrote.
+      silanToMigrationInclusive: toMigrationInclusive,
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
   });
 

@@ -4,7 +4,7 @@ export const NotesThemeContext = createContext<"light" | "dark">("light");
 
 export function usePortalAttributes() {
   return {
-    "data-alice-notes-portal": "",
+    "data-silan-notes-portal": "",
     "data-theme": useContext(NotesThemeContext),
   };
 }

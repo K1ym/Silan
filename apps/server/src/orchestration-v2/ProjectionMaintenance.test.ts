@@ -29,10 +29,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
 import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
-import * as Alice from "../alice/layer.ts";
-import { AliceModelError } from "@t3tools/contracts/alice/protocol";
-import { AliceModelDriver } from "../alice/model/AliceModelDriver.ts";
-import * as AliceService from "../alice/runtime/AliceService.ts";
+import * as Silan from "../silan/layer.ts";
+import { SilanModelError } from "@t3tools/contracts/silan/protocol";
+import { SilanModelDriver } from "../silan/model/SilanModelDriver.ts";
+import * as SilanService from "../silan/runtime/SilanService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -57,8 +57,8 @@ function makeLayerTest<E>(database: Layer.Layer<SqlClient.SqlClient, E>) {
 }
 
 const layerTest = makeLayerTest(SqlitePersistence.layerMemory);
-const layerBeforeAliceMigration = Layer.effectDiscard(
-  runMigrations({ toMigrationInclusive: 98, aliceToMigrationInclusive: 0 }),
+const layerBeforeSilanMigration = Layer.effectDiscard(
+  runMigrations({ toMigrationInclusive: 98, silanToMigrationInclusive: 0 }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -273,7 +273,7 @@ it.effect("prunes events the projections cover once the retained day has passed"
     const events = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-    const alice = yield* AliceService.AliceService;
+    const silan = yield* SilanService.SilanService;
     const owner = {
       sessionId: AuthSessionId.make("owner"),
       subject: "one-time-token",
@@ -281,8 +281,8 @@ it.effect("prunes events the projections cover once the retained day has passed"
       scopes: AuthStandardClientScopes,
     } as const;
     const input = {
-      commandId: CommandId.make("create-alice-conversation"),
-      initialMessage: { content: "Keep this Alice conversation" },
+      commandId: CommandId.make("create-silan-conversation"),
+      initialMessage: { content: "Keep this Silan conversation" },
     };
     const now = yield* DateTime.now;
     const threadId = ThreadId.make("thread:prune");
@@ -298,8 +298,8 @@ it.effect("prunes events the projections cover once the retained day has passed"
     assert.ok(beforeMigration);
     const migrations = yield* runMigrations();
     assert.deepEqual(migrations.slice(0, 2), [
-      [99, "AliceFoundation"],
-      [100, "AliceRuns"],
+      [99, "SilanFoundation"],
+      [100, "SilanRuns"],
     ]);
     assert.deepEqual(yield* projections.getThreadProjection(threadId), beforeMigration);
     const sessions = yield* AuthSessionRepository;
@@ -317,7 +317,7 @@ it.effect("prunes events the projections cover once the retained day has passed"
         browser: null,
       },
     });
-    const created = yield* alice.createConversation(owner, input);
+    const created = yield* silan.createConversation(owner, input);
     assert.ok(created.message);
 
     // The first pass only marks the head; nothing is a day old yet.
@@ -349,7 +349,7 @@ it.effect("prunes events the projections cover once the retained day has passed"
     assert.equal(yield* eventStore.latestSequence({ threadId }), highWater);
     assert.deepEqual(yield* projections.getThreadProjection(threadId), projection);
     assert.deepEqual(
-      yield* alice.getConversation(owner, { conversationId: created.conversation.id }),
+      yield* silan.getConversation(owner, { conversationId: created.conversation.id }),
       {
         conversation: created.conversation,
         messages: [created.message],
@@ -357,7 +357,7 @@ it.effect("prunes events the projections cover once the retained day has passed"
         sequence: 1,
       },
     );
-    assert.deepEqual(yield* alice.createConversation(owner, input), created);
+    assert.deepEqual(yield* silan.createConversation(owner, input), created);
     const repeated = yield* eventStore
       .read({ threadId, eventType: "subagent.updated", afterSequence: markedThrough })
       .pipe(Stream.runCollect);
@@ -369,13 +369,13 @@ it.effect("prunes events the projections cover once the retained day has passed"
     );
   }).pipe(
     Effect.provide(
-      Alice.layerServices.pipe(
+      Silan.layerServices.pipe(
         Layer.provide(
-          Layer.succeed(AliceModelDriver, {
-            binding: Effect.fail(new AliceModelError({ reason: "unconfigured" })),
+          Layer.succeed(SilanModelDriver, {
+            binding: Effect.fail(new SilanModelError({ reason: "unconfigured" })),
           }),
         ),
-        Layer.provideMerge(makeLayerTest(layerBeforeAliceMigration)),
+        Layer.provideMerge(makeLayerTest(layerBeforeSilanMigration)),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {

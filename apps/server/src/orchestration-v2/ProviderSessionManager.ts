@@ -567,7 +567,7 @@ export const layerWithOptions = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
       ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false || IdAllocator.isAliceWorkThread(threadId)
+        options.configureMcp === false || IdAllocator.isSilanWorkThread(threadId)
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))

@@ -1,4 +1,4 @@
-import { ALICE_OWNER_CLIENT_SCOPES } from "@t3tools/contracts/alice/protocol";
+import { SILAN_OWNER_CLIENT_SCOPES } from "@t3tools/contracts/silan/protocol";
 import {
   CLIENT_GUARDED_RPC_SCOPES,
   type DeviceListInput,
@@ -44,19 +44,19 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 export const RPC_REQUIRED_SCOPES = {
   ...CLIENT_GUARDED_RPC_SCOPES,
-  [WS_METHODS.aliceGetConversation]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceListConversations]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceListMessages]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceListMatters]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceListNotes]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceGetNote]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceListNoteHistory]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceGetNoteHistory]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceListMemories]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceInspectMemory]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceListUnderstanding]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceSubscribe]: AuthOrchestrationReadScope,
-  [WS_METHODS.aliceSubscribeRuns]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanGetConversation]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanListConversations]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanListMessages]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanListMatters]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanListNotes]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanGetNote]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanListNoteHistory]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanGetNoteHistory]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanListMemories]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanInspectMemory]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanListUnderstanding]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanSubscribeRuns]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: AuthOrchestrationReadScope,
@@ -111,7 +111,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetSettings]: AuthOrchestrationReadScope,
   [WS_METHODS.peerLinksList]: AuthAccessReadScope,
   [WS_METHODS.serverUpdateSettings]: AuthSettingsWriteScope,
-  [WS_METHODS.serverUpdateAliceModelSettings]: AuthSettingsWriteScope,
+  [WS_METHODS.serverUpdateSilanModelSettings]: AuthSettingsWriteScope,
   [WS_METHODS.serverSearchAcpRegistry]: AuthOrchestrationReadScope,
   [WS_METHODS.serverPrepareAcpRegistryAgent]: AuthProvidersManageScope,
   [WS_METHODS.serverUninstallAcpRegistryManagedBinary]: AuthProvidersManageScope,
@@ -313,8 +313,8 @@ const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
 ): ReadonlyArray<AuthEnvironmentScope> => {
-  if (method === WS_METHODS.aliceConfigureMcp || method === WS_METHODS.aliceForkConversation) {
-    return ALICE_OWNER_CLIENT_SCOPES;
+  if (method === WS_METHODS.silanConfigureMcp || method === WS_METHODS.silanForkConversation) {
+    return SILAN_OWNER_CLIENT_SCOPES;
   }
   if (method === WS_METHODS.serverRetryResourceTelemetry) {
     return [AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope];
