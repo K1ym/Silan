@@ -21,7 +21,7 @@ import {
   toCanonicalThemeColor,
 } from "./themePalette";
 
-const SILAN_THEME = JSON.parse(silanThemeRaw) as {
+const SILAN_THEME_JSON = JSON.parse(silanThemeRaw) as {
   colors: Record<string, string>;
   variants?: Record<string, Record<string, string>>;
 };
@@ -406,7 +406,9 @@ describe("index.html boot script", () => {
   it("paints the Silan splash from silan-theme.json when nothing is selected", () => {
     for (const mode of ["light", "dark"] as const) {
       const colors =
-        mode === "dark" ? (SILAN_THEME.variants?.dark ?? SILAN_THEME.colors) : SILAN_THEME.colors;
+        mode === "dark"
+          ? (SILAN_THEME_JSON.variants?.dark ?? SILAN_THEME_JSON.colors)
+          : SILAN_THEME_JSON.colors;
       const boot = runBootScript({ storage: {}, prefersDark: mode === "dark" });
       expect(boot.isDark).toBe(mode === "dark");
       expect(boot.themeId).toBeUndefined();

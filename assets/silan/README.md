@@ -4,7 +4,7 @@ Masters for Silan's mark. Every SVG is outlined, so nothing depends on installed
 
 ## Concept
 
-Silan was renamed from Silan in November 2026. "暂且这么叫你" ("as I will call you for now")
+Silan was renamed from Alice in November 2026. "暂且这么叫你" ("as I will call you for now")
 still holds: the name is provisional on both sides.
 
 > Silan 与你维持值得延续的理解、经历和事情。她的记忆承接过去，判断回应当下，行动参与未来。

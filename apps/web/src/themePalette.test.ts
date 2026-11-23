@@ -44,16 +44,16 @@ const canonicalColors = (colors: Record<string, string>) =>
     Object.entries(colors).map(([role, value]) => [role, toCanonicalThemeColor(value)]),
   );
 
-const SILAN_THEME = JSON.parse(silanThemeRaw) as {
+const SILAN_THEME_JSON = JSON.parse(silanThemeRaw) as {
   colors: Record<string, string>;
   variants?: Record<string, Record<string, string>>;
 };
 
 describe("standard theme colors", () => {
   it("paint the Silan palette from silan-theme.json", () => {
-    expect(getStandardThemeColors("light")).toEqual(canonicalColors(SILAN_THEME.colors));
+    expect(getStandardThemeColors("light")).toEqual(canonicalColors(SILAN_THEME_JSON.colors));
     expect(getStandardThemeColors("dark")).toEqual(
-      canonicalColors(SILAN_THEME.variants?.dark ?? SILAN_THEME.colors),
+      canonicalColors(SILAN_THEME_JSON.variants?.dark ?? SILAN_THEME_JSON.colors),
     );
   });
 });

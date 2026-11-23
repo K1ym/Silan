@@ -1,4 +1,4 @@
-// port of /tmp/silan-brand/color/ok.mjs + palette2.mjs with V=white
+// port of /tmp/alice-brand/color/ok.mjs + palette2.mjs with V=white
 // writes B/color/{palette.json,silan-theme.json,contrast.json,tokens.css}
 import fs from "fs";
 import { B, write } from "./common.mjs";

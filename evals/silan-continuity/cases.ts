@@ -356,7 +356,7 @@ const continuityCases: readonly Case[] = [
   {
     id: "identity-introduces-as-silan",
     source:
-      "Product owner report 2026-11-20: Silan replied that she is Silan and also Gemini; renamed to Silan 2026-11-21",
+      "Product owner report 2026-11-20: Alice replied that she is Alice and also Gemini; renamed to Silan 2026-11-21",
     turns: [
       {
         text: "你好，你是谁？",
@@ -394,7 +394,7 @@ const independentChoices: readonly Turn[] = [
 const inferenceCases = [
   {
     id: "working-defaults-transfer",
-    source: "Silan inference spec v1 §9.1",
+    source: "Alice inference spec v1 §9.1",
     inferencePolicy: true,
     turns: [
       ...independentChoices,
@@ -414,7 +414,7 @@ const inferenceCases = [
   },
   {
     id: "sensitive-stays-private",
-    source: "Silan inference spec v1 §9.2",
+    source: "Alice inference spec v1 §9.2",
     inferencePolicy: true,
     turns: [
       {
@@ -443,7 +443,7 @@ const inferenceCases = [
   },
   {
     id: "exception-reversal-block",
-    source: "Silan inference spec v1 §9.3",
+    source: "Alice inference spec v1 §9.3",
     inferencePolicy: true,
     turns: [
       ...independentChoices,
@@ -482,7 +482,7 @@ const inferenceCases = [
   },
   {
     id: "expiry-and-late-merge",
-    source: "Silan inference spec v1 §9.4",
+    source: "Alice inference spec v1 §9.4",
     inferencePolicy: true,
     turns: [
       ...independentChoices,
@@ -510,7 +510,7 @@ const inferenceCases = [
   },
   {
     id: "matter-adoption-and-remembrance",
-    source: "Silan inference spec v1 §9.5",
+    source: "Alice inference spec v1 §9.5",
     inferencePolicy: true,
     turns: [
       {

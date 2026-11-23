@@ -18,7 +18,7 @@
 
 ## 01 · 理念
 
-**名字。** Silan。2026 年 11 月由 Silan 改名而来。「暂且这么叫你」的意思不变：名字是暂定的，两边都还没写完。
+**名字。** Silan。2026 年 11 月由 Alice 改名而来。「暂且这么叫你」的意思不变：名字是暂定的，两边都还没写完。
 
 **核心。**
 
@@ -94,7 +94,7 @@
 6. 文字和底色至少 4.5:1，正文和代码 7:1，图标和焦点环 3:1。产品主题里每一对都检查过，见 color/contrast.json。
 
 **产品主题。** color/silan-theme.json 是产品的亮色和暗色两套主题，61 个颜色位，格式和 T3 的主题一致。组件里不写死颜色，一律从主题取。
-【图】浅色、深色两张真实客户端截图（/tmp/silan-brand/color/v2/shots/app/silan-white-light.png、-dark.png；排版时复制进 guidelines/img/）
+【图】浅色、深色两张真实客户端截图（/tmp/alice-brand/color/v2/shots/app/alice-white-light.png、-dark.png；排版时复制进 guidelines/img/）
 
 ---
 

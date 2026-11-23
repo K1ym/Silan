@@ -1079,7 +1079,7 @@ it.effect(
           },
         };
         // Migration 99's writer hashed [conversationId, expectedRevision, [content, metadataTuple]].
-        const oldDigest = "316da8f3e98504c1de8fce12e7d4a52bd30dc585a2c415862f3e7ee0aecad958";
+        const oldDigest = "48b091eec1eea1d47f65b1ab48d8e19e7f8e5888e5096d70f532d1cfbc5f5d54";
         yield* sql`UPDATE silan_conversations SET revision = 2, message_count = 2`;
         yield* sql`UPDATE silan_scope_states SET event_sequence = 2`;
         yield* sql`

@@ -1,4 +1,4 @@
-// port of /tmp/silan-brand/outfit/build.mjs word()/lockup()/solo/lockSvg + masters export
+// port of /tmp/alice-brand/outfit/build.mjs word()/lockup()/solo/lockSvg + masters export
 // writes B/wordmark/*.svg and B/lockup/*.svg ; colours = 纯白 system
 import fs from "fs";
 import { createRequire } from "module";

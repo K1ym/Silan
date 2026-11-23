@@ -202,8 +202,8 @@ git diff --check
 | 运行依赖探针       | node:sqlite、PTY、bwrap、Chromium 均实际运行成功，非仅检查 executable 存在                                           |
 | 最终文档变更检查   | `vp run check:changed` 与 `git diff --check` 均通过；仅文档变更不会触发代码 lint/knip/test，五包检查与构建已单独完成 |
 
-除首次基准记录（`/tmp/silan-s0-node26-*.log`）外，另在独立临时 worktree 对提交快照执行了全量无缓存复验（`/tmp/silan-s0-verify-*.log`：frozen install 31.34s、五核心包 `--no-cache` typecheck 28.70s、Web build 22.20s、Server `--no-cache` build 25.84s、`Sqlite.test.ts` 6/6 27.94s、四项原生探针 0.98s 全部退出 0），并在文档修订时单独执行 `check:changed` 格式化与空白检查。
+除首次基准记录（`/tmp/alice-s0-node26-*.log`）外，另在独立临时 worktree 对提交快照执行了全量无缓存复验（`/tmp/alice-s0-verify-*.log`：frozen install 31.34s、五核心包 `--no-cache` typecheck 28.70s、Web build 22.20s、Server `--no-cache` build 25.84s、`Sqlite.test.ts` 6/6 27.94s、四项原生探针 0.98s 全部退出 0），并在文档修订时单独执行 `check:changed` 格式化与空白检查。
 
 pnpm 另报告一个依赖自带的 `e2e` agent skill 等待 approval；本轮没有批准或接入该 skill，不影响安装和指定验证。未为消除此提示扩大 agent 权限。
 
-本次只改四份 Silan 文档，未改客户端行为、协议、Provider 或业务代码；未运行全仓测试，未启动开发服务或执行真实模型调用。没有访问、修改或清理 `/home/ubuntu/.t3/userdata`，没有终止宿主进程。构建产物留在 gitignored 目录；命令日志位于仓库外 `/tmp/silan-s0-*.log`，它们是本机证据而非随 Git 分发的永久文件。
+本次只改四份 Alice 文档，未改客户端行为、协议、Provider 或业务代码；未运行全仓测试，未启动开发服务或执行真实模型调用。没有访问、修改或清理 `/home/ubuntu/.t3/userdata`，没有终止宿主进程。构建产物留在 gitignored 目录；命令日志位于仓库外 `/tmp/alice-s0-*.log`，它们是本机证据而非随 Git 分发的永久文件。
