@@ -576,7 +576,7 @@ const make = Effect.gen(function* () {
     const readOnlyError = new AliceNoteError({ objectId: id, reason: "readOnly" });
     const author: Author = {
       id: owner.principalId,
-      name: actor === "alice" ? "Alice" : owner.principalId,
+      name: actor === "alice" ? "Silan" : owner.principalId,
       now,
     };
     const changes = "blocks" in change ? (change.blocks ?? []) : [];
@@ -789,7 +789,7 @@ const make = Effect.gen(function* () {
             selectedPageId: objectId,
             author: {
               id: owner.principalId,
-              name: actor === "alice" ? "Alice" : owner.principalId,
+              name: actor === "alice" ? "Silan" : owner.principalId,
               now,
             },
             canEdit: (id) => id === objectId,

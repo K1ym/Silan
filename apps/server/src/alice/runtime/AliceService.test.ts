@@ -128,7 +128,12 @@ import {
   type ThreadLaunchInput,
 } from "../../orchestration-v2/ThreadLaunchService.ts";
 import { CheckpointStore } from "../../checkpointing/CheckpointStore.ts";
-import { ProjectService } from "../../project/ProjectService.ts";
+import {
+  ProjectNotFoundError,
+  ProjectService,
+  type ProjectBootstrapInput,
+  type ProjectUpdateInput,
+} from "../../project/ProjectService.ts";
 import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
 import type { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as AlicePrompts from "../context/AlicePrompts.ts";
@@ -5860,12 +5865,18 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
   stream?: AliceModelBinding["stream"],
   beforeRealPath?: (path: string) => Effect.Effect<void>,
   home?: string,
+  projectOptions?: {
+    readonly existingTitle?: string;
+    readonly failUpdate?: boolean;
+  },
 ) {
   const { fs, path } = yield* Effect.all({ fs: FileSystem.FileSystem, path: Path.Path }).pipe(
     Effect.provide(NodeServices.layer),
   );
   const launches: ThreadLaunchInput[] = [];
   const interrupts: CommandId[] = [];
+  const projectBootstraps: ProjectBootstrapInput[] = [];
+  const projectUpdates: ProjectUpdateInput[] = [];
   const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
   const eventReads = yield* Queue.unbounded<number>();
   const changes = yield* Queue.unbounded<AliceWork>();
@@ -5896,18 +5907,37 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     Layer.mock(CheckpointStore)({ hasCheckpointRef: () => Effect.succeed(true) }),
     Layer.mock(ProjectService)({
       bootstrap: (input) =>
-        Effect.succeed({
-          project: {
-            id: projectId,
-            title: input.title,
-            workspaceRoot: input.workspaceRoot,
-            defaultModelSelection: null,
-            scripts: [],
-            createdAt: DateTime.formatIso(now),
-            updatedAt: DateTime.formatIso(now),
-            deletedAt: null,
-          },
-          created: true,
+        Effect.sync(() => {
+          projectBootstraps.push(input);
+          return {
+            project: {
+              id: projectId,
+              title: projectOptions?.existingTitle ?? input.title,
+              workspaceRoot: input.workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: DateTime.formatIso(now),
+              updatedAt: DateTime.formatIso(now),
+              deletedAt: null,
+            },
+            created: projectOptions?.existingTitle === undefined,
+          };
+        }),
+      update: (input) =>
+        Effect.suspend(() => {
+          projectUpdates.push(input);
+          return projectOptions?.failUpdate
+            ? Effect.fail(new ProjectNotFoundError({ projectId: input.projectId }))
+            : Effect.succeed({
+                id: input.projectId,
+                title: input.title ?? "",
+                workspaceRoot: "",
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: DateTime.formatIso(now),
+                updatedAt: DateTime.formatIso(now),
+                deletedAt: null,
+              });
         }),
     }),
     Layer.mock(ThreadLaunchService)({
@@ -6135,6 +6165,8 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
     layer,
     launches,
     interrupts,
+    projectBootstraps,
+    projectUpdates,
     changes,
     subscribed,
     stopped,
@@ -6560,6 +6592,35 @@ it.effect.each([
           work.resource.directory,
         );
         assert.include(launch.initialMessage?.text ?? "", "Stay inside the current directory");
+        assert.equal(harness.projectBootstraps.at(-1)?.title, "Silan Work");
+        assert.lengthOf(harness.projectUpdates, 0);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect.each([
+  { existingTitle: "Alice Work", failUpdate: false, expectedTitles: ["Silan Work"] },
+  { existingTitle: "My Work", failUpdate: false, expectedTitles: [] },
+  { existingTitle: "Alice Work", failUpdate: true, expectedTitles: ["Silan Work"] },
+] as const)(
+  "renames an existing '$existingTitle' Work project only at the old default (failUpdate=$failUpdate)",
+  ({ existingTitle, failUpdate, expectedTitles }) =>
+    Effect.gen(function* () {
+      const harness = yield* delegationFixture(undefined, undefined, undefined, {
+        existingTitle,
+        failUpdate,
+      });
+      yield* Effect.gen(function* () {
+        const { start, request } = yield* harness.prepare();
+        yield* start({ ...request });
+        assert.ok(harness.launches.at(-1));
+        assert.deepEqual(
+          harness.projectUpdates.map((update) => update.title),
+          [...expectedTitles],
+        );
+        for (const update of harness.projectUpdates) {
+          assert.equal(update.projectId, ProjectId.make("alice-work-project"));
+        }
       }).pipe(Effect.provide(harness.layer));
     }),
 );

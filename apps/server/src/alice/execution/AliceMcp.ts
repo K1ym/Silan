@@ -143,7 +143,7 @@ const make = Effect.gen(function* () {
         : undefined;
     if (entry.hasSecret && secret?._tag !== "Some") return yield* fail("unavailable");
     const client = yield* Effect.acquireRelease(
-      Effect.sync(() => new Client({ name: "Alice", version: "1" })),
+      Effect.sync(() => new Client({ name: "Silan", version: "1" })),
       (client) => Effect.promise(() => client.close().catch(() => undefined)),
     );
     yield* Effect.tryPromise({

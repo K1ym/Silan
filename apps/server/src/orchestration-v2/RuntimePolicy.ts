@@ -167,7 +167,7 @@ export const layerFromProjectStore: Layer.Layer<
             return yield* new RuntimePolicyResolveError({
               projectId: input.thread.projectId,
               providerInstanceId: input.modelSelection.instanceId,
-              cause: "Alice Work requires its assigned workspace.",
+              cause: "Silan Work requires its assigned workspace.",
             });
           }
           return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({

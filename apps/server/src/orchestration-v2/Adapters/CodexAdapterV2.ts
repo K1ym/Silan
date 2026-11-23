@@ -7835,7 +7835,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 () =>
                   new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CODEX_PROVIDER,
-                    detail: "Unable to determine the MCP servers configured for Alice Work.",
+                    detail: "Unable to determine the MCP servers configured for Silan Work.",
                   }),
               ),
             );

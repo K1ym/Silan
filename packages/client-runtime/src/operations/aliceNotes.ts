@@ -43,7 +43,7 @@ const requestNotes = Effect.fn("AliceNotesClient.request")(function* <T extends 
   if (config?.aliceNotes !== true) {
     return yield* new EnvironmentRpcUnavailableError({
       environmentId,
-      message: "Alice Notes is unavailable on this connection.",
+      message: "Silan Notes is unavailable on this connection.",
     });
   }
   return yield* requestInSession(session, tag, input);

@@ -78,7 +78,7 @@ export class AliceMcpError extends Schema.TaggedError<AliceMcpError>()("AliceMcp
   ]),
 }) {
   override get message() {
-    return "Alice could not complete the MCP operation.";
+    return "Silan could not complete the MCP operation.";
   }
 }
 

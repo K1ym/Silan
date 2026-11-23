@@ -56,7 +56,7 @@ function project(page: AliceNotePage, blocks?: LoadedPage["blocks"]): NotePage {
     null,
     {
       now: createdAt,
-      author: createdBy.actor === "alice" ? "Alice" : createdBy.principalId,
+      author: createdBy.actor === "alice" ? "Silan" : createdBy.principalId,
     },
     `block_${id}_root`,
   );
@@ -65,7 +65,7 @@ function project(page: AliceNotePage, blocks?: LoadedPage["blocks"]): NotePage {
     ...Object.fromEntries(Object.entries(page.fields ?? {}).filter(([, value]) => value !== null)),
     title,
     updated_at: updatedAt,
-    updated_by: updatedBy.actor === "alice" ? "Alice" : updatedBy.principalId,
+    updated_by: updatedBy.actor === "alice" ? "Silan" : updatedBy.principalId,
     ...(page.lifecycle === "active" ? {} : { archived: true }),
     block_tree: blocks
       ? normalizeBlockTree({
@@ -197,7 +197,7 @@ export class AliceNotesEditor {
     return block && entry
       ? {
           at: entry.createdAt,
-          by: block.updatedBy.actor === "alice" ? "Alice" : block.updatedBy.principalId,
+          by: block.updatedBy.actor === "alice" ? "Silan" : block.updatedBy.principalId,
         }
       : null;
   };

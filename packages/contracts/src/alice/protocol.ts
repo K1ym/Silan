@@ -442,7 +442,7 @@ export class AliceRunRequestError extends Schema.TaggedError<AliceRunRequestErro
   },
 ) {
   override get message() {
-    return "Alice could not queue this response.";
+    return "Silan could not queue this response.";
   }
 }
 
@@ -901,7 +901,7 @@ export class AliceAccessDeniedError extends Schema.TaggedError<AliceAccessDenied
   {},
 ) {
   override get message() {
-    return "Alice conversations require an owner client session.";
+    return "Silan conversations require an owner client session.";
   }
 }
 
@@ -910,7 +910,7 @@ export class AliceConversationNotFoundError extends Schema.TaggedError<AliceConv
   { conversationId: AliceConversationId },
 ) {
   override get message() {
-    return "Alice conversation was not found.";
+    return "Silan conversation was not found.";
   }
 }
 
@@ -925,8 +925,8 @@ export class AliceRevisionConflictError extends Schema.TaggedError<AliceRevision
 ) {
   override get message() {
     return this.objectId === undefined
-      ? "Alice conversation changed since the expected revision."
-      : "Alice work object changed since the expected revision.";
+      ? "Silan conversation changed since the expected revision."
+      : "Silan work object changed since the expected revision.";
   }
 }
 
@@ -935,7 +935,7 @@ export class AliceCommandConflictError extends Schema.TaggedError<AliceCommandCo
   { commandId: AliceCommandId },
 ) {
   override get message() {
-    return "This Alice command ID was already used for a different request.";
+    return "This Silan command ID was already used for a different request.";
   }
 }
 
@@ -958,23 +958,23 @@ export class AliceValidationError extends Schema.TaggedError<AliceValidationErro
   override get message() {
     switch (this.reason) {
       case "conversationExists":
-        return "The Alice conversation ID already exists.";
+        return "The Silan conversation ID already exists.";
       case "conversationArchived":
-        return "The Alice conversation is archived.";
+        return "The Silan conversation is archived.";
       case "messageNotFound":
-        return "The Alice message was not found in this conversation.";
+        return "The Silan message was not found in this conversation.";
       case "runNotFound":
-        return "The Alice run was not found in this conversation.";
+        return "The Silan run was not found in this conversation.";
       case "customTitle":
         return "The conversation has a custom title.";
       case "invalidPageLimit":
-        return "The Alice page limit is outside the supported range.";
+        return "The Silan page limit is outside the supported range.";
       case "invalidNoteReference":
         return "The selected note or blocks are unavailable.";
       case "invalidUnicode":
-        return "The Alice input contains malformed Unicode.";
+        return "The Silan input contains malformed Unicode.";
       case "invalidCursor":
-        return "The Alice pagination cursor is invalid.";
+        return "The Silan pagination cursor is invalid.";
     }
   }
 }
@@ -1175,7 +1175,7 @@ export class AliceModelError extends Schema.TaggedError<AliceModelError>()("Alic
   override get message(): string {
     switch (this.reason) {
       case "unconfigured":
-        return "Alice has no available model configuration.";
+        return "Silan has no available model configuration.";
       case "authenticationFailed":
         return "The model API rejected the credentials.";
       case "modelNotFound":

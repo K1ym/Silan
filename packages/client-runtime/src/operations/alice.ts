@@ -74,7 +74,7 @@ const requestAlice = Effect.fn("AliceClient.request")(function* <T extends Alice
   if (!capable) {
     return yield* new EnvironmentRpcUnavailableError({
       environmentId,
-      message: "Alice is unavailable on this connection.",
+      message: "Silan is unavailable on this connection.",
     });
   }
   return yield* requestInSession(session, tag, input);

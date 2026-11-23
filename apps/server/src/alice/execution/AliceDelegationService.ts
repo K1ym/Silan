@@ -122,6 +122,8 @@ function transition(delegation: AliceWorkDelegation, event: AliceWorkEvent): Ali
 // The note follows the goal it corrects, so it has to win any conflict with it.
 const REPAIR_NOTE_PREFIX = "Correction from Silan (takes precedence over the goal above):";
 
+const DELEGATED_WORK_PROJECT_TITLE = "Silan Work";
+
 function workPrompt(
   work: AliceWork,
   failures: AliceWorkVerificationRecord["criteria"] | undefined,
@@ -1136,11 +1138,11 @@ const make = Effect.gen(function* () {
       const launched = yield* Effect.result(
         Effect.gen(function* () {
           const workspaceRoot = path.dirname(work.resource.directory);
-          const { project } = yield* projects
+          const { project, created } = yield* projects
             .bootstrap({
               commandId: CommandId.make(`alice-work:project:${delegation.threadId}`),
               projectId: ProjectId.make(`alice-work:${work.environmentId}`),
-              title: "Alice Work",
+              title: DELEGATED_WORK_PROJECT_TITLE,
               workspaceRoot,
             })
             .pipe(
@@ -1152,6 +1154,23 @@ const make = Effect.gen(function* () {
                   }),
               }),
             );
+          // Existing projects keep a user-chosen title; only the old default is renamed.
+          if (!created && "title" in project && project.title === "Alice Work") {
+            yield* projects
+              .update({
+                commandId: CommandId.make(`alice-work:rename:${project.id}`),
+                projectId: project.id,
+                title: DELEGATED_WORK_PROJECT_TITLE,
+              })
+              .pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Unable to rename the delegated Work project", {
+                    projectId: project.id,
+                    cause,
+                  }),
+                ),
+              );
+          }
           yield* git.initRepo({ cwd: directory });
           yield* policy.withClaim(authorize, work.id, row.claimId, () => Effect.void);
           return yield* launch.launch({
