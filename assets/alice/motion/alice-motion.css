@@ -1,4 +1,4 @@
-/* Alice motion — port of the approved states recipes (013).
+/* Silan motion — port of the approved states recipes (013).
    Put class="alice-mark" on the svg, then drive it with:
      data-alice-state="idle|thinking|working|done|error|waiting"   (corner mark)
      data-alice-voice="entering|listening|speaking|exiting" (whole flower; wins over state;

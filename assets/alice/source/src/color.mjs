@@ -305,7 +305,7 @@ const lc = (h) => h.toLowerCase(),
   low = (m) => Object.fromEntries(want.map((k) => [k, lc(m[k])]));
 const theme = {
   id: "alice-white",
-  label: "Alice 纯白",
+  label: "Silan 纯白",
   appearance: "light",
   colors: low(light),
   variants: { dark: low(dark) },

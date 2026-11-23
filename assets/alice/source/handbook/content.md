@@ -1,4 +1,4 @@
-# Alice 品牌手册 v1.0：正文（权威稿，排版时一字不改）
+# Silan 品牌手册 v1.0：正文（权威稿，排版时一字不改）
 
 每一章的【图】写明要放的素材，路径相对 `assets/alice/`。
 
@@ -6,7 +6,7 @@
 
 ## 封面
 
-- 标题：Alice 品牌手册
+- 标题：Silan 品牌手册
 - 副标题：v1.0 · 2026 年 11 月
 - 【图】lockup/alice-lockup.svg，白底，四分之一花按角落规则放在右下（cobalt-50）
 
@@ -18,11 +18,11 @@
 
 ## 01 · 理念
 
-**名字。** 名字来自《Alice 与三处空白》。那个人在空白处写下：「Alice，暂且这样叫你。」她把他的名字还给了他，他也不替她决定她是什么。这个名字是暂定的，两边都还没写完。
+**名字。** Silan。2026 年 11 月由 Alice 改名而来。「暂且这么叫你」的意思不变：名字是暂定的，两边都还没写完。
 
 **核心。**
 
-> Alice 与你维持值得延续的理解、经历和事情。她的记忆承接过去，判断回应当下，行动参与未来。
+> Silan 与你维持值得延续的理解、经历和事情。她的记忆承接过去，判断回应当下，行动参与未来。
 
 **标志里的每样东西都有来由。**
 
@@ -33,7 +33,7 @@
 
 **口号。**
 
-- 主口号：Alice 暂且这么叫你 / Alice, as I will call you for now.
+- 主口号：Silan 暂且这么叫你 / Silan, as I will call you for now.
 - 发布期：Almost here — with memory, light, and purpose.
 
 ---
@@ -44,13 +44,13 @@
 【图】icon/alice-icon.svg 大图；旁边是结构图：标出两条切线（x=880.64、y=880.64，在 1024 画布上）和花心
 【图】icon/alice-icon-ink.svg、icon/alice-icon-mist.svg
 
-**字标。** Outfit。`Alice` 用 400，字距 0；`ALICE` 用 500，字距 +0.12em。不用全小写，不用斜体。
+**字标。** Outfit。`Silan` 用 400，字距 0；`SILAN` 用 500，字距 +0.12em。不用全小写，不用斜体。
 【图】wordmark/alice-wordmark.svg、wordmark/alice-wordmark-caps.svg
 
 **i 的三种写法。** 原样的 i 用在和图标一起出现的时候；整朵花的 i 是字标单独出现时的默认；四分之一花的 i 用在画面里已经有一朵角落花的场合。
 【图】wordmark/alice-wordmark.svg、wordmark/alice-wordmark-flower.svg、wordmark/alice-wordmark-quarter.svg
 
-**组合。** 图标的高度是字标大写高度的 1.35 倍（配 `ALICE` 时 1.6 倍），图标底边落在基线上，间距是图标宽度的 0.32。
+**组合。** 图标的高度是字标大写高度的 1.35 倍（配 `SILAN` 时 1.6 倍），图标底边落在基线上，间距是图标宽度的 0.32。
 【图】lockup/alice-lockup.svg、lockup/alice-lockup-caps.svg、lockup/alice-lockup-on-ink.svg、lockup/alice-lockup-on-cobalt.svg
 
 **三个版本。** 正式版：钴蓝底、白花。Nightly：墨底、钴蓝 300 的花。开发版：白底，带蓝图网格和延长出去的切线。
@@ -102,7 +102,7 @@
 
 | 用途             | 字体             | 字号 / 字重                    |
 | ---------------- | ---------------- | ------------------------------ |
-| 字标             | Outfit           | Alice 400；ALICE 500，+0.12em  |
+| 字标             | Outfit           | Silan 400；SILAN 500，+0.12em  |
 | 展示标题         | Outfit           | 96 / 500                       |
 | 标题             | Outfit、思源黑体 | 64 / 500，40 / 500             |
 | 正文             | Outfit、思源黑体 | 24 / 400，行高 1.4（中文 1.6） |
@@ -110,7 +110,7 @@
 | 标签、代码、数值 | IBM Plex Mono    | 12 / 400，字距 +0.12em         |
 
 以上是品牌物料（海报、模板、官网）用的。产品界面沿用系统字体，不把品牌字体装进应用里。
-【图】一组排版示例：Outfit 的 Alice 和 ALICE、一段中英混排正文、一行 Plex Mono 标签
+【图】一组排版示例：Outfit 的 Silan 和 SILAN、一段中英混排正文、一行 Plex Mono 标签
 
 ---
 
@@ -138,7 +138,7 @@
 
 卡片和面板不加阴影。
 
-**界面动效。** 只用 100–150ms 的淡入（ease-out）。加载时用一行静止的字，不用骨架屏。唯一的例外是 Alice 的标志，而且只在她做事时动（见 08 动效）。
+**界面动效。** 只用 100–150ms 的淡入（ease-out）。加载时用一行静止的字，不用骨架屏。唯一的例外是 Silan 的标志，而且只在她做事时动（见 08 动效）。
 
 **界面图标。** 沿用产品已有的图标库，web 是 lucide，手机端是 tabler，不另画一套。线性图标，按图标库默认的线宽，常用 16、20、24 三个尺寸。平时用 iconMuted 色，当前项用正文色，钴蓝只给可以点的强调。
 
@@ -217,9 +217,9 @@
 
 ## 10 · 语气与文案
 
-**界面和 Alice 说的话要分开。** 界面只写事实句，不出现「我建议」「你应该」。Alice 在对话里可以有立场，有理由，也可以改主意。
+**界面和 Silan 说的话要分开。** 界面只写事实句，不出现「我建议」「你应该」。Silan 在对话里可以有立场，有理由，也可以改主意。
 
-**Alice 怎么说话。** 「自然表达」还在讨论，语气不冻结成模板。已经确定的底线：
+**Silan 怎么说话。** 「自然表达」还在讨论，语气不冻结成模板。已经确定的底线：
 
 - 自称「我」，称用户「你」。
 - 不编造共同经历、没做过的操作、身体感受，不假装一直在想着对方。
@@ -242,7 +242,7 @@
 
 ## 11 · 模板与平台
 
-**模板。** 分享卡片（浅色、深色）、头像（钴蓝、墨）、海报、幻灯片封面，在 templates/ 里，SVG 嵌了字体，另附 PNG。社交与商店模板（X、GitHub、公众号、App Store、Google Play）由「Alice 社交与商店素材」线程制作，完成后补进这一章。
+**模板。** 分享卡片（浅色、深色）、头像（钴蓝、墨）、海报、幻灯片封面，在 templates/ 里，SVG 嵌了字体，另附 PNG。社交与商店模板（X、GitHub、公众号、App Store、Google Play）由社交与商店素材线程制作，完成后补进这一章。
 【图】templates/og-light.png、og-dark.png、poster.png、slides-cover.png 缩略图
 
 **平台文件。** platform/<dev|nightly|prod>/ 里是各平台要的文件，命名对应 T3 现有的那套：iOS、macOS、Linux、Windows、web 小图标和 manifest 图标、Android 自适应/单色/通知/启动页图标、Icon Composer 工程；另有 macOS 安装包背景图。macOS 图标和 Icon Composer 工程还要在 Mac 上导出确认。

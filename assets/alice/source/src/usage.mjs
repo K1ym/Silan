@@ -151,8 +151,8 @@ export function writeMisuse() {
       `<g transform="translate(${n2(-(wd8.x0 + wd8.W / 2) * k8)} ${n2(-(wd8.top + wd8.H / 2) * k8)}) scale(${k8.toFixed(4)})"><g transform="translate(${n2(cwx)} ${n2(cwy)}) skewX(-14) translate(${n2(-cwx)} ${n2(-cwy)})">${wd8.inner}</g></g>`,
       [-(w8 + skew) / 2 - 6, -h8 / 2 - 6, w8 + skew + 12, h8 + 12],
     ],
-    // 9 全小写 alice
-    wordDemo(word({ text: "alice", fs: 72 }), 56),
+    // 9 全小写 silan
+    wordDemo(word({ text: "silan", fs: 72 }), 56),
     // 10 改变图标和字的比例或位置 — wrong lockup proportions
     [innerOf(badLock), padVb(vbOf(badLock), 10)],
     // 11 墨底上用钴蓝字（2.72:1）
@@ -173,7 +173,7 @@ export function writeMisuse() {
     "加渐变",
     "花出现两次（图标+花 i）",
     "斜体",
-    "全小写 alice",
+    "全小写 silan",
     "改变图标和字的比例或位置",
     "墨底上用钴蓝字（2.72:1）",
     "把四分之一花挪出角落",

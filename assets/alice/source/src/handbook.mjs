@@ -1,4 +1,4 @@
-// Alice brand handbook: handbook/content.md -> guidelines/
+// Silan brand handbook: handbook/content.md -> guidelines/
 // alice-brand-guidelines.html (self-contained) + alice-brand-guidelines.pdf.
 // Reads existing brand assets only; never regenerates them.
 // Standalone: node src/handbook.mjs (also wired into build.mjs).
@@ -299,9 +299,9 @@ function fScales() {
 function fTypeSpecimen() {
   return fig(
     `<div class="specimen">` +
-      `<div class="sp1"><span class="spA">Alice</span><span class="spB">ALICE</span></div>` +
-      `<p class="sp2">Alice 与你维持值得延续的理解、经历和事情。<br>Alice, as I will call you for now.</p>` +
-      `<div class="mono sp3">ALICE · BRAND · V1.0 — #2F5FA8</div>` +
+      `<div class="sp1"><span class="spA">Silan</span><span class="spB">SILAN</span></div>` +
+      `<p class="sp2">Silan 与你维持值得延续的理解、经历和事情。<br>Silan, as I will call you for now.</p>` +
+      `<div class="mono sp3">SILAN · BRAND · V1.0 — #2F5FA8</div>` +
       `</div>`,
     "",
     "band",
@@ -571,7 +571,7 @@ function chapterHtml(ch, idx, chapters, tocPages) {
   if (ch.title === "封面") {
     return (
       `<section class="chapter cover" id="ch-${idx}">` +
-      `<h1>Alice 品牌手册<span class="chmark">ZXQ${idx}</span></h1>` +
+      `<h1>Silan 品牌手册<span class="chmark">ZXQ${idx}</span></h1>` +
       `<p class="subtitle">v1.0 · 2026 年 11 月</p>` +
       fCover() +
       `</section>`
@@ -807,7 +807,7 @@ const DOC_HEAD = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Alice 品牌手册</title>
+<title>Silan 品牌手册</title>
 <style>
 `;
 
@@ -896,7 +896,7 @@ export async function writeHandbook() {
           x.font = "10px 'IBM Plex Mono','Noto Sans SC',monospace";
           x.fillStyle = "#5B5B5B";
           x.textBaseline = "middle";
-          x.fillText(`Alice 品牌手册 · ${name} · ${page}`, 1, 7);
+          x.fillText(`Silan 品牌手册 · ${name} · ${page}`, 1, 7);
           return c.toDataURL("image/png").split(",")[1];
         });
       },

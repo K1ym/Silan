@@ -75,7 +75,7 @@ function tittle(f, fs) {
 const flowerAt = (cx, cy, R, col, extra = "") =>
   `<g transform="translate(${cx} ${cy}) scale(${R})">${extra}<path d="${FL}" fill="${col}"/></g>`;
 export function word({
-  text = "Alice",
+  text = "Silan",
   w = 400,
   fs = 120,
   ls = 0,
@@ -85,7 +85,8 @@ export function word({
 } = {}) {
   const f = FONT[w],
     t = tittle(f, fs);
-  const str = text === "Alice" && v !== "plain" ? "Al\u0131ce" : text;
+  const ii = v === "plain" ? -1 : [...text].findIndex((c) => c === "i");
+  const str = ii >= 0 ? text.slice(0, ii) + "\u0131" + text.slice(ii + 1) : text;
   const pos = [];
   f.forEachGlyph(str, 0, 0, fs, { kerning: true }, (g, x) => pos.push({ g, x }));
   for (const p of pos) {
@@ -101,8 +102,8 @@ export function word({
   let extra = "",
     right = adv,
     top = -asc * 0.95;
-  if (text === "Alice" && v !== "plain") {
-    const ix = X(2),
+  if (ii >= 0) {
+    const ix = X(ii),
       dcx = ix + t.cx,
       dcy = t.cy,
       dr = t.r;
@@ -180,7 +181,7 @@ export function lockSvg(o, iconBg = COBALT, iconFg = WHITE, bg) {
   const b = box(0, top, W, H, bg, ih * 0.5);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${b.vb}">${b.rect}<g transform="translate(0 ${n2(-ih)}) scale(${n2((ih / 1024) * 1e4) / 1e4})"><rect width="1024" height="1024" rx="225.28" fill="${iconBg}"/><path d="${ICON}" fill="${iconFg}"/></g><g transform="translate(${n2(dx)} 0)">${wd.inner}</g></svg>`;
 }
-const CAPS = { text: "ALICE", w: 500, ls: 0.12 };
+const CAPS = { text: "SILAN", w: 500, ls: 0.12 };
 
 export function writeMasters() {
   const masters = {

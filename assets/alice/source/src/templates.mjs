@@ -37,8 +37,8 @@ const tNoto = (x, y, size, weight, fill, s) =>
 const tOutfit = (x, y, size, weight, fill, s) =>
   `<text x="${x}" y="${y}" font-family="'Outfit',sans-serif" font-weight="${weight}" font-size="${size}" fill="${fill}">${s}</text>`;
 
-const CN = "Alice 暂且这么叫你";
-const EN = "Alice, as I will call you for now.";
+const CN = "Silan 暂且这么叫你";
+const EN = "Silan, as I will call you for now.";
 
 function ogTemplate(dark) {
   const w = 1200,

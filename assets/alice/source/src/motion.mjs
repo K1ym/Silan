@@ -61,7 +61,7 @@ const reducedBody = (p) =>
   `${p}[data-alice-voice="speaking"] .alice-voice .alice-plate-colour,` +
   `${p}[data-alice-voice="speaking"] .alice-voice .alice-plate-white{transform:none}`;
 
-export const motionCss = `/* Alice motion — port of the approved states recipes (013).
+export const motionCss = `/* Silan motion — port of the approved states recipes (013).
    Put class="alice-mark" on the svg, then drive it with:
      data-alice-state="idle|thinking|working|done|error|waiting"   (corner mark)
      data-alice-voice="entering|listening|speaking|exiting" (whole flower; wins over state;

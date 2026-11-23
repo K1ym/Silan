@@ -1,4 +1,4 @@
-# Alice brand source
+# Silan brand source
 
 Regenerates every derived asset under `assets/alice/`. Hand-authored inputs (never overwritten):
 `icon/alice-icon{,-16,-small,-64}.svg` and `symbol/*.svg`. Generated: `wordmark/`, `lockup/`,

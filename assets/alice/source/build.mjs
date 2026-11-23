@@ -1,4 +1,4 @@
-// Alice brand generator — regenerates every derived asset under assets/alice/
+// Silan brand generator — regenerates every derived asset under assets/alice/
 // Hand-authored inputs (never overwritten): icon/alice-icon{,-16,-small,-64}.svg, symbol/*.svg
 import fs from "fs";
 import "./src/color.mjs";

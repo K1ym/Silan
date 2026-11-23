@@ -1,15 +1,14 @@
-# Alice brand assets
+# Silan brand assets
 
-Masters for Alice's mark. Every SVG is outlined, so nothing depends on installed fonts.
+Masters for Silan's mark. Every SVG is outlined, so nothing depends on installed fonts.
 
 ## Concept
 
-The name comes from the story _Alice 与三处空白_: someone writes "Alice，暂且这样叫你" ("Alice, as I
-will call you for now") in a blank space. Neither decides for the other what they are; the name is
-provisional on both sides.
+Silan was renamed from Alice in November 2026. "暂且这么叫你" ("as I will call you for now")
+still holds: the name is provisional on both sides.
 
-> Alice 与你维持值得延续的理解、经历和事情。她的记忆承接过去，判断回应当下，行动参与未来。
-> (Alice keeps the understanding, experiences, and work with you that are worth continuing. Her
+> Silan 与你维持值得延续的理解、经历和事情。她的记忆承接过去，判断回应当下，行动参与未来。
+> (Silan keeps the understanding, experiences, and work with you that are worth continuing. Her
 > memory carries the past, her judgement answers the present, her actions take part in the future.)
 
 - The forget-me-not is memory.
@@ -46,11 +45,11 @@ neither warm nor cool.
 
 ## Voice
 
-Taglines: **Alice 暂且这么叫你** / _Alice, as I will call you for now._ For launch: _Almost here —
+Taglines: **Silan 暂且这么叫你** / _Silan, as I will call you for now._ For launch: _Almost here —
 with memory, light, and purpose._
 
-Interface copy and Alice's own words are different things. The interface states facts only: no "I
-suggest" or "you should". In conversation, Alice can hold a view, give her reasons, and change her
+Interface copy and Silan's own words are different things. The interface states facts only: no "I
+suggest" or "you should". In conversation, Silan can hold a view, give her reasons, and change her
 mind. Her natural voice is still under discussion and is not frozen into a template. The settled
 floor:
 
@@ -76,9 +75,9 @@ This is guidance. Product strings still go through i18n and ship in every locale
 
 The wordmark is set in [Outfit](https://fonts.google.com/specimen/Outfit) (SIL OFL 1.1).
 
-- `Alice`: weight 400, tracking 0.
-- `ALICE`: weight 500, tracking +0.12em.
-- Lowercase `alice` is not used. Neither is italic.
+- `Silan`: weight 400, tracking 0.
+- `SILAN`: weight 500, tracking +0.12em.
+- Lowercase `silan` is not used. Neither is italic.
 
 Brand materials (templates, marketing, posters):
 
@@ -108,7 +107,7 @@ shipped into the app.
 - One shadow level, for floating layers only: `0 8px 24px rgba(27,27,27,.08), 0 0 0 1px
   rgba(27,27,27,.06)` (dark: `0 8px 24px rgba(0,0,0,.4), 0 0 0 1px rgba(255,255,255,.06)`).
 - Interface motion is a 100–150ms ease-out fade; loading is one line of still text, no skeletons.
-  The mark is the only exception, and it moves only while Alice works.
+  The mark is the only exception, and it moves only while Silan works.
 - Interface icons stay with the product's libraries (lucide on web, tabler on mobile), line style,
   16/20/24px.
 - Imagery has two directions: classical (academic oil portraits, neoclassical skies, a single note
@@ -125,7 +124,7 @@ shipped into the app.
   16px, below that use the plain i.
 - Backgrounds: ink wordmark and cobalt icon on White or Mist; white wordmark on Ink; white wordmark
   and the white-field icon on Cobalt. Never on Ochre or on busy photos.
-- In a lockup, the icon is 1.35× the cap height (1.6× with `ALICE`), its bottom edge sits on the
+- In a lockup, the icon is 1.35× the cap height (1.6× with `SILAN`), its bottom edge sits on the
   baseline, and the gap is 0.32× the icon.
 - The flower appears once per composition. With the icon, the i stays plain. A wordmark on its own
   takes the full flower by default, or the quarter flower where a corner flower is already part of
@@ -171,8 +170,8 @@ working show a static offset instead. `status/` has static frames for places wit
   `-small`, `-16`, and `-64` are tuned for small sizes. `png/` holds 16–1024px renders.
   `channels/` has the dev, nightly, and prod versions.
 - `symbol/`: the forget-me-not alone, plus the quarter flower used in corners.
-- `wordmark/`: `Alice` with a plain i, a full-flower i, or a quarter-flower i; `-working` animates
-  the flower; `-caps` is `ALICE`. `-on-cobalt` and `-on-ink` include their background and padding.
+- `wordmark/`: `Silan` with a plain i, a full-flower i, or a quarter-flower i; `-working` animates
+  the flower; `-caps` is `SILAN`. `-on-cobalt` and `-on-ink` include their background and padding.
 - `lockup/`: icon plus wordmark.
 - `color/`: `tokens.css` (brand, flower, and scale variables), `palette.json` (the same values with
   OKLCH), `alice-theme.json` (the product theme, light and dark, in the T3 theme palette format), and

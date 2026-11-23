@@ -1,4 +1,4 @@
-// shared paths, colours and helpers for the Alice brand generator
+// shared paths, colours and helpers for the Silan brand generator
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
