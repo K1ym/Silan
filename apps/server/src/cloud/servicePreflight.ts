@@ -9,11 +9,7 @@ import {
   recordedSilanMigrations,
   recordedMigrations,
 } from "../persistence/databaseMigrationHead.ts";
-import {
-  silanMigrationManifest,
-  isSilanMigrationName,
-  skippedSilanMigrations,
-} from "../persistence/silanMigrations.ts";
+import { skippedSilanMigrations } from "../persistence/silanMigrations.ts";
 import { skippedV2Migrations } from "../persistence/Migrations.ts";
 import { reconciledV2PreviewHistory } from "../persistence/reconcileV2PreviewMigration.ts";
 import type * as ProcessRunner from "../processRunner.ts";
@@ -83,28 +79,11 @@ export function runServicePreflight(input: {
       .join(
         ", ",
       )}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`;
-  // Silan rows an older build left in the T3 ledger move to the Silan ledger on startup, so they
-  // are checked against the Silan manifest, not the T3 one.
-  const staleSilanRows = recorded.filter(({ name }) => isSilanMigrationName(name));
-  const silanManifestNames = new Map<number, string>(silanMigrationManifest);
-  const unknownSilan = staleSilanRows.filter(({ id, name }) => silanManifestNames.get(id) !== name);
-  if (unknownSilan.length > 0) {
-    return { status: "blocked", version, reason: unknownMigrations(unknownSilan) };
-  }
-  if (staleSilanRows.length > 0 && recordedSilan.length > 0) {
-    return {
-      status: "blocked",
-      version,
-      reason: `This database has Silan migrations in both migration ledgers, and t3@${version} cannot tell which ledger is current. Restore a backup, or report this migration history so an upgrade path can be added.`,
-    };
-  }
   const newerSilan = recordedSilan.filter(({ id }) => id > SILAN_BUILD_MIGRATION_HEAD);
   if (newerSilan.length > 0) {
     return { status: "blocked", version, reason: unknownMigrations(newerSilan) };
   }
-  const newer = recorded.filter(
-    ({ id, name }) => id > BUILD_MIGRATION_HEAD && !isSilanMigrationName(name),
-  );
+  const newer = recorded.filter(({ id }) => id > BUILD_MIGRATION_HEAD);
   if (newer.length > 0) {
     return { status: "blocked", version, reason: unknownMigrations(newer) };
   }
@@ -114,11 +93,7 @@ export function runServicePreflight(input: {
   const incompatible =
     reconciled === null
       ? ["an unexpected V2 preview history"]
-      : [
-          // Startup moves Silan rows out of the T3 ledger before the V2 check runs.
-          ...skippedV2Migrations(reconciled.filter(({ name }) => !isSilanMigrationName(name))),
-          ...skippedSilanMigrations(recordedSilan),
-        ];
+      : [...skippedV2Migrations(reconciled), ...skippedSilanMigrations(recordedSilan)];
   if (incompatible.length > 0) {
     return {
       status: "blocked",

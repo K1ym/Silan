@@ -34,14 +34,6 @@ const ledgerRows = (table: "effect_sql_migrations" | typeof SILAN_MIGRATIONS_TAB
 const history = ledgerRows("effect_sql_migrations");
 const silanHistory = ledgerRows(SILAN_MIGRATIONS_TABLE);
 
-// An old build recorded Silan ids in effect_sql_migrations and had no Silan ledger at all.
-const backdateSilanLedger = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  yield* sql`INSERT INTO effect_sql_migrations (migration_id, name, created_at)
-    SELECT migration_id, name, created_at FROM ${sql(SILAN_MIGRATIONS_TABLE)}`;
-  yield* sql`DROP TABLE ${sql(SILAN_MIGRATIONS_TABLE)}`;
-});
-
 const v2TableCount = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
@@ -279,13 +271,12 @@ describe("Silan migration track", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("moves a partial pre-split Silan ledger and continues the track", () =>
+  it.effect("continues a partial Silan ledger alongside the T3 track", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      // A pre-split build stopped after 110_SilanInferencePolicy: rows 99-110 sit in the T3
-      // ledger and data written at 110 is already in the Silan tables.
+      // A build stopped after 110_SilanInferencePolicy: the T3 track sits at 98 and data
+      // written at 110 is already in the Silan tables.
       yield* runMigrations({ toMigrationInclusive: 98, silanToMigrationInclusive: 110 });
-      yield* backdateSilanLedger;
       yield* sql`INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
       assert.isTrue(yield* hasPendingMigrations());
 
@@ -304,34 +295,31 @@ describe("Silan migration track", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect.each([true, false])(
-    "runs upstream 99 and 100 once on a database built before them (pre-split ledger: %s)",
-    (preSplit) =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        // The previous Silan build ended the T3 track at 98 and recorded Silan 99–117.
-        yield* runMigrations({ toMigrationInclusive: 98 });
-        if (preSplit) yield* backdateSilanLedger;
-        yield* sql`INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
+  it.effect("runs upstream 99 and 100 once on a database built before them", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // The previous Silan build ended the T3 track at 98 and recorded Silan 99–117.
+      yield* runMigrations({ toMigrationInclusive: 98 });
+      yield* sql`INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 3, 0, 'now', 'now')`;
 
-        assert.deepStrictEqual(yield* runMigrations(), [
-          [99, "BackgroundRecoveryIndexes"],
-          [100, "TurnStartReadIndexes"],
-        ]);
-        assert.deepStrictEqual(yield* history, migrationManifest);
-        assert.deepStrictEqual(yield* silanHistory, silanMigrationManifest);
-        assert.deepStrictEqual(yield* sql`SELECT owner_scope FROM silan_scope_states`, [
-          { owner_scope: "owner" },
-        ]);
-        assert.lengthOf(
-          yield* sql`
-            SELECT name FROM sqlite_master
-            WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_usage_limit_idx'
-          `,
-          1,
-        );
-        assert.deepStrictEqual(yield* runMigrations(), []);
-      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [99, "BackgroundRecoveryIndexes"],
+        [100, "TurnStartReadIndexes"],
+      ]);
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(yield* silanHistory, silanMigrationManifest);
+      assert.deepStrictEqual(yield* sql`SELECT owner_scope FROM silan_scope_states`, [
+        { owner_scope: "owner" },
+      ]);
+      assert.lengthOf(
+        yield* sql`
+          SELECT name FROM sqlite_master
+          WHERE type = 'index' AND name = 'orchestration_v2_projection_turn_items_usage_limit_idx'
+        `,
+        1,
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("a pre-split build fails closed on a post-split database", () =>
@@ -356,48 +344,6 @@ describe("Silan migration track", () => {
       assert.deepStrictEqual(yield* sql`SELECT owner_scope FROM silan_scope_states`, [
         { owner_scope: "owner" },
       ]);
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
-  );
-
-  it.effect("refuses T3-ledger rows named like Silan migrations this build does not know", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 98 });
-      yield* backdateSilanLedger;
-      yield* sql`UPDATE effect_sql_migrations SET name = 'SilanSomethingElse' WHERE migration_id = 105`;
-
-      const exit = yield* Effect.exit(runMigrations());
-
-      assert.isTrue(Exit.isFailure(exit));
-      assert.include(String(exit), "105_SilanSomethingElse");
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
-  );
-
-  it.effect("refuses a gap in the pre-split Silan rows", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 98 });
-      yield* backdateSilanLedger;
-      yield* sql`DELETE FROM effect_sql_migrations WHERE name = 'SilanRunActivity'`;
-
-      const exit = yield* Effect.exit(runMigrations());
-
-      assert.isTrue(Exit.isFailure(exit));
-      assert.include(String(exit), "contiguous prefix");
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
-  );
-
-  it.effect("refuses Silan rows recorded in both ledgers", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 98 });
-      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name, created_at)
-        SELECT migration_id, name, created_at FROM ${sql(SILAN_MIGRATIONS_TABLE)}`;
-
-      const exit = yield* Effect.exit(runMigrations());
-
-      assert.isTrue(Exit.isFailure(exit));
-      assert.include(String(exit), "both");
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

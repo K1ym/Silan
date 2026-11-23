@@ -105,108 +105,12 @@ const assertSilanMigrationsCanRun = Effect.fn("assertSilanMigrationsCanRun")(fun
   });
 });
 
-/** Silan rows an older build recorded in the T3 ledger move to the Silan ledger, once, without
- * re-executing anything. Runs before the T3 guards so the T3 watermark settles at or below 98 and
- * future upstream ids 99+ keep working under their original ids. */
-export const moveSilanMigrationRows = Effect.fn("moveSilanMigrationRows")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const ledger = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  if (ledger.length === 0) return [];
-  // Read-only fast path: a current database holds no Silan rows in the T3 ledger and takes no lock.
-  const pending = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-    SELECT migration_id, name FROM effect_sql_migrations
-    WHERE name GLOB 'Silan*' ORDER BY migration_id
-  `;
-  if (pending.length === 0) return [];
-  return yield* sql.withTransaction(
-    Effect.gen(function* () {
-      const rows = yield* sql<{
-        readonly migration_id: number;
-        readonly name: string;
-      }>`SELECT migration_id, name FROM effect_sql_migrations WHERE name GLOB 'Silan*' ORDER BY migration_id`;
-      if (rows.length === 0) return [];
-      const manifestNames = new Map<number, string>(silanMigrationManifest);
-      const unrecognized = rows.filter((row) => manifestNames.get(row.migration_id) !== row.name);
-      if (unrecognized.length > 0) {
-        return yield* new Migrator.MigrationError({
-          kind: "BadState",
-          message: `This database's migration history holds rows named like Silan migrations that this build does not know: ${unrecognized
-            .map((row) => `${row.migration_id}_${row.name}`)
-            .join(
-              ", ",
-            )}. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
-        });
-      }
-      // Rows must be a contiguous prefix starting at 99: an old build recorded them in order, so a
-      // gap means the ledger was edited or a migration ran without the ones before it.
-      const prefixEnd = rows.findIndex(
-        (row, index) => row.migration_id !== silanMigrationManifest[index]?.[0],
-      );
-      if (prefixEnd !== -1) {
-        return yield* new Migrator.MigrationError({
-          kind: "BadState",
-          message: `This database's migration history holds Silan migration rows ${rows
-            .map((row) => `${row.migration_id}_${row.name}`)
-            .join(
-              ", ",
-            )}, which are not a contiguous prefix of the Silan track starting at 99. The ledger is not in a state this build can upgrade. Restore a backup, or report this migration history so an upgrade path can be added.`,
-        });
-      }
-      const silanLedger = yield* sql`
-        SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${SILAN_MIGRATIONS_TABLE}
-      `;
-      if (silanLedger.length > 0) {
-        const existing = yield* sql<{ readonly migration_id: number }>`
-          SELECT migration_id FROM ${sql(SILAN_MIGRATIONS_TABLE)} LIMIT 1
-        `;
-        if (existing.length > 0) {
-          return yield* new Migrator.MigrationError({
-            kind: "BadState",
-            message: `This database has Silan migration rows in both effect_sql_migrations and ${SILAN_MIGRATIONS_TABLE}; neither ledger can be trusted to supersede the other. Restore a backup, or report this migration history so an upgrade path can be added.`,
-          });
-        }
-      }
-      const createdAtColumn = yield* sql`
-        SELECT c.name FROM sqlite_master m, pragma_table_info(m.name) c
-        WHERE m.name = 'effect_sql_migrations' AND c.name = 'created_at'
-      `;
-      yield* sql`CREATE TABLE IF NOT EXISTS ${sql(SILAN_MIGRATIONS_TABLE)} (
-        migration_id integer PRIMARY KEY NOT NULL,
-        created_at datetime NOT NULL DEFAULT current_timestamp,
-        name VARCHAR(255) NOT NULL
-      )`;
-      if (createdAtColumn.length > 0) {
-        yield* sql`INSERT INTO ${sql(SILAN_MIGRATIONS_TABLE)} (migration_id, name, created_at)
-          SELECT migration_id, name, created_at FROM effect_sql_migrations WHERE name GLOB 'Silan*'`;
-      } else {
-        yield* sql`INSERT INTO ${sql(SILAN_MIGRATIONS_TABLE)} (migration_id, name)
-          SELECT migration_id, name FROM effect_sql_migrations WHERE name GLOB 'Silan*'`;
-      }
-      yield* sql`DELETE FROM effect_sql_migrations WHERE name GLOB 'Silan*'`;
-      yield* Effect.logInfo("Moved Silan migration rows to their own ledger").pipe(
-        Effect.annotateLogs({ table: SILAN_MIGRATIONS_TABLE, count: rows.length }),
-      );
-      return rows.map((row) => [row.migration_id, row.name] as const);
-    }),
-  );
-});
-
 export const hasPendingSilanMigrations = Effect.fn("hasPendingSilanMigrations")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql<{ readonly name: string }>`
-    SELECT name FROM sqlite_master WHERE type = 'table'
-      AND (name = 'effect_sql_migrations' OR name = ${SILAN_MIGRATIONS_TABLE})
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${SILAN_MIGRATIONS_TABLE}
   `;
-  const names = new Set(tables.map((row) => row.name));
-  if (names.has("effect_sql_migrations")) {
-    const stale = yield* sql`
-      SELECT migration_id FROM effect_sql_migrations WHERE name GLOB 'Silan*' LIMIT 1
-    `;
-    if (stale.length > 0) return true;
-  }
-  if (!names.has(SILAN_MIGRATIONS_TABLE)) return true;
+  if (tables.length === 0) return true;
   const rows = yield* sql<{ readonly latestId: number | null }>`
     SELECT MAX(migration_id) AS latestId FROM ${sql(SILAN_MIGRATIONS_TABLE)}
   `;

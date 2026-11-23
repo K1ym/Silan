@@ -69,17 +69,14 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
       // A pre-split database ended the T3 track at 98 and recorded the Silan ids in the T3
-      // ledger; startup moves them and then runs upstream's later ids, so an update may proceed.
+      // ledger; this build never moves them, so those rows read as incompatible history.
       for (const [id, name] of migrationManifest.filter(([id]) => id <= 98)) insert.run(id, name);
       for (const [id, name] of silanMigrationManifest) insert.run(id, name);
-      expect(preflight().status).toBe("ready");
-      // Once they move, the same rows sit in the Silan ledger; rows in both ledgers are ambiguous.
-      db.exec(
-        "INSERT INTO silan_migrations SELECT migration_id, name FROM effect_sql_migrations WHERE name GLOB 'Silan*'",
-      );
-      const bothLedgers = preflight();
-      expect(bothLedgers.status).toBe("blocked");
+      expect(preflight().status).toBe("blocked");
+      // Post-split, the same rows sit in the Silan ledger and the update may proceed.
       db.exec("DELETE FROM effect_sql_migrations WHERE name GLOB 'Silan*'");
+      for (const [id, name] of silanMigrationManifest) insertSilan.run(id, name);
+      expect(preflight().status).toBe("ready");
       for (const [id, name] of migrationManifest.filter(([id]) => id > 98)) insert.run(id, name);
       expect(preflight().status).toBe("ready");
       expect(databaseMigrationHead(databasePath)).toBe(buildHead);

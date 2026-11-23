@@ -39,9 +39,8 @@ function recordedLedger(
   }
 }
 
-/** Migrations the T3 ledger records, read-only. Older builds recorded Silan ids 99+ here too, so
- * callers that need the post-split view must separate those rows. A missing or new database
- * records none; one that exists but cannot be read is null, since its history is unknown. */
+/** Migrations the T3 ledger records, read-only. A missing or new database records none; one that
+ * exists but cannot be read is null, since its history is unknown. */
 export function recordedMigrations(
   databasePath: string,
 ): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
