@@ -36,9 +36,25 @@ import {
 import { AliceDelegationAskRule, AliceWorkActions } from "./delegation.ts";
 
 // Defined in `delegation.ts` (a leaf module) so `settings.ts` can bound its
-// `aliceDelegation` limits without entering the work→protocol import cycle.
-export { ALICE_WORK_MAX_BUDGET, ALICE_WORK_MAX_MINUTES } from "./delegation.ts";
-import { ALICE_WORK_MAX_BUDGET, ALICE_WORK_MAX_MINUTES } from "./delegation.ts";
+// `aliceDelegation` limits and `protocol.ts` can carry Work progress events
+// without entering the work→protocol import cycle.
+export {
+  ALICE_WORK_MAX_BUDGET,
+  ALICE_WORK_MAX_MINUTES,
+  ALICE_WORK_PROGRESS_MAX_FILES,
+  ALICE_WORK_PROGRESS_MAX_STEP_LENGTH,
+  ALICE_WORK_PROGRESS_MAX_STEPS,
+  AliceWorkId,
+  AliceWorkProgress,
+  AliceWorkProgressStep,
+  AliceWorkTestCount,
+} from "./delegation.ts";
+import {
+  ALICE_WORK_MAX_BUDGET,
+  ALICE_WORK_MAX_MINUTES,
+  AliceWorkId,
+  AliceWorkProgress,
+} from "./delegation.ts";
 export const ALICE_WORK_MAX_INPUTS = 4;
 export const ALICE_WORK_MAX_GOAL_LENGTH = 2_000;
 export const ALICE_WORK_MAX_APPROVAL_REASON_LENGTH = 240;
@@ -46,11 +62,6 @@ const ALICE_WORK_MAX_PENDING_REASONS = 8;
 export const ALICE_WORK_MAX_BOUNDARY_ITEMS = 8;
 export const ALICE_WORK_MAX_BOUNDARY_SUMMARY_LENGTH = 512;
 export const ALICE_WORK_MAX_REPAIR_NOTE_LENGTH = 500;
-
-export const AliceWorkId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u)).pipe(
-  Schema.brand("AliceWorkId"),
-);
-export type AliceWorkId = typeof AliceWorkId.Type;
 
 export const AliceWorkCategory = Schema.Literals(["read", "write"]);
 export type AliceWorkCategory = typeof AliceWorkCategory.Type;
@@ -305,6 +316,8 @@ export const AliceWorkDelegation = Schema.Struct({
   events: Schema.Array(AliceWorkEvent).check(Schema.isMaxLength(16)),
   /** Clarification the starter appended to the goal on a repair attempt. */
   repairNote: Schema.optionalKey(boundedText(ALICE_WORK_MAX_REPAIR_NOTE_LENGTH)),
+  /** Client-visible progress derived from the attempt's turn items. */
+  progress: Schema.optionalKey(AliceWorkProgress),
   result: Schema.optionalKey(
     Schema.Struct({
       ...AliceWorkResult.fields,

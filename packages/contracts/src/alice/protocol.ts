@@ -1,4 +1,5 @@
 import { AliceInferenceCategory, AliceWorkingRuleKey, AliceWorkingRuleValue } from "./inference.ts";
+import { AliceWorkId, AliceWorkProgressStep, AliceWorkTestCount } from "./delegation.ts";
 import { AliceReasoningEffort } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -402,6 +403,27 @@ const aliceRunEventMembers = [
     // An entry of a kind a newer server added decodes to a droppable marker
     // instead of failing the event.
     activity: ForwardCompatibleUnion(AliceRunActivity.members, "kind"),
+  }),
+  Schema.Struct({
+    ...runPosition,
+    type: Schema.Literal("workProgress"),
+    workId: AliceWorkId,
+    attempt: PositiveInt,
+    /** Progress revision after applying this event. */
+    revision: PositiveInt,
+    /** Present replaces the whole step window and its before/after counters. */
+    steps: Schema.optionalKey(Schema.Array(AliceWorkProgressStep)),
+    stepsBefore: Schema.optionalKey(PositiveInt),
+    stepsAfter: Schema.optionalKey(PositiveInt),
+    /** Present replaces the test count. */
+    tests: Schema.optionalKey(AliceWorkTestCount),
+    /** Append `paths` to the file list at index `from`. */
+    filesAdded: Schema.optionalKey(
+      Schema.Struct({ from: NonNegativeInt, paths: Schema.Array(Schema.String) }),
+    ),
+    filesTruncated: Schema.optionalKey(Schema.Literal(true)),
+    /** Present sets the new total of dropped out-of-directory paths. */
+    filesOutside: Schema.optionalKey(PositiveInt),
   }),
 ];
 const isUnknownRunEvent = hasUnknownUnionTag(aliceRunEventMembers, "type");

@@ -102,6 +102,32 @@ describe("AliceRunEvent wire compatibility", () => {
     expect(() => encode({ ...position, sequence: 1, type: "ignored" })).toThrow();
   });
 
+  it("decodes a workProgress event with its delta fields", () => {
+    const event = decodeEvent({
+      ...position,
+      sequence: 4,
+      type: "workProgress",
+      workId: "f".repeat(32),
+      attempt: 1,
+      revision: 2,
+      steps: [{ text: "draft", status: "completed" }],
+      tests: { passed: 3, failed: 1, total: 4 },
+      filesAdded: { from: 0, paths: ["src/a.ts"] },
+      filesOutside: 1,
+    });
+    expect(event).toMatchObject({
+      type: "workProgress",
+      attempt: 1,
+      revision: 2,
+      tests: { passed: 3, failed: 1, total: 4 },
+      filesAdded: { from: 0, paths: ["src/a.ts"] },
+      filesOutside: 1,
+    });
+    expect(() =>
+      decodeEvent({ ...position, sequence: 4, type: "workProgress", workId: "x" }),
+    ).toThrow();
+  });
+
   it("decodes an appended activity of an unknown kind to a droppable marker", () => {
     const event = decodeEvent({
       ...position,

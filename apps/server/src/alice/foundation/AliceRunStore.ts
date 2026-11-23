@@ -140,6 +140,9 @@ type RunChange =
       readonly index: number;
       readonly activity: AliceRunActivity;
     }
+  // Progress events have no run row: `record` skips the alice_runs sequence
+  // update and only journals them for the conversation scope.
+  | Omit<Extract<AliceRunEvent, { type: "workProgress" }>, keyof AliceRunScope | "sequence">
   | { readonly type: "textDelta"; readonly runId: AliceRunId; readonly text: string };
 
 const summaryFromRow = (row: RunRow): AliceRunSummary => {
@@ -211,7 +214,7 @@ const make = Effect.gen(function* () {
 
   const record = Effect.fn("AliceRunStore.record")(function* (
     scope: AliceRunScope,
-    runId: AliceRunId,
+    runId: AliceRunId | undefined,
     change: RunChange,
     offsets: readonly number[] = [],
   ) {
@@ -240,15 +243,24 @@ const make = Effect.gen(function* () {
       sequence,
       ...change,
     };
-    yield* sql`
-      UPDATE alice_runs SET sequence = ${sequence} WHERE run_id = ${runId}
-    `;
+    if (runId !== undefined) {
+      yield* sql`
+        UPDATE alice_runs SET sequence = ${sequence} WHERE run_id = ${runId}
+      `;
+    }
     yield* sql`
       INSERT INTO alice_run_events (environment_id, owner_scope, conversation_id, sequence, event_json, text_offsets)
       VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${sequence}, ${encodeEvent(event)},
         ${offsets.length ? encodeOffsets(offsets) : null})
     `;
     yield* sql`DELETE FROM alice_run_events WHERE ${scoped(scope)} AND sequence <= ${sequence - REPLAY_LIMIT}`;
+  });
+
+  const recordWorkProgress = Effect.fn("AliceRunStore.recordWorkProgress")(function* (
+    scope: AliceRunScope,
+    change: Extract<RunChange, { type: "workProgress" }>,
+  ) {
+    yield* record(scope, undefined, change);
   });
 
   const active = Effect.fn("AliceRunStore.active")(function* (scope: AliceRunScope) {
@@ -970,6 +982,7 @@ const make = Effect.gen(function* () {
     append,
     recordActivity,
     recordFoundMaterials,
+    recordWorkProgress,
     recoveryForRun,
     settle,
     mergeUsage,

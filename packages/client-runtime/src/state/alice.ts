@@ -6,6 +6,7 @@ import type {
   AliceMessageId,
   AliceRunId,
 } from "@t3tools/contracts/alice/domain";
+import type { AliceWork, AliceWorkId, AliceWorkProgress } from "@t3tools/contracts/alice/work";
 import {
   isAliceRunRetryable,
   AliceAppendUserMessageInput,
@@ -290,6 +291,12 @@ export interface AliceRunsState {
   readonly afterSequence: number | undefined;
   readonly runs: ReadonlyMap<AliceMessageId, AliceRunSummary>;
   readonly text: ReadonlyMap<AliceRunId, RunText>;
+  readonly workProgress: ReadonlyMap<
+    AliceWorkId,
+    { readonly attempt: number; readonly progress: AliceWorkProgress }
+  >;
+  /** Bumped whenever progress entries were dropped and listWork must re-base them. */
+  readonly workProgressRefetch: number;
   readonly needsPageReset?: AlicePageResetMode;
 }
 
@@ -298,7 +305,39 @@ export const emptyAliceRuns: AliceRunsState = {
   afterSequence: undefined,
   runs: new Map(),
   text: new Map(),
+  workProgress: new Map(),
+  workProgressRefetch: 0,
 };
+
+/**
+ * Merge delegation progress carried by a `listWork` page into the stream-fed
+ * map: only fill entries that are missing or older; live events win.
+ */
+export function seedAliceWorkProgress(
+  state: AliceRunsState,
+  works: ReadonlyArray<AliceWork>,
+): AliceRunsState {
+  let next:
+    | Map<AliceWorkId, { readonly attempt: number; readonly progress: AliceWorkProgress }>
+    | undefined;
+  for (const work of works) {
+    const delegation = work.delegation;
+    const progress = delegation?.progress;
+    if (delegation === undefined || progress === undefined) continue;
+    const entry = state.workProgress.get(work.id);
+    if (
+      entry !== undefined &&
+      (entry.attempt > delegation.attempt ||
+        (entry.attempt === delegation.attempt && entry.progress.revision >= progress.revision))
+    )
+      continue;
+    (next ??= new Map(state.workProgress)).set(work.id, {
+      attempt: delegation.attempt,
+      progress,
+    });
+  }
+  return next === undefined ? state : { ...state, workProgress: next };
+}
 
 export function aliceSteeringStatus(
   message: AliceConversationMessage,
@@ -369,6 +408,9 @@ export function applyAliceRunEvent(
     afterSequence: undefined,
     generation: state.generation + 1,
     needsPageReset: backward ? "backward" : "gap",
+    // Stream-fed progress entries can no longer be trusted; listWork re-bases them.
+    workProgress: new Map(),
+    workProgressRefetch: state.workProgressRefetch + 1,
   };
   if (event.type === "snapshot") return event.reset ? reset : state;
   if (event.sequence <= after) return state;
@@ -380,6 +422,58 @@ export function applyAliceRunEvent(
   // A type this build doesn't know decodes to `ignored`: drop the payload but
   // keep the sequence so the stream stays continuous.
   if (event.type === "ignored") return next;
+  if (event.type === "workProgress") {
+    const entry = state.workProgress.get(event.workId);
+    // The delta applies only as the next revision of the same attempt; a fresh
+    // attempt's revision 1 re-bases from empty. Anything else is a gap — drop
+    // the entry and let listWork re-base it.
+    const applies =
+      entry === undefined || entry.attempt < event.attempt
+        ? event.revision === 1
+        : entry.attempt === event.attempt &&
+          entry.progress.revision === event.revision - 1 &&
+          (event.filesAdded === undefined || entry.progress.files.length === event.filesAdded.from);
+    if (!applies) {
+      const workProgress = new Map(state.workProgress);
+      workProgress.delete(event.workId);
+      return {
+        ...next,
+        workProgress,
+        workProgressRefetch: state.workProgressRefetch + 1,
+      };
+    }
+    const previous = entry?.attempt === event.attempt ? entry.progress : undefined;
+    const { stepsBefore, stepsAfter, ...rest } = previous ?? { revision: 0, files: [] };
+    const progress: AliceWorkProgress = {
+      ...rest,
+      // `steps` replaces the window and its counters as a group; absent
+      // counters mean 0.
+      ...(event.steps !== undefined
+        ? {
+            steps: [...event.steps],
+            ...(event.stepsBefore !== undefined ? { stepsBefore: event.stepsBefore } : {}),
+            ...(event.stepsAfter !== undefined ? { stepsAfter: event.stepsAfter } : {}),
+          }
+        : stepsBefore !== undefined || stepsAfter !== undefined
+          ? {
+              ...(stepsBefore !== undefined ? { stepsBefore } : {}),
+              ...(stepsAfter !== undefined ? { stepsAfter } : {}),
+            }
+          : {}),
+      revision: event.revision,
+      ...(event.tests !== undefined ? { tests: event.tests } : {}),
+      files: [...rest.files, ...(event.filesAdded?.paths ?? [])],
+      ...(event.filesTruncated === true ? { filesTruncated: true as const } : {}),
+      ...(event.filesOutside !== undefined ? { filesOutside: event.filesOutside } : {}),
+    };
+    return {
+      ...next,
+      workProgress: new Map(state.workProgress).set(event.workId, {
+        attempt: event.attempt,
+        progress,
+      }),
+    };
+  }
   const id = event.type === "runUpdated" ? event.run.id : event.runId;
   const previous = state.text.get(id);
   if (previous && previous.sequence >= event.sequence) return next;

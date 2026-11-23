@@ -10,7 +10,12 @@ import {
   type AliceConversation,
   type AliceConversationMessage,
 } from "@t3tools/contracts/alice/domain";
-import { AliceAccessDeniedError, type AliceRunSummary } from "@t3tools/contracts/alice/protocol";
+import {
+  AliceAccessDeniedError,
+  type AliceRunEvent,
+  type AliceRunSummary,
+} from "@t3tools/contracts/alice/protocol";
+import { AliceWorkId, type AliceWork } from "@t3tools/contracts/alice/work";
 import { describe, expect, it } from "vite-plus/test";
 import { AtomRegistry } from "effect/reactivity";
 import { makeAlicePendingMessage } from "../operations/alice.ts";
@@ -34,6 +39,7 @@ import {
   mergeAliceMessagePage,
   resolveAliceEnvironment,
   resolveAliceReadiness,
+  seedAliceWorkProgress,
 } from "./alice.ts";
 
 const environmentId = EnvironmentId.make("local");
@@ -599,6 +605,144 @@ it("applies appended activity incrementally and rebases on gaps, duplicates and 
     conversationId,
   );
   expect(settled.runs.get(inputMessageId)).toBe(terminal);
+});
+
+it("applies work progress deltas in order and rebases from listWork on gaps", () => {
+  const conversationId = AliceConversationId.make("work-conversation");
+  const workId = AliceWorkId.make("f".repeat(32));
+  const seeded = mergeAliceRunsPage(emptyAliceRuns, { runSequence: 0, runs: [] }, 0, true);
+  const event = (
+    sequence: number,
+    fields: Partial<Extract<AliceRunEvent, { type: "workProgress" }>>,
+  ) =>
+    ({
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence,
+      type: "workProgress" as const,
+      workId,
+      attempt: 1,
+      ...fields,
+    }) as Extract<AliceRunEvent, { type: "workProgress" }>;
+  const apply = (
+    state: Parameters<typeof applyAliceRunEvent>[0],
+    runEvent: Parameters<typeof applyAliceRunEvent>[1],
+  ) => applyAliceRunEvent(state, runEvent, environmentId, conversationId);
+
+  // In order: steps replace wholesale with their window counters, tests
+  // replace, files append at the recorded offset.
+  const first = apply(
+    seeded,
+    event(1, {
+      revision: 1,
+      steps: [{ text: "draft", status: "running" }],
+      stepsBefore: 2,
+      stepsAfter: 4,
+    }),
+  );
+  expect(first.workProgress.get(workId)).toEqual({
+    attempt: 1,
+    progress: {
+      revision: 1,
+      steps: [{ text: "draft", status: "running" }],
+      stepsBefore: 2,
+      stepsAfter: 4,
+      files: [],
+    },
+  });
+
+  const second = apply(
+    first,
+    event(2, {
+      revision: 2,
+      steps: [
+        { text: "draft", status: "completed" },
+        { text: "test", status: "running" },
+      ],
+      tests: { passed: 3, failed: 1, total: 4 },
+      filesAdded: { from: 0, paths: ["src/a.ts"] },
+    }),
+  );
+  const secondEntry = second.workProgress.get(workId)?.progress;
+  expect(secondEntry).toMatchObject({
+    revision: 2,
+    tests: { passed: 3, failed: 1, total: 4 },
+    files: ["src/a.ts"],
+  });
+  // `steps` present means before/after absent reset to 0.
+  expect(secondEntry?.stepsBefore).toBeUndefined();
+  expect(secondEntry?.stepsAfter).toBeUndefined();
+
+  // A revision that is not the next one drops the entry and asks for a rebase.
+  const gapped = apply(
+    second,
+    event(3, { revision: 4, tests: { passed: 4, failed: 0, total: 4 } }),
+  );
+  expect(gapped.workProgress.has(workId)).toBe(false);
+  expect(gapped.workProgressRefetch).toBe(second.workProgressRefetch + 1);
+  expect(gapped.afterSequence).toBe(3);
+
+  // The same drop happens when filesAdded does not continue the file list.
+  const badFiles = apply(second, event(3, { revision: 3, filesAdded: { from: 5, paths: ["x"] } }));
+  expect(badFiles.workProgress.has(workId)).toBe(false);
+  expect(badFiles.workProgressRefetch).toBe(second.workProgressRefetch + 1);
+
+  // A new attempt rebases from empty at revision 1.
+  const attempt = apply(
+    second,
+    event(3, { revision: 1, attempt: 2, filesAdded: { from: 0, paths: ["b.ts"] } }),
+  );
+  expect(attempt.workProgress.get(workId)).toEqual({
+    attempt: 2,
+    progress: { revision: 1, files: ["b.ts"] },
+  });
+  expect(attempt.workProgress.get(workId)?.progress.tests).toBeUndefined();
+  expect(attempt.workProgress.get(workId)?.progress.steps).toBeUndefined();
+
+  // A stream gap clears every entry and bumps the refetch counter.
+  const reset = apply(attempt, event(5, { revision: 2 }));
+  expect(reset.needsPageReset).toBe("gap");
+  expect(reset.workProgress.size).toBe(0);
+  expect(reset.workProgressRefetch).toBe(attempt.workProgressRefetch + 1);
+
+  // Unknown newer event types still decode to `ignored` and only advance the sequence.
+  const ignored = apply(second, {
+    environmentId,
+    ownerScope,
+    conversationId,
+    sequence: 3,
+    type: "ignored" as const,
+  });
+  expect(ignored.workProgress).toBe(second.workProgress);
+  expect(ignored.afterSequence).toBe(3);
+});
+
+it("seeds work progress from listWork without overwriting fresher live entries", () => {
+  const workId = AliceWorkId.make("e".repeat(32));
+  const progress = (revision: number) => ({ revision, files: [`rev-${revision}.ts`] });
+  const work = (attempt: number, revision: number) =>
+    ({ id: workId, delegation: { attempt, progress: progress(revision) } }) as unknown as AliceWork;
+
+  const empty = seedAliceWorkProgress(emptyAliceRuns, []);
+  expect(empty).toBe(emptyAliceRuns);
+
+  const seeded = seedAliceWorkProgress(emptyAliceRuns, [work(1, 3)]);
+  expect(seeded.workProgress.get(workId)).toEqual({ attempt: 1, progress: progress(3) });
+
+  // Live stream entries win over an equal-or-older seed.
+  const live = {
+    ...seeded,
+    workProgress: new Map([[workId, { attempt: 1, progress: progress(5) }]]),
+  };
+  expect(seedAliceWorkProgress(live, [work(1, 3)])).toBe(live);
+  expect(seedAliceWorkProgress(live, [work(1, 5)])).toBe(live);
+
+  // A newer attempt or a higher revision does replace the entry.
+  const nextAttempt = seedAliceWorkProgress(live, [work(2, 1)]);
+  expect(nextAttempt.workProgress.get(workId)).toEqual({ attempt: 2, progress: progress(1) });
+  const higher = seedAliceWorkProgress(live, [work(1, 7)]);
+  expect(higher.workProgress.get(workId)).toEqual({ attempt: 1, progress: progress(7) });
 });
 
 it("skips run events it cannot read without breaking the stream", () => {

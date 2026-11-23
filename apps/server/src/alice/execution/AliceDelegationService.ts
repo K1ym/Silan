@@ -3,6 +3,7 @@ import {
   latestProviderTurnForAttempt,
   ProjectId,
   type OrchestrationV2StoredEvent,
+  type OrchestrationV2TurnItem,
   type RunId,
 } from "@t3tools/contracts";
 import {
@@ -61,6 +62,8 @@ import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
 import { askRuleMatches, executorAllowed } from "./AliceDelegationScope.ts";
 import { detectWorkBoundaryViolations } from "./AliceWorkBoundary.ts";
 import { AliceStore, type AliceOwner } from "../foundation/AliceStore.ts";
+import { AliceRunStore } from "../foundation/AliceRunStore.ts";
+import { isWorkProgressItem, nextWorkProgress } from "./AliceWorkProgress.ts";
 import { AliceExperiences } from "../memory/AliceExperiences.ts";
 import { AliceWorkPolicy, scopeSnapshot, workParameters } from "./AliceWorkPolicy.ts";
 import { isLiveWorkRun } from "./AliceRecovery.ts";
@@ -154,6 +157,7 @@ function workPrompt(
 
 const make = Effect.gen(function* () {
   const store = yield* AliceStore;
+  const runStore = yield* AliceRunStore;
   const policy = yield* AliceWorkPolicy;
   const experiences = yield* AliceExperiences;
   const registry = yield* ProviderAdapterRegistryV2;
@@ -285,6 +289,55 @@ const make = Effect.gen(function* () {
     if (changed) yield* notify(changed.work, changed.sequence);
   });
 
+  // Progress rides the same claim + transaction as `update`, so a stale row can
+  // never overwrite a status change: the re-read inside the transaction drops
+  // the write once the delegation is no longer active.
+  const progress = Effect.fn("AliceDelegationService.progress")(function* (
+    owner: AliceOwner,
+    work: AliceWork,
+    attempt: NonNullable<Effect.Success<ReturnType<typeof latest>>>,
+    item: OrchestrationV2TurnItem,
+    providerSequence: number,
+  ) {
+    const journaled = yield* policy.withClaim(
+      Effect.succeed(owner),
+      work.id,
+      attempt.claimId,
+      Effect.fn("AliceDelegationService.progressClaim")(function* () {
+        const row = yield* latest(work.id);
+        if (
+          !row ||
+          row.claimId !== attempt.claimId ||
+          !active(row.delegation.status) ||
+          (providerSequence > 0 && row.providerSequence >= providerSequence)
+        )
+          return;
+        const next = nextWorkProgress(row.delegation.progress, item, row.directory, path);
+        if (next === undefined) return;
+        yield* save(
+          work.id,
+          { ...row.delegation, progress: next.progress },
+          Math.max(providerSequence, row.providerSequence),
+        );
+        yield* runStore.recordWorkProgress(
+          {
+            environmentId: work.environmentId,
+            ownerScope: work.ownerScope,
+            conversationId: work.conversationId,
+          },
+          {
+            type: "workProgress",
+            workId: work.id,
+            attempt: row.delegation.attempt,
+            ...next.delta,
+          },
+        );
+        return true;
+      }),
+    );
+    if (journaled === true) yield* runStore.publish(work.conversationId);
+  });
+
   const complete = Effect.fn("AliceDelegationService.complete")(function* (
     owner: AliceOwner,
     work: AliceWork,
@@ -405,7 +458,8 @@ const make = Effect.gen(function* () {
     notify: Notify,
   ) {
     const { sequence, event } = stored;
-    if (event.runId !== runId && !(event.type === "run.updated" && event.payload.id === runId))
+    const eventRunId = event.type === "turn-item.updated" ? event.payload.runId : event.runId;
+    if (eventRunId !== runId && !(event.type === "run.updated" && event.payload.id === runId))
       return false;
     const at = DateTime.formatIso(event.occurredAt);
     if (event.type === "run.updated") {
@@ -492,6 +546,18 @@ const make = Effect.gen(function* () {
       ) {
         yield* update(owner, work.id, attempt, { type: "running", at }, sequence, notify);
       }
+    }
+    // Progress must never delay or break terminal handling: failures only log,
+    // and the cheap gate keeps streaming updates away from the claim.
+    if (event.type === "turn-item.updated" && isWorkProgressItem(event.payload)) {
+      yield* progress(owner, work, attempt, event.payload, sequence).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Unable to record Alice Work progress", {
+            workId: work.id,
+            cause,
+          }),
+        ),
+      );
     }
     return false;
   });

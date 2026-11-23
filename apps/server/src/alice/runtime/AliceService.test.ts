@@ -6132,6 +6132,24 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
       },
     });
   });
+  const turnItem = Effect.fn("AliceTest.turnItem")(function* (
+    sequence: number,
+    item: Record<string, unknown>,
+  ) {
+    const current = projection!;
+    yield* Queue.offer(events, {
+      sequence,
+      commandId: null,
+      event: {
+        id: EventId.make(`work-item-${sequence}`),
+        occurredAt: now,
+        runId,
+        threadId: current.thread.id,
+        type: "turn-item.updated",
+        payload: { runId, ...item } as never,
+      },
+    });
+  });
   const clarify = Effect.fn("AliceTest.requestClarification")(function* (
     sequence: number,
     status: "pending" | "resolved",
@@ -6181,6 +6199,7 @@ const delegationFixture = Effect.fn("AliceTest.delegationFixture")(function* (
       projection = undefined;
     },
     eventReads,
+    turnItem,
     clarify,
     fs,
     path,
@@ -6623,6 +6642,91 @@ it.effect.each([
         }
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect("journals delegated Work progress on the run stream and skips unchanged items", () =>
+  Effect.gen(function* () {
+    const harness = yield* delegationFixture();
+    yield* Effect.gen(function* () {
+      const { start, request, work } = yield* harness.prepare();
+      yield* start({ ...request });
+      yield* Queue.take(harness.changes);
+      const launch = harness.launches.at(-1);
+      if (launch?.workspaceStrategy.type !== "existing_worktree")
+        throw new Error("Missing Work workspace");
+      const cwd = launch.workspaceStrategy.worktreePath;
+      yield* harness.event(1, "running");
+      yield* Queue.take(harness.changes);
+      yield* harness.turnItem(2, {
+        type: "todo_list",
+        steps: [{ id: "1", text: "Draft the report", status: "running" }],
+      });
+      yield* harness.turnItem(3, {
+        type: "file_change",
+        fileName: "src/a.ts",
+        status: "completed",
+      });
+      yield* harness.turnItem(4, {
+        type: "file_change",
+        fileName: "/etc/hostname",
+        status: "completed",
+      });
+      // A repeated file and an identical list fold to no change.
+      yield* harness.turnItem(5, {
+        type: "file_change",
+        fileName: "src/a.ts",
+        status: "completed",
+      });
+      yield* harness.turnItem(6, {
+        type: "todo_list",
+        steps: [{ id: "1", text: "Draft the report", status: "running" }],
+      });
+      yield* harness.turnItem(7, {
+        type: "command_execution",
+        input: "npx vitest run",
+        output: "Tests  3 passed (3)",
+        status: "completed",
+        exitCode: 0,
+      });
+      yield* harness.event(8, "completed");
+      const done = yield* Queue.take(harness.changes);
+      assert.equal(done.delegation?.status, "executed");
+
+      const service = yield* AliceService.AliceService;
+      const { works } = yield* service.listWork(owner, {
+        conversationId: work.conversationId,
+      });
+      const delegation = works.find(({ id }) => id === work.id)?.delegation;
+      expect(delegation?.progress).toMatchObject({
+        revision: 4,
+        steps: [{ text: "Draft the report", status: "running" }],
+        tests: { passed: 3, failed: 0, total: 3 },
+        files: ["src/a.ts"],
+        filesOutside: 1,
+      });
+
+      const runs = yield* AliceRunStore;
+      const events = yield* runs.replay(
+        {
+          environmentId: work.environmentId,
+          ownerScope: work.ownerScope,
+          conversationId: work.conversationId,
+        },
+        0,
+      );
+      const progressEvents = events.flatMap((event) =>
+        event.type === "workProgress" ? [event] : [],
+      );
+      assert.deepEqual(
+        progressEvents.map((event) => event.revision),
+        [1, 2, 3, 4],
+      );
+      // Dropped out-of-directory paths never leak into the journal.
+      const journaled = JSON.stringify(progressEvents);
+      assert.notInclude(journaled, "/etc/hostname");
+      assert.notInclude(journaled, cwd);
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );
 
 it.effect("rejects an executor outside the configured delegation scope", () =>
