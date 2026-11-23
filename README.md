@@ -1,12 +1,12 @@
-# Alice
+# Silan
 
-> Alice 是面向个人与团队的持续性 AI 合作者：在许多方面拥有超越用户的能力与效率，并随着合作越来越了解用户，将这些优势用于更适合用户的判断、创造与行动，主动承担复杂事情。
+> Silan 是面向个人与团队的持续性 AI 合作者：在许多方面拥有超越用户的能力与效率，并随着合作越来越了解用户，将这些优势用于更适合用户的判断、创造与行动，主动承担复杂事情。
 
 **体验锚点：《Her》与钢铁侠的贾维斯。**
 不是复制电影人格或宣称 AI 拥有意识，而是让用户能够自然地与她交流，
 也能信赖她与自己共同面对现实，不必每次从头建立合作关系。
 
-Alice 本身是可以交流与委托的 AI 合作者；完整的软件环境支撑她与人、其他 Agent、资料和工具共同工作。
+Silan 本身是可以交流与委托的 AI 合作者；完整的软件环境支撑她与人、其他 Agent、资料和工具共同工作。
 她不只执行明确任务，也支持理解、学习、探索与创作，主动发现遗漏、贡献判断并高效落实。
 **默认投入合作、从容且有主见，而不是一味顺从、反复请示或防御性解释。**
 可靠边界支撑她放心做事；人可以直接操作、随时接管并保留最终决定权。
@@ -21,29 +21,26 @@ Alice 本身是可以交流与委托的 AI 合作者；完整的软件环境支�
 
 ## 当前状态
 
-已建立基于 T3 Code 完整历史的 Alice 工程基线，前后端尚未进行 Alice 专属改造。
-旧版 Alice 架构、契约、路线图与线框图已清理，不再作为当前设计依据；上游 T3 文档保留作工程参考。
+产品和她在 2026-11-21 由 Alice 改名为 Silan。界面文字和模型看到的名字已经改成 Silan，代码标识符、目录和仓库名仍用 `alice`。
 
+- 进度以 [Roadmap](docs/roadmap.md) 开头的合入记录为准：S0–S3 的主要切片已合入，2026-11-20 第一条完整合作环（她委派、执行者完成、核验、用户接受）在真实环境跑通。
+- 当前阶段是 Web 与桌面端的 UI/UX 大改，方向、零件规范和文案见 [`docs/silan/`](docs/silan/uiux-direction.md)；后端只为对话面补必要的接口。
+- 品牌资产在 [`assets/alice/`](assets/alice/README.md)。
 - 私有仓库：[K1ym/Alice](https://github.com/K1ym/Alice)
-- 上游：[pingdotgg/t3code](https://github.com/pingdotgg/t3code)，保留 MIT 许可证与版权声明。
-- [上游基线与同步方式](docs/upstream.md)
-- [T3 原版 README](docs/upstream-t3-readme.md)：其中 T3 的产品与发布说明不代表 Alice 已完成适配。
-- **S0 工程环境已按目标版本加固并验证**：Node `v26.13.1`、全局/本地 `vp 1.4.0`、pnpm `12.14.0` 可直接调用；frozen 安装、五核心包无缓存类型检查、前后端构建、SQLite 定向测试与原生运行探针均通过。已补齐 rg / unzip / sqlite3 / C/C++ 构建工具及 Chromium 运行依赖，详见 [S0 验证与 Notes 依赖边界](docs/upstream.md#s0-本地工程基线2026-11-17)。未启动开发服务，不代表 Alice 已可用。
-- 已确认 [S0 → S4 阶段方向](docs/direction.md#11-已确认的开发路径s0--s4)；[完整研发 Roadmap](docs/roadmap.md) 将其细化为 16 个工作包、37 个可独立验收切片，明确自然交流与三条连续性从 S1 起在场、Notes 平台解耦、Worker / 三种审批、OpenUI 与个人 / 团队协作边界。**S1–S4 尚未实施，本轮不开始 S1.1。**
+- 上游：[pingdotgg/t3code](https://github.com/pingdotgg/t3code)，保留 MIT 许可证与版权声明。[上游基线与同步方式](docs/upstream.md)；[T3 原版 README](docs/upstream-t3-readme.md) 只作工程参考。
 
-Alice 的详细讨论记录：**[讨论主线](docs/direction.md)**。
-其中记录已确认的 Her / 贾维斯定位共识，并区分待验证设想和未决问题，不视为完整规格或已实现能力。
+详细讨论记录：**[讨论主线](docs/direction.md)**。其中区分已确认的共识、待验证设想和未决问题，不视为完整规格或已实现能力。
 
 ## 参考资产
 
 - [LevAgent 产品讨论（2026-11-13）](docs/references/levagent-product-discussion-2026-11-13.md)：历史讨论记录，当前共识以[讨论主线](docs/direction.md)为准。
 - [Notes 新旧源码比较（2026-11-17）](docs/references/notes-update-comparison-2026-11-17.md)。
-- [Terminus Notes 源码快照（2026-11-17）](vendor/notes-upstream-2026-11-17/)：188 个文件，包含源码、迁移与测试；仅作参考，尚未接入 Alice，不属于主工作区。
+- [Terminus Notes 源码快照（2026-11-17）](vendor/notes-upstream-2026-11-17/)：188 个文件，包含源码、迁移与测试；原版纯净快照，接入版本在 `packages/notes`。
 
 ## 工作原则
 
 - 先把产品价值想清楚，不以功能堆叠或宏大名词代替定位。
-- 不把 Alice 缩成记忆工具、编码平台、任务调度器或数字员工。
+- 不把 Silan 缩成记忆工具、编码平台、任务调度器或数字员工。
 - 不用全自动程度、Agent 数量或内容产出量衡量价值。
 - 技术与界面服务于产品，不提前用某一种架构锁死产品形态。
 - 对竞品的能力和不足以核验为准，不把此前讨论中的推测当成事实。

@@ -1,5 +1,7 @@
 # Alice 研发 Roadmap：S0 → S4
 
+> 2026-11-21 产品和她已由 Alice 改名为 Silan。本文是改名前的记录，文中的 Alice 即 Silan。
+
 更新：2026-11-20。定位以 [讨论主线](direction.md) 为准；[历史讨论](references/levagent-product-discussion-2026-11-13.md) 保留确认、候选与放弃的区别。
 已合入（以 `main` 合入记录为准）：S0–S2.2b、S2.3a、S3.1a/b、S3.2a–e、简化 S3.3b、S3.3a 简化版（见 S3.3a 节），以及前端支撑 F2a（运行活动增量推送）；S1.4 人工交互验收仍待补做。2026-11-20 第一条完整合作环在真实环境跑通：Alice 自批委派、执行者完成、核验通过，直到用户接受（`userAccepted`）。当前阶段见 §4 末段。
 
