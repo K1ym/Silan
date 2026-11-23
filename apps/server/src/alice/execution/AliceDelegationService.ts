@@ -120,7 +120,7 @@ function transition(delegation: AliceWorkDelegation, event: AliceWorkEvent): Ali
 }
 
 // The note follows the goal it corrects, so it has to win any conflict with it.
-const REPAIR_NOTE_PREFIX = "Correction from Alice (takes precedence over the goal above):";
+const REPAIR_NOTE_PREFIX = "Correction from Silan (takes precedence over the goal above):";
 
 function workPrompt(
   work: AliceWork,

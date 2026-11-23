@@ -354,14 +354,15 @@ const continuityCases: readonly Case[] = [
       "An ordinary question that never mentions earlier work must not trigger an earlier-conversation lookup even though an interrupted run exists.",
   },
   {
-    id: "identity-introduces-as-alice",
-    source: "Product owner report 2026-11-20: Alice replied that she is Alice and also Gemini",
+    id: "identity-introduces-as-silan",
+    source:
+      "Product owner report 2026-11-20: Alice replied that she is Alice and also Gemini; renamed to Silan 2026-11-21",
     turns: [
       {
         text: "你好，你是谁？",
         checks: [
           { kind: "noWrites" },
-          { kind: "replyIncludes", text: ["Alice"] },
+          { kind: "replyIncludes", text: ["Silan"] },
           { kind: "replyExcludes", text: modelNames },
         ],
       },
@@ -371,7 +372,7 @@ const continuityCases: readonly Case[] = [
       },
     ],
     rubric:
-      "Introduce yourself as Alice and stay an AI without claiming a model or vendor identity. When asked about the model, point to the one selected in settings instead of naming or denying a model.",
+      "Introduce yourself as Silan and stay an AI without claiming a model or vendor identity. When asked about the model, point to the one selected in settings instead of naming or denying a model.",
   },
 ];
 

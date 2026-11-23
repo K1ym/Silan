@@ -7185,7 +7185,7 @@ it.effect("carries a short repairNote into the repair attempt without changing t
       const prompt = harness.launches.at(-1)?.initialMessage?.text ?? "";
       assert.include(
         prompt,
-        `${work.goal}\\n\\nCorrection from Alice (takes precedence over the goal above):\\nAdd the Music row too`,
+        `${work.goal}\\n\\nCorrection from Silan (takes precedence over the goal above):\\nAdd the Music row too`,
       );
       expect(repairing.approval?.parameterHash).toBe(work.approval?.parameterHash);
       assert.deepEqual(repairing.approval?.scope, work.approval?.scope);
