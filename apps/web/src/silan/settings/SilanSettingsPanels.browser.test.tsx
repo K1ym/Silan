@@ -18,11 +18,16 @@ const ENV_ID = EnvironmentId.make("local-machine");
 const state = vi.hoisted(() => ({
   settings: null as unknown as UnifiedSettings,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
-  config: null as unknown as Atom.Writable<{ readonly silanMcpSettings?: boolean } | null>,
+  config: null as unknown as Atom.Writable<{
+    readonly silanMcpSettings?: boolean;
+    readonly telemetryConfigured?: boolean;
+    readonly settings?: { readonly telemetryEnabled: boolean };
+  } | null>,
   mcpCatalog: null as unknown as Atom.Writable<
     AsyncResult.AsyncResult<SilanConfigureMcpResult, Error>
   >,
   updateSettings: vi.fn(),
+  updateServerSettings: vi.fn(),
   configureMcp: vi.fn(),
 }));
 
@@ -61,19 +66,34 @@ vi.mock(import("../../state/session"), async (original) => ({
   useEnvironmentScope: (() => true) as never,
 }));
 
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  usePrimaryEnvironmentId: (() => ENV_ID) as never,
+}));
+
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]).pipe(Atom.keepAlive);
-  state.config = Atom.make<{ readonly silanMcpSettings?: boolean } | null>({
+  state.config = Atom.make<{
+    readonly silanMcpSettings?: boolean;
+    readonly telemetryConfigured?: boolean;
+    readonly settings?: { readonly telemetryEnabled: boolean };
+  } | null>({
     silanMcpSettings: true,
+    telemetryConfigured: false,
+    settings: { telemetryEnabled: true },
   }).pipe(Atom.keepAlive);
   return {
     ...actual,
+    primaryServerConfigAtom: state.config as never,
     providersIgnoringCheckedAtAtom: (() => state.providers) as never,
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: (() => state.config) as never,
+      updateSettings: Object.assign("serverUpdateSettings", {
+        label: "update-server-settings",
+      }),
     } as never,
   };
 });
@@ -97,18 +117,28 @@ vi.mock(import("../../state/silan"), async () => {
 
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: ((command: { label?: string }) =>
-    command?.label === "configure-mcp" ? state.configureMcp : vi.fn()) as never,
+  useAtomCommand: ((command: { label?: string }) => {
+    if (command?.label === "configure-mcp") return state.configureMcp;
+    if (command?.label === "update-server-settings") return state.updateServerSettings;
+    return vi.fn();
+  }) as never,
 }));
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { AboutSettingsPanel } from "../../components/settings/SettingsPanels";
 import { SilanDelegationSettingsPanel } from "./SilanDelegationSettingsPanel";
 import { SilanMcpSettingsPanel } from "./SilanMcpSettingsPanel";
 
 function setup() {
   state.settings = DEFAULT_UNIFIED_SETTINGS;
   state.updateSettings.mockReset();
+  state.updateServerSettings.mockReset().mockResolvedValue(AsyncResult.success({}));
   state.configureMcp.mockReset().mockResolvedValue(AsyncResult.success({ servers: [] }));
+  appAtomRegistry.set(state.config, {
+    silanMcpSettings: true,
+    telemetryConfigured: false,
+    settings: { telemetryEnabled: true },
+  });
   appAtomRegistry.set(
     state.mcpCatalog,
     AsyncResult.success({
@@ -193,6 +223,40 @@ describe("Unified Settings v2 Silan panels", () => {
         enabled: true,
         category: "write",
       },
+    });
+  });
+
+  it("disables telemetry switch when unconfigured and writes telemetryEnabled when configured", async () => {
+    setup();
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <AboutSettingsPanel />
+      </RegistryContext.Provider>,
+      { router: "/settings/about" },
+    );
+
+    const telemetrySwitch = screen.getByRole("switch", { name: "Anonymous usage telemetry" });
+    await expect.element(telemetrySwitch).toBeDisabled();
+    await expect.element(telemetrySwitch).not.toBeChecked();
+    await expect
+      .element(
+        page.getByText("No telemetry endpoint is configured in this build, so nothing is sent."),
+      )
+      .toBeVisible();
+
+    appAtomRegistry.set(state.config, {
+      silanMcpSettings: true,
+      telemetryConfigured: true,
+      settings: { telemetryEnabled: true },
+    });
+
+    await expect.element(telemetrySwitch).toBeEnabled();
+    await expect.element(telemetrySwitch).toBeChecked();
+
+    await telemetrySwitch.click();
+    expect(state.updateServerSettings).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { patch: { telemetryEnabled: false } },
     });
   });
 });

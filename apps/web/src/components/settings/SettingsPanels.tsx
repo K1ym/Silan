@@ -2465,11 +2465,8 @@ function SilanTelemetrySettingsRow({
   const canWrite = useEnvironmentScope(primaryEnvironmentId, AuthSettingsWriteScope);
   const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings);
 
-  const telemetryConfigured = (primaryConfig as { readonly telemetryConfigured?: boolean } | null)
-    ?.telemetryConfigured;
-  const telemetryEnabled =
-    (primaryConfig?.settings as { readonly telemetryEnabled?: boolean } | undefined)
-      ?.telemetryEnabled ?? true;
+  const telemetryConfigured = primaryConfig?.telemetryConfigured;
+  const telemetryEnabled = primaryConfig?.settings.telemetryEnabled ?? true;
 
   const unconfigured = telemetryConfigured === false;
   const checked = telemetryOff === undefined && !unconfigured && telemetryEnabled;
@@ -2493,14 +2490,18 @@ function SilanTelemetrySettingsRow({
         <Switch
           checked={checked}
           disabled={
-            !primaryEnvironmentId || !canWrite || unconfigured || telemetryOff !== undefined
+            !primaryEnvironmentId ||
+            primaryConfig === null ||
+            !canWrite ||
+            unconfigured ||
+            telemetryOff !== undefined
           }
           aria-label={gt("Anonymous usage telemetry")}
           onCheckedChange={(next) => {
             if (!primaryEnvironmentId) return;
             void updateServerSettings({
               environmentId: primaryEnvironmentId,
-              input: { telemetryEnabled: Boolean(next) } as never,
+              input: { patch: { telemetryEnabled: Boolean(next) } },
             });
           }}
         />
