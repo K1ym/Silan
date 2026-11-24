@@ -22,6 +22,7 @@ import {
   gitLines,
   ignoredCheckInputs,
   runSteps,
+  silanAssetGuardTests,
   splitTests,
   type Step,
 } from "./check-changed.ts";
@@ -46,6 +47,13 @@ describe("check:changed", () => {
     assert.deepStrictEqual(docReaderTests(["docs/user/t3-connect-troubleshooting.md"]), [
       "apps/server/src/cloud/ConnectReachability.test.ts",
     ]);
+    assert.deepStrictEqual(silanAssetGuardTests(["assets/silan/color/silan-theme.json"]), [
+      "scripts/sync-silan-assets.test.ts",
+    ]);
+    assert.deepStrictEqual(silanAssetGuardTests(["packages/contracts/src/silan/bots.ts"]), [
+      "scripts/sync-silan-assets.test.ts",
+    ]);
+    assert.deepStrictEqual(silanAssetGuardTests(["assets/silan/README.md"]), []);
     assert.deepStrictEqual(decide(["docs/user/install.md"], packages, false).affected, []);
   });
 

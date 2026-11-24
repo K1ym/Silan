@@ -255,6 +255,15 @@ export const docReaderTests = (files: ReadonlyArray<string>) =>
     ? ["apps/server/src/cloud/ConnectReachability.test.ts"]
     : [];
 
+const SILAN_ASSET_GUARD_INPUT =
+  /^(?:assets\/silan\/(?!README\.md$)|apps\/web\/(?:index\.html$|public\/)|packages\/contracts\/src\/silan\/bots\.ts$|packages\/client-runtime\/src\/state\/silanHeader\.ts$|scripts\/lib\/brand-assets\.ts$)/;
+
+// Meta-assets and their derived copies have no test beside them; run the sync gate when either side moves.
+export const silanAssetGuardTests = (files: ReadonlyArray<string>) =>
+  files.some((file) => SILAN_ASSET_GUARD_INPUT.test(file))
+    ? ["scripts/sync-silan-assets.test.ts"]
+    : [];
+
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
@@ -363,7 +372,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       if (entry.startsWith(prefix) && TEST.test(entry)) tests.add(path.join(dir, entry));
     }
   }
-  for (const test of docReaderTests(files)) tests.add(test);
+  for (const test of [...docReaderTests(files), ...silanAssetGuardTests(files)]) {
+    if (yield* fs.exists(inRoot(test))) tests.add(test);
+  }
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const { vitestTests, nodeTests } = splitTests(tests);

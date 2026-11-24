@@ -42,8 +42,10 @@ import {
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
+  resolveDesktopBuildIconAssets,
   resolveMergedStageDependencies,
   resolveBuildOptions,
+  stageDesktopDmgBackground,
   stageWslRuntimeArchive,
   ancestorNodeModulesPaths,
   copyDirectoryPreservingSymlinks,
@@ -1973,4 +1975,58 @@ it.effect.skipIf(!symlinksSupported)("preserves relative links when replacing di
     assert.equal(yield* fs.readLink(path.join(output, app, "Current")), "New.plist");
     assert.equal(yield* fs.readFileString(path.join(output, app, "Current")), "rebuilt-app");
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "resolves Silan platform icons and DMG backgrounds for release and nightly builds",
+  () => {
+    const sipsCalls: Array<ReadonlyArray<string>> = [];
+    const spawnerLayer = Layer.succeed(
+      ChildProcessSpawner.ChildProcessSpawner,
+      ChildProcessSpawner.make((command) => {
+        if (command._tag === "StandardCommand") {
+          sipsCalls.push([command.command, ...command.args.map(String)]);
+        }
+        return Effect.succeed(mockProcess(0));
+      }),
+    );
+
+    return Effect.gen(function* () {
+      assert.deepEqual(resolveDesktopBuildIconAssets("1.0.0"), {
+        macIconPng: "assets/silan/platform/prod/macos-1024.png",
+        linuxIconPng: "assets/silan/platform/prod/universal-1024.png",
+        windowsIconIco: "assets/silan/platform/prod/windows.ico",
+      });
+      assert.deepEqual(resolveDesktopBuildIconAssets("1.0.0-nightly.20261124.1"), {
+        macIconPng: "assets/silan/platform/nightly/macos-1024.png",
+        linuxIconPng: "assets/silan/platform/nightly/universal-1024.png",
+        windowsIconIco: "assets/silan/platform/nightly/windows.ico",
+      });
+
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoRoot = yield* path.fromFileUrl(new URL("..", import.meta.url));
+      const stageResourcesDir = yield* fs.makeTempDirectoryScoped({ prefix: "silan-dmg-stage-" });
+      yield* fs.makeDirectory(path.join(stageResourcesDir, "dmg"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(stageResourcesDir, "dmg", "dmg-background-latest.svg"),
+        "<svg>legacy</svg>",
+      );
+
+      yield* stageDesktopDmgBackground(stageResourcesDir, "latest", false);
+
+      const expectedSvg = yield* fs.readFileString(
+        path.join(repoRoot, "assets/silan/platform/dmg-background-latest.svg"),
+      );
+      assert.equal(
+        yield* fs.readFileString(path.join(stageResourcesDir, "dmg", "dmg-background-latest.svg")),
+        expectedSvg,
+      );
+      assert.lengthOf(sipsCalls, 2);
+      assert.include(
+        sipsCalls[0] ?? [],
+        path.join(repoRoot, "assets/silan/platform/dmg-background-latest.svg"),
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, spawnerLayer)), Effect.scoped);
+  },
 );

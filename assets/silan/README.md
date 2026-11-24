@@ -198,4 +198,4 @@ working show a static offset instead. `status/` has static frames for places wit
 - `usage/`: clear space and misuse sheets.
 - `guidelines/`: the brand handbook, HTML and PDF.
 - `source/`: the generator. Everything except `icon/silan-icon{,-16,-small,-64}.svg`, `symbol/`,
-  `fonts/*.woff2`, `avatars/`, and `avatar-composer/` is built from it; see `source/README.md`.
+  `fonts/*.woff2`, `avatars/`, and `avatar-composer/` is built from it; see `source/README.md`. After rebuilding assets from `assets/silan/source/`, run `vp run silan:assets:sync` from the repository root to sync all derived copies across the workspace (`vp run silan:assets:check` verifies they match).

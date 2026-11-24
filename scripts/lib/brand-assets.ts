@@ -1,40 +1,43 @@
 export const BRAND_ASSET_PATHS = {
-  developmentIconComposerProject: "assets/dev/app-icon.icon",
-  developmentIosIconPng: "assets/dev/blueprint-ios-1024.png",
-  developmentUniversalIconPng: "assets/dev/blueprint-universal-1024.png",
+  developmentIconComposerProject: "assets/silan/platform/dev/app-icon.icon",
+  developmentIosIconPng: "assets/silan/platform/dev/ios-1024.png",
+  developmentUniversalIconPng: "assets/silan/platform/dev/universal-1024.png",
 
-  productionIconComposerProject: "assets/prod/app-icon.icon",
-  productionIosIconPng: "assets/prod/black-ios-1024.png",
-  productionMacIconPng: "assets/prod/black-macos-1024.png",
-  productionLinuxIconPng: "assets/prod/black-universal-1024.png",
-  productionWindowsIconIco: "assets/prod/t3-black-windows.ico",
-  productionWebFaviconIco: "assets/prod/t3-black-web-favicon.ico",
-  productionWebFavicon16Png: "assets/prod/t3-black-web-favicon-16x16.png",
-  productionWebFavicon32Png: "assets/prod/t3-black-web-favicon-32x32.png",
-  productionWebAppleTouchIconPng: "assets/prod/t3-black-web-apple-touch-180.png",
-  productionWebIcon192Png: "assets/prod/t3-black-web-icon-192x192.png",
-  productionWebIcon512Png: "assets/prod/t3-black-web-icon-512x512.png",
+  productionIconComposerProject: "assets/silan/platform/prod/app-icon.icon",
+  productionIosIconPng: "assets/silan/platform/prod/ios-1024.png",
+  productionMacIconPng: "assets/silan/platform/prod/macos-1024.png",
+  productionLinuxIconPng: "assets/silan/platform/prod/universal-1024.png",
+  productionWindowsIconIco: "assets/silan/platform/prod/windows.ico",
+  productionWebFaviconIco: "assets/silan/platform/prod/web-favicon.ico",
+  productionWebFavicon16Png: "assets/silan/platform/prod/web-favicon-16x16.png",
+  productionWebFavicon32Png: "assets/silan/platform/prod/web-favicon-32x32.png",
+  productionWebAppleTouchIconPng: "assets/silan/platform/prod/web-apple-touch-180.png",
+  productionWebIcon192Png: "assets/silan/platform/prod/web-icon-192x192.png",
+  productionWebIcon512Png: "assets/silan/platform/prod/web-icon-512x512.png",
 
-  nightlyIconComposerProject: "assets/nightly/app-icon.icon",
-  nightlyIosIconPng: "assets/nightly/nightly-ios-1024.png",
-  nightlyMacIconPng: "assets/nightly/nightly-macos-1024.png",
-  nightlyLinuxIconPng: "assets/nightly/nightly-universal-1024.png",
-  nightlyWindowsIconIco: "assets/nightly/nightly-windows.ico",
-  nightlyWebFaviconIco: "assets/nightly/nightly-web-favicon.ico",
-  nightlyWebFavicon16Png: "assets/nightly/nightly-web-favicon-16x16.png",
-  nightlyWebFavicon32Png: "assets/nightly/nightly-web-favicon-32x32.png",
-  nightlyWebAppleTouchIconPng: "assets/nightly/nightly-web-apple-touch-180.png",
-  nightlyWebIcon192Png: "assets/nightly/nightly-web-icon-192x192.png",
-  nightlyWebIcon512Png: "assets/nightly/nightly-web-icon-512x512.png",
+  nightlyIconComposerProject: "assets/silan/platform/nightly/app-icon.icon",
+  nightlyIosIconPng: "assets/silan/platform/nightly/ios-1024.png",
+  nightlyMacIconPng: "assets/silan/platform/nightly/macos-1024.png",
+  nightlyLinuxIconPng: "assets/silan/platform/nightly/universal-1024.png",
+  nightlyWindowsIconIco: "assets/silan/platform/nightly/windows.ico",
+  nightlyWebFaviconIco: "assets/silan/platform/nightly/web-favicon.ico",
+  nightlyWebFavicon16Png: "assets/silan/platform/nightly/web-favicon-16x16.png",
+  nightlyWebFavicon32Png: "assets/silan/platform/nightly/web-favicon-32x32.png",
+  nightlyWebAppleTouchIconPng: "assets/silan/platform/nightly/web-apple-touch-180.png",
+  nightlyWebIcon192Png: "assets/silan/platform/nightly/web-icon-192x192.png",
+  nightlyWebIcon512Png: "assets/silan/platform/nightly/web-icon-512x512.png",
 
-  developmentDesktopIconPng: "assets/dev/blueprint-macos-1024.png",
-  developmentWindowsIconIco: "assets/dev/blueprint-windows.ico",
-  developmentWebFaviconIco: "assets/dev/blueprint-web-favicon.ico",
-  developmentWebFavicon16Png: "assets/dev/blueprint-web-favicon-16x16.png",
-  developmentWebFavicon32Png: "assets/dev/blueprint-web-favicon-32x32.png",
-  developmentWebAppleTouchIconPng: "assets/dev/blueprint-web-apple-touch-180.png",
-  developmentWebIcon192Png: "assets/dev/blueprint-web-icon-192x192.png",
-  developmentWebIcon512Png: "assets/dev/blueprint-web-icon-512x512.png",
+  developmentDesktopIconPng: "assets/silan/platform/dev/macos-1024.png",
+  developmentWindowsIconIco: "assets/silan/platform/dev/windows.ico",
+  developmentWebFaviconIco: "assets/silan/platform/dev/web-favicon.ico",
+  developmentWebFavicon16Png: "assets/silan/platform/dev/web-favicon-16x16.png",
+  developmentWebFavicon32Png: "assets/silan/platform/dev/web-favicon-32x32.png",
+  developmentWebAppleTouchIconPng: "assets/silan/platform/dev/web-apple-touch-180.png",
+  developmentWebIcon192Png: "assets/silan/platform/dev/web-icon-192x192.png",
+  developmentWebIcon512Png: "assets/silan/platform/dev/web-icon-512x512.png",
+
+  latestDmgBackgroundSvg: "assets/silan/platform/dmg-background-latest.svg",
+  nightlyDmgBackgroundSvg: "assets/silan/platform/dmg-background-nightly.svg",
 } as const;
 
 export type WebAssetBrand = "development" | "nightly" | "production";
@@ -45,6 +48,12 @@ export type WebAssetChannel = (typeof WEB_ASSET_CHANNELS)[number];
 
 export function resolveWebAssetBrandForChannel(channel: WebAssetChannel): WebAssetBrand {
   return channel === "nightly" ? "nightly" : "production";
+}
+
+export function resolveDesktopDmgBackgroundRelativePath(channel: WebAssetChannel): string {
+  return channel === "nightly"
+    ? BRAND_ASSET_PATHS.nightlyDmgBackgroundSvg
+    : BRAND_ASSET_PATHS.latestDmgBackgroundSvg;
 }
 
 export interface IconOverride {

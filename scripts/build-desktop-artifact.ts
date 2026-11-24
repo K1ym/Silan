@@ -32,6 +32,7 @@ import {
 import { applyWebBrandAssets } from "./apply-web-brand-assets.ts";
 import {
   BRAND_ASSET_PATHS,
+  resolveDesktopDmgBackgroundRelativePath,
   resolveWebAssetBrandForChannel,
   type WebAssetBrand,
 } from "./lib/brand-assets.ts";
@@ -2536,23 +2537,29 @@ export const stageDesktopDmgBackground = Effect.fn("stageDesktopDmgBackground")(
   stageResourcesDir: string,
   channel: "latest" | "nightly",
   verbose: boolean,
+  sourceSvgPath?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const sourcePath = path.join(stageResourcesDir, "dmg", `dmg-background-${channel}.svg`);
+  const repoRoot = yield* RepoRoot;
+  const sourcePath =
+    sourceSvgPath ?? path.join(repoRoot, resolveDesktopDmgBackgroundRelativePath(channel));
   if (!(yield* fs.exists(sourcePath))) {
     return yield* new DesktopDmgBackgroundSourceMissingError({ channel, sourcePath });
+  }
+
+  const dmgDir = path.join(stageResourcesDir, "dmg");
+  yield* fs.makeDirectory(dmgDir, { recursive: true });
+  const stagedSvgPath = path.join(dmgDir, `dmg-background-${channel}.svg`);
+  if (sourcePath !== stagedSvgPath) {
+    yield* fs.copyFile(sourcePath, stagedSvgPath);
   }
 
   for (const output of [
     { suffix: "", width: 640, height: 432 },
     { suffix: "@2x", width: 1280, height: 864 },
   ] as const) {
-    const targetPath = path.join(
-      stageResourcesDir,
-      "dmg",
-      `dmg-background-${channel}${output.suffix}.png`,
-    );
+    const targetPath = path.join(dmgDir, `dmg-background-${channel}${output.suffix}.png`);
     yield* runCommand(
       ChildProcess.make(
         {},
