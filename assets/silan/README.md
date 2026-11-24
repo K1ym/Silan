@@ -181,8 +181,10 @@ working show a static offset instead. `status/` has static frames for places wit
   and the corner template.
 - `templates/`: share cards (light, dark), avatars, poster, and slide cover, as SVG with embedded
   fonts and rendered PNG.
+- `avatars/`: 24 paper-and-ink woodblock Bot companion avatars (8 built-in roles + 16 reserve
+  presets in 24px/84px 4× WebP) and `manifest.json` with 5-state ring geometry.
 - `platform/`: per-channel platform files and DMG backgrounds.
 - `usage/`: clear space and misuse sheets.
 - `guidelines/`: the brand handbook, HTML and PDF.
-- `source/`: the generator. Everything except `icon/silan-icon{,-16,-small,-64}.svg` and
-  `symbol/` is built from it; see `source/README.md`.
+- `source/`: the generator. Everything except `icon/silan-icon{,-16,-small,-64}.svg`, `symbol/`,
+  and `avatars/` is built from it; see `source/README.md`.

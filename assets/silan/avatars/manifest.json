@@ -1,0 +1,236 @@
+{
+  "version": 1,
+  "style": "ink-woodblock-companion",
+  "palette": {
+    "paper": "#FFFFFF",
+    "ink": "#1B1B1B",
+    "cobalt": "#2F5FA8",
+    "ringsLight": {
+      "hairline": "#E1E1E1",
+      "thinking": "#2F5FA8",
+      "workingMain": "#2F5FA8",
+      "workingOffset": "#C8963E",
+      "needsYou": "#C8963E",
+      "failedMain": "#7A7A7A",
+      "failedOffset": "#AB4235"
+    },
+    "ringsDark": {
+      "hairline": "#2E2E2E",
+      "thinking": "#95B9F1",
+      "workingMain": "#95B9F1",
+      "workingOffset": "#E2B66D",
+      "needsYou": "#E2B66D",
+      "failedMain": "#9E9E9E",
+      "failedOffset": "#D67161"
+    }
+  },
+  "ringGeometry": {
+    "sm": {
+      "diameter": 24,
+      "gap": 1.5,
+      "strokeWidth": 1.5,
+      "offsetRatio": 0.06
+    },
+    "lg": {
+      "diameter": 84,
+      "gap": 3,
+      "strokeWidth": 2,
+      "offsetRatio": 0.06
+    },
+    "orbitSeconds": 2.4
+  },
+  "avatars": [
+    {
+      "id": "eng",
+      "kind": "builtin",
+      "labelZh": "工程师",
+      "labelEn": "Engineer",
+      "sm": "24/eng.webp",
+      "lg": "84/eng.webp"
+    },
+    {
+      "id": "qa",
+      "kind": "builtin",
+      "labelZh": "测试",
+      "labelEn": "QA",
+      "sm": "24/qa.webp",
+      "lg": "84/qa.webp"
+    },
+    {
+      "id": "res",
+      "kind": "builtin",
+      "labelZh": "研究员",
+      "labelEn": "Researcher",
+      "sm": "24/res.webp",
+      "lg": "84/res.webp"
+    },
+    {
+      "id": "sec",
+      "kind": "builtin",
+      "labelZh": "秘书",
+      "labelEn": "Secretary",
+      "sm": "24/sec.webp",
+      "lg": "84/sec.webp"
+    },
+    {
+      "id": "des",
+      "kind": "builtin",
+      "labelZh": "前端",
+      "labelEn": "Frontend",
+      "sm": "24/des.webp",
+      "lg": "84/des.webp"
+    },
+    {
+      "id": "doc",
+      "kind": "builtin",
+      "labelZh": "校对员",
+      "labelEn": "Proofreader",
+      "sm": "24/doc.webp",
+      "lg": "84/doc.webp"
+    },
+    {
+      "id": "ops",
+      "kind": "builtin",
+      "labelZh": "运维",
+      "labelEn": "Operations",
+      "sm": "24/ops.webp",
+      "lg": "84/ops.webp"
+    },
+    {
+      "id": "tr",
+      "kind": "builtin",
+      "labelZh": "翻译审校",
+      "labelEn": "Translation Reviewer",
+      "sm": "24/tr.webp",
+      "lg": "84/tr.webp"
+    },
+    {
+      "id": "pool-01",
+      "kind": "pool",
+      "labelZh": "预置 01",
+      "labelEn": "Preset 01",
+      "sm": "24/pool-01.webp",
+      "lg": "84/pool-01.webp"
+    },
+    {
+      "id": "pool-02",
+      "kind": "pool",
+      "labelZh": "预置 02",
+      "labelEn": "Preset 02",
+      "sm": "24/pool-02.webp",
+      "lg": "84/pool-02.webp"
+    },
+    {
+      "id": "pool-03",
+      "kind": "pool",
+      "labelZh": "预置 03",
+      "labelEn": "Preset 03",
+      "sm": "24/pool-03.webp",
+      "lg": "84/pool-03.webp"
+    },
+    {
+      "id": "pool-04",
+      "kind": "pool",
+      "labelZh": "预置 04",
+      "labelEn": "Preset 04",
+      "sm": "24/pool-04.webp",
+      "lg": "84/pool-04.webp"
+    },
+    {
+      "id": "pool-05",
+      "kind": "pool",
+      "labelZh": "预置 05",
+      "labelEn": "Preset 05",
+      "sm": "24/pool-05.webp",
+      "lg": "84/pool-05.webp"
+    },
+    {
+      "id": "pool-06",
+      "kind": "pool",
+      "labelZh": "预置 06",
+      "labelEn": "Preset 06",
+      "sm": "24/pool-06.webp",
+      "lg": "84/pool-06.webp"
+    },
+    {
+      "id": "pool-07",
+      "kind": "pool",
+      "labelZh": "预置 07",
+      "labelEn": "Preset 07",
+      "sm": "24/pool-07.webp",
+      "lg": "84/pool-07.webp"
+    },
+    {
+      "id": "pool-08",
+      "kind": "pool",
+      "labelZh": "预置 08",
+      "labelEn": "Preset 08",
+      "sm": "24/pool-08.webp",
+      "lg": "84/pool-08.webp"
+    },
+    {
+      "id": "pool-09",
+      "kind": "pool",
+      "labelZh": "预置 09",
+      "labelEn": "Preset 09",
+      "sm": "24/pool-09.webp",
+      "lg": "84/pool-09.webp"
+    },
+    {
+      "id": "pool-10",
+      "kind": "pool",
+      "labelZh": "预置 10",
+      "labelEn": "Preset 10",
+      "sm": "24/pool-10.webp",
+      "lg": "84/pool-10.webp"
+    },
+    {
+      "id": "pool-11",
+      "kind": "pool",
+      "labelZh": "预置 11",
+      "labelEn": "Preset 11",
+      "sm": "24/pool-11.webp",
+      "lg": "84/pool-11.webp"
+    },
+    {
+      "id": "pool-12",
+      "kind": "pool",
+      "labelZh": "预置 12",
+      "labelEn": "Preset 12",
+      "sm": "24/pool-12.webp",
+      "lg": "84/pool-12.webp"
+    },
+    {
+      "id": "pool-13",
+      "kind": "pool",
+      "labelZh": "预置 13",
+      "labelEn": "Preset 13",
+      "sm": "24/pool-13.webp",
+      "lg": "84/pool-13.webp"
+    },
+    {
+      "id": "pool-14",
+      "kind": "pool",
+      "labelZh": "预置 14",
+      "labelEn": "Preset 14",
+      "sm": "24/pool-14.webp",
+      "lg": "84/pool-14.webp"
+    },
+    {
+      "id": "pool-15",
+      "kind": "pool",
+      "labelZh": "预置 15",
+      "labelEn": "Preset 15",
+      "sm": "24/pool-15.webp",
+      "lg": "84/pool-15.webp"
+    },
+    {
+      "id": "pool-16",
+      "kind": "pool",
+      "labelZh": "预置 16",
+      "labelEn": "Preset 16",
+      "sm": "24/pool-16.webp",
+      "lg": "84/pool-16.webp"
+    }
+  ]
+}
