@@ -736,72 +736,21 @@ const layerSecretResolver = Layer.succeed(SecretResolver.SecretResolver, {
 
 const WINDOWS_HOST_GUIDANCE = new SshDeviceHost.SshWindowsHostError({ cause: null }).message;
 
-it.effect.each([
-  {
-    name: "Windows exit 1",
-    exitCode: 1,
-    stderr: "private SSH diagnostics",
-    reason: WINDOWS_HOST_GUIDANCE,
-  },
-  {
-    name: "Windows exit 9009",
-    exitCode: 9009,
-    stderr: "private SSH diagnostics",
-    reason: WINDOWS_HOST_GUIDANCE,
-  },
-  {
-    name: "untrusted host key",
-    exitCode: 255,
-    stderr: "Host key verification failed.\r\n",
-    reason:
-      "SSH encountered an untrusted host key while connecting to probe.test from the machine running this T3 Code server. Connect once with ssh from there to identify the host and verify its key before accepting it.",
-  },
-  {
-    name: "unrecognized SSH failure",
-    exitCode: 255,
-    stderr: "private SSH diagnostics",
-    reason: "Could not connect to this host over SSH.",
-  },
-])("Test connection preserves $name guidance across the wire", ({ exitCode, stderr, reason }) =>
+it.effect("Test connection rejects SSH device hosts in Silan 1 without spawning ssh", () =>
   Effect.gen(function* () {
     const { host } = yield* fixture();
     const service = yield* DeviceService.make.pipe(
       Effect.provideService(DeviceHost.DeviceHost, host),
       Effect.provideService(ProcessRunner.ProcessRunner, {
-        run: () => Effect.die("Testing SSH does not install local tools"),
+        run: () => Effect.die("Silan 1 must not install local tools when rejecting SSH hosts"),
       }),
       Effect.provideService(
         HttpClient.HttpClient,
-        HttpClient.make(() => Effect.die("Testing SSH makes no hub requests")),
+        HttpClient.make(() => Effect.die("Silan 1 makes no hub requests when rejecting SSH hosts")),
       ),
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
-        ChildProcessSpawner.make((command) => {
-          if (command._tag !== "StandardCommand") return Effect.die("Unexpected command");
-          const config = command.args.includes("-G");
-          const windows = command.args.includes("echo %OS% $env:OS");
-          return Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(123),
-              stdout: Stream.make(
-                new TextEncoder().encode(
-                  config ? "hostname 192.0.2.1\nport 22\n" : windows ? "Windows_NT\r\n" : "",
-                ),
-              ),
-              stderr: Stream.make(new TextEncoder().encode(stderr)),
-              all: Stream.empty,
-              exitCode: Effect.succeed(
-                ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode),
-              ),
-              isRunning: Effect.succeed(false),
-              kill: () => Effect.void,
-              stdin: Sink.drain,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            }),
-          );
-        }),
+        ChildProcessSpawner.make(() => Effect.die("Silan 1 must not spawn ssh for device hosts")),
       ),
     );
     const error = yield* service
@@ -817,12 +766,14 @@ it.effect.each([
       _tag: "DeviceHostUnavailableError",
       hostId: "probe",
       hostLabel: "Probe test",
-      reason,
+      reason: "SSH device hosts are not available in Silan 1.",
     });
     const codec = Schema.fromJsonString(DeviceError);
     const decoded = yield* Schema.decodeEffect(codec)(yield* Schema.encodeEffect(codec)(error));
-    expect(decoded.message).toBe(`Probe test is unavailable: ${reason}`);
-    expect(decoded.message).not.toContain("private SSH diagnostics");
+    expect(decoded.message).toBe(
+      "Probe test is unavailable: SSH device hosts are not available in Silan 1.",
+    );
+    expect(WINDOWS_HOST_GUIDANCE).toBeTruthy();
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

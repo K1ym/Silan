@@ -1397,31 +1397,41 @@ export const make = Effect.gen(function* () {
     yield* Effect.context<Effect.Services<ReturnType<typeof SshDeviceHost.probe>>>();
   const localTargetContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof isLocalSshDeviceHost>>>();
+  const sshHostsEnabled: boolean = false;
   const service = yield* makeWithHosts(
     hosts,
     (host) =>
       Effect.gen(function* () {
+        if (!sshHostsEnabled) {
+          return yield* new DeviceHostUnavailableError({
+            hostId: host.id,
+            hostLabel: host.label,
+            reason: "SSH device hosts are not available in Silan 1.",
+          });
+        }
         if (yield* isLocalSshDeviceHost(host).pipe(Effect.provide(localTargetContext))) {
           return yield* localHost.summary;
         }
         return yield* SshDeviceHost.probe(host).pipe(Effect.provide(probeContext));
       }).pipe(
         Effect.mapError((error) =>
-          error._tag === "DeviceHostError" &&
-          (isSshCommandError(error.cause) ||
-            SshDeviceHost.isSshConnectError(error.cause) ||
-            SshDeviceHost.isSshWindowsHostError(error.cause))
-            ? new DeviceHostUnavailableError({
-                hostId: host.id,
-                hostLabel: host.label,
-                reason: sshProbeFailureMessage(error),
-                cause: error,
-              })
-            : new DeviceOperationError({
-                operation: "probe host",
-                reason: "request_failed",
-                cause: error,
-              }),
+          error._tag === "DeviceHostUnavailableError"
+            ? error
+            : error._tag === "DeviceHostError" &&
+                (isSshCommandError(error.cause) ||
+                  SshDeviceHost.isSshConnectError(error.cause) ||
+                  SshDeviceHost.isSshWindowsHostError(error.cause))
+              ? new DeviceHostUnavailableError({
+                  hostId: host.id,
+                  hostLabel: host.label,
+                  reason: sshProbeFailureMessage(error),
+                  cause: error,
+                })
+              : new DeviceOperationError({
+                  operation: "probe host",
+                  reason: "request_failed",
+                  cause: error,
+                }),
         ),
       ),
     configureAgent,
