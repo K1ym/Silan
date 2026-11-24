@@ -19,16 +19,20 @@ import type {
 import { SILAN_MATERIAL_MAX_COUNT } from "@t3tools/contracts/silan/protocol";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
-import { T, useGT } from "gt-react";
+import { T, useGT, useLocale } from "gt-react";
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
   BookmarkIcon,
-  BookOpenIcon,
-  Code2Icon,
-  HistoryIcon,
+  ChevronDownIcon,
+  ClockIcon,
   GitForkIcon,
-  NotebookPenIcon,
   ListTodoIcon,
+  NotebookPenIcon,
+  PanelRightIcon,
   PlusIcon,
+  SquareIcon,
+  SquareMenuIcon,
 } from "lucide-react";
 import {
   lazy,
@@ -40,35 +44,35 @@ import {
   type ReactNode,
 } from "react";
 
-import { openCommandPalette } from "../../commandPaletteBus";
 import { environmentCatalog } from "../../connection/catalog";
 import { isElectron } from "../../env";
-import { useScratchProject } from "../../hooks/useScratchProject";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { silan, silanDrafts } from "../../state/silan";
-import { useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
-import { ComposerSurface } from "../chat/ComposerSurface";
-import { MessageAuthorHeading, TimelineRowTimestamp } from "../chat/TimelineRowParts";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
+import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 import { SilanRunActivity } from "./SilanRunActivity";
 import { SidebarInset } from "../ui/sidebar";
-import { Textarea } from "../ui/textarea";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { readSilanTextAttachment, type SilanSearch } from "./SilanConversation.logic";
+import {
+  readSilanTextAttachment,
+  silanComposerAction,
+  type SilanSearch,
+} from "./SilanConversation.logic";
 import { WorkApprovals } from "./WorkApproval";
 import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
@@ -96,6 +100,7 @@ const emptyRunStream = Atom.make(null);
 const noRun = Atom.make(undefined);
 const noCapability = Atom.make(false);
 const noTitle = Atom.make(null);
+const noConversation = Atom.make(undefined);
 
 const emptyMessages: ReadonlyArray<SilanConversationMessage> = [];
 
@@ -132,10 +137,6 @@ export function SilanConversation({
   const navigate = useNavigate();
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const { environments } = useEnvironments();
-  const projects = useProjects();
-  const { scratchEnvironmentId } = useScratchProject();
-  const canStartCode =
-    projects.some((project) => project.archivedAt == null) || scratchEnvironmentId(null) !== null;
   const id = selection.status === "select-environment" ? null : selection.environmentId;
   const selectedEnvironmentKnown = environments.some(
     (environment) => environment.environmentId === id,
@@ -171,7 +172,7 @@ export function SilanConversation({
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
       <WorkspacePageHeader electron={isElectron}>
-        <SilanConversationHeading environmentId={id} conversationId={search.conversationId} />
+        <SilanTopicTitle environmentId={id} conversationId={search.conversationId} />
         <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center gap-1">
           {environments.length > 1 || (!selectedEnvironmentKnown && environments.length > 0) ? (
             <Select
@@ -200,34 +201,10 @@ export function SilanConversation({
               </SelectPopup>
             </Select>
           ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              openCommandPalette({ open: canStartCode ? "new-thread-in" : "add-project" })
-            }
-          >
-            <Code2Icon />
-            <T>Code work</T>
-          </Button>
         </div>
         {id !== null && panelAvailable(selection.status) ? (
           <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
-            {notesSupported ? (
-              <Button
-                size="icon-sm"
-                variant={noteReference ? "secondary" : "ghost"}
-                aria-label={gt("Notes")}
-                title={gt("Notes")}
-                aria-expanded={notesVisible && panel === null}
-                onClick={() => {
-                  if (notesVisible && panel === null) setNotesOpen(false);
-                  else openNotes();
-                }}
-              >
-                <NotebookPenIcon />
-              </Button>
-            ) : null}
+            {/* Matters and memory stay here until her sidebar header carries them. */}
             {selection.status === "ready" && canViewMatters ? (
               <Button
                 size="icon-sm"
@@ -256,36 +233,40 @@ export function SilanConversation({
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label={gt("Current understanding")}
-                title={gt("Current understanding")}
+                aria-label={gt("This topic")}
+                title={gt("This topic")}
                 aria-expanded={panel === "understanding"}
                 onClick={() => togglePanel("understanding")}
               >
-                <BookOpenIcon />
+                <SquareMenuIcon />
               </Button>
             ) : null}
             {selection.status === "ready" ? (
-              <>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={gt("Conversations")}
-                  title={gt("Conversations")}
-                  aria-expanded={panel === "history"}
-                  onClick={() => togglePanel("history")}
-                >
-                  <HistoryIcon />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={gt("New Silan conversation")}
-                  title={gt("New Silan conversation")}
-                  onClick={() => void select(id)}
-                >
-                  <PlusIcon />
-                </Button>
-              </>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt("Topics")}
+                title={gt("Topics")}
+                aria-expanded={panel === "history"}
+                onClick={() => togglePanel("history")}
+              >
+                <ClockIcon />
+              </Button>
+            ) : null}
+            {notesSupported ? (
+              <Button
+                size="icon-sm"
+                variant={noteReference ? "secondary" : "ghost"}
+                aria-label={gt("Toggle right panel")}
+                title={gt("Toggle right panel")}
+                aria-expanded={notesVisible && panel === null}
+                onClick={() => {
+                  if (notesVisible && panel === null) setNotesOpen(false);
+                  else openNotes();
+                }}
+              >
+                <PanelRightIcon />
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -325,20 +306,94 @@ export function SilanConversation({
   );
 }
 
-function SilanConversationHeading({
+function SilanTopicTitle({
   environmentId,
   conversationId,
 }: {
   readonly environmentId: EnvironmentId | null;
   readonly conversationId: SilanConversationId | undefined;
 }) {
+  const gt = useGT();
   const title = useAtomValue(
     environmentId && conversationId
       ? silan.conversationTitle(environmentId, conversationId)
       : noTitle,
   );
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
-  return <h1 className="min-w-0 truncate text-sm font-semibold">{title ?? "Silan"}</h1>;
+  const conversation = useAtomValue(
+    environmentId === null ? noConversation : silan.stateAtom(environmentId),
+  )?.details.get(conversationId ?? ("" as SilanConversationId))?.conversation;
+  const setTitle = useAtomCommand(silan.setConversationTitle);
+  const canRename = useAtomValue(
+    environmentId === null
+      ? noCapability
+      : silan.setConversationTitle.permissionAtom(environmentId),
+  );
+  const [renaming, setRenaming] = useState(false);
+  const shown = title ?? "Silan";
+  if (!environmentId || !conversation) {
+    return <h1 className="min-w-0 truncate text-sm font-medium">{shown}</h1>;
+  }
+  if (renaming) {
+    const finish = async (next: string) => {
+      setRenaming(false);
+      const trimmed = next.trim();
+      if (!trimmed || trimmed === title) return;
+      await setTitle({
+        environmentId,
+        input: {
+          commandId: CommandId.make(randomUUID()),
+          conversationId: conversation.id,
+          expectedRevision: conversation.revision,
+          title: trimmed,
+        },
+      });
+    };
+    return (
+      <Input
+        autoFocus
+        size="sm"
+        aria-label={gt("Rename")}
+        defaultValue={title ?? ""}
+        maxLength={256}
+        className="max-w-80"
+        onBlur={(event) => void finish(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            setRenaming(false);
+          }
+        }}
+      />
+    );
+  }
+  return (
+    <Menu>
+      <MenuTrigger
+        render={<Button size="sm" variant="ghost" className="min-w-0" />}
+        aria-label={shown}
+      >
+        <h1 className="min-w-0 truncate text-sm font-medium">{shown}</h1>
+        <ChevronDownIcon />
+      </MenuTrigger>
+      <MenuPopup align="start">
+        <MenuItem disabled={!canRename} onClick={() => setRenaming(true)}>
+          {gt("Rename")}
+        </MenuItem>
+        {/* Not supported for topics yet; listed so the menu keeps its final shape. */}
+        <MenuItem disabled>{gt("Pin")}</MenuItem>
+        <MenuItem disabled>{gt("Move to project…")}</MenuItem>
+        <MenuItem disabled>{gt("Invite people…")}</MenuItem>
+        <MenuItem disabled>{gt("Archive")}</MenuItem>
+        <MenuSeparator />
+        <MenuItem disabled variant="destructive">
+          {gt("Delete")}
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
 }
 
 function SilanEnvironmentView({
@@ -396,12 +451,13 @@ function SilanEnvironmentView({
   ) {
     return <SilanStatus status="access-denied" />;
   }
+  const newTopic = status === "ready" && conversationId === null;
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {status !== "ready" ? (
           <SilanStatus status={status} />
-        ) : (
+        ) : newTopic ? null : (
           <SilanTimeline
             environmentId={environmentId}
             conversationId={conversationId}
@@ -419,8 +475,15 @@ function SilanEnvironmentView({
           />
         )}
         {status === "ready" || status === "offline" ? (
-          <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
-            <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+          <div
+            className={
+              newTopic
+                ? "flex min-h-0 flex-1 flex-col justify-center px-4 pb-16 sm:px-6"
+                : "shrink-0 px-4 pb-4 sm:px-6 sm:pb-6"
+            }
+          >
+            <div className="mx-auto w-full max-w-180">
+              {newTopic ? <NewTopicGreeting /> : null}
               {(streamError === "failed" || runError === "failed") && status === "ready" ? (
                 <div
                   className="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground"
@@ -497,9 +560,21 @@ function SilanEnvironmentView({
         />
       ) : null}
       {status === "ready" && panel === "history" ? (
-        <SilanWorkspacePanel title={gt("Conversations")} onClose={closePanel}>
+        <SilanWorkspacePanel title={gt("Topics")} onClose={closePanel}>
           <ScrollArea className="min-h-0 flex-1">
             <div className="flex flex-col gap-1 px-4 pb-4">
+              {conversationId !== null ? (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    closePanel();
+                    void select(environmentId);
+                  }}
+                >
+                  <PlusIcon />
+                  {gt("New topic")}
+                </Button>
+              ) : null}
               {state.conversations.map((conversation) => (
                 <Button
                   key={conversation.id}
@@ -580,97 +655,153 @@ function SilanTimeline({
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const viewport = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const [behind, setBehind] = useState(false);
   const newest = messages.at(-1)?.id;
   const canFork = useAtomValue(silan.canFork(environmentId));
-  const followEnd = useStableCallback(() => {
+  const scrollToEnd = () => {
     const element = viewport.current;
-    if (element && follow.current) element.scrollTop = element.scrollHeight;
+    if (element) element.scrollTop = element.scrollHeight;
+  };
+  const followEnd = useStableCallback(() => {
+    if (follow.current) scrollToEnd();
+    else setBehind(true);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows new messages while the viewport is at the bottom
   useLayoutEffect(followEnd, [newest, followEnd]);
   return (
-    <div
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-both"
-      ref={viewport}
-      onScroll={(event) => {
-        const element = event.currentTarget;
-        follow.current = element.scrollHeight - element.clientHeight - element.scrollTop < 48;
-      }}
-    >
-      <div className="mx-auto flex min-h-full w-full max-w-(--chat-content-max-width) flex-col gap-4 px-4 py-6 sm:px-6">
-        {more ? (
-          <LoadMore
-            command="messages"
-            target={{ environmentId: more.environmentId, input: more.conversationId }}
-            onDenied={onDenied}
-          />
-        ) : null}
-        {detailError ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>
-                {hasSilanErrorTag(detailFailure, "SilanConversationNotFoundError")
-                  ? gt("This conversation could not be found.")
-                  : gt("Could not load this conversation.")}
-              </EmptyTitle>
-              <Button size="sm" variant="outline" onClick={retry}>
-                <T>Try again</T>
-              </Button>
-            </EmptyHeader>
-          </Empty>
-        ) : pending ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            <T>Loading conversation…</T>
-          </p>
-        ) : messages.length === 0 ? (
-          <Empty className="flex-1">
-            <EmptyHeader>
-              <EmptyTitle>
-                <T>Start a conversation</T>
-              </EmptyTitle>
-              <EmptyDescription>
-                <T>Write whatever is on your mind.</T>
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : null}
-        {messages.map((message) => (
-          <div key={message.id} className="flex flex-col gap-3">
-            <article className="group/timeline-row flex items-center justify-end gap-2">
-              {conversationId && canFork && message.lifecycle === "active" ? (
-                <ForkMessage environmentId={environmentId} message={message} />
-              ) : null}
-              <MessageAuthorHeading>{gt("You")}</MessageAuthorHeading>
-              <TimelineRowTimestamp
-                timestampFormat={timestampFormat}
-                createdAt={message.createdAt}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-both"
+        ref={viewport}
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          follow.current = element.scrollHeight - element.clientHeight - element.scrollTop < 48;
+          if (follow.current) setBehind(false);
+        }}
+      >
+        <div className="min-h-full px-4 py-6 sm:px-6">
+          <div className="mx-auto flex min-h-full w-full max-w-180 flex-col gap-6">
+            {more ? (
+              <LoadMore
+                command="messages"
+                target={{ environmentId: more.environmentId, input: more.conversationId }}
+                onDenied={onDenied}
               />
-              <div
-                dir="auto"
-                className="max-w-4/5 rounded-2xl bg-muted px-4 py-2 text-sm wrap-anywhere whitespace-pre-wrap"
-              >
-                {message.content}
+            ) : null}
+            {detailError ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>
+                    {hasSilanErrorTag(detailFailure, "SilanConversationNotFoundError")
+                      ? gt("This conversation could not be found.")
+                      : gt("Could not load this conversation.")}
+                  </EmptyTitle>
+                  <Button size="sm" variant="outline" onClick={retry}>
+                    <T>Try again</T>
+                  </Button>
+                </EmptyHeader>
+              </Empty>
+            ) : pending ? (
+              <p className="text-sm text-muted-foreground" role="status">
+                <T>Loading conversation…</T>
+              </p>
+            ) : messages.length === 0 ? (
+              <Empty className="flex-1">
+                <EmptyHeader>
+                  <EmptyTitle>
+                    <T>Start a conversation</T>
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    <T>Write whatever is on your mind.</T>
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : null}
+            {messages.map((message, index) => (
+              <div key={message.id} className="flex flex-col gap-6">
+                {startsNewDay(messages[index - 1]?.createdAt, message.createdAt) ? (
+                  <p className="text-center text-xs text-muted-foreground">
+                    {formatDayAwareTimestamp(message.createdAt, timestampFormat)}
+                  </p>
+                ) : null}
+                <article
+                  className="group/timeline-row flex items-center justify-end gap-2"
+                  aria-label={gt("You")}
+                >
+                  {conversationId && canFork && message.lifecycle === "active" ? (
+                    <span className="opacity-0 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
+                      <ForkMessage environmentId={environmentId} message={message} />
+                    </span>
+                  ) : null}
+                  <div
+                    dir="auto"
+                    className="max-w-3/4 rounded-xl bg-muted px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                  >
+                    {message.content}
+                  </div>
+                </article>
+                {conversationId ? (
+                  <SilanResponse
+                    environmentId={environmentId}
+                    conversationId={conversationId}
+                    message={message}
+                    followEnd={followEnd}
+                    canFork={canFork}
+                  />
+                ) : null}
               </div>
-            </article>
+            ))}
             {conversationId ? (
-              <SilanResponse
+              <WorkApprovals
                 environmentId={environmentId}
                 conversationId={conversationId}
-                message={message}
                 followEnd={followEnd}
-                canFork={canFork}
               />
             ) : null}
           </div>
-        ))}
-        {conversationId ? (
-          <WorkApprovals
-            environmentId={environmentId}
-            conversationId={conversationId}
-            followEnd={followEnd}
-          />
-        ) : null}
+        </div>
       </div>
+      {behind ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
+          <Button
+            size="sm"
+            variant="outline"
+            className="pointer-events-auto"
+            onClick={() => {
+              follow.current = true;
+              setBehind(false);
+              scrollToEnd();
+            }}
+          >
+            <ArrowDownIcon />
+            <T>Jump to latest</T>
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function startsNewDay(previous: string | undefined, current: string) {
+  return (
+    previous === undefined || new Date(previous).toDateString() !== new Date(current).toDateString()
+  );
+}
+
+function NewTopicGreeting() {
+  const locale = useLocale();
+  const [now] = useState(() => new Date());
+  const today = new Intl.DateTimeFormat(locale, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  }).format(now);
+  return (
+    <div className="mb-6 flex flex-col gap-1">
+      <p className="text-sm text-muted-foreground">{today}</p>
+      <p className="text-xl font-medium">
+        <T>Write whatever is on your mind.</T>
+      </p>
     </div>
   );
 }
@@ -766,7 +897,8 @@ function SilanResponse({
           ? gt("Access changed during this response.")
           : null;
   return (
-    <article className="min-w-0 space-y-1">
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
+    <article className="group/silan-reply min-w-0 space-y-2" aria-label="Silan">
       {run.materialNames.length ? (
         <p className="text-xs text-muted-foreground">
           <T>Saved text attachments</T>
@@ -774,20 +906,16 @@ function SilanResponse({
           {run.materialNames.join(", ")}
         </p>
       ) : null}
-      <div className="flex items-baseline gap-2">
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
-        <h3 className="text-sm font-medium">Silan</h3>
-        {status ? (
-          <span
-            className={
-              run.status === "failed" ? "text-xs text-destructive" : "text-xs text-muted-foreground"
-            }
-            role="status"
-          >
-            {status}
-          </span>
-        ) : null}
-      </div>
+      {status ? (
+        <p
+          className={
+            run.status === "failed" ? "text-xs text-destructive" : "text-xs text-muted-foreground"
+          }
+          role="status"
+        >
+          {status}
+        </p>
+      ) : null}
       {failure ? <p className="text-xs text-muted-foreground">{failure}</p> : null}
       <SilanResponseText
         environmentId={environmentId}
@@ -833,8 +961,13 @@ function SilanResponseText({
         parseRawHtml={false}
         embedMedia={false}
         headingLevelOffset={3}
+        className="text-base leading-7"
       />
-      {fork}
+      {fork ? (
+        <div className="opacity-0 group-hover/silan-reply:opacity-100 group-focus-within/silan-reply:opacity-100">
+          {fork}
+        </div>
+      ) : null}
     </div>
   ) : null;
 }
@@ -1093,185 +1226,188 @@ function SilanComposer({
     }
   }
 
+  const sendDisabled = saving || !canSubmit || (!draft.pending && !draft.text.trim());
+  const submitLabel = saving
+    ? modelConfigured
+      ? gt("Sending…")
+      : gt("Saving…")
+    : draft.pending
+      ? pendingMessage
+        ? gt("Confirm previous message")
+        : gt("Continue")
+      : modelConfigured
+        ? gt("Send message")
+        : gt("Save message");
   return (
-    <ComposerSurface.Shell>
-      <ComposerSurface.Host>
-        <form
-          ref={form}
-          className="p-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void save();
-          }}
-        >
-          {draft.pending ? (
-            <div role="status" className="mb-2 rounded-md border p-2 text-sm">
-              {pendingMessage ? (
-                <>
-                  <T>
-                    A previous message is awaiting confirmation. Retry confirms that exact message;
-                    your edits below are kept separately.
-                  </T>
-                  <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
-                </>
-              ) : (
-                <T>Continue</T>
-              )}
-              {pendingMaterialNames?.length ? (
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {pendingMaterialNames.join(", ")}
-                </p>
-              ) : null}
-            </div>
+    <form
+      ref={form}
+      className="mx-auto w-full max-w-180 rounded-xl border border-input bg-background ps-4 pe-3 pt-3 pb-2 text-base leading-7 transition-colors focus-within:border-ring"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      {draft.pending ? (
+        <div role="status" className="mb-2 rounded-md border p-2 text-sm">
+          {pendingMessage ? (
+            <>
+              <T>
+                A previous message is awaiting confirmation. Retry confirms that exact message; your
+                edits below are kept separately.
+              </T>
+              <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
+            </>
+          ) : (
+            <T>Continue</T>
+          )}
+          {pendingMaterialNames?.length ? (
+            <p className="mt-1 text-xs text-muted-foreground">{pendingMaterialNames.join(", ")}</p>
           ) : null}
-          {attachedNote ? (
-            <div className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
-              <NotebookPenIcon className="size-4" />
-              {attachedNote.blockIds ? <T>Shared blocks</T> : <T>Shared note</T>}
-              {!draft.pending ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() =>
-                    useRightPanelStore
-                      .getState()
-                      .updateSilanNotesPanel(environmentId, { reference: null })
-                  }
-                >
-                  <T>Clear selection</T>
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-          <Textarea
-            aria-label={gt("Message for Silan")}
-            placeholder={gt("Write a message…")}
-            value={draft.text}
-            maxLength={32000}
-            unstyled
-            rows={2}
-            onChange={(event) => {
-              silanDrafts.setText(registry, environmentId, conversationId, event.target.value);
-              if (draft.text === "" && event.target.value !== "") void pinEnvironment();
-            }}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.nativeEvent.isComposing &&
-                event.keyCode !== 229 &&
-                (event.metaKey || event.ctrlKey)
-              ) {
-                event.preventDefault();
-                form.current?.requestSubmit();
-              }
-            }}
-          />
-          {draft.materials?.length ? (
-            <ul className="mt-1 flex flex-wrap gap-2">
-              {draft.materials.map((material, index) => (
-                // oxlint-disable-next-line react/no-array-index-key -- bounded attachment list can contain duplicate filenames
-                <li key={index} className="flex min-w-0 items-center gap-1 text-xs">
-                  <span className="truncate">{material.name}</span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() =>
-                      silanDrafts.editMaterials(
-                        registry,
-                        environmentId,
-                        conversationId,
-                        (materials) => materials.filter((_, position) => position !== index),
-                      )
-                    }
-                  >
-                    <T>Remove</T>
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
-            {modelConfigured ? (
-              <>
-                <input
-                  ref={fileInput}
-                  type="file"
-                  className="hidden"
-                  accept=".txt,.md,.csv,.tsv,.json,.log,text/plain,text/markdown,text/csv"
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0];
-                    event.currentTarget.value = "";
-                    if (file) void attach(file);
-                  }}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={(draft.materials?.length ?? 0) >= SILAN_MATERIAL_MAX_COUNT}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  <T>Attach text</T>
-                </Button>
-                <span className="me-auto text-xs text-muted-foreground">
-                  <T>Attachments are sent as saved copies.</T>
-                </span>
-              </>
-            ) : null}
-            {error ? (
-              <p className="me-auto text-sm text-muted-foreground" role="status">
-                {error}
-              </p>
-            ) : null}
-            {activeRun ? (
-              <Button
-                size="sm"
-                variant="outline"
-                type="button"
-                disabled={!canStop || stopping}
-                onClick={() => void stop()}
-              >
-                <T>Stop</T>
-              </Button>
-            ) : latestRun && (latestRun.status === "interrupted" || canRetry) && modelConfigured ? (
-              <Button
-                size="sm"
-                variant="outline"
-                type="button"
-                disabled={!canSubmit || saving || draft.pending !== null}
-                onClick={() => void save(latestRun.id)}
-              >
-                {canRetry ? <T>Retry response</T> : <T>Continue</T>}
-              </Button>
-            ) : null}
+        </div>
+      ) : null}
+      {attachedNote ? (
+        <div className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
+          <NotebookPenIcon className="size-4" />
+          {attachedNote.blockIds ? <T>Shared blocks</T> : <T>Shared note</T>}
+          {!draft.pending ? (
             <Button
-              size="sm"
-              type="submit"
-              disabled={saving || !canSubmit || (!draft.pending && !draft.text.trim())}
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                useRightPanelStore
+                  .getState()
+                  .updateSilanNotesPanel(environmentId, { reference: null })
+              }
             >
-              {saving ? (
-                modelConfigured ? (
-                  <T>Sending…</T>
-                ) : (
-                  <T>Saving…</T>
-                )
-              ) : draft.pending ? (
-                pendingMessage ? (
-                  <T>Confirm previous message</T>
-                ) : (
-                  <T>Continue</T>
-                )
-              ) : modelConfigured ? (
-                <T>Send message</T>
-              ) : (
-                <T>Save message</T>
-              )}
+              <T>Clear selection</T>
             </Button>
-          </div>
-        </form>
-      </ComposerSurface.Host>
-    </ComposerSurface.Shell>
+          ) : null}
+        </div>
+      ) : null}
+      <textarea
+        aria-label={gt("Message for Silan")}
+        placeholder={gt("Write a message…")}
+        value={draft.text}
+        maxLength={32000}
+        rows={1}
+        className="block field-sizing-content max-h-64 min-h-7 w-full resize-none bg-transparent text-base leading-7 placeholder:text-muted-foreground focus:outline-none wrap-anywhere"
+        onChange={(event) => {
+          silanDrafts.setText(registry, environmentId, conversationId, event.target.value);
+          if (draft.text === "" && event.target.value !== "") void pinEnvironment();
+        }}
+        onKeyDown={(event) => {
+          // Enter sends and Shift+Enter breaks the line, like other assistants.
+          if (
+            event.key === "Enter" &&
+            !event.shiftKey &&
+            !event.nativeEvent.isComposing &&
+            event.keyCode !== 229
+          ) {
+            event.preventDefault();
+            form.current?.requestSubmit();
+          }
+        }}
+      />
+      {draft.materials?.length ? (
+        <ul className="mt-1 flex flex-wrap gap-2">
+          {draft.materials.map((material, index) => (
+            // oxlint-disable-next-line react/no-array-index-key -- bounded attachment list can contain duplicate filenames
+            <li key={index} className="flex min-w-0 items-center gap-1 text-xs">
+              <span className="truncate">{material.name}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  silanDrafts.editMaterials(registry, environmentId, conversationId, (materials) =>
+                    materials.filter((_, position) => position !== index),
+                  )
+                }
+              >
+                <T>Remove</T>
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="mt-2 -ms-1 flex flex-wrap items-center gap-1">
+        {modelConfigured ? (
+          <>
+            <input
+              ref={fileInput}
+              type="file"
+              className="hidden"
+              accept=".txt,.md,.csv,.tsv,.json,.log,text/plain,text/markdown,text/csv"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void attach(file);
+              }}
+            />
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              aria-label={gt("Attach text")}
+              title={gt("Attachments are sent as saved copies.")}
+              disabled={(draft.materials?.length ?? 0) >= SILAN_MATERIAL_MAX_COUNT}
+              onClick={() => fileInput.current?.click()}
+            >
+              <PlusIcon />
+            </Button>
+          </>
+        ) : null}
+        {error ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            {error}
+          </p>
+        ) : null}
+        <span className="flex-1" />
+        {!activeRun &&
+        latestRun &&
+        (latestRun.status === "interrupted" || canRetry) &&
+        modelConfigured ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            type="button"
+            disabled={!canSubmit || saving || draft.pending !== null}
+            onClick={() => void save(latestRun.id)}
+          >
+            {canRetry ? <T>Retry response</T> : <T>Continue</T>}
+          </Button>
+        ) : null}
+        {silanComposerAction({
+          replying: Boolean(activeRun),
+          pending: draft.pending !== null,
+          text: draft.text,
+        }) === "stop" ? (
+          <Button
+            size="icon-sm"
+            variant="secondary"
+            type="button"
+            aria-label={gt("Stop")}
+            title={gt("Stop")}
+            disabled={!canStop || stopping}
+            onClick={() => void stop()}
+          >
+            <SquareIcon className="fill-current" />
+          </Button>
+        ) : (
+          <Button
+            size="icon-sm"
+            variant={sendDisabled ? "secondary" : "default"}
+            type="submit"
+            aria-label={submitLabel}
+            title={submitLabel}
+            aria-busy={saving}
+            disabled={sendDisabled}
+          >
+            <ArrowUpIcon />
+          </Button>
+        )}
+      </div>
+    </form>
   );
 }

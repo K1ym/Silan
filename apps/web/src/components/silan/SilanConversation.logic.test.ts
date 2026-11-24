@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  silanComposerAction,
   silanShortcutSearch,
   isSilanEntryPath,
   projectSilanActivity,
@@ -27,6 +28,15 @@ describe("Silan routes", () => {
       environmentId: "remote",
     });
     expect(silanShortcutSearch({ pathname: "/remote/thread", search }, "open")).toEqual({});
+  });
+
+  it("turns the send key into Stop only while she replies with nothing typed", () => {
+    expect(silanComposerAction({ replying: true, pending: false, text: "" })).toBe("stop");
+    expect(silanComposerAction({ replying: true, pending: false, text: "  " })).toBe("stop");
+    // Typing mid-reply sends the words to her instead of stopping her.
+    expect(silanComposerAction({ replying: true, pending: false, text: "also" })).toBe("send");
+    expect(silanComposerAction({ replying: true, pending: true, text: "" })).toBe("send");
+    expect(silanComposerAction({ replying: false, pending: false, text: "" })).toBe("send");
   });
 
   it("allows the home and Silan routes through the first-run gate", () => {

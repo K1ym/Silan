@@ -72,3 +72,12 @@ export function projectSilanActivity(activity: readonly SilanRunActivity[]) {
   }
   return { outcomes, inspected: [...inspected], details, ...(recovered ? { recovered } : {}) };
 }
+
+/** While she replies the send key stops her, until there is something to send instead. */
+export function silanComposerAction(input: {
+  readonly replying: boolean;
+  readonly pending: boolean;
+  readonly text: string;
+}): "stop" | "send" {
+  return input.replying && !input.pending && input.text.trim() === "" ? "stop" : "send";
+}
