@@ -58,7 +58,8 @@ export default function SilanNotesPanel({
 }: {
   environmentId: EnvironmentId;
   online: boolean;
-  onClose: () => void;
+  /** Without it the notes fill the page instead of a closable side panel. */
+  onClose?: () => void;
 }) {
   const gt = useGT();
   const registry = useContext(RegistryContext);
@@ -119,154 +120,156 @@ export default function SilanNotesPanel({
     invalid: gt("These changes could not be saved. Edit or undo changes and retry."),
   }[snapshot.status];
 
-  return (
-    <SilanWorkspacePanel title={gt("Notes")} onClose={onClose}>
-      <WorkspaceProvider
-        editor={editor}
-        folds={folds}
-        memberId={environmentId}
-        pageId={pageId ?? ""}
-        selectPage={choosePage}
-      >
-        <NotesPanelToolbar
-          pageId={pageId}
-          pages={pages.map((item) => ({
-            id: item.id,
-            label: pageName(item) || gt("Untitled note"),
-          }))}
-          choosePage={choosePage}
-          canWrite={canWrite && online}
-          onRefresh={() => {
-            void editor.list();
-            if (pageId) void editor.refresh(pageId);
-          }}
-          undoSilan={editor.history.undoActor() === "silan"}
-          canUndo={editor.history.canUndo()}
-          canRedo={editor.history.canRedo()}
-        />
-        <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-xs text-muted-foreground">
-          {snapshot.status !== "saved" ||
-          (pageId &&
-            page &&
-            !page.body_unread &&
-            !page.archived &&
-            loadStatus === "idle" &&
-            editor.hasCurrentPage(pageId)) ? (
-            <span role="status">{status}</span>
-          ) : null}
-          {loadStatus === "error" ? (
+  const body = (
+    <WorkspaceProvider
+      editor={editor}
+      folds={folds}
+      memberId={environmentId}
+      pageId={pageId ?? ""}
+      selectPage={choosePage}
+    >
+      <NotesPanelToolbar
+        pageId={pageId}
+        pages={pages.map((item) => ({
+          id: item.id,
+          label: pageName(item) || gt("Untitled note"),
+        }))}
+        choosePage={choosePage}
+        canWrite={canWrite && online}
+        onRefresh={() => {
+          void editor.list();
+          if (pageId) void editor.refresh(pageId);
+        }}
+        undoSilan={editor.history.undoActor() === "silan"}
+        canUndo={editor.history.canUndo()}
+        canRedo={editor.history.canRedo()}
+      />
+      <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-xs text-muted-foreground">
+        {snapshot.status !== "saved" ||
+        (pageId &&
+          page &&
+          !page.body_unread &&
+          !page.archived &&
+          loadStatus === "idle" &&
+          editor.hasCurrentPage(pageId)) ? (
+          <span role="status">{status}</span>
+        ) : null}
+        {loadStatus === "error" ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!online}
+            onClick={() => pageId && void editor.refresh(pageId)}
+          >
+            <T>Retry loading note</T>
+          </Button>
+        ) : null}
+        {snapshot.status === "error" || snapshot.status === "invalid" ? (
+          <Button size="xs" variant="outline" disabled={!online} onClick={() => void editor.save()}>
+            <T>Retry save</T>
+          </Button>
+        ) : null}
+        {snapshot.status === "conflict" ? (
+          <div className="space-y-1">
+            <p>
+              <T>
+                Keep your edits on top of the latest version. Overlapping blocks will use your
+                version.
+              </T>
+            </p>
             <Button
               size="xs"
               variant="outline"
               disabled={!online}
-              onClick={() => pageId && void editor.refresh(pageId)}
+              onClick={() => void editor.reconcile()}
             >
-              <T>Retry loading note</T>
-            </Button>
-          ) : null}
-          {snapshot.status === "error" || snapshot.status === "invalid" ? (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!online}
-              onClick={() => void editor.save()}
-            >
-              <T>Retry save</T>
-            </Button>
-          ) : null}
-          {snapshot.status === "conflict" ? (
-            <div className="space-y-1">
-              <p>
-                <T>
-                  Keep your edits on top of the latest version. Overlapping blocks will use your
-                  version.
-                </T>
-              </p>
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!online}
-                onClick={() => void editor.reconcile()}
-              >
-                <T>Keep my edits and retry</T>
-              </Button>
-            </div>
-          ) : null}
-          {snapshot.listError ? (
-            <Button size="xs" variant="outline" onClick={() => void editor.list()}>
-              <T>Retry loading notes</T>
-            </Button>
-          ) : snapshot.nextCursor ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={!online || snapshot.listing}
-              onClick={() => void editor.list(snapshot.nextCursor)}
-            >
-              <T>More notes</T>
-            </Button>
-          ) : null}
-        </div>
-        {reference ? (
-          <div className="flex items-center gap-1 px-4 pb-2">
-            <Button
-              size="xs"
-              variant="secondary"
-              onClick={() => {
-                const block = reference.blockIds?.[0];
-                if (block) requestLanding(reference.objectId, block);
-                if (reference.objectId === pageId && block)
-                  window.dispatchEvent(new Event(LAND_EVENT));
-                else choosePage(reference.objectId);
-              }}
-            >
-              {reference.blockIds ? <T>Shared blocks</T> : <T>Shared note</T>}
-              {state.pages[reference.objectId]?.title
-                ? ` · ${state.pages[reference.objectId]?.title}`
-                : null}
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => updatePanel(environmentId, { reference: null })}
-            >
-              <T>Clear selection</T>
+              <T>Keep my edits and retry</T>
             </Button>
           </div>
         ) : null}
-        <NotesSurface editorViewport className="min-h-0 flex-1 overflow-auto">
-          <UiProvider
-            dismissLabel={gt("Dismiss")}
-            fileUnavailable={gt("File uploads are unavailable in Notes.")}
+        {snapshot.listError ? (
+          <Button size="xs" variant="outline" onClick={() => void editor.list()}>
+            <T>Retry loading notes</T>
+          </Button>
+        ) : snapshot.nextCursor ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={!online || snapshot.listing}
+            onClick={() => void editor.list(snapshot.nextCursor)}
           >
-            {page && !page.body_unread && !page.archived ? (
-              <DocumentEditor
-                key={page.id}
-                page={page}
-                contents
-                readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
-                useSelectionLabel={gt("Use page or selected blocks")}
-                onUseSelection={(id, blockIds) => {
-                  const selected = {
-                    kind: "note",
-                    objectId: id,
-                    ...(blockIds.length ? { blockIds } : {}),
-                  };
-                  if (validRef(selected)) updatePanel(environmentId, { reference: selected });
-                }}
-              />
-            ) : (
-              <p className="p-4 text-sm text-muted-foreground">
-                {loadStatus === "loading" || snapshot.listing ? (
-                  <T>Loading notes…</T>
-                ) : (
-                  <T>Choose or create a note.</T>
-                )}
-              </p>
-            )}
-          </UiProvider>
-        </NotesSurface>
-      </WorkspaceProvider>
+            <T>More notes</T>
+          </Button>
+        ) : null}
+      </div>
+      {reference ? (
+        <div className="flex items-center gap-1 px-4 pb-2">
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              const block = reference.blockIds?.[0];
+              if (block) requestLanding(reference.objectId, block);
+              if (reference.objectId === pageId && block)
+                window.dispatchEvent(new Event(LAND_EVENT));
+              else choosePage(reference.objectId);
+            }}
+          >
+            {reference.blockIds ? <T>Shared blocks</T> : <T>Shared note</T>}
+            {state.pages[reference.objectId]?.title
+              ? ` · ${state.pages[reference.objectId]?.title}`
+              : null}
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => updatePanel(environmentId, { reference: null })}
+          >
+            <T>Clear selection</T>
+          </Button>
+        </div>
+      ) : null}
+      <NotesSurface editorViewport className="min-h-0 flex-1 overflow-auto">
+        <UiProvider
+          dismissLabel={gt("Dismiss")}
+          fileUnavailable={gt("File uploads are unavailable in Notes.")}
+        >
+          {page && !page.body_unread && !page.archived ? (
+            <DocumentEditor
+              key={page.id}
+              page={page}
+              contents
+              readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
+              useSelectionLabel={gt("Use page or selected blocks")}
+              onUseSelection={(id, blockIds) => {
+                const selected = {
+                  kind: "note",
+                  objectId: id,
+                  ...(blockIds.length ? { blockIds } : {}),
+                };
+                if (validRef(selected)) updatePanel(environmentId, { reference: selected });
+              }}
+            />
+          ) : (
+            <p className="p-4 text-sm text-muted-foreground">
+              {loadStatus === "loading" || snapshot.listing ? (
+                <T>Loading notes…</T>
+              ) : (
+                <T>Choose or create a note.</T>
+              )}
+            </p>
+          )}
+        </UiProvider>
+      </NotesSurface>
+    </WorkspaceProvider>
+  );
+  return !onClose ? (
+    <div className="mx-auto flex min-h-0 w-full max-w-(--chat-content-max-width) flex-1 flex-col">
+      {body}
+    </div>
+  ) : (
+    <SilanWorkspacePanel title={gt("Notes")} onClose={onClose}>
+      {body}
     </SilanWorkspacePanel>
   );
 }

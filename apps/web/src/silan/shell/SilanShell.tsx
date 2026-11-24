@@ -1,0 +1,164 @@
+import { useAtomValue } from "@effect/atom-react";
+import { Link, useLocation } from "@tanstack/react-router";
+import { useGT } from "gt-react";
+import { MessageCircleIcon, NotebookPenIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
+import type { ReactElement } from "react";
+
+import type { AppSidebarShell } from "../../components/AppSidebarLayout";
+import silanIdleIcon from "../../../../../assets/silan/status/silan-idle.svg?url";
+import { SidebarProviderUpdatePill } from "../../components/sidebar/SidebarProviderUpdatePill";
+import {
+  SidebarUpdateArchitectureWarning,
+  SidebarUpdatePill,
+} from "../../components/sidebar/SidebarUpdatePill";
+import { isSilanEntryPath } from "../../components/silan/SilanConversation.logic";
+import { SidebarMenu, useSidebar } from "../../components/ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { isElectron } from "../../env";
+import { shortcutLabelForCommand } from "../../keybindings";
+import { cn, isMacPlatform } from "../../lib/utils";
+import { primaryServerKeybindingsAtom } from "../../state/server";
+
+const SILAN_SIDEBAR_WIDTH = 264;
+const SILAN_SIDEBAR_WIDTH_STORAGE_KEY = "silan_sidebar_width";
+
+const railItemClass =
+  "relative grid size-10 shrink-0 place-items-center rounded-lg text-muted-foreground outline-hidden hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-row-on aria-[current=page]:text-foreground [&_svg]:size-[19px]";
+
+function RailTooltip({ label, children }: { label: string; children: ReactElement }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={children} />
+      <TooltipPopup side="right">{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function isSettingsPath(pathname: string) {
+  return pathname === "/settings" || pathname.startsWith("/settings/");
+}
+
+/** The icon rail: Silan and Notes on top; collapsing the panel and Settings at the bottom. */
+function SilanRail() {
+  const gt = useGT();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const { state, isMobile, toggleSidebar, setOpenMobile } = useSidebar();
+  const collapsed = !isMobile && state === "collapsed";
+  const toggleShortcut = shortcutLabelForCommand(keybindings, "sidebar.toggle");
+  const toggleLabel = toggleShortcut
+    ? gt("Toggle main sidebar ({shortcut})", { shortcut: toggleShortcut })
+    : gt("Toggle main sidebar");
+  const closeMobile = () => {
+    if (isMobile) setOpenMobile(false);
+  };
+  const silanLabel = "Silan";
+  const current = (active: boolean) => (active ? ("page" as const) : undefined);
+
+  return (
+    <nav
+      aria-label={gt("Navigation")}
+      data-silan-rail=""
+      className={cn(
+        "relative z-20 flex h-dvh w-15 shrink-0 flex-col items-center gap-1.5 bg-silan-rail py-3",
+        isElectron && "drag-region",
+        isElectron && isMacPlatform(navigator.platform) && "pt-(--workspace-topbar-height)",
+      )}
+    >
+      <RailTooltip label={silanLabel}>
+        <Link
+          to="/"
+          aria-label={silanLabel}
+          aria-current={current(isSilanEntryPath(pathname))}
+          className={railItemClass}
+          onClick={closeMobile}
+        >
+          {collapsed ? (
+            <img alt="" src={silanIdleIcon} className="size-[26px] rounded-md" />
+          ) : (
+            <MessageCircleIcon strokeWidth={1.5} />
+          )}
+        </Link>
+      </RailTooltip>
+      <span aria-hidden className="h-3.5 shrink-0" />
+      <RailTooltip label={gt("Notes")}>
+        <Link
+          to="/notes"
+          aria-label={gt("Notes")}
+          aria-current={current(pathname === "/notes")}
+          className={railItemClass}
+          onClick={closeMobile}
+        >
+          <NotebookPenIcon strokeWidth={1.5} />
+        </Link>
+      </RailTooltip>
+      <span aria-hidden className="flex-1" />
+      <RailTooltip label={toggleLabel}>
+        <button
+          type="button"
+          aria-label={gt("Toggle main sidebar")}
+          aria-expanded={!collapsed}
+          className={railItemClass}
+          onClick={toggleSidebar}
+        >
+          <PanelLeftIcon strokeWidth={1.5} />
+        </button>
+      </RailTooltip>
+      <RailTooltip label={gt("Settings")}>
+        <Link
+          to="/settings"
+          aria-label={gt("Settings")}
+          aria-current={current(isSettingsPath(pathname))}
+          className={railItemClass}
+          onClick={closeMobile}
+        >
+          <SettingsIcon strokeWidth={1.5} />
+        </Link>
+      </RailTooltip>
+    </nav>
+  );
+}
+
+/** The panel beside the rail. Later slices fill it: her header, Now, and the lists. */
+function SilanSidebarPanel() {
+  // On phones the sheet carries the rail; on wider screens it stays outside the panel.
+  const { isMobile } = useSidebar();
+  return (
+    <div className="flex h-full min-h-0">
+      {isMobile ? <SilanRail /> : null}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-silan-mist">
+        <div
+          className={cn(
+            "flex h-[var(--workspace-topbar-height)] shrink-0 items-center px-5",
+            isElectron && "drag-region",
+          )}
+        >
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
+          <span className="text-base font-medium">Silan</span>
+        </div>
+        <div className="min-h-0 flex-1" />
+        <div className="flex shrink-0 flex-col gap-2 px-2 pb-2">
+          <SidebarProviderUpdatePill />
+          <SidebarUpdateArchitectureWarning />
+          <SidebarMenu className="flex-row items-center">
+            <SidebarUpdatePill />
+          </SidebarMenu>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SilanDesktopRail() {
+  const { isMobile } = useSidebar();
+  return isMobile ? null : <SilanRail />;
+}
+
+export const silanAppShell: AppSidebarShell = {
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
+  label: "Silan",
+  rail: <SilanDesktopRail />,
+  sidebar: <SilanSidebarPanel />,
+  defaultWidth: SILAN_SIDEBAR_WIDTH,
+  widthStorageKey: SILAN_SIDEBAR_WIDTH_STORAGE_KEY,
+};

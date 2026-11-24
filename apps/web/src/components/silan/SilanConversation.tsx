@@ -76,18 +76,19 @@ import { UnderstandingPanel } from "./UnderstandingPanel";
 
 const SilanNotesPanel = lazy(() => import("./SilanNotesPanel"));
 
-const selectionAtom = Atom.family((environmentId: EnvironmentId | undefined) =>
-  Atom.make((get) => {
-    const catalog = get(environmentCatalog.catalogValueAtom);
-    return resolveSilanEnvironment({
-      explicit: environmentId,
-      primary: get(primaryEnvironmentIdAtom),
-      catalogReady: catalog.isReady,
-      environments: new Map(
-        [...catalog.entries.keys()].map((id) => [id, get(silan.readinessAtom(id))]),
-      ),
-    });
-  }),
+export const silanEnvironmentSelectionAtom = Atom.family(
+  (environmentId: EnvironmentId | undefined) =>
+    Atom.make((get) => {
+      const catalog = get(environmentCatalog.catalogValueAtom);
+      return resolveSilanEnvironment({
+        explicit: environmentId,
+        primary: get(primaryEnvironmentIdAtom),
+        catalogReady: catalog.isReady,
+        environments: new Map(
+          [...catalog.entries.keys()].map((id) => [id, get(silan.readinessAtom(id))]),
+        ),
+      });
+    }),
 );
 type Selection = ReturnType<typeof resolveSilanEnvironment>;
 type EnvironmentSelection = Extract<Selection, { environmentId: EnvironmentId | null }>;
@@ -129,7 +130,7 @@ export function SilanConversation({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const selection = useAtomValue(selectionAtom(search.environmentId));
+  const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const { environments } = useEnvironments();
   const projects = useProjects();
   const { scratchEnvironmentId } = useScratchProject();

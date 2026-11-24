@@ -12421,5 +12421,6 @@
   "bc1526f68204bd83": "Could not update Silan MCP servers.",
   "1cb46123622e07b6": "Refresh tools",
   "cb7855b04edb5ff9": "Connect only Silan-capable environments to change this shortcut.",
-  "4ac22b9299166a2a": "Boundary violation"
+  "4ac22b9299166a2a": "Boundary violation",
+  "d17701c38f5facd8": "Notes are not available on this environment."
 }

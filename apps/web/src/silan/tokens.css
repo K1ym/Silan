@@ -5,6 +5,7 @@
    brand-only exceptions. The theme id lives in ./silanTheme.ts. */
 @theme inline {
   --color-silan-mist: var(--sidebar);
+  --color-silan-rail: var(--silan-rail);
   --color-silan-row: var(--sidebar-row-hover);
   --color-silan-row-on: var(--sidebar-row-selected);
   --color-silan-line: var(--border);
@@ -26,12 +27,15 @@
   --silan-action-foreground: var(--primary-foreground);
   --silan-action-hover: color-mix(in srgb, var(--silan-action) 90%, var(--foreground));
   --silan-danger: var(--destructive);
+  /* The icon rail sits one step darker than the mist panel beside it. */
+  --silan-rail: color-mix(in srgb, var(--sidebar) 97%, var(--foreground));
   /* The single shadow the Silan parts are allowed to draw: floating layers only. */
   --silan-overlay-shadow:
     0 8px 24px color-mix(in srgb, var(--silan-ink) 8%, transparent),
     0 0 0 1px color-mix(in srgb, var(--silan-ink) 6%, transparent);
 
   @variant dark {
+    --silan-rail: color-mix(in srgb, var(--sidebar) 82%, black);
     --silan-overlay-shadow: 0 8px 24px rgb(0 0 0 / 40%), 0 0 0 1px var(--border);
   }
 }
@@ -46,8 +50,10 @@ html[data-theme-id="silan-white"] {
   --silan-action-hover: color-mix(in srgb, var(--silan-cobalt) 90%, var(--silan-ink));
   /* White text on the solid delete fill needs Brick 600 in dark mode too. */
   --silan-danger: var(--silan-brick-600);
+  --silan-rail: var(--silan-neutral-100);
 
   @variant dark {
+    --silan-rail: #0f0f0f;
     --success: var(--silan-moss-400);
     --success-foreground: var(--silan-moss-400);
   }
