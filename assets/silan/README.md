@@ -183,8 +183,10 @@ working show a static offset instead. `status/` has static frames for places wit
   fonts and rendered PNG.
 - `avatars/`: 24 paper-and-ink woodblock Bot companion avatars (8 built-in roles + 16 reserve
   presets in 24px/84px 4× WebP) and `manifest.json` with 5-state ring geometry.
+- `avatar-composer/`: 5-layer three-quarter right-facing woodblock Bot avatar composer sprites
+  (`parts/*.webp`, 57 1:1 pixel-registered layers) and `manifest.json` for `mod:` avatar seeds.
 - `platform/`: per-channel platform files and DMG backgrounds.
 - `usage/`: clear space and misuse sheets.
 - `guidelines/`: the brand handbook, HTML and PDF.
 - `source/`: the generator. Everything except `icon/silan-icon{,-16,-small,-64}.svg`, `symbol/`,
-  and `avatars/` is built from it; see `source/README.md`.
+  `avatars/`, and `avatar-composer/` is built from it; see `source/README.md`.
