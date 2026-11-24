@@ -4146,6 +4146,16 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* Effect.log("[desktop-artifact] Done. Artifacts:").pipe(
     Effect.annotateLogs({ artifacts: copiedArtifacts }),
   );
+  if (options.platform === "linux") {
+    const glibcCeilingOverride = Option.getOrUndefined(
+      yield* Config.String("SILAN_GLIBC_BUILD_CEILING").pipe(Config.option),
+    )?.trim();
+    if (glibcCeilingOverride) {
+      yield* Effect.logWarning(
+        `[desktop-artifact] WARNING: SILAN_GLIBC_BUILD_CEILING=${glibcCeilingOverride} 已显式放宽 glibc 上限 — 这个包不能用于发布 (NOT FOR RELEASE; 正式发布包必须在 Ubuntu 24.04 环境构建以保持 glibc <= 2.39)。`,
+      );
+    }
+  }
 });
 
 const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (

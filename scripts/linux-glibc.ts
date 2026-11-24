@@ -18,6 +18,20 @@ function compareVersions(left: string, right: string): number {
   return 0;
 }
 
+function resolveGlibcBuildCeiling(): { readonly ceiling: string; readonly raised: boolean } {
+  const override = process.env.SILAN_GLIBC_BUILD_CEILING?.trim();
+  if (!override) {
+    return { ceiling: GLIBC_BUILD_CEILING, raised: false };
+  }
+  if (!/^\d+(?:\.\d+)+$/.test(override)) {
+    throw new Error(`Invalid SILAN_GLIBC_BUILD_CEILING '${override}' (expected e.g. 2.43)`);
+  }
+  return {
+    ceiling: override,
+    raised: compareVersions(override, GLIBC_BUILD_CEILING) > 0,
+  };
+}
+
 export function parseGlibcNeeds(output: string): string | undefined {
   let inNeeds = false;
   let minimum: string | undefined;
@@ -40,6 +54,7 @@ export async function scanGlibcNeeds(appOutDir: string): Promise<{
   minimum: string;
   elfCount: number;
 }> {
+  const { ceiling: buildCeiling, raised } = resolveGlibcBuildCeiling();
   let minimum: string | undefined;
   let elfCount = 0;
   async function walk(directory: string): Promise<void> {
@@ -69,10 +84,8 @@ export async function scanGlibcNeeds(appOutDir: string): Promise<{
         });
         if (stderr.trim()) throw new Error(stderr.trim());
         const required = parseGlibcNeeds(stdout);
-        if (required && compareVersions(required, GLIBC_BUILD_CEILING) > 0) {
-          throw new Error(
-            `requires GLIBC_${required}, exceeding build ceiling ${GLIBC_BUILD_CEILING}`,
-          );
+        if (required && compareVersions(required, buildCeiling) > 0) {
+          throw new Error(`requires GLIBC_${required}, exceeding build ceiling ${buildCeiling}`);
         }
         if (required && (!minimum || compareVersions(required, minimum) > 0)) minimum = required;
       } catch (cause) {
@@ -86,7 +99,12 @@ export async function scanGlibcNeeds(appOutDir: string): Promise<{
   await walk(appOutDir);
   if (elfCount === 0 || !minimum) throw new Error(`No glibc requirements found in ${appOutDir}`);
   console.log(
-    `[linux-glibc] ${elfCount} ELF files; requires glibc >= ${minimum}; build ceiling ${GLIBC_BUILD_CEILING}`,
+    `[linux-glibc] ${elfCount} ELF files; requires glibc >= ${minimum}; build ceiling ${buildCeiling}`,
   );
+  if (raised) {
+    console.warn(
+      `[linux-glibc] WARNING: SILAN_GLIBC_BUILD_CEILING=${buildCeiling} (> ${GLIBC_BUILD_CEILING}) — 这个包不能用于发布 (NOT FOR RELEASE; 正式发布包必须在 Ubuntu 24.04 环境构建)!`,
+    );
+  }
   return { minimum, elfCount };
 }
