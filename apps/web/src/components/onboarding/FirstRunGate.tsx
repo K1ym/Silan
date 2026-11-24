@@ -1,6 +1,7 @@
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
-import { useLocation } from "@tanstack/react-router";
+import { silanModelConfigured } from "@t3tools/client-runtime/state/silan";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
@@ -73,6 +74,7 @@ export function FirstRunGate({
   readonly hostedStatic: boolean;
   readonly children: React.ReactNode;
 }) {
+  const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const hydrationStatus = useClientSettingsHydrationStatus();
   const hydrated = hydrationStatus === "ready";
@@ -129,6 +131,10 @@ export function FirstRunGate({
         workspaceFresh,
         projectCount: projects.length,
         threadCount,
+        silanModelConfigured:
+          serverConfig?.silanModelSettings === true
+            ? silanModelConfigured(serverConfig) || serverConfig.settings.silanModel !== null
+            : undefined,
       });
 
   if (hydrated) {
@@ -157,12 +163,21 @@ export function FirstRunGate({
     return () => window.clearTimeout(timer);
   }, [decision, enabled, hydrated]);
 
-  if (isSilanEntryPath(pathname)) return children;
+  // Onboarding opens automatically only from Silan's entry routes; direct links such as
+  // Settings always open as asked so onboarding is never a one-way lock.
+  const wizardOwnsRoute = isSilanEntryPath(pathname);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- redirects Silan entry routes to /welcome when Silan's model is unconfigured
+  useEffect(() => {
+    if (decision === "wizard" && wizardOwnsRoute) {
+      void navigate({ to: "/welcome", replace: true });
+    }
+  }, [decision, navigate, wizardOwnsRoute]);
+
   if (settingsReadFailed) {
     return <FirstRunRecovery reason="settings" retrying={hydrationStatus === "retrying"} />;
   }
   if (decision === "wizard") {
-    return children;
+    return wizardOwnsRoute ? null : children;
   }
   if (decision !== "app") {
     return stalled ? <FirstRunRecovery reason="connection" /> : null;

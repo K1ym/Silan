@@ -1,0 +1,231 @@
+import { RegistryContext } from "@effect/atom-react";
+import {
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { render } from "../../../test/render";
+
+const state = vi.hoisted(() => ({
+  providers: null as unknown,
+  config: null as unknown,
+  canSaveModel: null as unknown,
+  canTestModel: null as unknown,
+  onboardingCompletedAt: null as string | null,
+  refreshProviders: vi.fn(),
+  updateSilanModel: vi.fn(),
+  listTextGeneratorModels: vi.fn(),
+  completeOnboarding: vi.fn(),
+  persistClientSettingsUpdate: vi.fn(),
+  onDone: vi.fn(),
+}));
+
+vi.mock(import("../../onboarding/firstRun"), async (original) => ({
+  ...(await original()),
+  completeOnboarding: state.completeOnboarding,
+}));
+
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  useClientSettings: ((selector: (value: { onboardingCompletedAt: string | null }) => unknown) =>
+    selector({ onboardingCompletedAt: state.onboardingCompletedAt })) as never,
+  persistClientSettingsUpdate: state.persistClientSettingsUpdate as never,
+  usePersistEnvironmentProviderInstanceMutation: (() =>
+    vi.fn().mockResolvedValue(AsyncResult.success(undefined))) as never,
+}));
+
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: (() => ({
+    environments: [{ environmentId: "primary", label: "workstation" }],
+    isReady: true,
+  })) as never,
+}));
+
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: ((_id: unknown, scope: string) =>
+    scope === AuthProvidersManageScope || scope === AuthSettingsWriteScope) as never,
+  readEnvironmentScope: (() => true) as never,
+}));
+
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      providersValueAtom: (() => state.providers) as never,
+      configValueAtom: (() => state.config) as never,
+      refreshProviders: "refreshProviders" as never,
+      updateSilanModelSettings: Object.assign("updateSilanModel", {
+        permissionAtom: () => state.canSaveModel,
+      }) as never,
+      listTextGeneratorModels: Object.assign("listTextGeneratorModels", {
+        permissionAtom: () => state.canTestModel,
+      }) as never,
+    },
+  };
+});
+
+vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
+  ...(await original()),
+  runAtomCommand: ((_registry: unknown, command: unknown, payload: unknown) => {
+    if (String(command).startsWith("listTextGeneratorModels")) {
+      return state.listTextGeneratorModels(payload);
+    }
+    return Promise.resolve(AsyncResult.success(undefined));
+  }) as never,
+}));
+
+vi.mock(import("../../state/use-atom-command"), async (original) => ({
+  ...(await original()),
+  useAtomCommand: ((command: unknown) => {
+    const key = String(command);
+    if (key.startsWith("refreshProviders")) return state.refreshProviders;
+    if (key.startsWith("updateSilanModel")) return state.updateSilanModel;
+    return vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+  }) as never,
+}));
+
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { SilanOnboardingPage } from "./SilanOnboardingPage";
+
+const primaryId = EnvironmentId.make("primary");
+
+const readyCodex: ServerProvider = {
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  enabled: true,
+  installed: true,
+  version: "0.49.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-11-24T00:00:00.000Z",
+  models: [],
+  slashCommands: [],
+  skills: [],
+};
+
+function setup() {
+  state.onboardingCompletedAt = null;
+  state.providers = Atom.make<ReadonlyArray<ServerProvider>>([readyCodex]).pipe(Atom.keepAlive);
+  state.config = Atom.make({
+    cwd: "/home/dev/project",
+    environment: { environmentId: primaryId, platform: { os: "linux" } },
+    keybindings: [],
+    silanModelSettings: true,
+    silanRuns: { modelConfigured: false },
+    settings: {
+      silanModel: null,
+      providerInstances: {},
+      projectSettingsOverrides: {},
+    },
+  }).pipe(Atom.keepAlive);
+  state.canSaveModel = Atom.make(true).pipe(Atom.keepAlive);
+  state.canTestModel = Atom.make(true).pipe(Atom.keepAlive);
+  state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.updateSilanModel.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.listTextGeneratorModels
+    .mockReset()
+    .mockResolvedValue(AsyncResult.success({ models: [{ id: "claude-sonnet-4-6" }] }));
+  state.completeOnboarding.mockReset().mockResolvedValue(undefined);
+  state.persistClientSettingsUpdate.mockReset().mockResolvedValue(undefined);
+  state.onDone.mockReset();
+}
+
+async function mountOnboarding(initialStep: "cover" | "setup" = "cover") {
+  return render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <SilanOnboardingPage
+        environmentId={primaryId}
+        initialStep={initialStep}
+        onDone={state.onDone}
+      />
+    </RegistryContext.Provider>,
+    { router: "/welcome" },
+  );
+}
+
+it("walks from cover to setup, tests connectivity, updates spine summary, and saves on Done", async () => {
+  setup();
+  await using screen = await mountOnboarding("cover");
+
+  await expect.element(screen.getByText("For now, that's your name")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Get started" }));
+
+  await expect
+    .element(screen.getByRole("heading", { name: "Model & providers" }))
+    .toBeInTheDocument();
+  await expect.element(screen.getByText("Not configured yet")).toBeInTheDocument();
+  await expect.element(screen.getByText("Claude Code")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
+  await expect.element(screen.getByText("Anthropic · claude-sonnet-4-6")).toBeInTheDocument();
+
+  await userEvent.type(screen.getByLabelText("API key"), "sk-ant-secret-9999");
+  await userEvent.click(screen.getByRole("button", { name: "Test" }));
+
+  await vi.waitFor(() => expect(state.listTextGeneratorModels).toHaveBeenCalledOnce());
+  expect(state.listTextGeneratorModels).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId: primaryId,
+      input: expect.objectContaining({
+        test: true,
+        model: "claude-sonnet-4-6",
+      }),
+    }),
+  );
+  await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Done" }));
+  await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
+  expect(state.updateSilanModel).toHaveBeenCalledWith({
+    environmentId: primaryId,
+    input: {
+      model: {
+        protocol: "chatCompletions",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-4-6",
+        apiKey: "sk-ant-secret-9999",
+      },
+    },
+  });
+  expect(state.completeOnboarding).toHaveBeenCalledOnce();
+});
+
+it("redacts echoed secrets on failed connectivity tests and preserves exit doors when incomplete", async () => {
+  setup();
+  state.listTextGeneratorModels.mockResolvedValueOnce(
+    AsyncResult.fail(new Error("401 Invalid key sk-leak-token-42")),
+  );
+  await using screen = await mountOnboarding("setup");
+
+  await userEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+  await userEvent.type(screen.getByLabelText("API key"), "sk-leak-token-42");
+  await userEvent.click(screen.getByRole("button", { name: "Test" }));
+
+  await expect.element(screen.getByText("Couldn't connect · Check URL or key")).toBeInTheDocument();
+  await expect.element(screen.getByText("401 Invalid key ••••")).toBeInTheDocument();
+  expect(screen.container.textContent).not.toContain("sk-leak-token-42");
+
+  // Break the URL to trigger validation, then verify "Skip for now" exits without locking the user in.
+  const urlInput = screen.getByLabelText("Base URL");
+  await userEvent.clear(urlInput);
+  await userEvent.type(urlInput, "not-a-valid-url");
+  await userEvent.click(screen.getByRole("button", { name: "Done" }));
+  await expect.element(screen.getByText("Enter an HTTP or HTTPS base URL.")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+  await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
+  expect(state.updateSilanModel).not.toHaveBeenCalled();
+  expect(state.completeOnboarding).toHaveBeenCalledOnce();
+});

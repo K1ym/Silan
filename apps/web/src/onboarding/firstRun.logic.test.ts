@@ -95,6 +95,43 @@ describe("resolveFirstRunDecision", () => {
       persistCompletion: false,
     });
   });
+
+  it("opens Silan onboarding when Silan's model is unconfigured even with existing projects", () => {
+    expect(
+      resolveFirstRunDecision({
+        ...freshWorkspace,
+        projectCount: 3,
+        workspaceFresh: false,
+        silanModelConfigured: false,
+      }),
+    ).toEqual({
+      decision: "wizard",
+      persistCompletion: false,
+    });
+
+    expect(
+      resolveFirstRunDecision({
+        ...freshWorkspace,
+        authoritative: false,
+        silanModelConfigured: false,
+      }),
+    ).toEqual({
+      decision: "pending",
+      persistCompletion: false,
+    });
+  });
+
+  it("skips Silan onboarding and persists completion once Silan's model is configured", () => {
+    expect(
+      resolveFirstRunDecision({
+        ...freshWorkspace,
+        silanModelConfigured: true,
+      }),
+    ).toEqual({
+      decision: "app",
+      persistCompletion: true,
+    });
+  });
 });
 
 describe("isFirstRunWorkspaceProvenanceAuthoritative", () => {
