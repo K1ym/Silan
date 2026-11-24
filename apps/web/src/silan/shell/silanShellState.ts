@@ -21,9 +21,10 @@ import {
 } from "../../components/silan/SilanConversation.logic";
 import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useDelegatedUnderParent, useVisibleThreadShells } from "../../state/entities";
+import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { silan } from "../../state/silan";
+import { isSilanCompanionPath } from "./silanCompanionNavigation";
 
 export const silanEnvironmentSelectionAtom = Atom.family(
   (environmentId: EnvironmentId | undefined) =>
@@ -160,7 +161,10 @@ function useMinuteNow(): Date {
 export function useSilanShellEnvironmentState() {
   const location = useLocation();
   const routeMemory = useAtomValue(silanRouteMemoryAtom);
-  const onSilanSurface = isSilanEntryPath(location.pathname) || location.pathname === "/notes";
+  const onSilanSurface =
+    isSilanEntryPath(location.pathname) ||
+    location.pathname === "/notes" ||
+    isSilanCompanionPath(location.pathname);
   const urlSearch = onSilanSurface
     ? validateSilanSearch(location.search as Record<string, unknown>)
     : {};
@@ -180,6 +184,7 @@ export function useSilanShellEnvironmentState() {
     environmentId === null ? noLastSyncedAtAtom : lastSyncedAtAtom(environmentId),
   );
   const now = useMinuteNow();
+  const projects = useProjects();
   const threads = useVisibleThreadShells();
   const delegatedUnderParentKeys = useDelegatedUnderParent();
   const dismissedDoneKeys = useAtomValue(dismissedNowDoneKeysAtom);
@@ -214,12 +219,17 @@ export function useSilanShellEnvironmentState() {
   const botDecisions = botRoster?.pendingDecisions;
   const threadAssignments = botRoster?.threadAssignments;
 
+  const envProjects =
+    environmentId === null
+      ? []
+      : projects.filter((project) => project.environmentId === environmentId);
   const envThreads =
     environmentId === null
       ? []
       : threads.filter((thread) => thread.environmentId === environmentId);
 
   const offline = environmentId !== null && selection.status === "offline";
+  const botRosterLoading = environmentReady && AsyncResult.isInitial(botRosterResult);
   const facts = summarizeSilanEnvironmentFacts({
     now,
     offline,
@@ -252,7 +262,13 @@ export function useSilanShellEnvironmentState() {
     environmentId,
     activeConversationId,
     selection,
+    offline,
+    projects: envProjects,
     threads,
+    envThreads,
+    works,
+    botRoster,
+    botRosterLoading,
     delegatedUnderParentKeys,
     waitingCount: facts.waitingCount,
     headerState,

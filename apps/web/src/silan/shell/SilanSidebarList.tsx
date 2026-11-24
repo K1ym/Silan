@@ -1,0 +1,1478 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  formatSilanChineseCount,
+  resolveSilanNowFeaturedBotId,
+  resolveSilanSidebarBots,
+  resolveSilanSidebarProjects,
+  type SilanSidebarBotRow,
+  type SilanSidebarBotSubtitle,
+  type SilanSidebarCategorySection,
+  type SilanSidebarGroupRow,
+  type SilanSidebarProjectChild,
+  type SilanSidebarProjectRow,
+} from "@t3tools/client-runtime/state/silan";
+import { CommandId, type ProjectId } from "@t3tools/contracts";
+import type { SilanBotCategoryId, SilanBotId } from "@t3tools/contracts/silan/bots";
+import type { SilanRevision } from "@t3tools/contracts/silan/domain";
+import { useNavigate, useRouter } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
+import { useGT, useLocale } from "gt-react";
+import { ChevronRightIcon, EllipsisIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import { useState, type ReactElement } from "react";
+
+import { Button, InlineButton } from "../../components/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
+import { useSidebar } from "../../components/ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { cn, randomUUID } from "../../lib/utils";
+import { silan } from "../../state/silan";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { SilanCompanionAvatar, SilanGroupAvatar } from "../silanAvatars";
+import { SilanEmptyIllustration } from "../silanEmptyIllustration";
+import {
+  navigateToSilanCompanion,
+  parseActiveSilanCompanionRoute,
+} from "./silanCompanionNavigation";
+import {
+  focusSilanComposer,
+  rememberSilanRouteSelection,
+  setSilanActivePanel,
+  useSilanShellEnvironmentState,
+} from "./silanShellState";
+
+const noPermissionAtom = Atom.make(false);
+
+const rowHoverRevealClass =
+  "inline-flex opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100";
+
+const projHoverRevealClass =
+  "inline-flex opacity-0 group-focus-within/proj:opacity-100 group-hover/proj:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100";
+
+const catHoverRevealClass =
+  "inline-flex opacity-0 group-focus-within/cat:opacity-100 group-hover/cat:opacity-100 has-data-popup-open:opacity-100";
+
+function IconBtnTooltip({
+  label,
+  side = "top",
+  children,
+}: {
+  readonly label: string;
+  readonly side?: "top" | "right" | "bottom";
+  readonly children: ReactElement;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={children} />
+      <TooltipPopup side={side}>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function formatBotSubtitle(
+  subtitle: SilanSidebarBotSubtitle,
+  gt: ReturnType<typeof useGT>,
+): { readonly text: string; readonly tone: "muted" | "ochre" | "brick" } {
+  switch (subtitle.kind) {
+    case "activity": {
+      const text =
+        subtitle.projectTitle && !subtitle.headline.includes(subtitle.projectTitle)
+          ? gt("{headline} in {project}", {
+              headline: subtitle.headline,
+              project: subtitle.projectTitle,
+              $context: "silan sidebar bot live activity in project",
+            })
+          : subtitle.headline;
+      return { text, tone: subtitle.tone };
+    }
+    case "hold":
+      switch (subtitle.reason) {
+        case "manual":
+          return {
+            text: gt("Paused", { $context: "silan bot hold badge" }),
+            tone: "muted",
+          };
+        case "consecutiveFailures":
+          return {
+            text: gt("Paused after failures", { $context: "silan bot hold badge" }),
+            tone: "brick",
+          };
+        case "budgetExceeded":
+          return {
+            text: gt("Paused at daily limit", { $context: "silan bot hold badge" }),
+            tone: "ochre",
+          };
+        case "boundaryViolation":
+          return {
+            text: gt("Paused on boundary check", { $context: "silan bot hold badge" }),
+            tone: "ochre",
+          };
+      }
+      break;
+    case "temporaryOrigin":
+      if (subtitle.retiringSoon) {
+        return {
+          text: gt("Task finished, retires tomorrow", {
+            $context: "silan temporary bot retiring subtitle",
+          }),
+          tone: "muted",
+        };
+      }
+      if (subtitle.text) {
+        return { text: subtitle.text, tone: "muted" };
+      }
+      return {
+        text:
+          subtitle.source === "ownerCreated"
+            ? gt("Created by you", { $context: "silan bot source" })
+            : gt("Drafted by Silan", { $context: "silan bot source" }),
+        tone: "muted",
+      };
+  }
+}
+
+function formatProjectHoverSummary(
+  row: SilanSidebarProjectRow,
+  isChinese: boolean,
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  const countStr = (n: number) => (isChinese ? formatSilanChineseCount(n) : String(n));
+  const parts: string[] = [];
+
+  if (row.leadBot) {
+    parts.push(
+      gt("{bot} leads", {
+        bot: row.leadBot.name,
+        $context: "silan sidebar project hover lead",
+      }),
+    );
+  }
+
+  const urgentTotal = row.waitingCount + row.failedCount;
+  if (urgentTotal > 0) {
+    parts.push(
+      gt("{count, plural, one {# waiting} other {{countText} waiting}}", {
+        count: urgentTotal,
+        countText: countStr(urgentTotal),
+        $context: "silan sidebar project hover waiting count",
+      }),
+    );
+  }
+
+  if (row.workingCount > 0) {
+    parts.push(
+      gt("{count, plural, one {# working} other {{countText} working}}", {
+        count: row.workingCount,
+        countText: countStr(row.workingCount),
+        $context: "silan sidebar project hover working count",
+      }),
+    );
+  }
+
+  if (parts.length === 0) return null;
+  return parts.join(isChinese ? "，" : ", ");
+}
+
+function formatGroupSubtitle(
+  group: SilanSidebarGroupRow,
+  isChinese: boolean,
+  gt: ReturnType<typeof useGT>,
+): { readonly text: string; readonly tone: "muted" | "ochre" | "brick" } {
+  if (group.subtitle.kind === "activity") {
+    return { text: group.subtitle.headline, tone: group.subtitle.tone };
+  }
+  const { leadKind, leadBotName, memberCount, goal } = group.subtitle;
+  if (leadKind === "bot" && leadBotName) {
+    return {
+      text: gt("{lead} leads · {count} members", {
+        lead: leadBotName,
+        count: memberCount,
+        $context: "silan sidebar group lead summary",
+      }),
+      tone: "muted",
+    };
+  }
+  if (goal) {
+    return { text: goal, tone: "muted" };
+  }
+  const countText = isChinese ? formatSilanChineseCount(memberCount) : String(memberCount);
+  return {
+    text: gt("{count, plural, one {# member} other {{countText} members}}", {
+      count: memberCount,
+      countText,
+      $context: "silan sidebar group member count",
+    }),
+    tone: "muted",
+  };
+}
+
+function focusOnMount(element: HTMLInputElement | null) {
+  if (element) {
+    element.focus();
+    element.select();
+  }
+}
+
+export function SilanSidebarList() {
+  const gt = useGT();
+  const locale = useLocale();
+  const isChinese = locale.toLowerCase().startsWith("zh");
+  const navigate = useNavigate();
+  const router = useRouter();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const {
+    now,
+    pathname,
+    onSilanRoute,
+    explicitEnvironmentId,
+    environmentId,
+    activeConversationId,
+    selection,
+    offline,
+    projects,
+    envThreads,
+    works,
+    botRoster,
+    botRosterLoading,
+    delegatedUnderParentKeys,
+    nowState,
+  } = useSilanShellEnvironmentState();
+
+  const canMutateBot = useAtomValue(
+    environmentId === null ? noPermissionAtom : silan.mutateBot.permissionAtom(environmentId),
+  );
+  const canMutateCategory = useAtomValue(
+    environmentId === null
+      ? noPermissionAtom
+      : silan.mutateBotCategory.permissionAtom(environmentId),
+  );
+  const canMutateGroup = useAtomValue(
+    environmentId === null ? noPermissionAtom : silan.mutateBotGroup.permissionAtom(environmentId),
+  );
+  const canStopBot = useAtomValue(
+    environmentId === null ? noPermissionAtom : silan.stopBot.permissionAtom(environmentId),
+  );
+
+  const mutateBot = useAtomCommand(silan.mutateBot, { reportFailure: false });
+  const mutateCategory = useAtomCommand(silan.mutateBotCategory, { reportFailure: false });
+  const mutateGroup = useAtomCommand(silan.mutateBotGroup, { reportFailure: false });
+  const stopBot = useAtomCommand(silan.stopBot, { reportFailure: false });
+
+  const [expandedProjectIds, setExpandedProjectIds] = useState<ReadonlySet<ProjectId>>(
+    () => new Set<ProjectId>(),
+  );
+  const [helpingOutCollapsed, setHelpingOutCollapsed] = useState(false);
+  const [optimisticCollapsed, setOptimisticCollapsed] = useState<
+    ReadonlyMap<SilanBotCategoryId, boolean>
+  >(() => new Map<SilanBotCategoryId, boolean>());
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [creatingCategory, setCreatingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [renamingCategoryId, setRenamingCategoryId] = useState<SilanBotCategoryId | null>(null);
+  const [renamingCategoryValue, setRenamingCategoryValue] = useState("");
+  const [pendingActionKey, setPendingActionKey] = useState<string | null>(null);
+
+  const closeMobile = () => {
+    if (isMobile) setOpenMobile(false);
+  };
+
+  const rememberCurrentSelection = () => {
+    if (onSilanRoute || pathname === "/notes") {
+      rememberSilanRouteSelection({
+        explicitEnvironmentId,
+        resolvedEnvironmentId: environmentId,
+        conversationId: activeConversationId,
+      });
+    }
+  };
+
+  const projectRows = resolveSilanSidebarProjects({
+    now,
+    offline,
+    projects,
+    threads: envThreads,
+    works,
+    ...(botRoster
+      ? {
+          bots: botRoster.bots,
+          botDecisions: botRoster.pendingDecisions,
+          projectGovernance: botRoster.projectGovernance,
+          threadAssignments: botRoster.threadAssignments,
+        }
+      : {}),
+    delegatedUnderParentKeys,
+  });
+
+  const mergedCategories = botRoster?.categories.map((cat) =>
+    optimisticCollapsed.has(cat.id) ? { ...cat, collapsed: optimisticCollapsed.get(cat.id)! } : cat,
+  );
+
+  const botSections = resolveSilanSidebarBots({
+    offline,
+    ...(botRoster
+      ? {
+          bots: botRoster.bots,
+          ...(mergedCategories === undefined ? {} : { categories: mergedCategories }),
+          groups: botRoster.groups,
+          pendingDecisions: botRoster.pendingDecisions,
+        }
+      : {}),
+    projects,
+    helpingOutCollapsed,
+    searchQuery: searchOpen ? searchQuery : "",
+  });
+
+  const activeCompanion = parseActiveSilanCompanionRoute(pathname);
+  const featuredNowBotId = resolveSilanNowFeaturedBotId(nowState);
+
+  const toggleProjectExpand = (projectId: ProjectId) => {
+    setExpandedProjectIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(projectId)) next.delete(projectId);
+      else next.add(projectId);
+      return next;
+    });
+  };
+
+  const openProjectsSettings = () => {
+    rememberCurrentSelection();
+    closeMobile();
+    void navigate({ to: "/settings/projects" });
+  };
+
+  const startProjectTopic = () => {
+    closeMobile();
+    setSilanActivePanel(null);
+    void navigate({
+      to: "/silan",
+      search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
+    });
+    focusSilanComposer();
+  };
+
+  const handleChildJump = (child: SilanSidebarProjectChild) => {
+    rememberCurrentSelection();
+    closeMobile();
+    if (child.jump.kind === "thread") {
+      if (environmentId === null) return;
+      if (child.jump.conversationId !== undefined) {
+        rememberSilanRouteSelection({
+          explicitEnvironmentId,
+          resolvedEnvironmentId: environmentId,
+          conversationId: child.jump.conversationId,
+        });
+      }
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId, threadId: child.jump.threadId },
+      });
+      return;
+    }
+    if (child.jump.kind === "conversation") {
+      setSilanActivePanel(null);
+      void navigate({
+        to: "/silan",
+        search: {
+          ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
+          conversationId: child.jump.conversationId,
+        },
+      });
+      return;
+    }
+    navigateToSilanCompanion(
+      router,
+      { kind: "bot", botId: child.jump.botId },
+      explicitEnvironmentId,
+    );
+  };
+
+  const goToBotHub = (flow: "create" | "draft" | "group", withBotId?: SilanBotId) => {
+    rememberCurrentSelection();
+    closeMobile();
+    navigateToSilanCompanion(
+      router,
+      {
+        kind: "botHub",
+        flow,
+        ...(withBotId === undefined ? {} : { withBotId }),
+      },
+      explicitEnvironmentId,
+    );
+  };
+
+  const goToBot = (botId: SilanBotId, dialog?: "keep" | "rename" | "assign") => {
+    rememberCurrentSelection();
+    closeMobile();
+    navigateToSilanCompanion(
+      router,
+      {
+        kind: "bot",
+        botId,
+        ...(dialog === undefined ? {} : { dialog }),
+      },
+      explicitEnvironmentId,
+    );
+  };
+
+  const goToGroup = (
+    groupId: SilanSidebarGroupRow["id"],
+    options?: {
+      readonly panel?: "manage";
+      readonly dialog?: "dissolve" | "addMember" | "rename" | "transferLead";
+    },
+  ) => {
+    rememberCurrentSelection();
+    closeMobile();
+    navigateToSilanCompanion(
+      router,
+      {
+        kind: "group",
+        groupId,
+        ...(options?.panel === undefined ? {} : { panel: options.panel }),
+        ...(options?.dialog === undefined ? {} : { dialog: options.dialog }),
+      },
+      explicitEnvironmentId,
+    );
+  };
+
+  const handleToggleCategory = async (
+    categoryId: SilanBotCategoryId,
+    expectedRevision: SilanRevision,
+    nextCollapsed: boolean,
+  ) => {
+    if (environmentId === null || !canMutateCategory) return;
+    setOptimisticCollapsed((prev) => {
+      const next = new Map(prev);
+      next.set(categoryId, nextCollapsed);
+      return next;
+    });
+    const outcome = await mutateCategory({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        change: {
+          action: "setCollapsed",
+          categoryId,
+          expectedRevision,
+          collapsed: nextCollapsed,
+        },
+      },
+    });
+    setOptimisticCollapsed((prev) => {
+      if (!prev.has(categoryId)) return prev;
+      const next = new Map(prev);
+      next.delete(categoryId);
+      return next;
+    });
+    if (outcome._tag === "Failure") {
+      setCategoryError(gt("Couldn't save category state. Try again."));
+    }
+  };
+
+  const submitNewCategory = async () => {
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) {
+      setCategoryError(gt("Enter a category name"));
+      return;
+    }
+    if (environmentId === null || !canMutateCategory || pendingActionKey !== null) return;
+    setPendingActionKey("create-category");
+    setCategoryError(null);
+    const nextSortOrder = (botRoster?.categories.length ?? 0) + 1;
+    const outcome = await mutateCategory({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        change: {
+          action: "create",
+          name: trimmed,
+          sortOrder: nextSortOrder,
+        },
+      },
+    });
+    setPendingActionKey(null);
+    if (outcome._tag === "Success") {
+      setCreatingCategory(false);
+      setNewCategoryName("");
+    } else {
+      setCategoryError(gt("Couldn't create category. Try again."));
+    }
+  };
+
+  const submitRenameCategory = async (section: SilanSidebarCategorySection) => {
+    if (section.id === null || section.revision === null) return;
+    const trimmed = renamingCategoryValue.trim();
+    if (!trimmed || trimmed === section.name) {
+      setRenamingCategoryId(null);
+      return;
+    }
+    if (environmentId === null || !canMutateCategory || pendingActionKey !== null) return;
+    setPendingActionKey(`rename-cat:${section.id}`);
+    setCategoryError(null);
+    const outcome = await mutateCategory({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        change: {
+          action: "rename",
+          categoryId: section.id,
+          expectedRevision: section.revision,
+          name: trimmed,
+        },
+      },
+    });
+    setPendingActionKey(null);
+    if (outcome._tag === "Success") {
+      setRenamingCategoryId(null);
+    } else {
+      setCategoryError(gt("Couldn't rename category. Try again."));
+    }
+  };
+
+  const handleDeleteCategory = async (section: SilanSidebarCategorySection) => {
+    if (
+      section.id === null ||
+      section.revision === null ||
+      environmentId === null ||
+      !canMutateCategory ||
+      pendingActionKey !== null
+    ) {
+      return;
+    }
+    setPendingActionKey(`delete-cat:${section.id}`);
+    await mutateCategory({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        change: {
+          action: "delete",
+          categoryId: section.id,
+          expectedRevision: section.revision,
+        },
+      },
+    });
+    setPendingActionKey(null);
+  };
+
+  const handleBotMutation = async (
+    key: string,
+    bot: SilanSidebarBotRow,
+    kind:
+      | { readonly type: "stop" }
+      | { readonly type: "pin" }
+      | { readonly type: "pauseResume" }
+      | { readonly type: "moveCategory"; readonly categoryId: SilanBotCategoryId | null }
+      | { readonly type: "remove" },
+  ) => {
+    if (environmentId === null || pendingActionKey !== null) return;
+    setPendingActionKey(key);
+    const commandId = CommandId.make(randomUUID());
+    if (kind.type === "stop") {
+      await stopBot({
+        environmentId,
+        input: { commandId, botId: bot.id },
+      });
+    } else if (kind.type === "pin") {
+      await mutateBot({
+        environmentId,
+        input: {
+          commandId,
+          change: {
+            action: "update",
+            botId: bot.id,
+            expectedRevision: bot.revision,
+            pinned: !bot.pinned,
+          },
+        },
+      });
+    } else if (kind.type === "pauseResume") {
+      await mutateBot({
+        environmentId,
+        input: {
+          commandId,
+          change: {
+            action: bot.lifecycle === "paused" ? "resume" : "pause",
+            botId: bot.id,
+            expectedRevision: bot.revision,
+          },
+        },
+      });
+    } else if (kind.type === "moveCategory") {
+      await mutateBot({
+        environmentId,
+        input: {
+          commandId,
+          change: {
+            action: "reorder",
+            botId: bot.id,
+            expectedRevision: bot.revision,
+            categoryId: kind.categoryId,
+            sortOrder: bot.sortOrder,
+          },
+        },
+      });
+    } else {
+      await mutateBot({
+        environmentId,
+        input: {
+          commandId,
+          change: {
+            action: "archive",
+            botId: bot.id,
+            expectedRevision: bot.revision,
+          },
+        },
+      });
+    }
+    setPendingActionKey(null);
+  };
+
+  const handleStopGroupTasks = async (group: SilanSidebarGroupRow) => {
+    if (environmentId === null || !canStopBot || pendingActionKey !== null) return;
+    setPendingActionKey(`stop-group:${group.id}`);
+    await Promise.all(
+      group.runningBotIds.map((botId) =>
+        stopBot({
+          environmentId,
+          input: { commandId: CommandId.make(randomUUID()), botId },
+        }),
+      ),
+    );
+    setPendingActionKey(null);
+  };
+
+  const handleArchiveGroup = async (group: SilanSidebarGroupRow) => {
+    if (environmentId === null || !canMutateGroup || pendingActionKey !== null) return;
+    setPendingActionKey(`archive-group:${group.id}`);
+    await mutateGroup({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        change: {
+          action: "archive",
+          groupId: group.id,
+          expectedRevision: group.revision,
+        },
+      },
+    });
+    setPendingActionKey(null);
+  };
+
+  const namedCategories = (botRoster?.categories ?? []).map((cat) => ({
+    id: cat.id,
+    name: cat.name,
+  }));
+
+  const renderBotActionsControl = () => (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {botSections.showSearchToggle || searchOpen ? (
+        <IconBtnTooltip label={gt("Search bots")}>
+          <Button
+            size="icon-xs"
+            variant={searchOpen ? "secondary" : "ghost-muted"}
+            aria-label={gt("Search bots")}
+            aria-pressed={searchOpen}
+            onClick={() => {
+              if (searchOpen) {
+                setSearchOpen(false);
+                setSearchQuery("");
+              } else {
+                setSearchOpen(true);
+              }
+            }}
+          >
+            <SearchIcon strokeWidth={1.5} />
+          </Button>
+        </IconBtnTooltip>
+      ) : null}
+      <Menu>
+        <IconBtnTooltip label={gt("Add bot or group")}>
+          <MenuTrigger
+            render={
+              <Button size="icon-xs" variant="ghost-muted" aria-label={gt("Add bot or group")} />
+            }
+          >
+            <PlusIcon strokeWidth={1.5} />
+          </MenuTrigger>
+        </IconBtnTooltip>
+        <MenuPopup align="end">
+          <MenuItem onClick={() => goToBotHub("draft")}>{gt("Ask Silan to draft a bot…")}</MenuItem>
+          <MenuItem onClick={() => goToBotHub("create")}>{gt("Create a bot…")}</MenuItem>
+          <MenuItem onClick={() => goToBotHub("group")}>{gt("Start a group…")}</MenuItem>
+          {canMutateCategory ? (
+            <>
+              <MenuSeparator />
+              <MenuItem
+                onClick={() => {
+                  setCategoryError(null);
+                  setNewCategoryName("");
+                  setCreatingCategory(true);
+                }}
+              >
+                {gt("New category")}
+              </MenuItem>
+            </>
+          ) : null}
+        </MenuPopup>
+      </Menu>
+    </div>
+  );
+
+  const renderBotRowMenu = (bot: SilanSidebarBotRow) => (
+    <span className={rowHoverRevealClass}>
+      <Menu>
+        <IconBtnTooltip label={gt("More actions")}>
+          <MenuTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt("More actions for {name}", { name: bot.name })}
+                disabled={pendingActionKey !== null}
+              />
+            }
+          >
+            <EllipsisIcon strokeWidth={1.5} />
+          </MenuTrigger>
+        </IconBtnTooltip>
+        <MenuPopup align="end">
+          {bot.isBusy && canStopBot ? (
+            <>
+              <MenuItem
+                onClick={() => void handleBotMutation(`stop:${bot.id}`, bot, { type: "stop" })}
+              >
+                {gt("Stop")}
+              </MenuItem>
+              <MenuSeparator />
+            </>
+          ) : null}
+          <MenuItem onClick={() => goToBotHub("group", bot.id)}>{gt("Add to group")}</MenuItem>
+          {canMutateBot && bot.tenancy === "permanent" ? (
+            <MenuItem onClick={() => void handleBotMutation(`pin:${bot.id}`, bot, { type: "pin" })}>
+              {bot.pinned ? gt("Unpin") : gt("Pin")}
+            </MenuItem>
+          ) : null}
+          {canMutateBot ? (
+            <MenuItem
+              onClick={() =>
+                void handleBotMutation(`pause:${bot.id}`, bot, { type: "pauseResume" })
+              }
+            >
+              {bot.lifecycle === "paused"
+                ? gt("Resume", { $context: "silan bot menu resume" })
+                : gt("Pause", { $context: "silan bot menu pause" })}
+            </MenuItem>
+          ) : null}
+          {canMutateBot && bot.tenancy === "permanent" && namedCategories.length > 0 ? (
+            <>
+              {namedCategories
+                .filter((cat) => cat.id !== bot.categoryId)
+                .map((cat) => (
+                  <MenuItem
+                    key={cat.id}
+                    onClick={() =>
+                      void handleBotMutation(`move:${bot.id}:${cat.id}`, bot, {
+                        type: "moveCategory",
+                        categoryId: cat.id,
+                      })
+                    }
+                  >
+                    {gt("Move to {category}", { category: cat.name })}
+                  </MenuItem>
+                ))}
+              {bot.categoryId !== null ? (
+                <MenuItem
+                  onClick={() =>
+                    void handleBotMutation(`move:${bot.id}:none`, bot, {
+                      type: "moveCategory",
+                      categoryId: null,
+                    })
+                  }
+                >
+                  {gt("Remove from category")}
+                </MenuItem>
+              ) : null}
+            </>
+          ) : null}
+          <MenuItem onClick={() => goToBot(bot.id, "rename")}>{gt("Rename")}</MenuItem>
+          {canMutateBot ? (
+            <>
+              <MenuSeparator />
+              <MenuItem
+                variant="destructive"
+                onClick={() => void handleBotMutation(`remove:${bot.id}`, bot, { type: "remove" })}
+              >
+                {gt("Remove")}
+              </MenuItem>
+            </>
+          ) : null}
+        </MenuPopup>
+      </Menu>
+    </span>
+  );
+
+  const renderBotRow = (bot: SilanSidebarBotRow) => {
+    const isSelected = activeCompanion?.kind === "bot" && activeCompanion.botId === bot.id;
+    const isNowLinked = !isSelected && featuredNowBotId === bot.id;
+    const formattedSubtitle = bot.subtitle ? formatBotSubtitle(bot.subtitle, gt) : null;
+    const twoLine = formattedSubtitle !== null;
+    const isTemporary = bot.tenancy === "temporary";
+
+    const rowButton = (
+      <button
+        type="button"
+        aria-current={isSelected ? "page" : undefined}
+        onClick={() => goToBot(bot.id)}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <SilanCompanionAvatar avatar={bot.avatar} diameterPx={28} state={bot.ringState} />
+        <span className="flex min-w-0 flex-1 flex-col justify-center">
+          <span
+            className={cn(
+              "truncate text-sm leading-5",
+              isSelected
+                ? "font-medium text-foreground"
+                : twoLine || bot.ringState !== "idle"
+                  ? "text-foreground"
+                  : "text-muted-foreground group-hover/row:text-foreground",
+            )}
+          >
+            {bot.name}
+          </span>
+          {formattedSubtitle ? (
+            <span
+              className={cn(
+                "truncate text-xs leading-4",
+                formattedSubtitle.tone === "ochre"
+                  ? "text-silan-ochre-foreground"
+                  : formattedSubtitle.tone === "brick"
+                    ? "text-destructive"
+                    : "text-muted-foreground",
+              )}
+            >
+              {formattedSubtitle.text}
+            </span>
+          ) : null}
+        </span>
+      </button>
+    );
+
+    return (
+      <div
+        key={bot.id}
+        data-silan-row=""
+        data-silan-bot-row={bot.id}
+        data-selected={isSelected ? "" : undefined}
+        data-now-linked={isNowLinked ? "" : undefined}
+        className={cn(
+          "group/row relative flex items-center gap-1 rounded-lg px-3 hover:bg-silan-row",
+          twoLine ? "min-h-14" : "min-h-10",
+        )}
+      >
+        {!twoLine && bot.summary ? (
+          <Tooltip>
+            <TooltipTrigger render={rowButton} />
+            <TooltipPopup side="right">{`${bot.runnerLabel} · ${bot.summary}`}</TooltipPopup>
+          </Tooltip>
+        ) : (
+          rowButton
+        )}
+        <div className="flex shrink-0 items-center gap-1.5 text-xs">
+          {!twoLine ? (
+            <span className="hidden text-muted-foreground group-hover/row:inline">
+              {bot.runnerLabel}
+            </span>
+          ) : null}
+          {isTemporary ? (
+            <InlineButton onClick={() => goToBot(bot.id, "keep")}>
+              {gt("Keep", { $context: "silan keep temporary bot" })}
+            </InlineButton>
+          ) : null}
+          {renderBotRowMenu(bot)}
+        </div>
+      </div>
+    );
+  };
+
+  const renderGroupRow = (group: SilanSidebarGroupRow) => {
+    const isSelected = activeCompanion?.kind === "group" && activeCompanion.groupId === group.id;
+    const sub = formatGroupSubtitle(group, isChinese, gt);
+
+    return (
+      <div
+        key={group.id}
+        data-silan-row=""
+        data-silan-group-row={group.id}
+        data-selected={isSelected ? "" : undefined}
+        className="group/row relative flex min-h-14 items-center gap-1 rounded-lg px-3 hover:bg-silan-row"
+      >
+        <button
+          type="button"
+          aria-current={isSelected ? "page" : undefined}
+          onClick={() => goToGroup(group.id)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        >
+          <SilanGroupAvatar
+            front={group.frontAvatar}
+            back={group.backAvatar}
+            state={group.ringState}
+          />
+          <span className="flex min-w-0 flex-1 flex-col justify-center">
+            <span
+              className={cn(
+                "truncate text-sm leading-5 text-foreground",
+                isSelected && "font-medium",
+              )}
+            >
+              {group.title}
+            </span>
+            <span
+              className={cn(
+                "truncate text-xs leading-4",
+                sub.tone === "ochre"
+                  ? "text-silan-ochre-foreground"
+                  : sub.tone === "brick"
+                    ? "text-destructive"
+                    : "text-muted-foreground",
+              )}
+            >
+              {sub.text}
+            </span>
+          </span>
+        </button>
+        <span className={rowHoverRevealClass}>
+          <Menu>
+            <IconBtnTooltip label={gt("More actions")}>
+              <MenuTrigger
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt("More actions for {name}", { name: group.title })}
+                    disabled={pendingActionKey !== null}
+                  />
+                }
+              >
+                <EllipsisIcon strokeWidth={1.5} />
+              </MenuTrigger>
+            </IconBtnTooltip>
+            <MenuPopup align="end">
+              <MenuItem onClick={() => goToGroup(group.id, { panel: "manage" })}>
+                {gt("Manage group…")}
+              </MenuItem>
+              <MenuItem
+                onClick={() => goToGroup(group.id, { panel: "manage", dialog: "addMember" })}
+              >
+                {gt("Add bot…")}
+              </MenuItem>
+              <MenuItem onClick={() => goToGroup(group.id, { panel: "manage", dialog: "rename" })}>
+                {gt("Rename")}
+              </MenuItem>
+              {group.runningBotIds.length > 0 && canStopBot ? (
+                <MenuItem onClick={() => void handleStopGroupTasks(group)}>
+                  {gt("Stop running tasks")}
+                </MenuItem>
+              ) : null}
+              {canMutateGroup ? (
+                <MenuItem onClick={() => void handleArchiveGroup(group)}>
+                  {gt("Archive group")}
+                </MenuItem>
+              ) : null}
+              <MenuSeparator />
+              <MenuItem
+                variant="destructive"
+                onClick={() => goToGroup(group.id, { dialog: "dissolve" })}
+              >
+                {gt("Dissolve group")}
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        </span>
+      </div>
+    );
+  };
+
+  const renderSearchAndCategoryCreateBanner = () => (
+    <>
+      {searchOpen ? (
+        <div className="mt-1.5 mb-1 flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-2.5">
+          <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+          <input
+            ref={focusOnMount}
+            type="text"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setSearchOpen(false);
+                setSearchQuery("");
+              }
+            }}
+            placeholder={gt("Search bots…")}
+            aria-label={gt("Search bots")}
+            className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              aria-label={gt("Clear search")}
+              onClick={() => setSearchQuery("")}
+              className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <XIcon className="size-3.5" strokeWidth={1.5} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {creatingCategory ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitNewCategory();
+          }}
+          className="mt-1.5 mb-1 flex flex-col gap-1 px-1"
+        >
+          <div className="flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-xs">
+            <input
+              ref={focusOnMount}
+              type="text"
+              maxLength={64}
+              value={newCategoryName}
+              onChange={(event) => {
+                setNewCategoryName(event.target.value);
+                if (categoryError) setCategoryError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  setCreatingCategory(false);
+                  setCategoryError(null);
+                }
+              }}
+              placeholder={gt("Category name…")}
+              aria-label={gt("Category name")}
+              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+            />
+            <InlineButton type="submit" disabled={pendingActionKey === "create-category"}>
+              {gt("Add")}
+            </InlineButton>
+            <button
+              type="button"
+              aria-label={gt("Cancel")}
+              onClick={() => {
+                setCreatingCategory(false);
+                setCategoryError(null);
+              }}
+              className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <XIcon className="size-3.5" strokeWidth={1.5} />
+            </button>
+          </div>
+          {categoryError ? (
+            <p role="alert" className="px-1 text-xs text-destructive">
+              {categoryError}
+            </p>
+          ) : null}
+        </form>
+      ) : categoryError ? (
+        <p role="alert" className="px-3 py-1 text-xs text-destructive">
+          {categoryError}
+        </p>
+      ) : null}
+    </>
+  );
+
+  const showProjectsEmptyHint = selection.status === "ready" && projectRows.length === 0;
+  const hasHelpingOut = botSections.helpingOut !== null;
+
+  return (
+    <div data-silan-sidebar-list="" className={cn("flex flex-col", offline && "opacity-45")}>
+      {/* 1. Projects Section */}
+      {projectRows.length > 0 || showProjectsEmptyHint ? (
+        <section aria-label={gt("Projects")}>
+          <div className="flex items-center px-3 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+            <span>{gt("Projects")}</span>
+            <span className="flex-1" />
+            <IconBtnTooltip label={gt("Add or manage projects")}>
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt("Add or manage projects")}
+                onClick={openProjectsSettings}
+              >
+                <PlusIcon strokeWidth={1.5} />
+              </Button>
+            </IconBtnTooltip>
+          </div>
+          {projectRows.length === 0 ? (
+            <button
+              type="button"
+              onClick={openProjectsSettings}
+              className="flex min-h-9 w-full cursor-pointer items-center rounded-lg px-3 text-start text-xs text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              {gt("No folders added yet")}
+            </button>
+          ) : (
+            projectRows.map((project) => {
+              const expanded = expandedProjectIds.has(project.id);
+              const hoverSummary = formatProjectHoverSummary(project, isChinese, gt);
+              const youBadgeLabel = gt("You", {
+                $context: "silan project child user badge",
+              });
+
+              const projectPrimaryButton = (
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => toggleProjectExpand(project.id)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                >
+                  <ChevronRightIcon
+                    aria-hidden="true"
+                    strokeWidth={1.75}
+                    className={cn(
+                      "pointer-events-none absolute -start-0.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground opacity-0 transition-transform group-focus-within/proj:opacity-100 group-hover/proj:opacity-100",
+                      expanded && "rotate-90 opacity-100",
+                    )}
+                  />
+                  <span className="relative inline-block size-7 shrink-0">
+                    <span
+                      aria-hidden="true"
+                      data-silan-project-tile={project.ringState}
+                      className="grid size-7 place-items-center rounded-lg text-xs leading-none font-medium text-muted-foreground select-none"
+                    >
+                      {project.monogram}
+                    </span>
+                    {project.leadBot ? (
+                      <span
+                        data-silan-cutout=""
+                        className="absolute -end-1 -bottom-1 inline-flex rounded-full"
+                      >
+                        <SilanCompanionAvatar
+                          avatar={project.leadBot.avatar}
+                          diameterPx={16}
+                          state="idle"
+                        />
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm leading-5 text-foreground">
+                    {project.title}
+                  </span>
+                  {hoverSummary ? (
+                    <span className="hidden max-w-28 truncate text-xs text-muted-foreground group-hover/proj:inline">
+                      {hoverSummary}
+                    </span>
+                  ) : null}
+                </button>
+              );
+
+              return (
+                <div key={project.id} data-silan-project-item={project.id}>
+                  <div
+                    data-silan-row=""
+                    className="group/proj relative flex min-h-10 items-center gap-1 rounded-lg px-3 hover:bg-silan-row"
+                  >
+                    {hoverSummary ? (
+                      <Tooltip>
+                        <TooltipTrigger render={projectPrimaryButton} />
+                        <TooltipPopup side="right">{hoverSummary}</TooltipPopup>
+                      </Tooltip>
+                    ) : (
+                      projectPrimaryButton
+                    )}
+                    <span className={projHoverRevealClass}>
+                      <Menu>
+                        <IconBtnTooltip label={gt("More actions")}>
+                          <MenuTrigger
+                            render={
+                              <Button
+                                size="icon-xs"
+                                variant="ghost-muted"
+                                aria-label={gt("More actions for {name}", {
+                                  name: project.title,
+                                })}
+                              />
+                            }
+                          >
+                            <EllipsisIcon strokeWidth={1.5} />
+                          </MenuTrigger>
+                        </IconBtnTooltip>
+                        <MenuPopup align="end">
+                          <MenuItem onClick={startProjectTopic}>{gt("New topic")}</MenuItem>
+                          <MenuItem onClick={openProjectsSettings}>
+                            {gt("All {count} items", { count: project.totalCount })}
+                          </MenuItem>
+                          <MenuSeparator />
+                          <MenuItem onClick={openProjectsSettings}>
+                            {gt("Project settings…")}
+                          </MenuItem>
+                        </MenuPopup>
+                      </Menu>
+                    </span>
+                  </div>
+                  {expanded ? (
+                    <div data-silan-project-children={project.id} className="flex flex-col pb-1">
+                      {project.activeChildren.map((child) => (
+                        <button
+                          key={child.key}
+                          type="button"
+                          onClick={() => handleChildJump(child)}
+                          className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-7 pe-3 text-start text-xs leading-4.5 text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        >
+                          {child.actor.kind === "you" ? (
+                            <span
+                              aria-hidden="true"
+                              data-silan-me-badge={child.ringState}
+                              className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
+                            >
+                              {youBadgeLabel}
+                            </span>
+                          ) : (
+                            <SilanCompanionAvatar
+                              avatar={child.actor.avatar}
+                              diameterPx={18}
+                              state={child.ringState}
+                            />
+                          )}
+                          <span className="min-w-0 flex-1 truncate">{child.title}</span>
+                          {child.actor.kind === "you" || child.actor.kind === "work" ? (
+                            child.actor.runnerLabel ? (
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {child.actor.runnerLabel}
+                              </span>
+                            ) : null
+                          ) : null}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={openProjectsSettings}
+                        className="flex h-8 w-full cursor-pointer items-center rounded-lg ps-14 pe-3 text-start text-xs text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      >
+                        {gt("All {count}", {
+                          count: project.totalCount,
+                          $context: "silan sidebar project all items link",
+                        })}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+        </section>
+      ) : null}
+
+      {/* 2. Bots & Groups Sections */}
+      {!botSections.hasAnyRosterItems && !botRosterLoading ? (
+        <section aria-label={gt("Bots")}>
+          <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-5 pt-5 pb-1 text-xs leading-4 text-muted-foreground">
+            <span>{gt("Bots")}</span>
+            <span className="flex-1" />
+            {renderBotActionsControl()}
+          </div>
+          {renderSearchAndCategoryCreateBanner()}
+          <div data-silan-no-bots="" className="flex flex-col items-start gap-2.5 px-3 py-4">
+            <SilanEmptyIllustration id="no-bots" maxWidthPx={168} />
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {gt("No bots yet. Ask Silan to draft one for a job, or create one yourself.")}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+              <InlineButton onClick={() => goToBotHub("draft")}>
+                {gt("Ask Silan to draft a bot…")}
+              </InlineButton>
+              <InlineButton onClick={() => goToBotHub("create")}>
+                {gt("Create a bot…")}
+              </InlineButton>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <>
+          {botSections.helpingOut ? (
+            <section aria-label={gt("Helping out")}>
+              <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-5 pt-5 pb-1 text-xs leading-4 text-muted-foreground">
+                <button
+                  type="button"
+                  aria-expanded={!botSections.helpingOut.collapsed}
+                  onClick={() => setHelpingOutCollapsed((prev) => !prev)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded py-0.5 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                >
+                  <span className="truncate">{gt("Helping out")}</span>
+                  {botSections.helpingOut.collapsed ? (
+                    <span className="tabular-nums text-muted-foreground">
+                      {botSections.helpingOut.items.length}
+                    </span>
+                  ) : null}
+                </button>
+                {renderBotActionsControl()}
+                {botSections.helpingOut.collapsed ? (
+                  <ChevronRightIcon
+                    aria-hidden="true"
+                    strokeWidth={1.5}
+                    className="ms-1 size-3.5 shrink-0 text-muted-foreground"
+                  />
+                ) : null}
+              </div>
+              {renderSearchAndCategoryCreateBanner()}
+              {!botSections.helpingOut.collapsed ? (
+                <div className="flex flex-col">
+                  {botSections.helpingOut.items.map((item) =>
+                    item.kind === "temporaryBot"
+                      ? renderBotRow(item.bot)
+                      : renderGroupRow(item.group),
+                  )}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
+          {botSections.categories.length === 0 && !hasHelpingOut ? (
+            <section aria-label={gt("Bots")}>
+              <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-5 pt-5 pb-1 text-xs leading-4 text-muted-foreground">
+                <span>{gt("Bots")}</span>
+                <span className="flex-1" />
+                {renderBotActionsControl()}
+              </div>
+              {renderSearchAndCategoryCreateBanner()}
+            </section>
+          ) : null}
+
+          {botSections.categories.map((section, index) => {
+            const isFirstBotSection = !hasHelpingOut && index === 0;
+            const sectionTitle =
+              section.name ??
+              (hasHelpingOut || namedCategories.length > 0 ? gt("Permanent bots") : gt("Bots"));
+            const isRenaming = section.id !== null && renamingCategoryId === section.id;
+
+            return (
+              <section key={section.id ?? "__uncategorized__"} aria-label={sectionTitle}>
+                <div className="group/cat sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-5 pt-5 pb-1 text-xs leading-4 text-muted-foreground">
+                  {isRenaming ? (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void submitRenameCategory(section);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-1"
+                    >
+                      <input
+                        ref={focusOnMount}
+                        type="text"
+                        maxLength={64}
+                        value={renamingCategoryValue}
+                        onChange={(event) => setRenamingCategoryValue(event.target.value)}
+                        onBlur={() => void submitRenameCategory(section)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            setRenamingCategoryId(null);
+                          }
+                        }}
+                        aria-label={gt("Rename category")}
+                        className="h-6 min-w-0 flex-1 rounded border border-input bg-background px-2 text-xs text-foreground outline-none"
+                      />
+                    </form>
+                  ) : section.id !== null && section.revision !== null ? (
+                    <button
+                      type="button"
+                      aria-expanded={!section.collapsed}
+                      onClick={() =>
+                        void handleToggleCategory(
+                          section.id!,
+                          section.revision!,
+                          !section.collapsed,
+                        )
+                      }
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded py-0.5 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    >
+                      <span className="truncate">{sectionTitle}</span>
+                      {section.collapsed ? (
+                        <span className="tabular-nums text-muted-foreground">
+                          {section.bots.length}
+                        </span>
+                      ) : null}
+                    </button>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate py-0.5">{sectionTitle}</span>
+                  )}
+
+                  {section.id !== null && canMutateCategory && !isRenaming ? (
+                    <span className={catHoverRevealClass}>
+                      <Menu>
+                        <IconBtnTooltip label={gt("Category options")}>
+                          <MenuTrigger
+                            render={
+                              <Button
+                                size="icon-xs"
+                                variant="ghost-muted"
+                                aria-label={gt("Options for {category}", {
+                                  category: sectionTitle,
+                                })}
+                              />
+                            }
+                          >
+                            <EllipsisIcon strokeWidth={1.5} />
+                          </MenuTrigger>
+                        </IconBtnTooltip>
+                        <MenuPopup align="end">
+                          <MenuItem
+                            onClick={() => {
+                              setRenamingCategoryId(section.id);
+                              setRenamingCategoryValue(section.name ?? "");
+                            }}
+                          >
+                            {gt("Rename")}
+                          </MenuItem>
+                          {section.bots.length === 0 ? (
+                            <>
+                              <MenuSeparator />
+                              <MenuItem
+                                variant="destructive"
+                                onClick={() => void handleDeleteCategory(section)}
+                              >
+                                {gt("Delete category")}
+                              </MenuItem>
+                            </>
+                          ) : null}
+                        </MenuPopup>
+                      </Menu>
+                    </span>
+                  ) : null}
+
+                  {isFirstBotSection ? renderBotActionsControl() : null}
+
+                  {section.collapsed && !isRenaming ? (
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      strokeWidth={1.5}
+                      className="ms-1 size-3.5 shrink-0 text-muted-foreground"
+                    />
+                  ) : null}
+                </div>
+
+                {isFirstBotSection ? renderSearchAndCategoryCreateBanner() : null}
+
+                {!section.collapsed ? (
+                  <div className="flex flex-col">{section.bots.map(renderBotRow)}</div>
+                ) : null}
+              </section>
+            );
+          })}
+
+          {botSections.searchEmpty ? (
+            <div data-silan-search-empty="" className="flex flex-col items-start gap-2.5 px-3 py-4">
+              <SilanEmptyIllustration id="search-empty" maxWidthPx={156} />
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {gt('Nothing matched "{query}".', { query: searchQuery.trim() })}
+              </p>
+              <span className="text-xs">
+                <InlineButton onClick={() => setSearchQuery("")}>{gt("Clear search")}</InlineButton>
+              </span>
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}

@@ -279,8 +279,13 @@ export interface SilanResolvedAvatarRing {
 export function resolveSilanAvatarRing(
   state: SilanAvatarRingState,
   size: SilanAvatarSize = "sm",
+  diameterPx?: number,
 ): SilanResolvedAvatarRing {
   const geom = avatarManifest.ringGeometry[size];
+  const diameter = diameterPx !== undefined && diameterPx > 0 ? diameterPx : geom.diameter;
+  const scale = diameter / geom.diameter;
+  const strokeWidth = Number((geom.strokeWidth * scale).toFixed(3));
+  const gap = geom.gap * scale;
   const { ringsLight, ringsDark, paper } = avatarManifest.palette;
 
   const mainLightByState: Record<SilanAvatarRingState, string> = {
@@ -312,11 +317,11 @@ export function resolveSilanAvatarRing(
         : "transparent";
 
   return {
-    diameter: geom.diameter,
-    strokeWidth: geom.strokeWidth,
-    ringRadius: geom.diameter / 2 + geom.gap + geom.strokeWidth / 2,
-    hairlineRadius: (geom.diameter - 1) / 2,
-    offsetPx: Number((geom.diameter * geom.offsetRatio).toFixed(3)),
+    diameter,
+    strokeWidth,
+    ringRadius: Number((diameter / 2 + gap + strokeWidth / 2).toFixed(3)),
+    hairlineRadius: (diameter - 1) / 2,
+    offsetPx: Number((diameter * geom.offsetRatio).toFixed(3)),
     orbitSeconds: avatarManifest.ringGeometry.orbitSeconds,
     hasActiveRing: state !== "idle",
     hasOffsetRing: state === "work" || state === "err",

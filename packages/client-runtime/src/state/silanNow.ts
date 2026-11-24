@@ -129,6 +129,7 @@ export interface SilanNowWaitItem {
   readonly recordedAtMs: number;
   readonly title: string;
   readonly actorName: string | null;
+  readonly botId?: SilanBotId | null;
   readonly avatar: SilanCompanionAvatarInput | null;
   readonly fact: SilanNowWaitFact;
   readonly primaryAction: SilanNowDecisionAction | null;
@@ -147,6 +148,7 @@ export interface SilanNowErrorItem {
   readonly key: string;
   readonly recordedAtMs: number;
   readonly actorName: string | null;
+  readonly botId?: SilanBotId | null;
   readonly taskTitle: string;
   readonly avatar: SilanCompanionAvatarInput | null;
   readonly fact: SilanNowErrorFact;
@@ -170,6 +172,7 @@ export interface SilanNowWorkItem {
   readonly key: string;
   readonly startedAtMs: number;
   readonly actorName: string | null;
+  readonly botId?: SilanBotId | null;
   readonly taskTitle: string;
   readonly avatar: SilanCompanionAvatarInput;
   readonly fact: SilanNowWorkFact;
@@ -364,6 +367,7 @@ export function resolveSilanNowState(input: {
       recordedAtMs: parseMs(decision.createdAt),
       title: decision.prompt,
       actorName: bot?.name ?? null,
+      botId: decision.botId,
       avatar: {
         seed: bot?.avatar.seed,
         title: bot?.name ?? decision.prompt,
@@ -400,6 +404,7 @@ export function resolveSilanNowState(input: {
       recordedAtMs: parseMs(bot.updatedAt),
       title: `${bot.name} · ${bot.summary}`,
       actorName: bot.name,
+      botId: bot.id,
       avatar: {
         seed: bot.avatar.seed,
         title: bot.name,
@@ -606,6 +611,7 @@ export function resolveSilanNowState(input: {
           work.delegation?.startedAt ?? work.delegation?.requestedAt ?? work.approval?.at,
         ),
         actorName,
+        botId: bot?.id ?? null,
         taskTitle: work.title,
         avatar,
         fact: resolveWorkProgressFact(work, progress),
@@ -648,6 +654,7 @@ export function resolveSilanNowState(input: {
             work.delegation?.requestedAt,
         ),
         actorName,
+        botId: bot?.id ?? null,
         taskTitle: work.title,
         avatar,
         fact,
@@ -762,6 +769,7 @@ export function resolveSilanNowState(input: {
         recordedAtMs: parseMs(thread.pendingUserInputAt ?? thread.latestUserMessageAt),
         title,
         actorName: bot?.name ?? null,
+        botId: bot?.id ?? null,
         avatar,
         fact: { kind: "threadPending", pendingKind },
         primaryAction: null,
@@ -776,6 +784,7 @@ export function resolveSilanNowState(input: {
         key: `thread:${thread.id}`,
         startedAtMs: parseMs(thread.latestRun?.startedAt ?? thread.latestUserMessageAt),
         actorName: bot?.name ?? null,
+        botId: bot?.id ?? null,
         taskTitle: title,
         avatar,
         fact: { kind: "active" },
@@ -789,6 +798,7 @@ export function resolveSilanNowState(input: {
         key: `thread:${thread.id}`,
         recordedAtMs: parseMs(thread.latestRun?.completedAt ?? thread.latestUserMessageAt),
         actorName: bot?.name ?? null,
+        botId: bot?.id ?? null,
         taskTitle: title,
         avatar,
         fact: { kind: "executionFailed" },
@@ -838,4 +848,17 @@ export function resolveSilanNowState(input: {
   }
 
   return { kind: "idle" };
+}
+
+export function resolveSilanNowFeaturedBotId(nowState: SilanNowState): SilanBotId | null {
+  switch (nowState.kind) {
+    case "wait":
+      return nowState.items[0]?.botId ?? null;
+    case "err":
+      return nowState.items[0]?.botId ?? null;
+    case "work":
+      return nowState.items[0]?.botId ?? null;
+    default:
+      return null;
+  }
 }

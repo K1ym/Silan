@@ -47,7 +47,7 @@ export type SilanHeaderSentence =
       readonly selfApprovedTodayCount: number;
     }
   | { readonly kind: "done"; readonly count: number }
-  | { readonly kind: "idle"; readonly morning: boolean };
+  | { readonly kind: "idle"; readonly morning: boolean; readonly noBots?: boolean };
 
 export interface SilanHeaderState {
   readonly kind: SilanHeaderFlowerKind;
@@ -67,6 +67,7 @@ export interface SilanHeaderFacts {
   readonly workingCount: number;
   readonly selfApprovedTodayCount: number;
   readonly completedTodayCount: number;
+  readonly noBots?: boolean;
 }
 
 const CHINESE_SMALL_COUNTS = [
@@ -225,6 +226,7 @@ export function resolveSilanHeaderState(facts: SilanHeaderFacts): SilanHeaderSta
   }
 
   const morning = period === "morning";
+  const noBots = facts.noBots === true;
   return {
     kind: "idle",
     period,
@@ -233,8 +235,8 @@ export function resolveSilanHeaderState(facts: SilanHeaderFacts): SilanHeaderSta
       count: 0,
       layers: [{ tone: "idleGrey", strokeWidth: 1, opacity: 1 }],
     },
-    sentence: { kind: "idle", morning },
-    signature: `${period}:idle:${morning ? "morning" : "day"}`,
+    sentence: noBots ? { kind: "idle", morning, noBots: true } : { kind: "idle", morning },
+    signature: `${period}:idle:${morning ? "morning" : "day"}${noBots ? ":nobots" : ""}`,
   };
 }
 
@@ -361,9 +363,12 @@ export function summarizeSilanEnvironmentFacts(input: {
     if (decision.workId !== null) decisionWorkIds.add(decision.workId);
   }
 
+  let hasLiveBots = false;
   for (const bot of input.bots ?? []) {
     if (bot.lifecycle === "proposed") {
       waitingCount += 1;
+    } else if (bot.lifecycle === "active" || bot.lifecycle === "paused") {
+      hasLiveBots = true;
     }
   }
 
@@ -448,5 +453,6 @@ export function summarizeSilanEnvironmentFacts(input: {
     workingCount,
     selfApprovedTodayCount,
     completedTodayCount,
+    ...(input.bots !== undefined && !hasLiveBots ? { noBots: true } : {}),
   };
 }

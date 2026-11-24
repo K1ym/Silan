@@ -1,4 +1,6 @@
 @import "../../../../assets/silan/color/tokens.css";
+@import "../../../../assets/silan/fonts/silan-fonts.css";
+@import "../../../../assets/silan/empty/silan-empty.css";
 
 /* Silan part tokens. Values derive from the active theme so built-in and
    custom themes stay coherent; the silan-white scopes below carry the
@@ -298,6 +300,11 @@ html[data-theme-id="silan-white"] {
 
 /* Sidebar letterhead: 3px cobalt bar when viewing Silan, 150ms fade on state shifts,
    and 3s/petal rotation on the generative quarter-flower while working. */
+[data-silan-wordmark] {
+  font-family: var(--font-silan-display);
+  font-weight: 400;
+}
+
 [data-silan-header][data-selected]::before {
   content: "";
   position: absolute;
@@ -308,6 +315,87 @@ html[data-theme-id="silan-white"] {
   border-start-end-radius: 2px;
   border-end-end-radius: 2px;
   background: var(--primary);
+}
+
+/* Selected Bot / Group row in the sidebar: 3px cobalt bar on the panel edge, no fill. */
+[data-silan-row][data-selected]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -8px;
+  top: 50%;
+  width: 3px;
+  height: 20px;
+  margin-top: -10px;
+  border-start-end-radius: 2px;
+  border-end-end-radius: 2px;
+  background: var(--primary);
+}
+
+/* Project 28x28 monogram tile & user 18x18 child badge share the 5-state ring vocabulary. */
+[data-silan-project-tile],
+[data-silan-me-badge] {
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+[data-silan-project-tile="think"],
+[data-silan-me-badge="think"] {
+  box-shadow: inset 0 0 0 1.25px var(--silan-header-cobalt);
+  color: var(--foreground);
+}
+
+[data-silan-project-tile="work"] {
+  box-shadow:
+    inset 0 0 0 1.25px var(--silan-header-cobalt),
+    2px 2px 0 var(--silan-header-ochre);
+  color: var(--foreground);
+}
+
+[data-silan-me-badge="work"] {
+  box-shadow:
+    inset 0 0 0 1px var(--silan-header-cobalt),
+    1.5px 1.5px 0 var(--silan-header-ochre);
+  color: var(--foreground);
+}
+
+[data-silan-project-tile="wait"] {
+  box-shadow: 0 0 0 2px var(--silan-header-ochre);
+  color: var(--foreground);
+}
+
+[data-silan-me-badge="wait"] {
+  box-shadow: 0 0 0 1.5px var(--silan-header-ochre);
+  color: var(--foreground);
+}
+
+[data-silan-project-tile="err"] {
+  box-shadow:
+    inset 0 0 0 1.25px var(--silan-header-error-grey),
+    2px 2px 0 var(--silan-header-brick);
+  color: var(--foreground);
+}
+
+[data-silan-me-badge="err"] {
+  box-shadow:
+    inset 0 0 0 1px var(--silan-header-error-grey),
+    1.5px 1.5px 0 var(--silan-header-brick);
+  color: var(--foreground);
+}
+
+/* Cutout ring for stacked group lead avatars and project lead mini badges. */
+[data-silan-cutout] {
+  box-shadow: 0 0 0 2px var(--color-silan-mist);
+}
+
+[data-silan-row]:hover [data-silan-cutout] {
+  box-shadow: 0 0 0 2px var(--color-silan-row);
+}
+
+/* Simplified Silan mark ("S", no flower) used exclusively inside group avatars. */
+[data-silan-group-s] {
+  background: var(--silan-cobalt);
+  color: var(--silan-white);
+  font-family: var(--font-silan-display);
 }
 
 @keyframes silan-header-fade {

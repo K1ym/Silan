@@ -1,4 +1,7 @@
-import type { SilanCompanionAvatarInput } from "@t3tools/client-runtime/state/silan";
+import type {
+  SilanCompanionAvatarInput,
+  SilanGroupAvatarSlot,
+} from "@t3tools/client-runtime/state/silan";
 import type { CSSProperties } from "react";
 
 import { cn } from "../lib/utils";
@@ -54,6 +57,7 @@ export function SilanCompanionAvatar({
   avatar,
   seed,
   size = "sm",
+  diameterPx,
   state = "idle",
   surface = "default",
   className,
@@ -61,12 +65,13 @@ export function SilanCompanionAvatar({
   readonly avatar?: SilanCompanionAvatarInput | undefined;
   readonly seed?: string | null | undefined;
   readonly size?: SilanAvatarSize;
+  readonly diameterPx?: number;
   readonly state?: SilanAvatarRingState;
   readonly surface?: "default" | "cobalt";
   readonly className?: string;
 }) {
   const portrait = resolveSilanAvatarPortrait(avatar ?? { seed }, size);
-  const ring = resolveSilanAvatarRing(state, size);
+  const ring = resolveSilanAvatarRing(state, size, diameterPx);
   const center = ring.diameter / 2;
 
   const wrapperStyle: CSSProperties = {
@@ -162,6 +167,70 @@ export function SilanCompanionAvatar({
           />
         )}
       </svg>
+    </span>
+  );
+}
+
+function GroupSlotBadge({
+  slot,
+  state = "idle",
+  cutout = false,
+  className,
+}: {
+  readonly slot: SilanGroupAvatarSlot;
+  readonly state?: SilanAvatarRingState;
+  readonly cutout?: boolean;
+  readonly className?: string;
+}) {
+  if (slot.kind === "silan") {
+    return (
+      <span
+        data-silan-group-s=""
+        data-silan-cutout={cutout ? "" : undefined}
+        className={cn(
+          "inline-grid size-4.5 place-items-center rounded-full text-3xs leading-none font-medium select-none",
+          className,
+        )}
+      >
+        {"S"}
+      </span>
+    );
+  }
+  return (
+    <span
+      data-silan-cutout={cutout ? "" : undefined}
+      className={cn("inline-flex rounded-full", className)}
+    >
+      <SilanCompanionAvatar avatar={slot.avatar} diameterPx={18} state={state} />
+    </span>
+  );
+}
+
+/** Stacked 28x28 dual-avatar for Bot groups; the group lead sits in front. */
+export function SilanGroupAvatar({
+  front,
+  back,
+  state = "idle",
+  className,
+}: {
+  readonly front: SilanGroupAvatarSlot;
+  readonly back: SilanGroupAvatarSlot;
+  readonly state?: SilanAvatarRingState;
+  readonly className?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      data-silan-group-avatar={state}
+      className={cn("relative inline-block size-7 shrink-0 select-none", className)}
+    >
+      <GroupSlotBadge slot={back} className="absolute top-0 left-0" />
+      <GroupSlotBadge
+        slot={front}
+        state={state}
+        cutout
+        className="absolute right-0 bottom-0 z-10"
+      />
     </span>
   );
 }

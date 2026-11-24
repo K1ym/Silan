@@ -145,6 +145,12 @@ vi.mock(import("./silanShellState"), () => {
             ? { status: "offline" as const, environmentId: mockState.environmentId }
             : { status: "loading" as const, environmentId: mockState.environmentId },
       threads: [],
+      offline: mockState.status === "offline",
+      projects: [],
+      envThreads: [],
+      works: [],
+      botRoster: null,
+      botRosterLoading: false,
       delegatedUnderParentKeys: new Set<string>(),
       waitingCount: mockState.waitingCount,
       headerState: resolveSilanHeaderState(mockState.facts),

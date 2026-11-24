@@ -244,6 +244,15 @@ export function SilanSidebarHeader() {
           },
         );
       case "idle":
+        if (sentence.noBots) {
+          return sentence.morning
+            ? gt("Morning. Just me right now, tell me anytime and I'll bring help if needed.", {
+                $context: "silan header idle morning no bots sentence",
+              })
+            : gt("Just me right now, tell me anytime and I'll bring help if needed.", {
+                $context: "silan header idle no bots sentence",
+              });
+        }
         return sentence.morning
           ? gt("Morning. Nothing on my plate, tell me anytime.", {
               $context: "silan header idle morning sentence",
@@ -331,7 +340,10 @@ export function SilanSidebarHeader() {
       </svg>
 
       <div className="relative z-10 flex min-w-0 items-baseline gap-2 pr-10">
-        <span className="text-3xl leading-8 font-normal tracking-tight text-foreground">
+        <span
+          data-silan-wordmark=""
+          className="text-3xl leading-8 font-normal tracking-tight text-foreground"
+        >
           {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
           {"Silan"}
         </span>

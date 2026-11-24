@@ -733,3 +733,4 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
 
 export * from "./silanHeader.ts";
 export * from "./silanNow.ts";
+export * from "./silanSidebar.ts";

@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { SilanHeaderFlowerKind } from "@t3tools/client-runtime/state/silan";
-import { Link, useLocation } from "@tanstack/react-router";
+import {
+  resolveSilanSidebarBots,
+  type SilanHeaderFlowerKind,
+} from "@t3tools/client-runtime/state/silan";
+import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { MessageCircleIcon, NotebookPenIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
 import { useState, type ReactElement } from "react";
@@ -24,8 +27,14 @@ import { isElectron } from "../../env";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { SilanCompanionAvatar } from "../silanAvatars";
+import {
+  navigateToSilanCompanion,
+  parseActiveSilanCompanionRoute,
+} from "./silanCompanionNavigation";
 import { SilanNow } from "./SilanNow";
 import { SilanSidebarHeader } from "./SilanSidebarHeader";
+import { SilanSidebarList } from "./SilanSidebarList";
 import { rememberSilanRouteSelection, useSilanShellEnvironmentState } from "./silanShellState";
 
 const SILAN_SIDEBAR_WIDTH = 264;
@@ -59,6 +68,7 @@ function isSettingsPath(pathname: string) {
 /** The icon rail: Silan and Notes on top; collapsing the panel and Settings at the bottom. */
 function SilanRail() {
   const gt = useGT();
+  const router = useRouter();
   const pathname = useLocation({ select: (location) => location.pathname });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { state, isMobile, toggleSidebar, setOpenMobile } = useSidebar();
@@ -67,12 +77,30 @@ function SilanRail() {
     explicitEnvironmentId,
     environmentId,
     activeConversationId,
+    offline,
+    projects,
+    botRoster,
     waitingCount,
     headerState,
   } = useSilanShellEnvironmentState();
   const collapsed = !isMobile && state === "collapsed";
   const [nowPopoverOpen, setNowPopoverOpen] = useState(false);
   const effectiveNowPopoverOpen = collapsed && nowPopoverOpen;
+  const railBusyBots = collapsed
+    ? resolveSilanSidebarBots({
+        offline: Boolean(offline),
+        ...(botRoster
+          ? {
+              bots: botRoster.bots,
+              categories: botRoster.categories,
+              groups: botRoster.groups,
+              pendingDecisions: botRoster.pendingDecisions,
+            }
+          : {}),
+        ...(projects ? { projects } : {}),
+      }).railBusyBots
+    : [];
+  const activeCompanion = parseActiveSilanCompanionRoute(pathname);
   const toggleShortcut = shortcutLabelForCommand(keybindings, "sidebar.toggle");
   const toggleLabel = toggleShortcut
     ? gt("Toggle main sidebar ({shortcut})", { shortcut: toggleShortcut })
@@ -157,6 +185,39 @@ function SilanRail() {
           <NotebookPenIcon strokeWidth={1.5} />
         </Link>
       </RailTooltip>
+      {railBusyBots.length > 0 ? (
+        <>
+          <span aria-hidden className="h-3.5 shrink-0" />
+          {railBusyBots.map((bot) => {
+            const isSelected = activeCompanion?.kind === "bot" && activeCompanion.botId === bot.id;
+            const label =
+              bot.subtitle?.kind === "activity"
+                ? `${bot.name} · ${bot.subtitle.headline}`
+                : bot.name;
+            return (
+              <RailTooltip key={bot.id} label={label}>
+                <button
+                  type="button"
+                  data-silan-rail-bot={bot.id}
+                  aria-label={label}
+                  aria-current={current(isSelected)}
+                  className="relative grid h-9 w-10 shrink-0 cursor-pointer place-items-center rounded-lg outline-hidden hover:bg-silan-rail-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-rail-on"
+                  onClick={() => {
+                    handleRailNavigate();
+                    navigateToSilanCompanion(
+                      router,
+                      { kind: "bot", botId: bot.id },
+                      explicitEnvironmentId,
+                    );
+                  }}
+                >
+                  <SilanCompanionAvatar avatar={bot.avatar} diameterPx={26} state={bot.ringState} />
+                </button>
+              </RailTooltip>
+            );
+          })}
+        </>
+      ) : null}
       <span aria-hidden className="flex-1" />
       <RailTooltip label={toggleLabel}>
         <button
@@ -196,7 +257,9 @@ function SilanSidebarPanel() {
         <div className="mt-2.5 shrink-0 px-2">
           <SilanNow />
         </div>
-        <div className="min-h-0 flex-1" />
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-3">
+          <SilanSidebarList />
+        </div>
         <div className="flex shrink-0 flex-col gap-2 px-2 pb-2">
           <SidebarProviderUpdatePill />
           <SidebarUpdateArchitectureWarning />

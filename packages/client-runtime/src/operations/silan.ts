@@ -399,6 +399,28 @@ export function createSilanOperations<R, E>(
     onSuccess: refreshBotRoster,
   });
 
+  const mutateBotCategory = createEnvironmentRpcCommand(runtime, {
+    label: "silan-mutate-bot-category",
+    tag: WS_METHODS.silanMutateBotCategory,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateBotCategory, input),
+    onSuccess: refreshBotRoster,
+  });
+
+  const mutateBotGroup = createEnvironmentRpcCommand(runtime, {
+    label: "silan-mutate-bot-group",
+    tag: WS_METHODS.silanMutateBotGroup,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateBotGroup, input),
+    onSuccess: refreshBotRoster,
+  });
+
+  const setProjectGovernance = createEnvironmentRpcCommand(runtime, {
+    label: "silan-set-project-governance",
+    tag: WS_METHODS.silanSetProjectGovernance,
+    execute: (input, _registry, id) =>
+      requestSilan(id, WS_METHODS.silanSetProjectGovernance, input),
+    onSuccess: refreshBotRoster,
+  });
+
   const stopBot = createEnvironmentRpcCommand(runtime, {
     label: "silan-stop-bot",
     tag: WS_METHODS.silanStopBot,
@@ -916,6 +938,9 @@ export function createSilanOperations<R, E>(
     botsCapability: workCapability,
     botRosterAtom,
     mutateBot,
+    mutateBotCategory,
+    mutateBotGroup,
+    setProjectGovernance,
     stopBot,
     decideBotRequest,
     mattersCapability,
