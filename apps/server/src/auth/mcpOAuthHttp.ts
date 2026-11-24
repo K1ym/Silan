@@ -80,23 +80,27 @@ export const layer = HttpApiBuilder.group(
     const hostedAppUrl = yield* agentApprovalAppUrlConfig.pipe(
       Effect.orElseSucceed(() => DEFAULT_HOSTED_APP_URL),
     );
-    // T3 Connect serves this host, so the owner can approve on the hosted app by signing in there.
+    // When a hosted web app is configured for tunnel access, owners can approve there.
     const hostedApprovalUrl = (issuer: string, search: string) =>
-      cloudLink.linkState().pipe(
-        Effect.flatMap((state) =>
-          state.linked && !state.linkRevoked && state.tunnelHostname === new URL(issuer).hostname
-            ? serverEnvironment.getEnvironmentId.pipe(
-                Effect.map((environmentId) => {
-                  const url = new URL(HOSTED_APPROVAL_PATH, hostedAppUrl);
-                  url.search = search;
-                  url.searchParams.set("environment", environmentId);
-                  return Option.some(url.toString());
-                }),
-              )
-            : Effect.succeedNone,
-        ),
-        Effect.orElseSucceed(Option.none),
-      );
+      !hostedAppUrl
+        ? Effect.succeedNone
+        : cloudLink.linkState().pipe(
+            Effect.flatMap((state) =>
+              state.linked &&
+              !state.linkRevoked &&
+              state.tunnelHostname === new URL(issuer).hostname
+                ? serverEnvironment.getEnvironmentId.pipe(
+                    Effect.map((environmentId) => {
+                      const url = new URL(HOSTED_APPROVAL_PATH, hostedAppUrl);
+                      url.search = search;
+                      url.searchParams.set("environment", environmentId);
+                      return Option.some(url.toString());
+                    }),
+                  )
+                : Effect.succeedNone,
+            ),
+            Effect.orElseSucceed(Option.none),
+          );
     const protectedResource = () =>
       requestUrls.pipe(Effect.map(McpOAuth.protectedResourceMetadata));
 

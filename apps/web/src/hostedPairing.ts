@@ -73,7 +73,11 @@ export function buildHostedPairingUrl(input: {
   readonly token: string;
   readonly label?: string | null;
 }): string {
-  const url = new URL("/pair", configuredHostedAppUrl());
+  const hostedAppUrl = configuredHostedAppUrl();
+  if (!hostedAppUrl) {
+    return "";
+  }
+  const url = new URL("/pair", hostedAppUrl);
   url.searchParams.set("host", input.host);
 
   const label = input.label?.trim();
@@ -87,7 +91,11 @@ export function buildHostedPairingUrl(input: {
 export function buildHostedChannelSelectionUrl(input: {
   readonly channel: HostedAppChannel;
 }): string {
-  const url = new URL("/__t3code/channel", configuredHostedAppUrl());
+  const hostedAppUrl = configuredHostedAppUrl();
+  if (!hostedAppUrl) {
+    return "";
+  }
+  const url = new URL("/__t3code/channel", hostedAppUrl);
   url.searchParams.set("channel", input.channel);
   return url.toString();
 }

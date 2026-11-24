@@ -287,7 +287,12 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
       bases.push(worktreeHome);
       inLinkedWorktree = true;
     } else {
-      const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
+      const silanHome = Option.filter(
+        yield* Config.String("SILAN_HOME").pipe(Config.option),
+        (value) => value.trim().length > 0,
+      );
+      const t3Home = yield* Config.String("T3CODE_HOME").pipe(Config.option);
+      const envHome = Option.orElse(silanHome, () => t3Home);
       bases.push(yield* resolveBaseDir(Option.getOrUndefined(envHome)));
     }
   }

@@ -611,11 +611,8 @@ export const layerMcpClientAuthenticator = Layer.effect(
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const environmentId = yield* environment.getEnvironmentId;
     const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("Outside MCP clients get app.t3.codes thread links", { cause }).pipe(
-          Effect.as(DEFAULT_HOSTED_APP_URL),
-        ),
-      ),
+      Effect.option,
+      Effect.map((url) => Option.getOrUndefined(url) || DEFAULT_HOSTED_APP_URL || undefined),
     );
     const silanStore = yield* Effect.serviceOption(SilanStore);
     const authenticateSilanOwner = Effect.fn("McpHttpServer.authenticateSilanOwner")(function* (
@@ -660,7 +657,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
                     label: client.label,
                     access: client.access,
                     linked: client.peerLink,
-                    ...(client.peerLink ? {} : { hostedAppUrl }),
+                    ...(client.peerLink || !hostedAppUrl ? {} : { hostedAppUrl }),
                   },
                   capabilities: new Set<McpInvocationContext.McpCapability>([
                     "orchestration",

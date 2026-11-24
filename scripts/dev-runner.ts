@@ -68,7 +68,7 @@ function sharedBackendTargetHost(host: string | undefined): string {
 }
 
 export const DEFAULT_T3_HOME = Effect.map(Effect.service(Path.Path), (path) =>
-  path.join(NodeOS.homedir(), ".t3"),
+  path.join(NodeOS.homedir(), ".silan"),
 );
 
 const MODE_ARGS = {
@@ -330,12 +330,17 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   };
 
   const path = yield* Path.Path;
-  // The server stores an explicit home's state in userdata, which for ~/.t3 is the live
-  // install. Left implicit, dev state goes to ~/.t3/dev.
-  const isLiveHome = resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, ".t3");
+  const homeDir = yield* HostProcess.HomeDirectory;
+  // The server stores an explicit home's state in userdata, which for ~/.silan or ~/.t3 is the
+  // live install. Left implicit, dev state goes to ~/.silan/dev.
+  const isLiveHome =
+    resolvedBaseDir === path.join(homeDir, ".silan") ||
+    resolvedBaseDir === path.join(homeDir, ".t3");
   if (configuredBaseDir !== undefined && !isLiveHome) {
+    output.SILAN_HOME = resolvedBaseDir;
     output.T3CODE_HOME = resolvedBaseDir;
   } else {
+    delete output.SILAN_HOME;
     delete output.T3CODE_HOME;
   }
 
@@ -346,7 +351,10 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
 
   // Each worktree has its own state, so a dev server would count as a new
   // install of the developer's real accounts. Set it explicitly to opt in.
-  output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
+  const telemetryEnabled =
+    baseEnv.SILAN_TELEMETRY_ENABLED ?? baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
+  output.SILAN_TELEMETRY_ENABLED = telemetryEnabled;
+  output.T3CODE_TELEMETRY_ENABLED = telemetryEnabled;
 
   if (!isDesktopMode) {
     output.T3CODE_PORT = String(serverPort);
@@ -784,6 +792,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   const resolvedT3Home =
     (input.t3Home?.trim() || undefined) ??
     worktreeHome ??
+    (hostEnvironment.SILAN_HOME?.trim() || undefined) ??
     (hostEnvironment.T3CODE_HOME?.trim() || undefined);
   const env = yield* createDevRunnerEnv({
     mode: input.mode,
@@ -803,7 +812,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     serverOffset !== offset || webOffset !== offset
       ? ` selectedOffset(server=${serverOffset},web=${webOffset})`
       : "";
-  const baseDir = env.T3CODE_HOME ?? (yield* DEFAULT_T3_HOME);
+  const baseDir = env.SILAN_HOME ?? env.T3CODE_HOME ?? (yield* DEFAULT_T3_HOME);
 
   yield* Effect.logInfo(
     `[dev-runner] mode=${input.mode} source=${source}${selectionSuffix} serverPort=${String(env.T3CODE_PORT)} webPort=${String(env.PORT)} baseDir=${baseDir}`,

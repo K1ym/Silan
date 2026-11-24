@@ -60,16 +60,23 @@ describe("DesktopEnvironment", () => {
     }),
   );
 
-  it.effect("keeps implicit development state separate from production state", () =>
-    Effect.gen(function* () {
-      const development = yield* makeEnvironment(
-        {},
-        { VITE_DEV_SERVER_URL: "http://localhost:5173" },
-      );
-      const production = yield* makeEnvironment();
+  it.effect(
+    "keeps implicit development state separate from production state and ignores T3CODE_HOME",
+    () =>
+      Effect.gen(function* () {
+        const development = yield* makeEnvironment(
+          {},
+          { VITE_DEV_SERVER_URL: "http://localhost:5173", T3CODE_HOME: "/Users/alice/.t3-ignored" },
+        );
+        const production = yield* makeEnvironment({}, { T3CODE_HOME: "/Users/alice/.t3-ignored" });
+        const customSilanHome = yield* makeEnvironment(
+          {},
+          { SILAN_HOME: "/Users/alice/.silan-custom", T3CODE_HOME: "/Users/alice/.t3-ignored" },
+        );
 
-      assert.equal(development.stateDir, "/Users/alice/.t3/dev");
-      assert.equal(production.stateDir, "/Users/alice/.t3/userdata");
-    }),
+        assert.equal(development.stateDir, "/Users/alice/.silan/dev");
+        assert.equal(production.stateDir, "/Users/alice/.silan/userdata");
+        assert.equal(customSilanHome.stateDir, "/Users/alice/.silan-custom/userdata");
+      }),
   );
 });

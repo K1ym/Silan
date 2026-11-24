@@ -162,7 +162,12 @@ const traceSummaryCommand = Command.make("summary", {
   Command.withHandler(
     Effect.fn("cli.trace.summary")(function* (flags) {
       const fs = yield* FileSystem.FileSystem;
-      const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
+      const silanHome = Option.filter(
+        yield* Config.String("SILAN_HOME").pipe(Config.option),
+        (value) => value.trim().length > 0,
+      );
+      const t3Home = yield* Config.String("T3CODE_HOME").pipe(Config.option);
+      const envHome = Option.orElse(silanHome, () => t3Home);
       const baseDir = yield* resolveBaseDir(
         Option.getOrUndefined(Option.orElse(flags.baseDir, () => envHome)),
       );

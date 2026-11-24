@@ -638,6 +638,10 @@
     "./paletteSearchCopy": {
       "types": "./src/paletteSearchCopy.ts",
       "import": "./src/paletteSearchCopy.ts"
+    },
+    "./silanBrand": {
+      "types": "./src/silanBrand.ts",
+      "import": "./src/silanBrand.ts"
     }
   },
   "scripts": {
