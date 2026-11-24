@@ -3,7 +3,7 @@ import type { SilanHeaderFlowerKind } from "@t3tools/client-runtime/state/silan"
 import { Link, useLocation } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { MessageCircleIcon, NotebookPenIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 
 import type { AppSidebarShell } from "../../components/AppSidebarLayout";
 import silanDoneIcon from "../../../../../assets/silan/status/silan-done.svg?url";
@@ -17,12 +17,14 @@ import {
   SidebarUpdatePill,
 } from "../../components/sidebar/SidebarUpdatePill";
 import { isSilanEntryPath } from "../../components/silan/SilanConversation.logic";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
 import { SidebarMenu, useSidebar } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isElectron } from "../../env";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { SilanNow } from "./SilanNow";
 import { SilanSidebarHeader } from "./SilanSidebarHeader";
 import { rememberSilanRouteSelection, useSilanShellEnvironmentState } from "./silanShellState";
 
@@ -60,9 +62,17 @@ function SilanRail() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { state, isMobile, toggleSidebar, setOpenMobile } = useSidebar();
-  const { onSilanRoute, explicitEnvironmentId, environmentId, activeConversationId, headerState } =
-    useSilanShellEnvironmentState();
+  const {
+    onSilanRoute,
+    explicitEnvironmentId,
+    environmentId,
+    activeConversationId,
+    waitingCount,
+    headerState,
+  } = useSilanShellEnvironmentState();
   const collapsed = !isMobile && state === "collapsed";
+  const [nowPopoverOpen, setNowPopoverOpen] = useState(false);
+  const effectiveNowPopoverOpen = collapsed && nowPopoverOpen;
   const toggleShortcut = shortcutLabelForCommand(keybindings, "sidebar.toggle");
   const toggleLabel = toggleShortcut
     ? gt("Toggle main sidebar ({shortcut})", { shortcut: toggleShortcut })
@@ -90,25 +100,51 @@ function SilanRail() {
         isElectron && isMacPlatform(navigator.platform) && "pt-(--workspace-topbar-height)",
       )}
     >
-      <RailTooltip label={silanLabel}>
-        <Link
-          to="/"
-          aria-label={silanLabel}
-          aria-current={current(isSilanEntryPath(pathname))}
-          className={railItemClass}
-          onClick={handleRailNavigate}
-        >
-          {collapsed ? (
-            <img
-              alt=""
-              src={COLLAPSED_STATUS_ICON[headerState.kind]}
-              className="size-[26px] rounded-md"
-            />
-          ) : (
+      {collapsed ? (
+        <Popover open={effectiveNowPopoverOpen} onOpenChange={setNowPopoverOpen}>
+          <RailTooltip label={silanLabel}>
+            <PopoverTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={silanLabel}
+                  aria-current={current(isSilanEntryPath(pathname))}
+                  className={railItemClass}
+                />
+              }
+            >
+              <img
+                alt=""
+                src={COLLAPSED_STATUS_ICON[headerState.kind]}
+                className="size-[26px] rounded-md"
+              />
+              {waitingCount > 0 ? (
+                <span
+                  data-silan-rail-badge=""
+                  className="pointer-events-none absolute top-0 right-0 tabular-nums"
+                >
+                  {waitingCount}
+                </span>
+              ) : null}
+            </PopoverTrigger>
+          </RailTooltip>
+          <PopoverPopup side="right" align="start" sideOffset={8} padding="none" width="sm">
+            <SilanNow surface="popover" onAfterNavigate={() => setNowPopoverOpen(false)} />
+          </PopoverPopup>
+        </Popover>
+      ) : (
+        <RailTooltip label={silanLabel}>
+          <Link
+            to="/"
+            aria-label={silanLabel}
+            aria-current={current(isSilanEntryPath(pathname))}
+            className={railItemClass}
+            onClick={handleRailNavigate}
+          >
             <MessageCircleIcon strokeWidth={1.5} />
-          )}
-        </Link>
-      </RailTooltip>
+          </Link>
+        </RailTooltip>
+      )}
       <span aria-hidden className="h-3.5 shrink-0" />
       <RailTooltip label={gt("Notes")}>
         <Link
@@ -157,6 +193,9 @@ function SilanSidebarPanel() {
       {isMobile ? <SilanRail /> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-silan-mist">
         <SilanSidebarHeader />
+        <div className="mt-2.5 shrink-0 px-2">
+          <SilanNow />
+        </div>
         <div className="min-h-0 flex-1" />
         <div className="flex shrink-0 flex-col gap-2 px-2 pb-2">
           <SidebarProviderUpdatePill />

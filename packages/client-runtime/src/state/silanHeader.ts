@@ -1,6 +1,7 @@
 // @effect-diagnostics globalDate:off -- Header day periods and today bounds follow the user's local device calendar.
 import type { ThreadId } from "@t3tools/contracts";
-import type { SilanWork } from "@t3tools/contracts/silan/work";
+import type { SilanBot, SilanBotDecision } from "@t3tools/contracts/silan/bots";
+import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 
 import type { EnvironmentThreadShell } from "./models.ts";
 import { isThreadWorking } from "./threadInbox.ts";
@@ -335,12 +336,17 @@ export function summarizeSilanEnvironmentFacts(input: {
   readonly lastSyncedAt?: string | null;
   readonly threads: ReadonlyArray<SilanHeaderThreadInput>;
   readonly works?: ReadonlyArray<SilanHeaderWorkInput>;
+  readonly bots?: ReadonlyArray<Pick<SilanBot, "id" | "lifecycle">>;
+  readonly botDecisions?: ReadonlyArray<
+    Pick<SilanBotDecision, "id" | "verdict" | "threadId" | "workId">
+  >;
   readonly delegatedUnderParentKeys?: ReadonlySet<string>;
 }): SilanHeaderFacts {
   const nowMs = input.now.getTime();
   const nowIso = input.now.toISOString();
   const { startMs, endMs } = resolveSilanLocalDayBounds(input.now);
   const workThreadIds = new Set<ThreadId>();
+  const decisionWorkIds = new Set<SilanWorkId>();
 
   let failedCount = 0;
   let waitingCount = 0;
@@ -348,7 +354,23 @@ export function summarizeSilanEnvironmentFacts(input: {
   let selfApprovedTodayCount = 0;
   let completedTodayCount = 0;
 
+  for (const decision of input.botDecisions ?? []) {
+    if (decision.verdict !== "pendingUser") continue;
+    waitingCount += 1;
+    workThreadIds.add(decision.threadId);
+    if (decision.workId !== null) decisionWorkIds.add(decision.workId);
+  }
+
+  for (const bot of input.bots ?? []) {
+    if (bot.lifecycle === "proposed") {
+      waitingCount += 1;
+    }
+  }
+
+  const seenWorkIds = new Set<SilanWorkId>();
   for (const work of input.works ?? []) {
+    if (seenWorkIds.has(work.id)) continue;
+    seenWorkIds.add(work.id);
     if (work.delegation?.threadId) {
       workThreadIds.add(work.delegation.threadId);
     }
@@ -360,6 +382,7 @@ export function summarizeSilanEnvironmentFacts(input: {
     ) {
       selfApprovedTodayCount += 1;
     }
+    if (decisionWorkIds.has(work.id)) continue;
     const bucket = classifyWorkForHeader(work, nowMs);
     if (bucket === "failed") failedCount += 1;
     else if (bucket === "waiting") waitingCount += 1;

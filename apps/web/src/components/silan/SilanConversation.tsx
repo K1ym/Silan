@@ -1515,6 +1515,7 @@ function SilanComposer({
         </div>
       ) : null}
       <textarea
+        data-silan-composer-input=""
         aria-label={gt("Message for Silan")}
         placeholder={gt("Write a message…")}
         value={draft.text}

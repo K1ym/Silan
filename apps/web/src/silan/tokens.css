@@ -43,6 +43,13 @@
   --silan-header-brick: var(--silan-brick-600);
   --silan-header-idle-grey: var(--silan-neutral-300);
   --silan-header-error-grey: var(--silan-neutral-400);
+  /* Sidebar Now card corner-flower & stacked depth tokens (parts-spec sections 6 & 11). */
+  --silan-now-idle-flower: var(--silan-cobalt-600);
+  --silan-now-off-flower: var(--silan-neutral-300);
+  --silan-now-layer-1: var(--silan-cobalt-400);
+  --silan-now-layer-2: var(--silan-cobalt-200);
+  --silan-rail-badge-bg: var(--silan-ochre-700);
+  --silan-rail-badge-fg: var(--silan-white);
 
   @variant dark {
     --silan-rail: color-mix(in srgb, var(--sidebar) 82%, black);
@@ -51,6 +58,12 @@
     --silan-header-brick: var(--silan-brick-400);
     --silan-header-idle-grey: var(--silan-neutral-700);
     --silan-header-error-grey: var(--silan-neutral-500);
+    --silan-now-idle-flower: var(--silan-cobalt-300);
+    --silan-now-off-flower: var(--silan-neutral-700);
+    --silan-now-layer-1: var(--silan-cobalt-700);
+    --silan-now-layer-2: var(--silan-cobalt-800);
+    --silan-rail-badge-bg: var(--silan-ochre-300);
+    --silan-rail-badge-fg: var(--silan-ochre-950);
   }
 }
 
@@ -127,25 +140,160 @@ html[data-theme-id="silan-white"] {
   border-inline-start: 3px solid var(--color-silan-ochre);
 }
 
-/* Placeholder runner avatar status lines (parts-spec section 8). */
+/* Companion woodblock avatar status rings: geometry and palette come from
+   assets/silan/avatars/manifest.json; CSS switches light vs dark/cobalt tokens. */
 [data-silan-avatar] {
-  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--muted-foreground) 55%, transparent);
+  --silan-av-hairline: var(--silan-av-hairline-light);
+  --silan-av-main: var(--silan-av-main-light);
+  --silan-av-offset: var(--silan-av-offset-light);
 }
 
-[data-silan-avatar="work"] {
-  box-shadow:
-    inset 0 0 0 1.25px var(--primary),
-    2px 2px 0 var(--color-silan-ochre);
+.dark [data-silan-avatar],
+[data-silan-avatar][data-silan-avatar-surface="cobalt"] {
+  --silan-av-hairline: var(--silan-av-hairline-dark);
+  --silan-av-main: var(--silan-av-main-dark);
+  --silan-av-offset: var(--silan-av-offset-dark);
 }
 
-[data-silan-avatar="wait"] {
-  box-shadow: 0 0 0 2px var(--color-silan-ochre);
+/* Sidebar Now card: brand cobalt stays invariant in dark mode; idle/done/offline use paper/ink. */
+[data-silan-now-card="cobalt"] {
+  background: var(--silan-cobalt);
+  color: var(--silan-white);
+  padding-inline-end: 52px;
 }
 
-[data-silan-avatar="err"] {
-  box-shadow:
-    inset 0 0 0 1.25px var(--muted-foreground),
-    2px 2px 0 var(--destructive);
+[data-silan-now-card="paper"] {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1px var(--border);
+  padding-inline-end: 48px;
+}
+
+[data-silan-now-sub="cobalt"] {
+  color: color-mix(in srgb, var(--silan-white) 76%, transparent);
+}
+
+[data-silan-now-count] {
+  color: color-mix(in srgb, var(--silan-white) 72%, transparent);
+}
+
+[data-silan-now-layer] {
+  position: absolute;
+  height: 10px;
+  pointer-events: none;
+}
+
+[data-silan-now-layer="1"] {
+  inset-inline: 10px;
+  bottom: 0;
+  z-index: 2;
+  border-end-start-radius: 9px;
+  border-end-end-radius: 9px;
+  background: var(--silan-now-layer-1);
+}
+
+[data-silan-now][data-stack-depth="2"] [data-silan-now-layer="1"] {
+  bottom: 5px;
+}
+
+[data-silan-now-layer="2"] {
+  inset-inline: 20px;
+  bottom: 0;
+  z-index: 1;
+  border-end-start-radius: 8px;
+  border-end-end-radius: 8px;
+  background: var(--silan-now-layer-2);
+}
+
+[data-silan-now-btn] {
+  cursor: pointer;
+  border: 0;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 500;
+  outline: none;
+}
+
+[data-silan-now-btn]:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+[data-silan-now-btn="primary"] {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  padding-inline: 12px;
+  background: var(--silan-white);
+  color: var(--silan-cobalt);
+}
+
+[data-silan-now-btn="primary"]:hover {
+  background: color-mix(in srgb, var(--silan-white) 90%, transparent);
+}
+
+[data-silan-now-btn="secondary"] {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  padding-inline: 12px;
+  background: color-mix(in srgb, var(--silan-white) 16%, transparent);
+  color: var(--silan-white);
+}
+
+[data-silan-now-btn="secondary"]:hover {
+  background: color-mix(in srgb, var(--silan-white) 24%, transparent);
+}
+
+[data-silan-now-btn="text"] {
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  padding: 0;
+  color: color-mix(in srgb, var(--silan-white) 86%, transparent);
+}
+
+[data-silan-now-btn="text"]:hover {
+  color: var(--silan-white);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+[data-silan-now-btn]:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--silan-white);
+}
+
+[data-silan-now-btn="primary"]:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--silan-cobalt-400);
+}
+
+[data-silan-now-dot] {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--silan-white) 35%, transparent);
+}
+
+[data-silan-now-dot][data-active] {
+  background: var(--silan-white);
+}
+
+[data-silan-rail-badge] {
+  min-width: 14px;
+  height: 14px;
+  padding-inline: 4px;
+  border-radius: 7px;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 500;
+  text-align: center;
+  background: var(--silan-rail-badge-bg);
+  color: var(--silan-rail-badge-fg);
+  box-shadow: 0 0 0 2px var(--silan-rail);
 }
 
 /* Sidebar letterhead: 3px cobalt bar when viewing Silan, 150ms fade on state shifts,

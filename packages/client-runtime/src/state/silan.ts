@@ -113,6 +113,7 @@ interface SilanDetail {
 export interface SilanState {
   readonly afterSequence: number | undefined;
   readonly generation: number;
+  readonly botSequence: number | undefined;
   readonly workSequence: number | undefined;
   readonly matterSequence: number | undefined;
   readonly memorySequence: number | undefined;
@@ -125,6 +126,7 @@ export interface SilanState {
 export const emptySilanState: SilanState = {
   afterSequence: undefined,
   generation: 0,
+  botSequence: undefined,
   workSequence: undefined,
   matterSequence: undefined,
   memorySequence: undefined,
@@ -261,12 +263,11 @@ export function applySilanEvent(
   if (state.afterSequence !== undefined && event.sequence <= state.afterSequence) return state;
   // The server's bounded subscriber can drop events if the reader falls behind.
   const next = event.sequence === (state.afterSequence ?? -1) + 1 ? state : reset();
-  if (
-    event.type === "notesChanged" ||
-    event.type === "botsChanged" ||
-    event.type === "botActivityChanged"
-  ) {
+  if (event.type === "notesChanged") {
     return { ...next, afterSequence: event.sequence };
+  }
+  if (event.type === "botsChanged" || event.type === "botActivityChanged") {
+    return { ...next, afterSequence: event.sequence, botSequence: event.sequence };
   }
   if (event.type === "workChanged") {
     return { ...next, afterSequence: event.sequence, workSequence: event.sequence };
@@ -731,3 +732,4 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
 }
 
 export * from "./silanHeader.ts";
+export * from "./silanNow.ts";

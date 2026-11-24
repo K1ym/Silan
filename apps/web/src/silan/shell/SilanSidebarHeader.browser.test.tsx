@@ -88,6 +88,7 @@ vi.mock(import("../../state/silan"), () => {
 vi.mock(import("./silanShellState"), () => {
   const panelAtom = Atom.make<"history" | "understanding" | "matters" | "memory" | null>(null);
   return {
+    silanEnvironmentSelectionAtom: () => Atom.make({ status: "select-environment" as const }),
     silanActivePanelAtom: panelAtom,
     setSilanActivePanel: (panel: typeof mockState.activePanel) => {
       mockState.activePanel = panel;
@@ -96,6 +97,8 @@ vi.mock(import("./silanShellState"), () => {
       mockState.activePanel = mockState.activePanel === panel ? null : panel;
     },
     rememberSilanRouteSelection: () => {},
+    dismissSilanNowDoneItem: () => {},
+    focusSilanComposer: () => {},
     useSilanShellEnvironmentState: () => ({
       now: new Date(2026, 10, 20, 15, 30, 0),
       pathname: mockState.pathname,
@@ -110,10 +113,14 @@ vi.mock(import("./silanShellState"), () => {
               modelConfigured: true,
               environmentId: mockState.environmentId,
             }
-          : { status: mockState.status, environmentId: mockState.environmentId },
+          : mockState.status === "offline" && mockState.environmentId !== null
+            ? { status: "offline" as const, environmentId: mockState.environmentId }
+            : { status: "loading" as const, environmentId: mockState.environmentId },
       threads: mockState.threads as never,
       delegatedUnderParentKeys: new Set<string>(),
+      waitingCount: mockState.facts.waitingCount,
       headerState: resolveSilanHeaderState(mockState.facts),
+      nowState: { kind: "idle" as const },
     }),
   };
 });

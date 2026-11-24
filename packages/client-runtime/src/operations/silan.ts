@@ -8,7 +8,7 @@ import {
   type SilanMessageId,
   type SilanRunId,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanWorkId } from "@t3tools/contracts/silan/work";
+import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import {
   SILAN_OWNER_CLIENT_SCOPES,
   type SilanCreateConversationResult,
@@ -329,40 +329,88 @@ export function createSilanOperations<R, E>(
     onSuccess: onMutation,
   });
 
+  const refreshWorkConversation = (
+    target: {
+      readonly environmentId: EnvironmentId;
+      readonly input: { readonly conversationId: SilanConversationId };
+    },
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+    Effect.sync(() => {
+      registry.refresh(
+        workFamily(conversationKey(target.environmentId, target.input.conversationId)),
+      );
+    });
+
   const approveWork = createEnvironmentRpcCommand(runtime, {
     label: "silan-approve-work",
     tag: WS_METHODS.silanApproveWork,
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanApproveWork, input),
+    onSuccess: refreshWorkConversation,
   });
 
   const revokeWork = createEnvironmentRpcCommand(runtime, {
     label: "silan-revoke-work",
     tag: WS_METHODS.silanRevokeWork,
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanRevokeWork, input),
+    onSuccess: refreshWorkConversation,
   });
 
   const startWork = createEnvironmentRpcCommand(runtime, {
     label: "silan-start-work",
     tag: WS_METHODS.silanStartWork,
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanStartWork, input),
+    onSuccess: refreshWorkConversation,
   });
 
   const cancelWork = createEnvironmentRpcCommand(runtime, {
     label: "silan-cancel-work",
     tag: WS_METHODS.silanCancelWork,
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanCancelWork, input),
+    onSuccess: refreshWorkConversation,
   });
 
   const acceptWork = createEnvironmentRpcCommand(runtime, {
     label: "silan-accept-work",
     tag: WS_METHODS.silanAcceptWork,
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanAcceptWork, input),
+    onSuccess: refreshWorkConversation,
   });
 
   const rejectWork = createEnvironmentRpcCommand(runtime, {
     label: "silan-reject-work",
     tag: WS_METHODS.silanRejectWork,
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanRejectWork, input),
+    onSuccess: refreshWorkConversation,
+  });
+
+  const refreshBotRoster = (
+    target: { readonly environmentId: EnvironmentId },
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+    Effect.sync(() => {
+      registry.refresh(botRosterAtom(target.environmentId));
+    });
+
+  const mutateBot = createEnvironmentRpcCommand(runtime, {
+    label: "silan-mutate-bot",
+    tag: WS_METHODS.silanMutateBot,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateBot, input),
+    onSuccess: refreshBotRoster,
+  });
+
+  const stopBot = createEnvironmentRpcCommand(runtime, {
+    label: "silan-stop-bot",
+    tag: WS_METHODS.silanStopBot,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanStopBot, input),
+    onSuccess: refreshBotRoster,
+  });
+
+  const decideBotRequest = createEnvironmentRpcCommand(runtime, {
+    label: "silan-decide-bot-request",
+    tag: WS_METHODS.silanDecideBotRequest,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanDecideBotRequest, input),
+    onSuccess: refreshBotRoster,
   });
 
   const mutateMatter = createEnvironmentRpcCommand(runtime, {
@@ -458,7 +506,9 @@ export function createSilanOperations<R, E>(
                   ? { includeUnderstanding: true }
                   : {}),
                 ...(get.registry.get(memoryCapability(id)) ? { includeMemory: true } : {}),
-                ...(get.registry.get(workCapability(id)) ? { includeWork: true } : {}),
+                ...(get.registry.get(workCapability(id))
+                  ? { includeWork: true, includeBots: true }
+                  : {}),
                 ...(get.registry.get(mattersCapability(id)) ? { includeMatters: true } : {}),
                 ...(get.registry.get(options.configAtom(id))?.silanNotes === true
                   ? { includeNotes: true }
@@ -687,6 +737,39 @@ export function createSilanOperations<R, E>(
     });
   });
 
+  const botSequence = Atom.family((id: EnvironmentId) =>
+    Atom.map(stateAtom(id), (state) => state.botSequence),
+  );
+  const botRosterAtom = Atom.family((id: EnvironmentId) =>
+    runtime.atom((get) => {
+      get(generationAtom(id));
+      get(botSequence(id));
+      if (!get(workCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runPanelQuery(get.registry, id, WS_METHODS.silanGetBotRoster, {});
+    }),
+  );
+
+  const environmentWorksAtom = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): ReadonlyArray<SilanWork> => {
+      if (!get(workCapability(id)) || get(accessAtom(id)) !== "ready") return [];
+      get.mount(streamAtom(id));
+      get.mount(listAtom(id));
+      const conversations = get(stateAtom(id)).conversations;
+      const works: SilanWork[] = [];
+      let inspected = 0;
+      for (const conversation of conversations) {
+        if (conversation.lifecycle !== "active") continue;
+        inspected += 1;
+        if (inspected > 6) break;
+        const result = get(workFamily(conversationKey(id, conversation.id)));
+        if (AsyncResult.isSuccess(result)) {
+          works.push(...result.value.works);
+        }
+      }
+      return works;
+    }),
+  );
+
   const matterSequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.matterSequence),
   );
@@ -822,6 +905,7 @@ export function createSilanOperations<R, E>(
     workCapability,
     workAtom: (id: EnvironmentId, conversationId: SilanConversationId) =>
       workFamily(conversationKey(id, conversationId)),
+    environmentWorksAtom,
     workProgress,
     approveWork,
     revokeWork,
@@ -829,6 +913,11 @@ export function createSilanOperations<R, E>(
     cancelWork,
     acceptWork,
     rejectWork,
+    botsCapability: workCapability,
+    botRosterAtom,
+    mutateBot,
+    stopBot,
+    decideBotRequest,
     mattersCapability,
     mattersAtom: (id: EnvironmentId, before: number | null) =>
       mattersFamily(JSON.stringify([id, before])),

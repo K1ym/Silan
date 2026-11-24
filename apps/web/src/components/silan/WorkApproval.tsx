@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
+import type { SilanCompanionAvatarInput } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import type { SilanDelegationAskRule } from "@t3tools/contracts/silan/delegation";
@@ -10,6 +11,7 @@ import type {
   SilanWorkProgress,
 } from "@t3tools/contracts/silan/work";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
+import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -18,6 +20,7 @@ import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn, randomUUID } from "../../lib/utils";
+import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { silan } from "../../state/silan";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -142,6 +145,17 @@ function WorkEntry({
   const streamedProgress = useAtomValue(
     silan.workProgress(environmentId)(work.conversationId)(work.id),
   );
+  const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
+  const assignedBot =
+    work.botId !== undefined && AsyncResult.isSuccess(botRosterResult)
+      ? botRosterResult.value.bots.find((entry) => entry.id === work.botId)
+      : undefined;
+  const companionAvatar: SilanCompanionAvatarInput = {
+    seed: assignedBot?.avatar.seed,
+    title: assignedBot?.name ?? work.title,
+    summary: assignedBot?.summary ?? work.goal,
+    runnerInstanceId: work.delegation?.instanceId ?? work.approval?.selectedInstanceId,
+  };
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState(false);
   const lastCommand = useRef<{
@@ -240,6 +254,7 @@ function WorkEntry({
           progress={progress}
           tone={surface.tone}
           avatar={surface.avatar}
+          companionAvatar={companionAvatar}
           stateLabel={state.label}
           running={state.running}
           expanded={expanded}
@@ -497,6 +512,7 @@ function WorkItemRow({
   progress,
   tone,
   avatar,
+  companionAvatar,
   stateLabel,
   running,
   expanded,
@@ -511,6 +527,7 @@ function WorkItemRow({
   readonly progress: SilanWorkProgress | undefined;
   readonly tone: WorkRowTone;
   readonly avatar: WorkAvatarState;
+  readonly companionAvatar: SilanCompanionAvatarInput;
   readonly stateLabel: string;
   readonly running: boolean;
   readonly expanded: boolean;
@@ -573,7 +590,7 @@ function WorkItemRow({
             : undefined
         }
       >
-        <WorkAvatar state={avatar} />
+        <WorkAvatar avatar={companionAvatar} state={avatar} />
         <span className="min-w-0 truncate text-sm font-medium text-foreground">{work.title}</span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground tabular-nums">
           <span className={statusColor}>{statusWord}</span>
@@ -819,34 +836,15 @@ function WorkProgressSteps({
   );
 }
 
-/** Line-art placeholder face (parts-spec section 8) until the generative avatar module lands. */
-function WorkAvatar({ state }: { readonly state: WorkAvatarState }) {
-  return (
-    <span
-      aria-hidden="true"
-      data-silan-avatar={state}
-      className="grid size-6 shrink-0 place-items-center overflow-hidden rounded-full bg-background text-foreground"
-    >
-      <svg
-        viewBox="0 0 28 28"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className="size-full"
-      >
-        <path
-          d="M5.5 12.5C6 5.5 22 5.5 22.5 12.5C18 9.6 10 9.6 5.5 12.5Z"
-          fill="currentColor"
-          stroke="none"
-        />
-        <circle cx="10.8" cy="15.6" r="1" fill="currentColor" stroke="none" />
-        <circle cx="17.2" cy="15.6" r="1" fill="currentColor" stroke="none" />
-        <path d="M12 20h4" />
-      </svg>
-    </span>
-  );
+/** 24px paper-and-ink woodblock companion avatar with status lines (parts-spec section 8). */
+function WorkAvatar({
+  avatar,
+  state,
+}: {
+  readonly avatar: SilanCompanionAvatarInput;
+  readonly state: WorkAvatarState;
+}) {
+  return <SilanCompanionAvatar avatar={avatar} state={state} />;
 }
 
 function RunningTime({ start }: { readonly start: number }) {

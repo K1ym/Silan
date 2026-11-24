@@ -2,12 +2,15 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   resolveSilanEnvironment,
   resolveSilanHeaderState,
+  resolveSilanNowState,
   summarizeSilanEnvironmentFacts,
   type SilanHeaderState,
-  type SilanHeaderWorkInput,
+  type SilanNowState,
 } from "@t3tools/client-runtime/state/silan";
 import type { EnvironmentId } from "@t3tools/contracts";
+import type { SilanGetBotRosterResult } from "@t3tools/contracts/silan/bots";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
+import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { useLocation } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useState } from "react";
@@ -107,7 +110,30 @@ const lastSyncedAtAtom = Atom.family((environmentId: EnvironmentId) => {
 });
 
 const noLastSyncedAtAtom = Atom.make<string | null>(null);
-const emptyWorksAtom = Atom.make(AsyncResult.initial<{ readonly works: ReadonlyArray<never> }>());
+const emptyWorksAtom = Atom.make(
+  AsyncResult.initial<{ readonly works: ReadonlyArray<SilanWork> }>(),
+);
+const emptyEnvironmentWorksAtom = Atom.make<ReadonlyArray<SilanWork>>([]);
+const emptyBotRosterAtom = Atom.make(AsyncResult.initial<SilanGetBotRosterResult>());
+
+const dismissedNowDoneKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("silan-dismissed-now-done"),
+);
+
+export function dismissSilanNowDoneItem(key: string): void {
+  const current = appAtomRegistry.get(dismissedNowDoneKeysAtom);
+  if (current.has(key)) return;
+  const next = new Set(current);
+  next.add(key);
+  appAtomRegistry.set(dismissedNowDoneKeysAtom, next);
+}
+
+export function focusSilanComposer(): void {
+  requestAnimationFrame(() => {
+    document.querySelector<HTMLElement>("[data-silan-composer-input]")?.focus();
+  });
+}
 
 /** Minute-aligned local Date so day-period transitions update without per-second ticks. */
 function useMinuteNow(): Date {
@@ -156,14 +182,37 @@ export function useSilanShellEnvironmentState() {
   const now = useMinuteNow();
   const threads = useVisibleThreadShells();
   const delegatedUnderParentKeys = useDelegatedUnderParent();
-  const workResult = useAtomValue(
-    environmentId !== null && activeConversationId !== undefined && selection.status === "ready"
+  const dismissedDoneKeys = useAtomValue(dismissedNowDoneKeysAtom);
+  const environmentReady = environmentId !== null && selection.status === "ready";
+  const environmentWorks = useAtomValue(
+    environmentReady ? silan.environmentWorksAtom(environmentId) : emptyEnvironmentWorksAtom,
+  );
+  const activeWorkResult = useAtomValue(
+    environmentReady && activeConversationId !== undefined
       ? silan.workAtom(environmentId, activeConversationId)
       : emptyWorksAtom,
   );
-  const works: ReadonlyArray<SilanHeaderWorkInput> = AsyncResult.isSuccess(workResult)
-    ? workResult.value.works
+  const botRosterResult = useAtomValue(
+    environmentReady ? silan.botRosterAtom(environmentId) : emptyBotRosterAtom,
+  );
+
+  const activeWorks: ReadonlyArray<SilanWork> = AsyncResult.isSuccess(activeWorkResult)
+    ? activeWorkResult.value.works
     : [];
+  const works: ReadonlyArray<SilanWork> =
+    activeWorks.length === 0
+      ? environmentWorks
+      : environmentWorks.length === 0
+        ? activeWorks
+        : (() => {
+            const seen = new Set(activeWorks.map((work) => work.id));
+            return [...activeWorks, ...environmentWorks.filter((work) => !seen.has(work.id))];
+          })();
+
+  const botRoster = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value : null;
+  const bots = botRoster?.bots;
+  const botDecisions = botRoster?.pendingDecisions;
+  const threadAssignments = botRoster?.threadAssignments;
 
   const envThreads =
     environmentId === null
@@ -177,9 +226,23 @@ export function useSilanShellEnvironmentState() {
     lastSyncedAt,
     threads: envThreads,
     works,
+    ...(bots === undefined ? {} : { bots }),
+    ...(botDecisions === undefined ? {} : { botDecisions }),
     delegatedUnderParentKeys,
   });
   const headerState: SilanHeaderState = resolveSilanHeaderState(facts);
+  const nowState: SilanNowState = resolveSilanNowState({
+    now,
+    offline,
+    lastSyncedAt,
+    threads: envThreads,
+    works,
+    ...(bots === undefined ? {} : { bots }),
+    ...(botDecisions === undefined ? {} : { botDecisions }),
+    ...(threadAssignments === undefined ? {} : { threadAssignments }),
+    delegatedUnderParentKeys,
+    dismissedDoneKeys,
+  });
 
   return {
     now,
@@ -191,6 +254,8 @@ export function useSilanShellEnvironmentState() {
     selection,
     threads,
     delegatedUnderParentKeys,
+    waitingCount: facts.waitingCount,
     headerState,
+    nowState,
   };
 }
