@@ -294,8 +294,8 @@
       "fg": "searchMatchForeground",
       "bg": "searchMatchBackground",
       "fgHex": "#3D2A08",
-      "bgHex": "#F6D6A3",
-      "ratio": 9.83,
+      "bgHex": "#FCEAD0",
+      "ratio": 11.62,
       "min": 4.5,
       "kind": "搜索命中",
       "ok": true

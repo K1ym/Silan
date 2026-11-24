@@ -64,7 +64,8 @@ const row = (cells) => `<div class="figrow">${cells.join("")}</div>`;
 const wide = (svg) => `<div class="wide">${svg}</div>`;
 
 // raster image pipeline (app shots, key-visual + template thumbs)
-const mimeOf = (p) => (p.endsWith(".png") ? "image/png" : "image/jpeg");
+const mimeOf = (p) =>
+  p.endsWith(".png") ? "image/png" : p.endsWith(".webp") ? "image/webp" : "image/jpeg";
 async function rasterToJpeg(src, maxW, maxH, q) {
   const pg = await raster();
   const b64 = fs.readFileSync(src).toString("base64");
@@ -79,7 +80,10 @@ async function rasterToJpeg(src, maxW, maxH, q) {
       const c = document.createElement("canvas");
       c.width = w;
       c.height = h;
-      c.getContext("2d").drawImage(img, 0, 0, w, h);
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
       return { w, h, out: c.toDataURL("image/jpeg", q).split(",")[1] };
     },
     { b64, mime: mimeOf(src), maxW, maxH, q },
@@ -89,6 +93,7 @@ async function rasterToJpeg(src, maxW, maxH, q) {
 
 async function makeImages(log) {
   fs.mkdirSync(IMG, { recursive: true });
+  const botRoles = ["eng", "qa", "res", "sec", "des", "doc", "ops", "tr"];
   const jobs = [
     [`${APP_SHOTS}/app-white-light.jpg`, 1440, 1200, 0.85, "app-white-light.jpg"],
     [`${APP_SHOTS}/app-white-dark.jpg`, 1440, 1200, 0.85, "app-white-dark.jpg"],
@@ -101,6 +106,7 @@ async function makeImages(log) {
     [`${B}/templates/og-dark.png`, 560, 380, 0.8, "tpl-og-dark.jpg"],
     [`${B}/templates/poster.png`, 560, 380, 0.8, "tpl-poster.jpg"],
     [`${B}/templates/slides-cover.png`, 560, 380, 0.8, "tpl-slides-cover.jpg"],
+    ...botRoles.map((r) => [`${B}/avatars/84/${r}.webp`, 168, 168, 0.9, `bot-${r}.jpg`]),
   ];
   for (const [src, w, h, q, name] of jobs) {
     try {
@@ -301,7 +307,7 @@ function fTypeSpecimen() {
     `<div class="specimen">` +
       `<div class="sp1"><span class="spA">Silan</span><span class="spB">SILAN</span></div>` +
       `<p class="sp2">Silan 与你维持值得延续的理解、经历和事情。<br>Silan, as I will call you for now.</p>` +
-      `<div class="mono sp3">SILAN · BRAND · V1.0 — #2F5FA8</div>` +
+      `<div class="mono sp3">SILAN · BRAND · V1.1 — #2F5FA8</div>` +
       `</div>`,
     "",
     "band",
@@ -436,6 +442,86 @@ function fAndroid() {
   );
 }
 
+function fBotAvatars() {
+  const roles = [
+    ["eng", "工程师 · 在做", "working"],
+    ["qa", "测试 · 等你确认", "waiting"],
+    ["res", "研究员 · 在想", "thinking"],
+    ["sec", "秘书 · 闲着", "idle"],
+    ["des", "前端 · 闲着", "idle"],
+    ["doc", "校对员 · 闲着", "idle"],
+    ["ops", "运维 · 没做成", "error"],
+    ["tr", "翻译审校 · 闲着", "idle"],
+  ];
+  const botRing = (id, st) => {
+    const uid = `hb-bot-${id}`;
+    const c = 46,
+      a = 34,
+      rr = 37.5;
+    let rings = "";
+    if (st === "thinking")
+      rings = `<circle cx="${c}" cy="${c}" r="${rr}" fill="none" stroke="${C.cobalt}" stroke-width="2"/>`;
+    else if (st === "working")
+      rings =
+        `<circle cx="${c + 2.8}" cy="${c + 2.8}" r="${rr}" fill="none" stroke="${C.ochre}" stroke-width="2"/>` +
+        `<circle cx="${c}" cy="${c}" r="${rr}" fill="none" stroke="${C.cobalt}" stroke-width="2"/>`;
+    else if (st === "waiting")
+      rings = `<circle cx="${c}" cy="${c}" r="${rr}" fill="none" stroke="${C.ochre}" stroke-width="2.6"/>`;
+    else if (st === "error")
+      rings =
+        `<circle cx="${c + 2.8}" cy="${c + 2.8}" r="${rr}" fill="none" stroke="${C.brick600}" stroke-width="2"/>` +
+        `<circle cx="${c}" cy="${c}" r="${rr}" fill="none" stroke="#7A7A7A" stroke-width="2"/>`;
+    return (
+      `<svg viewBox="0 0 92 92" style="height:var(--h);width:auto;display:block">` +
+      `<defs><clipPath id="${uid}"><circle cx="${c}" cy="${c}" r="${a}"/></clipPath></defs>` +
+      `<circle cx="${c}" cy="${c}" r="${a}" fill="#FFFFFF"/>` +
+      `<image href="img/bot-${id}.jpg" x="${c - a}" y="${c - a}" width="${2 * a}" height="${2 * a}" clip-path="url(#${uid})"/>` +
+      `<circle cx="${c}" cy="${c}" r="${a - 0.5}" fill="none" stroke="#E1E1E1" stroke-width="1"/>` +
+      rings +
+      `</svg>`
+    );
+  };
+  return fig(
+    row(roles.map(([id, label, st]) => cell(82, botRing(id, st), label))),
+    "avatars/ & avatar-composer/ · 四分之三向右纸墨木刻小像与五态环（mod:bXX-cXX-hXX-fXX-gXX）",
+    "band",
+  );
+}
+
+function fEmptyStates() {
+  const items = [
+    ["inbox-clear", "要我的清空"],
+    ["no-bots", "还没有 Bot"],
+    ["no-notes", "还没有笔记"],
+    ["no-memories", "刚认识"],
+    ["offline", "连不上机器"],
+    ["search-empty", "无匹配结果"],
+  ];
+  return fig(
+    row(items.map(([id, label]) => cell(92, inlineSvg(`empty/${id}.svg`), `${id}.svg · ${label}`))),
+    "empty/*.svg · 素净纸版线描空状态（支持深浅色变量）",
+    "band",
+  );
+}
+
+function fTrayIcons() {
+  const macLight = `<div style="background:#F0F0F0;border:1px solid #E1E1E1;border-radius:8px;padding:12px 18px;display:flex;gap:18px;align-items:center">${inlineSvg("tray/macos-trayTemplate.svg")}${inlineSvg("tray/macos-tray-attentionTemplate.svg")}</div>`;
+  const macDarkInner = (rel) => inlineSvg(rel).replaceAll("#000000", "#FFFFFF");
+  const macDark = `<div style="background:#1B1B1B;border-radius:8px;padding:12px 18px;display:flex;gap:18px;align-items:center">${macDarkInner("tray/macos-trayTemplate.svg")}${macDarkInner("tray/macos-tray-attentionTemplate.svg")}</div>`;
+  const cross = ["idle", "working", "waiting", "error"].map((st) =>
+    cell(44, inlineSvg(`tray/tray-${st}.svg`), `tray-${st}`),
+  );
+  return fig(
+    row([
+      cell(46, macLight, "macOS Template（浅栏）"),
+      cell(46, macDark, "macOS Template（深栏反色）"),
+      ...cross,
+    ]),
+    "tray/ · macOS 菜单栏单色模板与跨平台四态系统托盘图标",
+    "band",
+  );
+}
+
 const FIGURES = {
   0: [fCover],
   3: [
@@ -499,14 +585,15 @@ const FIGURES = {
   5: [fSwatches, fScales, fAppShots],
   6: [fTypeSpecimen],
   7: [fStyleSpecimen],
-  8: [fKv],
+  8: [fKv, fBotAvatars],
   9: [fStatus],
   10: [
     fFlowers,
     fPattern,
     () => fig(wide(inlineSvg("graphics/corner-quarter.svg")), "graphics/corner-quarter.svg"),
+    fEmptyStates,
   ],
-  12: [fTemplates],
+  12: [fTemplates, fTrayIcons],
 };
 
 // README "## Files" section -> list html for chapter 12
@@ -572,7 +659,7 @@ function chapterHtml(ch, idx, chapters, tocPages) {
     return (
       `<section class="chapter cover" id="ch-${idx}">` +
       `<h1>Silan 品牌手册<span class="chmark">ZXQ${idx}</span></h1>` +
-      `<p class="subtitle">v1.0 · 2026 年 11 月</p>` +
+      `<p class="subtitle">v1.1 · 2026 年 11 月</p>` +
       fCover() +
       `</section>`
     );
@@ -608,7 +695,12 @@ async function gfFaces(family, weight, text) {
   const css = await (
     await fetch(
       `https://fonts.googleapis.com/css2?family=${family}:wght@${weight}&text=${encodeURIComponent(text)}`,
-      { headers: { "user-agent": "Mozilla/5.0 Chrome/120" } },
+      {
+        headers: {
+          "user-agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        },
+      },
     )
   ).text();
   if (!css.includes("@font-face")) throw new Error(`GF ${family} ${weight}: ${css.slice(0, 160)}`);

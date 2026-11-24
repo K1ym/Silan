@@ -3,7 +3,7 @@
   "label": "Silan 纯白",
   "appearance": "light",
   "colors": {
-    "searchMatchBackground": "#f6d6a3",
+    "searchMatchBackground": "#fcead0",
     "searchMatchForeground": "#3d2a08",
     "searchMatchActiveBackground": "#e2b66d",
     "searchMatchActiveForeground": "#281d0b",

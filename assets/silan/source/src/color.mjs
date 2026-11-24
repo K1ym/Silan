@@ -168,7 +168,7 @@ const n = neutral,
   r = brick;
 
 const light = {
-  searchMatchBackground: o[200],
+  searchMatchBackground: o[100],
   searchMatchForeground: o[900],
   searchMatchActiveBackground: o[300],
   searchMatchActiveForeground: o[950],

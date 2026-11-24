@@ -7,6 +7,8 @@ import { buildPlatform } from "./src/platform.mjs";
 import { writeUsage } from "./src/usage.mjs";
 import { writeMotion, writeStatus } from "./src/motion.mjs";
 import { writeGraphics } from "./src/graphics.mjs";
+import { writeEmpty } from "./src/empty.mjs";
+import { writeTray } from "./src/tray.mjs";
 import { writeTemplates } from "./src/templates.mjs";
 import { renderPng, closeRaster } from "./src/render.mjs";
 
@@ -16,7 +18,9 @@ const log = await buildPlatform();
 writeUsage();
 await writeMotion();
 log.push(`status: ${await writeStatus(renderPng)} svgs+pngs`);
+log.push(`tray: ${await writeTray(renderPng)} svgs+pngs+icos`);
 log.push(`graphics: ${writeGraphics()} svgs`);
+log.push(`empty: ${writeEmpty()} svgs`);
 for (const l of await writeTemplates()) log.push(`template ${l}`);
 const opt = async (file, prefix, fn) => {
   const url = new URL(`./src/${file}`, import.meta.url);

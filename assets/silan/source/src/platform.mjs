@@ -84,7 +84,7 @@ function writeVariants() {
   );
 }
 
-function icoEncode(entries) {
+export function icoEncode(entries) {
   // entries: [{w,h,buf}]
   const head = Buffer.alloc(6 + entries.length * 16);
   head.writeUInt16LE(0, 0);
@@ -288,7 +288,7 @@ function dmgSvg(ch) {
 async function iconPngs() {
   const map = [
     ["silan-icon.svg", [1024, 512, 256, 180, 128]],
-    ["silan-icon-64.svg", [64]],
+    ["silan-icon-64.svg", [64, 48]],
     ["silan-icon-small.svg", [32]],
     ["silan-icon-16.svg", [16]],
   ];

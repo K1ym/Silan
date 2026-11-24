@@ -89,8 +89,11 @@ Brand materials (templates, marketing, posters):
 | Caption               | Outfit, Noto Sans SC | 16 / 400, Mute                     |
 | Labels, codes, values | IBM Plex Mono        | 12 / 400, tracking +0.12em         |
 
-The product UI keeps T3's system font stack (`--font-sans`, `--font-mono`). Brand fonts are not
-shipped into the app.
+The product UI keeps T3's system font stack (`--font-sans`, `--font-mono`) for all body copy, CJK
+text, chat messages, and workbench views (no CJK webfonts are bundled). `fonts/` ships optional
+self-hosted Latin + numeric subsets of `Outfit` (400–500) and `IBM Plex Mono` (400) (~46 KB total)
+for Silan's own page headings, counts/dates, and `12px` metadata tags (`--font-silan-display`,
+`--font-silan-mono`).
 
 ## Visual style
 
@@ -128,7 +131,10 @@ shipped into the app.
   baseline, and the gap is 0.32× the icon.
 - The flower appears once per composition. With the icon, the i stays plain. A wordmark on its own
   takes the full flower by default, or the quarter flower where a corner flower is already part of
-  the layout.
+  the layout. Intentional product exception: the sidebar letterhead pairs a top-right generative
+  line-drawn flower (encoding active item counts; idle/error grays snap to Neutral 300 `#CACACA`,
+  Neutral 700 `#424242`, Neutral 400 `#9E9E9E`) with the solid corner plate in the `此刻` block
+  below, using distinct line vs. plate renderings.
 - A corner flower sits with its centre on one corner, radius 0.42× the short side, bottom-right by
   default, one corner per composition.
 - `usage/misuse.svg` shows what not to do.
@@ -176,9 +182,12 @@ working show a static offset instead. `status/` has static frames for places wit
 - `color/`: `tokens.css` (brand, flower, and scale variables), `palette.json` (the same values with
   OKLCH), `silan-theme.json` (the product theme, light and dark, in the T3 theme palette format), and
   `contrast.json` (the WCAG audit of every text and status pair in that theme).
-- `motion/`, `status/`: the animated mark and its static frames.
-- `graphics/`: the flower in its three renderings (natural, mono, line), the flower pattern tile,
-  and the corner template.
+- `motion/`, `status/`, `tray/`: the animated mark, its static frames, and desktop system tray /
+  macOS monochrome menu bar `*Template` icons (`18px`/`36px` + cross-platform status PNGs and `.ico`).
+- `graphics/`, `empty/`: the flower in its three renderings (natural, mono, line), the flower
+  pattern tile, the corner template, and 7 quiet printmaking empty-state SVGs (`silan-empty.css`).
+- `fonts/`: self-hosted Latin + numeric `.woff2` subsets (`Outfit` 400–500, `IBM Plex Mono` 400,
+  ~46 KB total) and `silan-fonts.css` for Silan page display headings and mono tags.
 - `templates/`: share cards (light, dark), avatars, poster, and slide cover, as SVG with embedded
   fonts and rendered PNG.
 - `avatars/`: 24 paper-and-ink woodblock Bot companion avatars (8 built-in roles + 16 reserve
@@ -189,4 +198,4 @@ working show a static offset instead. `status/` has static frames for places wit
 - `usage/`: clear space and misuse sheets.
 - `guidelines/`: the brand handbook, HTML and PDF.
 - `source/`: the generator. Everything except `icon/silan-icon{,-16,-small,-64}.svg`, `symbol/`,
-  `avatars/`, and `avatar-composer/` is built from it; see `source/README.md`.
+  `fonts/*.woff2`, `avatars/`, and `avatar-composer/` is built from it; see `source/README.md`.
