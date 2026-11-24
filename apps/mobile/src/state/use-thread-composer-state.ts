@@ -1,3 +1,4 @@
+import { SILAN_APP_BASE_NAME } from "@t3tools/shared/silanBrand";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -961,7 +962,7 @@ export function useThreadComposerState(input: {
     if (serverConfig.environment.capabilities.sideChats !== true) {
       return resolve(
         msg("Update this environment's {product} server to use side chats.", {
-          product: "T3 Code",
+          product: SILAN_APP_BASE_NAME,
         }),
       );
     }

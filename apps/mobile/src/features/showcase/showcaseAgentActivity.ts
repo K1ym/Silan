@@ -1,3 +1,4 @@
+import { SILAN_APP_BASE_NAME } from "@t3tools/shared/silanBrand";
 import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
@@ -70,7 +71,7 @@ export function buildShowcaseAgentActivity(
     });
   }
   return {
-    title: "T3 Code",
+    title: SILAN_APP_BASE_NAME,
     subtitle: m(msg("Agent work in progress")),
     activeCount: rows.filter((row) => ACTIVE_PHASES.has(row.phase)).length,
     updatedAt: new Date(now).toISOString(),

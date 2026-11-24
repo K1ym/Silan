@@ -28,9 +28,11 @@ const FLOWER_PATHS = extractSvgPaths(silanFlowerSvgRaw);
 export function SilanWordmark({
   height = 20,
   className,
+  ariaHidden = false,
 }: {
   readonly height?: number;
   readonly className?: string;
+  readonly ariaHidden?: boolean;
 }) {
   const width = Math.round(height * WORDMARK_ASPECT * 10) / 10;
   return (
@@ -38,9 +40,13 @@ export function SilanWordmark({
       width={width}
       height={height}
       viewBox={WORDMARK_VIEWBOX}
-      // oxlint-disable-next-line t3code/no-untranslated-copy -- brand wordmark
-      aria-label="Silan"
-      role="img"
+      {...(ariaHidden
+        ? { "aria-hidden": true }
+        : {
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- brand wordmark
+            "aria-label": "Silan",
+            role: "img" as const,
+          })}
       className={cn("shrink-0 select-none", className)}
     >
       <g fill="currentColor">

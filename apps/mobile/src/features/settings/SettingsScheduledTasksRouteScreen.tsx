@@ -1,3 +1,4 @@
+import { SILAN_APP_BASE_NAME } from "@t3tools/shared/silanBrand";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import * as Dialog from "../../components/ui/Dialog";
@@ -838,7 +839,7 @@ function TaskForm({
         gt("Once is not available here"),
         gt(
           "This environment runs an older {product}. Update it to schedule a one-time task, or pick another schedule.",
-          { product: "T3 Code" },
+          { product: SILAN_APP_BASE_NAME },
         ),
       );
       return;
