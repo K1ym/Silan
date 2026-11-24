@@ -14,6 +14,7 @@ import { AtomRegistry } from "effect/reactivity";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import "~/index.css";
 import { render } from "../../../test/render";
 
 const mockHarness = {
@@ -408,10 +409,23 @@ describe("Notes v2 sidebar and co-editing main surface", () => {
       expect(botBlock?.getAttribute("data-silan-author-badge")).toContain("Lin Mo");
     });
 
-    // Clicking `Next ↓` opens the floating authorship popover; clicking `Keep` clears the ochre marker and review pill.
+    // Clicking `Next ↓` opens the floating authorship popover; verify opaque background and overlay shadow in light & dark modes.
     await userEvent.click(reviewPill.getByRole("button", { name: "Next ↓" }));
     const authorshipCard = page.getByTestId("silan-note-authorship-card");
     await expect.element(authorshipCard).toBeVisible();
+    const lightCardStyle = getComputedStyle(authorshipCard.element());
+    expect(lightCardStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(lightCardStyle.boxShadow).not.toBe("none");
+    const lightTocStyle = getComputedStyle(toc.element());
+    expect(lightTocStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    document.documentElement.classList.add("dark");
+    try {
+      const darkCardStyle = getComputedStyle(authorshipCard.element());
+      expect(darkCardStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(darkCardStyle.boxShadow).not.toBe("none");
+    } finally {
+      document.documentElement.classList.remove("dark");
+    }
     await userEvent.click(authorshipCard.getByRole("button", { name: "Keep" }));
     await expect.element(reviewPill).not.toBeInTheDocument();
     expect(
@@ -437,10 +451,13 @@ describe("Notes v2 sidebar and co-editing main surface", () => {
     const selectionBar = page.getByTestId("silan-selection-actions");
     await expect.element(selectionBar).toBeVisible();
     expect(selectionBar.element().getAttribute("data-morphed")).toBeNull();
+    expect(getComputedStyle(selectionBar.element()).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(selectionBar.element()).boxShadow).not.toBe("none");
 
     await userEvent.click(selectionBar.getByRole("button", { name: "Tighten" }));
     await expect.element(selectionBar).toHaveAttribute("data-morphed", "true");
     await expect.element(page.getByTestId("silan-selection-preview")).toBeVisible();
+    expect(getComputedStyle(selectionBar.element()).boxShadow).not.toBe("none");
 
     await userEvent.click(selectionBar.getByRole("button", { name: "Replace ⏎" }));
     await expect.element(selectionBar).not.toBeInTheDocument();

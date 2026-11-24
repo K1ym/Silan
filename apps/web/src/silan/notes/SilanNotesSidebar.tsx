@@ -1301,7 +1301,7 @@ export function SilanNotesSidebar() {
           role="toolbar"
           aria-label={gt("Selected notes actions")}
           data-testid="silan-notes-batch-bar"
-          className="absolute right-2.5 bottom-2.5 left-2.5 z-20 flex h-10 items-center gap-3 rounded-xl bg-popover px-3 text-xs text-popover-foreground shadow-(--silan-float-shadow)"
+          className="absolute right-2.5 bottom-2.5 left-2.5 z-20 flex h-10 items-center gap-3 rounded-xl bg-popover px-3 text-xs text-popover-foreground shadow-silan-overlay"
         >
           <span className="font-medium tabular-nums">
             {gt("{count} selected", {

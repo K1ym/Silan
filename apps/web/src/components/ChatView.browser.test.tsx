@@ -22,6 +22,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import { openCommandPalette } from "~/commandPaletteBus";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
@@ -117,7 +118,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
+it("opens a linked Linear issue after switching to an inactive thread in the Silan shell", async () => {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
@@ -197,20 +198,25 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
     // AppRoot brings its own router.
     router: false,
   });
-  const badge = page.getByRole("button", {
-    name: `Issue ${issue.displayKey}: ${issue.title}, Open`,
+  await expect.element(page.getByRole("region", { name: "Thread details" })).toBeVisible();
+  await act(() => openCommandPalette({ query: linked.title }));
+  await userEvent.click(page.getByRole("option", { name: new RegExp(linked.title) }));
+  await vi.waitFor(() => {
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${linked.id}`);
   });
-  await expect.element(badge).toBeVisible();
-  expect(badge.element().querySelector("svg")).toHaveClass(/text-emerald-600/);
-  await userEvent.hover(badge);
   const issueName = `Issue ${issue.displayKey}: ${liveTitle}`;
-  const previewLink = page.getByRole("link", { name: issueName });
-  await userEvent.hover(previewLink.getByText("sam", { exact: true }));
-  await expect.element(previewLink).toBeVisible();
+  const detailsIssueLink = page
+    .getByRole("region", { name: "Thread details" })
+    .getByRole("link", { name: issueName, exact: true });
+  await expect.element(detailsIssueLink).toBeVisible();
+  expect(detailsIssueLink.element().querySelector("svg")).toHaveClass(/text-emerald-600/);
+  await userEvent.hover(detailsIssueLink);
+  await expect.element(page.getByText("sam", { exact: true })).toBeVisible();
   const contextMenu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
-  await act(() => previewLink.element().dispatchEvent(contextMenu));
+  await act(() => detailsIssueLink.element().dispatchEvent(contextMenu));
   expect(contextMenu.defaultPrevented).toBe(false);
-  await userEvent.click(badge);
+  await act(() => openCommandPalette({ query: "Show linked items" }));
+  await userEvent.click(page.getByRole("option", { name: /Show linked items/ }));
   const issueRow = page
     .getByRole("region", { name: "Linked issues" })
     .getByRole("link", { name: issueName });

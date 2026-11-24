@@ -1017,7 +1017,7 @@ function SilanNoteToc({
     <aside
       aria-label={gt("On this page", { $context: "silan notes toc" })}
       data-testid="silan-note-toc"
-      className="sticky top-11 hidden w-42 shrink-0 flex-col gap-1.5 pt-11 pr-4 text-xs text-muted-foreground xl:flex"
+      className="sticky top-11 hidden w-42 shrink-0 flex-col gap-1.5 bg-background pt-11 pr-4 text-xs text-muted-foreground xl:flex"
     >
       <div className="mb-0.5 text-xs text-muted-foreground/80">
         {gt("On this page", { $context: "silan notes toc" })}

@@ -166,7 +166,7 @@ export function SilanSelectionActions({
         zIndex: 60,
       }}
       className={cn(
-        "bg-popover text-popover-foreground shadow-(--silan-float-shadow) transition-[width,padding,border-radius] duration-150 ease-out motion-reduce:transition-none",
+        "bg-popover text-popover-foreground shadow-silan-overlay transition-[width,padding,border-radius] duration-150 ease-out motion-reduce:transition-none",
         activeMorph
           ? "rounded-xl p-3 text-xs"
           : "inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-xs",

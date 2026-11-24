@@ -882,6 +882,7 @@ export function PreviewView({
             type: "error",
             title: gt("Could not capture the picked element"),
             description: gt("The annotation was kept without the screenshot."),
+            data: { threadRef },
           }),
         );
       }

@@ -235,7 +235,7 @@ export function SilanNoteAuthorshipLayer({
           setHoveredBlockId(null);
         }, 140);
       }}
-      className="rounded-xl bg-popover px-3.5 py-2.5 text-xs leading-4.5 text-muted-foreground shadow-(--silan-float-shadow)"
+      className="rounded-xl bg-popover px-3.5 py-2.5 text-xs leading-4.5 text-popover-foreground shadow-silan-overlay"
     >
       <div className="font-medium text-foreground">
         {gt("Written by Silan · {time}", {
@@ -243,7 +243,7 @@ export function SilanNoteAuthorshipLayer({
           $context: "silan note authorship card header",
         })}
       </div>
-      <div className="mt-1">
+      <div className="mt-1 text-muted-foreground">
         {sourceTopicTitle
           ? gt('From "{topic}". Editing this section clears the marker.', {
               topic: sourceTopicTitle,

@@ -670,15 +670,15 @@ html.dark :where([data-silan-notes-surface], [data-silan-notes-portal])[data-the
     gap: 6px;
     padding: 5px 8px;
     border-radius: var(--r-sm);
-    background: rgb(15, 15, 15);
+    background: var(--elevated);
     box-shadow: var(--shadow-pop);
-    color: rgba(255, 255, 255, 0.9);
+    color: var(--ink);
     font-size: 12px;
     line-height: 1.35;
     pointer-events: none;
 
     kbd {
-      color: rgba(255, 255, 255, 0.55);
+      color: var(--ink-2);
     }
   }
 
