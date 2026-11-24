@@ -27,10 +27,63 @@ const RIGHT_PANEL_KINDS = [
   "pull-requests",
   "issue",
   "side-chat",
+  "silan-work",
+  "silan-note",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
 export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code";
+export type SilanWorkSubtab = "steps" | "diff" | "terminal";
+
+export interface SilanWorkSurfaceTarget {
+  workKey: string;
+  workId?: string | undefined;
+  conversationId?: string | undefined;
+  threadId?: ThreadId | undefined;
+  botId?: string | undefined;
+  avatarSeed?: string | undefined;
+  title?: string | undefined;
+  subtab?: SilanWorkSubtab | undefined;
+}
+
+export interface SilanNoteSurfaceTarget {
+  pageId: SilanWorkObjectId;
+  title?: string | undefined;
+}
+
+const SILAN_TOPIC_PANEL_PREFIX = "silan-topic:";
+const SILAN_GROUP_PANEL_PREFIX = "silan-group:";
+
+export function silanTopicPanelRef(
+  environmentId: EnvironmentId,
+  conversationId: string | null | undefined,
+): ScopedThreadRef {
+  return scopeThreadRef(
+    environmentId,
+    ThreadId.make(`${SILAN_TOPIC_PANEL_PREFIX}${conversationId ?? "draft"}`),
+  );
+}
+
+export function silanGroupPanelRef(environmentId: EnvironmentId, groupId: string): ScopedThreadRef {
+  return scopeThreadRef(environmentId, ThreadId.make(`${SILAN_GROUP_PANEL_PREFIX}${groupId}`));
+}
+
+export function parseSilanPanelRef(
+  ref: ScopedThreadRef,
+):
+  | { readonly kind: "topic"; readonly conversationId: string | null }
+  | { readonly kind: "group"; readonly groupId: string }
+  | null {
+  if (ref.threadId.startsWith(SILAN_TOPIC_PANEL_PREFIX)) {
+    const raw = ref.threadId.slice(SILAN_TOPIC_PANEL_PREFIX.length);
+    return { kind: "topic", conversationId: raw === "draft" || raw.length === 0 ? null : raw };
+  }
+  if (ref.threadId.startsWith(SILAN_GROUP_PANEL_PREFIX)) {
+    const groupId = ref.threadId.slice(SILAN_GROUP_PANEL_PREFIX.length);
+    return groupId.length > 0 ? { kind: "group", groupId } : null;
+  }
+  return null;
+}
 
 export interface DeviceTabTarget {
   hostId: string;
@@ -98,7 +151,25 @@ export type RightPanelSurface =
       key: string;
       url?: string;
     }
-  | { id: `side-chat:${string}`; kind: "side-chat"; threadId: ThreadId };
+  | { id: `side-chat:${string}`; kind: "side-chat"; threadId: ThreadId }
+  | {
+      id: `silan-work:${string}`;
+      kind: "silan-work";
+      workKey: string;
+      workId?: string;
+      conversationId?: string;
+      threadId?: ThreadId;
+      botId?: string;
+      avatarSeed?: string;
+      title?: string;
+      subtab?: SilanWorkSubtab;
+    }
+  | {
+      id: `silan-note:${string}`;
+      kind: "silan-note";
+      pageId: SilanWorkObjectId;
+      title?: string;
+    };
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
 const RIGHT_PANEL_STORAGE_VERSION = 15;
@@ -163,9 +234,16 @@ interface RightPanelStoreState {
   ) => boolean;
   open: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "issue" | "side-chat">,
+    kind: Exclude<
+      RightPanelKind,
+      "file" | "terminal" | "pull-request" | "issue" | "side-chat" | "silan-work" | "silan-note"
+    >,
   ) => void;
   openSideChat: (ref: ScopedThreadRef, threadId: ThreadId) => void;
+  openSilanWork: (ref: ScopedThreadRef, target: SilanWorkSurfaceTarget) => void;
+  setSilanWorkSubtab: (ref: ScopedThreadRef, surfaceId: string, subtab: SilanWorkSubtab) => void;
+  openSilanNote: (ref: ScopedThreadRef, target: SilanNoteSurfaceTarget) => void;
+  renameSilanNote: (ref: ScopedThreadRef, pageId: SilanWorkObjectId, title: string) => void;
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
@@ -230,7 +308,10 @@ interface RightPanelStoreState {
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "issue" | "side-chat">,
+    kind: Exclude<
+      RightPanelKind,
+      "file" | "terminal" | "pull-request" | "issue" | "side-chat" | "silan-work" | "silan-note"
+    >,
   ) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
@@ -255,7 +336,14 @@ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
 const singletonSurface = (
   kind: Exclude<
     RightPanelKind,
-    "file" | "preview" | "terminal" | "pull-request" | "issue" | "side-chat"
+    | "file"
+    | "preview"
+    | "terminal"
+    | "pull-request"
+    | "issue"
+    | "side-chat"
+    | "silan-work"
+    | "silan-note"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -269,6 +357,43 @@ const singletonSurface = (
       return { id: "device", kind };
   }
 };
+
+export type SilanWorkSurface = Extract<RightPanelSurface, { kind: "silan-work" }>;
+export type SilanNoteSurface = Extract<RightPanelSurface, { kind: "silan-note" }>;
+
+function silanWorkSurfaceId(workKey: string): SilanWorkSurface["id"] {
+  return `silan-work:${encodeURIComponent(workKey)}`;
+}
+
+function silanWorkSurface(target: SilanWorkSurfaceTarget): SilanWorkSurface {
+  return {
+    id: silanWorkSurfaceId(target.workKey),
+    kind: "silan-work",
+    workKey: target.workKey,
+    ...(typeof target.workId === "string" ? { workId: target.workId } : {}),
+    ...(typeof target.conversationId === "string" ? { conversationId: target.conversationId } : {}),
+    ...(typeof target.threadId === "string" ? { threadId: target.threadId } : {}),
+    ...(typeof target.botId === "string" ? { botId: target.botId } : {}),
+    ...(typeof target.avatarSeed === "string" ? { avatarSeed: target.avatarSeed } : {}),
+    ...(typeof target.title === "string" ? { title: target.title } : {}),
+    ...(target.subtab === "steps" || target.subtab === "diff" || target.subtab === "terminal"
+      ? { subtab: target.subtab }
+      : {}),
+  };
+}
+
+function silanNoteSurfaceId(pageId: SilanWorkObjectId): SilanNoteSurface["id"] {
+  return `silan-note:${encodeURIComponent(pageId)}`;
+}
+
+function silanNoteSurface(target: SilanNoteSurfaceTarget): SilanNoteSurface {
+  return {
+    id: silanNoteSurfaceId(target.pageId),
+    kind: "silan-note",
+    pageId: target.pageId,
+    ...(typeof target.title === "string" ? { title: target.title } : {}),
+  };
+}
 
 const browserSurface = (tabId: string | null): RightPanelSurface =>
   tabId
@@ -635,6 +760,18 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         }),
                       ];
                     }
+                    if (surface.kind === "silan-work") {
+                      if (typeof surface.workKey !== "string" || surface.workKey.length === 0) {
+                        return [];
+                      }
+                      return [silanWorkSurface(surface)];
+                    }
+                    if (surface.kind === "silan-note") {
+                      if (typeof surface.pageId !== "string" || surface.pageId.length === 0) {
+                        return [];
+                      }
+                      return [silanNoteSurface(surface)];
+                    }
                     if (surface.kind !== "terminal") return [surface];
                     if (
                       !("resourceId" in surface) ||
@@ -839,6 +976,102 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             upsertSurface(current, { id: `side-chat:${threadId}`, kind: "side-chat", threadId }),
           ),
         ),
+      openSilanWork: (ref, target) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const nextSurface = silanWorkSurface(target);
+            const existing = current.surfaces.find(
+              (entry): entry is SilanWorkSurface =>
+                entry.id === nextSurface.id && entry.kind === "silan-work",
+            );
+            if (!existing) {
+              return upsertSurface(current, nextSurface);
+            }
+            const merged: SilanWorkSurface = {
+              ...existing,
+              ...nextSurface,
+              ...(target.subtab === undefined && existing.subtab !== undefined
+                ? { subtab: existing.subtab }
+                : {}),
+            };
+            return {
+              ...current,
+              isOpen: true,
+              activeSurfaceId: merged.id,
+              surfaces: current.surfaces.map((entry) => (entry.id === merged.id ? merged : entry)),
+            };
+          }),
+        ),
+      setSilanWorkSubtab: (ref, surfaceId, subtab) =>
+        set((state) => {
+          const threadKey = scopedThreadKey(ref);
+          const existing = state.byThreadKey[threadKey]?.surfaces.find(
+            (surface) => surface.id === surfaceId,
+          );
+          if (existing?.kind !== "silan-work" || existing.subtab === subtab) return state;
+          return automaticUpdate(state, threadKey, (current) => ({
+            ...current,
+            surfaces: current.surfaces.map((surface) =>
+              surface.id === surfaceId && surface.kind === "silan-work"
+                ? { ...surface, subtab }
+                : surface,
+            ),
+          }));
+        }),
+      openSilanNote: (ref, target) =>
+        set((state) => {
+          const nextSurface = silanNoteSurface(target);
+          const panelPatch = userAction(state, scopedThreadKey(ref), (current) => {
+            const existing = current.surfaces.find(
+              (entry): entry is SilanNoteSurface =>
+                entry.id === nextSurface.id && entry.kind === "silan-note",
+            );
+            if (!existing) {
+              return upsertSurface(current, nextSurface);
+            }
+            const merged: SilanNoteSurface = {
+              ...existing,
+              ...(nextSurface.title !== undefined ? { title: nextSurface.title } : {}),
+            };
+            return {
+              ...current,
+              isOpen: true,
+              activeSurfaceId: merged.id,
+              surfaces: current.surfaces.map((entry) => (entry.id === merged.id ? merged : entry)),
+            };
+          });
+          return {
+            ...panelPatch,
+            silanNotesByEnvironment: {
+              ...state.silanNotesByEnvironment,
+              [ref.environmentId]: {
+                pageId: target.pageId,
+                reference: state.silanNotesByEnvironment[ref.environmentId]?.reference ?? null,
+              },
+            },
+          };
+        }),
+      renameSilanNote: (ref, pageId, title) =>
+        set((state) => {
+          const threadKey = scopedThreadKey(ref);
+          const id = silanNoteSurfaceId(pageId);
+          const trimmed = title.trim();
+          const existing = state.byThreadKey[threadKey]?.surfaces.find(
+            (surface): surface is SilanNoteSurface =>
+              surface.id === id && surface.kind === "silan-note",
+          );
+          if (!existing || (existing.title ?? "") === trimmed) return state;
+          return automaticUpdate(state, threadKey, (current) => ({
+            ...current,
+            surfaces: current.surfaces.map((surface) =>
+              surface.id === id && surface.kind === "silan-note"
+                ? trimmed.length > 0
+                  ? { ...surface, title: trimmed }
+                  : { id: surface.id, kind: "silan-note", pageId: surface.pageId }
+                : surface,
+            ),
+          }));
+        }),
       renameDevice: (ref, surfaceId, title) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => ({

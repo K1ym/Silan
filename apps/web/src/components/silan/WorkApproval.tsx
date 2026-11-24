@@ -112,6 +112,7 @@ export function WorkEntries({
   isExpanded,
   onToggleExpanded,
   onRetryFailedWork,
+  onOpenWorkInPanel,
 }: {
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
@@ -120,6 +121,9 @@ export function WorkEntries({
   readonly isExpanded: (id: SilanWorkId) => boolean;
   readonly onToggleExpanded: (id: SilanWorkId) => void;
   readonly onRetryFailedWork?: ((work: SilanWork) => void) | undefined;
+  readonly onOpenWorkInPanel?:
+    | ((work: SilanWork, subtab?: "steps" | "diff" | "terminal") => void)
+    | undefined;
 }) {
   const now = useNowSecond();
   if (works.length === 0) return null;
@@ -134,6 +138,7 @@ export function WorkEntries({
             explicitEnvironmentId={explicitEnvironmentId}
             works={item.works}
             refresh={refresh}
+            onOpenWorkInPanel={onOpenWorkInPanel}
           />
         ) : (
           <WorkEntry
@@ -145,6 +150,7 @@ export function WorkEntries({
             expanded={isExpanded(item.work.id)}
             onToggleExpanded={() => onToggleExpanded(item.work.id)}
             onRetryFailedWork={onRetryFailedWork}
+            onOpenWorkInPanel={onOpenWorkInPanel}
           />
         ),
       )}
@@ -159,11 +165,15 @@ function WorkAskGroup({
   explicitEnvironmentId,
   works,
   refresh,
+  onOpenWorkInPanel,
 }: {
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly works: ReadonlyArray<SilanWork>;
   readonly refresh: () => void;
+  readonly onOpenWorkInPanel?:
+    | ((work: SilanWork, subtab?: "steps" | "diff" | "terminal") => void)
+    | undefined;
 }) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const clampedIndex = Math.min(selectedIndex, Math.max(0, works.length - 1));
@@ -192,6 +202,7 @@ function WorkAskGroup({
       refresh={refresh}
       expanded={false}
       onToggleExpanded={() => {}}
+      onOpenWorkInPanel={onOpenWorkInPanel}
       pager={
         works.length > 1
           ? {
@@ -227,6 +238,7 @@ function WorkEntry({
   onToggleExpanded,
   pager,
   onRetryFailedWork,
+  onOpenWorkInPanel,
 }: {
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
@@ -236,6 +248,9 @@ function WorkEntry({
   readonly onToggleExpanded: () => void;
   readonly pager?: WorkAskPagerProps | undefined;
   readonly onRetryFailedWork?: ((work: SilanWork) => void) | undefined;
+  readonly onOpenWorkInPanel?:
+    | ((work: SilanWork, subtab?: "steps" | "diff" | "terminal") => void)
+    | undefined;
 }) {
   const canApprove = useAtomValue(silan.approveWork.permissionAtom(environmentId));
   const canRevoke = useAtomValue(silan.revokeWork.permissionAtom(environmentId));
@@ -347,6 +362,7 @@ function WorkEntry({
           actorName={assignedBot?.name}
           pager={pager}
           onRememberSelection={rememberTopicSelection}
+          onOpenWorkInPanel={onOpenWorkInPanel}
           onPrimary={
             surface.askKind === "proposal"
               ? available.approve
@@ -375,6 +391,7 @@ function WorkEntry({
           companionAvatar={companionAvatar}
           actorName={assignedBot?.name}
           onRememberSelection={rememberTopicSelection}
+          onOpenWorkInPanel={onOpenWorkInPanel}
           onRetry={onRetryFailedWork ? () => onRetryFailedWork(work) : undefined}
         />
       ) : null}
@@ -392,6 +409,7 @@ function WorkEntry({
           expanded={expanded}
           onToggleExpanded={onToggleExpanded}
           onRememberSelection={rememberTopicSelection}
+          onOpenWorkInPanel={onOpenWorkInPanel}
           canStop={available.cancel}
           pending={pending}
           failure={failure}
@@ -424,6 +442,7 @@ export function WorkAskBlock({
   actorName,
   pager,
   onRememberSelection,
+  onOpenWorkInPanel,
 }: {
   readonly environmentId: EnvironmentId;
   readonly work: SilanWork;
@@ -437,6 +456,9 @@ export function WorkAskBlock({
   readonly actorName?: string | undefined;
   readonly pager?: WorkAskPagerProps | undefined;
   readonly onRememberSelection?: (() => void) | undefined;
+  readonly onOpenWorkInPanel?:
+    | ((work: SilanWork, subtab?: "steps" | "diff" | "terminal") => void)
+    | undefined;
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
@@ -649,6 +671,14 @@ export function WorkAskBlock({
           <InlineButton tone="muted" onClick={() => setInspectOpen((open) => !open)}>
             {inspectLabel}
           </InlineButton>
+          {onOpenWorkInPanel && (work.delegation?.threadId || fileCount > 0) ? (
+            <InlineButton
+              tone="default"
+              onClick={() => onOpenWorkInPanel(work, fileCount > 0 ? "diff" : "steps")}
+            >
+              <T>View diff in panel</T>
+            </InlineButton>
+          ) : null}
           {work.delegation?.threadId ? (
             <InlineButton
               tone="default"
@@ -771,6 +801,7 @@ function WorkFailureCard({
   companionAvatar,
   actorName,
   onRememberSelection,
+  onOpenWorkInPanel,
   onRetry,
 }: {
   readonly environmentId: EnvironmentId;
@@ -779,6 +810,9 @@ function WorkFailureCard({
   readonly companionAvatar: SilanCompanionAvatarInput;
   readonly actorName?: string | undefined;
   readonly onRememberSelection: () => void;
+  readonly onOpenWorkInPanel?:
+    | ((work: SilanWork, subtab?: "steps" | "diff" | "terminal") => void)
+    | undefined;
   readonly onRetry?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -840,19 +874,28 @@ function WorkFailureCard({
       reason={reason}
       errorDetail={errorDetail}
       leftLinks={
-        delegation?.threadId ? (
-          <InlineButton
-            tone="muted"
-            onClick={onRememberSelection}
-            render={
-              <Link
-                to="/$environmentId/$threadId"
-                params={{ environmentId, threadId: delegation.threadId }}
-              />
-            }
-          >
-            <T>View log</T>
-          </InlineButton>
+        onOpenWorkInPanel || delegation?.threadId ? (
+          <>
+            {onOpenWorkInPanel ? (
+              <InlineButton tone="muted" onClick={() => onOpenWorkInPanel(work, "terminal")}>
+                <T>Open in panel</T>
+              </InlineButton>
+            ) : null}
+            {delegation?.threadId ? (
+              <InlineButton
+                tone="muted"
+                onClick={onRememberSelection}
+                render={
+                  <Link
+                    to="/$environmentId/$threadId"
+                    params={{ environmentId, threadId: delegation.threadId }}
+                  />
+                }
+              >
+                <T>View log</T>
+              </InlineButton>
+            ) : null}
+          </>
         ) : undefined
       }
       actions={
@@ -942,6 +985,7 @@ function WorkItemRow({
   expanded,
   onToggleExpanded,
   onRememberSelection,
+  onOpenWorkInPanel,
   canStop,
   pending,
   failure,
@@ -959,6 +1003,9 @@ function WorkItemRow({
   readonly expanded: boolean;
   readonly onToggleExpanded: () => void;
   readonly onRememberSelection: () => void;
+  readonly onOpenWorkInPanel?:
+    | ((work: SilanWork, subtab?: "steps" | "diff" | "terminal") => void)
+    | undefined;
   readonly canStop: boolean;
   readonly pending: boolean;
   readonly failure: boolean;
@@ -1117,18 +1164,39 @@ function WorkItemRow({
           </span>
         ) : null}
         <div className="ms-auto inline-flex items-center gap-1.5">
+          {onOpenWorkInPanel ? (
+            <button
+              type="button"
+              data-silan-pill-btn=""
+              onClick={() => onOpenWorkInPanel(work, changedFiles.length > 0 ? "diff" : "steps")}
+              className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+            >
+              <PanelRightIcon aria-hidden="true" className="size-3" />
+              <span>
+                {changedFiles.length > 0 ? gt("View diff in panel") : gt("Open in panel")}
+              </span>
+            </button>
+          ) : null}
           {delegation?.threadId ? (
             <Link
               to="/$environmentId/$threadId"
               params={{ environmentId, threadId: delegation.threadId }}
               data-silan-pill-btn=""
               onClick={onRememberSelection}
-              className="inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+              aria-label={gt("Expand to thread")}
+              title={gt("Expand to thread")}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
             >
-              <PanelRightIcon aria-hidden="true" className="size-3" />
-              <span>
-                {changedFiles.length > 0 ? gt("View diff in panel") : gt("Expand to thread")}
-              </span>
+              {onOpenWorkInPanel ? (
+                <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
+              ) : (
+                <>
+                  <PanelRightIcon aria-hidden="true" className="size-3" />
+                  <span>
+                    {changedFiles.length > 0 ? gt("View diff in panel") : gt("Expand to thread")}
+                  </span>
+                </>
+              )}
             </Link>
           ) : null}
           {canStop ? (
@@ -1187,7 +1255,15 @@ function WorkItemRow({
                     <Tooltip key={filePath}>
                       <TooltipTrigger
                         render={
-                          delegation?.threadId ? (
+                          onOpenWorkInPanel ? (
+                            <button
+                              type="button"
+                              data-silan-fchip=""
+                              data-silan-mono=""
+                              onClick={() => onOpenWorkInPanel(work, "diff")}
+                              className="inline-flex h-6 max-w-60 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+                            />
+                          ) : delegation?.threadId ? (
                             <Link
                               to="/$environmentId/$threadId"
                               params={{ environmentId, threadId: delegation.threadId }}

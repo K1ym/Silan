@@ -85,6 +85,29 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
       );
     case "side-chat":
       return typeof surface.threadId === "string" && surface.id === `side-chat:${surface.threadId}`;
+    case "silan-work":
+      return (
+        typeof surface.workKey === "string" &&
+        surface.workKey.length > 0 &&
+        surface.id === `silan-work:${encodeURIComponent(surface.workKey)}` &&
+        (surface.workId === undefined || typeof surface.workId === "string") &&
+        (surface.conversationId === undefined || typeof surface.conversationId === "string") &&
+        (surface.threadId === undefined || typeof surface.threadId === "string") &&
+        (surface.botId === undefined || typeof surface.botId === "string") &&
+        (surface.avatarSeed === undefined || typeof surface.avatarSeed === "string") &&
+        (surface.title === undefined || typeof surface.title === "string") &&
+        (surface.subtab === undefined ||
+          surface.subtab === "steps" ||
+          surface.subtab === "diff" ||
+          surface.subtab === "terminal")
+      );
+    case "silan-note":
+      return (
+        typeof surface.pageId === "string" &&
+        surface.pageId.length > 0 &&
+        surface.id === `silan-note:${encodeURIComponent(surface.pageId)}` &&
+        (surface.title === undefined || typeof surface.title === "string")
+      );
     case "pull-request":
       return (
         typeof surface.projectId === "string" &&

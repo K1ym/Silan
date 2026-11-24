@@ -8,12 +8,15 @@ import { reopenClosedView } from "./reopenClosedView";
 import {
   hostRightPanel,
   migratePersistedRightPanelState,
+  parseSilanPanelRef,
   pullRequestSurface,
   pullRequestSurfaceId,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
   selectThreadPanelVisibility,
   selectThreadRightPanelState,
+  silanGroupPanelRef,
+  silanTopicPanelRef,
   useRightPanelStore,
 } from "./rightPanelStore";
 
@@ -1298,5 +1301,97 @@ describe("rightPanelStore", () => {
     store.reconcileBrowserSurfaces(refA, ["tab-a", "tab-b"]);
     expect(surfaceIds()).toEqual(["browser:tab-a", "terminal:term-1", "diff", "browser:tab-b"]);
     expect(store.getUserActionRevision(refA)).toBe(revision);
+  });
+
+  it("opens, updates, persists, closes, and reopens Silan task and note tabs", async () => {
+    const topicRef = silanTopicPanelRef(refA.environmentId, "conv-42");
+    const groupRef = silanGroupPanelRef(refA.environmentId, "grp-7");
+    expect(parseSilanPanelRef(topicRef)).toEqual({ kind: "topic", conversationId: "conv-42" });
+    expect(parseSilanPanelRef(groupRef)).toEqual({ kind: "group", groupId: "grp-7" });
+    expect(parseSilanPanelRef(refA)).toBeNull();
+
+    const store = useRightPanelStore.getState();
+    const noteId = SilanWorkObjectId.make("note-spec");
+    store.openSilanWork(topicRef, {
+      workKey: "work-1",
+      workId: "work-1",
+      conversationId: "conv-42",
+      threadId: ThreadId.make("thread-work-1"),
+      botId: "bot-reviewer",
+      avatarSeed: "rev",
+      title: "Check migration 118",
+      subtab: "steps",
+    });
+    store.openSilanNote(topicRef, {
+      pageId: noteId,
+      title: "Release checklist",
+    });
+
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, topicRef).surfaces.map(
+        (s) => s.id,
+      ),
+    ).toEqual(["silan-work:work-1", "silan-note:note-spec"]);
+    expect(
+      useRightPanelStore.getState().silanNotesByEnvironment[topicRef.environmentId]?.pageId,
+    ).toBe(noteId);
+
+    store.setSilanWorkSubtab(topicRef, "silan-work:work-1", "diff");
+    store.renameSilanNote(topicRef, noteId, "Release checklist v2");
+
+    await reloadRightPanelStore();
+
+    const hydrated = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      topicRef,
+    );
+    expect(hydrated.surfaces).toEqual([
+      {
+        id: "silan-work:work-1",
+        kind: "silan-work",
+        workKey: "work-1",
+        workId: "work-1",
+        conversationId: "conv-42",
+        threadId: ThreadId.make("thread-work-1"),
+        botId: "bot-reviewer",
+        avatarSeed: "rev",
+        title: "Check migration 118",
+        subtab: "diff",
+      },
+      {
+        id: "silan-note:note-spec",
+        kind: "silan-note",
+        pageId: noteId,
+        title: "Release checklist v2",
+      },
+    ]);
+
+    useRightPanelStore.getState().closeSurface(topicRef, "silan-note:note-spec");
+    useRightPanelStore.getState().closeSurface(topicRef, "silan-work:work-1");
+
+    const closed = useClosedViewStore.getState().entries;
+    expect(closed.map((e) => e.kind === "panel-tab" && e.surface.id)).toEqual([
+      "silan-work:work-1",
+      "silan-note:note-spec",
+    ]);
+
+    await reopenClosedView(closed[0]!, {
+      openPreview: async () => {
+        throw new Error("unused");
+      },
+      workspaceAvailable: false,
+    });
+    await reopenClosedView(closed[1]!, {
+      openPreview: async () => {
+        throw new Error("unused");
+      },
+      workspaceAvailable: false,
+    });
+
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, topicRef).surfaces.map(
+        (s) => s.id,
+      ),
+    ).toEqual(["silan-work:work-1", "silan-note:note-spec"]);
   });
 });

@@ -27,6 +27,7 @@ import {
 } from "../reopenClosedView";
 import {
   ISSUES_PANEL_REF,
+  parseSilanPanelRef,
   PULL_REQUESTS_PANEL_REF,
   selectActiveRightPanel,
   selectSelectedRightPanelSurface,
@@ -110,10 +111,15 @@ export function ReopenClosedViewShortcut() {
           panel,
         };
       }
+      const silanPanel = parseSilanPanelRef(ref);
+      const environmentKnown = catalog.entries.has(ref.environmentId);
       return {
-        environmentKnown: catalog.entries.has(ref.environmentId),
+        environmentKnown,
         catalogReady: catalog.isReady,
-        ownerExists: readThreadShell(ref) !== null || drafts.getDraftThreadByRef(ref) !== null,
+        ownerExists:
+          silanPanel !== null
+            ? environmentKnown
+            : readThreadShell(ref) !== null || drafts.getDraftThreadByRef(ref) !== null,
         sideChatExists:
           entry.kind !== "panel-tab" ||
           entry.surface.kind !== "side-chat" ||
@@ -129,10 +135,17 @@ export function ReopenClosedViewShortcut() {
     const ref = restore.threadRef;
     const globalPullRequests = isGlobalPullRequests(ref);
     const globalIssues = isGlobalIssues(ref);
-    const thread = globalPullRequests || globalIssues ? null : readThreadShell(ref);
+    const silanPanel = parseSilanPanelRef(ref);
+    const thread =
+      globalPullRequests || globalIssues || silanPanel !== null ? null : readThreadShell(ref);
     const owner = thread ?? drafts.getDraftThreadByRef(ref);
     const project = owner ? readProject(scopeProjectRef(ref.environmentId, owner.projectId)) : null;
-    if (!(await reopenClosedView(restore, { openPreview, workspaceAvailable: project !== null }))) {
+    if (
+      !(await reopenClosedView(restore, {
+        openPreview,
+        workspaceAvailable: project !== null || silanPanel !== null,
+      }))
+    ) {
       useClosedViewStore.getState().defer(restore.id);
       return;
     }
@@ -148,6 +161,22 @@ export function ReopenClosedViewShortcut() {
       });
     } else if (globalIssues) {
       await navigate({ to: "/issues", search: readIssueListPreferences() });
+    } else if (silanPanel?.kind === "topic") {
+      await navigate({
+        to: "/silan",
+        search: {
+          environmentId: ref.environmentId,
+          ...(silanPanel.conversationId
+            ? { conversationId: silanPanel.conversationId as never }
+            : {}),
+        },
+      });
+    } else if (silanPanel?.kind === "group") {
+      await navigate({
+        to: "/groups/$groupId",
+        params: { groupId: silanPanel.groupId },
+        search: { environmentId: ref.environmentId },
+      });
     } else {
       const draftId = thread === null ? drafts.getDraftIdByRef(ref) : null;
       if (draftId !== null)

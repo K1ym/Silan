@@ -36,6 +36,8 @@ const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
+const SilanWorkSurfacePanel = lazy(() => import("../silan/SilanWorkSurfacePanel"));
+const SilanNoteSurfacePanel = lazy(() => import("../silan/SilanNoteSurfacePanel"));
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -116,9 +118,36 @@ export function RightPanelSurfaceContent(props: {
           <DiffPanel
             key={scopedThreadKey(threadRef)}
             mode="embedded"
+            threadRef={threadRef}
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceMutationId}
             visible={visible}
+          />
+        </Suspense>
+      );
+    case "silan-work":
+      return (
+        <Suspense fallback={null}>
+          <SilanWorkSurfacePanel
+            key={`${scopedThreadKey(threadRef)}:${surface.id}`}
+            hostRef={threadRef}
+            environmentId={props.environmentId}
+            surface={surface}
+            visible={visible}
+            keybindings={props.keybindings}
+            composerDraftTarget={props.composerDraftTarget}
+            workspaceMutationId={props.workspaceMutationId}
+          />
+        </Suspense>
+      );
+    case "silan-note":
+      return (
+        <Suspense fallback={null}>
+          <SilanNoteSurfacePanel
+            key={`${scopedThreadKey(threadRef)}:${surface.id}`}
+            hostRef={threadRef}
+            environmentId={props.environmentId}
+            surface={surface}
           />
         </Suspense>
       );

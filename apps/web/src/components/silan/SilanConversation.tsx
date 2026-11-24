@@ -32,6 +32,7 @@ import {
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
+import * as Schema from "effect/Schema";
 import { T, useGT, useLocale } from "gt-react";
 import {
   ArrowDownIcon,
@@ -39,7 +40,6 @@ import {
   ArrowUpRightIcon,
   BookOpenIcon,
   ChevronDownIcon,
-  ClockIcon,
   CornerDownLeftIcon,
   FileTextIcon,
   GitForkIcon,
@@ -53,21 +53,28 @@ import {
   XIcon,
 } from "lucide-react";
 import {
-  lazy,
-  Suspense,
   useContext,
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
+import { useStore } from "zustand";
 
 import { isElectron } from "../../env";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn, randomUUID } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { useRightPanelStore } from "../../rightPanelStore";
+import {
+  selectThreadPanelOpen,
+  selectThreadRightPanelState,
+  silanTopicPanelRef,
+  type SilanWorkSubtab,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { navigateToSilanCompanion } from "../../silan/shell/silanCompanionNavigation";
 import {
   focusSilanComposer,
@@ -75,7 +82,6 @@ import {
   setSilanActivePanel,
   silanActivePanelAtom,
   silanEnvironmentSelectionAtom,
-  toggleSilanActivePanel,
   type SilanPanel,
 } from "../../silan/shell/silanShellState";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
@@ -85,14 +91,21 @@ import { useEnvironmentQuery } from "../../state/query";
 import { silan, silanDrafts } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import {
+  createChatCanvasStore,
+  resolveChatCanvasModel,
+  type ChatCanvasStore,
+} from "../chat/canvasStore";
+import { ChatCanvas } from "../chat/ChatCanvas";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
-import { ScrollArea } from "../ui/scroll-area";
+import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset } from "../ui/sidebar";
+import { Toggle } from "../ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { MattersPanel } from "./MattersPanel";
@@ -110,8 +123,11 @@ import {
   type SilanSearch,
 } from "./SilanConversation.logic";
 import { SilanEntityChip, type SilanCitationEntity } from "./SilanEntityChip";
+import { SILAN_PINNED_TOPICS_STORAGE_KEY, togglePinnedTopicId } from "./SilanRightPanel.logic";
+import { SilanRightPanelHost } from "./SilanRightPanelHost";
 import { SilanRunActivity } from "./SilanRunActivity";
-import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
+import { SilanTopicDetailsCard, type TopicBotSummary } from "./SilanTopicDetailsCard";
+import { SilanTopicsPopover } from "./SilanTopicsPopover";
 import { UnderstandingPanel } from "./UnderstandingPanel";
 import {
   classifySilanWork,
@@ -127,8 +143,6 @@ import {
 
 export { silanEnvironmentSelectionAtom };
 
-const SilanNotesPanel = lazy(() => import("./SilanNotesPanel"));
-
 type Selection = ReturnType<typeof resolveSilanEnvironment>;
 type EnvironmentSelection = Extract<Selection, { environmentId: EnvironmentId | null }>;
 const emptyRunStream = Atom.make(null);
@@ -136,11 +150,13 @@ const noRun = Atom.make(undefined);
 const noCapability = Atom.make(false);
 const noTitle = Atom.make(null);
 const noConversation = Atom.make(undefined);
+const noSilanState = Atom.make(null);
 const emptyRuns = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
 const noBusy = Atom.make(false);
 const noRoster = Atom.make(AsyncResult.initial<never, never>());
 const emptyWorksQuery = Atom.make(AsyncResult.initial<{ works: readonly SilanWork[] }, never>());
 const emptyNotesListInput = {};
+const PinnedTopicIdsSchema = Schema.Array(Schema.String);
 
 const emptyMessages: ReadonlyArray<SilanConversationMessage> = [];
 const emptyNotes: ReadonlyArray<SilanNotePage> = [];
@@ -194,25 +210,55 @@ export function SilanConversation({
     });
   };
 
-  const [notesOpen, setNotesOpen] = useState(false);
+  const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+  const [canvasStore] = useState(() => createChatCanvasStore());
+  const [topicDetailsPopoverHandle] = useState(() => PopoverCreateHandle());
+  const topicDetailsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const [pinnedTopicIds, setPinnedTopicIds] = useLocalStorage(
+    SILAN_PINNED_TOPICS_STORAGE_KEY,
+    [],
+    PinnedTopicIdsSchema,
+  );
   const [projectOverrides, setProjectOverrides] = useState<ReadonlyMap<string, ProjectId | null>>(
     () => new Map(),
   );
   const notesSupported = useAtomValue(id === null ? noCapability : silan.notesCapability(id));
-  const notesVisible = notesOpen && notesSupported && panelAvailable(selection.status);
-  const noteReference = useRightPanelStore((state) =>
-    id === null ? null : (state.silanNotesByEnvironment[id]?.reference ?? null),
+  const notePanelState = useRightPanelStore((state) =>
+    id === null ? null : (state.silanNotesByEnvironment[id] ?? null),
   );
-  const openNotes = (pageId?: SilanWorkObjectId) => {
-    if (id !== null && pageId !== undefined) {
-      useRightPanelStore.getState().updateSilanNotesPanel(id, { pageId });
-    }
-    setSilanActivePanel(null);
-    setNotesOpen(true);
-  };
+  const noteReference = notePanelState?.reference ?? null;
+
+  const hostRef = id !== null ? silanTopicPanelRef(id, search.conversationId ?? null) : null;
+  const rightPanelState = useRightPanelStore((state) =>
+    selectThreadRightPanelState(state.byThreadKey, hostRef),
+  );
+  const topicDetailsInlineOpen = useRightPanelStore((state) =>
+    hostRef
+      ? selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, hostRef, "inline")
+      : false,
+  );
+  const topicDetailsPopoverOpen = useRightPanelStore((state) =>
+    hostRef
+      ? selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, hostRef, "popover")
+      : false,
+  );
+  const detailsCardMode = useStore(
+    canvasStore,
+    (s) =>
+      resolveChatCanvasModel({
+        measurements: s.measurements,
+        detailsCardMeasurement: s.detailsCardMeasurement,
+        threadRef: search.conversationId ? hostRef : null,
+        preview: null,
+        detailsCardInlineOpen: topicDetailsInlineOpen,
+      }).detailsCardMode,
+  );
+  const topicDetailsOpen =
+    detailsCardMode === "inline" ? topicDetailsInlineOpen : topicDetailsPopoverOpen;
 
   const allProjects = useProjects();
   const projects = id === null ? [] : allProjects.filter((project) => project.environmentId === id);
+  const projectsById = new Map(projects.map((project) => [project.id, project.title] as const));
   const workSupported = useAtomValue(id === null ? noCapability : silan.workCapability(id));
   const topicWorksResult = useAtomValue(
     id !== null && workSupported && search.conversationId
@@ -222,6 +268,76 @@ export function SilanConversation({
   const topicWorks = AsyncResult.isSuccess(topicWorksResult) ? topicWorksResult.value.works : [];
   const botRosterResult = useAtomValue(id === null ? noRoster : silan.botRosterAtom(id));
   const botRoster = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value : null;
+  const silanEnvState = useAtomValue(id === null ? noSilanState : silan.stateAtom(id));
+  const listQuery = useEnvironmentQuery(
+    id !== null && selection.status === "ready" ? silan.listAtom(id) : null,
+  );
+  const topNotesQuery = useEnvironmentQuery(
+    id !== null && selection.status === "ready" && notesSupported
+      ? silan.notes.list({ environmentId: id, input: emptyNotesListInput })
+      : null,
+  );
+  const loadMoreConversations = useAtomCommand(silan.loadMoreConversations);
+  const topNotes = topNotesQuery.data?.pages ?? emptyNotes;
+  const defaultNotePageId = notePanelState?.pageId ?? topNotes[0]?.id ?? null;
+
+  const openNoteInPanel = useStableCallback((pageId?: SilanWorkObjectId, title?: string) => {
+    if (!hostRef || !id) return;
+    const targetPageId = pageId ?? defaultNotePageId;
+    if (targetPageId) {
+      const resolvedTitle =
+        title ?? topNotes.find((item) => item.id === targetPageId)?.title?.trim();
+      useRightPanelStore.getState().openSilanNote(hostRef, {
+        pageId: targetPageId,
+        ...(resolvedTitle ? { title: resolvedTitle } : {}),
+      });
+      return;
+    }
+    void navigate({
+      to: "/notes",
+      search: { environmentId: id },
+    });
+  });
+
+  const openWorkInPanel = useStableCallback((work: SilanWork, subtab?: SilanWorkSubtab) => {
+    if (!hostRef) return;
+    const bot = work.botId
+      ? botRoster?.bots.find((candidate) => candidate.id === work.botId)
+      : undefined;
+    useRightPanelStore.getState().openSilanWork(hostRef, {
+      workKey: work.id,
+      workId: work.id,
+      conversationId: work.conversationId,
+      threadId: work.delegation?.threadId,
+      botId: work.botId,
+      avatarSeed: bot?.avatar.seed,
+      title: work.title,
+      ...(subtab ? { subtab } : {}),
+    });
+  });
+
+  const handleToggleRightPanel = useStableCallback(() => {
+    if (!hostRef) return;
+    const store = useRightPanelStore.getState();
+    if (rightPanelState.isOpen) {
+      store.setMaximized(hostRef, false);
+      store.close(hostRef);
+      return;
+    }
+    if (rightPanelState.surfaces.length > 0) {
+      store.show(hostRef);
+      return;
+    }
+    if (topicWorks.length > 0) {
+      openWorkInPanel(topicWorks[0]!);
+      return;
+    }
+    if (notesSupported && defaultNotePageId) {
+      openNoteInPanel(defaultNotePageId);
+      return;
+    }
+    store.show(hostRef);
+  });
 
   const projectScopeKey = `${id ?? "none"}:${search.conversationId ?? "draft"}`;
   const inferredProjectId = (() => {
@@ -247,16 +363,17 @@ export function SilanConversation({
     });
   };
 
-  const topicBots = (() => {
+  const activeGroup =
+    botRoster && search.conversationId
+      ? (botRoster.groups.find(
+          (group) => group.conversationId === search.conversationId && group.lifecycle === "active",
+        ) ?? null)
+      : null;
+
+  const topicBots: ReadonlyArray<TopicBotSummary> = (() => {
     if (!botRoster || !search.conversationId) return [];
     const seen = new Set<SilanBotId>();
-    const items: Array<{
-      readonly botId: SilanBotId;
-      readonly name: string;
-      readonly headline: string;
-      readonly state: WorkAvatarState;
-      readonly avatar: SilanCompanionAvatarInput;
-    }> = [];
+    const items: TopicBotSummary[] = [];
     for (const work of topicWorks) {
       if (!work.botId || seen.has(work.botId)) continue;
       const entry = botRoster.bots.find((bot) => bot.id === work.botId);
@@ -316,12 +433,39 @@ export function SilanConversation({
   })();
 
   const panel = useAtomValue(silanActivePanelAtom);
-  const togglePanel = (next: SilanPanel) => toggleSilanActivePanel(next);
   const canViewMatters = useAtomValue(id === null ? noCapability : silan.mattersCapability(id));
   const canViewMemory = useAtomValue(id === null ? noCapability : silan.memoryCapability(id));
   const canViewUnderstanding = useAtomValue(
     id === null ? noCapability : silan.understandingCapability(id),
   );
+
+  const isTopicPinned = search.conversationId
+    ? pinnedTopicIds.includes(search.conversationId)
+    : false;
+
+  const togglePinTopic = (conversationId: SilanConversationId) => {
+    setPinnedTopicIds((prev) => togglePinnedTopicId(prev, conversationId));
+  };
+
+  const topicToggleButton = (
+    <Toggle
+      variant="ghost"
+      size="sm"
+      pressed={topicDetailsOpen}
+      onPressedChange={
+        detailsCardMode === "popover"
+          ? undefined
+          : () => {
+              if (hostRef) useRightPanelStore.getState().toggleThreadPanel(hostRef, "inline");
+            }
+      }
+      aria-label={gt("This topic")}
+      data-testid="silan-topic-details-trigger"
+    >
+      <SquareMenuIcon className="size-4" />
+    </Toggle>
+  );
+
   return (
     <SidebarInset
       {...workspaceAreaProps("home", 1, "Silan")}
@@ -335,6 +479,10 @@ export function SilanConversation({
           conversationId={search.conversationId}
           projectTitle={selectedProject?.title ?? null}
           projects={projects}
+          pinned={isTopicPinned}
+          onTogglePin={
+            search.conversationId ? () => togglePinTopic(search.conversationId!) : undefined
+          }
           onSelectProject={setSelectedProject}
           onStartGroup={() => {
             if (id !== null) {
@@ -362,7 +510,6 @@ export function SilanConversation({
               onValueChange={(value) => {
                 if (value !== null) {
                   setSilanActivePanel(null);
-                  setNotesOpen(false);
                   void select(value);
                 }
               }}
@@ -381,7 +528,10 @@ export function SilanConversation({
           </div>
         ) : null}
         {id !== null && panelAvailable(selection.status) ? (
-          <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
+          <div
+            ref={topicDetailsAnchorRef}
+            className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1"
+          >
             {topicBots.length > 0 ? (
               <div className="me-1.5 inline-flex items-center">
                 {topicBots.map((bot, idx) => (
@@ -424,84 +574,119 @@ export function SilanConversation({
                 ))}
               </div>
             ) : null}
-            {selection.status === "ready" && canViewUnderstanding && search.conversationId ? (
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={gt("This topic")}
-                title={gt("This topic")}
-                aria-expanded={panel === "understanding"}
-                onClick={() => togglePanel("understanding")}
-              >
-                <SquareMenuIcon />
-              </Button>
+            {selection.status === "ready" && search.conversationId ? (
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex" />}>
+                  {detailsCardMode === "popover" ? (
+                    <PopoverTrigger handle={topicDetailsPopoverHandle} render={topicToggleButton} />
+                  ) : (
+                    topicToggleButton
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">{gt("This topic")}</TooltipPopup>
+              </Tooltip>
             ) : null}
             {selection.status === "ready" ? (
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={gt("Topics")}
-                title={gt("Topics")}
-                aria-expanded={panel === "history"}
-                onClick={() => togglePanel("history")}
-              >
-                <ClockIcon />
-              </Button>
-            ) : null}
-            {notesSupported ? (
-              <Button
-                size="icon-sm"
-                variant={noteReference ? "secondary" : "ghost"}
-                aria-label={gt("Toggle right panel")}
-                title={gt("Toggle right panel")}
-                aria-expanded={notesVisible && panel === null}
-                onClick={() => {
-                  if (notesVisible && panel === null) setNotesOpen(false);
-                  else openNotes();
+              <SilanTopicsPopover
+                environmentId={id}
+                activeConversationId={search.conversationId ?? null}
+                conversations={silanEnvState?.conversations ?? []}
+                pinnedIds={pinnedTopicIds}
+                onTogglePin={togglePinTopic}
+                projectOverrides={projectOverrides}
+                inferredProjectTitle={selectedProject?.title ?? null}
+                projectsById={projectsById}
+                hasMore={Boolean(silanEnvState?.conversationCursor)}
+                loading={
+                  silanEnvState?.conversationCursor === undefined && listQuery.error === null
+                }
+                error={listQuery.error !== null}
+                onRetry={listQuery.refresh}
+                onLoadMore={() => {
+                  void loadMoreConversations({ environmentId: id, input: undefined });
                 }}
-              >
-                <PanelRightIcon />
-              </Button>
+                onSelectTopic={(conversationId) => {
+                  void select(id, conversationId);
+                }}
+                onNewTopic={() => {
+                  void select(id);
+                }}
+              />
             ) : null}
+            <Tooltip>
+              <TooltipTrigger render={<span className="inline-flex" />}>
+                <Toggle
+                  variant="ghost"
+                  size="sm"
+                  pressed={rightPanelState.isOpen}
+                  onPressedChange={handleToggleRightPanel}
+                  aria-label={gt("Toggle right panel")}
+                  data-right-panel-toggle=""
+                >
+                  <PanelRightIcon className="size-4" />
+                </Toggle>
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{gt("Toggle right panel")}</TooltipPopup>
+            </Tooltip>
           </div>
         ) : null}
       </WorkspacePageHeader>
-      <div className="flex min-h-0 flex-1">
-        {selection.status === "select-environment" || selection.environmentId === null ? (
+      <div
+        ref={setWorkspaceLayoutElement}
+        data-panel-animations="true"
+        className="flex min-h-0 flex-1 overflow-hidden"
+      >
+        {selection.status === "select-environment" ||
+        selection.environmentId === null ||
+        !hostRef ? (
           <SilanStatus status={selection.status === "ready" ? "loading" : selection.status} />
         ) : (
-          <SilanEnvironmentView
-            key={JSON.stringify([selection.environmentId, search.conversationId])}
-            selection={selection}
-            environmentId={selection.environmentId}
-            explicitEnvironmentId={search.environmentId}
-            conversationId={search.conversationId ?? null}
-            select={select}
-            panel={panel}
-            closePanel={() => setSilanActivePanel(null)}
-            mattersSupported={canViewMatters}
-            memorySupported={canViewMemory}
-            understandingSupported={canViewUnderstanding}
-            notesSupported={notesSupported}
-            noteReference={notesSupported ? noteReference : null}
-            onOpenNotes={openNotes}
-            projects={projects}
-            selectedProject={selectedProject}
-            onSelectProject={setSelectedProject}
-          />
-        )}
-        {id !== null && notesVisible && panel === null ? (
-          <Suspense fallback={null}>
-            <SilanNotesPanel
-              key={id}
-              environmentId={id}
-              online={selection.status === "ready"}
-              onClose={() => setNotesOpen(false)}
+          <>
+            <SilanEnvironmentView
+              key={JSON.stringify([selection.environmentId, search.conversationId])}
+              selection={selection}
+              environmentId={selection.environmentId}
+              explicitEnvironmentId={search.environmentId}
+              conversationId={search.conversationId ?? null}
+              hostRef={hostRef}
+              canvasStore={canvasStore}
+              topicDetailsAnchorRef={topicDetailsAnchorRef}
+              topicDetailsPopoverHandle={topicDetailsPopoverHandle}
+              detailsCardMode={detailsCardMode}
+              select={select}
+              panel={panel}
+              closePanel={() => setSilanActivePanel(null)}
+              mattersSupported={canViewMatters}
+              memorySupported={canViewMemory}
+              understandingSupported={canViewUnderstanding}
+              notesSupported={notesSupported}
+              noteReference={notesSupported ? noteReference : null}
+              pinnedNoteId={notePanelState?.pageId ?? null}
+              onOpenNotes={openNoteInPanel}
+              onOpenWorkInPanel={openWorkInPanel}
+              topicBots={topicBots}
+              allBots={botRoster?.bots ?? []}
+              activeGroup={activeGroup}
+              projects={projects}
+              selectedProject={selectedProject}
+              onSelectProject={setSelectedProject}
             />
-          </Suspense>
-        ) : panel === null ? (
-          workspace
-        ) : null}
+            <SilanRightPanelHost
+              hostRef={hostRef}
+              environmentId={selection.environmentId}
+              workspaceLayoutElement={workspaceLayoutElement}
+              project={selectedProject}
+              onAddSilanWork={
+                topicWorks.length > 0 ? () => openWorkInPanel(topicWorks[0]!) : () => {}
+              }
+              silanWorkAvailable={topicWorks.length > 0}
+              onAddSilanNote={notesSupported ? () => openNoteInPanel() : undefined}
+              silanNoteAvailable={notesSupported}
+              defaultNotePageId={defaultNotePageId}
+            />
+          </>
+        )}
+        {panel === null && !rightPanelState.isOpen ? workspace : null}
       </div>
     </SidebarInset>
   );
@@ -512,6 +697,8 @@ function SilanTopicTitle({
   conversationId,
   projectTitle,
   projects,
+  pinned,
+  onTogglePin,
   onSelectProject,
   onStartGroup,
 }: {
@@ -520,6 +707,8 @@ function SilanTopicTitle({
   readonly conversationId: SilanConversationId | undefined;
   readonly projectTitle: string | null;
   readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
+  readonly pinned: boolean;
+  readonly onTogglePin?: (() => void) | undefined;
   readonly onSelectProject: (projectId: ProjectId | null) => void;
   readonly onStartGroup: () => void;
 }) {
@@ -615,8 +804,9 @@ function SilanTopicTitle({
           <MenuItem disabled={!canRename} onClick={() => setRenaming(true)}>
             {gt("Rename")}
           </MenuItem>
-          {/* Not supported for topics yet; listed so the menu keeps its final shape. */}
-          <MenuItem disabled>{gt("Pin")}</MenuItem>
+          <MenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
+            {pinned ? gt("Unpin") : gt("Pin")}
+          </MenuItem>
           <MenuItem
             disabled={!nextProject}
             onClick={() => {
@@ -642,6 +832,11 @@ function SilanEnvironmentView({
   environmentId,
   explicitEnvironmentId,
   conversationId,
+  hostRef,
+  canvasStore,
+  topicDetailsAnchorRef,
+  topicDetailsPopoverHandle,
+  detailsCardMode,
   select,
   panel,
   closePanel,
@@ -650,7 +845,12 @@ function SilanEnvironmentView({
   understandingSupported,
   notesSupported,
   noteReference,
+  pinnedNoteId,
   onOpenNotes,
+  onOpenWorkInPanel,
+  topicBots,
+  allBots,
+  activeGroup,
   projects,
   selectedProject,
   onSelectProject,
@@ -659,6 +859,11 @@ function SilanEnvironmentView({
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | null;
+  readonly hostRef: ReturnType<typeof silanTopicPanelRef>;
+  readonly canvasStore: ChatCanvasStore;
+  readonly topicDetailsAnchorRef: React.RefObject<Element | null>;
+  readonly topicDetailsPopoverHandle: ReturnType<typeof PopoverCreateHandle>;
+  readonly detailsCardMode: "inline" | "popover";
   readonly select: (id: EnvironmentId, conversationId?: SilanConversationId) => Promise<void>;
   readonly panel: SilanPanel | null;
   readonly closePanel: () => void;
@@ -667,12 +872,25 @@ function SilanEnvironmentView({
   readonly understandingSupported: boolean;
   readonly notesSupported: boolean;
   readonly noteReference: SilanObjectRef | null;
-  readonly onOpenNotes: (pageId?: SilanWorkObjectId) => void;
-  readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
-  readonly selectedProject: { readonly id: ProjectId; readonly title: string } | null;
+  readonly pinnedNoteId: SilanWorkObjectId | null;
+  readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
+  readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
+  readonly topicBots: ReadonlyArray<TopicBotSummary>;
+  readonly allBots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
+  readonly activeGroup: import("@t3tools/contracts/silan/bots").SilanBotGroup | null;
+  readonly projects: ReadonlyArray<{
+    readonly id: ProjectId;
+    readonly title: string;
+    readonly workspaceRoot: string;
+  }>;
+  readonly selectedProject: {
+    readonly id: ProjectId;
+    readonly title: string;
+    readonly workspaceRoot: string;
+  } | null;
   readonly onSelectProject: (projectId: ProjectId | null) => void;
 }) {
-  const gt = useGT();
+  const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
   const streamAtom = silan.streamErrorAtom(environmentId);
   const streamError = useAtomValue(streamAtom);
   const retryStream = useAtomRefresh(streamAtom);
@@ -699,6 +917,12 @@ function SilanEnvironmentView({
   const memoriesQuery = useEnvironmentQuery(
     status === "ready" && memorySupported ? silan.memoryAtom(environmentId, null) : null,
   );
+  const workSupported = useAtomValue(silan.workCapability(environmentId));
+  const worksQuery = useEnvironmentQuery(
+    status === "ready" && workSupported && conversationId
+      ? silan.workAtom(environmentId, conversationId)
+      : null,
+  );
   const active = conversationId ? state.details.get(conversationId) : undefined;
   const session = useAtomValue(silan.sessionAtom(environmentId));
   const [deniedSession, setDeniedSession] = useState<typeof session | undefined>(undefined);
@@ -723,100 +947,147 @@ function SilanEnvironmentView({
   const modelReady = selection.status === "ready" && selection.modelConfigured;
   const notes = notesQuery.data?.pages ?? emptyNotes;
   const memories = memoriesQuery.data?.entries ?? emptyMemories;
+  const topicWorks = worksQuery.data?.works ?? [];
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {status !== "ready" ? (
-          <SilanStatus status={status} />
-        ) : newTopic ? null : (
-          <SilanTimeline
-            environmentId={environmentId}
-            explicitEnvironmentId={explicitEnvironmentId}
-            conversationId={conversationId}
-            conversation={active?.conversation ?? null}
-            conversations={state.conversations}
-            messages={active?.messages ?? emptyMessages}
-            notes={notes}
-            memories={memories}
-            understandingSupported={understandingSupported}
-            noteReference={noteReference}
-            onOpenNotes={onOpenNotes}
-            modelConfigured={modelReady}
-            canSave={canSaveMessage}
-            detailFailure={detail.failure}
-            detailError={detail.error !== null}
-            retry={detail.refresh}
-            onConflict={detail.refresh}
-            onDenied={onDenied}
-            pending={
-              conversationId !== null && active?.cursor === undefined && detail.error === null
-            }
-            more={
-              conversationId !== null && active?.cursor ? { environmentId, conversationId } : null
-            }
-          />
-        )}
-        {status === "ready" || status === "offline" ? (
-          <div
-            tabIndex={newTopic ? -1 : undefined}
-            data-workspace-focus-default={newTopic ? "" : undefined}
-            className={cn(
-              "outline-none",
-              newTopic
-                ? "flex min-h-0 flex-1 flex-col justify-center px-4 pb-16 sm:px-6"
-                : "shrink-0 px-4 pb-4 sm:px-6 sm:pb-6",
-            )}
-          >
-            <div className="mx-auto w-full max-w-180">
-              {newTopic ? <NewTopicGreeting /> : null}
-              {(streamError === "failed" || runError === "failed") && status === "ready" ? (
-                <div
-                  className="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground"
-                  role="status"
-                >
-                  <T>Could not sync Silan.</T>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      if (streamError === "failed") retryStream();
-                      if (runError === "failed") retryRunStream();
-                    }}
-                  >
-                    <T>Try again</T>
-                  </Button>
-                </div>
-              ) : null}
-              {status === "ready" && selection.status === "ready" && !selection.modelConfigured ? (
-                <p className="mb-2 text-sm text-muted-foreground">
-                  <T>No model is configured. You can still save messages here.</T>
-                </p>
-              ) : null}
-            </div>
-            <SilanComposer
+    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <ChatCanvas
+        store={canvasStore}
+        threadRef={conversationId ? hostRef : null}
+        preview={null}
+        composerOverlayElement={composerOverlayElement}
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {status !== "ready" ? (
+            <SilanStatus status={status} />
+          ) : newTopic ? null : (
+            <SilanTimeline
               environmentId={environmentId}
               explicitEnvironmentId={explicitEnvironmentId}
               conversationId={conversationId}
+              hostRef={hostRef}
+              detailsCardMode={detailsCardMode}
               conversation={active?.conversation ?? null}
-              modelConfigured={modelReady}
-              noteReference={noteReference}
+              conversations={state.conversations}
+              messages={active?.messages ?? emptyMessages}
               notes={notes}
               memories={memories}
-              projects={projects}
-              selectedProject={selectedProject}
-              onSelectProject={onSelectProject}
+              understandingSupported={understandingSupported}
+              noteReference={noteReference}
               onOpenNotes={onOpenNotes}
-              onNewTopic={() => void select(environmentId)}
+              onOpenWorkInPanel={onOpenWorkInPanel}
+              modelConfigured={modelReady}
               canSave={canSaveMessage}
-              onCreated={(id) => select(environmentId, id)}
+              detailFailure={detail.failure}
+              detailError={detail.error !== null}
+              retry={detail.refresh}
               onConflict={detail.refresh}
               onDenied={onDenied}
-              pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
+              pending={
+                conversationId !== null && active?.cursor === undefined && detail.error === null
+              }
+              more={
+                conversationId !== null && active?.cursor ? { environmentId, conversationId } : null
+              }
             />
-          </div>
+          )}
+          {status === "ready" || status === "offline" ? (
+            <div
+              ref={setComposerOverlayElement}
+              tabIndex={newTopic ? -1 : undefined}
+              data-workspace-focus-default={newTopic ? "" : undefined}
+              style={
+                {
+                  paddingInlineStart: "calc(1rem + var(--chat-lane-inset-start, 0px))",
+                  paddingInlineEnd: "calc(1rem + var(--chat-lane-inset-end, 0px))",
+                } as CSSProperties
+              }
+              className={cn(
+                "outline-none",
+                newTopic
+                  ? "flex min-h-0 flex-1 flex-col justify-center pb-16"
+                  : "shrink-0 pb-4 sm:pb-6",
+              )}
+            >
+              <div className="mx-auto w-full max-w-180">
+                {newTopic ? <NewTopicGreeting /> : null}
+                {(streamError === "failed" || runError === "failed") && status === "ready" ? (
+                  <div
+                    className="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground"
+                    role="status"
+                  >
+                    <T>Could not sync Silan.</T>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        if (streamError === "failed") retryStream();
+                        if (runError === "failed") retryRunStream();
+                      }}
+                    >
+                      <T>Try again</T>
+                    </Button>
+                  </div>
+                ) : null}
+                {status === "ready" &&
+                selection.status === "ready" &&
+                !selection.modelConfigured ? (
+                  <p className="mb-2 text-sm text-muted-foreground">
+                    <T>No model is configured. You can still save messages here.</T>
+                  </p>
+                ) : null}
+              </div>
+              <SilanComposer
+                environmentId={environmentId}
+                explicitEnvironmentId={explicitEnvironmentId}
+                conversationId={conversationId}
+                conversation={active?.conversation ?? null}
+                modelConfigured={modelReady}
+                noteReference={noteReference}
+                notes={notes}
+                memories={memories}
+                projects={projects}
+                selectedProject={selectedProject}
+                onSelectProject={onSelectProject}
+                onOpenNotes={onOpenNotes}
+                onNewTopic={() => void select(environmentId)}
+                canSave={canSaveMessage}
+                onCreated={(id) => select(environmentId, id)}
+                onConflict={detail.refresh}
+                onDenied={onDenied}
+                pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
+              />
+            </div>
+          ) : null}
+        </div>
+
+        {status === "ready" && conversationId ? (
+          <SilanTopicDetailsCard
+            hostRef={hostRef}
+            anchor={topicDetailsAnchorRef}
+            handle={topicDetailsPopoverHandle}
+            environmentId={environmentId}
+            explicitEnvironmentId={explicitEnvironmentId}
+            conversationId={conversationId}
+            editable={active?.conversation?.lifecycle === "active"}
+            messages={active?.messages ?? emptyMessages}
+            works={topicWorks}
+            notes={notes}
+            memories={memories}
+            pinnedNoteId={pinnedNoteId}
+            topicBots={topicBots}
+            allBots={allBots}
+            activeGroup={activeGroup}
+            projects={projects}
+            selectedProject={selectedProject}
+            onSelectProject={onSelectProject}
+            understandingSupported={understandingSupported}
+            onOpenNoteInPanel={(pageId, title) => onOpenNotes(pageId, title)}
+            onOpenWorkInPanel={(work) => onOpenWorkInPanel(work)}
+          />
         ) : null}
-      </div>
+      </ChatCanvas>
+
       {status === "ready" && panel === "matters" && mattersSupported ? (
         <MattersPanel
           environmentId={environmentId}
@@ -846,71 +1117,7 @@ function SilanEnvironmentView({
           onClose={closePanel}
         />
       ) : null}
-      {status === "ready" && panel === "history" ? (
-        <SilanWorkspacePanel title={gt("Topics")} onClose={closePanel}>
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col gap-1 px-4 pb-4">
-              {conversationId !== null ? (
-                <Button
-                  variant="ghost"
-                  onClick={() => {
-                    closePanel();
-                    void select(environmentId);
-                  }}
-                >
-                  <PlusIcon />
-                  {gt("New topic")}
-                </Button>
-              ) : null}
-              {state.conversations.map((conversation) => (
-                <Button
-                  key={conversation.id}
-                  variant={conversationId === conversation.id ? "secondary" : "ghost"}
-                  onClick={() => {
-                    closePanel();
-                    void select(environmentId, conversation.id);
-                  }}
-                >
-                  <ConversationLabel conversation={conversation} />
-                </Button>
-              ))}
-              {list.error ? (
-                <Button size="sm" variant="outline" onClick={list.refresh}>
-                  <T>Could not load conversations. Try again</T>
-                </Button>
-              ) : state.conversationCursor === undefined ? (
-                <p className="text-sm text-muted-foreground" role="status">
-                  <T>Loading conversations…</T>
-                </p>
-              ) : state.conversations.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  <T>No conversations yet.</T>
-                </p>
-              ) : null}
-              {state.conversationCursor ? (
-                <LoadMore
-                  command="conversations"
-                  target={{ environmentId, input: undefined }}
-                  onDenied={onDenied}
-                />
-              ) : null}
-            </div>
-          </ScrollArea>
-        </SilanWorkspacePanel>
-      ) : null}
     </div>
-  );
-}
-
-function ConversationLabel({ conversation }: { readonly conversation: Conversation }) {
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  return (
-    <span className="flex w-full min-w-0 items-center justify-between gap-3">
-      <span className="truncate">{conversation.title ?? <T>Untitled conversation</T>}</span>
-      <span className="shrink-0 text-xs text-muted-foreground">
-        {formatDayAwareTimestamp(conversation.updatedAt, timestampFormat)}
-      </span>
-    </span>
   );
 }
 
@@ -918,6 +1125,8 @@ function SilanTimeline({
   environmentId,
   explicitEnvironmentId,
   conversationId,
+  hostRef,
+  detailsCardMode,
   conversation,
   conversations,
   messages,
@@ -926,6 +1135,7 @@ function SilanTimeline({
   understandingSupported,
   noteReference,
   onOpenNotes,
+  onOpenWorkInPanel,
   modelConfigured,
   canSave,
   detailFailure,
@@ -939,6 +1149,8 @@ function SilanTimeline({
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | null;
+  readonly hostRef: ReturnType<typeof silanTopicPanelRef>;
+  readonly detailsCardMode: "inline" | "popover";
   readonly conversation: Conversation | null;
   readonly conversations: ReadonlyArray<Conversation>;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
@@ -946,7 +1158,8 @@ function SilanTimeline({
   readonly memories: ReadonlyArray<SilanMemory>;
   readonly understandingSupported: boolean;
   readonly noteReference: SilanObjectRef | null;
-  readonly onOpenNotes: (pageId?: SilanWorkObjectId) => void;
+  readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
+  readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
   readonly modelConfigured: boolean;
   readonly canSave: boolean;
   readonly detailFailure: unknown;
@@ -1042,11 +1255,21 @@ function SilanTimeline({
       return;
     }
     if (entity.kind === "understanding") {
-      setSilanActivePanel("understanding");
+      const store = useRightPanelStore.getState();
+      const currentlyOpen = selectThreadPanelOpen(
+        store.threadPanelVisibilityByThreadKey,
+        hostRef,
+        detailsCardMode,
+      );
+      if (!currentlyOpen) {
+        store.setThreadPanelOpen(hostRef, detailsCardMode, true);
+      } else {
+        setSilanActivePanel("understanding");
+      }
       return;
     }
     if (entity.kind === "note") {
-      onOpenNotes(entity.objectId);
+      onOpenNotes(entity.objectId, entity.label || undefined);
       return;
     }
     rememberSilanRouteSelection({
@@ -1151,7 +1374,15 @@ function SilanTimeline({
           }
         }}
       >
-        <div className="min-h-full px-4 py-6 sm:px-6">
+        <div
+          style={
+            {
+              paddingInlineStart: "calc(1rem + var(--chat-lane-inset-start, 0px))",
+              paddingInlineEnd: "calc(1rem + var(--chat-lane-inset-end, 0px))",
+            } as CSSProperties
+          }
+          className="min-h-full py-6"
+        >
           <div className="mx-auto flex min-h-full w-full max-w-180 flex-col gap-6">
             {more ? (
               <LoadMore
@@ -1249,6 +1480,7 @@ function SilanTimeline({
                       isExpanded={isExpanded}
                       onToggleExpanded={toggleExpanded}
                       onRetryFailedWork={handleRetryFailedWork}
+                      onOpenWorkInPanel={onOpenWorkInPanel}
                     />
                   ) : null}
                 </div>
@@ -1264,6 +1496,7 @@ function SilanTimeline({
                   isExpanded={isExpanded}
                   onToggleExpanded={toggleExpanded}
                   onRetryFailedWork={handleRetryFailedWork}
+                  onOpenWorkInPanel={onOpenWorkInPanel}
                 />
                 {worksError ? <WorkListError onRetry={refreshWorks} /> : null}
               </>
@@ -1272,7 +1505,7 @@ function SilanTimeline({
         </div>
       </div>
       {behind || (scrolledUp && (waitingOnYouCount > 0 || runningUpdatesCount > 0)) ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
+        <div className="chat-scroll-to-bottom pointer-events-none absolute bottom-2 flex justify-center">
           <span className="pointer-events-auto">
             <Button
               size="sm"

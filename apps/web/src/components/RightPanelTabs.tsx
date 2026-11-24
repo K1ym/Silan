@@ -39,6 +39,7 @@ import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from "@dn
 import { horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  BookOpen,
   CircleDotIcon,
   Smartphone,
   ChevronDown,
@@ -47,6 +48,7 @@ import {
   FileDiff,
   Files,
   Globe2,
+  ListChecks,
   MessagesSquare,
   Plus,
   TerminalSquare,
@@ -112,6 +114,7 @@ import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { SilanCompanionAvatar } from "~/silan/silanAvatars";
 
 export interface RightPanelTabsProps {
   mode: PreviewPanelMode;
@@ -151,6 +154,10 @@ export interface RightPanelTabsProps {
   onAddDevice: () => void;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Present on Silan conversation & group hosts for opening a task tab. */
+  onAddSilanWork?: (() => void) | undefined;
+  /** Present on Silan conversation & group hosts for opening a note tab. */
+  onAddSilanNote?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -158,9 +165,13 @@ export interface RightPanelTabsProps {
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
-  sideChatAvailable?: boolean;
+  sideChatAvailable?: boolean | undefined;
   /** Overrides the default reason while side chats are available but cannot start. */
-  sideChatDisabledReason?: string | null;
+  sideChatDisabledReason?: string | null | undefined;
+  silanWorkAvailable?: boolean | undefined;
+  silanWorkDisabledReason?: string | null | undefined;
+  silanNoteAvailable?: boolean | undefined;
+  silanNoteDisabledReason?: string | null | undefined;
   pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
   children: ReactNode;
 }
@@ -188,6 +199,8 @@ const SURFACE_DISABLED_REASONS = {
   pullRequests: msg("This thread has no linked items."),
   device: msg("Devices are only available from a thread."),
   sideChat: msg("Side chats start after the first message."),
+  silanWork: msg("No delegated tasks in this topic yet."),
+  silanNote: msg("Notes are unavailable in this environment."),
 } as const;
 
 // Closed keepMounted popups must stop blocking shortcuts once their exit transition ends.
@@ -213,6 +226,8 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequests: msg("No linked items available."),
   device: msg("Available from a thread."),
   sideChat: msg("Available after the first message."),
+  silanWork: msg("Available once a task starts in this topic."),
+  silanNote: msg("Available when Notes are enabled."),
 } as const;
 
 type TabContextMenuAction =
@@ -335,6 +350,8 @@ function RightPanelEmptyState(props: {
   onAddDevice: () => void;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  onAddSilanWork?: (() => void) | undefined;
+  onAddSilanNote?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -344,12 +361,42 @@ function RightPanelEmptyState(props: {
   deviceAvailable: boolean;
   sideChatAvailable: boolean;
   sideChatDisabledReason: string | null;
+  silanWorkAvailable: boolean;
+  silanWorkDisabledReason: string | null;
+  silanNoteAvailable: boolean;
+  silanNoteDisabledReason: string | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
   const [highlight, setHighlight] = useState(-1);
 
   const actions = [
+    ...(props.onAddSilanWork
+      ? [
+          {
+            label: msg("Task", { $context: "silan right panel tab" }),
+            icon: ListChecks,
+            shortcut: "W",
+            available: props.silanWorkAvailable,
+            disabledReason:
+              props.silanWorkDisabledReason ?? messages(SURFACE_UNAVAILABLE_HINTS.silanWork),
+            onClick: props.onAddSilanWork,
+          },
+        ]
+      : []),
+    ...(props.onAddSilanNote
+      ? [
+          {
+            label: msg("Note", { $context: "silan right panel tab" }),
+            icon: BookOpen,
+            shortcut: "N",
+            available: props.silanNoteAvailable,
+            disabledReason:
+              props.silanNoteDisabledReason ?? messages(SURFACE_UNAVAILABLE_HINTS.silanNote),
+            onClick: props.onAddSilanNote,
+          },
+        ]
+      : []),
     {
       label: msg("Browser"),
       icon: Globe2,
@@ -614,6 +661,10 @@ function surfaceTitle(
       return surface.title ?? surface.target?.name ?? resolve(msg("Device"));
     case "side-chat":
       return resolve(msg("Side chat"));
+    case "silan-work":
+      return surface.title?.trim() || resolve(msg("Task", { $context: "silan right panel tab" }));
+    case "silan-note":
+      return surface.title?.trim() || resolve(msg("Untitled note"));
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return resolve(msg("Browser"));
@@ -706,6 +757,19 @@ function SurfaceIcon({
       return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
     case "side-chat":
       return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
+    case "silan-work":
+      return (
+        <SilanCompanionAvatar
+          avatar={{
+            seed: surface.avatarSeed,
+            title: surface.title ?? "",
+          }}
+          state="idle"
+          diameterPx={14}
+        />
+      );
+    case "silan-note":
+      return <BookOpen className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1169,6 +1233,32 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   };
 
   const addSurfaceActions = [
+    ...(props.onAddSilanWork
+      ? [
+          {
+            label: msg("Task", { $context: "silan right panel tab" }),
+            icon: ListChecks,
+            shortcut: "W",
+            available: props.silanWorkAvailable === true,
+            disabledReason:
+              props.silanWorkDisabledReason ?? messages(SURFACE_DISABLED_REASONS.silanWork),
+            onClick: props.onAddSilanWork,
+          },
+        ]
+      : []),
+    ...(props.onAddSilanNote
+      ? [
+          {
+            label: msg("Note", { $context: "silan right panel tab" }),
+            icon: BookOpen,
+            shortcut: "N",
+            available: props.silanNoteAvailable === true,
+            disabledReason:
+              props.silanNoteDisabledReason ?? messages(SURFACE_DISABLED_REASONS.silanNote),
+            onClick: props.onAddSilanNote,
+          },
+        ]
+      : []),
     {
       label: msg("Browser"),
       icon: Globe2,
@@ -1643,6 +1733,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
             onAddSideChat={props.onAddSideChat}
+            onAddSilanWork={props.onAddSilanWork}
+            onAddSilanNote={props.onAddSilanNote}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}
@@ -1652,6 +1744,10 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             deviceAvailable={props.deviceAvailable}
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
+            silanWorkAvailable={props.silanWorkAvailable === true}
+            silanWorkDisabledReason={props.silanWorkDisabledReason ?? null}
+            silanNoteAvailable={props.silanNoteAvailable === true}
+            silanNoteDisabledReason={props.silanNoteDisabledReason ?? null}
           />
         ) : (
           props.children
