@@ -1,6 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import {
   SilanConversationId,
+  SilanMemoryId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
@@ -11,7 +12,8 @@ import { expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { WorkAskBlock } from "./WorkApproval";
+import { SilanEntityChip } from "./SilanEntityChip";
+import { SilanRecoveryCard, WorkAskBlock } from "./WorkApproval";
 
 const sampleProposal: SilanWork = {
   id: SilanWorkId.make("a".repeat(32)),
@@ -84,4 +86,49 @@ it("approves on Enter, denies on Escape, and ignores Cmd+Enter or focused child 
   await userEvent.keyboard("{Enter}");
   expect(onSecondary).toHaveBeenCalledTimes(2);
   expect(onPrimary).toHaveBeenCalledTimes(1);
+});
+
+it("renders the 492px 3-part recovery card and opens the 2-layer citation source hover card", async () => {
+  const onOpenEntity = vi.fn();
+  const onSkipThisTime = vi.fn();
+  await using screen = await render(
+    <div className="space-y-4 p-4">
+      <SilanRecoveryCard
+        ariaLabel="Didn't work · Migration check"
+        headline="Didn’t work"
+        timestampLabel="14:21"
+        reason="OpenCode sign-in expired before tests started."
+        errorDetail="401 auth_session_expired"
+      />
+      <SilanEntityChip
+        entity={{
+          kind: "memory",
+          key: "memory:1",
+          memoryId: SilanMemoryId.make("m".repeat(32)),
+          revision: SilanRevision.make(1),
+          label: "11·18 Run tests freely",
+          origin: "userStated",
+          dateLabel: "11·18",
+          quote: "Run unit and empty-DB migration tests anytime without asking.",
+          fromTopicTitle: "Auth check",
+          canPause: true,
+        }}
+        onOpenEntity={onOpenEntity}
+        onSkipThisTime={onSkipThisTime}
+      />
+    </div>,
+  );
+
+  expect(screen.container.querySelector('[data-silan-card="err"]')).not.toBeNull();
+  await expect.element(screen.getByText("401 auth_session_expired")).toBeVisible();
+
+  const chip = screen.getByRole("button", { name: "11·18 Run tests freely" });
+  await userEvent.hover(chip);
+  await expect.element(screen.getByText("What you said on 11·18")).toBeVisible();
+  await expect
+    .element(screen.getByText("Run unit and empty-DB migration tests anytime without asking."))
+    .toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: /Don't use this time/i }));
+  expect(onSkipThisTime).toHaveBeenCalledTimes(1);
 });

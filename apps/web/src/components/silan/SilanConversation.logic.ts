@@ -189,3 +189,81 @@ export function describeSilanRunFailure(
       };
   }
 }
+
+export interface SilanComposerTrigger {
+  readonly mode: "mention" | "slash";
+  readonly query: string;
+  readonly replaceStart: number;
+  readonly replaceEnd: number;
+}
+
+/**
+ * Detects an active `@query` mention token or leading `/query` slash command
+ * at the caret inside the Silan composer textarea.
+ */
+export function detectSilanComposerTrigger(
+  text: string,
+  selectionStart: number,
+): SilanComposerTrigger | null {
+  const cursor = Math.max(0, Math.min(selectionStart, text.length));
+  const before = text.slice(0, cursor);
+
+  const slashMatch = /^\/([^\s/]*)$/u.exec(before);
+  if (slashMatch) {
+    return {
+      mode: "slash",
+      query: slashMatch[1] ?? "",
+      replaceStart: 0,
+      replaceEnd: cursor,
+    };
+  }
+
+  const mentionMatch = /(?:^|[\s([{"'“‘《])@([^\s@]*)$/u.exec(before);
+  if (mentionMatch) {
+    const query = mentionMatch[1] ?? "";
+    const replaceStart = cursor - query.length - 1;
+    return {
+      mode: "mention",
+      query,
+      replaceStart,
+      replaceEnd: cursor,
+    };
+  }
+
+  return null;
+}
+
+export function extractSilanPreSpeechHint(
+  activity: readonly SilanRunActivity[] | undefined,
+): { readonly kind: "inspect" | "step" | "tool" | "note" | "bot"; readonly label: string } | null {
+  if (!activity || activity.length === 0) return null;
+  for (let index = activity.length - 1; index >= 0; index -= 1) {
+    const entry = activity[index]!;
+    if (entry.kind === "plan") {
+      const activeStep =
+        entry.steps.find((step) => step.status === "in_progress") ?? entry.steps.at(-1);
+      if (activeStep) return { kind: "step", label: activeStep.step };
+    } else if (entry.kind === "inspection") {
+      return { kind: "inspect", label: entry.name };
+    } else if (entry.kind === "bot") {
+      return { kind: "bot", label: entry.name };
+    } else if (entry.kind === "tool" && !entry.error) {
+      return { kind: "tool", label: entry.tool };
+    }
+  }
+  return null;
+}
+
+export function formatShortSilanMonthDay(isoDate: string): string {
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return isoDate.slice(0, 10);
+  return `${parsed.getMonth() + 1}·${String(parsed.getDate()).padStart(2, "0")}`;
+}
+
+export function shortenSilanMemoryLabel(text: string, datePrefix?: string): string {
+  const clean = text.replace(/\s+/gu, " ").trim();
+  const maxChars = 16;
+  const glyphs = Array.from(clean);
+  const body = glyphs.length > maxChars ? `${glyphs.slice(0, maxChars).join("")}…` : clean;
+  return datePrefix ? `${datePrefix} ${body}` : body;
+}

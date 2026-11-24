@@ -1,3 +1,4 @@
+import { ProviderDriverKind } from "@t3tools/contracts";
 import type { SilanMessageId, SilanRunId } from "@t3tools/contracts/silan/domain";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 
@@ -58,6 +59,10 @@ export type WorkSurfaceKind =
       readonly askKind: "proposal" | "review" | "boundary";
       readonly canPrimary: boolean;
       readonly canSecondary: boolean;
+    }
+  | {
+      readonly kind: "failure";
+      readonly avatar: "err";
     }
   | {
       readonly kind: "row";
@@ -152,6 +157,13 @@ export function classifySilanWork(
               state.label === "userAccepted"
             ? "done"
             : "failed";
+    if (tone === "failed" && state.label !== "cancelled" && state.label !== "userRejected") {
+      return {
+        state,
+        surface: { kind: "failure", avatar: "err" },
+        decision,
+      };
+    }
     const avatar: WorkAvatarState =
       tone === "working"
         ? "work"
@@ -172,6 +184,93 @@ export function classifySilanWork(
     surface: { kind: "decisionOnly" },
     decision,
   };
+}
+
+export type WorkEntryGroupItem =
+  | { readonly kind: "askGroup"; readonly works: ReadonlyArray<SilanWork> }
+  | { readonly kind: "single"; readonly work: SilanWork };
+
+/**
+ * Coalesces pending `ask` items in a turn bucket into a single paged 492px
+ * Decision Card (`1 / N`), keeping rows, failure cards, and decision receipts
+ * in their natural chronological order.
+ */
+export function groupWorkEntryItems(
+  works: ReadonlyArray<SilanWork>,
+  nowMs: number = Date.now(),
+): ReadonlyArray<WorkEntryGroupItem> {
+  const askWorks: SilanWork[] = [];
+  for (const work of works) {
+    const active = work.status === "proposed" || work.status === "approved";
+    const expired = active && Date.parse(work.expiresAt) <= nowMs;
+    if (classifySilanWork(work, expired).surface.kind === "ask") {
+      askWorks.push(work);
+    }
+  }
+  if (askWorks.length <= 1) {
+    return works.map((work) => ({ kind: "single", work }));
+  }
+  const askIds = new Set(askWorks.map((work) => work.id));
+  const result: WorkEntryGroupItem[] = [];
+  let emittedAskGroup = false;
+  for (const work of works) {
+    if (askIds.has(work.id)) {
+      if (!emittedAskGroup) {
+        result.push({ kind: "askGroup", works: askWorks });
+        emittedAskGroup = true;
+      }
+      continue;
+    }
+    result.push({ kind: "single", work });
+  }
+  return result;
+}
+
+export function extractWorkFileBasename(filePath: string): string {
+  const normalized = filePath.replace(/\\/gu, "/");
+  const segments = normalized.split("/").filter((part) => part.length > 0);
+  return segments.at(-1) ?? filePath;
+}
+
+export function splitWorkStepCommand(text: string): {
+  readonly label: string;
+  readonly command?: string;
+} {
+  const backtickMatch = /^(.*?)\s*`([^`]+)`\s*$/u.exec(text.trim());
+  if (backtickMatch && backtickMatch[1] && backtickMatch[2]) {
+    return {
+      label: backtickMatch[1].replace(/[·:—–-]\s*$/u, "").trim(),
+      command: backtickMatch[2].trim(),
+    };
+  }
+  return { label: text };
+}
+
+export function resolveWorkProviderDriverKind(instanceId: string): ProviderDriverKind | null {
+  const normalized = instanceId.startsWith("acpRegistry_") ? "acpRegistry" : instanceId;
+  switch (normalized) {
+    case "codex":
+      return ProviderDriverKind.make("codex");
+    case "claude":
+    case "claudeAgent":
+      return ProviderDriverKind.make("claudeAgent");
+    case "cursor":
+      return ProviderDriverKind.make("cursor");
+    case "opencode":
+      return ProviderDriverKind.make("opencode");
+    case "antigravity":
+      return ProviderDriverKind.make("antigravity");
+    case "grok":
+      return ProviderDriverKind.make("grok");
+    case "kiro":
+      return ProviderDriverKind.make("kiro");
+    case "pi":
+      return ProviderDriverKind.make("pi");
+    case "acpRegistry":
+      return ProviderDriverKind.make("acpRegistry");
+    default:
+      return null;
+  }
 }
 
 /** When several tasks are running at once, only the newest one starts expanded. */

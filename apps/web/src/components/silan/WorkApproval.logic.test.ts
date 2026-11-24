@@ -13,9 +13,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   classifySilanWork,
+  extractWorkFileBasename,
   formatWorkRunnerName,
+  groupWorkEntryItems,
   partitionConversationWorks,
   selectDefaultExpandedWorkId,
+  splitWorkStepCommand,
   workApprovalState,
   workAskKeyboardAction,
 } from "./WorkApproval.logic";
@@ -297,6 +300,48 @@ describe("Work card", () => {
     });
     expect(classifySilanWork(boundaryWork, false)).toMatchObject({
       surface: { kind: "ask", askKind: "boundary", canPrimary: false, canSecondary: true },
+    });
+
+    const failedWork = makeFullWork("e", {
+      status: "approved",
+      delegation: {
+        ...work.delegation,
+        status: "failed",
+      },
+    });
+    expect(classifySilanWork(failedWork, false)).toMatchObject({
+      surface: { kind: "failure", avatar: "err" },
+    });
+
+    const cancelledWork = makeFullWork("f", {
+      status: "approved",
+      delegation: {
+        ...work.delegation,
+        status: "cancelled",
+      },
+    });
+    expect(classifySilanWork(cancelledWork, false)).toMatchObject({
+      surface: { kind: "row", tone: "failed", avatar: "err" },
+    });
+
+    const p1 = makeFullWork("7", {
+      status: "proposed",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    const p2 = makeFullWork("8", {
+      status: "proposed",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    expect(groupWorkEntryItems([runningWork, p1, p2], 0)).toEqual([
+      { kind: "single", work: runningWork },
+      { kind: "askGroup", works: [p1, p2] },
+    ]);
+    expect(extractWorkFileBasename("apps/server/migrations/119_memories_idx.ts")).toBe(
+      "119_memories_idx.ts",
+    );
+    expect(splitWorkStepCommand("Running tests `vp test migrations/`")).toEqual({
+      label: "Running tests",
+      command: "vp test migrations/",
     });
   });
 

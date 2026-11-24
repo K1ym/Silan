@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   describeSilanRunFailure,
+  detectSilanComposerTrigger,
+  extractSilanPreSpeechHint,
   silanComposerAction,
   silanShortcutSearch,
   isSilanEntryPath,
@@ -174,5 +176,45 @@ it("chooses failure explanations and recovery actions from run status and activi
   expect(describeSilanRunFailure({ status: "interrupted", failure: null }, ready)).toEqual({
     kind: "interrupted",
     actions: ["continue"],
+  });
+});
+
+it("detects @mention and leading /slash composer triggers and pre-speech activity hints", () => {
+  expect(detectSilanComposerTrigger("Check @eng now", 10)).toEqual({
+    mode: "mention",
+    query: "eng",
+    replaceStart: 6,
+    replaceEnd: 10,
+  });
+  expect(detectSilanComposerTrigger("email@example.com", 17)).toBeNull();
+  expect(detectSilanComposerTrigger("/new", 4)).toEqual({
+    mode: "slash",
+    query: "new",
+    replaceStart: 0,
+    replaceEnd: 4,
+  });
+  expect(detectSilanComposerTrigger("mid /new", 8)).toBeNull();
+
+  expect(
+    extractSilanPreSpeechHint([
+      { kind: "inspection", name: "119_memories_idx.ts", range: { start: 0, end: 120 } },
+    ]),
+  ).toEqual({
+    kind: "inspect",
+    label: "119_memories_idx.ts",
+  });
+  expect(
+    extractSilanPreSpeechHint([
+      {
+        kind: "plan",
+        steps: [
+          { step: "Read migration logs", status: "done" },
+          { step: "Verify index order", status: "in_progress" },
+        ],
+      },
+    ]),
+  ).toEqual({
+    kind: "step",
+    label: "Verify index order",
   });
 });

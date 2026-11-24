@@ -163,6 +163,14 @@ function ActivityOutcome({
     }
     case "note":
       return entry.tool === "createNote" ? <T>Note created</T> : <T>Added to note</T>;
+    case "bot":
+      return (
+        <>
+          <T>Drafted bot</T>
+          {" · "}
+          {entry.name}
+        </>
+      );
     case "tool":
       return (
         <span className="text-destructive">

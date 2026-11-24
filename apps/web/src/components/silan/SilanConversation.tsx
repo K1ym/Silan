@@ -1,42 +1,56 @@
 import type { SilanObjectRef } from "@t3tools/contracts/silan/domain";
-import { CommandId } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { makeSilanPendingMessage } from "@t3tools/client-runtime/operations/silan";
 import {
+  extractSilanProjectMonogram,
   SILAN_FLOWER_PATH,
   silanSteeringStatus,
   hasSilanErrorTag,
   isSilanAccessDenied,
   resolveSilanEnvironment,
+  type SilanCompanionAvatarInput,
 } from "@t3tools/client-runtime/state/silan";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { SilanBotId } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation as Conversation,
   SilanConversationId,
   SilanConversationMessage,
+  SilanMemory,
   SilanMessageId,
   SilanRunId,
+  SilanUnderstanding,
+  SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import {
   isSilanRunRetryable,
   SILAN_MATERIAL_MAX_COUNT,
   type SilanRunSummary,
 } from "@t3tools/contracts/silan/protocol";
+import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useLocale } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  ArrowUpRightIcon,
+  BookOpenIcon,
   ChevronDownIcon,
   ClockIcon,
+  CornerDownLeftIcon,
+  FileTextIcon,
   GitForkIcon,
   NotebookPenIcon,
   PanelRightIcon,
   PlusIcon,
+  RotateCcwIcon,
+  SlashIcon,
   SquareIcon,
   SquareMenuIcon,
+  XIcon,
 } from "lucide-react";
 import {
   lazy,
@@ -51,12 +65,24 @@ import {
 import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { randomUUID } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { silan, silanDrafts } from "../../state/silan";
+import { navigateToSilanCompanion } from "../../silan/shell/silanCompanionNavigation";
+import {
+  focusSilanComposer,
+  rememberSilanRouteSelection,
+  setSilanActivePanel,
+  silanActivePanelAtom,
+  silanEnvironmentSelectionAtom,
+  toggleSilanActivePanel,
+  type SilanPanel,
+} from "../../silan/shell/silanShellState";
+import { SilanCompanionAvatar } from "../../silan/silanAvatars";
+import { useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
+import { silan, silanDrafts } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
@@ -66,31 +92,38 @@ import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
-import { SilanRunActivity } from "./SilanRunActivity";
 import { SidebarInset } from "../ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { MattersPanel } from "./MattersPanel";
+import { MemoryPanel } from "./MemoryPanel";
 import {
   describeSilanRunFailure,
+  detectSilanComposerTrigger,
+  extractSilanPreSpeechHint,
+  formatShortSilanMonthDay,
   readSilanTextAttachment,
+  shortenSilanMemoryLabel,
   silanComposerAction,
   type SilanRunFailureAction,
   type SilanRunFailureDescription,
   type SilanSearch,
 } from "./SilanConversation.logic";
-import { partitionConversationWorks } from "./WorkApproval.logic";
-import { useConversationWorks, WorkEntries, WorkListError } from "./WorkApproval";
-import { MattersPanel } from "./MattersPanel";
-import { MemoryPanel } from "./MemoryPanel";
+import { SilanEntityChip, type SilanCitationEntity } from "./SilanEntityChip";
+import { SilanRunActivity } from "./SilanRunActivity";
+import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 import { UnderstandingPanel } from "./UnderstandingPanel";
 import {
-  rememberSilanRouteSelection,
-  setSilanActivePanel,
-  silanActivePanelAtom,
-  silanEnvironmentSelectionAtom,
-  toggleSilanActivePanel,
-  type SilanPanel,
-} from "../../silan/shell/silanShellState";
+  classifySilanWork,
+  partitionConversationWorks,
+  type WorkAvatarState,
+} from "./WorkApproval.logic";
+import {
+  SilanRecoveryCard,
+  useConversationWorks,
+  WorkEntries,
+  WorkListError,
+} from "./WorkApproval";
 
 export { silanEnvironmentSelectionAtom };
 
@@ -105,8 +138,13 @@ const noTitle = Atom.make(null);
 const noConversation = Atom.make(undefined);
 const emptyRuns = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
 const noBusy = Atom.make(false);
+const noRoster = Atom.make(AsyncResult.initial<never, never>());
+const emptyWorksQuery = Atom.make(AsyncResult.initial<{ works: readonly SilanWork[] }, never>());
+const emptyNotesListInput = {};
 
 const emptyMessages: ReadonlyArray<SilanConversationMessage> = [];
+const emptyNotes: ReadonlyArray<SilanNotePage> = [];
+const emptyMemories: ReadonlyArray<SilanMemory> = [];
 
 function SilanStatus({ status }: { readonly status: Exclude<Selection["status"], "ready"> }) {
   const gt = useGT();
@@ -137,6 +175,7 @@ export function SilanConversation({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const router = useRouter();
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const { environments } = useEnvironments();
   const id = selection.status === "select-environment" ? null : selection.environmentId;
@@ -156,15 +195,125 @@ export function SilanConversation({
   };
 
   const [notesOpen, setNotesOpen] = useState(false);
+  const [projectOverrides, setProjectOverrides] = useState<ReadonlyMap<string, ProjectId | null>>(
+    () => new Map(),
+  );
   const notesSupported = useAtomValue(id === null ? noCapability : silan.notesCapability(id));
   const notesVisible = notesOpen && notesSupported && panelAvailable(selection.status);
   const noteReference = useRightPanelStore((state) =>
     id === null ? null : (state.silanNotesByEnvironment[id]?.reference ?? null),
   );
-  const openNotes = () => {
+  const openNotes = (pageId?: SilanWorkObjectId) => {
+    if (id !== null && pageId !== undefined) {
+      useRightPanelStore.getState().updateSilanNotesPanel(id, { pageId });
+    }
     setSilanActivePanel(null);
     setNotesOpen(true);
   };
+
+  const allProjects = useProjects();
+  const projects = id === null ? [] : allProjects.filter((project) => project.environmentId === id);
+  const workSupported = useAtomValue(id === null ? noCapability : silan.workCapability(id));
+  const topicWorksResult = useAtomValue(
+    id !== null && workSupported && search.conversationId
+      ? silan.workAtom(id, search.conversationId)
+      : emptyWorksQuery,
+  );
+  const topicWorks = AsyncResult.isSuccess(topicWorksResult) ? topicWorksResult.value.works : [];
+  const botRosterResult = useAtomValue(id === null ? noRoster : silan.botRosterAtom(id));
+  const botRoster = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value : null;
+
+  const projectScopeKey = `${id ?? "none"}:${search.conversationId ?? "draft"}`;
+  const inferredProjectId = (() => {
+    for (const work of topicWorks) {
+      if (work.projectId) return work.projectId;
+      if (work.resource.kind === "projectWorktree") return work.resource.projectId;
+    }
+    return projects.length === 1 ? projects[0]!.id : null;
+  })();
+  const selectedProjectId = projectOverrides.has(projectScopeKey)
+    ? (projectOverrides.get(projectScopeKey) ?? null)
+    : inferredProjectId;
+  const selectedProject =
+    selectedProjectId !== null
+      ? (projects.find((project) => project.id === selectedProjectId) ?? null)
+      : null;
+
+  const setSelectedProject = (projectId: ProjectId | null) => {
+    setProjectOverrides((prev) => {
+      const next = new Map(prev);
+      next.set(projectScopeKey, projectId);
+      return next;
+    });
+  };
+
+  const topicBots = (() => {
+    if (!botRoster || !search.conversationId) return [];
+    const seen = new Set<SilanBotId>();
+    const items: Array<{
+      readonly botId: SilanBotId;
+      readonly name: string;
+      readonly headline: string;
+      readonly state: WorkAvatarState;
+      readonly avatar: SilanCompanionAvatarInput;
+    }> = [];
+    for (const work of topicWorks) {
+      if (!work.botId || seen.has(work.botId)) continue;
+      const entry = botRoster.bots.find((bot) => bot.id === work.botId);
+      if (!entry) continue;
+      seen.add(entry.id);
+      const classified = classifySilanWork(work, false);
+      const state: WorkAvatarState =
+        classified.surface.kind === "ask"
+          ? "wait"
+          : classified.surface.kind === "failure"
+            ? "err"
+            : classified.surface.kind === "row"
+              ? classified.surface.avatar
+              : "idle";
+      items.push({
+        botId: entry.id,
+        name: entry.name,
+        headline: entry.activity.headline ?? work.title,
+        state,
+        avatar: {
+          seed: entry.avatar.seed,
+          title: entry.name,
+          summary: entry.summary,
+          runnerInstanceId: entry.defaultRunner.instanceId,
+        },
+      });
+    }
+    for (const assignment of botRoster.threadAssignments) {
+      if (assignment.conversationId !== search.conversationId || seen.has(assignment.botId)) {
+        continue;
+      }
+      const entry = botRoster.bots.find((bot) => bot.id === assignment.botId);
+      if (!entry) continue;
+      seen.add(entry.id);
+      const state: WorkAvatarState =
+        entry.activity.state === "needsYou"
+          ? "wait"
+          : entry.activity.state === "working" || entry.activity.state === "thinking"
+            ? "work"
+            : entry.activity.state === "failed"
+              ? "err"
+              : "idle";
+      items.push({
+        botId: entry.id,
+        name: entry.name,
+        headline: assignment.headline ?? entry.activity.headline ?? entry.summary,
+        state,
+        avatar: {
+          seed: entry.avatar.seed,
+          title: entry.name,
+          summary: entry.summary,
+          runnerInstanceId: entry.defaultRunner.instanceId,
+        },
+      });
+    }
+    return items.slice(0, 4);
+  })();
 
   const panel = useAtomValue(silanActivePanelAtom);
   const togglePanel = (next: SilanPanel) => toggleSilanActivePanel(next);
@@ -180,7 +329,28 @@ export function SilanConversation({
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
       <WorkspacePageHeader electron={isElectron}>
-        <SilanTopicTitle environmentId={id} conversationId={search.conversationId} />
+        <SilanTopicTitle
+          environmentId={id}
+          explicitEnvironmentId={search.environmentId}
+          conversationId={search.conversationId}
+          projectTitle={selectedProject?.title ?? null}
+          projects={projects}
+          onSelectProject={setSelectedProject}
+          onStartGroup={() => {
+            if (id !== null) {
+              rememberSilanRouteSelection({
+                explicitEnvironmentId: search.environmentId,
+                resolvedEnvironmentId: id,
+                conversationId: search.conversationId,
+              });
+            }
+            navigateToSilanCompanion(
+              router,
+              { kind: "botHub", flow: "group" },
+              search.environmentId,
+            );
+          }}
+        />
         {selection.status === "select-environment" && environments.length > 0 ? (
           <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center gap-1">
             <Select
@@ -212,6 +382,48 @@ export function SilanConversation({
         ) : null}
         {id !== null && panelAvailable(selection.status) ? (
           <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
+            {topicBots.length > 0 ? (
+              <div className="me-1.5 inline-flex items-center">
+                {topicBots.map((bot, idx) => (
+                  <Tooltip key={bot.botId}>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={`${bot.name} · ${bot.headline}`}
+                          data-silan-cutout="canvas"
+                          className={cn(
+                            "inline-flex cursor-pointer rounded-full focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none",
+                            idx > 0 && "-ms-1.5",
+                          )}
+                          onClick={() => {
+                            rememberSilanRouteSelection({
+                              explicitEnvironmentId: search.environmentId,
+                              resolvedEnvironmentId: id,
+                              conversationId: search.conversationId,
+                            });
+                            navigateToSilanCompanion(
+                              router,
+                              { kind: "bot", botId: bot.botId },
+                              search.environmentId,
+                            );
+                          }}
+                        >
+                          <SilanCompanionAvatar
+                            avatar={bot.avatar}
+                            state={bot.state}
+                            diameterPx={20}
+                          />
+                        </button>
+                      }
+                    />
+                    <TooltipPopup side="bottom">
+                      {bot.name} · {bot.headline}
+                    </TooltipPopup>
+                  </Tooltip>
+                ))}
+              </div>
+            ) : null}
             {selection.status === "ready" && canViewUnderstanding && search.conversationId ? (
               <Button
                 size="icon-sm"
@@ -262,6 +474,7 @@ export function SilanConversation({
             key={JSON.stringify([selection.environmentId, search.conversationId])}
             selection={selection}
             environmentId={selection.environmentId}
+            explicitEnvironmentId={search.environmentId}
             conversationId={search.conversationId ?? null}
             select={select}
             panel={panel}
@@ -269,7 +482,12 @@ export function SilanConversation({
             mattersSupported={canViewMatters}
             memorySupported={canViewMemory}
             understandingSupported={canViewUnderstanding}
+            notesSupported={notesSupported}
             noteReference={notesSupported ? noteReference : null}
+            onOpenNotes={openNotes}
+            projects={projects}
+            selectedProject={selectedProject}
+            onSelectProject={setSelectedProject}
           />
         )}
         {id !== null && notesVisible && panel === null ? (
@@ -292,9 +510,18 @@ export function SilanConversation({
 function SilanTopicTitle({
   environmentId,
   conversationId,
+  projectTitle,
+  projects,
+  onSelectProject,
+  onStartGroup,
 }: {
   readonly environmentId: EnvironmentId | null;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | undefined;
+  readonly projectTitle: string | null;
+  readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
+  readonly onSelectProject: (projectId: ProjectId | null) => void;
+  readonly onStartGroup: () => void;
 }) {
   const gt = useGT();
   const title = useAtomValue(
@@ -314,7 +541,19 @@ function SilanTopicTitle({
   const [renaming, setRenaming] = useState(false);
   const shown = title ?? "Silan";
   if (!environmentId || !conversation) {
-    return <h1 className="min-w-0 truncate text-sm font-medium">{shown}</h1>;
+    return (
+      <div className="flex min-w-0 items-center gap-1.5">
+        {projectTitle ? (
+          <>
+            <span className="max-w-36 truncate text-xs text-muted-foreground">{projectTitle}</span>
+            <span aria-hidden="true" className="text-xs text-muted-foreground/60">
+              /
+            </span>
+          </>
+        ) : null}
+        <h1 className="min-w-0 truncate text-sm font-medium">{shown}</h1>
+      </div>
+    );
   }
   if (renaming) {
     const finish = async (next: string) => {
@@ -352,36 +591,56 @@ function SilanTopicTitle({
       />
     );
   }
+  const nextProject =
+    projects.length > 0
+      ? (projects.find((item) => item.title !== projectTitle) ?? projects[0] ?? null)
+      : null;
+
   return (
-    <Menu>
-      <MenuTrigger
-        render={<Button size="sm" variant="ghost" className="min-w-0" />}
-        aria-label={shown}
-      >
-        <h1 className="min-w-0 truncate text-sm font-medium">{shown}</h1>
-        <ChevronDownIcon />
-      </MenuTrigger>
-      <MenuPopup align="start">
-        <MenuItem disabled={!canRename} onClick={() => setRenaming(true)}>
-          {gt("Rename")}
-        </MenuItem>
-        {/* Not supported for topics yet; listed so the menu keeps its final shape. */}
-        <MenuItem disabled>{gt("Pin")}</MenuItem>
-        <MenuItem disabled>{gt("Move to project…")}</MenuItem>
-        <MenuItem disabled>{gt("Invite people…")}</MenuItem>
-        <MenuItem disabled>{gt("Archive")}</MenuItem>
-        <MenuSeparator />
-        <MenuItem disabled variant="destructive">
-          {gt("Delete")}
-        </MenuItem>
-      </MenuPopup>
-    </Menu>
+    <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center gap-1.5">
+      {projectTitle ? (
+        <>
+          <span className="max-w-36 truncate text-xs text-muted-foreground">{projectTitle}</span>
+          <span aria-hidden="true" className="text-xs text-muted-foreground/60">
+            /
+          </span>
+        </>
+      ) : null}
+      <Menu>
+        <MenuTrigger render={<Button size="sm" variant="ghost" />} aria-label={shown}>
+          <h1 className="min-w-0 truncate text-sm font-medium">{shown}</h1>
+          <ChevronDownIcon />
+        </MenuTrigger>
+        <MenuPopup align="start">
+          <MenuItem disabled={!canRename} onClick={() => setRenaming(true)}>
+            {gt("Rename")}
+          </MenuItem>
+          {/* Not supported for topics yet; listed so the menu keeps its final shape. */}
+          <MenuItem disabled>{gt("Pin")}</MenuItem>
+          <MenuItem
+            disabled={!nextProject}
+            onClick={() => {
+              if (nextProject) onSelectProject(nextProject.id);
+            }}
+          >
+            {gt("Change project…")}
+          </MenuItem>
+          <MenuItem onClick={onStartGroup}>{gt("Add to group…")}</MenuItem>
+          <MenuItem disabled>{gt("Archive")}</MenuItem>
+          <MenuSeparator />
+          <MenuItem disabled variant="destructive">
+            {gt("Delete")}
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
+    </div>
   );
 }
 
 function SilanEnvironmentView({
   selection,
   environmentId,
+  explicitEnvironmentId,
   conversationId,
   select,
   panel,
@@ -389,10 +648,16 @@ function SilanEnvironmentView({
   mattersSupported,
   memorySupported,
   understandingSupported,
+  notesSupported,
   noteReference,
+  onOpenNotes,
+  projects,
+  selectedProject,
+  onSelectProject,
 }: {
   readonly selection: EnvironmentSelection;
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | null;
   readonly select: (id: EnvironmentId, conversationId?: SilanConversationId) => Promise<void>;
   readonly panel: SilanPanel | null;
@@ -400,7 +665,12 @@ function SilanEnvironmentView({
   readonly mattersSupported: boolean;
   readonly memorySupported: boolean;
   readonly understandingSupported: boolean;
+  readonly notesSupported: boolean;
   readonly noteReference: SilanObjectRef | null;
+  readonly onOpenNotes: (pageId?: SilanWorkObjectId) => void;
+  readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
+  readonly selectedProject: { readonly id: ProjectId; readonly title: string } | null;
+  readonly onSelectProject: (projectId: ProjectId | null) => void;
 }) {
   const gt = useGT();
   const streamAtom = silan.streamErrorAtom(environmentId);
@@ -420,6 +690,14 @@ function SilanEnvironmentView({
   const list = useEnvironmentQuery(status === "ready" ? silan.listAtom(environmentId) : null);
   const detail = useEnvironmentQuery(
     status === "ready" && conversationId ? silan.detailAtom(environmentId, conversationId) : null,
+  );
+  const notesQuery = useEnvironmentQuery(
+    status === "ready" && notesSupported
+      ? silan.notes.list({ environmentId, input: emptyNotesListInput })
+      : null,
+  );
+  const memoriesQuery = useEnvironmentQuery(
+    status === "ready" && memorySupported ? silan.memoryAtom(environmentId, null) : null,
   );
   const active = conversationId ? state.details.get(conversationId) : undefined;
   const session = useAtomValue(silan.sessionAtom(environmentId));
@@ -443,6 +721,9 @@ function SilanEnvironmentView({
         !detail.isPending &&
         active.conversation?.lifecycle === "active"));
   const modelReady = selection.status === "ready" && selection.modelConfigured;
+  const notes = notesQuery.data?.pages ?? emptyNotes;
+  const memories = memoriesQuery.data?.entries ?? emptyMemories;
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -451,9 +732,16 @@ function SilanEnvironmentView({
         ) : newTopic ? null : (
           <SilanTimeline
             environmentId={environmentId}
+            explicitEnvironmentId={explicitEnvironmentId}
             conversationId={conversationId}
             conversation={active?.conversation ?? null}
+            conversations={state.conversations}
             messages={active?.messages ?? emptyMessages}
+            notes={notes}
+            memories={memories}
+            understandingSupported={understandingSupported}
+            noteReference={noteReference}
+            onOpenNotes={onOpenNotes}
             modelConfigured={modelReady}
             canSave={canSaveMessage}
             detailFailure={detail.failure}
@@ -471,11 +759,14 @@ function SilanEnvironmentView({
         )}
         {status === "ready" || status === "offline" ? (
           <div
-            className={
+            tabIndex={newTopic ? -1 : undefined}
+            data-workspace-focus-default={newTopic ? "" : undefined}
+            className={cn(
+              "outline-none",
               newTopic
                 ? "flex min-h-0 flex-1 flex-col justify-center px-4 pb-16 sm:px-6"
-                : "shrink-0 px-4 pb-4 sm:px-6 sm:pb-6"
-            }
+                : "shrink-0 px-4 pb-4 sm:px-6 sm:pb-6",
+            )}
           >
             <div className="mx-auto w-full max-w-180">
               {newTopic ? <NewTopicGreeting /> : null}
@@ -505,10 +796,18 @@ function SilanEnvironmentView({
             </div>
             <SilanComposer
               environmentId={environmentId}
+              explicitEnvironmentId={explicitEnvironmentId}
               conversationId={conversationId}
               conversation={active?.conversation ?? null}
               modelConfigured={modelReady}
               noteReference={noteReference}
+              notes={notes}
+              memories={memories}
+              projects={projects}
+              selectedProject={selectedProject}
+              onSelectProject={onSelectProject}
+              onOpenNotes={onOpenNotes}
+              onNewTopic={() => void select(environmentId)}
               canSave={canSaveMessage}
               onCreated={(id) => select(environmentId, id)}
               onConflict={detail.refresh}
@@ -617,9 +916,16 @@ function ConversationLabel({ conversation }: { readonly conversation: Conversati
 
 function SilanTimeline({
   environmentId,
+  explicitEnvironmentId,
   conversationId,
   conversation,
+  conversations,
   messages,
+  notes,
+  memories,
+  understandingSupported,
+  noteReference,
+  onOpenNotes,
   modelConfigured,
   canSave,
   detailFailure,
@@ -631,9 +937,16 @@ function SilanTimeline({
   more,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | null;
   readonly conversation: Conversation | null;
+  readonly conversations: ReadonlyArray<Conversation>;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
+  readonly notes: ReadonlyArray<SilanNotePage>;
+  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly understandingSupported: boolean;
+  readonly noteReference: SilanObjectRef | null;
+  readonly onOpenNotes: (pageId?: SilanWorkObjectId) => void;
   readonly modelConfigured: boolean;
   readonly canSave: boolean;
   readonly detailFailure: unknown;
@@ -648,13 +961,33 @@ function SilanTimeline({
   } | null;
 }) {
   const gt = useGT();
+  const router = useRouter();
+  const registry = useContext(RegistryContext);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const viewport = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [behind, setBehind] = useState(false);
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const [behindNewCount, setBehindNewCount] = useState(0);
   const newest = messages.at(-1)?.id;
   const canFork = useAtomValue(silan.canFork(environmentId));
   const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
+  const canMutateMemory = useAtomValue(silan.mutateMemory.permissionAtom(environmentId));
+  const canMutateUnderstanding = useAtomValue(
+    silan.mutateUnderstanding.permissionAtom(environmentId),
+  );
+  const mutateMemory = useAtomCommand(silan.mutateMemory, { reportFailure: false });
+  const mutateUnderstanding = useAtomCommand(silan.mutateUnderstanding, { reportFailure: false });
+  const understandingQuery = useEnvironmentQuery(
+    conversationId && understandingSupported
+      ? silan.understandingAtom(environmentId, conversationId, null)
+      : null,
+  );
+  const understandings =
+    understandingQuery.data?.entries.map((entry) => entry.understanding) ?? emptyUnderstandings;
+  const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
+  const bots = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value.bots : [];
+
   const runs = useAtomValue(conversationId ? silan.runs(environmentId)(conversationId) : emptyRuns);
   const runBusy = useAtomValue(
     conversationId ? silan.runBusy(environmentId)(conversationId) : noBusy,
@@ -666,8 +999,12 @@ function SilanTimeline({
     if (element) element.scrollTop = element.scrollHeight;
   };
   const followEnd = useStableCallback(() => {
-    if (follow.current) scrollToEnd();
-    else setBehind(true);
+    if (follow.current) {
+      scrollToEnd();
+    } else {
+      setBehind(true);
+      setBehindNewCount((prev) => prev + 1);
+    }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows new messages while the viewport is at the bottom
   useLayoutEffect(followEnd, [newest, followEnd]);
@@ -683,6 +1020,83 @@ function SilanTimeline({
     runIdByMessageId.set(messageId, summary.id);
   }
   const partitionedWorks = partitionConversationWorks(works, runIdByMessageId);
+
+  const waitingOnYouCount = works.filter(
+    (work) => classifySilanWork(work, false).surface.kind === "ask",
+  ).length;
+  const runningUpdatesCount =
+    works.filter((work) => classifySilanWork(work, false).state.running).length +
+    Math.max(0, behindNewCount);
+
+  const conversationTitles = new Map<SilanConversationId, string>();
+  for (const conv of conversations) {
+    if (conv.title) conversationTitles.set(conv.id, conv.title);
+  }
+  if (conversation?.title) {
+    conversationTitles.set(conversation.id, conversation.title);
+  }
+
+  const handleOpenEntity = (entity: SilanCitationEntity) => {
+    if (entity.kind === "memory") {
+      setSilanActivePanel("memory");
+      return;
+    }
+    if (entity.kind === "understanding") {
+      setSilanActivePanel("understanding");
+      return;
+    }
+    if (entity.kind === "note") {
+      onOpenNotes(entity.objectId);
+      return;
+    }
+    rememberSilanRouteSelection({
+      explicitEnvironmentId,
+      resolvedEnvironmentId: environmentId,
+      conversationId: conversationId ?? undefined,
+    });
+    navigateToSilanCompanion(router, { kind: "bot", botId: entity.botId }, explicitEnvironmentId);
+  };
+
+  const handleSkipEntityThisTime = async (entity: SilanCitationEntity) => {
+    if (entity.kind === "note") {
+      useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { reference: null });
+      return;
+    }
+    if (!conversationId) return;
+    if (entity.kind === "memory" && canMutateMemory) {
+      await mutateMemory({
+        environmentId,
+        input: {
+          conversationId,
+          commandId: CommandId.make(randomUUID()),
+          change: {
+            action: "pause",
+            memoryId: entity.memoryId,
+            expectedRevision: entity.revision,
+          },
+        },
+      });
+    } else if (entity.kind === "understanding" && canMutateUnderstanding) {
+      await mutateUnderstanding({
+        environmentId,
+        input: {
+          conversationId,
+          commandId: CommandId.make(randomUUID()),
+          change: {
+            action: "retract",
+            understandingId: entity.understandingId,
+            expectedRevision: entity.revision,
+          },
+        },
+      });
+    }
+  };
+
+  const handleRetryFailedWork = (work: SilanWork) => {
+    const prompt = gt("Retry “{title}”", { title: work.title });
+    silanDrafts.setText(registry, environmentId, conversationId, prompt);
+    focusSilanComposer();
+  };
 
   async function recoverRun(
     runId: SilanRunId,
@@ -722,12 +1136,19 @@ function SilanTimeline({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-both"
+        tabIndex={-1}
+        data-workspace-focus-default=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-both outline-none"
         ref={viewport}
         onScroll={(event) => {
           const element = event.currentTarget;
-          follow.current = element.scrollHeight - element.clientHeight - element.scrollTop < 48;
-          if (follow.current) setBehind(false);
+          const atBottom = element.scrollHeight - element.clientHeight - element.scrollTop < 48;
+          follow.current = atBottom;
+          setScrolledUp(!atBottom);
+          if (atBottom) {
+            setBehind(false);
+            setBehindNewCount(0);
+          }
         }}
       >
         <div className="min-h-full px-4 py-6 sm:px-6">
@@ -770,6 +1191,7 @@ function SilanTimeline({
             ) : null}
             {messages.map((message, index) => {
               const anchoredWorks = partitionedWorks.byMessageId.get(message.id);
+              const isLatest = index === messages.length - 1;
               return (
                 <div key={message.id} className="flex flex-col gap-6">
                   {startsNewDay(messages[index - 1]?.createdAt, message.createdAt) ? (
@@ -788,7 +1210,7 @@ function SilanTimeline({
                     ) : null}
                     <div
                       dir="auto"
-                      className="max-w-3/4 rounded-xl bg-muted px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                      className="max-w-3/4 rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
                     >
                       {message.content}
                     </div>
@@ -798,7 +1220,18 @@ function SilanTimeline({
                       environmentId={environmentId}
                       conversationId={conversationId}
                       message={message}
-                      isLatest={index === messages.length - 1}
+                      notes={notes}
+                      memories={memories}
+                      understandings={understandings}
+                      bots={bots}
+                      conversationTitles={conversationTitles}
+                      activeNoteReference={noteReference}
+                      canPauseMemory={canMutateMemory}
+                      canPauseUnderstanding={canMutateUnderstanding}
+                      onOpenEntity={handleOpenEntity}
+                      onSkipEntityThisTime={(entity) => void handleSkipEntityThisTime(entity)}
+                      isLatest={isLatest}
+                      nextMessageCreatedAt={messages[index + 1]?.createdAt}
                       busy={runBusy || recoveringRunId !== null}
                       modelConfigured={modelConfigured}
                       canSubmit={canSave && canAppend}
@@ -810,10 +1243,12 @@ function SilanTimeline({
                   {anchoredWorks ? (
                     <WorkEntries
                       environmentId={environmentId}
+                      explicitEnvironmentId={explicitEnvironmentId}
                       works={anchoredWorks}
                       refresh={refreshWorks}
                       isExpanded={isExpanded}
                       onToggleExpanded={toggleExpanded}
+                      onRetryFailedWork={handleRetryFailedWork}
                     />
                   ) : null}
                 </div>
@@ -823,10 +1258,12 @@ function SilanTimeline({
               <>
                 <WorkEntries
                   environmentId={environmentId}
+                  explicitEnvironmentId={explicitEnvironmentId}
                   works={partitionedWorks.trailing}
                   refresh={refreshWorks}
                   isExpanded={isExpanded}
                   onToggleExpanded={toggleExpanded}
+                  onRetryFailedWork={handleRetryFailedWork}
                 />
                 {worksError ? <WorkListError onRetry={refreshWorks} /> : null}
               </>
@@ -834,26 +1271,52 @@ function SilanTimeline({
           </div>
         </div>
       </div>
-      {behind ? (
+      {behind || (scrolledUp && (waitingOnYouCount > 0 || runningUpdatesCount > 0)) ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
-          <Button
-            size="sm"
-            variant="outline"
-            className="pointer-events-auto"
-            onClick={() => {
-              follow.current = true;
-              setBehind(false);
-              scrollToEnd();
-            }}
-          >
-            <ArrowDownIcon />
-            <T>Jump to latest</T>
-          </Button>
+          <span className="pointer-events-auto">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                follow.current = true;
+                setBehind(false);
+                setScrolledUp(false);
+                setBehindNewCount(0);
+                scrollToEnd();
+              }}
+            >
+              <ArrowDownIcon />
+              {waitingOnYouCount > 0 && runningUpdatesCount > 0 ? (
+                <span>
+                  {gt("{waiting} waiting on you · {updates} new updates", {
+                    waiting: waitingOnYouCount,
+                    updates: runningUpdatesCount,
+                  })}
+                </span>
+              ) : waitingOnYouCount > 0 ? (
+                <span>
+                  {gt("{count, plural, one {# waiting on you} other {# waiting on you}}", {
+                    count: waitingOnYouCount,
+                  })}
+                </span>
+              ) : runningUpdatesCount > 0 ? (
+                <span>
+                  {gt("{count, plural, one {# new update} other {# new updates}}", {
+                    count: runningUpdatesCount,
+                  })}
+                </span>
+              ) : (
+                <T>Jump to latest</T>
+              )}
+            </Button>
+          </span>
         </div>
       ) : null}
     </div>
   );
 }
+
+const emptyUnderstandings: ReadonlyArray<SilanUnderstanding> = [];
 
 function startsNewDay(previous: string | undefined, current: string) {
   return (
@@ -927,11 +1390,205 @@ function ForkMessage({
   );
 }
 
+function resolveTurnCitations(input: {
+  readonly message: SilanConversationMessage;
+  readonly run: SilanRunSummary;
+  readonly replyText: string;
+  readonly notes: ReadonlyArray<SilanNotePage>;
+  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly understandings: ReadonlyArray<SilanUnderstanding>;
+  readonly bots: ReadonlyArray<{
+    readonly id: SilanBotId;
+    readonly name: string;
+    readonly summary: string;
+    readonly avatar: { readonly seed: string };
+    readonly defaultRunner: { readonly instanceId: string };
+  }>;
+  readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
+  readonly activeNoteReference: SilanObjectRef | null;
+  readonly isLatest: boolean;
+  readonly nextMessageCreatedAt?: string | undefined;
+  readonly canPauseMemory: boolean;
+  readonly canPauseUnderstanding: boolean;
+}): ReadonlyArray<SilanCitationEntity> {
+  const entities: SilanCitationEntity[] = [];
+  const seen = new Set<string>();
+  const combinedText = `${input.message.content}\n${input.replyText}`;
+
+  const addNote = (
+    objectId: SilanWorkObjectId,
+    noteReason: NonNullable<Extract<SilanCitationEntity, { kind: "note" }>["noteReason"]>,
+    canClear: boolean,
+  ) => {
+    const key = `note:${objectId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const page = input.notes.find((item) => item.id === objectId);
+    entities.push({
+      kind: "note",
+      key,
+      objectId,
+      label: page?.title?.trim() ?? "",
+      noteReason,
+      ...(page ? { dateLabel: formatShortSilanMonthDay(page.updatedAt) } : {}),
+      canClearFromTurn: canClear,
+    });
+  };
+
+  const pinnedNoteRef = input.message.clientMetadata?.noteReference;
+  if (pinnedNoteRef) {
+    addNote(
+      pinnedNoteRef.objectId,
+      pinnedNoteRef.blockIds?.length ? "pinnedBlocks" : "pinnedNote",
+      input.isLatest && input.activeNoteReference?.objectId === pinnedNoteRef.objectId,
+    );
+  }
+
+  for (const entry of input.run.activity ?? []) {
+    if (entry.kind === "note") {
+      addNote(entry.objectId, entry.tool === "createNote" ? "createdNote" : "updatedNote", false);
+    } else if (entry.kind === "bot") {
+      const key = `bot:${entry.botId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bot = input.bots.find((item) => item.id === entry.botId);
+      entities.push({
+        kind: "bot",
+        key,
+        botId: entry.botId,
+        label: bot?.name ?? entry.name,
+        summary: bot?.summary,
+        avatar: {
+          seed: bot?.avatar.seed,
+          title: bot?.name ?? entry.name,
+          summary: bot?.summary ?? entry.name,
+          runnerInstanceId: bot?.defaultRunner.instanceId,
+        },
+      });
+    }
+  }
+
+  // Match explicit `《Note Title》` or `@NoteTitle` references against live notes.
+  for (const page of input.notes) {
+    const cleanTitle = page.title.trim();
+    if (!cleanTitle) continue;
+    if (combinedText.includes(`《${cleanTitle}》`) || combinedText.includes(`@${cleanTitle}`)) {
+      addNote(
+        page.id,
+        "referencedNote",
+        input.isLatest && input.activeNoteReference?.objectId === page.id,
+      );
+    }
+  }
+
+  // Match `@BotName` mentions against live Bots.
+  for (const bot of input.bots) {
+    if (!combinedText.includes(`@${bot.name}`)) continue;
+    const key = `bot:${bot.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    entities.push({
+      kind: "bot",
+      key,
+      botId: bot.id,
+      label: bot.name,
+      summary: bot.summary,
+      avatar: {
+        seed: bot.avatar.seed,
+        title: bot.name,
+        summary: bot.summary,
+        runnerInstanceId: bot.defaultRunner.instanceId,
+      },
+    });
+  }
+
+  const withinTurnWindow = (updatedAt: string) =>
+    updatedAt >= input.message.createdAt &&
+    (input.nextMessageCreatedAt === undefined || updatedAt <= input.nextMessageCreatedAt);
+
+  // Surface memories recorded/revised in this turn or explicitly `@`-referenced.
+  const hasMemoryActivity = (input.run.activity ?? []).some((entry) => entry.kind === "memory");
+  for (const memory of input.memories) {
+    if (memory.status !== "active") continue;
+    const dateLabel = formatShortSilanMonthDay(memory.createdAt);
+    const shortLabel = shortenSilanMemoryLabel(memory.text, dateLabel);
+    const mentioned =
+      combinedText.includes(`@${memory.text}`) ||
+      combinedText.includes(shortLabel) ||
+      (hasMemoryActivity &&
+        memory.conversationId === input.message.conversationId &&
+        withinTurnWindow(memory.updatedAt));
+    if (!mentioned) continue;
+    const key = `memory:${memory.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const fromTopicTitle = input.conversationTitles.get(memory.conversationId);
+    entities.push({
+      kind: "memory",
+      key,
+      memoryId: memory.id,
+      revision: memory.revision,
+      label: shortLabel,
+      origin: memory.origin,
+      dateLabel,
+      quote: memory.text,
+      ...(fromTopicTitle ? { fromTopicTitle } : {}),
+      canPause: input.canPauseMemory,
+    });
+  }
+
+  // Surface understandings recorded/revised in this turn.
+  const hasUnderstandingActivity = (input.run.activity ?? []).some(
+    (entry) => entry.kind === "understanding",
+  );
+  if (hasUnderstandingActivity) {
+    for (const item of input.understandings) {
+      if (
+        item.status !== "active" ||
+        item.conversationId !== input.message.conversationId ||
+        !withinTurnWindow(item.updatedAt)
+      ) {
+        continue;
+      }
+      const key = `understanding:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const dateLabel = formatShortSilanMonthDay(item.createdAt);
+      const fromTopicTitle = input.conversationTitles.get(item.conversationId);
+      entities.push({
+        kind: "understanding",
+        key,
+        understandingId: item.id,
+        revision: item.revision,
+        label: shortenSilanMemoryLabel(item.text, dateLabel),
+        origin: item.origin,
+        dateLabel,
+        quote: item.text,
+        ...(fromTopicTitle ? { fromTopicTitle } : {}),
+        canPause: input.canPauseUnderstanding,
+      });
+    }
+  }
+
+  return entities;
+}
+
 function SilanResponse({
   environmentId,
   conversationId,
   message,
+  notes,
+  memories,
+  understandings,
+  bots,
+  conversationTitles,
+  activeNoteReference,
+  canPauseMemory,
+  canPauseUnderstanding,
+  onOpenEntity,
+  onSkipEntityThisTime,
   isLatest,
+  nextMessageCreatedAt,
   busy,
   modelConfigured,
   canSubmit,
@@ -943,7 +1600,24 @@ function SilanResponse({
   readonly conversationId: SilanConversationId;
   readonly canFork: boolean;
   readonly message: SilanConversationMessage;
+  readonly notes: ReadonlyArray<SilanNotePage>;
+  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly understandings: ReadonlyArray<SilanUnderstanding>;
+  readonly bots: ReadonlyArray<{
+    readonly id: SilanBotId;
+    readonly name: string;
+    readonly summary: string;
+    readonly avatar: { readonly seed: string };
+    readonly defaultRunner: { readonly instanceId: string };
+  }>;
+  readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
+  readonly activeNoteReference: SilanObjectRef | null;
+  readonly canPauseMemory: boolean;
+  readonly canPauseUnderstanding: boolean;
+  readonly onOpenEntity: (entity: SilanCitationEntity) => void;
+  readonly onSkipEntityThisTime: (entity: SilanCitationEntity) => void;
   readonly isLatest: boolean;
+  readonly nextMessageCreatedAt?: string | undefined;
   readonly busy: boolean;
   readonly modelConfigured: boolean;
   readonly canSubmit: boolean;
@@ -953,6 +1627,7 @@ function SilanResponse({
   ) => void;
   readonly followEnd: () => void;
 }) {
+  const gt = useGT();
   const run = useAtomValue(silan.runSummary(environmentId)(conversationId)(message.id));
   const text = useAtomValue(
     run ? silan.runText(environmentId)(conversationId)(run.id) : emptyRunText,
@@ -976,9 +1651,25 @@ function SilanResponse({
     modelConfigured,
     canSubmit,
   });
+  const citations = resolveTurnCitations({
+    message,
+    run,
+    replyText: text,
+    notes,
+    memories,
+    understandings,
+    bots,
+    conversationTitles,
+    activeNoteReference,
+    isLatest,
+    nextMessageCreatedAt,
+    canPauseMemory,
+    canPauseUnderstanding,
+  });
+
   return (
     // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
-    <article className="group/silan-reply min-w-0 space-y-2" aria-label="Silan">
+    <article className="group/silan-reply min-w-0 space-y-2.5" aria-label="Silan">
       {run.materialNames.length ? (
         <p className="text-xs text-muted-foreground">
           <T>Saved text attachments</T>
@@ -986,7 +1677,20 @@ function SilanResponse({
           {run.materialNames.join(", ")}
         </p>
       ) : null}
-      {preSpeech ? <SilanThinkingFlower /> : null}
+      {preSpeech ? <SilanThinkingFlower activity={run.activity} /> : null}
+      {citations.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <span>{gt("Used", { $context: "silan reply citations label" })}</span>
+          {citations.map((entity) => (
+            <SilanEntityChip
+              key={entity.key}
+              entity={entity}
+              onOpenEntity={onOpenEntity}
+              onSkipThisTime={onSkipEntityThisTime}
+            />
+          ))}
+        </div>
+      ) : null}
       {text ? (
         <SilanResponseText
           text={text}
@@ -1025,14 +1729,24 @@ function SilanResponse({
 
 const emptyRunText = Atom.make("");
 
-function SilanThinkingFlower() {
+function SilanThinkingFlower({ activity }: { readonly activity?: SilanRunSummary["activity"] }) {
+  const gt = useGT();
+  const hint = extractSilanPreSpeechHint(activity);
+  const hintText = hint
+    ? hint.kind === "inspect"
+      ? gt("Reading {name}", { name: hint.label })
+      : hint.label
+    : null;
   return (
-    <div className="flex items-center gap-2 text-sm leading-6 text-muted-foreground" role="status">
+    <div
+      className="inline-flex items-center gap-2 text-sm leading-6 text-muted-foreground"
+      role="status"
+    >
       <svg
         aria-hidden="true"
         data-silan-flower=""
         viewBox="-1.08 -1.08 2.16 2.16"
-        className="size-5 shrink-0 overflow-visible"
+        className="size-4.5 shrink-0 overflow-visible"
       >
         <path
           data-plate="ochre"
@@ -1051,7 +1765,10 @@ function SilanThinkingFlower() {
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      <T>Thinking</T>
+      <span className="font-medium text-foreground">
+        <T>Thinking</T>
+      </span>
+      {hintText ? <span className="truncate">· {hintText}</span> : null}
     </div>
   );
 }
@@ -1069,62 +1786,57 @@ function SilanRunFailureNotice({
   const isInterrupted = failure.kind === "interrupted";
   const headline = {
     interrupted: gt("Stopped", { $context: "silan status" }),
-    modelTimeout: gt("Model timed out while thinking"),
+    modelTimeout: gt("Model timed out"),
     rateLimited: gt("Rate limit or quota reached"),
     modelUnavailable: gt("Model unavailable"),
-    modelFailed: gt("Model returned an error"),
+    modelFailed: gt("Model error"),
     invalidResponse: gt("Unreadable model response"),
-    budgetExceeded: gt("Reached the turn limit"),
-    accessChanged: gt("Permissions changed mid-reply"),
+    budgetExceeded: gt("Reached run limit"),
+    accessChanged: gt("Access changed mid-reply"),
   }[failure.kind];
 
   const reason = (() => {
     switch (failure.kind) {
       case "interrupted":
-        return gt("You stopped this reply, or the connection dropped.");
+        return gt("Stopped by you or interrupted by a disconnect.");
       case "modelTimeout":
         return failure.waitedSeconds !== undefined
-          ? gt(
-              "Waited {seconds}s with no reply. You can lengthen “Wait for first words” in Settings.",
-              { seconds: failure.waitedSeconds },
-            )
-          : gt(
-              "No first words arrived in time. You can lengthen “Wait for first words” in Settings.",
-            );
+          ? gt("No response after {seconds}s. You can raise “Wait for first words” in Settings.", {
+              seconds: failure.waitedSeconds,
+            })
+          : gt("No first words arrived in time. You can raise “Wait for first words” in Settings.");
       case "rateLimited":
-        return gt(
-          "The model provider rate-limited this request or ran out of quota. Your connection is fine.",
-        );
+        return gt("Rate-limited or out of quota on the provider side, not a network issue.");
       case "modelUnavailable":
-        return gt("The configured model is currently unavailable.");
+        return gt("The selected model is currently unavailable.");
       case "modelFailed":
-        return gt("The model returned an error and stopped this turn.");
+        return gt("The model provider returned an error and stopped this turn.");
       case "invalidResponse":
-        return gt("The response format was invalid and was discarded.");
+        return gt("Response format was malformed and discarded.");
       case "budgetExceeded": {
         switch (failure.budgetLimit) {
           case "wallClock":
             return failure.wallClockMinutes !== undefined
-              ? gt("Reached the time limit (about {minutes} min) and stopped partway through.", {
+              ? gt("Stopped halfway after hitting the time (~{minutes} min) limit.", {
                   minutes: failure.wallClockMinutes,
                 })
-              : gt("Reached the time limit and stopped partway through.");
+              : gt("Stopped halfway after hitting the time limit.");
           case "tokens":
           case "output":
-            return gt("Reached the token limit and stopped partway through.");
+            return gt("Stopped halfway after hitting the token limit.");
           case "cost":
-            return gt("Reached the spend limit and stopped partway through.");
+            return gt("Stopped halfway after hitting the cost limit.");
           case "toolRounds":
           case "modelEvents":
-            return gt("Reached the tool-call limit and stopped partway through.");
+            return gt("Stopped halfway after hitting the tool-call limit.");
           case "context":
-            return gt("Reached the context limit and stopped partway through.");
+            return gt("Stopped halfway after hitting the context window limit.");
           default:
-            return gt("Reached the turn limit and stopped partway through.");
+            return gt("Stopped halfway after hitting the run limit.");
         }
       }
       case "accessChanged":
-        return gt("Permissions or settings changed during this reply, so this turn stopped.");
+        return gt("Permissions or settings changed while she was replying, so this turn stopped.");
     }
   })();
 
@@ -1133,47 +1845,82 @@ function SilanRunFailureNotice({
     retryLater: gt("Retry later"),
     continue: gt("Continue"),
     continueNewTurn: gt("Keep going"),
-    resend: gt("Run with new settings"),
+    resend: gt("Run again with new settings"),
     settings: gt("Open settings", { $context: "silan action" }),
-    changeModel: gt("Change model"),
+    changeModel: gt("Switch model"),
     raiseLimit: gt("Adjust limits"),
   };
 
-  return (
-    <div className="space-y-1 text-sm leading-6" role="status">
-      <div>
-        {isInterrupted ? (
-          <span className="font-medium text-muted-foreground">{headline}</span>
-        ) : (
-          <>
-            <span className="font-medium text-destructive-foreground">{gt("Didn’t work")}</span>
-            {" · "}
-            <span className="font-medium text-foreground">{headline}</span>
-          </>
-        )}
+  if (isInterrupted) {
+    return (
+      <div
+        className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+        role="status"
+      >
+        <span className="font-medium text-foreground">{headline}</span>
+        <span>·</span>
+        <span>{reason}</span>
+        {failure.actions.includes("continue") ? (
+          <InlineButton tone="default" disabled={busy} onClick={() => onAction("continue")}>
+            {actionLabels.continue}
+          </InlineButton>
+        ) : null}
       </div>
-      <p className="text-muted-foreground">{reason}</p>
-      {failure.actions.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-4 pt-0.5 text-xs">
-          {failure.actions.map((action) =>
-            action === "settings" || action === "changeModel" || action === "raiseLimit" ? (
-              <InlineButton key={action} tone="default" render={<Link to="/settings/providers" />}>
-                {actionLabels[action]}
+    );
+  }
+
+  const linkActions = failure.actions.filter(
+    (action) => action === "settings" || action === "changeModel" || action === "raiseLimit",
+  );
+  const runActions = failure.actions.filter(
+    (action) => action !== "settings" && action !== "changeModel" && action !== "raiseLimit",
+  );
+
+  return (
+    <SilanRecoveryCard
+      ariaLabel={`${gt("Didn’t work")} · ${headline}`}
+      headerLead={
+        <>
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
+          <span className="font-medium text-foreground">Silan</span>
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+        </>
+      }
+      headline={`${gt("Didn’t work")} · ${headline}`}
+      reason={reason}
+      leftLinks={
+        linkActions.length > 0 ? (
+          <>
+            {linkActions.map((action) => (
+              <InlineButton key={action} tone="muted" render={<Link to="/settings/providers" />}>
+                <span>{actionLabels[action]}</span>
+                <ArrowUpRightIcon aria-hidden="true" className="size-3" />
               </InlineButton>
-            ) : (
-              <InlineButton
+            ))}
+          </>
+        ) : undefined
+      }
+      actions={
+        runActions.length > 0 ? (
+          <>
+            {runActions.map((action, index) => (
+              <button
                 key={action}
-                tone="default"
+                type="button"
+                data-silan-card-btn={index === runActions.length - 1 ? "primary" : "secondary"}
                 disabled={busy}
                 onClick={() => onAction(action)}
               >
-                {actionLabels[action]}
-              </InlineButton>
-            ),
-          )}
-        </div>
-      ) : null}
-    </div>
+                <RotateCcwIcon aria-hidden="true" className="size-3" />
+                <span>{actionLabels[action]}</span>
+              </button>
+            ))}
+          </>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -1256,12 +2003,59 @@ function LoadMore(
   );
 }
 
+type ComposerSlashAction = "new" | "draft-bot" | "remembers" | "needs-you" | "notes";
+
+type ComposerMenuOption =
+  | {
+      readonly kind: "slash";
+      readonly id: string;
+      readonly action: ComposerSlashAction;
+      readonly label: string;
+      readonly kindLabel: string;
+    }
+  | {
+      readonly kind: "note";
+      readonly id: string;
+      readonly pageId: SilanWorkObjectId;
+      readonly label: string;
+      readonly kindLabel: string;
+    }
+  | {
+      readonly kind: "bot";
+      readonly id: string;
+      readonly botId: SilanBotId;
+      readonly label: string;
+      readonly kindLabel: string;
+      readonly avatar: SilanCompanionAvatarInput;
+    }
+  | {
+      readonly kind: "memory";
+      readonly id: string;
+      readonly label: string;
+      readonly kindLabel: string;
+    };
+
+interface ComposerSelectedMention {
+  readonly key: string;
+  readonly label: string;
+  readonly token: string;
+  readonly noteId?: SilanWorkObjectId;
+}
+
 function SilanComposer({
   environmentId,
+  explicitEnvironmentId,
   conversationId,
   conversation,
   modelConfigured,
   noteReference,
+  notes,
+  memories,
+  projects,
+  selectedProject,
+  onSelectProject,
+  onOpenNotes,
+  onNewTopic,
   canSave,
   onCreated,
   onConflict,
@@ -1269,10 +2063,18 @@ function SilanComposer({
   pinEnvironment,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | null;
   readonly conversation: Conversation | null;
   readonly modelConfigured: boolean;
   readonly noteReference: SilanObjectRef | null;
+  readonly notes: ReadonlyArray<SilanNotePage>;
+  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
+  readonly selectedProject: { readonly id: ProjectId; readonly title: string } | null;
+  readonly onSelectProject: (projectId: ProjectId | null) => void;
+  readonly onOpenNotes: (pageId?: SilanWorkObjectId) => void;
+  readonly onNewTopic: () => void;
   readonly canSave: boolean;
   readonly onCreated: (id: SilanConversationId) => Promise<void>;
   readonly onConflict: () => void;
@@ -1293,6 +2095,8 @@ function SilanComposer({
   const latestRun = useAtomValue(
     conversationId ? silan.latestRun(environmentId)(conversationId) : noRun,
   );
+  const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
+  const bots = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value.bots : [];
   const canRetry = latestRun ? isSilanRunRetryable(latestRun) : false;
   const stopRun = useAtomCommand(silan.stopRun);
   const [stopping, setStopping] = useState(false);
@@ -1300,7 +2104,14 @@ function SilanComposer({
   const appendUserMessage = useAtomCommand(silan.appendUserMessage, { reportFailure: false });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [caretOffset, setCaretOffset] = useState(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
+  const [activeOptionIndex, setActiveOptionIndex] = useState(0);
+  const [selectedMentions, setSelectedMentions] = useState<ReadonlyArray<ComposerSelectedMention>>(
+    [],
+  );
   const form = useRef<HTMLFormElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const isSaving = useRef(false);
   const pendingMessage =
@@ -1310,8 +2121,203 @@ function SilanComposer({
         ? draft.pending.input
         : undefined;
   const attachedNote = draft.pending ? pendingMessage?.noteReference : noteReference;
+  const attachedNoteTitle = attachedNote
+    ? notes.find((page) => page.id === attachedNote.objectId)?.title?.trim() || null
+    : null;
   const pendingMaterialNames = pendingMessage?.runRequest?.materials.map(({ name }) => name);
   const canSubmit = canSave && (conversationId === null ? canCreate : canAppend);
+  const replying = Boolean(activeRun);
+
+  const rawTrigger = detectSilanComposerTrigger(draft.text, caretOffset);
+  const triggerKey = rawTrigger
+    ? `${rawTrigger.mode}:${rawTrigger.replaceStart}:${rawTrigger.query}`
+    : null;
+  const activeTrigger = rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
+
+  const replaceTriggerToken = (replacement: string) => {
+    if (!activeTrigger) return;
+    const before = draft.text.slice(0, activeTrigger.replaceStart);
+    const after = draft.text.slice(activeTrigger.replaceEnd);
+    const nextText = `${before}${replacement}${after}`;
+    silanDrafts.setText(registry, environmentId, conversationId, nextText);
+    const nextCaret = before.length + replacement.length;
+    setCaretOffset(nextCaret);
+    setDismissedTriggerKey(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
+
+  const menuOptions: ReadonlyArray<ComposerMenuOption> = (() => {
+    if (!activeTrigger) return [];
+    const q = activeTrigger.query.trim().toLowerCase();
+    if (activeTrigger.mode === "slash") {
+      const actions: ComposerMenuOption[] = [
+        {
+          kind: "slash",
+          id: "slash:new",
+          action: "new",
+          label: gt("New topic"),
+          kindLabel: "/new",
+        },
+        {
+          kind: "slash",
+          id: "slash:draft-bot",
+          action: "draft-bot",
+          label: gt("Ask Silan to draft a bot…"),
+          kindLabel: "/bot",
+        },
+        {
+          kind: "slash",
+          id: "slash:remembers",
+          action: "remembers",
+          label: gt("What she remembers", { $context: "silan slash command" }),
+          kindLabel: "/remembers",
+        },
+        {
+          kind: "slash",
+          id: "slash:needs-you",
+          action: "needs-you",
+          label: gt("Needs you"),
+          kindLabel: "/inbox",
+        },
+        {
+          kind: "slash",
+          id: "slash:notes",
+          action: "notes",
+          label: gt("Open Notes panel"),
+          kindLabel: "/notes",
+        },
+      ];
+      return actions.filter(
+        (item) =>
+          !q || item.label.toLowerCase().includes(q) || item.kindLabel.toLowerCase().includes(q),
+      );
+    }
+
+    const options: ComposerMenuOption[] = [];
+    for (const page of notes) {
+      const title = page.title.trim();
+      if (!title) continue;
+      if (q && !title.toLowerCase().includes(q)) continue;
+      options.push({
+        kind: "note",
+        id: `note:${page.id}`,
+        pageId: page.id,
+        label: title,
+        kindLabel: gt("Note", { $context: "silan mention kind" }),
+      });
+      if (options.length >= 4) break;
+    }
+
+    for (const bot of bots) {
+      if (bot.lifecycle !== "active") continue;
+      if (q && !bot.name.toLowerCase().includes(q) && !bot.summary.toLowerCase().includes(q)) {
+        continue;
+      }
+      options.push({
+        kind: "bot",
+        id: `bot:${bot.id}`,
+        botId: bot.id,
+        label: bot.name,
+        kindLabel: gt("Bot"),
+        avatar: {
+          seed: bot.avatar.seed,
+          title: bot.name,
+          summary: bot.summary,
+          runnerInstanceId: bot.defaultRunner.instanceId,
+        },
+      });
+      if (options.length >= 6) break;
+    }
+
+    for (const memory of memories) {
+      if (memory.status !== "active") continue;
+      if (q && !memory.text.toLowerCase().includes(q)) continue;
+      const shortLabel = shortenSilanMemoryLabel(
+        memory.text,
+        formatShortSilanMonthDay(memory.createdAt),
+      );
+      options.push({
+        kind: "memory",
+        id: `memory:${memory.id}`,
+        label: shortLabel,
+        kindLabel: gt("Memory", { $context: "silan mention kind" }),
+      });
+      if (options.length >= 8) break;
+    }
+
+    return options.slice(0, 6);
+  })();
+
+  const clampedOptionIndex =
+    menuOptions.length > 0 ? Math.min(activeOptionIndex, menuOptions.length - 1) : 0;
+
+  function applyMenuOption(option: ComposerMenuOption) {
+    if (option.kind === "slash") {
+      replaceTriggerToken("");
+      switch (option.action) {
+        case "new":
+          onNewTopic();
+          return;
+        case "draft-bot":
+          rememberSilanRouteSelection({
+            explicitEnvironmentId,
+            resolvedEnvironmentId: environmentId,
+            conversationId: conversationId ?? undefined,
+          });
+          navigateToSilanCompanion(
+            router,
+            { kind: "botHub", flow: "draft" },
+            explicitEnvironmentId,
+          );
+          return;
+        case "remembers":
+          setSilanActivePanel("memory");
+          return;
+        case "needs-you":
+          setSilanActivePanel("matters");
+          return;
+        case "notes":
+          onOpenNotes();
+          return;
+      }
+    }
+    if (option.kind === "note") {
+      const token = `《${option.label}》`;
+      replaceTriggerToken(`${token} `);
+      useRightPanelStore.getState().updateSilanNotesPanel(environmentId, {
+        pageId: option.pageId,
+        reference: { kind: "note", objectId: option.pageId },
+      });
+      setSelectedMentions((prev) =>
+        prev.some((m) => m.key === option.id)
+          ? prev
+          : [...prev, { key: option.id, label: option.label, token, noteId: option.pageId }],
+      );
+      return;
+    }
+    if (option.kind === "bot") {
+      const token = `@${option.label}`;
+      replaceTriggerToken(`${token} `);
+      setSelectedMentions((prev) =>
+        prev.some((m) => m.key === option.id)
+          ? prev
+          : [...prev, { key: option.id, label: token, token }],
+      );
+      return;
+    }
+    replaceTriggerToken(`${option.label} `);
+    setSelectedMentions((prev) =>
+      prev.some((m) => m.key === option.id)
+        ? prev
+        : [...prev, { key: option.id, label: option.label, token: option.label }],
+    );
+  }
 
   async function attach(file: File) {
     setError(null);
@@ -1393,6 +2399,7 @@ function SilanComposer({
     isSaving.current = false;
     setSaving(false);
     if (result._tag === "Success") {
+      setSelectedMentions([]);
       settleDraft(true, pending._tag === "Create" ? result.value.conversation.id : undefined);
       if (pending._tag === "Create" && router.state.location === location) {
         await onCreated(result.value.conversation.id);
@@ -1467,177 +2474,388 @@ function SilanComposer({
       : modelConfigured
         ? gt("Send message")
         : gt("Save message");
+
+  const visibleMentions = selectedMentions.filter((mention) => draft.text.includes(mention.token));
+
   return (
-    <form
-      ref={form}
-      className="mx-auto w-full max-w-180 rounded-xl border border-input bg-background ps-4 pe-3 pt-3 pb-2 text-base leading-7 transition-colors focus-within:border-ring"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
-      {draft.pending ? (
-        <div role="status" className="mb-2 rounded-md border p-2 text-sm">
-          {pendingMessage ? (
-            <>
-              <T>
-                A previous message is awaiting confirmation. Retry confirms that exact message; your
-                edits below are kept separately.
-              </T>
-              <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
-            </>
-          ) : (
-            <T>Continue</T>
-          )}
-          {pendingMaterialNames?.length ? (
-            <p className="mt-1 text-xs text-muted-foreground">{pendingMaterialNames.join(", ")}</p>
-          ) : null}
+    <div className="relative mx-auto w-full max-w-180">
+      {/* `@` Mention & `/` Quick-Action Popover with 140ms GlideMenu highlight (parts-spec sections 5 & 10) */}
+      {activeTrigger && menuOptions.length > 0 ? (
+        <div
+          role="listbox"
+          aria-label={activeTrigger.mode === "mention" ? gt("Mention") : gt("Actions")}
+          className="absolute inset-x-0 bottom-full z-30 mb-2 w-64 rounded-xl bg-popover p-1.5 text-popover-foreground shadow-silan-overlay"
+        >
+          <div className="relative">
+            <span
+              aria-hidden="true"
+              data-silan-glide-highlight=""
+              style={{
+                top: `${clampedOptionIndex * 32}px`,
+                height: "30px",
+              }}
+              className="pointer-events-none absolute inset-x-0 rounded-md bg-silan-row"
+            />
+            {menuOptions.map((option, index) => (
+              <button
+                key={option.id}
+                type="button"
+                role="option"
+                aria-selected={index === clampedOptionIndex}
+                onMouseEnter={() => setActiveOptionIndex(index)}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  applyMenuOption(option);
+                }}
+                className={cn(
+                  "relative z-10 flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-start text-xs text-foreground outline-none",
+                  index === clampedOptionIndex && "font-medium",
+                )}
+              >
+                {option.kind === "bot" ? (
+                  <SilanCompanionAvatar avatar={option.avatar} state="idle" diameterPx={16} />
+                ) : option.kind === "note" ? (
+                  <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+                ) : option.kind === "memory" ? (
+                  <BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+                ) : (
+                  <SlashIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+                )}
+                <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                <span className="ms-auto shrink-0 text-xs text-muted-foreground">
+                  {option.kindLabel}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div
+            data-silan-mono=""
+            className="mt-1 flex items-center justify-between border-t border-border/70 px-2 pt-1.5 pb-0.5 text-xs text-muted-foreground"
+          >
+            <span>{gt("↑↓ Navigate")}</span>
+            <span className="inline-flex items-center gap-1">
+              <CornerDownLeftIcon aria-hidden="true" className="size-3" />
+              <span>{gt("Insert")}</span>
+            </span>
+          </div>
         </div>
       ) : null}
-      {attachedNote ? (
-        <div className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
-          <NotebookPenIcon className="size-4" />
-          {attachedNote.blockIds ? <T>Shared blocks</T> : <T>Shared note</T>}
-          {!draft.pending ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              onClick={() =>
-                useRightPanelStore
-                  .getState()
-                  .updateSilanNotesPanel(environmentId, { reference: null })
-              }
-            >
-              <T>Clear selection</T>
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      <textarea
-        data-silan-composer-input=""
-        aria-label={gt("Message for Silan")}
-        placeholder={gt("Write a message…")}
-        value={draft.text}
-        maxLength={32000}
-        rows={1}
-        className="block field-sizing-content max-h-64 min-h-7 w-full resize-none bg-transparent text-base leading-7 placeholder:text-muted-foreground focus:outline-none wrap-anywhere"
-        onChange={(event) => {
-          silanDrafts.setText(registry, environmentId, conversationId, event.target.value);
-          if (draft.text === "" && event.target.value !== "") void pinEnvironment();
+
+      <form
+        ref={form}
+        data-silan-composer=""
+        data-steering={replying ? "" : undefined}
+        className="w-full rounded-xl border border-input bg-background ps-4 pe-3 pt-3 pb-2 text-base leading-7 transition-colors focus-within:border-ring"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
         }}
-        onKeyDown={(event) => {
-          // Enter sends and Shift+Enter breaks the line, like other assistants.
-          if (
-            event.key === "Enter" &&
-            !event.shiftKey &&
-            !event.nativeEvent.isComposing &&
-            event.keyCode !== 229
-          ) {
-            event.preventDefault();
-            form.current?.requestSubmit();
+      >
+        {draft.pending ? (
+          <div role="status" className="mb-2 rounded-md border p-2 text-sm">
+            {pendingMessage ? (
+              <>
+                <T>
+                  A previous message is awaiting confirmation. Retry confirms that exact message;
+                  your edits below are kept separately.
+                </T>
+                <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
+              </>
+            ) : (
+              <T>Continue</T>
+            )}
+            {pendingMaterialNames?.length ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {pendingMaterialNames.join(", ")}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        {attachedNote || visibleMentions.length > 0 ? (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+            {attachedNote ? (
+              <span className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary">
+                <NotebookPenIcon aria-hidden="true" className="size-3" />
+                <span className="max-w-44 truncate">
+                  {attachedNoteTitle ??
+                    (attachedNote.blockIds ? gt("Shared blocks") : gt("Shared note"))}
+                </span>
+                {!draft.pending ? (
+                  <button
+                    type="button"
+                    aria-label={gt("Clear selection")}
+                    className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
+                    onClick={() =>
+                      useRightPanelStore
+                        .getState()
+                        .updateSilanNotesPanel(environmentId, { reference: null })
+                    }
+                  >
+                    <XIcon aria-hidden="true" className="size-2.5" />
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
+            {visibleMentions
+              .filter(
+                (mention) =>
+                  mention.noteId === undefined || mention.noteId !== attachedNote?.objectId,
+              )
+              .map((mention) => (
+                <span
+                  key={mention.key}
+                  className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary"
+                >
+                  <span className="max-w-40 truncate">{mention.label}</span>
+                  <button
+                    type="button"
+                    aria-label={gt("Remove")}
+                    className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
+                    onClick={() => {
+                      const nextText = draft.text
+                        .replace(mention.token, "")
+                        .replace(/\s{2,}/gu, " ");
+                      silanDrafts.setText(registry, environmentId, conversationId, nextText);
+                      setSelectedMentions((prev) =>
+                        prev.filter((item) => item.key !== mention.key),
+                      );
+                    }}
+                  >
+                    <XIcon aria-hidden="true" className="size-2.5" />
+                  </button>
+                </span>
+              ))}
+          </div>
+        ) : null}
+        <textarea
+          ref={textareaRef}
+          data-silan-composer-input=""
+          aria-label={gt("Message for Silan")}
+          placeholder={
+            modelConfigured
+              ? gt("Talk to her (@ to mention, / for actions)…")
+              : gt("Write a message…")
           }
-        }}
-      />
-      {draft.materials?.length ? (
-        <ul className="mt-1 flex flex-wrap gap-2">
-          {draft.materials.map((material, index) => (
-            // oxlint-disable-next-line react/no-array-index-key -- bounded attachment list can contain duplicate filenames
-            <li key={index} className="flex min-w-0 items-center gap-1 text-xs">
-              <span className="truncate">{material.name}</span>
+          value={draft.text}
+          maxLength={32000}
+          rows={1}
+          className="block field-sizing-content max-h-64 min-h-7 w-full resize-none bg-transparent text-base leading-7 placeholder:text-muted-foreground focus:outline-none wrap-anywhere"
+          onChange={(event) => {
+            const nextValue = event.target.value;
+            setCaretOffset(event.target.selectionStart ?? nextValue.length);
+            setActiveOptionIndex(0);
+            setDismissedTriggerKey(null);
+            silanDrafts.setText(registry, environmentId, conversationId, nextValue);
+            if (draft.text === "" && nextValue !== "") void pinEnvironment();
+          }}
+          onSelect={(event) => {
+            setCaretOffset(event.currentTarget.selectionStart ?? 0);
+          }}
+          onKeyDown={(event) => {
+            if (activeTrigger && menuOptions.length > 0 && !event.nativeEvent.isComposing) {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setActiveOptionIndex((prev) => (prev + 1) % menuOptions.length);
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setActiveOptionIndex((prev) => (prev <= 0 ? menuOptions.length - 1 : prev - 1));
+                return;
+              }
+              if (event.key === "Enter" || event.key === "Tab") {
+                event.preventDefault();
+                const selected = menuOptions[clampedOptionIndex];
+                if (selected) applyMenuOption(selected);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setDismissedTriggerKey(triggerKey);
+                return;
+              }
+            }
+            // Enter sends and Shift+Enter breaks the line, like other assistants.
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing &&
+              event.keyCode !== 229
+            ) {
+              event.preventDefault();
+              form.current?.requestSubmit();
+            }
+          }}
+        />
+        {draft.materials?.length ? (
+          <ul className="mt-1 flex flex-wrap gap-2">
+            {draft.materials.map((material, index) => (
+              // oxlint-disable-next-line react/no-array-index-key -- bounded attachment list can contain duplicate filenames
+              <li key={index} className="flex min-w-0 items-center gap-1 text-xs">
+                <span className="truncate">{material.name}</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() =>
+                    silanDrafts.editMaterials(
+                      registry,
+                      environmentId,
+                      conversationId,
+                      (materials) => materials.filter((_, position) => position !== index),
+                    )
+                  }
+                >
+                  <T>Remove</T>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="mt-2 -ms-1 flex flex-wrap items-center gap-1.5">
+          {modelConfigured ? (
+            <>
+              <input
+                ref={fileInput}
+                type="file"
+                className="hidden"
+                accept=".txt,.md,.csv,.tsv,.json,.log,text/plain,text/markdown,text/csv"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  if (file) void attach(file);
+                }}
+              />
               <Button
                 type="button"
-                size="xs"
+                size="icon-sm"
                 variant="ghost"
-                onClick={() =>
-                  silanDrafts.editMaterials(registry, environmentId, conversationId, (materials) =>
-                    materials.filter((_, position) => position !== index),
-                  )
+                aria-label={gt("Attach text")}
+                title={gt("Attachments are sent as saved copies.")}
+                disabled={(draft.materials?.length ?? 0) >= SILAN_MATERIAL_MAX_COUNT}
+                onClick={() => fileInput.current?.click()}
+              >
+                <PlusIcon />
+              </Button>
+            </>
+          ) : null}
+          {projects.length > 0 && !replying ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={
+                      selectedProject
+                        ? `${gt("Project")}: ${selectedProject.title}`
+                        : gt("Choose project")
+                    }
+                    className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md bg-silan-mist px-2 text-xs text-muted-foreground hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+                  />
                 }
               >
-                <T>Remove</T>
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <div className="mt-2 -ms-1 flex flex-wrap items-center gap-1">
-        {modelConfigured ? (
-          <>
-            <input
-              ref={fileInput}
-              type="file"
-              className="hidden"
-              accept=".txt,.md,.csv,.tsv,.json,.log,text/plain,text/markdown,text/csv"
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
-                if (file) void attach(file);
-              }}
-            />
+                {selectedProject ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      data-silan-wordmark=""
+                      className="inline-grid size-3.5 place-items-center rounded-xs bg-background text-3xs font-medium text-foreground ring-1 ring-inset ring-border"
+                    >
+                      {extractSilanProjectMonogram(selectedProject.title)}
+                    </span>
+                    <span className="max-w-32 truncate">{selectedProject.title}</span>
+                  </>
+                ) : (
+                  <span>{gt("Choose project")}</span>
+                )}
+              </MenuTrigger>
+              <MenuPopup align="start" side="top">
+                {projects.map((project) => (
+                  <MenuItem key={project.id} onClick={() => onSelectProject(project.id)}>
+                    {project.title}
+                  </MenuItem>
+                ))}
+                {selectedProject ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem onClick={() => onSelectProject(null)}>{gt("Clear project")}</MenuItem>
+                  </>
+                ) : null}
+              </MenuPopup>
+            </Menu>
+          ) : null}
+          {replying ? (
+            <span className="text-xs font-medium text-primary">
+              {gt("She's replying, send to steer")}
+            </span>
+          ) : null}
+          {error ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {error}
+            </p>
+          ) : null}
+          <span className="flex-1" />
+          {!activeRun &&
+          latestRun &&
+          (latestRun.status === "interrupted" || canRetry) &&
+          modelConfigured ? (
             <Button
-              type="button"
-              size="icon-sm"
+              size="sm"
               variant="ghost"
-              aria-label={gt("Attach text")}
-              title={gt("Attachments are sent as saved copies.")}
-              disabled={(draft.materials?.length ?? 0) >= SILAN_MATERIAL_MAX_COUNT}
-              onClick={() => fileInput.current?.click()}
+              type="button"
+              disabled={!canSubmit || saving || draft.pending !== null}
+              onClick={() => void save(latestRun.id)}
             >
-              <PlusIcon />
+              {canRetry ? <T>Retry response</T> : <T>Continue</T>}
             </Button>
-          </>
-        ) : null}
-        {error ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            {error}
-          </p>
-        ) : null}
-        <span className="flex-1" />
-        {!activeRun &&
-        latestRun &&
-        (latestRun.status === "interrupted" || canRetry) &&
-        modelConfigured ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            type="button"
-            disabled={!canSubmit || saving || draft.pending !== null}
-            onClick={() => void save(latestRun.id)}
-          >
-            {canRetry ? <T>Retry response</T> : <T>Continue</T>}
-          </Button>
-        ) : null}
-        {silanComposerAction({
-          replying: Boolean(activeRun),
-          pending: draft.pending !== null,
-          text: draft.text,
-        }) === "stop" ? (
-          <Button
-            size="icon-sm"
-            variant="secondary"
-            type="button"
-            aria-label={gt("Stop")}
-            title={gt("Stop")}
-            disabled={!canStop || stopping}
-            onClick={() => void stop()}
-          >
-            <SquareIcon className="fill-current" />
-          </Button>
-        ) : (
-          <Button
-            size="icon-sm"
-            variant={sendDisabled ? "secondary" : "default"}
-            type="submit"
-            aria-label={submitLabel}
-            title={submitLabel}
-            aria-busy={saving}
-            disabled={sendDisabled}
-          >
-            <ArrowUpIcon />
-          </Button>
-        )}
-      </div>
-    </form>
+          ) : null}
+          {replying &&
+          silanComposerAction({
+            replying,
+            pending: draft.pending !== null,
+            text: draft.text,
+          }) === "send" ? (
+            <span className="me-1 text-xs">
+              <InlineButton
+                tone="muted"
+                disabled={!canStop || stopping}
+                onClick={() => void stop()}
+              >
+                {gt("Stop")}
+              </InlineButton>
+            </span>
+          ) : null}
+          {silanComposerAction({
+            replying,
+            pending: draft.pending !== null,
+            text: draft.text,
+          }) === "stop" ? (
+            <Button
+              size="icon-sm"
+              variant="secondary"
+              type="button"
+              aria-label={gt("Stop")}
+              title={gt("Stop")}
+              disabled={!canStop || stopping}
+              onClick={() => void stop()}
+            >
+              <SquareIcon className="fill-current" />
+            </Button>
+          ) : (
+            <Button
+              size="icon-sm"
+              variant={sendDisabled ? "secondary" : "default"}
+              type="submit"
+              aria-label={submitLabel}
+              title={submitLabel}
+              aria-busy={saving}
+              disabled={sendDisabled}
+            >
+              <ArrowUpIcon />
+            </Button>
+          )}
+        </div>
+      </form>
+    </div>
   );
 }

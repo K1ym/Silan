@@ -13,24 +13,41 @@ import type {
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react";
-import { CheckIcon, ChevronRightIcon } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CircleIcon,
+  FileTextIcon,
+  PanelRightIcon,
+  RotateCcwIcon,
+  SquareIcon,
+} from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { useClientSettings } from "../../hooks/useSettings";
+import { observeResize } from "../../lib/observeResize";
 import { cn, randomUUID } from "../../lib/utils";
+import { rememberSilanRouteSelection } from "../../silan/shell/silanShellState";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { silan } from "../../state/silan";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
-import { Button, InlineButton } from "../ui/button";
-import { Kbd } from "../ui/kbd";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { InlineButton } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   classifySilanWork,
+  extractWorkFileBasename,
   formatWorkRunnerName,
+  groupWorkEntryItems,
+  resolveWorkProviderDriverKind,
   selectDefaultExpandedWorkId,
+  splitWorkStepCommand,
   workAskKeyboardAction,
   type WorkAvatarState,
   type WorkDecisionReceipt,
@@ -89,48 +106,136 @@ export function WorkListError({ onRetry }: { readonly onRetry: () => void }) {
 
 export function WorkEntries({
   environmentId,
+  explicitEnvironmentId,
   works,
   refresh,
   isExpanded,
   onToggleExpanded,
+  onRetryFailedWork,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly works: ReadonlyArray<SilanWork>;
   readonly refresh: () => void;
   readonly isExpanded: (id: SilanWorkId) => boolean;
   readonly onToggleExpanded: (id: SilanWorkId) => void;
+  readonly onRetryFailedWork?: ((work: SilanWork) => void) | undefined;
 }) {
+  const now = useNowSecond();
   if (works.length === 0) return null;
+  const grouped = groupWorkEntryItems(works, now);
   return (
     <div className="flex flex-col gap-3">
-      {works.map((work) => (
-        <WorkEntry
-          key={work.id}
-          environmentId={environmentId}
-          work={work}
-          refresh={refresh}
-          expanded={isExpanded(work.id)}
-          onToggleExpanded={() => onToggleExpanded(work.id)}
-        />
-      ))}
+      {grouped.map((item) =>
+        item.kind === "askGroup" ? (
+          <WorkAskGroup
+            key={`ask-group:${item.works[0]!.id}`}
+            environmentId={environmentId}
+            explicitEnvironmentId={explicitEnvironmentId}
+            works={item.works}
+            refresh={refresh}
+          />
+        ) : (
+          <WorkEntry
+            key={item.work.id}
+            environmentId={environmentId}
+            explicitEnvironmentId={explicitEnvironmentId}
+            work={item.work}
+            refresh={refresh}
+            expanded={isExpanded(item.work.id)}
+            onToggleExpanded={() => onToggleExpanded(item.work.id)}
+            onRetryFailedWork={onRetryFailedWork}
+          />
+        ),
+      )}
     </div>
   );
 }
 
 type WorkAction = "approve" | "revoke" | "cancel" | "accept" | "reject";
 
+function WorkAskGroup({
+  environmentId,
+  explicitEnvironmentId,
+  works,
+  refresh,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
+  readonly works: ReadonlyArray<SilanWork>;
+  readonly refresh: () => void;
+}) {
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const clampedIndex = Math.min(selectedIndex, Math.max(0, works.length - 1));
+  const current = works[clampedIndex] ?? works[0];
+  const bodyMeasureRef = useRef<HTMLDivElement>(null);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
+
+  // Smooth 150ms container height adaptation when stepping across paged approvals (parts-spec section 6).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures active approval body height so the card adapts smoothly on page/resolve transitions
+  useLayoutEffect(() => {
+    const el = bodyMeasureRef.current;
+    if (!el) return;
+    setMeasuredHeight(el.offsetHeight);
+    return observeResize(el, () => {
+      setMeasuredHeight(el.offsetHeight);
+    });
+  }, []);
+
+  if (!current) return null;
+
+  return (
+    <WorkEntry
+      environmentId={environmentId}
+      explicitEnvironmentId={explicitEnvironmentId}
+      work={current}
+      refresh={refresh}
+      expanded={false}
+      onToggleExpanded={() => {}}
+      pager={
+        works.length > 1
+          ? {
+              index: clampedIndex,
+              total: works.length,
+              onPrevious: () =>
+                setSelectedIndex((prev) => (prev <= 0 ? works.length - 1 : prev - 1)),
+              onNext: () => setSelectedIndex((prev) => (prev + 1) % works.length),
+              bodyRef: bodyMeasureRef,
+              measuredHeight,
+            }
+          : undefined
+      }
+    />
+  );
+}
+
+export interface WorkAskPagerProps {
+  readonly index: number;
+  readonly total: number;
+  readonly onPrevious: () => void;
+  readonly onNext: () => void;
+  readonly bodyRef?: React.RefObject<HTMLDivElement | null>;
+  readonly measuredHeight?: number | null;
+}
+
 function WorkEntry({
   environmentId,
+  explicitEnvironmentId,
   work,
   refresh,
   expanded,
   onToggleExpanded,
+  pager,
+  onRetryFailedWork,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly work: SilanWork;
   readonly refresh: () => void;
   readonly expanded: boolean;
   readonly onToggleExpanded: () => void;
+  readonly pager?: WorkAskPagerProps | undefined;
+  readonly onRetryFailedWork?: ((work: SilanWork) => void) | undefined;
 }) {
   const canApprove = useAtomValue(silan.approveWork.permissionAtom(environmentId));
   const canRevoke = useAtomValue(silan.revokeWork.permissionAtom(environmentId));
@@ -159,6 +264,7 @@ function WorkEntry({
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState(false);
   const lastCommand = useRef<{
+    workId: SilanWorkId;
     revision: number;
     action: WorkAction;
     attempt?: number;
@@ -183,17 +289,27 @@ function WorkEntry({
     reject: state.canReject && canRejectResult,
   };
 
+  const rememberTopicSelection = () => {
+    rememberSilanRouteSelection({
+      explicitEnvironmentId,
+      resolvedEnvironmentId: environmentId,
+      conversationId: work.conversationId,
+    });
+  };
+
   async function decide(action: WorkAction) {
     if (pending || !available[action]) return;
     const attemptAction = action === "cancel" || action === "accept" || action === "reject";
     const attempt = attemptAction ? delegation?.attempt : undefined;
     if (attemptAction && attempt === undefined) return;
     if (
-      lastCommand.current?.revision !== work.revision ||
+      lastCommand.current?.workId !== work.id ||
+      lastCommand.current.revision !== work.revision ||
       lastCommand.current.action !== action ||
       lastCommand.current.attempt !== attempt
     ) {
       lastCommand.current = {
+        workId: work.id,
         revision: work.revision,
         action,
         ...(attempt === undefined ? {} : { attempt }),
@@ -227,6 +343,10 @@ function WorkEntry({
           resultLabel={state.label}
           pending={pending}
           failure={failure}
+          companionAvatar={companionAvatar}
+          actorName={assignedBot?.name}
+          pager={pager}
+          onRememberSelection={rememberTopicSelection}
           onPrimary={
             surface.askKind === "proposal"
               ? available.approve
@@ -247,6 +367,17 @@ function WorkEntry({
           }
         />
       ) : null}
+      {surface.kind === "failure" ? (
+        <WorkFailureCard
+          environmentId={environmentId}
+          work={work}
+          stateLabel={state.label}
+          companionAvatar={companionAvatar}
+          actorName={assignedBot?.name}
+          onRememberSelection={rememberTopicSelection}
+          onRetry={onRetryFailedWork ? () => onRetryFailedWork(work) : undefined}
+        />
+      ) : null}
       {surface.kind === "row" ? (
         <WorkItemRow
           environmentId={environmentId}
@@ -255,10 +386,12 @@ function WorkEntry({
           tone={surface.tone}
           avatar={surface.avatar}
           companionAvatar={companionAvatar}
+          actorName={assignedBot?.name}
           stateLabel={state.label}
           running={state.running}
           expanded={expanded}
           onToggleExpanded={onToggleExpanded}
+          onRememberSelection={rememberTopicSelection}
           canStop={available.cancel}
           pending={pending}
           failure={failure}
@@ -287,6 +420,10 @@ export function WorkAskBlock({
   failure,
   onPrimary,
   onSecondary,
+  companionAvatar,
+  actorName,
+  pager,
+  onRememberSelection,
 }: {
   readonly environmentId: EnvironmentId;
   readonly work: SilanWork;
@@ -296,6 +433,10 @@ export function WorkAskBlock({
   readonly failure: boolean;
   readonly onPrimary: (() => void) | undefined;
   readonly onSecondary: (() => void) | undefined;
+  readonly companionAvatar?: SilanCompanionAvatarInput | undefined;
+  readonly actorName?: string | undefined;
+  readonly pager?: WorkAskPagerProps | undefined;
+  readonly onRememberSelection?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
@@ -317,12 +458,41 @@ export function WorkAskBlock({
   const needsSettingsLink =
     askKind === "proposal" && work.approval?.pendingReasons?.includes("noEnabledExecutors");
 
+  const avatarInput: SilanCompanionAvatarInput = companionAvatar ?? {
+    title: actorName ?? work.title,
+    summary: work.goal,
+    runnerInstanceId: work.delegation?.instanceId ?? work.approval?.selectedInstanceId,
+  };
+
+  const filePaths =
+    work.delegation?.result?.files.map(({ path }) => path) ??
+    work.approval?.boundary?.writes ??
+    work.inputs.map(({ name }) => name);
+  const fileCount = filePaths.length;
+  const insetPrimary =
+    fileCount > 0
+      ? filePaths.map(extractWorkFileBasename).slice(0, 3).join(", ")
+      : work.mcpOperation
+        ? work.mcpOperation.label
+        : waitingFact;
+  const insetSecondary = fileCount > 0 || work.mcpOperation ? waitingFact : null;
+
+  const inspectLabel = inspectOpen
+    ? gt("Hide details")
+    : fileCount > 0
+      ? gt("Inspect {count, plural, one {# file} other {# files}}", {
+          count: fileCount,
+          $context: "silan approval inspect files",
+        })
+      : gt("Inspect");
+
   return (
     <article
       data-silan-ask=""
+      data-silan-card="ask"
       tabIndex={0}
       aria-label={`${gt("Needs your OK")} · ${work.title}`}
-      className="min-w-0 rounded-s-xs rounded-e-xl bg-muted p-4 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       onKeyDown={(event) => {
         const target = event.target;
         const onInteractiveChild =
@@ -350,73 +520,139 @@ export function WorkAskBlock({
         }
       }}
     >
-      <div className="text-xs font-medium text-silan-ochre-foreground">{gt("Needs your OK")}</div>
-      <div className="mt-1 text-base leading-7 text-foreground wrap-anywhere">{work.title}</div>
-      <div className="mt-0.5 text-xs leading-4 text-muted-foreground wrap-anywhere">
-        {formattedTime}
-        {waitingFact ? ` · ${waitingFact}` : null}
+      {/* Part 1: 35px warm paper top bar */}
+      <div data-silan-card-bar="ask" className="flex items-center gap-1.5 px-3.5 py-1 text-xs">
+        <SilanCompanionAvatar avatar={avatarInput} state="wait" diameterPx={18} />
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
+        <span className="min-w-0 truncate font-medium text-foreground">{actorName ?? "Silan"}</span>
+        <span aria-hidden="true" className="text-muted-foreground">
+          ·
+        </span>
+        <span className="shrink-0 font-medium text-silan-ochre-foreground">
+          {gt("Needs your OK")}
+        </span>
+        {pager ? (
+          <span
+            data-silan-mono=""
+            className="ms-auto inline-flex items-center gap-1 text-xs text-muted-foreground"
+          >
+            <button
+              type="button"
+              aria-label={gt("Previous pending item")}
+              className="inline-grid size-4.5 cursor-pointer place-items-center rounded-sm text-muted-foreground hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+              onClick={pager.onPrevious}
+            >
+              <ChevronLeftIcon className="size-3" />
+            </button>
+            <span>
+              {pager.index + 1} / {pager.total}
+            </span>
+            <button
+              type="button"
+              aria-label={gt("Next pending item")}
+              className="inline-grid size-4.5 cursor-pointer place-items-center rounded-sm text-muted-foreground hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+              onClick={pager.onNext}
+            >
+              <ChevronRightIcon className="size-3" />
+            </button>
+          </span>
+        ) : (
+          <span data-silan-mono="" className="ms-auto shrink-0 text-xs text-muted-foreground">
+            {formattedTime}
+          </span>
+        )}
       </div>
-      {inspectOpen ? (
-        <div className="mt-3 space-y-2 text-xs text-muted-foreground">
-          {work.goal !== work.title ? (
-            <p className="text-sm leading-6 text-foreground whitespace-pre-wrap wrap-anywhere">
-              {work.goal}
-            </p>
-          ) : null}
-          {work.mcpOperation ? (
-            <div className="space-y-1">
-              <p className="text-foreground">
-                <T>External MCP write</T>
-                {" · "}
-                {work.mcpOperation.label}
-              </p>
-              <pre className="rounded-md bg-background p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere">
-                {JSON.stringify(work.mcpOperation.arguments, null, 2)}
-              </pre>
+
+      {/* Part 2: Paper body with 150ms smooth height transition when paging */}
+      <div
+        style={pager?.measuredHeight != null ? { height: `${pager.measuredHeight}px` } : undefined}
+        className={cn(
+          pager?.measuredHeight != null &&
+            "overflow-hidden transition-[height] duration-150 ease-out motion-reduce:transition-none",
+        )}
+      >
+        <div ref={pager?.bodyRef} className="px-3.5 py-3">
+          <div className="text-sm leading-5.5 font-medium text-foreground wrap-anywhere">
+            {work.title}
+          </div>
+          {insetPrimary ? (
+            <div
+              data-silan-card-inset=""
+              className="mt-2.5 flex items-center gap-2 px-2.5 py-1.5 text-xs text-muted-foreground"
+            >
+              <FileTextIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+              <span
+                data-silan-mono={fileCount > 0 || Boolean(work.mcpOperation) ? "" : undefined}
+                className="min-w-0 truncate text-foreground"
+              >
+                {insetPrimary}
+              </span>
+              {insetSecondary ? (
+                <span className="ms-auto max-w-44 shrink-0 truncate text-muted-foreground">
+                  {insetSecondary}
+                </span>
+              ) : null}
             </div>
           ) : null}
-          {work.inputs.length > 0 ? (
-            <p className="wrap-anywhere">
-              <T>Read-only inputs</T>
-              {" · "}
-              {work.inputs.map(({ name }) => name).join(", ")}
+          {inspectOpen ? (
+            <div className="mt-3 space-y-2 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+              {work.goal !== work.title ? (
+                <p className="text-xs leading-5 text-foreground whitespace-pre-wrap wrap-anywhere">
+                  {work.goal}
+                </p>
+              ) : null}
+              {work.mcpOperation ? (
+                <div className="space-y-1">
+                  <p className="text-foreground">
+                    <T>External MCP write</T>
+                    {" · "}
+                    {work.mcpOperation.label}
+                  </p>
+                  <pre className="rounded-md bg-silan-mist p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere">
+                    {JSON.stringify(work.mcpOperation.arguments, null, 2)}
+                  </pre>
+                </div>
+              ) : null}
+              {work.inputs.length > 0 ? (
+                <p className="wrap-anywhere">
+                  <T>Read-only inputs</T>
+                  {" · "}
+                  {work.inputs.map(({ name }) => name).join(", ")}
+                </p>
+              ) : null}
+              <WorkCriteria work={work} />
+              {work.delegation?.result?.files.length ? (
+                <ul className="space-y-0.5 font-mono text-xs text-foreground">
+                  {work.delegation.result.files.map(({ path }) => (
+                    <li key={path} className="wrap-anywhere">
+                      {path}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+          {failure ? (
+            <p role="alert" className="mt-2 text-xs text-destructive-foreground">
+              <T>Could not update this task. Try again.</T>
             </p>
           ) : null}
-          <WorkCriteria work={work} />
-          {work.delegation?.result?.files.length ? (
-            <ul className="space-y-0.5 font-mono text-xs text-foreground">
-              {work.delegation.result.files.map(({ path }) => (
-                <li key={path} className="wrap-anywhere">
-                  {path}
-                </li>
-              ))}
-            </ul>
-          ) : null}
         </div>
-      ) : null}
-      {failure ? (
-        <p role="alert" className="mt-2 text-xs text-destructive-foreground">
-          <T>Could not update this task. Try again.</T>
-        </p>
-      ) : null}
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        {onPrimary ? (
-          <Button disabled={pending} onClick={onPrimary}>
-            {primaryLabel}
-          </Button>
-        ) : null}
-        {onSecondary ? (
-          <Button variant="secondary" disabled={pending} onClick={onSecondary}>
-            {secondaryLabel}
-          </Button>
-        ) : null}
-        <span className="ms-2 inline-flex flex-wrap items-center gap-4 text-xs">
-          <InlineButton tone="default" onClick={() => setInspectOpen((open) => !open)}>
-            {inspectOpen ? <T>Hide details</T> : <T>Inspect</T>}
+      </div>
+
+      {/* Part 3: 42px soft mist footer with embedded micro-keycaps */}
+      <div
+        data-silan-card-foot=""
+        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5"
+      >
+        <span className="inline-flex flex-wrap items-center gap-3 text-xs">
+          <InlineButton tone="muted" onClick={() => setInspectOpen((open) => !open)}>
+            {inspectLabel}
           </InlineButton>
           {work.delegation?.threadId ? (
             <InlineButton
               tone="default"
+              onClick={onRememberSelection}
               render={
                 <Link
                   to="/$environmentId/$threadId"
@@ -424,7 +660,7 @@ export function WorkAskBlock({
                 />
               }
             >
-              <T>Open</T>
+              <T>Expand to thread</T>
             </InlineButton>
           ) : null}
           {needsSettingsLink ? (
@@ -434,23 +670,210 @@ export function WorkAskBlock({
           ) : null}
         </span>
         {onPrimary || onSecondary ? (
-          <span className="ms-auto inline-flex items-center gap-3 text-xs text-muted-foreground">
-            {onPrimary ? (
-              <span className="inline-flex items-center gap-1">
-                <Kbd>⏎</Kbd>
-                {primaryLabel}
-              </span>
-            ) : null}
+          <div className="ms-auto inline-flex items-center gap-2">
             {onSecondary ? (
-              <span className="inline-flex items-center gap-1">
-                <Kbd>Esc</Kbd>
-                {secondaryLabel}
-              </span>
+              <button
+                type="button"
+                data-silan-card-btn="secondary"
+                disabled={pending}
+                onClick={onSecondary}
+              >
+                <span>{secondaryLabel}</span>
+                <kbd data-silan-card-kcap="" aria-hidden="true">
+                  Esc
+                </kbd>
+              </button>
             ) : null}
-          </span>
+            {onPrimary ? (
+              <button
+                type="button"
+                data-silan-card-btn="primary"
+                disabled={pending}
+                onClick={onPrimary}
+              >
+                <span>{primaryLabel}</span>
+                <kbd data-silan-card-kcap="" aria-hidden="true">
+                  ⏎
+                </kbd>
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
     </article>
+  );
+}
+
+/**
+ * Shared 492px 3-part Recovery Card used by both failed delegated Work (`WorkFailureCard`)
+ * and failed Silan turns (`SilanRunFailureNotice`, copy.md section 5).
+ */
+export function SilanRecoveryCard({
+  ariaLabel,
+  headerLead,
+  headline,
+  timestampLabel,
+  reason,
+  errorDetail,
+  leftLinks,
+  actions,
+}: {
+  readonly ariaLabel: string;
+  readonly headerLead?: ReactNode;
+  readonly headline: string;
+  readonly timestampLabel?: string | undefined;
+  readonly reason: string;
+  readonly errorDetail?: string | null | undefined;
+  readonly leftLinks?: ReactNode;
+  readonly actions?: ReactNode;
+}) {
+  return (
+    <article data-silan-card="err" aria-label={ariaLabel} role="status" className="min-w-0">
+      <div data-silan-card-bar="err" className="flex items-center gap-1.5 px-3.5 py-1 text-xs">
+        {headerLead}
+        <span className="shrink-0 font-medium text-destructive-foreground">{headline}</span>
+        {timestampLabel ? (
+          <span data-silan-mono="" className="ms-auto shrink-0 text-xs text-muted-foreground">
+            {timestampLabel}
+          </span>
+        ) : null}
+      </div>
+      <div className="px-3.5 py-3">
+        <p className="text-sm leading-5.5 font-medium text-foreground wrap-anywhere">{reason}</p>
+        {errorDetail ? (
+          <div
+            data-silan-card-inset=""
+            className="mt-2.5 flex items-center gap-2 px-2.5 py-1.5 text-xs text-muted-foreground"
+          >
+            <span data-silan-mono="" className="min-w-0 truncate">
+              {errorDetail}
+            </span>
+          </div>
+        ) : null}
+      </div>
+      {leftLinks || actions ? (
+        <div
+          data-silan-card-foot=""
+          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5"
+        >
+          <span className="inline-flex flex-wrap items-center gap-3 text-xs">{leftLinks}</span>
+          {actions ? <div className="ms-auto inline-flex items-center gap-2">{actions}</div> : null}
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+function WorkFailureCard({
+  environmentId,
+  work,
+  stateLabel,
+  companionAvatar,
+  actorName,
+  onRememberSelection,
+  onRetry,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly work: SilanWork;
+  readonly stateLabel: string;
+  readonly companionAvatar: SilanCompanionAvatarInput;
+  readonly actorName?: string | undefined;
+  readonly onRememberSelection: () => void;
+  readonly onRetry?: (() => void) | undefined;
+}) {
+  const gt = useGT();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const delegation = work.delegation;
+  const recordedAt = delegation?.finishedAt ?? delegation?.requestedAt ?? work.expiresAt;
+  const timeLabel = formatDayAwareTimestamp(recordedAt, timestampFormat);
+  const runnerName = delegation ? formatWorkRunnerName(delegation.instanceId) : null;
+  const driverKind = delegation ? resolveWorkProviderDriverKind(delegation.instanceId) : null;
+  const fallbackReason = formatWorkFailureReason(work, stateLabel, gt);
+  const rawEvent = delegation?.events.at(-1)?.text?.trim();
+  const failedCriterion = delegation?.result?.verification?.criteria.find(
+    (criterion) => criterion.status === "fail",
+  );
+  const reason = rawEvent ? work.title : fallbackReason;
+  const errorDetail = rawEvent
+    ? rawEvent
+    : failedCriterion
+      ? `${failedCriterion.path}${failedCriterion.reason ? ` · ${failedCriterion.reason}` : ""}`
+      : work.title !== reason
+        ? work.title
+        : null;
+
+  return (
+    <SilanRecoveryCard
+      ariaLabel={`${gt("Didn’t work")} · ${work.title}`}
+      headerLead={
+        <>
+          <SilanCompanionAvatar avatar={companionAvatar} state="err" diameterPx={18} />
+          <span className="min-w-0 truncate font-medium text-foreground">
+            {actorName ?? work.title}
+          </span>
+          {runnerName ? (
+            <>
+              <span aria-hidden="true" className="text-muted-foreground">
+                ·
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-foreground">
+                {driverKind ? (
+                  <ProviderInstanceIcon
+                    driverKind={driverKind}
+                    displayName={runnerName}
+                    badgeContent="none"
+                    size="compact"
+                    iconClassName="size-3"
+                  />
+                ) : null}
+                <span>{runnerName}</span>
+              </span>
+            </>
+          ) : null}
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+        </>
+      }
+      headline={gt("Didn’t work")}
+      timestampLabel={timeLabel}
+      reason={reason}
+      errorDetail={errorDetail}
+      leftLinks={
+        delegation?.threadId ? (
+          <InlineButton
+            tone="muted"
+            onClick={onRememberSelection}
+            render={
+              <Link
+                to="/$environmentId/$threadId"
+                params={{ environmentId, threadId: delegation.threadId }}
+              />
+            }
+          >
+            <T>View log</T>
+          </InlineButton>
+        ) : undefined
+      }
+      actions={
+        <>
+          {onRetry ? (
+            <button type="button" data-silan-card-btn="secondary" onClick={onRetry}>
+              <RotateCcwIcon aria-hidden="true" className="size-3" />
+              <span>{gt("Retry")}</span>
+            </button>
+          ) : null}
+          <Link
+            to="/settings/providers"
+            data-silan-card-btn={onRetry ? "primary" : "secondary"}
+            onClick={onRememberSelection}
+          >
+            <span>{gt("Sign in or check runner")}</span>
+            <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+          </Link>
+        </>
+      }
+    />
   );
 }
 
@@ -513,10 +936,12 @@ function WorkItemRow({
   tone,
   avatar,
   companionAvatar,
+  actorName,
   stateLabel,
   running,
   expanded,
   onToggleExpanded,
+  onRememberSelection,
   canStop,
   pending,
   failure,
@@ -528,10 +953,12 @@ function WorkItemRow({
   readonly tone: WorkRowTone;
   readonly avatar: WorkAvatarState;
   readonly companionAvatar: SilanCompanionAvatarInput;
+  readonly actorName?: string | undefined;
   readonly stateLabel: string;
   readonly running: boolean;
   readonly expanded: boolean;
   readonly onToggleExpanded: () => void;
+  readonly onRememberSelection: () => void;
   readonly canStop: boolean;
   readonly pending: boolean;
   readonly failure: boolean;
@@ -545,195 +972,256 @@ function WorkItemRow({
   const criteria = delegation?.result?.verification?.criteria;
   const passedCriteria = criteria?.filter(({ status }) => status === "pass").length ?? 0;
   const tests = progress?.tests;
-  const statusWord = {
-    working: gt("Working", { $context: "silan status" }),
-    waiting: gt("Needs your OK"),
-    done: gt("Done", { $context: "silan status" }),
-    failed: gt("Didn’t work"),
-  }[tone];
-  const statusColor = {
-    working: "font-medium text-primary",
-    waiting: "font-medium text-silan-ochre-foreground",
-    done: "font-medium text-silan-ok-foreground",
-    failed: "font-medium text-destructive-foreground",
-  }[tone];
+  const runnerName = delegation ? formatWorkRunnerName(delegation.instanceId) : null;
+  const driverKind = delegation ? resolveWorkProviderDriverKind(delegation.instanceId) : null;
 
   const hasExpandableDetails = Boolean(
     progress?.steps?.length ||
     changedFiles.length > 0 ||
     work.acceptance?.length ||
     delegation?.threadId ||
-    canStop,
+    canStop ||
+    stateLabel === "cancelled",
   );
-  const failureLine = tone === "failed" ? formatWorkFailureReason(work, stateLabel, gt) : null;
 
-  return (
-    <article className={cn("-mx-3 rounded-lg", running && "bg-muted")}>
-      <div
-        role={hasExpandableDetails ? "button" : undefined}
-        tabIndex={hasExpandableDetails ? 0 : undefined}
-        aria-expanded={hasExpandableDetails ? expanded : undefined}
-        className={cn(
-          "flex min-h-10 items-center gap-3 rounded-lg px-3 py-1.5",
-          hasExpandableDetails &&
-            "cursor-pointer hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none",
-        )}
-        onClick={hasExpandableDetails ? onToggleExpanded : undefined}
-        onKeyDown={
-          hasExpandableDetails
-            ? (event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  onToggleExpanded();
+  const displayTitle = actorName ? `${actorName} · ${work.title}` : work.title;
+  const durationNode =
+    running && start !== null && Number.isFinite(start) ? (
+      <RunningTime start={start} />
+    ) : !running && start !== null && delegation?.finishedAt && Number.isFinite(start) ? (
+      <span>{formatDuration(Math.max(0, Date.parse(delegation.finishedAt) - start))}</span>
+    ) : null;
+
+  // Collapsed frameless single-line trace directly on the paper canvas (parts-spec section 7).
+  if (!expanded) {
+    const inlineFiles = changedFiles.slice(0, 2);
+    const remainingFiles = Math.max(0, changedFiles.length - inlineFiles.length);
+    return (
+      <article data-silan-trace="collapsed" className="min-w-0">
+        <div
+          role={hasExpandableDetails ? "button" : undefined}
+          tabIndex={hasExpandableDetails ? 0 : undefined}
+          aria-expanded={hasExpandableDetails ? false : undefined}
+          className={cn(
+            "group/trace -ms-1 inline-flex max-w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-xs",
+            hasExpandableDetails &&
+              "cursor-pointer hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none",
+          )}
+          onClick={hasExpandableDetails ? onToggleExpanded : undefined}
+          onKeyDown={
+            hasExpandableDetails
+              ? (event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    onToggleExpanded();
+                  }
                 }
-              }
-            : undefined
-        }
-      >
-        <WorkAvatar avatar={companionAvatar} state={avatar} />
-        <span className="min-w-0 truncate text-sm font-medium text-foreground">{work.title}</span>
-        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground tabular-nums">
-          <span className={statusColor}>{statusWord}</span>
-          {delegation ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{formatWorkRunnerName(delegation.instanceId)}</span>
-            </>
-          ) : null}
-          {tone === "done" && changedFiles.length > 0 ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>
-                {gt("{count, plural, one {# file} other {# files}}", {
-                  count: changedFiles.length,
-                })}
-              </span>
-            </>
+              : undefined
+          }
+        >
+          <span className="shrink-0">
+            <SilanCompanionAvatar avatar={companionAvatar} state={avatar} diameterPx={20} />
+          </span>
+          <span
+            className={cn(
+              "min-w-0 truncate text-sm font-medium",
+              running ? "text-foreground" : "text-muted-foreground",
+            )}
+          >
+            {displayTitle}
+          </span>
+          {inlineFiles.map((filePath) => (
+            <span
+              key={filePath}
+              data-silan-fchip=""
+              data-silan-mono=""
+              className="inline-flex h-5.5 max-w-40 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-foreground"
+            >
+              <FileTextIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+              <span className="truncate">{extractWorkFileBasename(filePath)}</span>
+            </span>
+          ))}
+          {remainingFiles > 0 ? (
+            <span data-silan-mono="" className="shrink-0 text-xs text-muted-foreground">
+              +{remainingFiles}
+            </span>
           ) : null}
           {tone === "done" && tests && tests.total > 0 ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className={tests.failed === 0 ? "text-silan-ok-foreground" : undefined}>
-                {gt("Tests {passed}/{total} passed", {
-                  passed: tests.passed,
-                  total: tests.total,
-                })}
-              </span>
-            </>
+            <span
+              data-silan-mono=""
+              className={cn(
+                "shrink-0 text-xs",
+                tests.failed === 0 ? "text-silan-ok-foreground" : "text-muted-foreground",
+              )}
+            >
+              {tests.passed}/{tests.total}
+            </span>
           ) : tone === "done" && criteria && criteria.length > 0 ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>
-                {gt("{passed}/{total} checks passed", {
-                  passed: passedCriteria,
-                  total: criteria.length,
-                })}
-              </span>
-            </>
+            <span data-silan-mono="" className="shrink-0 text-xs text-muted-foreground">
+              {passedCriteria}/{criteria.length}
+            </span>
+          ) : stateLabel === "cancelled" ? (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {gt("Stopped", { $context: "silan status" })}
+            </span>
           ) : null}
-          {running && start !== null && Number.isFinite(start) ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <RunningTime start={start} />
-            </>
-          ) : !running && start !== null && delegation?.finishedAt && Number.isFinite(start) ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{formatDuration(Math.max(0, Date.parse(delegation.finishedAt) - start))}</span>
-            </>
+          {durationNode ? (
+            <span data-silan-mono="" className="shrink-0 text-xs text-muted-foreground">
+              {durationNode}
+            </span>
           ) : null}
-        </span>
-        {hasExpandableDetails ? (
-          <ChevronRightIcon
-            aria-hidden="true"
-            className={cn(
-              "ms-auto size-4 shrink-0 text-muted-foreground transition-transform rtl:rotate-180",
-              expanded && "rotate-90 rtl:rotate-90",
-            )}
-          />
-        ) : null}
-      </div>
+          {hasExpandableDetails ? (
+            <ChevronRightIcon
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/trace:opacity-100 group-focus-visible/trace:opacity-100 rtl:rotate-180"
+            />
+          ) : null}
+        </div>
+      </article>
+    );
+  }
 
-      {failureLine ? (
-        <div className="space-y-1 px-3 pb-2 ps-12">
-          <p className="text-sm leading-6 text-foreground wrap-anywhere">{failureLine}</p>
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            {delegation?.threadId ? (
-              <InlineButton
-                tone="default"
+  // Expanded frameless paper trace with 22px woodblock avatar + 1px hairline vertical rail (parts-spec section 7).
+  return (
+    <article data-silan-trace="expanded" className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex min-h-7 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={true}
+          onClick={onToggleExpanded}
+          className="-ms-1 inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-start hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+        >
+          <SilanCompanionAvatar avatar={companionAvatar} state={avatar} diameterPx={22} />
+          <span className="min-w-0 truncate text-sm font-medium text-foreground">
+            {displayTitle}
+          </span>
+        </button>
+        {runnerName || durationNode ? (
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            {runnerName ? (
+              <span className="inline-flex items-center gap-1">
+                {driverKind ? (
+                  <ProviderInstanceIcon
+                    driverKind={driverKind}
+                    displayName={runnerName}
+                    badgeContent="none"
+                    size="compact"
+                    iconClassName="size-3"
+                  />
+                ) : null}
+                <span>{runnerName}</span>
+              </span>
+            ) : null}
+            {runnerName && durationNode ? <span aria-hidden="true">·</span> : null}
+            {durationNode ? <span data-silan-mono="">{durationNode}</span> : null}
+          </span>
+        ) : null}
+        <div className="ms-auto inline-flex items-center gap-1.5">
+          {delegation?.threadId ? (
+            <Link
+              to="/$environmentId/$threadId"
+              params={{ environmentId, threadId: delegation.threadId }}
+              data-silan-pill-btn=""
+              onClick={onRememberSelection}
+              className="inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+            >
+              <PanelRightIcon aria-hidden="true" className="size-3" />
+              <span>
+                {changedFiles.length > 0 ? gt("View diff in panel") : gt("Expand to thread")}
+              </span>
+            </Link>
+          ) : null}
+          {canStop ? (
+            <Tooltip>
+              <TooltipTrigger
                 render={
-                  <Link
-                    to="/$environmentId/$threadId"
-                    params={{ environmentId, threadId: delegation.threadId }}
+                  <button
+                    type="button"
+                    aria-label={gt("Stop", { $context: "silan work" })}
+                    disabled={pending}
+                    onClick={onStop}
+                    className="inline-grid size-6 cursor-pointer place-items-center rounded-md bg-silan-mist text-muted-foreground hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 outline-none"
                   />
                 }
               >
-                <T>View log</T>
-              </InlineButton>
-            ) : null}
-            <InlineButton tone="muted" render={<Link to="/settings/providers" />}>
-              <T>Runner settings</T>
-            </InlineButton>
-          </div>
+                <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+              </TooltipTrigger>
+              <TooltipPopup>{gt("Stop", { $context: "silan work" })}</TooltipPopup>
+            </Tooltip>
+          ) : null}
         </div>
-      ) : null}
+      </div>
 
-      {expanded && hasExpandableDetails ? (
-        <div className="space-y-2 px-3 pb-3 ps-12">
-          {progress?.steps?.length ? (
-            <WorkProgressSteps
-              steps={progress.steps}
-              stepsBefore={progress.stepsBefore}
-              stepsAfter={progress.stepsAfter}
-              tests={tests}
-            />
-          ) : delegation?.events.at(-1)?.text && tone !== "failed" ? (
-            <p className="text-sm leading-6 text-muted-foreground whitespace-pre-wrap wrap-anywhere">
-              {delegation.events.at(-1)?.text}
-            </p>
-          ) : null}
-
-          {!progress?.steps?.some((step) => step.status === "running") &&
-          tests &&
-          tests.total > 0 &&
-          tone !== "done" ? (
-            <p className="text-xs text-muted-foreground tabular-nums">
-              {gt("Tests {passed}/{total} passed", {
-                passed: tests.passed,
-                total: tests.total,
-              })}
-            </p>
-          ) : null}
-
-          {changedFiles.length > 0 ? (
-            <div className="space-y-0.5">
-              <div className="pt-1 text-xs text-muted-foreground">
-                <T>Changed files</T>
-              </div>
-              <ul className="space-y-0.5">
-                {changedFiles.map((path) => (
-                  <li key={path} className="-mx-2">
-                    {delegation?.threadId ? (
-                      <Link
-                        to="/$environmentId/$threadId"
-                        params={{ environmentId, threadId: delegation.threadId }}
-                        className="flex h-7 items-center rounded-md px-2 font-mono text-xs text-foreground hover:bg-silan-row"
-                      >
-                        <span className="min-w-0 flex-1 truncate">{path}</span>
-                      </Link>
-                    ) : (
-                      <div className="flex h-7 items-center rounded-md px-2 font-mono text-xs text-foreground">
-                        <span className="min-w-0 flex-1 truncate">{path}</span>
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-              {delegation?.result?.filesTruncated || progress?.filesTruncated ? (
-                <p className="text-xs text-muted-foreground">
-                  <T>Some changed files are omitted.</T>
+      <div className="grid grid-rows-[1fr] transition-[grid-template-rows] duration-150 ease-out motion-reduce:transition-none">
+        <div className="overflow-hidden">
+          <div className="grid grid-cols-[22px_minmax(0,1fr)] gap-2">
+            <span aria-hidden="true" className="mx-auto h-full w-px bg-border" />
+            <div className="flex min-w-0 flex-col gap-1.5 pb-0.5">
+              {progress?.steps?.length ? (
+                <WorkProgressSteps
+                  steps={progress.steps}
+                  stepsBefore={progress.stepsBefore}
+                  stepsAfter={progress.stepsAfter}
+                  tests={tests}
+                />
+              ) : delegation?.events.at(-1)?.text && tone !== "failed" ? (
+                <p className="text-xs leading-5 text-muted-foreground whitespace-pre-wrap wrap-anywhere">
+                  {delegation.events.at(-1)?.text}
                 </p>
               ) : null}
+
+              {!progress?.steps?.some((step) => step.status === "running") &&
+              tests &&
+              tests.total > 0 ? (
+                <p data-silan-mono="" className="text-xs text-muted-foreground">
+                  {gt("Tests {passed}/{total} passed", {
+                    passed: tests.passed,
+                    total: tests.total,
+                  })}
+                </p>
+              ) : null}
+
+              {changedFiles.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {changedFiles.map((filePath) => (
+                    <Tooltip key={filePath}>
+                      <TooltipTrigger
+                        render={
+                          delegation?.threadId ? (
+                            <Link
+                              to="/$environmentId/$threadId"
+                              params={{ environmentId, threadId: delegation.threadId }}
+                              data-silan-fchip=""
+                              data-silan-mono=""
+                              onClick={onRememberSelection}
+                              className="inline-flex h-6 max-w-60 items-center gap-1.5 rounded-md px-2 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+                            />
+                          ) : (
+                            <span
+                              data-silan-fchip=""
+                              data-silan-mono=""
+                              className="inline-flex h-6 max-w-60 items-center gap-1.5 rounded-md px-2 text-xs text-foreground"
+                            />
+                          )
+                        }
+                      >
+                        <FileTextIcon
+                          aria-hidden="true"
+                          className="size-3 shrink-0 text-muted-foreground"
+                        />
+                        <span className="truncate">{extractWorkFileBasename(filePath)}</span>
+                      </TooltipTrigger>
+                      <TooltipPopup>{filePath}</TooltipPopup>
+                    </Tooltip>
+                  ))}
+                  {delegation?.result?.filesTruncated || progress?.filesTruncated ? (
+                    <span className="text-xs text-muted-foreground">
+                      <T>Some changed files are omitted.</T>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
               {progress?.filesOutside ? (
                 <p className="text-xs text-silan-ochre-foreground">
                   {gt(
@@ -742,41 +1230,18 @@ function WorkItemRow({
                   )}
                 </p>
               ) : null}
-            </div>
-          ) : null}
 
-          <WorkCriteria work={work} />
+              <WorkCriteria work={work} />
 
-          {failure ? (
-            <p role="alert" className="text-xs text-destructive-foreground">
-              <T>Could not update this task. Try again.</T>
-            </p>
-          ) : null}
-
-          {delegation?.threadId || canStop ? (
-            <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
-              {delegation?.threadId ? (
-                <InlineButton
-                  tone="default"
-                  render={
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{ environmentId, threadId: delegation.threadId }}
-                    />
-                  }
-                >
-                  <T>Open</T>
-                </InlineButton>
-              ) : null}
-              {canStop ? (
-                <InlineButton tone="default" disabled={pending} onClick={onStop}>
-                  <T context="silan work">Stop</T>
-                </InlineButton>
+              {failure ? (
+                <p role="alert" className="text-xs text-destructive-foreground">
+                  <T>Could not update this task. Try again.</T>
+                </p>
               ) : null}
             </div>
-          ) : null}
+          </div>
         </div>
-      ) : null}
+      </div>
     </article>
   );
 }
@@ -797,7 +1262,7 @@ function WorkProgressSteps({
   const gt = useGT();
   const occurrences = new Map<string, number>();
   return (
-    <div className="space-y-0.5 text-sm leading-6">
+    <div className="flex flex-col gap-1 text-xs leading-5">
       {stepsBefore ? (
         <p className="text-xs text-muted-foreground">
           {gt("{count, plural, one {# earlier step} other {# earlier steps}}", {
@@ -809,19 +1274,39 @@ function WorkProgressSteps({
         const identity = `${step.status}:${step.text}`;
         const occurrence = (occurrences.get(identity) ?? 0) + 1;
         occurrences.set(identity, occurrence);
+        const { label, command } = splitWorkStepCommand(step.text);
         return (
           <div
             key={`${identity}:${occurrence}`}
-            className={
-              step.status === "running"
-                ? "text-foreground wrap-anywhere"
-                : "text-muted-foreground wrap-anywhere"
-            }
+            className={cn(
+              "flex min-h-6 flex-wrap items-center gap-1.5 wrap-anywhere",
+              step.status === "running" ? "font-medium text-foreground" : "text-muted-foreground",
+            )}
           >
-            {step.text}
-            {step.status === "running" && tests && tests.total > 0
-              ? ` · ${tests.passed}/${tests.total}`
-              : null}
+            {step.status === "completed" ? (
+              <CheckIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-silan-ok-foreground"
+              />
+            ) : step.status === "running" ? (
+              <span aria-hidden="true" data-silan-spin-ring="" className="shrink-0" />
+            ) : (
+              <CircleIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground/60" />
+            )}
+            <span>{label}</span>
+            {command ? (
+              <code
+                data-silan-mono=""
+                className="rounded-sm bg-silan-mist px-1.5 py-0.5 text-xs font-normal text-muted-foreground"
+              >
+                {command}
+              </code>
+            ) : null}
+            {step.status === "running" && tests && tests.total > 0 ? (
+              <span data-silan-mono="" className="text-xs text-primary">
+                {tests.passed} / {tests.total}
+              </span>
+            ) : null}
           </div>
         );
       })}
@@ -834,17 +1319,6 @@ function WorkProgressSteps({
       ) : null}
     </div>
   );
-}
-
-/** 24px paper-and-ink woodblock companion avatar with status lines (parts-spec section 8). */
-function WorkAvatar({
-  avatar,
-  state,
-}: {
-  readonly avatar: SilanCompanionAvatarInput;
-  readonly state: WorkAvatarState;
-}) {
-  return <SilanCompanionAvatar avatar={avatar} state={state} />;
 }
 
 function RunningTime({ start }: { readonly start: number }) {
