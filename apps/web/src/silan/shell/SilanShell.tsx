@@ -1,11 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { SilanHeaderFlowerKind } from "@t3tools/client-runtime/state/silan";
 import { Link, useLocation } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { MessageCircleIcon, NotebookPenIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
 import type { ReactElement } from "react";
 
 import type { AppSidebarShell } from "../../components/AppSidebarLayout";
+import silanDoneIcon from "../../../../../assets/silan/status/silan-done.svg?url";
+import silanErrorIcon from "../../../../../assets/silan/status/silan-error.svg?url";
 import silanIdleIcon from "../../../../../assets/silan/status/silan-idle.svg?url";
+import silanWaitingIcon from "../../../../../assets/silan/status/silan-waiting.svg?url";
+import silanWorkingIcon from "../../../../../assets/silan/status/silan-working.svg?url";
 import { SidebarProviderUpdatePill } from "../../components/sidebar/SidebarProviderUpdatePill";
 import {
   SidebarUpdateArchitectureWarning,
@@ -18,9 +23,20 @@ import { isElectron } from "../../env";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { SilanSidebarHeader } from "./SilanSidebarHeader";
+import { rememberSilanRouteSelection, useSilanShellEnvironmentState } from "./silanShellState";
 
 const SILAN_SIDEBAR_WIDTH = 264;
 const SILAN_SIDEBAR_WIDTH_STORAGE_KEY = "silan_sidebar_width";
+
+const COLLAPSED_STATUS_ICON: Record<SilanHeaderFlowerKind, string> = {
+  idle: silanIdleIcon,
+  off: silanIdleIcon,
+  work: silanWorkingIcon,
+  wait: silanWaitingIcon,
+  done: silanDoneIcon,
+  err: silanErrorIcon,
+};
 
 const railItemClass =
   "relative grid size-10 shrink-0 place-items-center rounded-lg text-muted-foreground outline-hidden hover:bg-silan-rail-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-rail-on aria-[current=page]:text-foreground [&_svg]:size-[19px]";
@@ -44,12 +60,21 @@ function SilanRail() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { state, isMobile, toggleSidebar, setOpenMobile } = useSidebar();
+  const { onSilanRoute, explicitEnvironmentId, environmentId, activeConversationId, headerState } =
+    useSilanShellEnvironmentState();
   const collapsed = !isMobile && state === "collapsed";
   const toggleShortcut = shortcutLabelForCommand(keybindings, "sidebar.toggle");
   const toggleLabel = toggleShortcut
     ? gt("Toggle main sidebar ({shortcut})", { shortcut: toggleShortcut })
     : gt("Toggle main sidebar");
-  const closeMobile = () => {
+  const handleRailNavigate = () => {
+    if (onSilanRoute || pathname === "/notes") {
+      rememberSilanRouteSelection({
+        explicitEnvironmentId,
+        resolvedEnvironmentId: environmentId,
+        conversationId: activeConversationId,
+      });
+    }
     if (isMobile) setOpenMobile(false);
   };
   const silanLabel = "Silan";
@@ -71,10 +96,14 @@ function SilanRail() {
           aria-label={silanLabel}
           aria-current={current(isSilanEntryPath(pathname))}
           className={railItemClass}
-          onClick={closeMobile}
+          onClick={handleRailNavigate}
         >
           {collapsed ? (
-            <img alt="" src={silanIdleIcon} className="size-[26px] rounded-md" />
+            <img
+              alt=""
+              src={COLLAPSED_STATUS_ICON[headerState.kind]}
+              className="size-[26px] rounded-md"
+            />
           ) : (
             <MessageCircleIcon strokeWidth={1.5} />
           )}
@@ -87,7 +116,7 @@ function SilanRail() {
           aria-label={gt("Notes")}
           aria-current={current(pathname === "/notes")}
           className={railItemClass}
-          onClick={closeMobile}
+          onClick={handleRailNavigate}
         >
           <NotebookPenIcon strokeWidth={1.5} />
         </Link>
@@ -110,7 +139,7 @@ function SilanRail() {
           aria-label={gt("Settings")}
           aria-current={current(isSettingsPath(pathname))}
           className={railItemClass}
-          onClick={closeMobile}
+          onClick={handleRailNavigate}
         >
           <SettingsIcon strokeWidth={1.5} />
         </Link>
@@ -119,7 +148,7 @@ function SilanRail() {
   );
 }
 
-/** The panel beside the rail. Later slices fill it: her header, Now, and the lists. */
+/** The panel beside the rail: her letterhead on top, Now and the lists below in S5/S6. */
 function SilanSidebarPanel() {
   // On phones the sheet carries the rail; on wider screens it stays outside the panel.
   const { isMobile } = useSidebar();
@@ -127,15 +156,7 @@ function SilanSidebarPanel() {
     <div className="flex h-full min-h-0">
       {isMobile ? <SilanRail /> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-silan-mist">
-        <div
-          className={cn(
-            "flex h-[var(--workspace-topbar-height)] shrink-0 items-center px-5",
-            isElectron && "drag-region",
-          )}
-        >
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
-          <span className="text-base font-medium">Silan</span>
-        </div>
+        <SilanSidebarHeader />
         <div className="min-h-0 flex-1" />
         <div className="flex shrink-0 flex-col gap-2 px-2 pb-2">
           <SidebarProviderUpdatePill />

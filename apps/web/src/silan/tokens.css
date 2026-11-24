@@ -37,10 +37,20 @@
   --silan-overlay-shadow:
     0 8px 24px color-mix(in srgb, var(--silan-ink) 8%, transparent),
     0 0 0 1px color-mix(in srgb, var(--silan-ink) 6%, transparent);
+  /* Sidebar header generative flower strokes (header-rules section 2.4). */
+  --silan-header-cobalt: var(--silan-cobalt-600);
+  --silan-header-ochre: var(--silan-ochre-400);
+  --silan-header-brick: var(--silan-brick-600);
+  --silan-header-idle-grey: var(--silan-neutral-300);
+  --silan-header-error-grey: var(--silan-neutral-400);
 
   @variant dark {
     --silan-rail: color-mix(in srgb, var(--sidebar) 82%, black);
     --silan-overlay-shadow: 0 8px 24px rgb(0 0 0 / 40%), 0 0 0 1px var(--border);
+    --silan-header-cobalt: var(--silan-cobalt-300);
+    --silan-header-brick: var(--silan-brick-400);
+    --silan-header-idle-grey: var(--silan-neutral-700);
+    --silan-header-error-grey: var(--silan-neutral-500);
   }
 }
 
@@ -136,4 +146,44 @@ html[data-theme-id="silan-white"] {
   box-shadow:
     inset 0 0 0 1.25px var(--muted-foreground),
     2px 2px 0 var(--destructive);
+}
+
+/* Sidebar letterhead: 3px cobalt bar when viewing Silan, 150ms fade on state shifts,
+   and 3s/petal rotation on the generative quarter-flower while working. */
+[data-silan-header][data-selected]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 21px;
+  width: 3px;
+  height: 22px;
+  border-start-end-radius: 2px;
+  border-end-end-radius: 2px;
+  background: var(--primary);
+}
+
+@keyframes silan-header-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+[data-silan-header-fade] {
+  animation: silan-header-fade 150ms ease-out;
+}
+
+[data-silan-header-flower] path[data-rotating] {
+  transform-origin: 0 0;
+  transform-box: view-box;
+  animation: silan-petal-turn 3s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-header-fade],
+  [data-silan-header-flower] path[data-rotating] {
+    animation: none;
+  }
 }

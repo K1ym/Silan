@@ -729,3 +729,5 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
       })),
   };
 }
+
+export * from "./silanHeader.ts";

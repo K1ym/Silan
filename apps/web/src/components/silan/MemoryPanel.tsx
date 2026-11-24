@@ -32,7 +32,7 @@ import { Textarea } from "../ui/textarea";
 
 interface MemoryPanelProps {
   readonly environmentId: EnvironmentId;
-  readonly conversationId: SilanConversationId;
+  readonly conversationId: SilanConversationId | null;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
   readonly canRecord: boolean;
 }
@@ -55,7 +55,10 @@ export function MemoryPanel({
 }) {
   const gt = useGT();
   return (
-    <SilanWorkspacePanel title={gt("Memory")} onClose={onClose}>
+    <SilanWorkspacePanel
+      title={gt("What she remembers", { $context: "silan memory panel title" })}
+      onClose={onClose}
+    >
       <MemoryEntries {...props} />
     </SilanWorkspacePanel>
   );
@@ -94,8 +97,9 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
       label: content.length > 90 ? content.slice(0, 90) + "…" : content,
     }));
 
-  async function submit(change: SilanMemoryChange) {
-    if (!canEdit || submitting) return;
+  async function submit(change: SilanMemoryChange, fallbackConversationId?: SilanConversationId) {
+    const targetConversationId = conversationId ?? fallbackConversationId;
+    if (!canEdit || submitting || !targetConversationId) return;
     const key = JSON.stringify(change);
     if (lastCommand.current?.change !== key) {
       lastCommand.current = { change: key, id: CommandId.make(randomUUID()) };
@@ -104,7 +108,7 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
     setFailed(false);
     const result = await mutate({
       environmentId,
-      input: { conversationId, commandId: lastCommand.current.id, change },
+      input: { conversationId: targetConversationId, commandId: lastCommand.current.id, change },
     });
     setSubmitting(false);
     if (result._tag === "Failure") {
@@ -132,7 +136,7 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
   return (
     <ScrollArea className="min-h-0 flex-1">
       <div className="space-y-4 px-4 pb-4">
-        {canEdit && canRecord && sources.length > 0 && !editor ? (
+        {canEdit && canRecord && conversationId !== null && sources.length > 0 && !editor ? (
           <Button size="sm" variant="outline" disabled={submitting} onClick={() => edit(null)}>
             <T>Save a memory</T>
           </Button>
@@ -147,13 +151,16 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
               if (!text) return;
               const details = { text, kind: editor.kind };
               if (editor.previous) {
-                void submit({
-                  action: "revise",
-                  memoryId: editor.previous.id,
-                  expectedRevision: editor.previous.revision,
-                  ...details,
-                });
-              } else if (editor.sourceMessageId && canRecord) {
+                void submit(
+                  {
+                    action: "revise",
+                    memoryId: editor.previous.id,
+                    expectedRevision: editor.previous.revision,
+                    ...details,
+                  },
+                  editor.previous.conversationId,
+                );
+              } else if (editor.sourceMessageId && canRecord && conversationId !== null) {
                 void submit({
                   action: "record",
                   origin: "userStated",
@@ -241,11 +248,14 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
             failed={failed}
             cancel={() => setEditor(null)}
             forget={() =>
-              void submit({
-                action: "forget",
-                memoryId: editor.memory.id,
-                expectedRevision: editor.memory.revision,
-              })
+              void submit(
+                {
+                  action: "forget",
+                  memoryId: editor.memory.id,
+                  expectedRevision: editor.memory.revision,
+                },
+                editor.memory.conversationId,
+              )
             }
           />
         ) : null}
@@ -285,7 +295,9 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
                         size="sm"
                         variant="ghost"
                         disabled={disabled}
-                        onClick={() => void submit({ action: "confirm", ...target })}
+                        onClick={() =>
+                          void submit({ action: "confirm", ...target }, memory.conversationId)
+                        }
                       >
                         <T>Confirm</T>
                       </Button>
@@ -294,7 +306,9 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
                         size="sm"
                         variant="ghost"
                         disabled={disabled}
-                        onClick={() => void submit({ action: "resume", ...target })}
+                        onClick={() =>
+                          void submit({ action: "resume", ...target }, memory.conversationId)
+                        }
                       >
                         <T>Resume recall</T>
                       </Button>
@@ -303,7 +317,9 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
                         size="sm"
                         variant="ghost"
                         disabled={disabled}
-                        onClick={() => void submit({ action: "pause", ...target })}
+                        onClick={() =>
+                          void submit({ action: "pause", ...target }, memory.conversationId)
+                        }
                       >
                         <T>Pause recall</T>
                       </Button>
