@@ -26,7 +26,9 @@ import { SilanWorkPolicy } from "../execution/SilanWorkPolicy.ts";
 import type {
   SilanAppendBotSkillNoteInput,
   SilanAppendBotSkillNoteResult,
+  SilanBotProjectRole,
   SilanBotRpcError,
+  SilanBotTenancy,
   SilanDecideBotRequestInput,
   SilanDecideBotRequestResult,
   SilanGetBotRosterInput,
@@ -48,7 +50,7 @@ import { SilanBotService } from "../execution/SilanBotService.ts";
 import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
-import type { CommandId } from "@t3tools/contracts";
+import type { CommandId, ProjectId } from "@t3tools/contracts";
 import { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import {
   SilanNoteError,
@@ -129,6 +131,7 @@ import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.
 import * as ServerConfig from "../../config.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
+import type { AvailableBotContext } from "../context/SilanContext.ts";
 import { snapshotWorkspaceFile } from "./SilanTools.ts";
 import * as SilanActionGate from "../execution/SilanActionGate.ts";
 import * as SilanRunControl from "./SilanRunControl.ts";
@@ -266,6 +269,28 @@ export class SilanService extends Context.Service<
       commandId: CommandId,
       input: SilanWorkProposal,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly listRunBots: (
+      job: SilanJob,
+      run: NoteRun,
+    ) => Effect.Effect<ReadonlyArray<AvailableBotContext>, SilanAccessDeniedError>;
+    readonly proposeRunBot: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: {
+        readonly name: string;
+        readonly summary: string;
+        readonly instructions?: string | undefined;
+        readonly rationale: string;
+        readonly tenancy: SilanBotTenancy;
+        readonly suggestedProjects?:
+          | ReadonlyArray<{
+              readonly projectId: ProjectId;
+              readonly role: SilanBotProjectRole;
+            }>
+          | undefined;
+      },
+    ) => Effect.Effect<SilanMutateBotResult, SilanBotRpcError>;
     readonly listNotes: SilanNotes.SilanNotes["Service"]["list"];
     readonly getNote: SilanNotes.SilanNotes["Service"]["get"];
     readonly listNoteHistory: SilanNotes.SilanNotes["Service"]["listHistory"];
@@ -1354,6 +1379,23 @@ const make = Effect.gen(function* () {
         work
           .propose(authorizeNoteRun(job, run), run, commandId, input)
           .pipe(Effect.flatMap(publishWork)),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    listRunBots: Effect.fn("SilanService.listRunBots")((job, run) =>
+      authorizeNoteRun(job, run).pipe(Effect.flatMap(bots.listActiveForContext)),
+    ),
+    proposeRunBot: Effect.fn("SilanService.proposeRunBot")(
+      (job, run, commandId, input) =>
+        bots.proposeFromRun(
+          authorizeNoteRun(job, run),
+          {
+            ...input,
+            commandId,
+            conversationId: run.conversationId,
+            runId: run.id,
+          },
+          publishLiveEvent,
+        ),
       (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
     listNotes: notes.list,

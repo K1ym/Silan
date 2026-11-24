@@ -28,7 +28,13 @@ import {
 import { SilanBotCategoryId } from "@t3tools/contracts/silan/bots";
 import { SilanConversationId, SilanRevision } from "@t3tools/contracts/silan/domain";
 import { SilanNoteBlockId } from "@t3tools/contracts/silan/notes";
-import { SilanModelError, type SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
+import {
+  isSilanRunRetryable,
+  SilanModelError,
+  type SilanModelRequest,
+  type SilanModelStreamEvent,
+  type SilanStreamEvent,
+} from "@t3tools/contracts/silan/protocol";
 import type { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -66,6 +72,7 @@ import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { SilanRunStore } from "../foundation/SilanRunStore.ts";
 import * as Silan from "../layer.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
+import { SilanRuntime } from "../runtime/SilanRuntime.ts";
 import * as SilanService from "../runtime/SilanService.ts";
 import { SilanWorkPolicy } from "./SilanWorkPolicy.ts";
 
@@ -1034,6 +1041,249 @@ it.live(
         GitVcsDriverModule.layer.pipe(
           Layer.provide(VcsProcess.layer),
           Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "silan-git-outer-" })),
+          Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "exposes availableBots in SilanRuntime context and executes proposeBot and proposeWork(botId, projectId)",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriverModule.GitVcsDriver;
+      const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "silan-bot-rt-home-" });
+      const repoDir = yield* fs.makeTempDirectoryScoped({ prefix: "silan-bot-runtime-" });
+      yield* git.execute({ operation: "test.init", cwd: repoDir, args: ["init", "-b", "main"] });
+      yield* git.execute({
+        operation: "test.cfg.name",
+        cwd: repoDir,
+        args: ["config", "user.name", "Test"],
+      });
+      yield* git.execute({
+        operation: "test.cfg.email",
+        cwd: repoDir,
+        args: ["config", "user.email", "test@example.com"],
+      });
+      yield* fs.writeFileString(path.join(repoDir, "README.md"), "# Runtime Repo\n");
+      yield* git.execute({ operation: "test.add", cwd: repoDir, args: ["add", "README.md"] });
+      yield* git.execute({
+        operation: "test.commit",
+        cwd: repoDir,
+        args: ["commit", "-m", "initial"],
+      });
+
+      const canonicalRepoDir = yield* fs.realPath(repoDir);
+      const projectId = ProjectId.make("proj-runtime-bot");
+      const projectRecord: Project = {
+        id: projectId,
+        title: "Runtime Project",
+        workspaceRoot: canonicalRepoDir,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-11-24T04:00:00.000Z",
+        updatedAt: "2026-11-24T04:00:00.000Z",
+        deletedAt: null,
+      };
+
+      const seenDynamicMessages: string[] = [];
+      let callPhase = 0;
+      let activeBotId = "";
+
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: {
+            instanceId: ProviderInstanceId.make("silan-model"),
+            model: "gpt-5",
+          },
+          stream: (request: SilanModelRequest) => {
+            seenDynamicMessages.push(request.messages[1]?.content ?? "");
+            callPhase += 1;
+            if (callPhase === 1) {
+              const events: ReadonlyArray<SilanModelStreamEvent> = [
+                { type: "responseStarted", model: "gpt-5" },
+                { type: "textDelta", text: "还没有招募任何 Bot。" },
+                { type: "completed", finishReason: "stop" },
+              ];
+              return Stream.fromIterable(events);
+            }
+            if (callPhase === 2) {
+              const events: ReadonlyArray<SilanModelStreamEvent> = [
+                { type: "responseStarted", model: "gpt-5" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: "tc-propose-bot",
+                  toolName: "proposeBot",
+                  arguments: {
+                    name: "多语言翻译审校",
+                    summary: "负责多语言文案与本地化审校",
+                    rationale: "后续每个版本都需要持续校对多语言文案",
+                    tenancy: "permanent",
+                    suggestedProjects: [{ projectId, role: "reviewer" }],
+                  },
+                },
+                {
+                  type: "toolCallCompleted",
+                  index: 1,
+                  toolCallId: "tc-propose-work",
+                  toolName: "proposeWork",
+                  arguments: {
+                    title: "补充运行时单测",
+                    goal: "在仓库中补充 Bot 运行时工具测试",
+                    askUser: true,
+                    approvalReason: "确认由主程 Bot 在项目仓库执行",
+                    categories: ["read", "write"],
+                    budget: 2,
+                    expiresInMinutes: 60,
+                    botId: activeBotId,
+                    projectId,
+                    acceptance: [
+                      {
+                        description: "单测文件存在",
+                        check: { kind: "fileExists", path: "src/bot.test.ts" },
+                      },
+                    ],
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ];
+              return Stream.fromIterable(events);
+            }
+            const events: ReadonlyArray<SilanModelStreamEvent> = [
+              { type: "responseStarted", model: "gpt-5" },
+              { type: "textDelta", text: "已提交新协作人建议，并把任务指派给项目主程。" },
+              { type: "completed", finishReason: "stop" },
+            ];
+            return Stream.fromIterable(events);
+          },
+        }),
+      });
+
+      const runtimeDeps = Layer.mergeAll(
+        layerFromAdapters([mockAdapter]),
+        Layer.succeed(GitVcsDriverModule.GitVcsDriver, git),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            silanDelegation: {
+              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+              approval: "user",
+            },
+          }),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId
+              ? Effect.succeedSome(projectRecord)
+              : Effect.fail(new ProjectNotFoundError({ projectId: id }) as never),
+          snapshot: Effect.succeed({
+            updatedAt: "2026-11-24T04:00:00.000Z",
+            projects: [projectRecord],
+          }),
+        }),
+      );
+
+      const runtimeLayer = Silan.layerServices.pipe(
+        Layer.provide(runtimeDeps),
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(homeDir, "silan.sqlite"))),
+        Layer.provide(ServerConfig.layerTest(canonicalRepoDir, homeDir)),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner;
+
+        const convId = SilanConversationId.make("conv-bot-rt");
+        const created = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-rt-conv"),
+          conversationId: convId,
+          initialMessage: {
+            content: "先看看当前状态",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+        // Turn 1 had zero Bots -> availableBots is completely omitted from dynamicMessage!
+        expect(seenDynamicMessages[0]).not.toContain("availableBots");
+
+        const { bot: engBot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-rt-eng"),
+          change: {
+            action: "create",
+            name: "后端工程师",
+            summary: "负责服务端开发与单测",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            memberships: [{ projectId, role: "lead", access: "workspaceWrite" }],
+          },
+        });
+        activeBotId = engBot.id;
+
+        const secondTurn = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-rt-turn2"),
+          conversationId: convId,
+          expectedRevision: created.conversation.revision,
+          content: "帮我招一个长期做多语言审校的协作人，并让后端工程师补单测",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        // Turn 2 saw availableBots with the active engineer Bot and its project membership!
+        expect(seenDynamicMessages[1]).toContain('"availableBots"');
+        expect(seenDynamicMessages[1]).toContain(engBot.id);
+        expect(seenDynamicMessages[1]).toContain(projectId);
+
+        const roster = yield* silan.getBotRoster(owner);
+        const proposedBot = roster.bots.find((b) => b.lifecycle === "proposed");
+        expect(proposedBot).toBeDefined();
+        expect(proposedBot?.name).toBe("多语言翻译审校");
+        expect(proposedBot?.source).toBe("silanRecruited");
+        expect(proposedBot?.avatar.seed).toBe("tr");
+        expect(proposedBot?.proposal?.suggestedMemberships).toEqual([
+          {
+            projectId,
+            role: "reviewer",
+            access: "readOnly",
+            maxHelpers: 0,
+          },
+        ]);
+
+        const works = (yield* silan.listWork(owner, { conversationId: convId })).works;
+        expect(works).toHaveLength(1);
+        expect(works[0]?.botId).toBe(engBot.id);
+        expect(works[0]?.projectId).toBe(projectId);
+
+        const detail = yield* silan.getConversation(owner, {
+          conversationId: convId,
+          includeRuns: true,
+        });
+        const turn2Run = detail.runs?.find((r) => r.id === secondTurn.runId);
+        expect(turn2Run?.text).toBe("已提交新协作人建议，并把任务指派给项目主程。");
+        expect(turn2Run?.activity).toContainEqual({
+          kind: "bot",
+          action: "propose",
+          botId: proposedBot!.id,
+          name: "多语言翻译审校",
+        });
+        // Runs that proposed a Bot are side-effecting and never auto-retryable on failure.
+        expect(
+          isSilanRunRetryable({
+            ...turn2Run!,
+            status: "failed",
+            failure: "modelTimeout",
+          }),
+        ).toBe(false);
+      }).pipe(Effect.provide(runtimeLayer));
+    }).pipe(
+      Effect.provide(
+        GitVcsDriverModule.layer.pipe(
+          Layer.provide(VcsProcess.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "silan-git-rt-" })),
           Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),

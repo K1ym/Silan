@@ -3,6 +3,13 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import { ProjectId } from "@t3tools/contracts";
+import {
+  SilanBotProjectRole,
+  SilanBotTenancy,
+  type SilanBotRpcError,
+  type SilanMutateBotResult,
+} from "@t3tools/contracts/silan/bots";
 import {
   SilanConversationId,
   isWellFormedUnicode,
@@ -383,6 +390,14 @@ const toolInventory = [
         },
         includePinnedNote: { type: "boolean" },
         matterId: { type: "string" },
+        botId: {
+          type: "string",
+          description: "Active Bot ID from availableBots when delegating to a specific Bot.",
+        },
+        projectId: {
+          type: "string",
+          description: "Target Project ID when the Work operates in a project repository.",
+        },
         materialIds: {
           type: "array",
           items: { type: "string", minLength: 1, maxLength: 128 },
@@ -400,6 +415,37 @@ const toolInventory = [
         "expiresInMinutes",
         "acceptance",
       ],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "proposeBot",
+    access: "write",
+    description:
+      "Propose recruiting a new Bot collaborator for the user to review and accept. Never claim the Bot is active until the user accepts it.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", minLength: 1, maxLength: 80 },
+        summary: { type: "string", minLength: 1, maxLength: 240 },
+        instructions: { type: "string", maxLength: 4_000 },
+        rationale: { type: "string", minLength: 1, maxLength: 400 },
+        tenancy: { enum: ["permanent", "temporary"] },
+        suggestedProjects: {
+          type: "array",
+          maxItems: 8,
+          items: {
+            type: "object",
+            properties: {
+              projectId: { type: "string" },
+              role: { enum: ["lead", "member", "reviewer"] },
+            },
+            required: ["projectId", "role"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["name", "summary", "rationale", "tenancy"],
       additionalProperties: false,
     },
   },
@@ -797,6 +843,24 @@ const formatChangeIssue = SchemaIssue.makeFormatterStandardSchemaV1({
   },
   checkHook: () => "has an invalid value",
 });
+const ProposeBotArguments = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  summary: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  instructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
+  rationale: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
+  tenancy: SilanBotTenancy,
+  suggestedProjects: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        projectId: ProjectId,
+        role: SilanBotProjectRole,
+      }),
+    ).check(Schema.isMaxLength(8)),
+  ),
+});
+const decodeProposeBot = Schema.decodeUnknownResult(ProposeBotArguments, {
+  onExcessProperty: "error",
+});
 const decodeWorkProposal = Schema.decodeUnknownResult(SilanWorkProposal, {
   onExcessProperty: "error",
 });
@@ -827,7 +891,18 @@ const decodeReadWorkFile = Schema.decodeUnknownResult(SilanReadWorkFile, noteArg
 const decodeJudgement = Schema.decodeUnknownResult(SilanRecordWorkJudgement, noteArgs);
 
 function workToolView(
-  { id, status, title, revision, delegation, acceptance, budget, approval }: SilanWork,
+  {
+    id,
+    status,
+    title,
+    revision,
+    botId,
+    projectId,
+    delegation,
+    acceptance,
+    budget,
+    approval,
+  }: SilanWork,
   summary = false,
 ) {
   const result = delegation?.result;
@@ -836,6 +911,8 @@ function workToolView(
     status,
     title,
     revision,
+    ...(botId ? { botId } : {}),
+    ...(projectId ? { projectId } : {}),
     ...(approval
       ? {
           approval: {
@@ -1061,6 +1138,8 @@ export function writeCallTarget(call: SilanModelToolCall) {
       return [args.objectId];
     case "proposeWork":
       return [args.matterId, args.title];
+    case "proposeBot":
+      return [args.name];
     case "startWork":
       return [args.workId];
     case "cancelWork":
@@ -1162,6 +1241,9 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     readonly proposeWork: (
       input: SilanWorkProposal,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly proposeBot: (
+      input: typeof ProposeBotArguments.Type,
+    ) => Effect.Effect<SilanMutateBotResult, SilanBotRpcError>;
     readonly startWork: (
       input: typeof WorkStartArguments.Type,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
@@ -1286,11 +1368,13 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       }
       return respond({ error: error._tag === "SilanWorkError" ? error.reason : error._tag });
     }
-    const { id, status, expiresAt, approval } = result.success.work;
+    const { id, status, expiresAt, approval, botId, projectId } = result.success.work;
     return respond({
       workId: id,
       status,
       expiresAt,
+      ...(botId ? { botId } : {}),
+      ...(projectId ? { projectId } : {}),
       ...(approval
         ? {
             approval: {
@@ -1307,6 +1391,27 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           ? "You approved this Work yourself. Call startWork to begin it."
           : "This Work waits for the user's approval. Explain why and do not start it.",
     });
+  }
+  if (call.toolName === "proposeBot") {
+    const input = decodeProposeBot(call.arguments);
+    if (Result.isFailure(input)) return respond({ error: "invalidArguments" });
+    const result = yield* Effect.result(actions.proposeBot(input.success));
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      return respond({ error: error._tag === "SilanBotError" ? error.reason : error._tag });
+    }
+    const { bot } = result.success;
+    return respond(
+      {
+        botId: bot.id,
+        name: bot.name,
+        status: bot.lifecycle,
+        avatarSeed: bot.avatar.seed,
+        message:
+          "Bot recruitment proposal saved for the user's review. Wait for the user to accept it before delegating Work to it.",
+      },
+      { kind: "bot", action: "propose", botId: bot.id, name: bot.name },
+    );
   }
   if (
     call.toolName === "startWork" ||

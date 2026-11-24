@@ -1,3 +1,10 @@
+import type { ProjectId } from "@t3tools/contracts";
+import type {
+  SilanBotAccessLevel,
+  SilanBotId,
+  SilanBotProjectRole,
+  SilanBotTenancy,
+} from "@t3tools/contracts/silan/bots";
 import type { SilanPinnedNoteReference } from "@t3tools/contracts/silan/domain";
 import type {
   SilanConversation,
@@ -119,8 +126,21 @@ type ExternalMcpTool = {
   readonly approvedArguments?: ReadonlyArray<unknown>;
 };
 
+export type AvailableBotContext = {
+  readonly botId: SilanBotId;
+  readonly name: string;
+  readonly summary: string;
+  readonly tenancy: SilanBotTenancy;
+  readonly projects: ReadonlyArray<{
+    readonly projectId: ProjectId;
+    readonly role: SilanBotProjectRole;
+    readonly access: SilanBotAccessLevel;
+  }>;
+};
+
 function dynamicMessage(context: {
   readonly conversation: ConversationContext | undefined;
+  readonly availableBots?: ReadonlyArray<AvailableBotContext> | undefined;
   readonly externalMcp?:
     | {
         readonly guidance: string;
@@ -178,6 +198,7 @@ export function compileSilanContext(options: {
   >;
   readonly steeringMessageIds?: ReadonlyArray<string>;
   readonly tools: ReadonlyArray<SilanModelToolDefinition>;
+  readonly availableBots?: ReadonlyArray<AvailableBotContext>;
   readonly externalMcpTools?: ReadonlyArray<ExternalMcpTool>;
   readonly checkpoint: SilanCheckpoint | undefined;
   readonly recent: ReadonlyArray<SilanContextTurn>;
@@ -204,6 +225,7 @@ export function compileSilanContext(options: {
   const dynamic = (recalled?: ReadonlyArray<SilanRecall>, memories?: ReadonlyArray<MemoryRecall>) =>
     dynamicMessage({
       conversation: options.conversation,
+      availableBots: options.availableBots?.length ? options.availableBots : undefined,
       externalMcp: options.externalMcpTools?.length
         ? {
             guidance:

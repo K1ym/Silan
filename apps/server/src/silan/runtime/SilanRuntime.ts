@@ -746,9 +746,9 @@ const make = Effect.gen(function* () {
       epoch = basis.epoch;
       const run = { ...initial, epoch };
       exchangeEpoch = basis.epoch;
-      const { tools: externalTools, canProposeWrite } = finalizing
-        ? { tools: [], canProposeWrite: false }
-        : yield* service.runMcpTools(job, run).pipe(
+      const [{ tools: externalTools, canProposeWrite }, availableBots] = finalizing
+        ? [{ tools: [], canProposeWrite: false }, []]
+        : yield* Effect.all([service.runMcpTools(job, run), service.listRunBots(job, run)]).pipe(
             Effect.catchTags({
               SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
             }),
@@ -801,6 +801,7 @@ const make = Effect.gen(function* () {
           workingDefaults,
           ...(initial.recovered ? { recovered: initial.recovered } : {}),
           tools: availableTools,
+          availableBots,
           externalMcpTools: externalTools.map(
             ({ name, label, description, approvedArguments }) => ({
               name,
@@ -1088,6 +1089,7 @@ const make = Effect.gen(function* () {
             return content === undefined ? undefined : { content };
           },
           proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
+          proposeBot: (input) => service.proposeRunBot(job, run, commandId, input),
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),
           cancelWork: (input) => service.cancelRunWork(job, run, commandId, input),

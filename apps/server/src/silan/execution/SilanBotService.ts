@@ -2,6 +2,7 @@ import {
   CommandId,
   type OrchestrationV2StoredEvent,
   type ProjectId,
+  ProviderInstanceId,
   type ProviderRequestKind,
   type RunId,
   type RuntimeRequestId,
@@ -37,7 +38,9 @@ import {
   type SilanBotAccessLevel,
   type SilanBotHold,
   type SilanBotMembershipPatch,
+  type SilanBotProjectRole,
   type SilanBotRosterEntry,
+  type SilanBotTenancy,
   type SilanBotThreadRole,
   type SilanDecideBotRequestInput,
   type SilanGetBotRosterInput,
@@ -51,7 +54,9 @@ import {
   type SilanStopBotInput,
 } from "@t3tools/contracts/silan/bots";
 import {
+  type SilanConversationId,
   SilanRevision,
+  type SilanRunId,
   SilanWorkObjectId,
   type SilanScopeId,
 } from "@t3tools/contracts/silan/domain";
@@ -81,6 +86,7 @@ import {
 } from "../../orchestration-v2/ThreadLaunchService.ts";
 import { ProjectService } from "../../project/ProjectService.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { type AvailableBotContext, utf8Prefix } from "../context/SilanContext.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
 import {
@@ -2744,6 +2750,123 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  const listActiveForContext = Effect.fn("SilanBotService.listActiveForContext")(
+    (owner: SilanOwner) =>
+      store
+        .readSnapshot(
+          Effect.gen(function* () {
+            const activeRows = yield* sql<{ readonly json: string }>`
+            SELECT bot_json AS json FROM silan_bots
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND lifecycle = 'active'
+            ORDER BY sort_order ASC
+          `;
+            if (activeRows.length === 0) return [] as ReadonlyArray<AvailableBotContext>;
+            const botsMap = yield* readBotsMap(owner);
+            const membershipRows = yield* sql<{ readonly json: string }>`
+            SELECT membership_json AS json FROM silan_bot_project_memberships
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+            ORDER BY project_id ASC
+          `;
+            const membershipsByBot = new Map<SilanBotId, SilanBotProjectMembership[]>();
+            for (const { json } of membershipRows) {
+              const m = decodeMembership(json);
+              const list = membershipsByBot.get(m.botId) ?? [];
+              list.push(m);
+              membershipsByBot.set(m.botId, list);
+            }
+            const result: AvailableBotContext[] = [];
+            for (const { json } of activeRows) {
+              const bot = decodeBot(json);
+              if (bot.holds.length > 0 || !evaluateOrgChain(bot, botsMap).healthy) continue;
+              result.push({
+                botId: bot.id,
+                name: bot.name,
+                summary: utf8Prefix(bot.summary, 160),
+                tenancy: bot.tenancy,
+                projects: (membershipsByBot.get(bot.id) ?? []).map(
+                  ({ projectId, role, access }) => ({
+                    projectId,
+                    role,
+                    access,
+                  }),
+                ),
+              });
+              if (result.length >= 16) break;
+            }
+            return result;
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: Effect.die })),
+  );
+
+  const proposeFromRun = Effect.fn("SilanBotService.proposeFromRun")(function* (
+    authorize: Authorize,
+    input: {
+      readonly commandId: CommandId;
+      readonly conversationId: SilanConversationId;
+      readonly runId: SilanRunId;
+      readonly name: string;
+      readonly summary: string;
+      readonly instructions?: string | undefined;
+      readonly rationale: string;
+      readonly tenancy: SilanBotTenancy;
+      readonly suggestedProjects?:
+        | ReadonlyArray<{
+            readonly projectId: ProjectId;
+            readonly role: SilanBotProjectRole;
+          }>
+        | undefined;
+    },
+    notify: PublishBotEvent,
+  ) {
+    if (input.suggestedProjects?.length && projects) {
+      const { projects: snapshotProjects } = yield* projects.snapshot.pipe(
+        Effect.mapError(() => fail("failed")),
+      );
+      const validIds = new Set(snapshotProjects.map(({ id }) => id));
+      for (const { projectId } of input.suggestedProjects) {
+        if (!validIds.has(projectId)) return yield* fail("projectNotFound");
+      }
+    }
+    const delSettings = yield* delegationSettings();
+    const registeredIds = registry
+      ? yield* registry.list().pipe(Effect.map((ids) => [...ids]))
+      : [];
+    const preferredInstanceId =
+      delSettings.executors?.[0] ??
+      registeredIds.find((id) => String(id).startsWith("codex")) ??
+      registeredIds[0] ??
+      ProviderInstanceId.make("codex");
+    return yield* mutateBot(
+      authorize,
+      {
+        commandId: input.commandId,
+        change: {
+          action: "propose",
+          name: input.name,
+          summary: input.summary,
+          ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+          tenancy: input.tenancy,
+          defaultRunner: { instanceId: preferredInstanceId, model: "gpt-5" },
+          proposal: {
+            rationale: input.rationale,
+            sourceConversationId: input.conversationId,
+            sourceRunId: input.runId,
+            suggestedMemberships: (input.suggestedProjects ?? []).map(({ projectId, role }) => ({
+              projectId,
+              role,
+              access: role === "reviewer" ? ("readOnly" as const) : ("workspaceWrite" as const),
+              maxHelpers: role === "lead" ? 2 : 0,
+            })),
+          },
+        },
+      },
+      notify,
+    );
+  });
+
   return {
     getRoster,
     mutateBot,
@@ -2755,6 +2878,8 @@ const make = Effect.gen(function* () {
     decideBotRequest,
     appendBotSkillNote,
     recover,
+    listActiveForContext,
+    proposeFromRun,
     validateWorkBotScope,
     prepareDelegatedWorkBot,
     registerWorkThreadAssignment,
