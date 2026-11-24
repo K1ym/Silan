@@ -97,11 +97,6 @@ async function makeImages(log) {
   const jobs = [
     [`${APP_SHOTS}/app-white-light.jpg`, 1440, 1200, 0.85, "app-white-light.jpg"],
     [`${APP_SHOTS}/app-white-dark.jpg`, 1440, 1200, 0.85, "app-white-dark.jpg"],
-    [`${B}/key-visuals/src/portrait-k1.jpg`, 900, 1100, 0.8, "kv-portrait-k1.jpg"],
-    [`${B}/key-visuals/src/portrait-k2.jpg`, 900, 1100, 0.8, "kv-portrait-k2.jpg"],
-    [`${B}/key-visuals/src/banner-k3.jpg`, 900, 900, 0.8, "kv-banner-k3.jpg"],
-    [`${B}/key-visuals/src/modern-m1.jpg`, 900, 900, 0.8, "kv-modern-m1.jpg"],
-    [`${B}/key-visuals/src/modern-m2.jpg`, 900, 900, 0.8, "kv-modern-m2.jpg"],
     [`${B}/templates/og-light.png`, 560, 380, 0.8, "tpl-og-light.jpg"],
     [`${B}/templates/og-dark.png`, 560, 380, 0.8, "tpl-og-dark.jpg"],
     [`${B}/templates/poster.png`, 560, 380, 0.8, "tpl-poster.jpg"],
@@ -355,22 +350,6 @@ function fAppShots() {
   );
 }
 
-function fKv() {
-  const groups = [
-    ["古典", ["portrait-k1", "portrait-k2", "banner-k3"]],
-    ["现代", ["modern-m1", "modern-m2"]],
-  ];
-  const html = groups
-    .map(
-      ([label, names]) =>
-        `<div class="kvgroup"><div class="kvlabel">${label}</div>` +
-        row(names.map((n) => cell(130, `<img src="img/kv-${n}.jpg" alt="${n}">`, n + ".jpg"))) +
-        `</div>`,
-    )
-    .join("");
-  return `<figure class="fig">${html}<figcaption>示例，定稿以社交与商店素材线程为准</figcaption></figure>`;
-}
-
 function fStatus() {
   const states = [
     ["idle", "静止"],
@@ -585,7 +564,7 @@ const FIGURES = {
   5: [fSwatches, fScales, fAppShots],
   6: [fTypeSpecimen],
   7: [fStyleSpecimen],
-  8: [fKv, fBotAvatars],
+  8: [fBotAvatars],
   9: [fStatus],
   10: [
     fFlowers,
@@ -828,8 +807,6 @@ figcaption{font-size:16px;color:${C.mute};margin-top:14px}
 .ladder{margin-top:18px}
 .lad{display:flex;align-items:baseline;gap:16px;margin:10px 0}
 .ladn{font-size:11px;color:${C.mute};width:24px}
-.kvgroup{margin:10px 0 4px}
-.kvlabel{font-family:'IBM Plex Mono',monospace;font-size:12px;letter-spacing:.12em;color:${C.cobalt};margin-bottom:12px}
 ul.files{font-size:16px;line-height:1.7;columns:1}
 @media print{ul.files{font-size:13.5px;line-height:1.55;columns:2;column-gap:36px}}
 .cover .eyebrow{font-size:12px;letter-spacing:.14em;color:${C.mute};margin-bottom:26px}

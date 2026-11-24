@@ -1,4 +1,4 @@
-// port of /tmp/alice-brand/color/ok.mjs + palette2.mjs with V=white
+// Silan OKLCH colour scales, product theme, and WCAG contrast audit
 // writes B/color/{palette.json,silan-theme.json,contrast.json,tokens.css}
 import fs from "fs";
 import { B, write } from "./common.mjs";

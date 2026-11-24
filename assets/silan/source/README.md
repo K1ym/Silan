@@ -3,7 +3,8 @@
 Regenerates every derived asset under `assets/silan/`. Hand-authored inputs (never overwritten):
 `icon/silan-icon{,-16,-small,-64}.svg` and `symbol/*.svg`. Generated: `wordmark/`, `lockup/`,
 `icon/channels/`, `icon/{-ink,-mist}`, `icon/png/`, `color/`, `platform/` (incl. `app-icon.icon`
-projects and DMG backgrounds), `usage/`, `motion/`, `status/`, `graphics/`, `templates/`.
+projects and DMG backgrounds), `usage/`, `motion/`, `status/`, `tray/`, `graphics/`, `empty/`,
+`templates/`, `guidelines/`.
 
 Fonts: Outfit 400/500 (`fonts/OFL-Outfit.txt`), Noto Sans SC 400/500 and IBM Plex Mono 400
 (`fonts/OFL-IBMPlex.txt`), all SIL OFL 1.1. Pinned deps in `package.json` (not a pnpm

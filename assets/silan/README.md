@@ -90,10 +90,12 @@ Brand materials (templates, marketing, posters):
 | Labels, codes, values | IBM Plex Mono        | 12 / 400, tracking +0.12em         |
 
 The product UI keeps T3's system font stack (`--font-sans`, `--font-mono`) for all body copy, CJK
-text, chat messages, and workbench views (no CJK webfonts are bundled). `fonts/` ships optional
-self-hosted Latin + numeric subsets of `Outfit` (400–500) and `IBM Plex Mono` (400) (~46 KB total)
-for Silan's own page headings, counts/dates, and `12px` metadata tags (`--font-silan-display`,
-`--font-silan-mono`).
+text, chat messages, notes body, and workbench views (editor, diff, terminal; no CJK webfonts are
+bundled, and standard aligned numbers use `tabular-nums`). Silan's own pages (Onboarding, Memory,
+Inbox, Bot, Group, Project, and unified Settings stats) load `fonts/silan-fonts.css` (~46 KB
+self-hosted Latin + numeric subsets): `--font-silan-display` (`Outfit` 400–500 with `--font-sans`
+fallback) for page headings, counts, and dates; `--font-silan-mono` (`IBM Plex Mono` 400 only with
+`--font-mono` fallback; never bolded at 500/600) for `12px` metadata tags, counts, and short codes.
 
 ## Visual style
 
@@ -113,10 +115,8 @@ for Silan's own page headings, counts/dates, and `12px` metadata tags (`--font-s
   The mark is the only exception, and it moves only while Silan works.
 - Interface icons stay with the product's libraries (lucide on web, tabler on mobile), line style,
   16/20/24px.
-- Imagery has two directions: classical (academic oil portraits, neoclassical skies, a single note
-  of blue in a forget-me-not) and modern (white-ground macro, porcelain 3D, morning interiors, wide
-  white space). Generated images carry no text; type is set on top. No real people's likenesses, no
-  other brands' marks.
+- Generated images carry no text; type is set on top. No real people's likenesses, no other
+  brands' marks.
 
 ## Usage
 

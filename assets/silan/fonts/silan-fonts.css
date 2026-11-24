@@ -1,5 +1,7 @@
-/* Silan optional product display & mono font subsets (Latin + digits + punctuation, 46 KB total).
-   Body copy, CJK text, code editors, diffs, and terminals stay on T3's system font stack. */
+/* Silan product display & mono font subsets (Latin + digits + punctuation, 46 KB total).
+   Used on Silan's own pages via --font-silan-display (Outfit 400–500) and --font-silan-mono
+   (IBM Plex Mono 400 only; never set font-weight 500/600). Body copy, CJK text, chat, notes,
+   and workbench views stay on T3's system font stack. */
 
 @font-face {
   font-family: "Outfit";

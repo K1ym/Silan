@@ -1,4 +1,4 @@
-// motion + status mark: port of the approved 013 recipes (/tmp/alice-brand/states/build.mjs)
+// motion + status mark: two-plate corner assembly and static status frames
 // two plates (colour under white), both the whole flower clipped to the corner quadrant.
 // SMIL timings converted 1:1 to CSS keyframes; only colours changed to the 纯白 system.
 import { B, C, FC, FL, FL_SM, write } from "./common.mjs";

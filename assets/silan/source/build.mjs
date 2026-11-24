@@ -27,7 +27,6 @@ const opt = async (file, prefix, fn) => {
   if (!fs.existsSync(url)) return;
   for (const l of await (await import(url))[fn]()) log.push(`${prefix} ${l}`);
 };
-await opt("keyvisuals.mjs", "kv", "writeKeyVisuals");
 await opt("social.mjs", "social", "writeSocial");
 log.push(...(await (await import("./src/handbook.mjs")).writeHandbook()).map((l) => `hb ${l}`));
 await closeRaster();
