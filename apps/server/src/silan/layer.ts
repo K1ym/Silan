@@ -4,6 +4,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SilanMcp from "./execution/SilanMcp.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as SilanDelegation from "./execution/SilanDelegationService.ts";
+import * as SilanBots from "./execution/SilanBotService.ts";
 import * as SilanWorkPolicy from "./execution/SilanWorkPolicy.ts";
 import * as SilanWorkerScheduler from "./execution/SilanWorkerScheduler.ts";
 import * as SilanActionGate from "./execution/SilanActionGate.ts";
@@ -36,6 +37,7 @@ const layerRuntime = SilanRuntime.layer.pipe(
 const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
   layer.pipe(
     Layer.provideMerge(SilanWorkPolicy.layer),
+    Layer.provideMerge(SilanBots.layer),
     Layer.provide(SilanWorkerScheduler.layer),
     Layer.provideMerge(SilanNotes.layer.pipe(Layer.provide(SilanWorkObjects.layer))),
     Layer.provideMerge(

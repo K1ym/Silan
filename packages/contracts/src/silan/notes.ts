@@ -8,6 +8,7 @@ import {
   PositiveInt,
 } from "../baseSchemas.ts";
 import {
+  SilanBotId,
   SilanNoteChange,
   SilanNoteBlockId,
   SilanObjectRef,
@@ -154,6 +155,7 @@ const noteBlock = Schema.Union([
     data: SilanNoteBlockData,
     createdBy: author,
     updatedBy: author,
+    botAuthorId: Schema.optionalKey(SilanBotId),
   }),
   Schema.Struct({ ...blockFields, data: Schema.Null }),
 ]);

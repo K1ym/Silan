@@ -1,0 +1,2775 @@
+import {
+  CommandId,
+  type OrchestrationV2StoredEvent,
+  type ProjectId,
+  type ProviderRequestKind,
+  type RunId,
+  type RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
+import {
+  DEFAULT_SILAN_DELEGATION_SETTINGS,
+  type SilanDelegationSettings,
+} from "@t3tools/contracts/settings";
+import {
+  SILAN_BOT_DEFAULT_MAX_FAILURES,
+  SilanAppendBotSkillNoteResult,
+  SilanBot,
+  SilanBotCategory,
+  SilanBotCategoryId,
+  SilanBotDecision,
+  SilanBotDecisionId,
+  SilanBotError,
+  SilanBotGroup,
+  SilanBotGroupId,
+  SilanBotId,
+  SilanBotProjectMembership,
+  SilanBotThreadAssignment,
+  SilanDecideBotRequestResult,
+  SilanLaunchBotThreadResult,
+  SilanMutateBotCategoryResult,
+  SilanMutateBotGroupResult,
+  SilanMutateBotResult,
+  SilanSetProjectGovernanceResult,
+  SilanStopBotResult,
+  isSilanBotError,
+  type SilanAppendBotSkillNoteInput,
+  type SilanBotAccessLevel,
+  type SilanBotHold,
+  type SilanBotMembershipPatch,
+  type SilanBotRosterEntry,
+  type SilanBotThreadRole,
+  type SilanDecideBotRequestInput,
+  type SilanGetBotRosterInput,
+  type SilanGetBotRosterResult,
+  type SilanLaunchBotThreadInput,
+  type SilanMutateBotCategoryInput,
+  type SilanMutateBotGroupInput,
+  type SilanMutateBotInput,
+  type SilanProjectGovernanceSummary,
+  type SilanSetProjectGovernanceInput,
+  type SilanStopBotInput,
+} from "@t3tools/contracts/silan/bots";
+import {
+  SilanRevision,
+  SilanWorkObjectId,
+  type SilanScopeId,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanAccessDeniedError, SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
+import { SilanWork, type SilanWorkId } from "@t3tools/contracts/silan/work";
+import { stableStringify } from "@t3tools/shared/relaySigning";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Digest from "effect/crypto/Digest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+
+import { GitWorkflowService } from "../../git/GitWorkflowService.ts";
+import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
+import { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  ThreadLaunchService,
+  type ThreadLaunchWorkspaceStrategy,
+} from "../../orchestration-v2/ThreadLaunchService.ts";
+import { ProjectService } from "../../project/ProjectService.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
+import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
+import { SilanNotes } from "../workspace/SilanNotes.ts";
+import {
+  deriveBotLiveActivity,
+  evaluateBotLaunch,
+  evaluateOrgChain,
+  evaluateRunBrake,
+  evaluateRuntimeRequest,
+  normalizeMembershipPatch,
+  pickDefaultBotAvatarSeed,
+  type ApprovedBotLaunchPlan,
+  type BotLaunchCaller,
+  type TrackedBotThreadState,
+} from "./SilanBotGovernance.ts";
+import { isLiveWorkRun } from "./SilanRecovery.ts";
+import { SilanWorkerScheduler } from "./SilanWorkerScheduler.ts";
+
+type Authorize = Effect.Effect<SilanOwner, SilanAccessDeniedError>;
+export type SilanBotPublishEvent = Extract<
+  SilanStreamEvent,
+  { readonly type: "botsChanged" | "botActivityChanged" }
+>;
+export type PublishBotEvent = (event: SilanBotPublishEvent) => Effect.Effect<void>;
+
+const TEMPORARY_BOT_RETENTION_MS = 24 * 60 * 60 * 1_000;
+const CONTEXT_EXCERPT_BYTES = 3_072;
+
+const botJson = Schema.fromJsonString(SilanBot);
+const encodeBot = Schema.encodeSync(botJson);
+const decodeBot = Schema.decodeSync(botJson);
+
+const membershipJson = Schema.fromJsonString(SilanBotProjectMembership);
+const encodeMembership = Schema.encodeSync(membershipJson);
+const decodeMembership = Schema.decodeSync(membershipJson);
+
+const groupJson = Schema.fromJsonString(SilanBotGroup);
+const encodeGroup = Schema.encodeSync(groupJson);
+const decodeGroup = Schema.decodeSync(groupJson);
+
+const assignmentJson = Schema.fromJsonString(SilanBotThreadAssignment);
+const encodeAssignment = Schema.encodeSync(assignmentJson);
+const decodeAssignment = Schema.decodeSync(assignmentJson);
+
+const decisionJson = Schema.fromJsonString(SilanBotDecision);
+const encodeDecision = Schema.encodeSync(decisionJson);
+const decodeDecision = Schema.decodeSync(decisionJson);
+
+const workJson = Schema.fromJsonString(SilanWork);
+const decodeWork = Schema.decodeSync(workJson);
+
+const mutateBotReceiptCodec = Schema.fromJsonString(SilanMutateBotResult);
+const mutateCategoryReceiptCodec = Schema.fromJsonString(SilanMutateBotCategoryResult);
+const setProjectGovReceiptCodec = Schema.fromJsonString(SilanSetProjectGovernanceResult);
+const mutateGroupReceiptCodec = Schema.fromJsonString(SilanMutateBotGroupResult);
+const launchThreadReceiptCodec = Schema.fromJsonString(SilanLaunchBotThreadResult);
+const stopBotReceiptCodec = Schema.fromJsonString(SilanStopBotResult);
+const decideRequestReceiptCodec = Schema.fromJsonString(SilanDecideBotRequestResult);
+const appendSkillNoteReceiptCodec = Schema.fromJsonString(SilanAppendBotSkillNoteResult);
+
+const fail = (reason: SilanBotError["reason"]) => new SilanBotError({ reason });
+const sqlFailed = () => Effect.fail(fail("failed"));
+const nextRevision = (current: number) => SilanRevision.make(current + 1);
+
+type ThreadStatus = TrackedBotThreadState["status"];
+type StoredThreadRow = {
+  readonly threadId: ThreadId;
+  readonly botId: SilanBotId;
+  readonly projectId: ProjectId;
+  readonly workId: SilanWorkId | null;
+  readonly status: ThreadStatus;
+  readonly providerSequence: number;
+  readonly runId: RunId | null;
+  readonly json: string;
+};
+
+const isLiveThreadStatus = (status: ThreadStatus): boolean =>
+  status === "starting" || status === "running" || status === "needsYou";
+
+function formatBotGuidancePrompt(input: {
+  readonly bot: Pick<SilanBot, "name" | "summary" | "instructions">;
+  readonly roleInTask: SilanBotThreadRole;
+  readonly skillNoteMarkdown?: string | undefined;
+  readonly projectRulesMarkdown?: string | undefined;
+  readonly userText?: string | undefined;
+}): string {
+  const sections = [
+    `[Silan Bot Context: ${input.bot.name} (${input.roleInTask})]`,
+    `Specialty: ${input.bot.summary}`,
+  ];
+  if (input.bot.instructions.trim().length > 0) {
+    sections.push(`Operating guidance:\n${input.bot.instructions.trim()}`);
+  }
+  if (input.roleInTask === "reviewer") {
+    sections.push(
+      "Role boundary: You are acting as an independent read-only reviewer. Inspect code and tests and provide clear findings; do not modify files or run mutating commands.",
+    );
+  }
+  if (input.skillNoteMarkdown && input.skillNoteMarkdown.trim().length > 0) {
+    sections.push(`Bot specialty note (它的本事):\n${input.skillNoteMarkdown.trim()}`);
+  }
+  if (input.projectRulesMarkdown && input.projectRulesMarkdown.trim().length > 0) {
+    sections.push(
+      `Project conventions & handoff (规则和记录, read-only):\n${input.projectRulesMarkdown.trim()}`,
+    );
+  }
+  if (input.userText && input.userText.trim().length > 0) {
+    sections.push(`Task / message:\n${input.userText}`);
+  }
+  return sections.join("\n\n");
+}
+
+const make = Effect.gen(function* () {
+  const store = yield* SilanStore;
+  const notes = yield* SilanNotes;
+  const sql = yield* SqlClient.SqlClient;
+  const scope = yield* Scope.Scope;
+  const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
+  const scheduler = yield* SilanWorkerScheduler;
+  const lock = yield* KeyedLock.make<string>();
+
+  const projects = Option.getOrUndefined(yield* Effect.serviceOption(ProjectService));
+  const launch = Option.getOrUndefined(yield* Effect.serviceOption(ThreadLaunchService));
+  const orchestrator = Option.getOrUndefined(yield* Effect.serviceOption(OrchestratorV2));
+  const registry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderAdapterRegistryV2));
+  const git = Option.getOrUndefined(yield* Effect.serviceOption(GitWorkflowService));
+  const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
+
+  const followingThreads = new Set<string>();
+  const encoder = new TextEncoder();
+
+  const delegationSettings = (): Effect.Effect<SilanDelegationSettings, SilanBotError> =>
+    settingsService
+      ? settingsService.getSettings.pipe(
+          Effect.map(({ silanDelegation }) => silanDelegation),
+          Effect.mapError(() => fail("failed")),
+        )
+      : Effect.succeed(DEFAULT_SILAN_DELEGATION_SETTINGS);
+
+  const ensureScopeState = Effect.fn("SilanBotService.ensureScopeState")(function* (
+    owner: SilanOwner,
+    now: string,
+  ) {
+    yield* sql`
+      INSERT INTO silan_scope_states (
+        environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
+      ) VALUES (
+        ${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 0, 0, ${now}, ${now}
+      )
+      ON CONFLICT (environment_id, owner_scope) DO NOTHING
+    `;
+  });
+
+  const readBotRow = Effect.fn("SilanBotService.readBotRow")(function* (
+    owner: SilanOwner,
+    botId: SilanBotId,
+  ) {
+    const [row] = yield* sql<{
+      readonly json: string;
+      readonly consecutiveFailures: number;
+    }>`
+      SELECT bot_json AS json, consecutive_failures AS consecutiveFailures
+      FROM silan_bots
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND bot_id = ${botId}
+    `;
+    return row
+      ? { bot: decodeBot(row.json), consecutiveFailures: row.consecutiveFailures }
+      : undefined;
+  });
+
+  const writeBotRow = Effect.fn("SilanBotService.writeBotRow")(function* (
+    bot: SilanBot,
+    consecutiveFailures = 0,
+  ) {
+    const leaveAtMs = bot.leaveAt === null ? null : Date.parse(bot.leaveAt);
+    yield* sql`
+      INSERT INTO silan_bots (
+        environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, category_id,
+        leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at
+      ) VALUES (
+        ${bot.environmentId}, ${bot.ownerScope}, ${bot.id}, ${bot.revision}, ${bot.lifecycle},
+        ${bot.tenancy}, ${bot.categoryId}, ${leaveAtMs}, ${bot.sortOrder}, ${consecutiveFailures},
+        ${encodeBot(bot)}, ${bot.createdAt}, ${bot.updatedAt}
+      )
+      ON CONFLICT (environment_id, owner_scope, bot_id) DO UPDATE SET
+        revision = excluded.revision,
+        lifecycle = excluded.lifecycle,
+        tenancy = excluded.tenancy,
+        category_id = excluded.category_id,
+        leave_at_ms = excluded.leave_at_ms,
+        sort_order = excluded.sort_order,
+        consecutive_failures = excluded.consecutive_failures,
+        bot_json = excluded.bot_json,
+        updated_at = excluded.updated_at
+    `;
+  });
+
+  const readBotsMap = Effect.fn("SilanBotService.readBotsMap")(function* (owner: SilanOwner) {
+    const rows = yield* sql<{ readonly json: string }>`
+      SELECT bot_json AS json FROM silan_bots
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+    `;
+    const bots = rows.map(({ json }) => decodeBot(json));
+    return new Map(bots.map((bot) => [bot.id, bot]));
+  });
+
+  const readMembershipsForBot = Effect.fn("SilanBotService.readMembershipsForBot")(function* (
+    owner: SilanOwner,
+    botId: SilanBotId,
+  ) {
+    const rows = yield* sql<{ readonly json: string }>`
+      SELECT membership_json AS json FROM silan_bot_project_memberships
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND bot_id = ${botId}
+      ORDER BY project_id ASC
+    `;
+    return rows.map(({ json }) => decodeMembership(json));
+  });
+
+  const readMembership = Effect.fn("SilanBotService.readMembership")(function* (
+    owner: SilanOwner,
+    projectId: ProjectId,
+    botId: SilanBotId,
+  ) {
+    const [row] = yield* sql<{ readonly json: string }>`
+      SELECT membership_json AS json FROM silan_bot_project_memberships
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND project_id = ${projectId}
+        AND bot_id = ${botId}
+    `;
+    return row ? decodeMembership(row.json) : undefined;
+  });
+
+  const upsertMembershipRow = Effect.fn("SilanBotService.upsertMembershipRow")(function* (
+    owner: SilanOwner,
+    projectId: ProjectId,
+    botId: SilanBotId,
+    patch: Omit<SilanBotMembershipPatch, "projectId">,
+    grantedBy: "user" | "silan",
+    now: string,
+  ) {
+    const existing = yield* readMembership(owner, projectId, botId);
+    const normalized = normalizeMembershipPatch(patch);
+    const membership: SilanBotProjectMembership = {
+      environmentId: owner.environmentId,
+      ownerScope: owner.ownerScope,
+      projectId,
+      botId,
+      revision: existing ? nextRevision(existing.revision) : SilanRevision.make(1),
+      ...normalized,
+      grantedBy,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    yield* sql`
+      INSERT INTO silan_bot_project_memberships (
+        environment_id, owner_scope, project_id, bot_id, revision, role, access,
+        who_can_assign, max_helpers, membership_json, created_at, updated_at
+      ) VALUES (
+        ${owner.environmentId}, ${owner.ownerScope}, ${projectId}, ${botId},
+        ${membership.revision}, ${membership.role}, ${membership.access},
+        ${membership.whoCanAssign}, ${membership.maxHelpers}, ${encodeMembership(membership)},
+        ${membership.createdAt}, ${membership.updatedAt}
+      )
+      ON CONFLICT (environment_id, owner_scope, project_id, bot_id) DO UPDATE SET
+        revision = excluded.revision,
+        role = excluded.role,
+        access = excluded.access,
+        who_can_assign = excluded.who_can_assign,
+        max_helpers = excluded.max_helpers,
+        membership_json = excluded.membership_json,
+        updated_at = excluded.updated_at
+    `;
+    return membership;
+  });
+
+  const readCategories = Effect.fn("SilanBotService.readCategories")(function* (owner: SilanOwner) {
+    const rows = yield* sql<{
+      readonly id: SilanBotCategoryId;
+      readonly revision: SilanRevision;
+      readonly name: string;
+      readonly sortOrder: number;
+      readonly collapsed: number;
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    }>`
+      SELECT category_id AS id, revision, name, sort_order AS sortOrder, collapsed,
+        created_at AS createdAt, updated_at AS updatedAt
+      FROM silan_bot_categories
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+      ORDER BY sort_order ASC, created_at ASC, category_id ASC
+    `;
+    return rows.map((row): SilanBotCategory => ({
+      id: row.id,
+      environmentId: owner.environmentId,
+      ownerScope: owner.ownerScope,
+      revision: row.revision,
+      name: row.name,
+      sortOrder: row.sortOrder,
+      collapsed: row.collapsed === 1,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    }));
+  });
+
+  const readProjectTitles = Effect.fn("SilanBotService.readProjectTitles")(function* () {
+    if (!projects) return new Map<ProjectId, string>();
+    const snap = yield* projects.snapshot.pipe(Effect.orElseSucceed(() => ({ projects: [] })));
+    return new Map(snap.projects.map((project) => [project.id, project.title]));
+  });
+
+  const readActiveWorks = Effect.fn("SilanBotService.readActiveWorks")(function* (
+    owner: SilanOwner,
+    nowMs: number,
+  ) {
+    const rows = yield* sql<{ readonly id: SilanWorkId; readonly json: string }>`
+      SELECT id, work_json AS json FROM silan_work
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND status IN ('proposed', 'approved')
+        AND expires_at_ms > ${nowMs}
+      ORDER BY rowid DESC LIMIT 64
+    `;
+    if (rows.length === 0) return [] as ReadonlyArray<SilanWork>;
+    const delegations = yield* sql<{ readonly workId: SilanWorkId; readonly json: string }>`
+      SELECT d.work_id AS workId, d.delegation_json AS json
+      FROM silan_work_delegations d
+      WHERE ${sql.in(
+        "d.work_id",
+        rows.map(({ id }) => id),
+      )}
+        AND d.attempt = (SELECT MAX(attempt) FROM silan_work_delegations WHERE work_id = d.work_id)
+    `;
+    const byWork = new Map(
+      delegations.map(({ workId, json }) => [
+        workId,
+        JSON.parse(json) as NonNullable<SilanWork["delegation"]>,
+      ]),
+    );
+    return rows.map(({ id, json }) => {
+      const work = decodeWork(json);
+      const delegation = byWork.get(id);
+      return delegation ? { ...work, delegation } : work;
+    });
+  });
+
+  const computeSingleBotActivity = Effect.fn("SilanBotService.computeSingleBotActivity")(function* (
+    owner: SilanOwner,
+    bot: SilanBot,
+  ) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const [threadRows, decisionRows, works, projectTitles] = yield* Effect.all([
+      sql<{ readonly status: ThreadStatus; readonly json: string }>`
+          SELECT status, assignment_json AS json FROM silan_bot_threads
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND bot_id = ${bot.id}
+          ORDER BY updated_at DESC LIMIT 16
+        `,
+      sql<{ readonly json: string }>`
+          SELECT decision_json AS json FROM silan_bot_decisions
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND bot_id = ${bot.id}
+            AND verdict = 'pendingUser'
+          ORDER BY created_at DESC LIMIT 8
+        `,
+      readActiveWorks(owner, nowMs),
+      readProjectTitles(),
+    ]);
+    return deriveBotLiveActivity({
+      bot,
+      threads: threadRows.map((row) => ({
+        status: row.status,
+        assignment: decodeAssignment(row.json),
+      })),
+      pendingDecisions: decisionRows.map((row) => decodeDecision(row.json)),
+      works,
+      projectTitles,
+    });
+  });
+
+  const expireIdleTemporaryBots = Effect.fn("SilanBotService.expireIdleTemporaryBots")(function* (
+    owner: SilanOwner,
+    now: string,
+  ) {
+    const nowMs = Date.parse(now);
+    const dueRows = yield* sql<{
+      readonly json: string;
+      readonly consecutiveFailures: number;
+    }>`
+      SELECT bot_json AS json, consecutive_failures AS consecutiveFailures
+      FROM silan_bots b
+      WHERE b.environment_id = ${owner.environmentId}
+        AND b.owner_scope = ${owner.ownerScope}
+        AND b.lifecycle = 'active'
+        AND b.tenancy = 'temporary'
+        AND b.leave_at_ms IS NOT NULL
+        AND b.leave_at_ms <= ${nowMs}
+        AND NOT EXISTS (
+          SELECT 1 FROM silan_bot_threads t
+          WHERE t.environment_id = b.environment_id
+            AND t.owner_scope = b.owner_scope
+            AND t.bot_id = b.bot_id
+            AND t.status IN ('starting', 'running', 'needsYou')
+        )
+    `;
+    for (const row of dueRows) {
+      const bot = decodeBot(row.json);
+      yield* writeBotRow(
+        {
+          ...bot,
+          lifecycle: "archived",
+          revision: nextRevision(bot.revision),
+          updatedAt: now,
+        },
+        row.consecutiveFailures,
+      );
+    }
+    return dueRows.length;
+  });
+
+  const createLinkedNote = Effect.fn("SilanBotService.createLinkedNote")(function* (
+    owner: SilanOwner,
+    commandSeed: string,
+    title: string,
+    initialMarkdown?: string,
+  ) {
+    const hash = yield* digest.digestHex(Digest.sha256, encoder.encode(commandSeed));
+    const objectId = SilanWorkObjectId.make(`note_${hash.slice(0, 48)}`);
+    const createCmd = CommandId.make(`silan-bot:note:create:${hash.slice(0, 32)}`);
+    yield* notes
+      .createPage(Effect.succeed(owner), { commandId: createCmd, objectId, title }, "silan")
+      .pipe(Effect.mapError(() => fail("failed")));
+    if (initialMarkdown && initialMarkdown.trim().length > 0) {
+      const seedCmd = CommandId.make(`silan-bot:note:seed:${hash.slice(0, 32)}`);
+      yield* notes
+        .importMarkdown(
+          Effect.succeed(owner),
+          {
+            commandId: seedCmd,
+            objectId,
+            expectedRevision: SilanRevision.make(1),
+            markdown: initialMarkdown.trim(),
+          },
+          "silan",
+        )
+        .pipe(Effect.ignore);
+    }
+    return objectId;
+  });
+
+  const exportBoundedNote = Effect.fn("SilanBotService.exportBoundedNote")(function* (
+    owner: SilanOwner,
+    objectId: SilanWorkObjectId | null | undefined,
+  ) {
+    if (!objectId) return undefined;
+    const exported = yield* notes
+      .exportMarkdown(Effect.succeed(owner), {
+        objectId,
+        limitBytes: CONTEXT_EXCERPT_BYTES,
+      })
+      .pipe(Effect.option);
+    return Option.isSome(exported) ? exported.value.markdown : undefined;
+  });
+
+  const getRoster = Effect.fn("SilanBotService.getRoster")(function* (
+    authorize: Authorize,
+    input: SilanGetBotRosterInput = {},
+  ): Effect.fn.Return<SilanGetBotRosterResult, SilanAccessDeniedError> {
+    const owner = yield* authorize;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql
+      .withTransaction(expireIdleTemporaryBots(owner, now))
+      .pipe(Effect.catchTags({ SqlError: () => Effect.succeed(0) }));
+
+    return yield* store
+      .readSnapshot(
+        Effect.gen(function* () {
+          const nowMs = Date.parse(now);
+          const [
+            botRows,
+            categories,
+            groupRows,
+            govRows,
+            membershipRows,
+            threadRows,
+            decisionRows,
+            works,
+            projectTitles,
+            seqRows,
+          ] = yield* Effect.all([
+            sql<{ readonly json: string }>`
+            SELECT bot_json AS json FROM silan_bots
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              ${input.includeArchived ? sql`` : sql`AND lifecycle != 'archived'`}
+            ORDER BY sort_order ASC, created_at ASC, bot_id ASC
+          `,
+            readCategories(owner),
+            sql<{ readonly json: string }>`
+            SELECT group_json AS json FROM silan_bot_groups
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              ${input.includeArchived ? sql`` : sql`AND lifecycle = 'active'`}
+            ORDER BY updated_at DESC, group_id ASC
+          `,
+            sql<{
+              readonly projectId: ProjectId;
+              readonly revision: SilanRevision;
+              readonly leadKind: "silan" | "bot";
+              readonly leadBotId: SilanBotId | null;
+              readonly rulesNoteId: SilanWorkObjectId | null;
+              readonly updatedAt: string;
+            }>`
+            SELECT project_id AS projectId, revision, lead_kind AS leadKind,
+              lead_bot_id AS leadBotId, rules_note_id AS rulesNoteId, updated_at AS updatedAt
+            FROM silan_project_governance
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+            ORDER BY project_id ASC
+          `,
+            sql<{ readonly json: string }>`
+            SELECT membership_json AS json FROM silan_bot_project_memberships
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+            ORDER BY project_id ASC, bot_id ASC
+          `,
+            sql<{ readonly status: ThreadStatus; readonly json: string }>`
+            SELECT status, assignment_json AS json FROM silan_bot_threads
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+            ORDER BY updated_at DESC LIMIT 128
+          `,
+            sql<{ readonly json: string }>`
+            SELECT decision_json AS json FROM silan_bot_decisions
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND verdict = 'pendingUser'
+            ORDER BY created_at DESC LIMIT 64
+          `,
+            readActiveWorks(owner, nowMs),
+            readProjectTitles(),
+            sql<{ readonly sequence: number }>`
+            SELECT event_sequence AS sequence FROM silan_scope_states
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+          `,
+          ]);
+
+          const bots = botRows
+            .map(({ json }) => decodeBot(json))
+            .toSorted((a, b) => {
+              if (a.pinnedAt !== null && b.pinnedAt === null) return -1;
+              if (a.pinnedAt === null && b.pinnedAt !== null) return 1;
+              if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+              return a.createdAt.localeCompare(b.createdAt);
+            });
+
+          const memberships = membershipRows.map(({ json }) => decodeMembership(json));
+          const membershipsByBot = new Map<SilanBotId, SilanBotProjectMembership[]>();
+          const membershipsByProject = new Map<ProjectId, SilanBotProjectMembership[]>();
+          for (const membership of memberships) {
+            const botList = membershipsByBot.get(membership.botId) ?? [];
+            botList.push(membership);
+            membershipsByBot.set(membership.botId, botList);
+            const projList = membershipsByProject.get(membership.projectId) ?? [];
+            projList.push(membership);
+            membershipsByProject.set(membership.projectId, projList);
+          }
+
+          const trackedThreads: TrackedBotThreadState[] = threadRows.map((row) => ({
+            status: row.status,
+            assignment: decodeAssignment(row.json),
+          }));
+          const pendingDecisions = decisionRows.map(({ json }) => decodeDecision(json));
+
+          const rosterEntries: SilanBotRosterEntry[] = bots.map((bot) => ({
+            ...bot,
+            activity: deriveBotLiveActivity({
+              bot,
+              threads: trackedThreads,
+              pendingDecisions,
+              works,
+              projectTitles,
+            }),
+            memberships: membershipsByBot.get(bot.id) ?? [],
+          }));
+
+          const govProjectIds = new Set<ProjectId>([
+            ...govRows.map(({ projectId }) => projectId),
+            ...membershipsByProject.keys(),
+          ]);
+          const govByProject = new Map(govRows.map((row) => [row.projectId, row]));
+          const projectGovernance: SilanProjectGovernanceSummary[] = Array.from(govProjectIds)
+            .toSorted()
+            .map((projectId) => {
+              const row = govByProject.get(projectId);
+              const lead =
+                row?.leadKind === "bot" && row.leadBotId !== null
+                  ? { kind: "bot" as const, botId: row.leadBotId }
+                  : { kind: "silan" as const };
+              return {
+                environmentId: owner.environmentId,
+                ownerScope: owner.ownerScope,
+                projectId,
+                revision: row?.revision ?? SilanRevision.make(1),
+                lead,
+                rulesNoteId: row?.rulesNoteId ?? null,
+                updatedAt: row?.updatedAt ?? now,
+                memberships: membershipsByProject.get(projectId) ?? [],
+              };
+            });
+
+          return {
+            bots: rosterEntries,
+            categories,
+            groups: groupRows.map(({ json }) => decodeGroup(json)),
+            projectGovernance,
+            threadAssignments: trackedThreads.map(({ assignment }) => assignment),
+            pendingDecisions,
+            sequence: seqRows[0]?.sequence ?? 0,
+          };
+        }),
+      )
+      .pipe(Effect.catchTags({ SqlError: Effect.die }));
+  });
+
+  const mutateBot = Effect.fn("SilanBotService.mutateBot")(
+    function* (authorize: Authorize, input: SilanMutateBotInput, notify: PublishBotEvent) {
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "mutateBot",
+        commandId: input.commandId,
+        fingerprint: [stableStringify(input.change)],
+        codec: mutateBotReceiptCodec,
+        revisionOf: ({ bot }) => bot.revision,
+        mutate: Effect.fn("SilanBotService.mutateBot.apply")(function* (owner, now) {
+          yield* ensureScopeState(owner, now);
+          const { change } = input;
+
+          if (change.action === "create" || change.action === "propose") {
+            const id =
+              change.botId ??
+              SilanBotId.make(`bot_${(yield* random.uuidV4()).replaceAll("-", "").slice(0, 16)}`);
+            const existing = yield* readBotRow(owner, id);
+            if (existing) return yield* fail("invalidTransition");
+            if (change.categoryId) {
+              const cats = yield* readCategories(owner);
+              if (!cats.some((cat) => cat.id === change.categoryId)) {
+                return yield* fail("categoryNotFound");
+              }
+            }
+            const botsMap = yield* readBotsMap(owner);
+            const reportsTo = change.reportsTo ?? { kind: "silan" as const };
+            if (!evaluateOrgChain({ id, reportsTo }, botsMap).healthy) {
+              return yield* fail("invalidOrgChain");
+            }
+
+            let createdSkillNoteId: SilanWorkObjectId | undefined;
+            let skillNoteId = change.skillNoteId ?? null;
+            if (
+              change.action === "create" &&
+              skillNoteId === null &&
+              change.createSkillNote !== false
+            ) {
+              createdSkillNoteId = yield* createLinkedNote(
+                owner,
+                `${input.commandId}:${id}:skill`,
+                `${change.name} · 它的本事`,
+                change.instructions || change.summary,
+              );
+              skillNoteId = createdSkillNoteId;
+            } else if (skillNoteId !== null) {
+              const pinned = yield* notes.pinReference(owner, {
+                kind: "note",
+                objectId: skillNoteId,
+              });
+              if (pinned === undefined) return yield* fail("noteNotFound");
+            }
+
+            const defaultSeed = pickDefaultBotAvatarSeed({
+              name: change.name,
+              summary: change.summary,
+              existingBots: botsMap.values(),
+            });
+            const bot: SilanBot = {
+              id,
+              environmentId: owner.environmentId,
+              ownerScope: owner.ownerScope,
+              revision: SilanRevision.make(1),
+              name: change.name,
+              avatar: change.avatar ?? { seed: defaultSeed },
+              summary: change.summary,
+              instructions: change.instructions ?? "",
+              source: change.action === "propose" ? "silanRecruited" : "ownerCreated",
+              tenancy: change.tenancy ?? "permanent",
+              originText: change.originText ?? null,
+              leaveAt: null,
+              lifecycle: change.action === "propose" ? "proposed" : "active",
+              holds: [],
+              reportsTo,
+              defaultRunner: change.defaultRunner,
+              budgetPolicy: change.budgetPolicy ?? {
+                maxConsecutiveFailures: SILAN_BOT_DEFAULT_MAX_FAILURES,
+              },
+              skillNoteId,
+              categoryId:
+                (change.tenancy ?? "permanent") === "temporary"
+                  ? null
+                  : (change.categoryId ?? null),
+              pinnedAt: null,
+              sortOrder: Date.parse(now),
+              proposal: change.action === "propose" ? change.proposal : null,
+              createdAt: now,
+              updatedAt: now,
+            };
+            yield* writeBotRow(bot, 0);
+
+            const memberships: SilanBotProjectMembership[] = [];
+            if (change.action === "create" && change.memberships) {
+              for (const patch of change.memberships) {
+                memberships.push(
+                  yield* upsertMembershipRow(owner, patch.projectId, bot.id, patch, "user", now),
+                );
+              }
+            }
+            return {
+              bot,
+              memberships,
+              ...(createdSkillNoteId === undefined ? {} : { createdSkillNoteId }),
+            };
+          }
+
+          const currentRow = yield* readBotRow(owner, change.botId);
+          if (!currentRow) return yield* fail("notFound");
+          const { bot: current, consecutiveFailures } = currentRow;
+          if (current.revision !== change.expectedRevision) {
+            return yield* fail("revisionConflict");
+          }
+
+          switch (change.action) {
+            case "acceptProposal": {
+              if (current.lifecycle !== "proposed") return yield* fail("invalidTransition");
+              const tenancy = change.tenancy ?? current.tenancy;
+              const name = change.name ?? current.name;
+              const summary = change.summary ?? current.summary;
+              const instructions = change.instructions ?? current.instructions;
+              let createdSkillNoteId: SilanWorkObjectId | undefined;
+              let skillNoteId = current.skillNoteId;
+              if (skillNoteId === null) {
+                createdSkillNoteId = yield* createLinkedNote(
+                  owner,
+                  `${input.commandId}:${current.id}:skill`,
+                  `${name} · 它的本事`,
+                  instructions || summary,
+                );
+                skillNoteId = createdSkillNoteId;
+              }
+              const bot: SilanBot = {
+                ...current,
+                revision: nextRevision(current.revision),
+                name,
+                summary,
+                instructions,
+                defaultRunner: change.defaultRunner ?? current.defaultRunner,
+                tenancy,
+                categoryId:
+                  tenancy === "temporary"
+                    ? null
+                    : change.categoryId !== undefined
+                      ? change.categoryId
+                      : current.categoryId,
+                skillNoteId,
+                lifecycle: "active",
+                holds: [],
+                updatedAt: now,
+              };
+              yield* writeBotRow(bot, 0);
+              const patches =
+                change.memberships ??
+                (current.proposal?.suggestedMemberships ?? []).map((suggested) => ({
+                  projectId: suggested.projectId,
+                  role: suggested.role,
+                  access: suggested.access,
+                  maxHelpers: suggested.maxHelpers,
+                }));
+              const memberships: SilanBotProjectMembership[] = [];
+              for (const patch of patches) {
+                memberships.push(
+                  yield* upsertMembershipRow(owner, patch.projectId, bot.id, patch, "user", now),
+                );
+              }
+              return {
+                bot,
+                memberships,
+                ...(createdSkillNoteId === undefined ? {} : { createdSkillNoteId }),
+              };
+            }
+            case "rejectProposal": {
+              if (current.lifecycle !== "proposed") return yield* fail("invalidTransition");
+              const bot: SilanBot = {
+                ...current,
+                revision: nextRevision(current.revision),
+                lifecycle: "archived",
+                updatedAt: now,
+              };
+              yield* writeBotRow(bot, consecutiveFailures);
+              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+            }
+            case "update": {
+              const reportsTo = change.reportsTo ?? current.reportsTo;
+              if (change.reportsTo !== undefined) {
+                const botsMap = yield* readBotsMap(owner);
+                botsMap.set(current.id, { ...current, reportsTo });
+                if (!evaluateOrgChain({ id: current.id, reportsTo }, botsMap).healthy) {
+                  return yield* fail("invalidOrgChain");
+                }
+              }
+              let createdSkillNoteId: SilanWorkObjectId | undefined;
+              let skillNoteId =
+                change.skillNoteId !== undefined ? change.skillNoteId : current.skillNoteId;
+              if (skillNoteId !== null && change.skillNoteId !== undefined) {
+                const pinned = yield* notes.pinReference(owner, {
+                  kind: "note",
+                  objectId: skillNoteId,
+                });
+                if (pinned === undefined) return yield* fail("noteNotFound");
+              }
+              if (change.ensureSkillNote && skillNoteId === null) {
+                createdSkillNoteId = yield* createLinkedNote(
+                  owner,
+                  `${input.commandId}:${current.id}:skill`,
+                  `${change.name ?? current.name} · 它的本事`,
+                  change.instructions ?? current.instructions,
+                );
+                skillNoteId = createdSkillNoteId;
+              }
+              const bot: SilanBot = {
+                ...current,
+                revision: nextRevision(current.revision),
+                name: change.name ?? current.name,
+                avatar: change.avatar ?? current.avatar,
+                summary: change.summary ?? current.summary,
+                instructions: change.instructions ?? current.instructions,
+                defaultRunner: change.defaultRunner ?? current.defaultRunner,
+                budgetPolicy: change.budgetPolicy ?? current.budgetPolicy,
+                reportsTo,
+                skillNoteId,
+                pinnedAt:
+                  change.pinned === undefined
+                    ? current.pinnedAt
+                    : change.pinned
+                      ? (current.pinnedAt ?? now)
+                      : null,
+                updatedAt: now,
+              };
+              yield* writeBotRow(bot, consecutiveFailures);
+              return {
+                bot,
+                memberships: yield* readMembershipsForBot(owner, bot.id),
+                ...(createdSkillNoteId === undefined ? {} : { createdSkillNoteId }),
+              };
+            }
+            case "keepTemporary": {
+              if (current.lifecycle === "archived") return yield* fail("invalidTransition");
+              if (change.categoryId) {
+                const cats = yield* readCategories(owner);
+                if (!cats.some((cat) => cat.id === change.categoryId)) {
+                  return yield* fail("categoryNotFound");
+                }
+              }
+              const bot: SilanBot = {
+                ...current,
+                revision: nextRevision(current.revision),
+                name: change.name ?? current.name,
+                summary: change.summary ?? current.summary,
+                tenancy: "permanent",
+                leaveAt: null,
+                categoryId:
+                  change.categoryId !== undefined ? change.categoryId : current.categoryId,
+                updatedAt: now,
+              };
+              yield* writeBotRow(bot, consecutiveFailures);
+              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+            }
+            case "pause": {
+              if (current.lifecycle !== "active" && current.lifecycle !== "paused") {
+                return yield* fail("invalidTransition");
+              }
+              const hold: SilanBotHold = {
+                reason: "manual",
+                at: now,
+                ...(change.detail === undefined ? {} : { detail: change.detail }),
+              };
+              const holds = [
+                ...current.holds.filter((existing) => existing.reason !== "manual"),
+                hold,
+              ].slice(-8);
+              const bot: SilanBot = {
+                ...current,
+                revision: nextRevision(current.revision),
+                lifecycle: "paused",
+                holds,
+                updatedAt: now,
+              };
+              yield* writeBotRow(bot, consecutiveFailures);
+              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+            }
+            case "resume": {
+              if (current.lifecycle !== "paused") return yield* fail("invalidTransition");
+              const bot: SilanBot = {
+                ...current,
+                revision: nextRevision(current.revision),
+                lifecycle: "active",
+                holds: [],
+                updatedAt: now,
+              };
+              yield* writeBotRow(bot, 0);
+              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+            }
+            case "archive": {
+              const bot: SilanBot = {
+                ...current,
+                revision: nextRevision(current.revision),
+                lifecycle: "archived",
+                updatedAt: now,
+              };
+              yield* writeBotRow(bot, consecutiveFailures);
+              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+            }
+            case "reorder": {
+              if (change.categoryId !== null) {
+                const cats = yield* readCategories(owner);
+                if (!cats.some((cat) => cat.id === change.categoryId)) {
+                  return yield* fail("categoryNotFound");
+                }
+              }
+              const bot: SilanBot = {
+                ...current,
+                revision: nextRevision(current.revision),
+                categoryId: current.tenancy === "temporary" ? null : change.categoryId,
+                sortOrder: change.sortOrder,
+                pinnedAt:
+                  change.pinned === undefined
+                    ? current.pinnedAt
+                    : change.pinned
+                      ? (current.pinnedAt ?? now)
+                      : null,
+                updatedAt: now,
+              };
+              yield* writeBotRow(bot, consecutiveFailures);
+              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+            }
+          }
+        }),
+      });
+      if (!committed.replayed) {
+        yield* notify({
+          type: "botsChanged",
+          environmentId: committed.result.receipt.environmentId,
+          ownerScope: committed.result.receipt.targetScope,
+          sequence: committed.sequence,
+          botIds: [committed.result.bot.id],
+        });
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  const mutateCategory = Effect.fn("SilanBotService.mutateCategory")(
+    function* (authorize: Authorize, input: SilanMutateBotCategoryInput, notify: PublishBotEvent) {
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "mutateBotCategory",
+        commandId: input.commandId,
+        fingerprint: [stableStringify(input.change)],
+        codec: mutateCategoryReceiptCodec,
+        revisionOf: ({ categories }) => categories[0]?.revision ?? SilanRevision.make(1),
+        mutate: Effect.fn("SilanBotService.mutateCategory.apply")(function* (owner, now) {
+          yield* ensureScopeState(owner, now);
+          const { change } = input;
+          if (change.action === "create") {
+            const id =
+              change.categoryId ??
+              SilanBotCategoryId.make(
+                `cat_${(yield* random.uuidV4()).replaceAll("-", "").slice(0, 16)}`,
+              );
+            const existing = yield* readCategories(owner);
+            if (existing.some((cat) => cat.id === id)) return yield* fail("invalidTransition");
+            const sortOrder = change.sortOrder ?? (existing.at(-1)?.sortOrder ?? 0) + 100;
+            yield* sql`
+                INSERT INTO silan_bot_categories (
+                  environment_id, owner_scope, category_id, revision, name, sort_order, collapsed,
+                  created_at, updated_at
+                ) VALUES (
+                  ${owner.environmentId}, ${owner.ownerScope}, ${id}, 1, ${change.name},
+                  ${sortOrder}, 0, ${now}, ${now}
+                )
+              `;
+            return { categories: yield* readCategories(owner) };
+          }
+          const existing = (yield* readCategories(owner)).find(
+            (cat) => cat.id === change.categoryId,
+          );
+          if (!existing) return yield* fail("categoryNotFound");
+          if (existing.revision !== change.expectedRevision) {
+            return yield* fail("revisionConflict");
+          }
+          const rev = nextRevision(existing.revision);
+          switch (change.action) {
+            case "rename":
+              yield* sql`
+                  UPDATE silan_bot_categories
+                  SET revision = ${rev}, name = ${change.name}, updated_at = ${now}
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND category_id = ${change.categoryId}
+                `;
+              break;
+            case "reorder":
+              yield* sql`
+                  UPDATE silan_bot_categories
+                  SET revision = ${rev}, sort_order = ${change.sortOrder}, updated_at = ${now}
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND category_id = ${change.categoryId}
+                `;
+              break;
+            case "setCollapsed":
+              yield* sql`
+                  UPDATE silan_bot_categories
+                  SET revision = ${rev}, collapsed = ${change.collapsed ? 1 : 0}, updated_at = ${now}
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND category_id = ${change.categoryId}
+                `;
+              break;
+            case "delete": {
+              const affectedBots = yield* sql<{
+                readonly json: string;
+                readonly consecutiveFailures: number;
+              }>`
+                  SELECT bot_json AS json, consecutive_failures AS consecutiveFailures
+                  FROM silan_bots
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND category_id = ${change.categoryId}
+                `;
+              for (const row of affectedBots) {
+                const bot = decodeBot(row.json);
+                yield* writeBotRow(
+                  {
+                    ...bot,
+                    categoryId: null,
+                    revision: nextRevision(bot.revision),
+                    updatedAt: now,
+                  },
+                  row.consecutiveFailures,
+                );
+              }
+              yield* sql`
+                  DELETE FROM silan_bot_categories
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND category_id = ${change.categoryId}
+                `;
+              break;
+            }
+          }
+          return { categories: yield* readCategories(owner) };
+        }),
+      });
+      if (!committed.replayed) {
+        yield* notify({
+          type: "botsChanged",
+          environmentId: committed.result.receipt.environmentId,
+          ownerScope: committed.result.receipt.targetScope,
+          sequence: committed.sequence,
+        });
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  const setProjectGovernance = Effect.fn("SilanBotService.setProjectGovernance")(
+    function* (
+      authorize: Authorize,
+      input: SilanSetProjectGovernanceInput,
+      notify: PublishBotEvent,
+    ) {
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "setProjectGovernance",
+        commandId: input.commandId,
+        fingerprint: [
+          input.projectId,
+          input.expectedRevision ?? null,
+          stableStringify(input.lead ?? null),
+          input.rulesNoteId ?? null,
+          input.ensureRulesNote ?? false,
+          stableStringify(input.memberships ?? []),
+        ],
+        codec: setProjectGovReceiptCodec,
+        revisionOf: ({ governance }) => governance.revision,
+        mutate: Effect.fn("SilanBotService.setProjectGovernance.apply")(function* (owner, now) {
+          yield* ensureScopeState(owner, now);
+          const [existing] = yield* sql<{
+            readonly revision: SilanRevision;
+            readonly leadKind: "silan" | "bot";
+            readonly leadBotId: SilanBotId | null;
+            readonly rulesNoteId: SilanWorkObjectId | null;
+          }>`
+              SELECT revision, lead_kind AS leadKind, lead_bot_id AS leadBotId,
+                rules_note_id AS rulesNoteId
+              FROM silan_project_governance
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND project_id = ${input.projectId}
+            `;
+          if (
+            input.expectedRevision !== undefined &&
+            existing !== undefined &&
+            existing.revision !== input.expectedRevision
+          ) {
+            return yield* fail("revisionConflict");
+          }
+          const nextLead =
+            input.lead ??
+            (existing?.leadKind === "bot" && existing.leadBotId !== null
+              ? { kind: "bot" as const, botId: existing.leadBotId }
+              : { kind: "silan" as const });
+
+          if (nextLead.kind === "bot") {
+            const leadRow = yield* readBotRow(owner, nextLead.botId);
+            if (!leadRow) return yield* fail("notFound");
+            if (leadRow.bot.lifecycle === "archived" || leadRow.bot.tenancy === "temporary") {
+              return yield* fail("roleForbidden");
+            }
+          }
+
+          let createdRulesNoteId: SilanWorkObjectId | undefined;
+          let rulesNoteId =
+            input.rulesNoteId !== undefined ? input.rulesNoteId : (existing?.rulesNoteId ?? null);
+          if (rulesNoteId !== null && input.rulesNoteId !== undefined) {
+            const pinned = yield* notes.pinReference(owner, {
+              kind: "note",
+              objectId: rulesNoteId,
+            });
+            if (pinned === undefined) return yield* fail("noteNotFound");
+          }
+          if (input.ensureRulesNote && rulesNoteId === null) {
+            const titles = yield* readProjectTitles();
+            const projectTitle = titles.get(input.projectId) ?? input.projectId;
+            createdRulesNoteId = yield* createLinkedNote(
+              owner,
+              `${input.commandId}:${input.projectId}:rules`,
+              `${projectTitle} · 规则和记录`,
+            );
+            rulesNoteId = createdRulesNoteId;
+          }
+
+          const revision = existing ? nextRevision(existing.revision) : SilanRevision.make(1);
+          yield* sql`
+              INSERT INTO silan_project_governance (
+                environment_id, owner_scope, project_id, revision, lead_kind, lead_bot_id,
+                rules_note_id, updated_at
+              ) VALUES (
+                ${owner.environmentId}, ${owner.ownerScope}, ${input.projectId}, ${revision},
+                ${nextLead.kind}, ${nextLead.kind === "bot" ? nextLead.botId : null},
+                ${rulesNoteId}, ${now}
+              )
+              ON CONFLICT (environment_id, owner_scope, project_id) DO UPDATE SET
+                revision = excluded.revision,
+                lead_kind = excluded.lead_kind,
+                lead_bot_id = excluded.lead_bot_id,
+                rules_note_id = excluded.rules_note_id,
+                updated_at = excluded.updated_at
+            `;
+
+          for (const mutation of input.memberships ?? []) {
+            if (mutation.operation === "remove") {
+              yield* sql`
+                  DELETE FROM silan_bot_project_memberships
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND project_id = ${input.projectId}
+                    AND bot_id = ${mutation.botId}
+                `;
+            } else {
+              const botRow = yield* readBotRow(owner, mutation.botId);
+              if (!botRow) return yield* fail("notFound");
+              yield* upsertMembershipRow(
+                owner,
+                input.projectId,
+                mutation.botId,
+                mutation,
+                "user",
+                now,
+              );
+            }
+          }
+
+          // A Bot designated as project lead automatically holds lead membership in the project.
+          if (nextLead.kind === "bot") {
+            const currentLeadMembership = yield* readMembership(
+              owner,
+              input.projectId,
+              nextLead.botId,
+            );
+            if (!currentLeadMembership || currentLeadMembership.role !== "lead") {
+              yield* upsertMembershipRow(
+                owner,
+                input.projectId,
+                nextLead.botId,
+                {
+                  role: "lead",
+                  ...(currentLeadMembership
+                    ? {
+                        access:
+                          currentLeadMembership.access === "readOnly"
+                            ? "workspaceWrite"
+                            : currentLeadMembership.access,
+                        maxHelpers: Math.max(currentLeadMembership.maxHelpers, 4),
+                        allowedActions: currentLeadMembership.allowedActions,
+                      }
+                    : {}),
+                },
+                "user",
+                now,
+              );
+            }
+          }
+
+          const memberRows = yield* sql<{ readonly json: string }>`
+              SELECT membership_json AS json FROM silan_bot_project_memberships
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND project_id = ${input.projectId}
+              ORDER BY bot_id ASC
+            `;
+          const governance: SilanProjectGovernanceSummary = {
+            environmentId: owner.environmentId,
+            ownerScope: owner.ownerScope,
+            projectId: input.projectId,
+            revision,
+            lead: nextLead,
+            rulesNoteId,
+            updatedAt: now,
+            memberships: memberRows.map(({ json }) => decodeMembership(json)),
+          };
+          return {
+            governance,
+            ...(createdRulesNoteId === undefined ? {} : { createdRulesNoteId }),
+          };
+        }),
+      });
+      if (!committed.replayed) {
+        yield* notify({
+          type: "botsChanged",
+          environmentId: committed.result.receipt.environmentId,
+          ownerScope: committed.result.receipt.targetScope,
+          sequence: committed.sequence,
+        });
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  const mutateGroup = Effect.fn("SilanBotService.mutateGroup")(
+    function* (authorize: Authorize, input: SilanMutateBotGroupInput, notify: PublishBotEvent) {
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "mutateBotGroup",
+        commandId: input.commandId,
+        fingerprint: [stableStringify(input.change)],
+        codec: mutateGroupReceiptCodec,
+        revisionOf: ({ group }) => group.revision,
+        mutate: Effect.fn("SilanBotService.mutateGroup.apply")(function* (owner, now) {
+          yield* ensureScopeState(owner, now);
+          const { change } = input;
+          const botsMap = yield* readBotsMap(owner);
+
+          if (change.action === "create") {
+            for (const member of change.members) {
+              if (!botsMap.has(member.botId)) return yield* fail("notFound");
+            }
+            const lead = change.lead ?? { kind: "silan" as const };
+            if (lead.kind === "bot" && !botsMap.has(lead.botId)) return yield* fail("notFound");
+            const id =
+              change.groupId ??
+              SilanBotGroupId.make(
+                `grp_${(yield* random.uuidV4()).replaceAll("-", "").slice(0, 16)}`,
+              );
+            const group: SilanBotGroup = {
+              id,
+              environmentId: owner.environmentId,
+              ownerScope: owner.ownerScope,
+              revision: SilanRevision.make(1),
+              title: change.title,
+              goal: change.goal ?? null,
+              projectId: change.projectId ?? null,
+              conversationId: change.conversationId ?? null,
+              lead,
+              members: change.members,
+              lifecycle: "active",
+              createdAt: now,
+              updatedAt: now,
+            };
+            yield* sql`
+                INSERT INTO silan_bot_groups (
+                  environment_id, owner_scope, group_id, revision, lifecycle, project_id,
+                  conversation_id, group_json, created_at, updated_at
+                ) VALUES (
+                  ${owner.environmentId}, ${owner.ownerScope}, ${group.id}, ${group.revision},
+                  ${group.lifecycle}, ${group.projectId}, ${group.conversationId},
+                  ${encodeGroup(group)}, ${now}, ${now}
+                )
+              `;
+            return { group };
+          }
+
+          const [existingRow] = yield* sql<{ readonly json: string }>`
+              SELECT group_json AS json FROM silan_bot_groups
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND group_id = ${change.groupId}
+            `;
+          if (!existingRow) return yield* fail("groupNotFound");
+          const current = decodeGroup(existingRow.json);
+          if (current.revision !== change.expectedRevision) {
+            return yield* fail("revisionConflict");
+          }
+
+          if (change.action === "archive") {
+            const group: SilanBotGroup = {
+              ...current,
+              revision: nextRevision(current.revision),
+              lifecycle: "archived",
+              updatedAt: now,
+            };
+            yield* sql`
+                UPDATE silan_bot_groups
+                SET revision = ${group.revision}, lifecycle = ${group.lifecycle},
+                  group_json = ${encodeGroup(group)}, updated_at = ${now}
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND group_id = ${group.id}
+              `;
+            return { group };
+          }
+
+          if (change.members) {
+            for (const member of change.members) {
+              if (!botsMap.has(member.botId)) return yield* fail("notFound");
+            }
+          }
+          if (change.lead?.kind === "bot" && !botsMap.has(change.lead.botId)) {
+            return yield* fail("notFound");
+          }
+          const group: SilanBotGroup = {
+            ...current,
+            revision: nextRevision(current.revision),
+            title: change.title ?? current.title,
+            goal: change.goal !== undefined ? change.goal : current.goal,
+            lead: change.lead ?? current.lead,
+            members: change.members ?? current.members,
+            updatedAt: now,
+          };
+          yield* sql`
+              UPDATE silan_bot_groups
+              SET revision = ${group.revision}, group_json = ${encodeGroup(group)},
+                updated_at = ${now}
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND group_id = ${group.id}
+            `;
+          return { group };
+        }),
+      });
+      if (!committed.replayed) {
+        yield* notify({
+          type: "botsChanged",
+          environmentId: committed.result.receipt.environmentId,
+          ownerScope: committed.result.receipt.targetScope,
+          sequence: committed.sequence,
+        });
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  const publishActivityForBot = Effect.fn("SilanBotService.publishActivityForBot")(function* (
+    owner: SilanOwner,
+    botId: SilanBotId,
+    notify: PublishBotEvent,
+    pendingDecision?: SilanBotDecision | null,
+  ) {
+    const row = yield* readBotRow(owner, botId);
+    if (!row) return;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const activity = yield* computeSingleBotActivity(owner, row.bot);
+    const sequence = yield* sql.withTransaction(store.nextScopeEventSequence(owner, now));
+    yield* notify({
+      type: "botActivityChanged",
+      environmentId: owner.environmentId,
+      ownerScope: owner.ownerScope,
+      sequence,
+      botId,
+      activity,
+      ...(pendingDecision === undefined ? {} : { pendingDecision }),
+    });
+  });
+
+  const recordBotOutcome = Effect.fn("SilanBotService.recordBotOutcome")(function* (
+    owner: SilanOwner,
+    botId: SilanBotId,
+    outcome: "completed" | "failed" | "boundaryViolation",
+    context: { readonly workId?: SilanWorkId; readonly threadId?: ThreadId },
+    notify: PublishBotEvent,
+  ) {
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const brakeChanged = yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const row = yield* readBotRow(owner, botId);
+        if (!row) return undefined;
+        const { bot, consecutiveFailures } = row;
+        if (outcome === "completed") {
+          let nextBot = bot;
+          if (bot.tenancy === "temporary" && bot.leaveAt === null && bot.lifecycle === "active") {
+            const [activeCount] = yield* sql<{ readonly count: number }>`
+              SELECT COUNT(*) AS count FROM silan_bot_threads
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND bot_id = ${botId}
+                AND status IN ('starting', 'running', 'needsYou')
+                ${context.threadId === undefined ? sql`` : sql`AND thread_id != ${context.threadId}`}
+            `;
+            if ((activeCount?.count ?? 0) === 0) {
+              const leaveIso = DateTime.formatIso(
+                DateTime.makeUnsafe(Date.parse(at) + TEMPORARY_BOT_RETENTION_MS),
+              );
+              nextBot = {
+                ...bot,
+                revision: nextRevision(bot.revision),
+                leaveAt: leaveIso,
+                updatedAt: at,
+              };
+            }
+          }
+          if (nextBot !== bot || consecutiveFailures !== 0) {
+            yield* writeBotRow(nextBot, 0);
+          }
+          if (nextBot !== bot) {
+            return {
+              botId,
+              sequence: yield* store.nextScopeEventSequence(owner, at),
+            };
+          }
+          return undefined;
+        }
+
+        const nextFailures = consecutiveFailures + 1;
+        const hold = evaluateRunBrake({
+          bot,
+          consecutiveFailures: nextFailures,
+          boundaryViolated: outcome === "boundaryViolation",
+          at,
+          ...context,
+        });
+        if (!hold) {
+          yield* writeBotRow(bot, nextFailures);
+          return undefined;
+        }
+        const pausedBot: SilanBot = {
+          ...bot,
+          revision: nextRevision(bot.revision),
+          lifecycle: "paused",
+          holds: [...bot.holds.filter((item) => item.reason !== hold.reason), hold].slice(-8),
+          updatedAt: at,
+        };
+        yield* writeBotRow(pausedBot, nextFailures);
+        return {
+          botId,
+          sequence: yield* store.nextScopeEventSequence(owner, at),
+        };
+      }),
+    );
+    if (brakeChanged) {
+      yield* notify({
+        type: "botsChanged",
+        environmentId: owner.environmentId,
+        ownerScope: owner.ownerScope,
+        sequence: brakeChanged.sequence,
+        botIds: [botId],
+      });
+    }
+  });
+
+  const respondToRuntimeRequest = Effect.fn("SilanBotService.respondToRuntimeRequest")(function* (
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    kind: SilanBotDecision["kind"],
+    approve: boolean,
+  ) {
+    if (!orchestrator) return;
+    if (kind === "clarification" && !approve) {
+      yield* orchestrator
+        .dispatch({
+          type: "thread.user-input.dismiss",
+          commandId: CommandId.make(`silan-bot:dismiss:${threadId}:${requestId}`),
+          threadId,
+          requestId,
+        })
+        .pipe(Effect.ignore);
+      return;
+    }
+    yield* orchestrator
+      .dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make(
+          `silan-bot:${approve ? "approve" : "deny"}:${threadId}:${requestId}`,
+        ),
+        threadId,
+        requestId,
+        decision: approve ? "accept" : "decline",
+      })
+      .pipe(Effect.ignore);
+  });
+
+  const recordDecisionRow = Effect.fn("SilanBotService.recordDecisionRow")(function* (
+    decision: SilanBotDecision,
+  ) {
+    yield* sql`
+      INSERT INTO silan_bot_decisions (
+        environment_id, owner_scope, decision_id, bot_id, project_id, thread_id,
+        work_id, runtime_request_id, verdict, decision_json, created_at, decided_at
+      ) VALUES (
+        ${decision.environmentId}, ${decision.ownerScope}, ${decision.id}, ${decision.botId},
+        ${decision.projectId}, ${decision.threadId}, ${decision.workId},
+        ${decision.runtimeRequestId}, ${decision.verdict}, ${encodeDecision(decision)},
+        ${decision.createdAt}, ${decision.decidedAt}
+      )
+      ON CONFLICT (environment_id, owner_scope, decision_id) DO UPDATE SET
+        verdict = excluded.verdict,
+        decision_json = excluded.decision_json,
+        decided_at = excluded.decided_at
+    `;
+  });
+
+  const evaluateAndRecordThreadRequest = Effect.fn(
+    "SilanBotService.evaluateAndRecordThreadRequest",
+  )(function* (input: {
+    readonly owner: SilanOwner;
+    readonly botId: SilanBotId;
+    readonly projectId: ProjectId | null;
+    readonly threadId: ThreadId;
+    readonly workId: SilanWorkId | null;
+    readonly roleInTask: SilanBotThreadRole;
+    readonly effectiveAccess: SilanBotAccessLevel;
+    readonly requestId: RuntimeRequestId;
+    readonly requestKind: ProviderRequestKind | "user-input";
+    readonly prompt: string;
+    readonly instanceId?: string | undefined;
+    readonly directory?: string | undefined;
+    readonly at: string;
+    /** Path A sets false so pendingUser stays solely on SilanWork without double-counting. */
+    readonly persistStepUpDecision: boolean;
+  }) {
+    const [existing] = yield* sql<{ readonly json: string }>`
+      SELECT decision_json AS json FROM silan_bot_decisions
+      WHERE environment_id = ${input.owner.environmentId}
+        AND owner_scope = ${input.owner.ownerScope}
+        AND thread_id = ${input.threadId}
+        AND runtime_request_id = ${input.requestId}
+      LIMIT 1
+    `;
+    if (existing) {
+      const prior = decodeDecision(existing.json);
+      return {
+        verdict:
+          prior.verdict === "silanApproved" || prior.verdict === "userApproved"
+            ? ("allow" as const)
+            : prior.verdict === "silanDenied" || prior.verdict === "userDenied"
+              ? ("deny" as const)
+              : ("stepUp" as const),
+        decision: prior,
+      };
+    }
+
+    const botRow = yield* readBotRow(input.owner, input.botId);
+    if (!botRow) {
+      return { verdict: "stepUp" as const, decision: undefined };
+    }
+    const membership =
+      input.projectId === null
+        ? undefined
+        : yield* readMembership(input.owner, input.projectId, input.botId);
+    const settings = yield* delegationSettings().pipe(
+      Effect.orElseSucceed(() => DEFAULT_SILAN_DELEGATION_SETTINGS),
+    );
+
+    const judged = evaluateRuntimeRequest({
+      bot: botRow.bot,
+      roleInTask: input.roleInTask,
+      effectiveAccess: input.effectiveAccess,
+      allowedActions: membership?.allowedActions,
+      requestKind: input.requestKind,
+      prompt: input.prompt,
+      instanceId: input.instanceId,
+      directory: input.directory,
+      delegationSettings: settings,
+    });
+
+    if (judged.verdict === "stepUp" && !input.persistStepUpDecision) {
+      return { verdict: "stepUp" as const, decision: undefined };
+    }
+
+    const decisionId = SilanBotDecisionId.make(
+      `bdec_${(yield* random.uuidV4()).replaceAll("-", "").slice(0, 20)}`,
+    );
+    const verdict =
+      judged.verdict === "allow"
+        ? ("silanApproved" as const)
+        : judged.verdict === "deny"
+          ? ("silanDenied" as const)
+          : ("pendingUser" as const);
+    const decision: SilanBotDecision = {
+      id: decisionId,
+      environmentId: input.owner.environmentId,
+      ownerScope: input.owner.ownerScope,
+      botId: input.botId,
+      projectId: input.projectId,
+      threadId: input.threadId,
+      workId: input.workId,
+      runtimeRequestId: input.requestId,
+      kind: judged.kind,
+      prompt: input.prompt.slice(0, 1_000) || judged.kind,
+      verdict,
+      reason: judged.reason.slice(0, 240),
+      canUndo: false,
+      createdAt: input.at,
+      decidedAt: verdict === "pendingUser" ? null : input.at,
+    };
+    yield* sql.withTransaction(recordDecisionRow(decision));
+
+    if (judged.verdict === "allow") {
+      yield* respondToRuntimeRequest(input.threadId, input.requestId, judged.kind, true);
+    } else if (judged.verdict === "deny") {
+      yield* respondToRuntimeRequest(input.threadId, input.requestId, judged.kind, false);
+    }
+    return { verdict: judged.verdict, decision };
+  });
+
+  const observePathBThreadEvent = Effect.fn("SilanBotService.observePathBThreadEvent")(function* (
+    owner: SilanOwner,
+    threadId: ThreadId,
+    stored: OrchestrationV2StoredEvent,
+    notify: PublishBotEvent,
+  ) {
+    if (!orchestrator) return true;
+    const [row] = yield* sql<StoredThreadRow>`
+      SELECT thread_id AS threadId, bot_id AS botId, project_id AS projectId,
+        work_id AS workId, status, provider_sequence AS providerSequence,
+        run_id AS runId, assignment_json AS json
+      FROM silan_bot_threads
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND thread_id = ${threadId}
+        AND work_id IS NULL
+    `;
+    if (!row) return true;
+    if (stored.sequence > 0 && row.providerSequence >= stored.sequence) return false;
+
+    const assignment = decodeAssignment(row.json);
+    const { event, sequence } = stored;
+    const at = DateTime.formatIso(event.occurredAt);
+
+    if (event.type === "run.updated") {
+      const runStatus = event.payload.status;
+      let nextStatus: ThreadStatus = row.status;
+      let terminal = false;
+      if (runStatus === "queued" || runStatus === "starting" || runStatus === "preparing") {
+        nextStatus = "starting";
+      } else if (runStatus === "running") {
+        nextStatus = "running";
+      } else if (runStatus === "waiting") {
+        nextStatus = "needsYou";
+      } else if (runStatus === "completed") {
+        nextStatus = "completed";
+        terminal = true;
+      } else if (runStatus === "failed") {
+        nextStatus = "failed";
+        terminal = true;
+      } else if (
+        runStatus === "interrupted" ||
+        runStatus === "cancelled" ||
+        runStatus === "rolled_back"
+      ) {
+        nextStatus = "cancelled";
+        terminal = true;
+      }
+
+      const updatedAssignment: SilanBotThreadAssignment = {
+        ...assignment,
+        updatedAt: at,
+      };
+      yield* sql`
+        UPDATE silan_bot_threads
+        SET status = ${nextStatus}, provider_sequence = ${sequence},
+          run_id = ${event.payload.id}, assignment_json = ${encodeAssignment(updatedAssignment)},
+          updated_at = ${at}
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND thread_id = ${threadId}
+      `;
+
+      if (runStatus === "completed") {
+        yield* recordBotOutcome(owner, row.botId, "completed", { threadId }, notify);
+      } else if (runStatus === "failed") {
+        yield* recordBotOutcome(owner, row.botId, "failed", { threadId }, notify);
+      }
+      yield* publishActivityForBot(owner, row.botId, notify);
+      return terminal;
+    }
+
+    if (event.type === "runtime-request.updated" && event.payload.kind !== "dynamic_tool_call") {
+      const requestId = event.payload.id;
+      if (event.payload.status === "pending") {
+        const projection = yield* orchestrator
+          .getThreadRecords(threadId, ["turnItems"], {
+            turnItemRequestIds: [requestId],
+          })
+          .pipe(Effect.option);
+        const turnItems = Option.isSome(projection) ? projection.value.turnItems : [];
+        const threadRecord = Option.isSome(projection) ? projection.value.thread : undefined;
+        const requestItem = turnItems.find(
+          (item) => item.type === "user_input_request" || item.type === "approval_request",
+        );
+        const requestKind: ProviderRequestKind | "user-input" =
+          requestItem?.type === "user_input_request"
+            ? "user-input"
+            : requestItem?.type === "approval_request"
+              ? requestItem.requestKind
+              : (event.payload.kind as ProviderRequestKind);
+        const prompt =
+          requestItem?.type === "user_input_request"
+            ? requestItem.questions.map(({ question }) => question).join("\n")
+            : requestItem?.type === "approval_request"
+              ? (requestItem.prompt ?? requestItem.reason ?? requestItem.requestKind)
+              : event.payload.kind;
+
+        const outcome = yield* evaluateAndRecordThreadRequest({
+          owner,
+          botId: row.botId,
+          projectId: row.projectId,
+          threadId,
+          workId: null,
+          roleInTask: assignment.roleInTask,
+          effectiveAccess: assignment.effectiveAccess,
+          requestId,
+          requestKind,
+          prompt,
+          instanceId: threadRecord?.providerInstanceId,
+          directory: threadRecord?.worktreePath ?? undefined,
+          at,
+          persistStepUpDecision: true,
+        });
+
+        const nextStatus: ThreadStatus = outcome.verdict === "stepUp" ? "needsYou" : row.status;
+        yield* sql`
+          UPDATE silan_bot_threads
+          SET status = ${nextStatus}, provider_sequence = ${sequence}, updated_at = ${at}
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND thread_id = ${threadId}
+        `;
+        yield* publishActivityForBot(
+          owner,
+          row.botId,
+          notify,
+          outcome.verdict === "stepUp" ? outcome.decision : undefined,
+        );
+      } else {
+        // Request resolved (either by us or directly inside the T3 thread UI).
+        const [pendingRow] = yield* sql<{ readonly json: string }>`
+          SELECT decision_json AS json FROM silan_bot_decisions
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND thread_id = ${threadId}
+            AND runtime_request_id = ${requestId}
+            AND verdict = 'pendingUser'
+          LIMIT 1
+        `;
+        if (pendingRow) {
+          const pending = decodeDecision(pendingRow.json);
+          const settled: SilanBotDecision = {
+            ...pending,
+            verdict: event.payload.status === "resolved" ? "userApproved" : "userDenied",
+            decidedAt: at,
+          };
+          yield* recordDecisionRow(settled);
+        }
+        const nextStatus: ThreadStatus = row.status === "needsYou" ? "running" : row.status;
+        yield* sql`
+          UPDATE silan_bot_threads
+          SET status = ${nextStatus}, provider_sequence = ${sequence}, updated_at = ${at}
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND thread_id = ${threadId}
+        `;
+        yield* publishActivityForBot(owner, row.botId, notify, null);
+      }
+    }
+    return false;
+  });
+
+  const followPathBThread = Effect.fn("SilanBotService.followPathBThread")(function* (
+    owner: SilanOwner,
+    threadId: ThreadId,
+    afterSequence: number,
+    notify: PublishBotEvent,
+  ) {
+    if (!orchestrator) return;
+    const key = `${owner.environmentId}:${owner.ownerScope}:${threadId}`;
+    if (followingThreads.has(key)) return;
+    followingThreads.add(key);
+    yield* orchestrator.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+      Stream.mapEffect((stored) =>
+        scheduler.withBackground(observePathBThreadEvent(owner, threadId, stored, notify)),
+      ),
+      Stream.takeUntil((terminal) => terminal),
+      Stream.runDrain,
+      Effect.catch((cause) =>
+        Effect.logWarning("Silan Bot thread supervisor stopped on error", {
+          threadId,
+          cause,
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          followingThreads.delete(key);
+        }),
+      ),
+      Effect.interruptible,
+      Effect.forkIn(scope),
+    );
+  });
+
+  const recover = Effect.fn("SilanBotService.recover")(function* (notify: PublishBotEvent) {
+    if (!orchestrator) return;
+    const rows = yield* sql<{
+      readonly environmentId: SilanOwner["environmentId"];
+      readonly ownerScope: SilanScopeId;
+      readonly principalId: SilanOwner["principalId"];
+      readonly threadId: ThreadId;
+      readonly botId: SilanBotId;
+      readonly providerSequence: number;
+    }>`
+      SELECT t.environment_id AS environmentId, t.owner_scope AS ownerScope,
+        s.owner_principal_id AS principalId, t.thread_id AS threadId,
+        t.bot_id AS botId, t.provider_sequence AS providerSequence
+      FROM silan_bot_threads t
+      JOIN silan_scope_states s
+        ON s.environment_id = t.environment_id AND s.owner_scope = t.owner_scope
+      WHERE t.work_id IS NULL AND t.status IN ('starting', 'running', 'needsYou')
+    `;
+    for (const row of rows) {
+      const owner: SilanOwner = {
+        environmentId: row.environmentId,
+        ownerScope: row.ownerScope,
+        principalId: row.principalId,
+      };
+      const projection = Option.getOrUndefined(
+        yield* orchestrator.getThreadRecords(row.threadId, ["runs"]).pipe(Effect.option),
+      );
+      const latestRun = projection?.runs.at(-1);
+      if (
+        !projection ||
+        projection.thread.deletedAt !== null ||
+        (latestRun !== undefined && !isLiveWorkRun(latestRun.status))
+      ) {
+        const at = DateTime.formatIso(yield* DateTime.now);
+        const settledStatus: ThreadStatus =
+          latestRun?.status === "completed"
+            ? "completed"
+            : latestRun?.status === "failed"
+              ? "failed"
+              : "cancelled";
+        yield* sql`
+          UPDATE silan_bot_threads
+          SET status = ${settledStatus}, updated_at = ${at}
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND thread_id = ${row.threadId}
+        `;
+      } else {
+        yield* followPathBThread(owner, row.threadId, row.providerSequence, notify);
+      }
+    }
+  });
+
+  const launchBotThread = Effect.fn("SilanBotService.launchBotThread")(
+    function* (authorize: Authorize, input: SilanLaunchBotThreadInput, notify: PublishBotEvent) {
+      if (!projects || !launch) return yield* fail("providerUnavailable");
+      type PreparedLaunch = {
+        readonly bot: SilanBot;
+        readonly plan: ApprovedBotLaunchPlan;
+        readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
+        readonly guidanceText: string | undefined;
+        readonly threadTitle: string;
+      };
+
+      const prepare = Effect.gen(function* (): Effect.fn.Return<
+        PreparedLaunch,
+        SilanBotError | SilanAccessDeniedError
+      > {
+        const owner = yield* authorize;
+        const botRow = yield* readBotRow(owner, input.botId).pipe(
+          Effect.catchTags({ SqlError: sqlFailed }),
+        );
+        if (!botRow) return yield* fail("notFound");
+        const { bot } = botRow;
+
+        const projectOption = yield* projects
+          .getById(input.projectId)
+          .pipe(Effect.mapError(() => fail("projectNotFound")));
+        const project = Option.getOrUndefined(projectOption);
+        if (!project) return yield* fail("projectNotFound");
+
+        let driver = String(bot.defaultRunner.instanceId);
+        if (registry) {
+          const adapter = yield* registry
+            .get(bot.defaultRunner.instanceId)
+            .pipe(Effect.mapError(() => fail("providerUnavailable")));
+          driver = adapter.driver;
+        }
+
+        const repoRoot = git
+          ? yield* git.repositoryRoot(project.workspaceRoot).pipe(Effect.orElseSucceed(() => null))
+          : null;
+        const isGitRepository = repoRoot !== null;
+
+        const botsMap = yield* readBotsMap(owner).pipe(Effect.catchTags({ SqlError: sqlFailed }));
+        let membership = yield* readMembership(owner, input.projectId, bot.id).pipe(
+          Effect.catchTags({ SqlError: sqlFailed }),
+        );
+        if (!membership && input.autoJoinRole && input.parentThreadId === undefined) {
+          const preview = normalizeMembershipPatch({ role: input.autoJoinRole });
+          membership = {
+            environmentId: owner.environmentId,
+            ownerScope: owner.ownerScope,
+            projectId: input.projectId,
+            botId: bot.id,
+            revision: SilanRevision.make(1),
+            ...preview,
+            grantedBy: "user",
+            createdAt: bot.createdAt,
+            updatedAt: bot.updatedAt,
+          };
+        }
+
+        let caller: BotLaunchCaller = { kind: "owner" };
+        if (input.parentThreadId !== undefined) {
+          const [parentRow] = yield* sql<{ readonly json: string }>`
+            SELECT assignment_json AS json FROM silan_bot_threads
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND thread_id = ${input.parentThreadId}
+          `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+          if (!parentRow) return yield* fail("notFound");
+          const parent = decodeAssignment(parentRow.json);
+          const parentMembership = yield* readMembership(owner, input.projectId, parent.botId).pipe(
+            Effect.catchTags({ SqlError: sqlFailed }),
+          );
+          if (!parentMembership) return yield* fail("notProjectMember");
+          const [helperCountRow] = yield* sql<{ readonly count: number }>`
+            SELECT COUNT(*) AS count FROM silan_bot_threads
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND parent_thread_id = ${input.parentThreadId}
+              AND status IN ('starting', 'running', 'needsYou')
+          `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+          caller = {
+            kind: "parentBot",
+            parentBotId: parent.botId,
+            parentRoleInProject: parentMembership.role,
+            parentDepth: parent.delegationDepth,
+            parentEffectiveAccess: parent.effectiveAccess,
+            parentAllowedActions: parentMembership.allowedActions,
+            activeHelpersCount: helperCountRow?.count ?? 0,
+            parentMaxHelpers: parentMembership.maxHelpers,
+          };
+        }
+
+        const settings = yield* delegationSettings();
+        const verdict = evaluateBotLaunch({
+          bot,
+          botsById: botsMap,
+          membership,
+          requestedRole: input.roleInTask,
+          caller,
+          driver,
+          isGitRepository,
+          delegationSettings: settings,
+        });
+        if (!verdict.ok) return yield* verdict.error;
+
+        let workspaceStrategy: ThreadLaunchWorkspaceStrategy = { type: "root" };
+        if (verdict.plan.requiresIsolatedWorktree && git) {
+          const currentBranch = yield* git
+            .currentBranch(project.workspaceRoot)
+            .pipe(Effect.orElseSucceed(() => null));
+          const baseRef = input.baseRef ?? currentBranch ?? "HEAD";
+          workspaceStrategy = {
+            type: "worktree",
+            baseRef,
+            ...(input.branch === undefined ? {} : { branch: input.branch }),
+            startFromOrigin: false,
+          };
+        }
+
+        const [govRow] = yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+          SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND project_id = ${input.projectId}
+        `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+
+        const [skillMd, rulesMd] = yield* Effect.all([
+          exportBoundedNote(owner, bot.skillNoteId),
+          exportBoundedNote(owner, govRow?.rulesNoteId),
+        ]);
+
+        const guidanceText =
+          input.initialMessage === undefined
+            ? undefined
+            : formatBotGuidancePrompt({
+                bot,
+                roleInTask: verdict.plan.roleInTask,
+                skillNoteMarkdown: skillMd,
+                projectRulesMarkdown: rulesMd,
+                userText: input.initialMessage,
+              });
+
+        const threadTitle = input.title ?? `${bot.name} · ${project.title}`;
+        return {
+          bot,
+          plan: verdict.plan,
+          workspaceStrategy,
+          guidanceText,
+          threadTitle,
+        };
+      });
+
+      let launchInput: PreparedLaunch | undefined;
+      let allocatedThreadId: ThreadId | undefined;
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "launchBotThread",
+        commandId: input.commandId,
+        fingerprint: [
+          input.botId,
+          input.projectId,
+          input.title ?? null,
+          input.initialMessage ?? null,
+          input.roleInTask ?? null,
+          input.parentThreadId ?? null,
+          input.groupId ?? null,
+          input.conversationId ?? null,
+          input.autoJoinRole ?? null,
+          input.baseRef ?? null,
+          input.branch ?? null,
+        ],
+        codec: launchThreadReceiptCodec,
+        revisionOf: () => SilanRevision.make(1),
+        prepare,
+        mutate: Effect.fn("SilanBotService.launchBotThread.apply")(
+          function* (owner, now, preparedEffect) {
+            const prepared = yield* preparedEffect;
+            if (!prepared) return yield* fail("failed");
+            launchInput = prepared;
+            yield* ensureScopeState(owner, now);
+
+            const existingMembership = yield* readMembership(owner, input.projectId, input.botId);
+            if (!existingMembership) {
+              if (!input.autoJoinRole || input.parentThreadId !== undefined) {
+                return yield* fail("notProjectMember");
+              }
+              yield* upsertMembershipRow(
+                owner,
+                input.projectId,
+                input.botId,
+                { role: input.autoJoinRole },
+                "user",
+                now,
+              );
+            }
+
+            const threadHash = yield* digest.digestHex(
+              Digest.sha256,
+              encoder.encode(`silan-bot-thread:${owner.environmentId}:${input.commandId}`),
+            );
+            const threadId = ThreadId.make(`silan-bot:${threadHash.slice(0, 24)}`);
+            allocatedThreadId = threadId;
+            const headline = (input.title ?? input.initialMessage ?? prepared.threadTitle)
+              .trim()
+              .slice(0, 240);
+            const assignment: SilanBotThreadAssignment = {
+              threadId,
+              botId: input.botId,
+              projectId: input.projectId,
+              roleInTask: prepared.plan.roleInTask,
+              parentThreadId: input.parentThreadId ?? null,
+              delegationDepth: prepared.plan.delegationDepth,
+              effectiveAccess: prepared.plan.effectiveAccess,
+              workId: null,
+              groupId: input.groupId ?? null,
+              conversationId: input.conversationId ?? null,
+              headline: headline.length > 0 ? headline : null,
+              createdAt: now,
+              updatedAt: now,
+            };
+            const initialStatus: ThreadStatus =
+              prepared.guidanceText !== undefined ? "starting" : "completed";
+            yield* sql`
+              INSERT INTO silan_bot_threads (
+                environment_id, owner_scope, thread_id, bot_id, project_id, role_in_task,
+                parent_thread_id, delegation_depth, effective_access, work_id, group_id,
+                conversation_id, status, provider_sequence, run_id, headline, assignment_json,
+                created_at, updated_at
+              ) VALUES (
+                ${owner.environmentId}, ${owner.ownerScope}, ${threadId}, ${assignment.botId},
+                ${assignment.projectId}, ${assignment.roleInTask}, ${assignment.parentThreadId},
+                ${assignment.delegationDepth}, ${assignment.effectiveAccess}, NULL,
+                ${assignment.groupId}, ${assignment.conversationId}, ${initialStatus}, 0, NULL,
+                ${assignment.headline}, ${encodeAssignment(assignment)}, ${now}, ${now}
+              )
+            `;
+            return {
+              threadId,
+              assignment,
+              escalationTarget: prepared.plan.escalationTarget,
+              escalationWarning: prepared.plan.escalationWarning,
+            };
+          },
+        ),
+      });
+
+      if (committed.replayed) return committed.result;
+      const owner = yield* authorize;
+
+      if (launchInput && allocatedThreadId) {
+        const launched = yield* Effect.result(
+          launch.launch({
+            commandId: CommandId.make(`silan-bot:launch:${allocatedThreadId}`),
+            threadId: allocatedThreadId,
+            projectId: input.projectId,
+            title: launchInput.threadTitle,
+            modelSelection: {
+              instanceId: launchInput.bot.defaultRunner.instanceId,
+              model: launchInput.bot.defaultRunner.model,
+            },
+            runtimeMode: launchInput.plan.runtimeMode,
+            interactionMode: launchInput.plan.interactionMode,
+            workspaceStrategy: launchInput.workspaceStrategy,
+            ...(launchInput.guidanceText === undefined
+              ? {}
+              : {
+                  initialMessage: {
+                    text: launchInput.guidanceText,
+                    attachments: [],
+                  },
+                }),
+            createdBy: "user",
+            creationSource: "server",
+          }),
+        );
+
+        if (Result.isFailure(launched)) {
+          const at = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            UPDATE silan_bot_threads SET status = 'failed', updated_at = ${at}
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND thread_id = ${allocatedThreadId}
+          `;
+          yield* recordBotOutcome(
+            owner,
+            input.botId,
+            "failed",
+            { threadId: allocatedThreadId },
+            notify,
+          );
+          return yield* fail("launchFailed");
+        }
+
+        if (launchInput.guidanceText !== undefined) {
+          yield* followPathBThread(owner, allocatedThreadId, 0, notify);
+        }
+      }
+
+      yield* publishActivityForBot(owner, input.botId, notify);
+      return committed.result;
+    },
+    (effect, _authorize, input) =>
+      lock.withLock(
+        `launch:${input.botId}`,
+        Effect.uninterruptible(effect.pipe(Effect.catchTags({ SqlError: sqlFailed }))),
+      ),
+  );
+
+  const stopBot = Effect.fn("SilanBotService.stopBot")(
+    function* (authorize: Authorize, input: SilanStopBotInput, notify: PublishBotEvent) {
+      let runsToInterrupt: Array<{ readonly threadId: ThreadId; readonly runId: RunId }> = [];
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "stopBot",
+        commandId: input.commandId,
+        fingerprint: [input.botId, input.hold ?? false, input.detail ?? null],
+        codec: stopBotReceiptCodec,
+        revisionOf: ({ bot }) => bot.revision,
+        mutate: Effect.fn("SilanBotService.stopBot.apply")(function* (owner, now) {
+          const currentRow = yield* readBotRow(owner, input.botId);
+          if (!currentRow) return yield* fail("notFound");
+          const { bot: current, consecutiveFailures } = currentRow;
+
+          const activeRows = yield* sql<{
+            readonly threadId: ThreadId;
+            readonly runId: RunId | null;
+          }>`
+              SELECT thread_id AS threadId, run_id AS runId
+              FROM silan_bot_threads
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND bot_id = ${input.botId}
+                AND status IN ('starting', 'running', 'needsYou')
+            `;
+          const interruptedThreadIds = activeRows.map(({ threadId }) => threadId);
+          runsToInterrupt = activeRows.flatMap(({ threadId, runId }) =>
+            runId === null ? [] : [{ threadId, runId }],
+          );
+
+          if (interruptedThreadIds.length > 0) {
+            yield* sql`
+                UPDATE silan_bot_threads
+                SET status = 'cancelled', updated_at = ${now}
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND bot_id = ${input.botId}
+                  AND status IN ('starting', 'running', 'needsYou')
+              `;
+          }
+
+          let bot = current;
+          if (input.hold) {
+            const hold: SilanBotHold = {
+              reason: "manual",
+              at: now,
+              ...(input.detail === undefined ? {} : { detail: input.detail }),
+            };
+            bot = {
+              ...current,
+              revision: nextRevision(current.revision),
+              lifecycle: "paused",
+              holds: [...current.holds.filter((item) => item.reason !== "manual"), hold].slice(-8),
+              updatedAt: now,
+            };
+            yield* writeBotRow(bot, consecutiveFailures);
+          }
+          return { bot, interruptedThreadIds };
+        }),
+      });
+
+      if (!committed.replayed) {
+        if (orchestrator) {
+          for (const target of runsToInterrupt) {
+            yield* orchestrator
+              .dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make(`silan-bot:stop:${target.threadId}:${target.runId}`),
+                threadId: target.threadId,
+                runId: target.runId,
+              })
+              .pipe(Effect.ignore);
+          }
+          // For threads whose runId was not cached yet, inspect projection runs.
+          for (const threadId of committed.result.interruptedThreadIds) {
+            if (runsToInterrupt.some((entry) => entry.threadId === threadId)) continue;
+            const projection = Option.getOrUndefined(
+              yield* orchestrator.getThreadRecords(threadId, ["runs"]).pipe(Effect.option),
+            );
+            const liveRun = projection?.runs.find((run) => isLiveWorkRun(run.status));
+            if (liveRun) {
+              yield* orchestrator
+                .dispatch({
+                  type: "run.interrupt",
+                  commandId: CommandId.make(`silan-bot:stop:${threadId}:${liveRun.id}`),
+                  threadId,
+                  runId: liveRun.id,
+                })
+                .pipe(Effect.ignore);
+            }
+          }
+        }
+        yield* notify({
+          type: "botsChanged",
+          environmentId: committed.result.receipt.environmentId,
+          ownerScope: committed.result.receipt.targetScope,
+          sequence: committed.sequence,
+          botIds: [input.botId],
+        });
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  const decideBotRequest = Effect.fn("SilanBotService.decideBotRequest")(
+    function* (authorize: Authorize, input: SilanDecideBotRequestInput, notify: PublishBotEvent) {
+      let runtimeAction:
+        | {
+            readonly threadId: ThreadId;
+            readonly requestId: RuntimeRequestId;
+            readonly kind: SilanBotDecision["kind"];
+            readonly approve: boolean;
+          }
+        | undefined;
+
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "decideBotRequest",
+        commandId: input.commandId,
+        fingerprint: [input.decisionId, input.decision, input.reason ?? null],
+        codec: decideRequestReceiptCodec,
+        revisionOf: () => SilanRevision.make(1),
+        mutate: Effect.fn("SilanBotService.decideBotRequest.apply")(function* (owner, now) {
+          const [existingRow] = yield* sql<{ readonly json: string }>`
+              SELECT decision_json AS json FROM silan_bot_decisions
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND decision_id = ${input.decisionId}
+            `;
+          if (!existingRow) return yield* fail("decisionNotFound");
+          const current = decodeDecision(existingRow.json);
+
+          if (input.decision === "undo") {
+            if (!current.canUndo || current.verdict === "undone") {
+              return yield* fail("cannotUndo");
+            }
+            const undone: SilanBotDecision = {
+              ...current,
+              verdict: "undone",
+              reason: input.reason ?? current.reason,
+              canUndo: false,
+              decidedAt: now,
+            };
+            yield* recordDecisionRow(undone);
+            return { decision: undone };
+          }
+
+          if (current.verdict !== "pendingUser") return yield* fail("invalidTransition");
+          const approve = input.decision === "approve";
+          const updated: SilanBotDecision = {
+            ...current,
+            verdict: approve ? "userApproved" : "userDenied",
+            reason: input.reason ?? current.reason,
+            decidedAt: now,
+          };
+          yield* recordDecisionRow(updated);
+          yield* sql`
+              UPDATE silan_bot_threads
+              SET status = CASE WHEN status = 'needsYou' THEN 'running' ELSE status END,
+                updated_at = ${now}
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND thread_id = ${current.threadId}
+            `;
+          if (current.runtimeRequestId !== null) {
+            runtimeAction = {
+              threadId: current.threadId,
+              requestId: current.runtimeRequestId,
+              kind: current.kind,
+              approve,
+            };
+          }
+          return { decision: updated };
+        }),
+      });
+
+      if (!committed.replayed) {
+        if (runtimeAction) {
+          yield* respondToRuntimeRequest(
+            runtimeAction.threadId,
+            runtimeAction.requestId,
+            runtimeAction.kind,
+            runtimeAction.approve,
+          );
+        }
+        const owner = yield* authorize;
+        yield* publishActivityForBot(owner, committed.result.decision.botId, notify, null);
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  const appendBotSkillNote = Effect.fn("SilanBotService.appendBotSkillNote")(
+    function* (
+      authorize: Authorize,
+      input: SilanAppendBotSkillNoteInput,
+      notifyNoteChange: (result: {
+        readonly environmentId: SilanOwner["environmentId"];
+        readonly ownerScope: SilanScopeId;
+        readonly sequence: number;
+        readonly change: SilanAppendBotSkillNoteResult["noteChange"];
+      }) => Effect.Effect<void>,
+    ) {
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "appendBotSkillNote",
+        commandId: input.commandId,
+        fingerprint: [
+          input.botId,
+          input.expectedNoteRevision,
+          input.markdown,
+          input.sourceThreadId ?? null,
+        ],
+        codec: appendSkillNoteReceiptCodec,
+        revisionOf: ({ noteChange }) => noteChange.revision,
+        mutate: Effect.fn("SilanBotService.appendBotSkillNote.apply")(function* (owner) {
+          const botRow = yield* readBotRow(owner, input.botId);
+          if (!botRow) return yield* fail("notFound");
+          const skillNoteId = botRow.bot.skillNoteId;
+          if (skillNoteId === null) return yield* fail("noteNotFound");
+          if (botRow.bot.lifecycle === "archived") return yield* fail("botNotActive");
+
+          const noteCmd = CommandId.make(`silan-bot:skill-append:${input.commandId}`);
+          const noteCommitted = yield* notes
+            .importMarkdown(
+              Effect.succeed(owner),
+              {
+                commandId: noteCmd,
+                objectId: skillNoteId,
+                expectedRevision: input.expectedNoteRevision,
+                markdown: input.markdown,
+              },
+              "silan",
+              {
+                botId: botRow.bot.id,
+                sourceThreadId: input.sourceThreadId,
+              },
+            )
+            .pipe(
+              Effect.mapError((error) =>
+                error._tag === "SilanRevisionConflictError"
+                  ? fail("revisionConflict")
+                  : fail("noteNotFound"),
+              ),
+            );
+          const noteChange = noteCommitted.result.changes[0];
+          if (!noteChange) return yield* fail("failed");
+          return {
+            noteChange,
+            createdBlockIds: [...(noteCommitted.result.createdBlockIds ?? [])],
+          };
+        }),
+      });
+      if (!committed.replayed) {
+        yield* notifyNoteChange({
+          environmentId: committed.result.receipt.environmentId,
+          ownerScope: committed.result.receipt.targetScope,
+          sequence: committed.sequence,
+          change: committed.result.noteChange,
+        });
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  const validateWorkBotScope = Effect.fn("SilanBotService.validateWorkBotScope")(function* (
+    owner: SilanOwner,
+    input: {
+      readonly botId?: SilanBotId | undefined;
+      readonly projectId?: ProjectId | undefined;
+      readonly categories: ReadonlyArray<"read" | "write">;
+    },
+  ) {
+    if (input.botId === undefined) return undefined;
+    const botRow = yield* readBotRow(owner, input.botId);
+    if (!botRow) return yield* fail("notFound");
+    const { bot } = botRow;
+    if (bot.lifecycle === "paused" || bot.holds.length > 0) return yield* fail("botPaused");
+    if (bot.lifecycle !== "active") return yield* fail("botNotActive");
+    const botsMap = yield* readBotsMap(owner);
+    if (!evaluateOrgChain(bot, botsMap).healthy) return yield* fail("invalidOrgChain");
+
+    if (input.projectId !== undefined) {
+      const membership = yield* readMembership(owner, input.projectId, bot.id);
+      if (!membership) return yield* fail("notProjectMember");
+      if (
+        (membership.role === "reviewer" || membership.access === "readOnly") &&
+        input.categories.includes("write")
+      ) {
+        return yield* fail("roleForbidden");
+      }
+      return { bot, membership };
+    }
+    return { bot, membership: undefined };
+  });
+
+  const prepareDelegatedWorkBot = Effect.fn("SilanBotService.prepareDelegatedWorkBot")(function* (
+    owner: SilanOwner,
+    input: {
+      readonly botId: SilanBotId;
+      readonly projectId?: ProjectId | undefined;
+      readonly driver: string;
+      readonly isGitRepository: boolean;
+      readonly delegationSettings: SilanDelegationSettings;
+    },
+  ) {
+    const botRow = yield* readBotRow(owner, input.botId);
+    if (!botRow) return yield* fail("notFound");
+    const { bot } = botRow;
+    const botsMap = yield* readBotsMap(owner);
+
+    let membership: SilanBotProjectMembership | undefined;
+    if (input.projectId !== undefined) {
+      membership = yield* readMembership(owner, input.projectId, bot.id);
+    } else {
+      // Sandbox-only Work without a repository runs with bounded workspace-write inside its temp dir.
+      membership = {
+        environmentId: owner.environmentId,
+        ownerScope: owner.ownerScope,
+        projectId: "silan-work-sandbox" as ProjectId,
+        botId: bot.id,
+        revision: SilanRevision.make(1),
+        role: "member",
+        access: "workspaceWrite",
+        whoCanAssign: "silanOnly",
+        maxHelpers: 0,
+        allowedActions: [],
+        grantedBy: "silan",
+        createdAt: bot.createdAt,
+        updatedAt: bot.updatedAt,
+      };
+    }
+
+    const verdict = evaluateBotLaunch({
+      bot,
+      botsById: botsMap,
+      membership,
+      caller: { kind: "silan" },
+      driver: input.driver,
+      isGitRepository: input.isGitRepository,
+      delegationSettings: input.delegationSettings,
+    });
+    if (!verdict.ok) return yield* verdict.error;
+
+    const [govRow] =
+      input.projectId === undefined
+        ? [undefined]
+        : yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+            SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND project_id = ${input.projectId}
+          `;
+
+    const [skillMd, rulesMd] = yield* Effect.all([
+      exportBoundedNote(owner, bot.skillNoteId),
+      exportBoundedNote(owner, govRow?.rulesNoteId),
+    ]);
+
+    return {
+      bot,
+      plan: verdict.plan,
+      guidanceHeader: formatBotGuidancePrompt({
+        bot,
+        roleInTask: verdict.plan.roleInTask,
+        skillNoteMarkdown: skillMd,
+        projectRulesMarkdown: rulesMd,
+      }),
+    };
+  });
+
+  const registerWorkThreadAssignment = Effect.fn("SilanBotService.registerWorkThreadAssignment")(
+    function* (
+      owner: SilanOwner,
+      input: {
+        readonly threadId: ThreadId;
+        readonly botId: SilanBotId;
+        readonly projectId: ProjectId;
+        readonly workId: SilanWorkId;
+        readonly conversationId: SilanWork["conversationId"];
+        readonly roleInTask: SilanBotThreadRole;
+        readonly effectiveAccess: SilanBotAccessLevel;
+        readonly headline: string;
+        readonly now: string;
+      },
+    ) {
+      const assignment: SilanBotThreadAssignment = {
+        threadId: input.threadId,
+        botId: input.botId,
+        projectId: input.projectId,
+        roleInTask: input.roleInTask,
+        parentThreadId: null,
+        delegationDepth: 0,
+        effectiveAccess: input.effectiveAccess,
+        workId: input.workId,
+        groupId: null,
+        conversationId: input.conversationId,
+        headline: input.headline.slice(0, 240),
+        createdAt: input.now,
+        updatedAt: input.now,
+      };
+      yield* sql`
+        INSERT INTO silan_bot_threads (
+          environment_id, owner_scope, thread_id, bot_id, project_id, role_in_task,
+          parent_thread_id, delegation_depth, effective_access, work_id, group_id,
+          conversation_id, status, provider_sequence, run_id, headline, assignment_json,
+          created_at, updated_at
+        ) VALUES (
+          ${owner.environmentId}, ${owner.ownerScope}, ${input.threadId}, ${input.botId},
+          ${input.projectId}, ${input.roleInTask}, NULL, 0, ${input.effectiveAccess},
+          ${input.workId}, NULL, ${input.conversationId}, 'starting', 0, NULL,
+          ${assignment.headline}, ${encodeAssignment(assignment)}, ${input.now}, ${input.now}
+        )
+        ON CONFLICT (environment_id, owner_scope, thread_id) DO UPDATE SET
+          status = 'starting',
+          headline = excluded.headline,
+          assignment_json = excluded.assignment_json,
+          updated_at = excluded.updated_at
+      `;
+      return assignment;
+    },
+  );
+
+  const updateWorkThreadStatus = Effect.fn("SilanBotService.updateWorkThreadStatus")(function* (
+    owner: SilanOwner,
+    threadId: ThreadId,
+    status: ThreadStatus,
+    runId: RunId | undefined,
+    providerSequence: number,
+    at: string,
+  ) {
+    yield* sql`
+      UPDATE silan_bot_threads
+      SET status = ${status},
+        provider_sequence = MAX(provider_sequence, ${providerSequence}),
+        run_id = COALESCE(${runId ?? null}, run_id),
+        updated_at = ${at}
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND thread_id = ${threadId}
+    `;
+  });
+
+  return {
+    getRoster,
+    mutateBot,
+    mutateCategory,
+    setProjectGovernance,
+    mutateGroup,
+    launchBotThread,
+    stopBot,
+    decideBotRequest,
+    appendBotSkillNote,
+    recover,
+    validateWorkBotScope,
+    prepareDelegatedWorkBot,
+    registerWorkThreadAssignment,
+    updateWorkThreadStatus,
+    evaluateAndRecordThreadRequest,
+    recordBotOutcome,
+    publishActivityForBot,
+    isLiveThreadStatus,
+    isSilanBotError,
+  };
+});
+
+export class SilanBotService extends Context.Service<
+  SilanBotService,
+  Effect.Success<typeof make>
+>()("t3/silan/execution/SilanBotService") {}
+
+export const layer = Layer.effect(SilanBotService, make);

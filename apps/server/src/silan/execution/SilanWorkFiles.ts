@@ -88,6 +88,91 @@ export const collectWorkFiles = Effect.fn("SilanDelegationService.collectWorkFil
     }),
 );
 
+export const collectChangedWorkFiles = Effect.fn("SilanWorkFiles.collectChangedWorkFiles")(
+  (root: string, candidatePaths: ReadonlyArray<string>, ignoredPrefixes?: ReadonlyArray<string>) =>
+    Effect.tryPromise({
+      try: async (signal) => {
+        const canonicalRoot = await NodeFSP.realpath(root);
+        if (canonicalRoot !== root) return { files: [], filesTruncated: true };
+        const uniquePaths = Array.from(
+          new Set(
+            candidatePaths
+              .map(canonicalWorkPath)
+              .filter((entry): entry is string => entry !== undefined)
+              .filter(
+                (entry) =>
+                  !(ignoredPrefixes ?? []).some(
+                    (prefix) => entry === prefix || entry.startsWith(prefix + "/"),
+                  ),
+              ),
+          ),
+        ).toSorted((a, b) => a.localeCompare(b));
+
+        const files: Array<SilanWorkResult["files"][number]> = [];
+        let hashBytes = 0;
+        let filesTruncated = uniquePaths.length > maxFiles;
+
+        for (const relativePath of uniquePaths.slice(0, maxFiles)) {
+          signal.throwIfAborted();
+          const fullPath = NodePath.join(root, relativePath);
+          let lstat: NodeFS.Stats;
+          try {
+            lstat = await NodeFSP.lstat(fullPath);
+          } catch {
+            // Deleted files are omitted from output file evidence.
+            continue;
+          }
+          if (!lstat.isFile()) {
+            if (lstat.isSymbolicLink()) filesTruncated = true;
+            continue;
+          }
+          if ((await NodeFSP.realpath(fullPath)) !== fullPath) {
+            filesTruncated = true;
+            continue;
+          }
+          const handle = await NodeFSP.open(
+            fullPath,
+            NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
+          );
+          try {
+            const stat = await handle.stat();
+            if (!stat.isFile() || stat.size > maxHashBytes - hashBytes) {
+              filesTruncated = true;
+              continue;
+            }
+            const hash = NodeCrypto.createHash("sha256");
+            let sizeBytes = 0;
+            if (stat.size > 0) {
+              for await (const chunk of handle.createReadStream({
+                autoClose: false,
+                end: stat.size - 1,
+                signal,
+              })) {
+                hash.update(chunk);
+                sizeBytes += chunk.length;
+              }
+            }
+            hashBytes += sizeBytes;
+            const after = await handle.stat();
+            if (
+              sizeBytes !== stat.size ||
+              after.size !== stat.size ||
+              after.mtimeMs !== stat.mtimeMs
+            ) {
+              filesTruncated = true;
+              continue;
+            }
+            files.push({ path: relativePath, sizeBytes, sha256: hash.digest("hex") });
+          } finally {
+            await handle.close();
+          }
+        }
+        return { files, filesTruncated };
+      },
+      catch: () => new SilanWorkError({ reason: "failed" }),
+    }),
+);
+
 export function canonicalWorkPath(path: string) {
   const parts = path.split("/");
   if (

@@ -40,8 +40,11 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
+import { ProjectService } from "../../project/ProjectService.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
+import { SilanBotService } from "./SilanBotService.ts";
 import { evaluateSelfApproval } from "./SilanDelegationScope.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
@@ -99,6 +102,8 @@ export function workParameters({
   title,
   goal,
   inputs,
+  botId,
+  projectId,
   acceptance,
   mcpOperation,
 }: SilanWork): SilanWorkParameters {
@@ -106,6 +111,8 @@ export function workParameters({
     title,
     goal,
     inputs,
+    ...(botId === undefined ? {} : { botId }),
+    ...(projectId === undefined ? {} : { projectId }),
     ...(acceptance === undefined ? {} : { acceptance }),
     ...(mcpOperation === undefined ? {} : { mcpOperation }),
   };
@@ -139,6 +146,9 @@ const make = Effect.gen(function* () {
   const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const registry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderAdapterRegistryV2));
+  const bots = Option.getOrUndefined(yield* Effect.serviceOption(SilanBotService));
+  const projects = Option.getOrUndefined(yield* Effect.serviceOption(ProjectService));
+  const gitVcs = Option.getOrUndefined(yield* Effect.serviceOption(GitVcsDriver));
   const issuedGrants = new WeakSet<SilanWorkGrant>();
   const issue = (grant: SilanWorkGrant) => {
     Object.freeze(grant.resource);
@@ -210,10 +220,156 @@ const make = Effect.gen(function* () {
     work: SilanWork,
     sourceRunId: SilanRunId,
   ) {
+    if (work.botId !== undefined && bots) {
+      yield* bots
+        .validateWorkBotScope(owner, {
+          botId: work.botId,
+          projectId: work.projectId,
+          categories: work.categories,
+        })
+        .pipe(
+          Effect.mapError((err) =>
+            err.reason === "botPaused" || err.reason === "botNotActive"
+              ? fail("denied")
+              : fail("outOfScope"),
+          ),
+        );
+    }
     const materials = !work.inputs.some(({ source }) => source.kind === "material")
       ? []
       : yield* runs.materials(sourceRunId, true).pipe(Effect.mapError(() => fail("invalidInputs")));
     const root = yield* sandboxBase(true);
+
+    if (work.resource.kind === "projectWorktree") {
+      if (!projects || !gitVcs) return yield* sandboxError();
+      const targetProjectId = work.resource.projectId;
+      const projectOption = yield* projects
+        .getById(targetProjectId)
+        .pipe(Effect.mapError(sandboxError));
+      const project = Option.getOrUndefined(projectOption);
+      if (!project) return yield* fail("invalidScope");
+
+      const suffix = (yield* random.uuidV4()).replaceAll("-", "").slice(0, 12);
+      const rawWorktreeDir = root.path.join(root.directory, `wt-${work.id}-${suffix}`);
+      const candidateBranch = `silan/work/${work.id.slice(0, 12)}-${suffix.slice(0, 6)}`;
+      const branchedAdd = yield* gitVcs
+        .execute({
+          operation: "silan.worktree.add",
+          cwd: project.workspaceRoot,
+          args: ["worktree", "add", "-b", candidateBranch, rawWorktreeDir, "HEAD"],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.mapError(sandboxError));
+      let branch: string | null = candidateBranch;
+      if (branchedAdd.exitCode !== 0) {
+        branch = null;
+        yield* gitVcs
+          .execute({
+            operation: "silan.worktree.addDetached",
+            cwd: project.workspaceRoot,
+            args: ["worktree", "add", "--detach", rawWorktreeDir, "HEAD"],
+          })
+          .pipe(Effect.mapError(sandboxError));
+      }
+
+      const cleanupWorktree = gitVcs
+        .execute({
+          operation: "silan.worktree.cleanup",
+          cwd: project.workspaceRoot,
+          args: ["worktree", "remove", "--force", rawWorktreeDir],
+          allowNonZeroExit: true,
+        })
+        .pipe(
+          Effect.ignore,
+          Effect.andThen(
+            fs
+              ? fs.remove(rawWorktreeDir, { recursive: true, force: true }).pipe(Effect.ignore)
+              : Effect.void,
+          ),
+        );
+
+      return yield* Effect.gen(function* () {
+        const directory = yield* root.fs
+          .realPath(rawWorktreeDir)
+          .pipe(Effect.mapError(sandboxError));
+        const rootIdentity = Option.getOrUndefined(
+          identity(yield* root.fs.lstat(directory).pipe(Effect.mapError(sandboxError))),
+        );
+        if (!rootIdentity) return yield* sandboxError();
+        const baseCommit = (yield* gitVcs
+          .execute({
+            operation: "silan.worktree.head",
+            cwd: directory,
+            args: ["rev-parse", "HEAD"],
+          })
+          .pipe(Effect.mapError(sandboxError))).stdout.trim();
+        if (!baseCommit) return yield* sandboxError();
+
+        if (work.inputs.length > 0) {
+          const excludePath = (yield* gitVcs
+            .execute({
+              operation: "silan.worktree.exclude",
+              cwd: directory,
+              args: ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
+            })
+            .pipe(Effect.mapError(sandboxError))).stdout.trim();
+          if (excludePath) {
+            yield* root.fs.makeDirectory(root.path.dirname(excludePath), { recursive: true });
+            const existingExclude = yield* root.fs
+              .readFileString(excludePath)
+              .pipe(Effect.orElseSucceed(() => ""));
+            if (!existingExclude.includes(".t3-silan-inputs/")) {
+              yield* root.fs.writeFileString(
+                excludePath,
+                `${existingExclude.endsWith("\n") || existingExclude.length === 0 ? existingExclude : `${existingExclude}\n`}.t3-silan-inputs/\n`,
+              );
+            }
+          }
+          for (const input of work.inputs) {
+            const { source } = input;
+            const snapshot =
+              source.kind === "note"
+                ? yield* exportPinnedNote(owner, source)
+                : lookupInput(materials, source.materialId);
+            if (
+              !snapshot ||
+              input.digest !== snapshot.digest ||
+              ("revision" in snapshot && source.revision !== snapshot.revision)
+            )
+              return yield* fail("invalidInputs");
+            const destFile = root.path.join(directory, input.file);
+            yield* root.fs.makeDirectory(root.path.dirname(destFile), {
+              recursive: true,
+              mode: 0o700,
+            });
+            yield* root.fs.writeFileString(destFile, snapshot.text, {
+              flag: "wx",
+              mode: 0o400,
+            });
+          }
+        }
+        const approvedHash = yield* hashParameters(workParameters(work));
+        if (Date.parse(work.expiresAt) <= DateTime.toEpochMillis(yield* DateTime.now)) {
+          return yield* fail("expired");
+        }
+        return {
+          directory,
+          rootIdentity,
+          approvedHash,
+          resource: {
+            kind: "projectWorktree" as const,
+            projectId: targetProjectId,
+            directory,
+            branch,
+            baseCommit,
+          },
+        };
+      }).pipe(
+        Effect.catchTags({ PlatformError: () => Effect.fail(sandboxError()) }),
+        Effect.onError(() => cleanupWorktree),
+      );
+    }
+
     const directory = yield* root.fs
       .makeTempDirectory({
         directory: root.directory,
@@ -250,7 +406,12 @@ const make = Effect.gen(function* () {
       if (Date.parse(work.expiresAt) <= DateTime.toEpochMillis(yield* DateTime.now)) {
         return yield* fail("expired");
       }
-      return { directory, rootIdentity, approvedHash };
+      return {
+        directory,
+        rootIdentity,
+        approvedHash,
+        resource: { kind: "sandboxDirectory" as const, directory },
+      };
     }).pipe(
       Effect.catchTags({ PlatformError: () => Effect.fail(sandboxError()) }),
       Effect.onError(() =>
@@ -318,6 +479,8 @@ const make = Effect.gen(function* () {
       (decoded.budget !== 1 ||
         decoded.categories.length !== 1 ||
         decoded.categories[0] !== "write" ||
+        decoded.botId ||
+        decoded.projectId ||
         decoded.acceptance ||
         decoded.materialIds?.length ||
         decoded.includePinnedNote ||
@@ -347,6 +510,34 @@ const make = Effect.gen(function* () {
         if (proposal.matterId && !(yield* matters.isActive(owner, proposal.matterId))) {
           return yield* fail("invalidScope");
         }
+        let targetWorkspaceRoot: string | undefined;
+        if (proposal.projectId !== undefined) {
+          if (!projects) return yield* sandboxError();
+          const projectOption = yield* projects
+            .getById(proposal.projectId)
+            .pipe(Effect.mapError(() => fail("invalidScope")));
+          const project = Option.getOrUndefined(projectOption);
+          if (!project) return yield* fail("invalidScope");
+          targetWorkspaceRoot = project.workspaceRoot;
+        }
+        if (proposal.botId !== undefined) {
+          if (!bots) return yield* fail("invalidScope");
+          yield* bots
+            .validateWorkBotScope(owner, {
+              botId: proposal.botId,
+              projectId: proposal.projectId,
+              categories: proposal.categories,
+            })
+            .pipe(
+              Effect.mapError((err) =>
+                err.reason === "notFound" || err.reason === "projectNotFound"
+                  ? fail("invalidScope")
+                  : err.reason === "botPaused" || err.reason === "botNotActive"
+                    ? fail("denied")
+                    : fail("outOfScope"),
+              ),
+            );
+        }
         const [count] = yield* sql<{ readonly active: number }>`
           SELECT COUNT(*) AS active FROM silan_work
           WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
@@ -363,6 +554,7 @@ const make = Effect.gen(function* () {
           sourceRun.conversationId !== source.conversationId
         )
           return yield* fail("denied");
+        const inputPrefix = proposal.projectId !== undefined ? ".t3-silan-inputs/inputs" : "inputs";
         const materialIds = proposal.materialIds ?? [];
         const materials =
           materialIds.length === 0
@@ -382,7 +574,7 @@ const make = Effect.gen(function* () {
             },
             name: material.name,
             digest: material.digest,
-            file: `inputs/${inputs.length + 1}.txt`,
+            file: `${inputPrefix}/${inputs.length + 1}.txt`,
           });
         }
         if (proposal.includePinnedNote) {
@@ -401,7 +593,7 @@ const make = Effect.gen(function* () {
             source: reference,
             name: note.name,
             digest: note.digest,
-            file: `inputs/${inputs.length + 1}.md`,
+            file: `${inputPrefix}/${inputs.length + 1}.md`,
           });
         }
         const settings = yield* delegationSettings();
@@ -430,6 +622,8 @@ const make = Effect.gen(function* () {
           id,
           conversationId: conversation.id,
           ...(proposal.matterId === undefined ? {} : { matterId: proposal.matterId }),
+          ...(proposal.botId === undefined ? {} : { botId: proposal.botId }),
+          ...(proposal.projectId === undefined ? {} : { projectId: proposal.projectId }),
           title: proposal.title,
           goal: proposal.goal,
           categories: proposal.categories,
@@ -439,13 +633,25 @@ const make = Effect.gen(function* () {
           ...(proposal.acceptance === undefined ? {} : { acceptance: proposal.acceptance }),
           executor: { kind: proposal.mcpOperation ? "silanMcp" : "t3Provider" },
           ...(proposal.mcpOperation ? { mcpOperation: proposal.mcpOperation } : {}),
-          resource: { kind: "sandboxDirectory", directory: sandboxLocation },
+          resource:
+            proposal.projectId !== undefined
+              ? {
+                  kind: "projectWorktree",
+                  projectId: proposal.projectId,
+                  directory: targetWorkspaceRoot ?? sandboxLocation,
+                  branch: null,
+                  baseCommit: "HEAD",
+                }
+              : { kind: "sandboxDirectory", directory: sandboxLocation },
           expiresAt: DateTime.formatIso(DateTime.makeUnsafe(expiresAt)),
           status: "proposed",
           revision: SilanRevision.make(1),
         };
         const enabled = yield* enabledExecutors();
         const active = yield* activeDelegations(owner);
+        const approvalCheckDirectory =
+          targetWorkspaceRoot ??
+          (config && path ? path.join(config.baseDir, "silan", "work") : undefined);
         const { pendingReasons, matchedAskRule } = evaluateSelfApproval({
           settings,
           askUser: proposal.askUser,
@@ -455,7 +661,7 @@ const make = Effect.gen(function* () {
           expiresInMinutes,
           enabledExecutors: enabled,
           activeDelegations: active,
-          ...(config && path ? { directory: path.join(config.baseDir, "silan", "work") } : {}),
+          ...(approvalCheckDirectory === undefined ? {} : { directory: approvalCheckDirectory }),
           ...(mcpTarget === undefined ? {} : { mcp: mcpTarget }),
         });
         const parameterHash = yield* hashParameters(workParameters(work));
@@ -491,7 +697,7 @@ const make = Effect.gen(function* () {
         const approved: SilanWork = {
           ...work,
           status: "approved",
-          resource: { ...work.resource, directory: provisioned.directory },
+          resource: provisioned.resource,
           approval: {
             by: "silan",
             decision: "selfApproved",
@@ -565,7 +771,7 @@ const make = Effect.gen(function* () {
             next = {
               ...next,
               status: "approved",
-              resource: { ...work.resource, directory: provision.directory },
+              resource: provision.resource,
               approval: {
                 by: "user",
                 at: now,
@@ -856,7 +1062,13 @@ const make = Effect.gen(function* () {
     if ((yield* hashParameters(workParameters(work))) !== approvedHash)
       return yield* fail("parametersChanged");
     const canonical = yield* canonicalDirectory(directory, work.resource.directory);
-    if (path?.dirname(canonical.directory) !== work.resource.directory) return yield* scopeError();
+    if (
+      work.resource.kind === "projectWorktree"
+        ? canonical.directory !== work.resource.directory
+        : path?.dirname(canonical.directory) !== work.resource.directory
+    ) {
+      return yield* scopeError();
+    }
     return canonical.directory;
   });
 

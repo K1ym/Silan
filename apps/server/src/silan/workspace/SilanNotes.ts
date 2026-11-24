@@ -1,4 +1,4 @@
-import { type SilanRevision, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import { SilanBotId, type SilanRevision, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import {
   SilanCreateNoteBlockInput,
   SilanCreateNotePageInput,
@@ -74,7 +74,13 @@ type BlockRow = {
   readonly json: string | null;
   readonly createdActor: SilanNoteActor;
   readonly updatedActor: SilanNoteActor;
+  readonly botAuthorId: string | null;
 };
+
+export interface SilanNoteBotAuthor {
+  readonly botId: SilanBotId;
+  readonly sourceThreadId?: string | undefined;
+}
 type Change = SilanMutateNotesResult["changes"][number];
 
 const json = Schema.fromJsonString(Schema.Unknown);
@@ -123,7 +129,7 @@ function pageState(page: NotePage) {
 }
 
 function blocksFromRow(owner: SilanStore.SilanOwner, row: BlockRow): SilanNoteBlock {
-  const { id, revision, json, createdActor, updatedActor } = row;
+  const { id, revision, json, createdActor, updatedActor, botAuthorId } = row;
   return json === null
     ? { id, revision, data: null }
     : {
@@ -132,6 +138,7 @@ function blocksFromRow(owner: SilanStore.SilanOwner, row: BlockRow): SilanNoteBl
         data: decodeJson(json) as SilanNoteBlockData,
         createdBy: { principalId: owner.principalId, actor: createdActor },
         updatedBy: { principalId: owner.principalId, actor: updatedActor },
+        ...(botAuthorId === null ? {} : { botAuthorId: SilanBotId.make(botAuthorId) }),
       };
 }
 
@@ -150,6 +157,7 @@ type NoteWrite<Input> = (
   authorize: Authorize,
   input: Input,
   actor: SilanNoteActor,
+  botAuthor?: SilanNoteBotAuthor,
 ) => Effect.Effect<SilanStore.Committed<SilanMutateNotesResult>, SilanNoteMutationError>;
 
 export class SilanNotes extends Context.Service<
@@ -406,12 +414,19 @@ const make = Effect.gen(function* () {
     }
     const page = yield* readPage(owner, objectId);
     const rows = yield* sql<BlockRow>`
-      SELECT block_id AS id, revision, block_json AS json, created_actor AS createdActor,
-        updated_actor AS updatedActor
-      FROM silan_note_blocks WHERE ${target(owner, objectId)}
-        AND (revision, block_id) > (${cursor?.after.revision ?? since ?? 0}, ${cursor?.after.id ?? "\uffff"})
-        ${since === null ? sql`AND block_json IS NOT NULL` : sql``}
-      ORDER BY revision, block_id LIMIT ${limit + 1}
+      SELECT b.block_id AS id, b.revision, b.block_json AS json, b.created_actor AS createdActor,
+        b.updated_actor AS updatedActor, a.bot_id AS botAuthorId
+      FROM silan_note_blocks b
+      LEFT JOIN silan_note_block_authors a
+        ON a.environment_id = b.environment_id
+        AND a.owner_scope = b.owner_scope
+        AND a.object_id = b.object_id
+        AND a.block_id = b.block_id
+      WHERE b.environment_id = ${owner.environmentId} AND b.owner_scope = ${owner.ownerScope}
+        AND b.object_id = ${objectId}
+        AND (b.revision, b.block_id) > (${cursor?.after.revision ?? since ?? 0}, ${cursor?.after.id ?? "\uffff"})
+        ${since === null ? sql`AND b.block_json IS NOT NULL` : sql``}
+      ORDER BY b.revision, b.block_id LIMIT ${limit + 1}
     `.pipe(Effect.orDie);
     const blocks = rows.slice(0, limit).map((row) => blocksFromRow(owner, row));
     const last = blocks.at(-1);
@@ -508,6 +523,8 @@ const make = Effect.gen(function* () {
     actor: SilanNoteActor,
     page: NotePage,
     removedBlockIds: ReadonlyArray<string>,
+    now: string,
+    botAuthor?: SilanNoteBotAuthor,
   ) {
     const blocks = Object.values(page.block_tree.by_id);
     if (Arr.isArrayNonEmpty(blocks)) {
@@ -546,6 +563,26 @@ const make = Effect.gen(function* () {
         LIMIT 1
       `;
       if (invalid) return yield* new SilanNoteError({ objectId: id, reason: "invalidChange" });
+
+      if (botAuthor !== undefined) {
+        yield* sql`
+          INSERT INTO silan_note_block_authors ${sql.insert(
+            Arr.map(blocks, (block) => ({
+              environment_id: owner.environmentId,
+              owner_scope: owner.ownerScope,
+              object_id: id,
+              block_id: block.id,
+              bot_id: botAuthor.botId,
+              revision,
+              source_thread_id: botAuthor.sourceThreadId ?? null,
+              updated_at: now,
+            })),
+          )}
+          ON CONFLICT (environment_id, owner_scope, object_id, block_id) DO UPDATE
+          SET bot_id = excluded.bot_id, revision = excluded.revision,
+            source_thread_id = excluded.source_thread_id, updated_at = excluded.updated_at
+        `;
+      }
     }
     if (removedBlockIds.length) {
       const removed = yield* sql`
@@ -563,6 +600,21 @@ const make = Effect.gen(function* () {
         return yield* new SilanNoteError({ objectId: id, reason: "invalidChange" });
       }
     }
+    if (actor === "client") {
+      const clearedIds = [...blocks.map((block) => block.id), ...removedBlockIds];
+      if (clearedIds.length > 0) {
+        yield* sql`
+          DELETE FROM silan_note_block_authors
+          WHERE ${target(owner, id)} AND block_id IN ${sql.in(clearedIds)}
+        `;
+      }
+    } else if (botAuthor === undefined && blocks.length > 0) {
+      // Silan herself rewrote these blocks, replacing any prior Bot attribution.
+      yield* sql`
+        DELETE FROM silan_note_block_authors
+        WHERE ${target(owner, id)} AND block_id IN ${sql.in(blocks.map((block) => block.id))}
+      `;
+    }
   });
 
   const mutateObject = Effect.fn("SilanNotes.mutateObject")(function* (
@@ -570,6 +622,7 @@ const make = Effect.gen(function* () {
     change: SilanNoteMutation,
     actor: SilanNoteActor,
     now: string,
+    botAuthor?: SilanNoteBotAuthor,
   ): Effect.fn.Return<Change, SilanNoteMutationError | SqlError.SqlError> {
     const { objectId: id, action } = change;
     const invalid = new SilanNoteError({ objectId: id, reason: "invalidChange" });
@@ -679,7 +732,16 @@ const make = Effect.gen(function* () {
       VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${encodeJson(header)})
       ON CONFLICT (environment_id, owner_scope, object_id) DO UPDATE SET page_json = excluded.page_json
     `;
-    yield* writeBlocks(owner, id, revision, actor, version.snapshot, removedBlockIds);
+    yield* writeBlocks(
+      owner,
+      id,
+      revision,
+      actor,
+      version.snapshot,
+      removedBlockIds,
+      now,
+      botAuthor,
+    );
     // These versions contain changed blocks only. The history entry records deletions alongside them.
     yield* writeHistory(owner, id, version, {
       revision,
@@ -756,6 +818,7 @@ const make = Effect.gen(function* () {
     authorize: Authorize,
     input: SilanCreateNoteBlockInput | SilanImportNoteMarkdownInput,
     actor: SilanNoteActor,
+    botAuthor?: SilanNoteBotAuthor,
   ) {
     const decoded = "markdown" in input ? decodeImport(input) : decodeCreateBlock(input);
     const invalid = new SilanNoteError({ objectId: input.objectId, reason: "invalidChange" });
@@ -769,7 +832,13 @@ const make = Effect.gen(function* () {
       {
         commandId,
         objectId,
-        fingerprint: ["append", objectId, expectedRevision, stableStringify(payload)],
+        fingerprint: [
+          "append",
+          objectId,
+          expectedRevision,
+          stableStringify(payload),
+          botAuthor?.botId ?? null,
+        ],
       },
       actor,
       (owner, now) =>
@@ -856,6 +925,7 @@ const make = Effect.gen(function* () {
             },
             actor,
             now,
+            botAuthor,
           );
           return {
             changes: [change],
@@ -867,12 +937,20 @@ const make = Effect.gen(function* () {
   });
 
   const createBlock = Effect.fn("SilanNotes.createBlock")(
-    (authorize: Authorize, input: SilanCreateNoteBlockInput, actor: SilanNoteActor) =>
-      append(authorize, input, actor),
+    (
+      authorize: Authorize,
+      input: SilanCreateNoteBlockInput,
+      actor: SilanNoteActor,
+      botAuthor?: SilanNoteBotAuthor,
+    ) => append(authorize, input, actor, botAuthor),
   );
   const importMarkdown = Effect.fn("SilanNotes.importMarkdown")(
-    (authorize: Authorize, input: SilanImportNoteMarkdownInput, actor: SilanNoteActor) =>
-      append(authorize, input, actor),
+    (
+      authorize: Authorize,
+      input: SilanImportNoteMarkdownInput,
+      actor: SilanNoteActor,
+      botAuthor?: SilanNoteBotAuthor,
+    ) => append(authorize, input, actor, botAuthor),
   );
 
   return SilanNotes.of({

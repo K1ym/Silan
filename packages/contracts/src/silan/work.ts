@@ -7,6 +7,7 @@ import {
   CheckpointRef,
   EnvironmentId,
   IsoDateTime,
+  ProjectId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -16,6 +17,7 @@ import { ProviderInstanceId } from "../providerInstance.ts";
 import { OrchestrationV2ProviderTurnTokenUsage } from "../orchestrationV2.ts";
 import { TurnTokenUsage } from "../providerRuntime.ts";
 import {
+  SilanBotId,
   SilanConversationId,
   SilanConversationTitle,
   SilanExperienceRef,
@@ -132,6 +134,8 @@ const proposalFields = {
   goal,
   categories,
   budget,
+  botId: Schema.optionalKey(SilanBotId),
+  projectId: Schema.optionalKey(ProjectId),
   actions: Schema.optionalKey(SilanWorkActions),
   acceptance: Schema.optionalKey(acceptance),
   mcpOperation: Schema.optionalKey(SilanMcpOperation),
@@ -188,15 +192,29 @@ export const SilanWorkParameters = Schema.Struct({
   title: SilanConversationTitle,
   goal,
   inputs: Schema.Array(input).check(Schema.isMaxLength(SILAN_WORK_MAX_INPUTS)),
+  botId: proposalFields.botId,
+  projectId: proposalFields.projectId,
   acceptance: proposalFields.acceptance,
   mcpOperation: proposalFields.mcpOperation,
 });
 export type SilanWorkParameters = typeof SilanWorkParameters.Type;
 
-const resource = Schema.Struct({
-  kind: Schema.Literal("sandboxDirectory"),
-  directory: Schema.NonEmptyString,
-});
+export const SilanWorkResource = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("sandboxDirectory"),
+    directory: Schema.NonEmptyString,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("projectWorktree"),
+    projectId: ProjectId,
+    directory: Schema.NonEmptyString,
+    branch: Schema.NullOr(TrimmedNonEmptyString),
+    baseCommit: TrimmedNonEmptyString,
+  }),
+]);
+export type SilanWorkResource = typeof SilanWorkResource.Type;
+
+const resource = SilanWorkResource;
 
 const workStatus = Schema.Literals([
   "starting",

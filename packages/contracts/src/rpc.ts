@@ -1,5 +1,26 @@
 import { SilanConfigureMcpInput, SilanConfigureMcpResult, SilanMcpError } from "./silan/mcp.ts";
 import {
+  SilanAppendBotSkillNoteInput,
+  SilanAppendBotSkillNoteResult,
+  SilanBotRpcError,
+  SilanDecideBotRequestInput,
+  SilanDecideBotRequestResult,
+  SilanGetBotRosterInput,
+  SilanGetBotRosterResult,
+  SilanLaunchBotThreadInput,
+  SilanLaunchBotThreadResult,
+  SilanMutateBotCategoryInput,
+  SilanMutateBotCategoryResult,
+  SilanMutateBotGroupInput,
+  SilanMutateBotGroupResult,
+  SilanMutateBotInput,
+  SilanMutateBotResult,
+  SilanSetProjectGovernanceInput,
+  SilanSetProjectGovernanceResult,
+  SilanStopBotInput,
+  SilanStopBotResult,
+} from "./silan/bots.ts";
+import {
   SilanCancelWorkInput,
   SilanWorkAttemptInput,
   SilanDecideWorkInput,
@@ -2513,6 +2534,60 @@ const WsSilanSubscribeRunsRpc = Rpc.make(WS_METHODS.silanSubscribeRuns, {
   stream: true,
 });
 
+const WsSilanGetBotRosterRpc = Rpc.make(WS_METHODS.silanGetBotRoster, {
+  payload: SilanGetBotRosterInput,
+  success: SilanGetBotRosterResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanMutateBotRpc = Rpc.make(WS_METHODS.silanMutateBot, {
+  payload: SilanMutateBotInput,
+  success: SilanMutateBotResult,
+  error: SilanBotRpcError,
+});
+
+const WsSilanMutateBotCategoryRpc = Rpc.make(WS_METHODS.silanMutateBotCategory, {
+  payload: SilanMutateBotCategoryInput,
+  success: SilanMutateBotCategoryResult,
+  error: SilanBotRpcError,
+});
+
+const WsSilanSetProjectGovernanceRpc = Rpc.make(WS_METHODS.silanSetProjectGovernance, {
+  payload: SilanSetProjectGovernanceInput,
+  success: SilanSetProjectGovernanceResult,
+  error: SilanBotRpcError,
+});
+
+const WsSilanMutateBotGroupRpc = Rpc.make(WS_METHODS.silanMutateBotGroup, {
+  payload: SilanMutateBotGroupInput,
+  success: SilanMutateBotGroupResult,
+  error: SilanBotRpcError,
+});
+
+const WsSilanLaunchBotThreadRpc = Rpc.make(WS_METHODS.silanLaunchBotThread, {
+  payload: SilanLaunchBotThreadInput,
+  success: SilanLaunchBotThreadResult,
+  error: SilanBotRpcError,
+});
+
+const WsSilanStopBotRpc = Rpc.make(WS_METHODS.silanStopBot, {
+  payload: SilanStopBotInput,
+  success: SilanStopBotResult,
+  error: SilanBotRpcError,
+});
+
+const WsSilanDecideBotRequestRpc = Rpc.make(WS_METHODS.silanDecideBotRequest, {
+  payload: SilanDecideBotRequestInput,
+  success: SilanDecideBotRequestResult,
+  error: SilanBotRpcError,
+});
+
+const WsSilanAppendBotSkillNoteRpc = Rpc.make(WS_METHODS.silanAppendBotSkillNote, {
+  payload: SilanAppendBotSkillNoteInput,
+  success: SilanAppendBotSkillNoteResult,
+  error: SilanBotRpcError,
+});
+
 export const WsSilanNotesRpcGroup = RpcGroup.make(
   WsSilanListNotesRpc,
   WsSilanGetNoteRpc,
@@ -2542,6 +2617,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanMutateMemoryRpc,
   WsSilanListUnderstandingRpc,
   WsSilanMutateUnderstandingRpc,
+  WsSilanGetBotRosterRpc,
+  WsSilanMutateBotRpc,
+  WsSilanMutateBotCategoryRpc,
+  WsSilanSetProjectGovernanceRpc,
+  WsSilanMutateBotGroupRpc,
+  WsSilanLaunchBotThreadRpc,
+  WsSilanStopBotRpc,
+  WsSilanDecideBotRequestRpc,
+  WsSilanAppendBotSkillNoteRpc,
   WsSilanGetConversationRpc,
   WsSilanListConversationsRpc,
   WsSilanListMessagesRpc,

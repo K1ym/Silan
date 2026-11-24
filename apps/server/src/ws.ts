@@ -2021,6 +2021,19 @@ export const layerWsRpc = (
         [WS_METHODS.silanCancelWork]: (input) => silan.cancelWork(currentSession, input),
         [WS_METHODS.silanAcceptWork]: (input) => silan.acceptWork(currentSession, input),
         [WS_METHODS.silanRejectWork]: (input) => silan.rejectWork(currentSession, input),
+        [WS_METHODS.silanGetBotRoster]: (input) => silan.getBotRoster(currentSession, input),
+        [WS_METHODS.silanMutateBot]: (input) => silan.mutateBot(currentSession, input),
+        [WS_METHODS.silanMutateBotCategory]: (input) =>
+          silan.mutateBotCategory(currentSession, input),
+        [WS_METHODS.silanSetProjectGovernance]: (input) =>
+          silan.setProjectGovernance(currentSession, input),
+        [WS_METHODS.silanMutateBotGroup]: (input) => silan.mutateBotGroup(currentSession, input),
+        [WS_METHODS.silanLaunchBotThread]: (input) => silan.launchBotThread(currentSession, input),
+        [WS_METHODS.silanStopBot]: (input) => silan.stopBot(currentSession, input),
+        [WS_METHODS.silanDecideBotRequest]: (input) =>
+          silan.decideBotRequest(currentSession, input),
+        [WS_METHODS.silanAppendBotSkillNote]: (input) =>
+          silan.appendBotSkillNote(currentSession, input),
         [WS_METHODS.silanListMatters]: (input) => silan.listMatters(currentSession, input),
         [WS_METHODS.silanMutateMatter]: (input) => silan.mutateMatter(currentSession, input),
         ...silanNotesRpcHandlers(silan, currentSession),

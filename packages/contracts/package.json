@@ -15,6 +15,10 @@
       "types": "./src/silan/delegation.ts",
       "import": "./src/silan/delegation.ts"
     },
+    "./silan/bots": {
+      "types": "./src/silan/bots.ts",
+      "import": "./src/silan/bots.ts"
+    },
     "./silan/domain": {
       "types": "./src/silan/domain.ts",
       "import": "./src/silan/domain.ts"

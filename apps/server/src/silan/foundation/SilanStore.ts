@@ -299,6 +299,28 @@ export class SilanStore extends Context.Service<
     >;
     readonly readSnapshot: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     readonly commitWork: CommitWork;
+    readonly commitBotCommand: <
+      A extends Pick<SilanCreateConversationResult, "receipt">,
+      E,
+      P = undefined,
+      PE = never,
+    >(options: {
+      readonly authorize: Effect.Effect<SilanOwner, SilanAccessDeniedError>;
+      readonly operation: SilanOperation;
+      readonly commandId: CommandId;
+      readonly fingerprint: ReadonlyArray<unknown>;
+      readonly codec: Schema.Codec<A, string>;
+      readonly revisionOf: (result: Omit<A, "receipt">) => SilanRevision;
+      readonly prepare?: Effect.Effect<P, PE>;
+      readonly mutate: (
+        owner: SilanOwner,
+        now: string,
+        prepared: Effect.Effect<P | undefined, PE>,
+      ) => Effect.Effect<Omit<A, "receipt"> & { readonly unchanged?: true }, E>;
+    }) => Effect.Effect<
+      Committed<A>,
+      E | PE | SilanAccessDeniedError | SilanCommandConflictError | SqlError.SqlError
+    >;
     readonly commitNotes: (
       authorize: Effect.Effect<SilanOwner, SilanAccessDeniedError>,
       command: {
@@ -971,6 +993,23 @@ const make = Effect.gen(function* () {
     },
     Effect.catchTags({ SqlError: () => Effect.fail(new SilanWorkError({ reason: "failed" })) }),
   );
+
+  const commitBotCommand: SilanStore["Service"]["commitBotCommand"] = Effect.fn(
+    "SilanStore.commitBotCommand",
+  )(function* (options) {
+    const owner = yield* options.authorize;
+    return yield* withReceipt(
+      owner,
+      options.authorize,
+      options.operation,
+      options.commandId,
+      options.fingerprint,
+      options.codec,
+      options.revisionOf,
+      options.prepare,
+      (now, _sequence, prepared) => options.mutate(owner, now, prepared),
+    );
+  });
 
   const commitNotes = Effect.fn("SilanStore.commitNotes")(
     function* (
@@ -1851,6 +1890,7 @@ const make = Effect.gen(function* () {
     commitMemory,
     readSnapshot,
     commitWork,
+    commitBotCommand,
     commitNotes,
     commitMatter,
     commitUnderstanding,

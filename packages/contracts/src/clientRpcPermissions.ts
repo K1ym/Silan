@@ -31,6 +31,15 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanCancelWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanAcceptWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanRejectWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanGetBotRoster]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanMutateBot]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanMutateBotCategory]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanSetProjectGovernance]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanMutateBotGroup]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanLaunchBotThread]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanStopBot]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanDecideBotRequest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanAppendBotSkillNote]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanListMatters]: AuthOrchestrationReadScope,
   [WS_METHODS.silanMutateMatter]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanMutateNotes]: AuthOrchestrationOperateScope,
@@ -142,6 +151,15 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanMutateMemory ||
     method === WS_METHODS.silanListUnderstanding ||
     method === WS_METHODS.silanMutateUnderstanding ||
+    method === WS_METHODS.silanGetBotRoster ||
+    method === WS_METHODS.silanMutateBot ||
+    method === WS_METHODS.silanMutateBotCategory ||
+    method === WS_METHODS.silanSetProjectGovernance ||
+    method === WS_METHODS.silanMutateBotGroup ||
+    method === WS_METHODS.silanLaunchBotThread ||
+    method === WS_METHODS.silanStopBot ||
+    method === WS_METHODS.silanDecideBotRequest ||
+    method === WS_METHODS.silanAppendBotSkillNote ||
     method === WS_METHODS.silanSubscribeRuns
   ) {
     return SILAN_OWNER_CLIENT_SCOPES;

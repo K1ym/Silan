@@ -26,6 +26,15 @@ it.each([
   WS_METHODS.silanMutateMemory,
   WS_METHODS.silanMutateNotes,
   WS_METHODS.silanMutateUnderstanding,
+  WS_METHODS.silanGetBotRoster,
+  WS_METHODS.silanMutateBot,
+  WS_METHODS.silanMutateBotCategory,
+  WS_METHODS.silanSetProjectGovernance,
+  WS_METHODS.silanMutateBotGroup,
+  WS_METHODS.silanLaunchBotThread,
+  WS_METHODS.silanStopBot,
+  WS_METHODS.silanDecideBotRequest,
+  WS_METHODS.silanAppendBotSkillNote,
   WS_METHODS.silanSubscribeRuns,
 ])("guards Silan RPC %s with owner client scopes", (method) => {
   expect(clientRpcRequiredScopes(method, undefined)).toEqual(SILAN_OWNER_CLIENT_SCOPES);

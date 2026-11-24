@@ -1,4 +1,5 @@
 import { SilanInferenceCategory, SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
+import { SilanWorkId } from "./delegation.ts";
 import * as Schema from "effect/Schema";
 
 import {
@@ -6,6 +7,9 @@ import {
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
 
@@ -266,3 +270,75 @@ export const SilanMatter = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type SilanMatter = typeof SilanMatter.Type;
+
+export const SilanBotId = SilanId.pipe(Schema.brand("SilanBotId"));
+export type SilanBotId = typeof SilanBotId.Type;
+export const SilanBotCategoryId = SilanId.pipe(Schema.brand("SilanBotCategoryId"));
+export type SilanBotCategoryId = typeof SilanBotCategoryId.Type;
+export const SilanBotGroupId = SilanId.pipe(Schema.brand("SilanBotGroupId"));
+export type SilanBotGroupId = typeof SilanBotGroupId.Type;
+export const SilanBotDecisionId = SilanId.pipe(Schema.brand("SilanBotDecisionId"));
+export type SilanBotDecisionId = typeof SilanBotDecisionId.Type;
+
+export const SilanBotActivityState = Schema.Literals([
+  "idle",
+  "thinking",
+  "working",
+  "needsYou",
+  "failed",
+]);
+export type SilanBotActivityState = typeof SilanBotActivityState.Type;
+
+export const SilanBotDecisionKind = Schema.Literals([
+  "command",
+  "fileChange",
+  "clarification",
+  "boundary",
+  "delegation",
+]);
+export type SilanBotDecisionKind = typeof SilanBotDecisionKind.Type;
+
+export const SilanBotDecisionVerdict = Schema.Literals([
+  "pendingUser",
+  "silanApproved",
+  "silanDenied",
+  "userApproved",
+  "userDenied",
+  "undone",
+]);
+export type SilanBotDecisionVerdict = typeof SilanBotDecisionVerdict.Type;
+
+export const SilanBotDecision = Schema.Struct({
+  id: SilanBotDecisionId,
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  botId: SilanBotId,
+  projectId: Schema.NullOr(ProjectId),
+  threadId: ThreadId,
+  workId: Schema.NullOr(SilanWorkId),
+  runtimeRequestId: Schema.NullOr(RuntimeRequestId),
+  kind: SilanBotDecisionKind,
+  prompt: TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(1_000)),
+  verdict: SilanBotDecisionVerdict,
+  reason: Schema.NullOr(TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(240))),
+  canUndo: Schema.Boolean,
+  createdAt: IsoDateTime,
+  decidedAt: Schema.NullOr(IsoDateTime),
+});
+export type SilanBotDecision = typeof SilanBotDecision.Type;
+
+export const SilanBotLiveActivity = Schema.Struct({
+  state: SilanBotActivityState,
+  projectId: Schema.optionalKey(ProjectId),
+  projectTitle: Schema.optionalKey(
+    TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(256)),
+  ),
+  threadId: Schema.optionalKey(ThreadId),
+  workId: Schema.optionalKey(SilanWorkId),
+  headline: Schema.optionalKey(
+    TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(240)),
+  ),
+  startedAt: Schema.optionalKey(IsoDateTime),
+  pendingDecisionId: Schema.optionalKey(SilanBotDecisionId),
+});
+export type SilanBotLiveActivity = typeof SilanBotLiveActivity.Type;

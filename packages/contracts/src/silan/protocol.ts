@@ -34,6 +34,9 @@ import {
   PositiveInt,
 } from "../baseSchemas.ts";
 import {
+  SilanBotDecision,
+  SilanBotId,
+  SilanBotLiveActivity,
   SilanConversation,
   SilanExperience,
   SilanExperienceRef,
@@ -98,6 +101,15 @@ export const SILAN_WS_METHODS = {
   silanMutateMatter: "silan.mutateMatter",
   silanListUnderstanding: "silan.listUnderstanding",
   silanMutateUnderstanding: "silan.mutateUnderstanding",
+  silanGetBotRoster: "silan.getBotRoster",
+  silanMutateBot: "silan.mutateBot",
+  silanMutateBotCategory: "silan.mutateBotCategory",
+  silanSetProjectGovernance: "silan.setProjectGovernance",
+  silanMutateBotGroup: "silan.mutateBotGroup",
+  silanLaunchBotThread: "silan.launchBotThread",
+  silanStopBot: "silan.stopBot",
+  silanDecideBotRequest: "silan.decideBotRequest",
+  silanAppendBotSkillNote: "silan.appendBotSkillNote",
   silanSubscribe: "silan.subscribe",
   silanSubscribeRuns: "silan.subscribeRuns",
 } as const;
@@ -293,6 +305,12 @@ export const SilanRunActivity = Schema.Union([
     tool: Schema.Literals(["createNote", "appendToNote"]),
     objectId: SilanWorkObjectId,
     revision: SilanRevision,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("bot"),
+    action: Schema.Literal("propose"),
+    botId: SilanBotId,
+    name: Schema.String,
   }),
   Schema.Struct({
     kind: Schema.Literal("tool"),
@@ -538,6 +556,15 @@ export const SilanOperation = Schema.Literals([
   "recordJudgement",
   "acceptWork",
   "rejectWork",
+  "mutateBot",
+  "mutateBotCategory",
+  "setProjectGovernance",
+  "mutateBotGroup",
+  "launchBotThread",
+  "stopBot",
+  "decideBotRequest",
+  "appendBotSkillNote",
+  "proposeBot",
 ]);
 export type SilanOperation = typeof SilanOperation.Type;
 
@@ -860,6 +887,7 @@ export const SilanSubscribeInput = Schema.Struct({
   includeMatters: Schema.optionalKey(Schema.Boolean),
   includeWork: Schema.optionalKey(Schema.Boolean),
   includeNotes: Schema.optionalKey(Schema.Boolean),
+  includeBots: Schema.optionalKey(Schema.Boolean),
 });
 export type SilanSubscribeInput = typeof SilanSubscribeInput.Type;
 
@@ -871,6 +899,18 @@ const streamPosition = {
 };
 
 export const SilanStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("botsChanged"),
+    ...streamPosition,
+    botIds: Schema.optionalKey(Schema.Array(SilanBotId)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("botActivityChanged"),
+    ...streamPosition,
+    botId: SilanBotId,
+    activity: SilanBotLiveActivity,
+    pendingDecision: Schema.optionalKey(Schema.NullOr(SilanBotDecision)),
+  }),
   Schema.Struct({
     type: Schema.Literal("notesChanged"),
     ...streamPosition,

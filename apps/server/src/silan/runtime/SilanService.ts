@@ -23,6 +23,28 @@ import type {
   SilanWorkRpcError,
 } from "@t3tools/contracts/silan/work";
 import { SilanWorkPolicy } from "../execution/SilanWorkPolicy.ts";
+import type {
+  SilanAppendBotSkillNoteInput,
+  SilanAppendBotSkillNoteResult,
+  SilanBotRpcError,
+  SilanDecideBotRequestInput,
+  SilanDecideBotRequestResult,
+  SilanGetBotRosterInput,
+  SilanGetBotRosterResult,
+  SilanLaunchBotThreadInput,
+  SilanLaunchBotThreadResult,
+  SilanMutateBotCategoryInput,
+  SilanMutateBotCategoryResult,
+  SilanMutateBotGroupInput,
+  SilanMutateBotGroupResult,
+  SilanMutateBotInput,
+  SilanMutateBotResult,
+  SilanSetProjectGovernanceInput,
+  SilanSetProjectGovernanceResult,
+  SilanStopBotInput,
+  SilanStopBotResult,
+} from "@t3tools/contracts/silan/bots";
+import { SilanBotService } from "../execution/SilanBotService.ts";
 import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
@@ -168,6 +190,42 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanWorkAttemptInput,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly getBotRoster: (
+      caller: SilanStore.SilanCaller,
+      input?: SilanGetBotRosterInput,
+    ) => Effect.Effect<SilanGetBotRosterResult, SilanAccessDeniedError>;
+    readonly mutateBot: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateBotInput,
+    ) => Effect.Effect<SilanMutateBotResult, SilanBotRpcError>;
+    readonly mutateBotCategory: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateBotCategoryInput,
+    ) => Effect.Effect<SilanMutateBotCategoryResult, SilanBotRpcError>;
+    readonly setProjectGovernance: (
+      caller: SilanStore.SilanCaller,
+      input: SilanSetProjectGovernanceInput,
+    ) => Effect.Effect<SilanSetProjectGovernanceResult, SilanBotRpcError>;
+    readonly mutateBotGroup: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateBotGroupInput,
+    ) => Effect.Effect<SilanMutateBotGroupResult, SilanBotRpcError>;
+    readonly launchBotThread: (
+      caller: SilanStore.SilanCaller,
+      input: SilanLaunchBotThreadInput,
+    ) => Effect.Effect<SilanLaunchBotThreadResult, SilanBotRpcError>;
+    readonly stopBot: (
+      caller: SilanStore.SilanCaller,
+      input: SilanStopBotInput,
+    ) => Effect.Effect<SilanStopBotResult, SilanBotRpcError>;
+    readonly decideBotRequest: (
+      caller: SilanStore.SilanCaller,
+      input: SilanDecideBotRequestInput,
+    ) => Effect.Effect<SilanDecideBotRequestResult, SilanBotRpcError>;
+    readonly appendBotSkillNote: (
+      caller: SilanStore.SilanCaller,
+      input: SilanAppendBotSkillNoteInput,
+    ) => Effect.Effect<SilanAppendBotSkillNoteResult, SilanBotRpcError>;
     readonly verifyRunWork: (
       job: SilanJob,
       run: NoteRun,
@@ -364,6 +422,7 @@ const make = Effect.gen(function* () {
   const store = yield* SilanStore.SilanStore;
   const notes = yield* SilanNotes.SilanNotes;
   const work = yield* SilanWorkPolicy;
+  const bots = yield* SilanBotService;
   const mcp = Option.getOrUndefined(yield* Effect.serviceOption(SilanMcp));
   const mcpUnavailable = Effect.fail(new SilanMcpError({ reason: "unavailable" }));
   const delegation = Option.getOrUndefined(yield* Effect.serviceOption(SilanDelegationService));
@@ -842,7 +901,9 @@ const make = Effect.gen(function* () {
               (event.type === "memoryChanged" && !input.includeMemory) ||
               (event.type === "matterChanged" && !input.includeMatters) ||
               (event.type === "workChanged" && !input.includeWork) ||
-              (event.type === "notesChanged" && !input.includeNotes)
+              (event.type === "notesChanged" && !input.includeNotes) ||
+              ((event.type === "botsChanged" || event.type === "botActivityChanged") &&
+                !input.includeBots)
             ) {
               return {
                 type: "snapshot",
@@ -1084,7 +1145,10 @@ const make = Effect.gen(function* () {
   });
 
   return SilanService.of({
-    recoverWork: delegation?.recover(publishWorkChange) ?? Effect.void,
+    recoverWork: Effect.all([
+      delegation?.recover(publishWorkChange, publishLiveEvent) ?? Effect.void,
+      bots.recover(publishLiveEvent),
+    ]).pipe(Effect.asVoid),
     listWork: Effect.fn("SilanService.listWork")((caller, input) =>
       (delegation ?? work).list(actions.authorizeClient(caller), input),
     ),
@@ -1097,7 +1161,13 @@ const make = Effect.gen(function* () {
     startWork: Effect.fn("SilanService.startWork")(
       (caller, input) =>
         delegation
-          ?.start(actions.authorizeClient(caller), input, publishWorkChange)
+          ?.start(
+            actions.authorizeClient(caller),
+            input,
+            publishWorkChange,
+            undefined,
+            publishLiveEvent,
+          )
           .pipe(Effect.map(({ result }) => result)) ?? unavailable,
     ),
     cancelWork: Effect.fn("SilanService.cancelWork")(
@@ -1117,6 +1187,52 @@ const make = Effect.gen(function* () {
         delegation
           ?.decideResult(actions.authorizeClient(caller), input, false)
           .pipe(Effect.flatMap(publishWork)) ?? unavailable,
+    ),
+    getBotRoster: Effect.fn("SilanService.getBotRoster")((caller, input) =>
+      bots.getRoster(actions.authorizeClient(caller), input),
+    ),
+    mutateBot: Effect.fn("SilanService.mutateBot")(
+      (caller, input) => bots.mutateBot(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    mutateBotCategory: Effect.fn("SilanService.mutateBotCategory")(
+      (caller, input) =>
+        bots.mutateCategory(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    setProjectGovernance: Effect.fn("SilanService.setProjectGovernance")(
+      (caller, input) =>
+        bots.setProjectGovernance(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    mutateBotGroup: Effect.fn("SilanService.mutateBotGroup")(
+      (caller, input) => bots.mutateGroup(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    launchBotThread: Effect.fn("SilanService.launchBotThread")((caller, input) =>
+      bots.launchBotThread(actions.authorizeClient(caller), input, publishLiveEvent),
+    ),
+    stopBot: Effect.fn("SilanService.stopBot")(
+      (caller, input) => bots.stopBot(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    decideBotRequest: Effect.fn("SilanService.decideBotRequest")(
+      (caller, input) =>
+        bots.decideBotRequest(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    appendBotSkillNote: Effect.fn("SilanService.appendBotSkillNote")(
+      (caller, input) =>
+        bots.appendBotSkillNote(actions.authorizeClient(caller), input, (event) =>
+          publishLiveEvent({
+            type: "notesChanged",
+            environmentId: event.environmentId,
+            ownerScope: event.ownerScope,
+            sequence: event.sequence,
+            changes: [event.change],
+          }),
+        ),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
     verifyRunWork: Effect.fn("SilanService.verifyRunWork")(
       (job, run, commandId, input) =>
@@ -1206,6 +1322,7 @@ const make = Effect.gen(function* () {
             { ...input, conversationId: run.conversationId, commandId },
             publishWorkChange,
             run.id,
+            publishLiveEvent,
           )
           .pipe(Effect.map(({ result }) => result)) ?? unavailable,
     ),
