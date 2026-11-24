@@ -8,10 +8,12 @@ export function NotesSurface({
   children,
   className,
   editorViewport,
+  mode = "page",
 }: {
   children: ReactNode;
   className?: string;
   editorViewport?: boolean;
+  mode?: "page" | "panel" | "embedded";
 }) {
   const theme = useRenderedAppearance();
   const [surface] = useState(() => ({}));
@@ -21,6 +23,7 @@ export function NotesSurface({
         <div
           className={className}
           data-silan-notes-surface=""
+          data-silan-paper-mode={mode}
           data-notes-editor-viewport={editorViewport ? "" : undefined}
           data-theme={theme}
         >

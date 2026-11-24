@@ -12,6 +12,7 @@ import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
+import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { silan } from "../../state/silan";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -27,8 +28,9 @@ import {
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 import { Textarea } from "../ui/textarea";
+import { SilanPaper, SilanPaperCallout, SilanPaperCard } from "./SilanPaper";
+import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 
 interface MemoryPanelProps {
   readonly environmentId: EnvironmentId;
@@ -135,110 +137,114 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
 
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <div className="space-y-4 px-4 pb-4">
+      <SilanPaper width="panel" className="space-y-4">
         {canEdit && canRecord && conversationId !== null && sources.length > 0 && !editor ? (
           <Button size="sm" variant="outline" disabled={submitting} onClick={() => edit(null)}>
             <T>Save a memory</T>
           </Button>
         ) : null}
         {canEdit && editor?.mode === "edit" ? (
-          <form
-            ref={revealEditor}
-            className="flex flex-col gap-3 rounded-lg border border-border p-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const text = editor.text.trim();
-              if (!text) return;
-              const details = { text, kind: editor.kind };
-              if (editor.previous) {
-                void submit(
-                  {
-                    action: "revise",
-                    memoryId: editor.previous.id,
-                    expectedRevision: editor.previous.revision,
+          <SilanPaperCard variant="paper" compact>
+            <form
+              ref={revealEditor}
+              className="flex flex-col gap-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const text = editor.text.trim();
+                if (!text) return;
+                const details = { text, kind: editor.kind };
+                if (editor.previous) {
+                  void submit(
+                    {
+                      action: "revise",
+                      memoryId: editor.previous.id,
+                      expectedRevision: editor.previous.revision,
+                      ...details,
+                    },
+                    editor.previous.conversationId,
+                  );
+                } else if (editor.sourceMessageId && canRecord && conversationId !== null) {
+                  void submit({
+                    action: "record",
+                    origin: "userStated",
+                    sourceMessageId: editor.sourceMessageId,
                     ...details,
-                  },
-                  editor.previous.conversationId,
-                );
-              } else if (editor.sourceMessageId && canRecord && conversationId !== null) {
-                void submit({
-                  action: "record",
-                  origin: "userStated",
-                  sourceMessageId: editor.sourceMessageId,
-                  ...details,
-                });
-              }
-            }}
-          >
-            <label className="flex flex-col gap-1.5 text-sm">
-              <T>Memory text</T>
-              <Textarea
-                value={editor.text}
-                required
-                maxLength={400}
-                disabled={submitting}
-                onChange={(event) => setEditor({ ...editor, text: event.target.value })}
-              />
-            </label>
-            <Select
-              items={Object.entries(kinds).map(([value, label]) => ({ value, label }))}
-              value={editor.kind}
-              disabled={submitting}
-              onValueChange={(kind) => {
-                if (kind === "practical" || kind === "commemorative" || kind === "witness") {
-                  setEditor({ ...editor, kind });
+                  });
                 }
               }}
             >
-              <SelectTrigger size="sm" aria-label={gt("Memory purpose")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="practical">{kinds.practical}</SelectItem>
-                <SelectItem value="commemorative">{kinds.commemorative}</SelectItem>
-                <SelectItem value="witness">{kinds.witness}</SelectItem>
-              </SelectPopup>
-            </Select>
-            {!editor.previous ? (
+              <label className="flex flex-col gap-1.5 text-sm">
+                <T>Memory text</T>
+                <Textarea
+                  value={editor.text}
+                  required
+                  maxLength={400}
+                  disabled={submitting}
+                  onChange={(event) => setEditor({ ...editor, text: event.target.value })}
+                />
+              </label>
               <Select
-                items={sources}
-                value={editor.sourceMessageId}
+                items={Object.entries(kinds).map(([value, label]) => ({ value, label }))}
+                value={editor.kind}
                 disabled={submitting}
-                onValueChange={(sourceMessageId) => setEditor({ ...editor, sourceMessageId })}
+                onValueChange={(kind) => {
+                  if (kind === "practical" || kind === "commemorative" || kind === "witness") {
+                    setEditor({ ...editor, kind });
+                  }
+                }}
               >
-                <SelectTrigger size="sm" aria-label={gt("Source message")}>
-                  <SelectValue placeholder={gt("Choose a source message")} />
+                <SelectTrigger size="sm" aria-label={gt("Memory purpose")}>
+                  <SelectValue />
                 </SelectTrigger>
                 <SelectPopup>
-                  {sources.map(({ value, label }) => (
-                    <SelectItem key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
+                  <SelectItem value="practical">{kinds.practical}</SelectItem>
+                  <SelectItem value="commemorative">{kinds.commemorative}</SelectItem>
+                  <SelectItem value="witness">{kinds.witness}</SelectItem>
                 </SelectPopup>
               </Select>
-            ) : null}
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                type="submit"
-                disabled={
-                  submitting || !editor.text.trim() || !(editor.previous || editor.sourceMessageId)
-                }
-              >
-                <T>Save</T>
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                type="button"
-                disabled={submitting}
-                onClick={() => setEditor(null)}
-              >
-                <T>Cancel</T>
-              </Button>
-            </div>
-          </form>
+              {!editor.previous ? (
+                <Select
+                  items={sources}
+                  value={editor.sourceMessageId}
+                  disabled={submitting}
+                  onValueChange={(sourceMessageId) => setEditor({ ...editor, sourceMessageId })}
+                >
+                  <SelectTrigger size="sm" aria-label={gt("Source message")}>
+                    <SelectValue placeholder={gt("Choose a source message")} />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {sources.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : null}
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  type="submit"
+                  disabled={
+                    submitting ||
+                    !editor.text.trim() ||
+                    !(editor.previous || editor.sourceMessageId)
+                  }
+                >
+                  <T>Save</T>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setEditor(null)}
+                >
+                  <T>Cancel</T>
+                </Button>
+              </div>
+            </form>
+          </SilanPaperCard>
         ) : null}
         {canEdit && editor?.mode === "forget" ? (
           <ForgetMemory
@@ -260,22 +266,32 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
           />
         ) : null}
         {failed && editor?.mode !== "forget" ? (
-          <p role="alert" className="text-sm text-destructive">
+          <SilanPaperCallout tone="danger" role="alert">
             <T>Could not update memory.</T>
-          </p>
+          </SilanPaperCallout>
         ) : null}
         {query.error ? (
-          <Button size="sm" variant="outline" onClick={query.refresh}>
+          <SilanPaperCallout
+            tone="danger"
+            actions={
+              <Button size="xs" variant="outline" onClick={query.refresh}>
+                <T>Could not load memories. Try again</T>
+              </Button>
+            }
+          >
             <T>Could not load memories. Try again</T>
-          </Button>
+          </SilanPaperCallout>
         ) : query.data === null ? (
           <p role="status" className="text-sm text-muted-foreground">
             <T>Loading memories…</T>
           </p>
         ) : query.data.entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            <T>No memories on this page.</T>
-          </p>
+          <div className="flex flex-col items-center gap-3 py-8 text-center">
+            <SilanEmptyIllustration id="no-memories" maxWidthPx={164} />
+            <p className="text-sm text-muted-foreground">
+              <T>No memories on this page.</T>
+            </p>
+          </div>
         ) : null}
         <ul className="space-y-3">
           {query.data?.entries.map((memory) => {
@@ -283,13 +299,24 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
             const target = { memoryId: id, expectedRevision: revision };
             const disabled = submitting || editor !== null;
             return (
-              <li key={id} className="space-y-2 rounded-lg border border-border p-3 text-sm">
-                <p className="wrap-break-word whitespace-pre-wrap">{memory.text}</p>
-                <p className="text-xs text-muted-foreground">
+              <SilanPaperCard
+                key={id}
+                as="li"
+                compact
+                variant={status === "candidate" ? "ask" : "mist"}
+                className="space-y-2"
+              >
+                <p
+                  data-silan-paper-prose=""
+                  className="wrap-break-word whitespace-pre-wrap text-foreground"
+                >
+                  {memory.text}
+                </p>
+                <p className="text-xs leading-4 text-muted-foreground">
                   {kinds[memory.kind]} · {origins[memory.origin]} · {statuses[status]}
                 </p>
                 {canEdit && status !== "superseded" ? (
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1 pt-0.5">
                     {status === "candidate" ? (
                       <Button
                         size="sm"
@@ -347,7 +374,7 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
                     </Button>
                   </div>
                 ) : null}
-              </li>
+              </SilanPaperCard>
             );
           })}
         </ul>
@@ -375,7 +402,7 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
             ) : null}
           </div>
         ) : null}
-      </div>
+      </SilanPaper>
     </ScrollArea>
   );
 }

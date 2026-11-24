@@ -21,11 +21,19 @@ import { silan } from "../../state/silan";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 import { Textarea } from "../ui/textarea";
+import {
+  SilanPaper,
+  SilanPaperCallout,
+  SilanPaperCard,
+  SilanPaperQuote,
+  SilanPaperSection,
+} from "./SilanPaper";
+import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 
 interface UnderstandingPanelProps {
   readonly environmentId: EnvironmentId;
@@ -172,122 +180,139 @@ function UnderstandingEntries({
 
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <div className="space-y-4 px-4 pb-4">
+      <SilanPaper width="panel" className="space-y-6">
         {canEdit && draft === null && sources.length > 0 ? (
           <Button size="sm" variant="outline" disabled={submitting} onClick={() => edit(null)}>
             <T>Record understanding</T>
           </Button>
         ) : null}
         {canEdit && draft ? (
-          <form
-            className="flex flex-col gap-3 rounded-lg border border-border p-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!draft.sourceMessageId || !draft.text.trim()) return;
-              const details = {
-                text: draft.text.trim(),
-                scope: draft.scope,
-                sourceMessageId: draft.sourceMessageId,
-                origin: "userStated" as const,
-              };
-              void submit(
-                draft.previous
-                  ? {
-                      action: "revise",
-                      understandingId: draft.previous.id,
-                      expectedRevision: draft.previous.revision,
-                      ...details,
-                    }
-                  : { action: "record", ...details },
-              );
-            }}
-          >
-            <label className="flex flex-col gap-1.5 text-sm">
-              <T>Understanding</T>
-              <Textarea
-                value={draft.text}
-                required
-                maxLength={400}
-                disabled={submitting}
-                onChange={(event) => setDraft({ ...draft, text: event.target.value })}
-              />
-            </label>
-            <Select
-              items={Object.entries(scopes).map(([value, label]) => ({ value, label }))}
-              value={draft.scope}
-              disabled={submitting}
-              onValueChange={(scope) => {
-                if (scope === "conversation" || scope === "owner") setDraft({ ...draft, scope });
+          <SilanPaperCard variant="paper" compact>
+            <form
+              className="flex flex-col gap-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!draft.sourceMessageId || !draft.text.trim()) return;
+                const details = {
+                  text: draft.text.trim(),
+                  scope: draft.scope,
+                  sourceMessageId: draft.sourceMessageId,
+                  origin: "userStated" as const,
+                };
+                void submit(
+                  draft.previous
+                    ? {
+                        action: "revise",
+                        understandingId: draft.previous.id,
+                        expectedRevision: draft.previous.revision,
+                        ...details,
+                      }
+                    : { action: "record", ...details },
+                );
               }}
             >
-              <SelectTrigger size="sm" aria-label={gt("Applies to")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="conversation">{scopes.conversation}</SelectItem>
-                <SelectItem value="owner">{scopes.owner}</SelectItem>
-              </SelectPopup>
-            </Select>
-            <Select
-              items={sources}
-              value={draft.sourceMessageId}
-              disabled={submitting}
-              onValueChange={(sourceMessageId) => setDraft({ ...draft, sourceMessageId })}
-            >
-              <SelectTrigger size="sm" aria-label={gt("Source message")}>
-                <SelectValue placeholder={gt("Choose a source message")} />
-              </SelectTrigger>
-              <SelectPopup>
-                {sources.map(({ value, label }) => (
-                  <SelectItem key={value} value={value}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                type="submit"
-                disabled={submitting || !draft.sourceMessageId || !draft.text.trim()}
-              >
-                <T>Save</T>
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                type="button"
+              <label className="flex flex-col gap-1.5 text-sm">
+                <T>Understanding</T>
+                <Textarea
+                  value={draft.text}
+                  required
+                  maxLength={400}
+                  disabled={submitting}
+                  onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+                />
+              </label>
+              <Select
+                items={Object.entries(scopes).map(([value, label]) => ({ value, label }))}
+                value={draft.scope}
                 disabled={submitting}
-                onClick={() => setDraft(null)}
+                onValueChange={(scope) => {
+                  if (scope === "conversation" || scope === "owner") setDraft({ ...draft, scope });
+                }}
               >
-                <T>Cancel</T>
-              </Button>
-            </div>
-          </form>
+                <SelectTrigger size="sm" aria-label={gt("Applies to")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="conversation">{scopes.conversation}</SelectItem>
+                  <SelectItem value="owner">{scopes.owner}</SelectItem>
+                </SelectPopup>
+              </Select>
+              <Select
+                items={sources}
+                value={draft.sourceMessageId}
+                disabled={submitting}
+                onValueChange={(sourceMessageId) => setDraft({ ...draft, sourceMessageId })}
+              >
+                <SelectTrigger size="sm" aria-label={gt("Source message")}>
+                  <SelectValue placeholder={gt("Choose a source message")} />
+                </SelectTrigger>
+                <SelectPopup>
+                  {sources.map(({ value, label }) => (
+                    <SelectItem key={value} value={value}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  type="submit"
+                  disabled={submitting || !draft.sourceMessageId || !draft.text.trim()}
+                >
+                  <T>Save</T>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setDraft(null)}
+                >
+                  <T>Cancel</T>
+                </Button>
+              </div>
+            </form>
+          </SilanPaperCard>
         ) : null}
         {failed ? (
-          <p role="alert" className="text-sm text-destructive">
+          <SilanPaperCallout tone="danger" role="alert">
             <T>Could not update understanding.</T>
-          </p>
+          </SilanPaperCallout>
         ) : null}
         {query.error ? (
-          <Button size="sm" variant="outline" onClick={query.refresh}>
+          <SilanPaperCallout
+            tone="danger"
+            actions={
+              <Button size="xs" variant="outline" onClick={query.refresh}>
+                <T>Could not load understandings. Try again</T>
+              </Button>
+            }
+          >
             <T>Could not load understandings. Try again</T>
-          </Button>
+          </SilanPaperCallout>
         ) : query.data === null ? (
           <p role="status" className="text-sm text-muted-foreground">
             <T>Loading understandings…</T>
           </p>
         ) : query.data.entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            <T>No understandings on this page.</T>
-          </p>
+          <div className="flex flex-col items-center gap-3 py-8 text-center">
+            <SilanEmptyIllustration id="no-memories" maxWidthPx={164} />
+            <p className="text-sm text-muted-foreground">
+              <T>No understandings on this page.</T>
+            </p>
+          </div>
         ) : null}
         {sections.map(({ key, title, entries }) =>
           entries.length ? (
-            <section key={key} className="space-y-2">
-              {title ? <h3 className="text-sm font-medium">{title}</h3> : null}
-              <ul className="space-y-2">
+            <SilanPaperSection
+              key={key}
+              compact
+              headingLevel="h3"
+              title={title}
+              meta={title ? entries.length : undefined}
+            >
+              <ul className="space-y-3">
                 {entries.map(
                   ({ understanding, experience, supportingExperience, blocked, expired }) => {
                     const {
@@ -314,11 +339,17 @@ function UnderstandingEntries({
                         origin === "silanInferred" &&
                         !expired);
                     return (
-                      <li
+                      <SilanPaperCard
                         key={id}
-                        className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
+                        as="li"
+                        compact
+                        variant={status === "candidate" && !blocked ? "ask" : "mist"}
+                        className="space-y-2"
                       >
-                        <p className="wrap-break-word whitespace-pre-wrap">
+                        <p
+                          data-silan-paper-prose=""
+                          className="wrap-break-word whitespace-pre-wrap text-foreground"
+                        >
                           {rule && ruleValue ? (
                             <>
                               {artifacts[rule.artifact]} · {dimensions[rule.dimension]} ·{" "}
@@ -328,12 +359,12 @@ function UnderstandingEntries({
                             text
                           )}
                         </p>
-                        <p className="text-xs text-muted-foreground">
+                        <p className="text-xs leading-4 text-muted-foreground">
                           {scopes[scope]} · {confirmed ? gt("Adopted by you") : origins[origin]} ·{" "}
                           {blocked ? gt("Blocked") : expired ? gt("Expired") : statuses[status]}
                         </p>
                         {expiresAt && !expired && status === "active" && !blocked ? (
-                          <p className="text-xs text-muted-foreground">
+                          <p className="text-xs leading-4 text-muted-foreground">
                             <T>Expires</T>{" "}
                             <time dateTime={expiresAt}>
                               {formatDayAwareTimestamp(expiresAt, timestampFormat)}
@@ -341,25 +372,30 @@ function UnderstandingEntries({
                           </p>
                         ) : null}
                         <details className="text-xs text-muted-foreground">
-                          <summary className="cursor-pointer">
+                          <summary className="cursor-pointer select-none">
                             <T>Source message</T>
                           </summary>
-                          {(supportingExperience
-                            ? [experience, supportingExperience]
-                            : [experience]
-                          ).map((source) => (
-                            <div key={source.id} className="mt-1">
-                              <blockquote className="wrap-break-word whitespace-pre-wrap">
+                          <div className="mt-2 space-y-2">
+                            {(supportingExperience
+                              ? [experience, supportingExperience]
+                              : [experience]
+                            ).map((source) => (
+                              <SilanPaperQuote
+                                key={source.id}
+                                tone={origin === "thirdPartyClaim" ? "neutral" : "ochre"}
+                                meta={
+                                  <time dateTime={source.occurredAt}>
+                                    {formatDayAwareTimestamp(source.occurredAt, timestampFormat)}
+                                  </time>
+                                }
+                              >
                                 {source.excerpt}
-                              </blockquote>
-                              <time dateTime={source.occurredAt}>
-                                {formatDayAwareTimestamp(source.occurredAt, timestampFormat)}
-                              </time>
-                            </div>
-                          ))}
+                              </SilanPaperQuote>
+                            ))}
+                          </div>
                         </details>
                         {canEdit && (canCorrect || blocked) ? (
-                          <div className="flex flex-wrap gap-1">
+                          <div className="flex flex-wrap gap-1 pt-0.5">
                             {blocked ? (
                               <Button
                                 size="sm"
@@ -417,12 +453,12 @@ function UnderstandingEntries({
                             )}
                           </div>
                         ) : null}
-                      </li>
+                      </SilanPaperCard>
                     );
                   },
                 )}
               </ul>
-            </section>
+            </SilanPaperSection>
           ) : null,
         )}
         {before !== null || query.data?.nextCursor ? (
@@ -449,7 +485,7 @@ function UnderstandingEntries({
             ) : null}
           </div>
         ) : null}
-      </div>
+      </SilanPaper>
     </ScrollArea>
   );
 }

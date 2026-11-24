@@ -15,11 +15,13 @@ import { useContext, useEffect, useSyncExternalStore } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { silan } from "../../state/silan";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 import { NotesSurface } from "./NotesSurface";
+import { SilanPaper, SilanPaperCallout } from "./SilanPaper";
+import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 
 const validRef = Schema.is(SilanObjectRef);
 const validId = Schema.is(SilanWorkObjectId);
@@ -120,6 +122,13 @@ export default function SilanNotesPanel({
     invalid: gt("These changes could not be saved. Edit or undo changes and retry."),
   }[snapshot.status];
 
+  const isSidePanel = Boolean(onClose);
+  const hasBannerState =
+    snapshot.status !== "saved" ||
+    loadStatus === "error" ||
+    Boolean(snapshot.listError) ||
+    Boolean(snapshot.nextCursor);
+
   const body = (
     <WorkspaceProvider
       editor={editor}
@@ -144,66 +153,91 @@ export default function SilanNotesPanel({
         canUndo={editor.history.canUndo()}
         canRedo={editor.history.canRedo()}
       />
-      <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-xs text-muted-foreground">
-        {snapshot.status !== "saved" ||
-        (pageId &&
-          page &&
-          !page.body_unread &&
-          !page.archived &&
-          loadStatus === "idle" &&
-          editor.hasCurrentPage(pageId)) ? (
-          <span role="status">{status}</span>
-        ) : null}
-        {loadStatus === "error" ? (
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!online}
-            onClick={() => pageId && void editor.refresh(pageId)}
-          >
-            <T>Retry loading note</T>
-          </Button>
-        ) : null}
-        {snapshot.status === "error" || snapshot.status === "invalid" ? (
-          <Button size="xs" variant="outline" disabled={!online} onClick={() => void editor.save()}>
-            <T>Retry save</T>
-          </Button>
-        ) : null}
-        {snapshot.status === "conflict" ? (
-          <div className="space-y-1">
-            <p>
-              <T>
-                Keep your edits on top of the latest version. Overlapping blocks will use your
-                version.
-              </T>
-            </p>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!online}
-              onClick={() => void editor.reconcile()}
+
+      {hasBannerState ? (
+        <div className="mx-auto w-full max-w-(--silan-paper-note-width) px-6 pb-2">
+          {snapshot.status === "conflict" ? (
+            <SilanPaperCallout
+              tone="ochre"
+              role="status"
+              actions={
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!online}
+                  onClick={() => void editor.reconcile()}
+                >
+                  <T>Keep my edits and retry</T>
+                </Button>
+              }
             >
-              <T>Keep my edits and retry</T>
-            </Button>
-          </div>
-        ) : null}
-        {snapshot.listError ? (
-          <Button size="xs" variant="outline" onClick={() => void editor.list()}>
-            <T>Retry loading notes</T>
-          </Button>
-        ) : snapshot.nextCursor ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={!online || snapshot.listing}
-            onClick={() => void editor.list(snapshot.nextCursor)}
-          >
-            <T>More notes</T>
-          </Button>
-        ) : null}
-      </div>
+              <p className="font-medium">{status}</p>
+              <p className="mt-0.5 text-xs opacity-90">
+                <T>
+                  Keep your edits on top of the latest version. Overlapping blocks will use your
+                  version.
+                </T>
+              </p>
+            </SilanPaperCallout>
+          ) : snapshot.status === "error" ||
+            snapshot.status === "invalid" ||
+            loadStatus === "error" ||
+            snapshot.listError ? (
+            <SilanPaperCallout
+              tone="danger"
+              role="alert"
+              actions={
+                <>
+                  {loadStatus === "error" ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={!online}
+                      onClick={() => pageId && void editor.refresh(pageId)}
+                    >
+                      <T>Retry loading note</T>
+                    </Button>
+                  ) : null}
+                  {snapshot.status === "error" || snapshot.status === "invalid" ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={!online}
+                      onClick={() => void editor.save()}
+                    >
+                      <T>Retry save</T>
+                    </Button>
+                  ) : null}
+                  {snapshot.listError ? (
+                    <Button size="xs" variant="outline" onClick={() => void editor.list()}>
+                      <T>Retry loading notes</T>
+                    </Button>
+                  ) : null}
+                </>
+              }
+            >
+              <span>{snapshot.status !== "saved" ? status : <T>Retry loading note</T>}</span>
+            </SilanPaperCallout>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              {snapshot.status !== "saved" ? <span role="status">{status}</span> : null}
+              {snapshot.nextCursor ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={!online || snapshot.listing}
+                  onClick={() => void editor.list(snapshot.nextCursor)}
+                >
+                  <T>More notes</T>
+                </Button>
+              ) : null}
+            </div>
+          )}
+        </div>
+      ) : null}
+
       {reference ? (
-        <div className="flex items-center gap-1 px-4 pb-2">
+        <div className="mx-auto flex w-full max-w-(--silan-paper-note-width) items-center gap-1.5 px-6 pb-2">
           <Button
             size="xs"
             variant="secondary"
@@ -229,7 +263,12 @@ export default function SilanNotesPanel({
           </Button>
         </div>
       ) : null}
-      <NotesSurface editorViewport className="min-h-0 flex-1 overflow-auto">
+
+      <NotesSurface
+        editorViewport
+        mode={isSidePanel ? "panel" : "page"}
+        className="min-h-0 flex-1 overflow-auto"
+      >
         <UiProvider
           dismissLabel={gt("Dismiss")}
           fileUnavailable={gt("File uploads are unavailable in Notes.")}
@@ -238,7 +277,7 @@ export default function SilanNotesPanel({
             <DocumentEditor
               key={page.id}
               page={page}
-              contents
+              contents={!isSidePanel}
               readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
               useSelectionLabel={gt("Use page or selected blocks")}
               onUseSelection={(id, blockIds) => {
@@ -251,22 +290,31 @@ export default function SilanNotesPanel({
               }}
             />
           ) : (
-            <p className="p-4 text-sm text-muted-foreground">
+            <SilanPaper
+              width={isSidePanel ? "panel" : "note"}
+              className="flex flex-col items-center gap-3 py-12 text-center"
+            >
               {loadStatus === "loading" || snapshot.listing ? (
-                <T>Loading notes…</T>
+                <p role="status" className="text-sm text-muted-foreground">
+                  <T>Loading notes…</T>
+                </p>
               ) : (
-                <T>Choose or create a note.</T>
+                <>
+                  <SilanEmptyIllustration id="no-notes" maxWidthPx={164} />
+                  <p className="text-sm text-muted-foreground">
+                    <T>Choose or create a note.</T>
+                  </p>
+                </>
               )}
-            </p>
+            </SilanPaper>
           )}
         </UiProvider>
       </NotesSurface>
     </WorkspaceProvider>
   );
+
   return !onClose ? (
-    <div className="mx-auto flex min-h-0 w-full max-w-(--chat-content-max-width) flex-1 flex-col">
-      {body}
-    </div>
+    <div className="flex min-h-0 w-full flex-1 flex-col bg-background">{body}</div>
   ) : (
     <SilanWorkspacePanel title={gt("Notes")} onClose={onClose}>
       {body}
@@ -296,25 +344,27 @@ function NotesPanelToolbar({
   const gt = useGT();
   const { createPage, undo, redo } = useWorkspace();
   return (
-    <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
-      <Select
-        items={pages.map(({ id, label }) => ({ value: id, label }))}
-        value={pageId}
-        onValueChange={(id) => {
-          if (id) choosePage(id);
-        }}
-      >
-        <SelectTrigger size="sm" aria-label={gt("Choose note")}>
-          <SelectValue placeholder={gt("Choose note")} />
-        </SelectTrigger>
-        <SelectPopup>
-          {pages.map(({ id, label }) => (
-            <SelectItem key={id} value={id}>
-              {label}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
+    <div className="mx-auto flex w-full max-w-(--silan-paper-note-width) flex-wrap items-center gap-1.5 px-6 py-2">
+      <div className="w-60 max-w-full">
+        <Select
+          items={pages.map(({ id, label }) => ({ value: id, label }))}
+          value={pageId}
+          onValueChange={(id) => {
+            if (id) choosePage(id);
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt("Choose note")}>
+            <SelectValue placeholder={gt("Choose note")} />
+          </SelectTrigger>
+          <SelectPopup>
+            {pages.map(({ id, label }) => (
+              <SelectItem key={id} value={id}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      </div>
       <Button
         size="icon-sm"
         variant="ghost"
@@ -327,12 +377,16 @@ function NotesPanelToolbar({
       <Button size="icon-sm" variant="ghost" aria-label={gt("Refresh notes")} onClick={onRefresh}>
         <RefreshCwIcon />
       </Button>
-      <Button size="xs" variant="ghost" disabled={!canUndo} onClick={undo}>
-        {undoSilan ? <T>Undo Silan’s edit</T> : <T>Undo</T>}
-      </Button>
-      <Button size="xs" variant="ghost" disabled={!canRedo} onClick={redo}>
-        <T>Redo</T>
-      </Button>
+      {canUndo ? (
+        <Button size="xs" variant="ghost" onClick={undo}>
+          {undoSilan ? <T>Undo Silan’s edit</T> : <T>Undo</T>}
+        </Button>
+      ) : null}
+      {canRedo ? (
+        <Button size="xs" variant="ghost" onClick={redo}>
+          <T>Redo</T>
+        </Button>
+      ) : null}
     </div>
   );
 }

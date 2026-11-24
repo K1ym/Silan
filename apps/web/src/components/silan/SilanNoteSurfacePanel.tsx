@@ -17,10 +17,12 @@ import { useContext, useEffect, useSyncExternalStore } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type SilanNoteSurface, useRightPanelStore } from "../../rightPanelStore";
 import { useEnvironment } from "../../state/environments";
+import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { silan } from "../../state/silan";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { NotesSurface } from "./NotesSurface";
+import { SilanPaper, SilanPaperCallout } from "./SilanPaper";
 
 const validRef = Schema.is(SilanObjectRef);
 const validId = Schema.is(SilanWorkObjectId);
@@ -174,37 +176,47 @@ export default function SilanNoteSurfacePanel({
         snapshot.status === "error" ||
         snapshot.status === "invalid" ||
         snapshot.status === "conflict" ? (
-          <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-3.5 py-2 text-xs text-muted-foreground">
-            {loadStatus === "error" ? (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!online}
-                onClick={() => pageId && void editor.refresh(pageId)}
-              >
-                <T>Retry loading note</T>
-              </Button>
-            ) : null}
-            {snapshot.status === "error" || snapshot.status === "invalid" ? (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!online}
-                onClick={() => void editor.save()}
-              >
-                <T>Retry save</T>
-              </Button>
-            ) : null}
-            {snapshot.status === "conflict" ? (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!online}
-                onClick={() => void editor.reconcile()}
-              >
-                <T>Keep my edits and retry</T>
-              </Button>
-            ) : null}
+          <div className="px-3.5 py-2">
+            <SilanPaperCallout
+              tone={snapshot.status === "conflict" ? "ochre" : "danger"}
+              role={snapshot.status === "conflict" ? "status" : "alert"}
+              actions={
+                <>
+                  {loadStatus === "error" ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={!online}
+                      onClick={() => pageId && void editor.refresh(pageId)}
+                    >
+                      <T>Retry loading note</T>
+                    </Button>
+                  ) : null}
+                  {snapshot.status === "error" || snapshot.status === "invalid" ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={!online}
+                      onClick={() => void editor.save()}
+                    >
+                      <T>Retry save</T>
+                    </Button>
+                  ) : null}
+                  {snapshot.status === "conflict" ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={!online}
+                      onClick={() => void editor.reconcile()}
+                    >
+                      <T>Keep my edits and retry</T>
+                    </Button>
+                  ) : null}
+                </>
+              }
+            >
+              <span className="text-xs">{statusText}</span>
+            </SilanPaperCallout>
           </div>
         ) : null}
 
@@ -235,7 +247,7 @@ export default function SilanNoteSurfacePanel({
           </div>
         ) : null}
 
-        <NotesSurface editorViewport className="min-h-0 flex-1 overflow-auto">
+        <NotesSurface editorViewport mode="panel" className="min-h-0 flex-1 overflow-auto">
           <UiProvider
             dismissLabel={gt("Dismiss")}
             fileUnavailable={gt("File uploads are unavailable in Notes.")}
@@ -256,13 +268,23 @@ export default function SilanNoteSurfacePanel({
                 }}
               />
             ) : (
-              <p className="p-4 text-sm text-muted-foreground">
+              <SilanPaper
+                width="panel"
+                className="flex flex-col items-center gap-3 py-10 text-center"
+              >
                 {loadStatus === "loading" || snapshot.listing ? (
-                  <T>Loading notes…</T>
+                  <p role="status" className="text-sm text-muted-foreground">
+                    <T>Loading notes…</T>
+                  </p>
                 ) : (
-                  <T>Choose or create a note.</T>
+                  <>
+                    <SilanEmptyIllustration id="no-notes" maxWidthPx={148} />
+                    <p className="text-sm text-muted-foreground">
+                      <T>Choose or create a note.</T>
+                    </p>
+                  </>
                 )}
-              </p>
+              </SilanPaper>
             )}
           </UiProvider>
         </NotesSurface>
@@ -300,24 +322,26 @@ function NoteTabSubbar({
   const { createPage, undo, redo } = useWorkspace();
   return (
     <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-1 text-xs">
-      <Select
-        items={pages.map(({ id, label }) => ({ value: id, label }))}
-        value={pageId}
-        onValueChange={(id) => {
-          if (id) choosePage(id);
-        }}
-      >
-        <SelectTrigger size="sm" aria-label={gt("Choose note")}>
-          <SelectValue placeholder={gt("Choose note")} />
-        </SelectTrigger>
-        <SelectPopup>
-          {pages.map(({ id, label }) => (
-            <SelectItem key={id} value={id}>
-              {label}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
+      <div className="w-44 min-w-0">
+        <Select
+          items={pages.map(({ id, label }) => ({ value: id, label }))}
+          value={pageId}
+          onValueChange={(id) => {
+            if (id) choosePage(id);
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt("Choose note")}>
+            <SelectValue placeholder={gt("Choose note")} />
+          </SelectTrigger>
+          <SelectPopup>
+            {pages.map(({ id, label }) => (
+              <SelectItem key={id} value={id}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      </div>
       <Button
         size="icon-xs"
         variant="ghost"

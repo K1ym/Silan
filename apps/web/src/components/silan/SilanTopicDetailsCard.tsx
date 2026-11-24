@@ -76,6 +76,7 @@ import { PopoverCreateHandle } from "../ui/popover";
 import { Textarea } from "../ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { formatShortSilanMonthDay, shortenSilanMemoryLabel } from "./SilanConversation.logic";
+import { SilanPaperQuote } from "./SilanPaper";
 import {
   DEFAULT_SILAN_TOPIC_DETAILS_VISIBILITY,
   SILAN_TOPIC_DETAILS_ITEMS_STORAGE_KEY,
@@ -617,7 +618,9 @@ export function SilanTopicDetailsCard({
                             <span className="min-w-0 truncate text-foreground">{shortLabel}</span>
                           </TooltipTrigger>
                           <TooltipPopup side="top" className="max-w-64">
-                            {memory.text}
+                            <SilanPaperQuote tone="ochre" className="text-xs leading-5">
+                              {memory.text}
+                            </SilanPaperQuote>
                           </TooltipPopup>
                         </Tooltip>
                         <span

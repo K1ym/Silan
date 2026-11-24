@@ -5,11 +5,12 @@ import { lazy, Suspense } from "react";
 
 import type { SilanSearch } from "../../components/silan/SilanConversation.logic";
 import { silanEnvironmentSelectionAtom } from "../../components/silan/SilanConversation";
-import { Empty, EmptyHeader, EmptyTitle } from "../../components/ui/empty";
+import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
 import { SidebarInset } from "../../components/ui/sidebar";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { silan } from "../../state/silan";
+import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 
 const SilanNotesPanel = lazy(() => import("../../components/silan/SilanNotesPanel"));
 const noCapability = Atom.make(false);
@@ -35,7 +36,7 @@ export function SilanNotesPage({ search }: { readonly search: SilanSearch }) {
   return (
     <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <WorkspacePageHeader electron={isElectron}>
-        <h1 className="min-w-0 truncate text-sm font-semibold">{gt("Notes")}</h1>
+        <h1 className="min-w-0 truncate text-sm font-medium">{gt("Notes")}</h1>
       </WorkspacePageHeader>
       {message === null && environmentId !== null ? (
         <Suspense fallback={null}>
@@ -46,11 +47,17 @@ export function SilanNotesPage({ search }: { readonly search: SilanSearch }) {
           />
         </Suspense>
       ) : (
-        <Empty className="flex-1">
-          <EmptyHeader>
-            <EmptyTitle>{message}</EmptyTitle>
-          </EmptyHeader>
-        </Empty>
+        <div className="flex flex-1 items-center justify-center overflow-auto scrollbar-gutter-both">
+          <SilanPaper width="note" className="flex flex-col items-center gap-4 text-center">
+            <SilanEmptyIllustration
+              id={selection.status === "offline" ? "offline" : "no-notes"}
+              maxWidthPx={180}
+            />
+            <SilanPaperCallout className="justify-center text-center text-muted-foreground">
+              {message}
+            </SilanPaperCallout>
+          </SilanPaper>
+        </div>
       )}
     </SidebarInset>
   );

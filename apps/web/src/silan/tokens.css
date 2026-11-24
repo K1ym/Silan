@@ -733,3 +733,133 @@ button[data-silan-fchip]:hover,
   font-size: 12px;
   white-space: nowrap;
 }
+
+/* Shared Silan Paper typography & surface tokens (uiux-direction section 16 & parts-spec v1.0).
+   Detail pages (720px) and Notes (680px) sit on the exact same sheet of paper with zero
+   multi-layer card shadow stacks. */
+:root {
+  --silan-paper-note-width: 680px;
+  --silan-paper-detail-width: 720px;
+  --silan-paper-mist: var(--muted);
+}
+
+[data-silan-paper],
+[data-silan-paper-sheet] {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+[data-silan-paper-width="note"] {
+  max-width: var(--silan-paper-note-width);
+}
+
+[data-silan-paper-width="detail"] {
+  max-width: var(--silan-paper-detail-width);
+}
+
+[data-silan-paper-eyebrow] {
+  font-family: var(--font-silan-mono);
+  font-weight: 400;
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0.12em;
+  color: var(--muted-foreground);
+}
+
+[data-silan-paper-title] {
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+[data-silan-paper-title="display"] {
+  font-family: var(--font-silan-display);
+}
+
+[data-silan-paper-title="sans"] {
+  font-family: var(--font-sans);
+}
+
+[data-silan-paper-h2] {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+}
+
+[data-silan-paper-prose] {
+  font-size: 16px;
+  line-height: 28px;
+}
+
+[data-silan-paper-card] {
+  border-radius: 12px;
+}
+
+[data-silan-paper-card="mist"] {
+  background: var(--silan-paper-mist);
+}
+
+[data-silan-paper-card="paper"] {
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+[data-silan-paper-card="ask"] {
+  background: var(--background);
+  box-shadow: inset 0 0 0 1.5px var(--color-silan-ochre);
+}
+
+[data-silan-paper-card="selected"] {
+  background: var(--background);
+  box-shadow: inset 0 0 0 1.5px var(--primary);
+}
+
+[data-silan-paper-card="highlight"] {
+  background: var(--color-silan-ochre-surface);
+}
+
+[data-silan-paper-quote] {
+  padding-inline-start: 12px;
+}
+
+[data-silan-paper-quote="ochre"] {
+  border-inline-start: 2px solid var(--color-silan-ochre);
+}
+
+[data-silan-paper-quote="neutral"] {
+  border-inline-start: 2px solid var(--border);
+}
+
+[data-silan-paper-callout] {
+  border-radius: 12px;
+  background: var(--silan-paper-mist);
+  color: var(--foreground);
+}
+
+[data-silan-paper-callout="ochre"] {
+  background: var(--color-silan-ochre-surface);
+  color: var(--color-silan-ochre-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-silan-ochre) 28%, transparent);
+}
+
+[data-silan-paper-callout="danger"] {
+  background: color-mix(in srgb, var(--destructive) 10%, var(--background));
+  color: var(--destructive);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--destructive) 26%, transparent);
+}
+
+/* Adapt Notes DocumentEditor gutters to right-panel and embedded detail-page modes. */
+[data-silan-notes-surface][data-silan-paper-mode="panel"] .doc {
+  --column: 100%;
+  --gutter: 20px;
+  --gutter-start: 28px;
+  --head-top: 20px;
+}
+
+[data-silan-notes-surface][data-silan-paper-mode="embedded"] .doc {
+  --column: 100%;
+  --gutter: 0px;
+  --gutter-start: 0px;
+  --head-top: 8px;
+}

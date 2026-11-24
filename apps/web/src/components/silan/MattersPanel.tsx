@@ -11,6 +11,7 @@ import { T, useGT } from "gt-react";
 import { useId, useRef, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
+import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { silan } from "../../state/silan";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -18,8 +19,9 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 import { Textarea } from "../ui/textarea";
+import { SilanPaper, SilanPaperCallout, SilanPaperCard } from "./SilanPaper";
+import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 
 interface Props {
   readonly environmentId: EnvironmentId;
@@ -139,47 +141,71 @@ function MatterEntries({ environmentId, conversationId, messages }: Props) {
 
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <div className="space-y-4 px-4 pb-4">
+      <SilanPaper width="panel" className="space-y-4">
         {canEdit && conversationId && sources.length > 0 && !draft ? (
           <Button size="sm" variant="outline" disabled={submitting} onClick={() => edit(null)}>
             <T>Keep a matter</T>
           </Button>
         ) : null}
         {failed ? (
-          <p role="alert" className="text-sm">
+          <SilanPaperCallout tone="danger" role="alert">
             <T>Could not save the matter.</T>
-          </p>
+          </SilanPaperCallout>
         ) : null}
         {query.error ? (
-          <div className="flex items-center gap-2 text-sm">
+          <SilanPaperCallout
+            tone="danger"
+            actions={
+              <Button size="xs" variant="ghost" onClick={query.refresh}>
+                <T>Try again</T>
+              </Button>
+            }
+          >
             <T>Could not load ongoing matters.</T>
-            <Button size="sm" variant="ghost" onClick={query.refresh}>
-              <T>Try again</T>
-            </Button>
-          </div>
+          </SilanPaperCallout>
         ) : query.data === null ? (
           <p role="status" className="text-sm text-muted-foreground">
             <T>Loading…</T>
           </p>
         ) : query.data.entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            <T>No ongoing matters yet.</T>
-          </p>
+          <div className="flex flex-col items-center gap-3 py-8 text-center">
+            <SilanEmptyIllustration id="inbox-clear" maxWidthPx={164} />
+            <p className="text-sm text-muted-foreground">
+              <T>No ongoing matters yet.</T>
+            </p>
+          </div>
         ) : null}
         {query.data?.entries.map((matter) => (
-          <section key={matter.id} className="space-y-2 border-b pb-3">
+          <SilanPaperCard
+            key={matter.id}
+            as="section"
+            compact
+            variant={matter.status === "candidate" ? "ask" : "mist"}
+            className="space-y-2.5"
+          >
             <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-              <h3 className="break-words text-sm font-medium">{matter.title}</h3>
-              <span className="text-xs text-muted-foreground">{statuses[matter.status]}</span>
+              <h3 className="text-base leading-7 font-medium wrap-break-word text-foreground">
+                {matter.title}
+              </h3>
+              <span className="text-xs leading-4 text-muted-foreground">
+                {statuses[matter.status]}
+              </span>
             </div>
-            <p className="whitespace-pre-wrap break-words text-sm">{matter.summary}</p>
+            <p
+              data-silan-paper-prose=""
+              className="whitespace-pre-wrap wrap-break-word text-foreground"
+            >
+              {matter.summary}
+            </p>
             {matter.openQuestion ? (
-              <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
-                {matter.openQuestion}
-              </p>
+              <SilanPaperCard variant="paper" compact className="text-sm leading-5.5">
+                <p className="whitespace-pre-wrap wrap-break-word text-muted-foreground">
+                  {matter.openQuestion}
+                </p>
+              </SilanPaperCard>
             ) : null}
             {canEdit && !draft ? (
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1 pt-0.5">
                 {matter.status !== "completed" && matter.status !== "abandoned" ? (
                   <Button
                     size="sm"
@@ -212,113 +238,115 @@ function MatterEntries({ environmentId, conversationId, messages }: Props) {
                 ))}
               </div>
             ) : null}
-          </section>
+          </SilanPaperCard>
         ))}
         {draft && canEdit ? (
-          <form
-            ref={revealEditor}
-            className="space-y-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const details = {
-                title: draft.title.trim(),
-                summary: draft.summary.trim(),
-                openQuestion: draft.openQuestion.trim() || null,
-              };
-              if (!details.title || !details.summary) return;
-              if (draft.previous) {
-                void submit({
-                  action: "revise",
-                  matterId: draft.previous.id,
-                  expectedRevision: draft.previous.revision,
-                  ...details,
-                });
-              } else if (draft.sourceMessageId) {
-                void submit({
-                  action: "create",
-                  origin: "userStated",
-                  sourceMessageId: draft.sourceMessageId,
-                  ...details,
-                });
-              }
-            }}
-          >
-            <div className="space-y-1">
-              <label className="text-sm" htmlFor={formId + "-title"}>
-                <T>Title</T>
-              </label>
-              <Input
-                id={formId + "-title"}
-                required
-                maxLength={256}
-                value={draft.title}
-                onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-sm" htmlFor={formId + "-summary"}>
-                <T>Summary</T>
-              </label>
-              <Textarea
-                id={formId + "-summary"}
-                required
-                maxLength={400}
-                value={draft.summary}
-                onChange={(event) => setDraft({ ...draft, summary: event.target.value })}
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-sm" htmlFor={formId + "-question"}>
-                <T>Open question</T>
-              </label>
-              <Textarea
-                id={formId + "-question"}
-                maxLength={400}
-                value={draft.openQuestion}
-                onChange={(event) => setDraft({ ...draft, openQuestion: event.target.value })}
-              />
-            </div>
-            {!draft.previous ? (
-              <Select
-                items={sources}
-                value={draft.sourceMessageId}
-                onValueChange={(sourceMessageId) => setDraft({ ...draft, sourceMessageId })}
-              >
-                <SelectTrigger aria-label={gt("Source message")}>
-                  <SelectValue placeholder={gt("Choose a source message")} />
-                </SelectTrigger>
-                <SelectPopup>
-                  {sources.map(({ value, label }) => (
-                    <SelectItem key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            ) : null}
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                type="submit"
-                disabled={
-                  submitting ||
-                  !draft.title.trim() ||
-                  !draft.summary.trim() ||
-                  (!draft.previous && !draft.sourceMessageId)
+          <SilanPaperCard variant="paper" compact>
+            <form
+              ref={revealEditor}
+              className="space-y-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const details = {
+                  title: draft.title.trim(),
+                  summary: draft.summary.trim(),
+                  openQuestion: draft.openQuestion.trim() || null,
+                };
+                if (!details.title || !details.summary) return;
+                if (draft.previous) {
+                  void submit({
+                    action: "revise",
+                    matterId: draft.previous.id,
+                    expectedRevision: draft.previous.revision,
+                    ...details,
+                  });
+                } else if (draft.sourceMessageId) {
+                  void submit({
+                    action: "create",
+                    origin: "userStated",
+                    sourceMessageId: draft.sourceMessageId,
+                    ...details,
+                  });
                 }
-              >
-                <T>Save</T>
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={submitting}
-                onClick={() => setDraft(null)}
-              >
-                <T>Cancel</T>
-              </Button>
-            </div>
-          </form>
+              }}
+            >
+              <div className="space-y-1">
+                <label className="text-sm" htmlFor={formId + "-title"}>
+                  <T>Title</T>
+                </label>
+                <Input
+                  id={formId + "-title"}
+                  required
+                  maxLength={256}
+                  value={draft.title}
+                  onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-sm" htmlFor={formId + "-summary"}>
+                  <T>Summary</T>
+                </label>
+                <Textarea
+                  id={formId + "-summary"}
+                  required
+                  maxLength={400}
+                  value={draft.summary}
+                  onChange={(event) => setDraft({ ...draft, summary: event.target.value })}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-sm" htmlFor={formId + "-question"}>
+                  <T>Open question</T>
+                </label>
+                <Textarea
+                  id={formId + "-question"}
+                  maxLength={400}
+                  value={draft.openQuestion}
+                  onChange={(event) => setDraft({ ...draft, openQuestion: event.target.value })}
+                />
+              </div>
+              {!draft.previous ? (
+                <Select
+                  items={sources}
+                  value={draft.sourceMessageId}
+                  onValueChange={(sourceMessageId) => setDraft({ ...draft, sourceMessageId })}
+                >
+                  <SelectTrigger aria-label={gt("Source message")}>
+                    <SelectValue placeholder={gt("Choose a source message")} />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {sources.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : null}
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  type="submit"
+                  disabled={
+                    submitting ||
+                    !draft.title.trim() ||
+                    !draft.summary.trim() ||
+                    (!draft.previous && !draft.sourceMessageId)
+                  }
+                >
+                  <T>Save</T>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={submitting}
+                  onClick={() => setDraft(null)}
+                >
+                  <T>Cancel</T>
+                </Button>
+              </div>
+            </form>
+          </SilanPaperCard>
         ) : null}
         {!draft && (before !== null || next !== null) ? (
           <div className="flex gap-2">
@@ -334,7 +362,7 @@ function MatterEntries({ environmentId, conversationId, messages }: Props) {
             ) : null}
           </div>
         ) : null}
-      </div>
+      </SilanPaper>
     </ScrollArea>
   );
 }
