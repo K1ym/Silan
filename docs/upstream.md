@@ -12,7 +12,7 @@ Silan 基于 T3 Code 源码发展，保留上游历史，不以维持 T3 原有�
 - 许可证：根目录 `LICENSE`，保留 T3 Tools Inc. 的 MIT 版权及许可声明。
 - 原版 README 快照：[upstream-t3-readme.md](upstream-t3-readme.md)。其中相对链接仍按原根目录语境理解。
 
-`origin` 指向私有独立仓库 `K1ym/Alice`，`upstream` 指向 T3。
+`origin` 指向独立仓库 `K1ym/Silan`，`upstream` 指向 T3。
 GitHub 不支持把公开仓库的正式 Fork 设为私有，因此这里不是平台 Fork，但保留共同 Git 祖先以支持比较和合并。
 不要镜像推送所有本地引用；只推送 Silan 分支及明确需要的标记。
 
