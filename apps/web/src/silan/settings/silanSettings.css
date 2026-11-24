@@ -1,0 +1,79 @@
+@import "../../../../../assets/silan/fonts/silan-fonts.css";
+
+:root {
+  --silan-usage-bar: color-mix(in srgb, var(--silan-cobalt-200) 55%, var(--silan-neutral-150));
+}
+
+.dark {
+  --silan-usage-bar: color-mix(in srgb, var(--silan-cobalt-800) 55%, var(--silan-neutral-800));
+}
+
+[data-silan-settings-display] {
+  font-family: var(--font-silan-display);
+}
+
+[data-silan-settings-mono] {
+  font-family: var(--font-silan-mono);
+  font-weight: 400;
+}
+
+[data-silan-glide-highlight] {
+  transition-property: top, height, left, width, opacity;
+  transition-duration: 140ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-silan-glide-highlight][data-instant="true"] {
+  transition-duration: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-glide-highlight] {
+    transition: none;
+  }
+}
+
+[data-silan-settings-nav] [data-slot="sidebar-menu"] {
+  gap: 2px;
+}
+
+@media (width >= 48rem) {
+  [data-silan-settings-nav] [data-settings-section] {
+    height: 28px;
+  }
+}
+
+[data-silan-settings-nav] [data-glide-item]:hover,
+[data-silan-settings-nav] [data-glide-item]:active {
+  background-color: transparent;
+}
+
+[data-silan-settings-nav] [data-settings-section][data-active="true"] {
+  position: relative;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.dark [data-silan-settings-nav] [data-settings-section][data-active="true"] {
+  background-color: var(--color-silan-row);
+}
+
+[data-silan-settings-nav] [data-settings-section][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset-block: 6px;
+  inset-inline-start: 3px;
+  width: 2px;
+  border-radius: 9999px;
+  background-color: var(--primary);
+}
+
+[data-silan-usage-bar] {
+  background-color: var(--silan-usage-bar);
+  border-radius: 5px 5px 2px 2px;
+}
+
+[data-silan-usage-bar][data-active="true"] {
+  background-color: var(--primary);
+}

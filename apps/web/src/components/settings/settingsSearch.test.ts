@@ -225,6 +225,12 @@ describe("searchSettings", () => {
       ["Native sessions", "providers"],
       ["CODEX_HOME path", "providers"],
       ["Shadow home path", "providers"],
+      ["Delegation & access", "silan-delegation"],
+      ["Always ask first", "silan-ask-before"],
+      ["External tools (MCP)", "silan-mcp"],
+      ["7-day usage", "silan-usage"],
+      ["Anonymous usage telemetry", "silan-telemetry"],
+      ["Built on T3 Code", "silan-built-on-t3"],
     ] as const) {
       expect(searchSettings(title)[0]?.id, title).toBe(id);
     }

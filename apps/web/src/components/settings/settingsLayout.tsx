@@ -187,7 +187,7 @@ export function SettingsSearchTarget({
 
 // Settings pickers reuse composer controls but match the bordered selects beside them.
 export const SETTINGS_PICKER_TRIGGER_CLASSNAME =
-  "min-w-0 max-w-none shrink-0 border-input bg-background font-normal text-foreground shadow-xs/5 hover:bg-accent/50 dark:bg-input/32 [&_svg[data-composer-control-chevron]]:stroke-[1.75] [&_svg[data-composer-control-chevron]]:opacity-70";
+  "min-w-0 max-w-none shrink-0 border-input bg-background font-normal text-foreground hover:bg-silan-row dark:bg-input/32 [&_svg[data-composer-control-chevron]]:stroke-[1.75] [&_svg[data-composer-control-chevron]]:opacity-70";
 
 export function PolicyTooltip({ children }: { readonly children: string }) {
   const gt = useGT();
@@ -617,6 +617,8 @@ export function SettingResetButton({
   );
 }
 
+const SettingsPageNestedContext = createContext(false);
+
 export function SettingsPageContainer({
   children,
   className,
@@ -628,6 +630,7 @@ export function SettingsPageContainer({
   width?: WorkspacePageWidth;
   searchTargetFallbacks?: Readonly<Record<string, string | undefined>>;
 }) {
+  const isNested = useContext(SettingsPageNestedContext);
   const navigate = useNavigate();
   const hash = useLocation({ select: (location) => location.hash });
   const highlightTarget = useLocation({
@@ -644,22 +647,39 @@ export function SettingsPageContainer({
     });
   };
 
-  return (
-    <SettingsSearchTargetProvider
-      targetId={targetId === null ? null : (searchTargetFallbacks?.[targetId] ?? targetId)}
-      highlightTarget={highlightTarget}
-      onTargetHandled={clearTargetHash}
-    >
-      <div
-        className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto"
-        data-settings-page-scroll
+  if (isNested) {
+    if (!searchTargetFallbacks) {
+      return <div className={cn("contents", className)}>{children}</div>;
+    }
+    return (
+      <SettingsSearchTargetProvider
+        targetId={targetId === null ? null : (searchTargetFallbacks[targetId] ?? targetId)}
+        highlightTarget={highlightTarget}
+        onTargetHandled={clearTargetHash}
       >
-        <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
-          <SettingsScopeSentence />
-          {children}
-        </WorkspacePageContainer>
-      </div>
-    </SettingsSearchTargetProvider>
+        <div className={cn("contents", className)}>{children}</div>
+      </SettingsSearchTargetProvider>
+    );
+  }
+
+  return (
+    <SettingsPageNestedContext value={true}>
+      <SettingsSearchTargetProvider
+        targetId={targetId === null ? null : (searchTargetFallbacks?.[targetId] ?? targetId)}
+        highlightTarget={highlightTarget}
+        onTargetHandled={clearTargetHash}
+      >
+        <div
+          className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto"
+          data-settings-page-scroll
+        >
+          <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
+            <SettingsScopeSentence />
+            {children}
+          </WorkspacePageContainer>
+        </div>
+      </SettingsSearchTargetProvider>
+    </SettingsPageNestedContext>
   );
 }
 

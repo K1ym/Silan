@@ -8,6 +8,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import {
+  AuthSettingsWriteScope,
   type DesktopUpdateChannel,
   IDLE_COMPACTION_MODES,
   type IdleCompactionMode,
@@ -40,6 +41,7 @@ import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../..
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
+import { SilanWordmark, silanIconSmallUrl } from "../../silan/onboarding/SilanBrandMarks";
 import {
   canCheckForUpdate,
   getDesktopUpdateButtonTooltip,
@@ -84,7 +86,12 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../../state/environments";
-import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import {
+  EMPTY_SERVER_PROVIDERS,
+  primaryServerConfigAtom,
+  serverEnvironment,
+} from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
@@ -124,7 +131,7 @@ import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
-import { environmentSessionStatesAtom } from "~/state/session";
+import { environmentSessionStatesAtom, useEnvironmentScope } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { canUpdateServer } from "../ServerUpdateAction";
 import { downloadLocalUpdate } from "../sidebar/SidebarUpdatePill";
@@ -352,7 +359,7 @@ function AboutVersionSection() {
           </Tooltip>
         }
       />
-      {hasDesktopBridge ? (
+      {hasDesktopBridge && updateState?.enabled !== false ? (
         <SettingsRow
           {...setting("update-track")}
           description={
@@ -2446,6 +2453,62 @@ export function MaintenanceSettingsPanel() {
   );
 }
 
+function SilanTelemetrySettingsRow({
+  telemetryOff,
+}: {
+  readonly telemetryOff: string | undefined;
+}) {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const primaryConfig = useAtomValue(primaryServerConfigAtom);
+  const canWrite = useEnvironmentScope(primaryEnvironmentId, AuthSettingsWriteScope);
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings);
+
+  const telemetryConfigured = (primaryConfig as { readonly telemetryConfigured?: boolean } | null)
+    ?.telemetryConfigured;
+  const telemetryEnabled =
+    (primaryConfig?.settings as { readonly telemetryEnabled?: boolean } | undefined)
+      ?.telemetryEnabled ?? true;
+
+  const unconfigured = telemetryConfigured === false;
+  const checked = telemetryOff === undefined && !unconfigured && telemetryEnabled;
+
+  return (
+    <SettingsRow
+      id={setting("silan-telemetry").id}
+      title={gt("Anonymous usage telemetry")}
+      managedPaths={["telemetryEnabled"]}
+      managed={telemetryOff}
+      description={
+        telemetryOff !== undefined
+          ? telemetryOff
+          : unconfigured
+            ? gt("No telemetry endpoint is configured in this build, so nothing is sent.")
+            : gt(
+                "Send anonymous crash and feature diagnostics without conversation content, prompts, or file paths.",
+              )
+      }
+      control={
+        <Switch
+          checked={checked}
+          disabled={
+            !primaryEnvironmentId || !canWrite || unconfigured || telemetryOff !== undefined
+          }
+          aria-label={gt("Anonymous usage telemetry")}
+          onCheckedChange={(next) => {
+            if (!primaryEnvironmentId) return;
+            void updateServerSettings({
+              environmentId: primaryEnvironmentId,
+              input: { telemetryEnabled: Boolean(next) } as never,
+            });
+          }}
+        />
+      }
+    />
+  );
+}
+
 export function AboutSettingsPanel() {
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -2456,7 +2519,17 @@ export function AboutSettingsPanel() {
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt("App")}>
+      <div className="flex items-center gap-3.5 px-3 sm:px-4">
+        <img src={silanIconSmallUrl} alt="" className="size-11 shrink-0" />
+        <div className="min-w-0">
+          <SilanWordmark className="h-5.5 w-auto text-foreground" />
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            <T>For now, that's your name</T>
+          </p>
+        </div>
+      </div>
+
+      <SettingsSection id="about" title={gt("Application")}>
         {primaryPolicy ? (
           <SettingsRow
             title={gt("Organization")}
@@ -2482,19 +2555,18 @@ export function AboutSettingsPanel() {
         {isElectron || HOSTED_APP_CHANNEL ? (
           <AboutVersionSection />
         ) : (
-          <>
-            <SettingsRow
-              id={setting("app-version").id}
-              title={<AboutVersionTitle />}
-              description={gt("Current version of the application.")}
-            />
-          </>
+          <SettingsRow
+            id={setting("app-version").id}
+            title={<AboutVersionTitle />}
+            description={gt("Current version of the application.")}
+          />
         )}
         <MobileAppSettingsRow />
         {primaryEnvironmentId === null ? null : (
           <SettingsRow
             {...setting("welcome-page")}
-            description={gt("See your agents, import projects, and set up your phone.")}
+            title={gt("Reopen welcome guide")}
+            description={gt("Review Silan's chat model and coding provider setup.")}
             control={
               <Button size="sm" variant="outline" render={<Link to="/welcome" />}>
                 <T context="verb, opens a page">Open</T>
@@ -2504,13 +2576,14 @@ export function AboutSettingsPanel() {
         )}
       </SettingsSection>
 
-      <SettingsSection id="legal" title={gt("Legal")}>
+      <SettingsSection id="privacy-telemetry" title={gt("Privacy & telemetry")}>
+        <SilanTelemetrySettingsRow telemetryOff={telemetryOff} />
         <SettingsRow
           {...setting("privacy-policy")}
           description={
             telemetryOff === undefined
-              ? gt("How we handle your data, including the anonymous usage data T3 Code collects.")
-              : gt("How we handle your data. {telemetryOff}", { telemetryOff })
+              ? gt("How Silan handles local conversation data, memories, and optional diagnostics.")
+              : gt("How Silan handles your data. {telemetryOff}", { telemetryOff })
           }
           control={
             <Button
@@ -2522,9 +2595,47 @@ export function AboutSettingsPanel() {
             </Button>
           }
         />
+      </SettingsSection>
+
+      <SettingsSection id="credits-licenses" title={gt("Credits & licenses")}>
+        <SettingsRow
+          id={setting("silan-built-on-t3").id}
+          title={gt("Built on T3 Code")}
+          description={gt("Silan is an open-source fork built on T3 Code under the MIT License.")}
+          control={
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                render={
+                  <a
+                    href="https://github.com/pingdotgg/t3code"
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  />
+                }
+                size="sm"
+                variant="outline"
+              >
+                T3 Code
+              </Button>
+              <Button
+                render={
+                  <a
+                    href="https://github.com/pingdotgg/t3code/blob/main/LICENSE"
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  />
+                }
+                size="sm"
+                variant="outline"
+              >
+                <T>MIT License</T>
+              </Button>
+            </div>
+          }
+        />
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt("Notices for dependencies, assets, and optional tools used by T3 Code.")}
+          description={gt("Notices for dependencies, fonts, woodblock assets, and bundled tools.")}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}

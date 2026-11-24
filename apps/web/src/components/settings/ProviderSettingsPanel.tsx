@@ -102,7 +102,6 @@ import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
-import { SilanMcpSettings } from "./SilanMcpSettings";
 import { SilanModelSettings } from "./SilanModelSettings";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
@@ -1026,6 +1025,8 @@ export function EnvironmentProviderSettings({
 
   return (
     <>
+      <SilanModelSettings environmentId={environmentId} model={settings.silanModel} />
+
       <SettingsSection
         {...searchableSetting("providers")}
         variant="plain"
@@ -1165,9 +1166,6 @@ export function EnvironmentProviderSettings({
           readOnly={readOnly}
         />
       ) : null}
-
-      <SilanModelSettings environmentId={environmentId} model={settings.silanModel} />
-      <SilanMcpSettings environmentId={environmentId} />
 
       <SettingsSection title={gt("Advanced")}>
         <SettingsRow

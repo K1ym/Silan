@@ -28,6 +28,9 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
+  | "/settings/delegation"
+  | "/settings/mcp"
+  | "/settings/usage"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
@@ -97,26 +100,29 @@ export interface SettingsSearchAvailability {
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
-  "/settings/projects": msg("Projects"),
-  "/settings/general": msg("General"),
-  "/settings/appearance": msg("Appearance"),
-  "/settings/chat": msg("Chat"),
-  "/settings/diffs": msg("Diffs & pull requests"),
-  "/settings/keybindings": msg("Keybindings"),
+  "/settings/projects": msg("Projects & scripts"),
+  "/settings/general": msg("General & notifications"),
+  "/settings/appearance": msg("Appearance & fonts"),
+  "/settings/chat": msg("Chat & background work"),
+  "/settings/diffs": msg("Diffs, Git & branches"),
+  "/settings/keybindings": msg("Shortcuts"),
   "/settings/snap-shot": msg("SnapShots"),
-  "/settings/providers": msg("Providers"),
+  "/settings/providers": msg("Model & providers"),
+  "/settings/delegation": msg("Delegation & access"),
+  "/settings/mcp": msg("External tools (MCP)"),
+  "/settings/usage": msg("Usage"),
   "/settings/threads": msg("Threads"),
-  "/settings/browser": msg("Browser"),
+  "/settings/browser": msg("Browser & devices"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
-  "/settings/connections": msg("Environments"),
+  "/settings/connections": msg("Linked machines"),
   "/settings/access": msg("Sharing & access"),
-  "/settings/secrets": msg("Secrets"),
-  "/settings/maintenance": msg("Maintenance"),
+  "/settings/secrets": msg("Secrets", { $context: "silan settings navigation" }),
+  "/settings/maintenance": msg("Maintenance & archive"),
   "/settings/labs": msg("Labs"),
-  "/settings/about": msg("About"),
+  "/settings/about": msg("About Silan"),
   "/settings/voice": msg("Voice"),
   "/settings/archived": msg("Archive"),
 };
@@ -130,41 +136,33 @@ export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/access": msg("Sharing & access", { $context: "settings navigation item" }),
 };
 
-/** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
+/** Sidebar order. A group with `pinned: true` sticks to the bottom of the left rail. */
 export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   readonly heading: string;
   readonly headingHidden?: true;
+  readonly pinned?: true;
   readonly paths: ReadonlyArray<SettingsPath>;
 }> = [
   {
-    heading: msg("Preferences"),
-    headingHidden: true,
+    heading: msg("Silan & intelligence"),
+    paths: ["/settings/providers", "/settings/delegation", "/settings/mcp", "/settings/usage"],
+  },
+  {
+    heading: msg("Interface & preferences"),
     paths: [
       "/settings/general",
       "/settings/appearance",
       "/settings/chat",
-      "/settings/diffs",
       "/settings/keybindings",
       "/settings/voice",
-      "/settings/snap-shot",
     ],
   },
   {
-    heading: msg("Agents"),
-    paths: [
-      "/settings/providers",
-      "/settings/threads",
-      "/settings/browser",
-      "/settings/devices",
-      "/settings/scheduled-tasks",
-    ],
+    heading: msg("Code & projects"),
+    paths: ["/settings/projects", "/settings/diffs", "/settings/browser"],
   },
   {
-    heading: msg("Code"),
-    paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
-  },
-  {
-    heading: msg("Connections"),
+    heading: msg("Machines & security"),
     paths: [
       "/settings/connections",
       "/settings/access",
@@ -174,7 +172,8 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
+    pinned: true,
+    paths: ["/settings/maintenance", "/settings/labs", "/settings/about"],
   },
 ];
 
@@ -1067,10 +1066,65 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Silan model"),
     to: "/settings/providers",
     searchTerms: [
-      "silan protocol openai responses chat completions model api key context window reasoning",
+      "silan protocol openai responses chat completions model api key context window reasoning wait for first words timeout",
     ],
     providerSettingsOnly: true,
     silanModelSettingsOnly: true,
+  },
+  {
+    id: "silan-delegation",
+    title: msg("Delegation & access"),
+    to: "/settings/delegation",
+    searchTerms: [
+      msg(
+        "silan decides ask me every time routine approvals allowed providers bots autonomy boundaries",
+      ),
+    ],
+    environmentOnly: true,
+  },
+  {
+    id: "silan-ask-before",
+    title: msg("Always ask first"),
+    to: "/settings/delegation",
+    searchTerms: [
+      msg(
+        "send externally spend money billed services touch files outside workspace path glob rule",
+      ),
+    ],
+    environmentOnly: true,
+  },
+  {
+    id: "silan-task-limits",
+    title: msg("Task limits & auto-holds"),
+    to: "/settings/delegation",
+    searchTerms: [msg("max retries run time concurrent tasks consecutive failures hold")],
+    environmentOnly: true,
+  },
+  {
+    id: "silan-mcp",
+    title: msg("External tools (MCP)"),
+    to: "/settings/mcp",
+    searchTerms: [msg("mcp servers stdio http read only write disabled permissions restart")],
+    environmentOnly: true,
+  },
+  {
+    id: "silan-usage",
+    title: msg("7-day usage"),
+    to: "/settings/usage",
+    searchTerms: [msg("tokens cost cache hit rate daily breakdown bots silan estimate")],
+    environmentOnly: true,
+  },
+  {
+    id: "silan-telemetry",
+    title: msg("Anonymous usage telemetry"),
+    to: "/settings/about",
+    searchTerms: [msg("telemetry analytics diagnostics opt out privacy")],
+  },
+  {
+    id: "silan-built-on-t3",
+    title: msg("Built on T3 Code"),
+    to: "/settings/about",
+    searchTerms: [msg("upstream open source mit license credits")],
   },
   {
     id: "provider-health-check-interval",
@@ -1483,6 +1537,9 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/delegation": "environment",
+  "/settings/mcp": "environment",
+  "/settings/usage": "environment",
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/devices": null,
