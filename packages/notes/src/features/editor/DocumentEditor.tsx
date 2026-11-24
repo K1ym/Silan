@@ -60,6 +60,7 @@ import {
 } from "../database/convert.ts";
 import { markFresh } from "../database/fresh.ts";
 import {
+  inlineFromText,
   inlinePlainText,
   inlineReadableText,
   applyMarkToRange,
@@ -74,6 +75,7 @@ import {
   updateMentionAt,
   mentionFromAttributes,
   type ShownLink,
+  type ToggleableMark,
 } from "../../core/inline-content.ts";
 import type {
   Block,
@@ -365,6 +367,17 @@ function forwarded<T>(latest: RefObject<T | null>, names: Partial<Record<keyof T
   ) as T;
 }
 
+export type { FormatState } from "./FormatToolbar.tsx";
+
+export interface DocumentSelectionToolbarActions {
+  applyMark(mark: ToggleableMark | "link" | "color", value: boolean | string | undefined): void;
+  openLink(): void;
+  turnInto(kind: BlockKind): void;
+  replaceSelection(replacementText: string): void;
+  restoreSelection(): void;
+  close(): void;
+}
+
 export function DocumentEditor({
   page,
   readOnly = false,
@@ -374,6 +387,7 @@ export function DocumentEditor({
   contents = false,
   onUseSelection,
   useSelectionLabel,
+  renderSelectionToolbar,
 }: {
   page: NotePage;
   readOnly?: boolean | undefined;
@@ -391,6 +405,9 @@ export function DocumentEditor({
   contents?: boolean | undefined;
   onUseSelection?: ((pageId: string, blockIds: readonly string[]) => void) | undefined;
   useSelectionLabel?: string | undefined;
+  renderSelectionToolbar?:
+    | ((state: FormatState, actions: DocumentSelectionToolbarActions) => ReactNode)
+    | undefined;
 }) {
   const {
     annotateHistory,
@@ -3256,6 +3273,7 @@ export function DocumentEditor({
             <SlashMenu
               commands={commands}
               activeIndex={slashIndex}
+              query={slash.query}
               onSelect={(command) => runCommand(row.block, command)}
             />
           </Popover>
@@ -3936,39 +3954,89 @@ export function DocumentEditor({
       ) : null}
 
       {format && !readOnly ? (
-        <FormatToolbar
-          state={format}
-          onToggleMark={(mark) => applyMark(mark, !format.marks[mark])}
-          onTurnInto={(kind) => execute(convertBlock(tree, format.blockId, kind))}
-          onTurnIntoAll={(kind) =>
-            executeOnBlocks(
-              convertBlocks(
-                tree,
-                format.ranges.map((range) => range.blockId),
-                kind,
-              ),
-            )
-          }
-          onTurnIntoDatabase={
-            databaseReady(format.ranges.map((range) => range.blockId))
-              ? () => convertToDatabase(format.ranges.map((range) => range.blockId))
-              : undefined
-          }
-          onMakeBlock={() =>
-            format.lines
-              ? makeBlock(selectedIds)
-              : makeBlock(
+        renderSelectionToolbar && !format.linkRequested ? (
+          renderSelectionToolbar(format, {
+            applyMark,
+            openLink,
+            turnInto: (kind) => {
+              if (format.ranges.length === 1) {
+                execute(convertBlock(tree, format.blockId, kind));
+              } else {
+                executeOnBlocks(
+                  convertBlocks(
+                    tree,
+                    format.ranges.map((range) => range.blockId),
+                    kind,
+                  ),
+                );
+              }
+            },
+            replaceSelection: (replacementText) => {
+              if (format.ranges.length === 1) {
+                const range = format.ranges[0]!;
+                const targetBlock = tree.by_id[range.blockId];
+                if (targetBlock) {
+                  execute(
+                    updateBlockContent(
+                      tree,
+                      targetBlock.id,
+                      replaceRange(targetBlock.content, range.start, range.end, replacementText),
+                    ),
+                  );
+                }
+              } else if (format.ranges.length > 1) {
+                execute(
+                  deleteAcrossBlocks(
+                    tree,
+                    format.ranges,
+                    inlineFromText(replacementText),
+                    (item) => blockDefinition(item.kind).canHaveChildren,
+                  ),
+                );
+              }
+              setFormat(null);
+            },
+            restoreSelection: () => {
+              setFormat(null);
+              if (!format.lines) selectRanges(blocksRef.current, format.ranges);
+            },
+            close: () => setFormat(null),
+          })
+        ) : (
+          <FormatToolbar
+            state={format}
+            onToggleMark={(mark) => applyMark(mark, !format.marks[mark])}
+            onTurnInto={(kind) => execute(convertBlock(tree, format.blockId, kind))}
+            onTurnIntoAll={(kind) =>
+              executeOnBlocks(
+                convertBlocks(
+                  tree,
                   format.ranges.map((range) => range.blockId),
-                  format.ranges,
-                )
-          }
-          onSetLink={(href) => applyMark("link", href)}
-          onColor={(color) => applyMark("color", color)}
-          onClose={() => setFormat(null)}
-          onReturn={() => {
-            if (!format.lines) selectRanges(blocksRef.current, format.ranges);
-          }}
-        />
+                  kind,
+                ),
+              )
+            }
+            onTurnIntoDatabase={
+              databaseReady(format.ranges.map((range) => range.blockId))
+                ? () => convertToDatabase(format.ranges.map((range) => range.blockId))
+                : undefined
+            }
+            onMakeBlock={() =>
+              format.lines
+                ? makeBlock(selectedIds)
+                : makeBlock(
+                    format.ranges.map((range) => range.blockId),
+                    format.ranges,
+                  )
+            }
+            onSetLink={(href) => applyMark("link", href)}
+            onColor={(color) => applyMark("color", color)}
+            onClose={() => setFormat(null)}
+            onReturn={() => {
+              if (!format.lines) selectRanges(blocksRef.current, format.ranges);
+            }}
+          />
+        )
       ) : null}
 
       <input

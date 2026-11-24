@@ -100,6 +100,13 @@ export function rememberSilanRouteSelection(input: {
   });
 }
 
+export function useSilanRememberedConversationId(
+  environmentId: EnvironmentId,
+): SilanConversationId | undefined {
+  const routeMemory = useAtomValue(silanRouteMemoryAtom);
+  return routeMemory.conversationByEnvironment.get(environmentId);
+}
+
 const lastSyncedAtAtom = Atom.family((environmentId: EnvironmentId) => {
   let lastReadyAt: string | null = null;
   return Atom.make((get) => {

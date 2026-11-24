@@ -49,6 +49,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     shortcuts: BLOCK_SHORTCUTS.text ?? [],
     canHaveChildren: true,
     placeholder: "Write something, or press ‘/’ for commands",
+    slash: { aliases: ["paragraph", "plain", "body"] },
   },
   {
     kind: "heading1",
@@ -60,6 +61,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     shortcuts: BLOCK_SHORTCUTS.heading1 ?? [],
     canHaveChildren: true,
     placeholder: "Heading 1",
+    slash: { aliases: ["h1", "title", "large heading"] },
   },
   {
     kind: "heading2",
@@ -71,6 +73,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     shortcuts: BLOCK_SHORTCUTS.heading2 ?? [],
     canHaveChildren: true,
     placeholder: "Heading 2",
+    slash: { aliases: ["h2", "section", "medium heading"] },
   },
   {
     kind: "heading3",
@@ -82,6 +85,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     shortcuts: BLOCK_SHORTCUTS.heading3 ?? [],
     canHaveChildren: true,
     placeholder: "Heading 3",
+    slash: { aliases: ["h3", "subheading", "small heading"] },
   },
   {
     kind: "todo",
@@ -105,6 +109,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     shortcuts: BLOCK_SHORTCUTS.bullet ?? [],
     canHaveChildren: true,
     placeholder: "List",
+    slash: { aliases: ["list", "ul", "unordered"] },
   },
   {
     kind: "numbered",
@@ -116,6 +121,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     shortcuts: BLOCK_SHORTCUTS.numbered ?? [],
     canHaveChildren: true,
     placeholder: "List",
+    slash: { aliases: ["ol", "ordered", "numbers"] },
   },
   {
     kind: "quote",
@@ -127,6 +133,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     shortcuts: BLOCK_SHORTCUTS.quote ?? [],
     canHaveChildren: true,
     placeholder: "Empty quote",
+    slash: { aliases: ["blockquote", "cite"] },
   },
   {
     kind: "callout",
@@ -150,6 +157,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     shortcuts: BLOCK_SHORTCUTS.code ?? [],
     canHaveChildren: false,
     placeholder: "Code",
+    slash: { aliases: ["snippet", "pre", "fence"] },
   },
   {
     kind: "file",
@@ -200,6 +208,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     editable: false,
     shortcuts: BLOCK_SHORTCUTS.divider ?? [],
     canHaveChildren: false,
+    slash: { aliases: ["hr", "rule", "line", "separator"] },
   },
 ] as const;
 

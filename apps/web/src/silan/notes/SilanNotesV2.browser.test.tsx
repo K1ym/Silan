@@ -1,0 +1,459 @@
+import { RegistryContext } from "@effect/atom-react";
+import { EnvironmentId } from "@t3tools/contracts";
+import {
+  SilanBotId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeContextEpoch,
+  SilanScopeId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanNoteBlockData, SilanNotePage } from "@t3tools/contracts/silan/notes";
+import { createBlock } from "@t3tools/notes/core/block-tree";
+import { AtomRegistry } from "effect/reactivity";
+import { page, userEvent } from "vite-plus/test/browser";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { render } from "../../../test/render";
+
+const mockHarness = {
+  environmentId: EnvironmentId.make("env-notes-v2"),
+  editor: null as InstanceType<
+    typeof import("@t3tools/client-runtime/state/silanNotes").SilanNotesEditor
+  > | null,
+};
+
+vi.mock(import("../../state/silan"), async () => {
+  const { AsyncResult, Atom: EffectAtom } = await import("effect/reactivity");
+  const { emptySilanState } = await import("@t3tools/client-runtime/state/silan");
+  const { SilanBotId: BotId } = await import("@t3tools/contracts/silan/domain");
+  return {
+    silan: {
+      stateAtom: () => EffectAtom.make(emptySilanState),
+      runs: () => () => EffectAtom.make(new Map()),
+      botRosterAtom: () =>
+        EffectAtom.make(
+          AsyncResult.success({
+            bots: [{ id: BotId.make("bot-linmo"), name: "Lin Mo" }],
+            categories: [],
+            groups: [],
+            pendingDecisions: [],
+          } as never),
+        ),
+      stopRun: {
+        atom: EffectAtom.fn(() => {
+          throw new Error("unused");
+        }),
+        permissionAtom: () => EffectAtom.make(true),
+      },
+      notesCapability: () => EffectAtom.make(true),
+      notes: {
+        editor: () => mockHarness.editor,
+        mutate: {
+          permissionAtom: () => EffectAtom.make(true),
+        },
+      },
+    } as never,
+    silanDrafts: {} as never,
+  };
+});
+
+vi.mock(import("../shell/silanShellState"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useSilanShellEnvironmentState: () => ({
+      environmentId: mockHarness.environmentId,
+      selection: { status: "ready" as const, environmentId: mockHarness.environmentId },
+      offline: false,
+      onSilanRoute: false,
+      pathname: "/notes",
+    }),
+  } as never;
+});
+
+import { SilanNotesEditor } from "@t3tools/client-runtime/state/silanNotes";
+import SilanNotesPanel from "../../components/silan/SilanNotesPanel";
+import { SidebarProvider } from "../../components/ui/sidebar";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { SILAN_NOTE_CATEGORY_PROP } from "./silanNotes.logic";
+import { SilanNotesSidebar } from "./SilanNotesSidebar";
+
+function createTestHarness() {
+  localStorage.clear();
+  const envId = EnvironmentId.make("env-notes-v2");
+  const owner = SilanPrincipalId.make("owner");
+  const scope = SilanScopeId.make("owner");
+  const now = "2026-11-24T14:20:00.000Z";
+  const clientAuthor = { principalId: owner, actor: "client" as const };
+  const silanAuthor = { principalId: owner, actor: "silan" as const };
+  const botId = SilanBotId.make("bot-linmo");
+
+  const mainId = SilanWorkObjectId.make("note-main");
+  const childId = SilanWorkObjectId.make("note-child");
+  const extraId = SilanWorkObjectId.make("note-extra");
+  const archivedId = SilanWorkObjectId.make("note-archived");
+  const trashedId = SilanWorkObjectId.make("note-trashed");
+
+  const makeHeader = (
+    id: SilanWorkObjectId,
+    title: string,
+    lifecycle: SilanNotePage["lifecycle"],
+    fields?: SilanNotePage["fields"],
+  ): SilanNotePage => ({
+    id,
+    kind: "note",
+    environmentId: envId,
+    ownerScope: scope,
+    revision: SilanRevision.make(2),
+    lifecycle,
+    readOnly: false,
+    title,
+    ...(fields ? { fields } : {}),
+    createdAt: now,
+    updatedAt: now,
+    createdBy: clientAuthor,
+    updatedBy: silanAuthor,
+    participants: [clientAuthor, silanAuthor],
+  });
+
+  const headersById = new Map<SilanWorkObjectId, SilanNotePage>([
+    [
+      mainId,
+      makeHeader(mainId, "Migration check", "active", {
+        properties: { [SILAN_NOTE_CATEGORY_PROP]: "Work" },
+        row_order: 1000,
+      }),
+    ],
+    [
+      childId,
+      makeHeader(childId, "11/21 Sync", "active", {
+        parent_id: mainId,
+        row_order: 1000,
+      }),
+    ],
+    [
+      extraId,
+      makeHeader(extraId, "Weekly draft", "active", {
+        properties: { [SILAN_NOTE_CATEGORY_PROP]: "Work" },
+        row_order: 2000,
+      }),
+    ],
+    [archivedId, makeHeader(archivedId, "Old roadmap", "archived")],
+    [trashedId, makeHeader(trashedId, "Discarded scratch", "trashed")],
+  ]);
+
+  const mainBlocks = [
+    createBlock("b-user", "text", {
+      content: [
+        {
+          text: "In order to prevent rollback issues, we need to make sure that indexes drop before tables!",
+        },
+      ],
+      order: 1000,
+    }),
+    createBlock("b-h2", "heading2", {
+      content: [{ text: "Fix & cleanup" }],
+      order: 2000,
+    }),
+    createBlock("b-silan", "text", {
+      content: [{ text: "Moved table creation to 118 and cleaned draft migrations." }],
+      order: 3000,
+    }),
+    createBlock("b-bot", "text", {
+      content: [{ text: "Verified SQLite down migration drops index first." }],
+      order: 4000,
+    }),
+  ];
+
+  const editor = new SilanNotesEditor({
+    list: async (_after, lifecycle = "active") => ({
+      pages: [...headersById.values()].filter((p) => p.lifecycle === lifecycle),
+      nextCursor: null,
+    }),
+    read: async (id) => {
+      const header = headersById.get(id) ?? headersById.get(mainId)!;
+      if (id !== mainId) {
+        const single = createBlock(`root-${id}`, "text", {
+          content: [{ text: `Body of ${header.title}` }],
+          order: 1000,
+        });
+        return {
+          page: header,
+          blocks: new Map([
+            [
+              single.id,
+              {
+                id: single.id,
+                revision: header.revision,
+                data: single as unknown as SilanNoteBlockData,
+                createdBy: clientAuthor,
+                updatedBy: clientAuthor,
+              },
+            ],
+          ]),
+          history: [],
+        };
+      }
+      return {
+        page: header,
+        blocks: new Map([
+          [
+            "b-user",
+            {
+              id: "b-user",
+              revision: SilanRevision.make(1),
+              data: mainBlocks[0] as unknown as SilanNoteBlockData,
+              createdBy: clientAuthor,
+              updatedBy: clientAuthor,
+            },
+          ],
+          [
+            "b-h2",
+            {
+              id: "b-h2",
+              revision: SilanRevision.make(1),
+              data: mainBlocks[1] as unknown as SilanNoteBlockData,
+              createdBy: clientAuthor,
+              updatedBy: clientAuthor,
+            },
+          ],
+          [
+            "b-silan",
+            {
+              id: "b-silan",
+              revision: SilanRevision.make(2),
+              data: mainBlocks[2] as unknown as SilanNoteBlockData,
+              createdBy: silanAuthor,
+              updatedBy: silanAuthor,
+            },
+          ],
+          [
+            "b-bot",
+            {
+              id: "b-bot",
+              revision: SilanRevision.make(2),
+              data: mainBlocks[3] as unknown as SilanNoteBlockData,
+              createdBy: silanAuthor,
+              updatedBy: silanAuthor,
+              botAuthorId: botId,
+            },
+          ],
+        ]),
+        history: [
+          {
+            revision: SilanRevision.make(2),
+            author: silanAuthor,
+            createdAt: now,
+            action: "edit",
+            partCount: 1,
+            removedBlockIds: [],
+          },
+        ],
+      };
+    },
+    mutate: async (command) => ({
+      receipt: {
+        commandId: command.commandId,
+        operation: "mutateNotes",
+        environmentId: envId,
+        principalId: owner,
+        targetScope: scope,
+        revision: SilanRevision.make(10),
+        committedAt: now,
+      },
+      changes: command.mutations.map((m) => {
+        const nextRev = SilanRevision.make(("expectedRevision" in m ? m.expectedRevision : 0) + 1);
+        const nextLifecycle =
+          m.action === "archive"
+            ? ("archived" as const)
+            : m.action === "trash"
+              ? ("trashed" as const)
+              : m.action === "permanentlyDelete"
+                ? null
+                : ("active" as const);
+        if (nextLifecycle === null) {
+          headersById.delete(m.objectId);
+        } else {
+          const prev = headersById.get(m.objectId);
+          if (prev) {
+            headersById.set(m.objectId, {
+              ...prev,
+              revision: nextRev,
+              lifecycle: nextLifecycle,
+              ...(m.action === "setReadOnly" ? { readOnly: m.readOnly } : {}),
+            });
+          } else if (m.action === "create") {
+            headersById.set(m.objectId, makeHeader(m.objectId, m.title, "active", m.fields));
+          }
+        }
+        return {
+          objectId: m.objectId,
+          revision: nextRev,
+          lifecycle: nextLifecycle,
+        };
+      }),
+      scopeContextEpoch: SilanScopeContextEpoch.make(1),
+    }),
+  });
+
+  mockHarness.environmentId = envId;
+  mockHarness.editor = editor;
+  useRightPanelStore.setState({
+    ...useRightPanelStore.getState(),
+    silanNotesByEnvironment: {
+      [envId]: { pageId: mainId, reference: null },
+    },
+  });
+
+  return { envId, editor, mainId };
+}
+
+describe("Notes v2 sidebar and co-editing main surface", () => {
+  it("manages categories, subpage hierarchy, search quick-create, multi-select batch actions, and archive/trash", async () => {
+    await page.viewport(1360, 860);
+    createTestHarness();
+    const registry = AtomRegistry.make();
+
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <SidebarProvider>
+          <div className="flex h-dvh w-full">
+            <div className="flex w-66 shrink-0 flex-col">
+              <SilanNotesSidebar />
+            </div>
+          </div>
+        </SidebarProvider>
+      </RegistryContext>,
+      { router: "/notes" },
+    );
+
+    const sidebar = screen.getByTestId("silan-notes-sidebar");
+    await expect.element(sidebar.getByText("Migration check")).toBeVisible();
+    await expect.element(sidebar.getByText("11/21 Sync")).toBeVisible();
+
+    // Fold subpages on `Migration check` and verify out-hung count badge appears.
+    await userEvent.click(sidebar.getByRole("button", { name: "Collapse subpages" }));
+    await expect.element(sidebar.getByText("11/21 Sync")).not.toBeInTheDocument();
+    await userEvent.click(sidebar.getByRole("button", { name: "Expand subpages" }));
+    await expect.element(sidebar.getByText("11/21 Sync")).toBeVisible();
+
+    // Search shows breadcrumb path and quick-create option.
+    const searchInput = sidebar.getByRole("textbox", {
+      name: "Search or type a title to create…",
+    });
+    await userEvent.type(searchInput, "Sync");
+    await expect.element(sidebar.getByText("Work / Migration check")).toBeVisible();
+    await expect.element(sidebar.getByRole("button", { name: '+ Create "Sync"' })).toBeVisible();
+    await userEvent.click(sidebar.getByRole("button", { name: "Clear search" }));
+
+    // Ctrl+Click multi-selects rows and shows the floating batch bar.
+    await userEvent.keyboard("{Control>}");
+    await userEvent.click(sidebar.getByRole("button", { name: "Weekly draft" }));
+    await userEvent.keyboard("{/Control}");
+    const batchBar = screen.getByTestId("silan-notes-batch-bar");
+    await expect.element(batchBar.getByText("2 selected")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(batchBar).not.toBeInTheDocument();
+
+    // Sticky bottom footer switches to Archive & Recently deleted subviews with Restore / Delete permanently.
+    await userEvent.click(sidebar.getByRole("button", { name: /Archive/ }));
+    const archiveView = screen.getByTestId("silan-notes-subview-archive");
+    await expect.element(archiveView.getByText("Old roadmap")).toBeVisible();
+    await userEvent.click(archiveView.getByRole("button", { name: "Restore" }));
+    await vi.waitFor(() => {
+      expect(archiveView.element().textContent).not.toContain("Old roadmap");
+    });
+    await userEvent.click(archiveView.getByRole("button", { name: "Back to notes" }));
+
+    await userEvent.click(
+      screen.getByTestId("silan-notes-sidebar").getByRole("button", { name: /Recently deleted/ }),
+    );
+    const trashView = screen.getByTestId("silan-notes-subview-trash");
+    await expect.element(trashView.getByText("Discarded scratch")).toBeVisible();
+  });
+
+  it("renders three-party authorship bars, review pill, TOC, and morphs SelectionActions in place with undoable replace", async () => {
+    await page.viewport(1400, 860);
+    const { envId } = createTestHarness();
+    const registry = AtomRegistry.make();
+
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <SidebarProvider>
+          <div className="flex h-dvh w-full">
+            <SilanNotesPanel environmentId={envId} online />
+          </div>
+        </SidebarProvider>
+      </RegistryContext>,
+      { router: "/notes" },
+    );
+
+    // Topbar shows breadcrumb, review pill ("Silan edited 1 sections"), and right-side TOC.
+    const topbar = screen.getByTestId("silan-notes-topbar");
+    await expect.element(topbar.getByText("Work")).toBeVisible();
+    await expect.element(topbar.getByText("Migration check")).toBeVisible();
+    const reviewPill = screen.getByTestId("silan-notes-review-pill");
+    await expect.element(reviewPill.getByText("Silan edited 1 sections")).toBeVisible();
+
+    const toc = screen.getByTestId("silan-note-toc");
+    await expect.element(toc.getByText("Fix & cleanup")).toBeVisible();
+
+    // Verify 2px ochre Silan marker and 2px grey Bot marker on blocks.
+    await vi.waitFor(() => {
+      const silanBlock = screen.container.querySelector('.block[data-block-id="b-silan"]');
+      const botBlock = screen.container.querySelector('.block[data-block-id="b-bot"]');
+      expect(silanBlock?.getAttribute("data-silan-author")).toBe("silan");
+      expect(botBlock?.getAttribute("data-silan-author")).toBe("bot");
+      expect(botBlock?.getAttribute("data-silan-author-badge")).toContain("Lin Mo");
+    });
+
+    // Clicking `Next ↓` opens the floating authorship popover; clicking `Keep` clears the ochre marker and review pill.
+    await userEvent.click(reviewPill.getByRole("button", { name: "Next ↓" }));
+    const authorshipCard = page.getByTestId("silan-note-authorship-card");
+    await expect.element(authorshipCard).toBeVisible();
+    await userEvent.click(authorshipCard.getByRole("button", { name: "Keep" }));
+    await expect.element(reviewPill).not.toBeInTheDocument();
+    expect(
+      screen.container
+        .querySelector('.block[data-block-id="b-silan"]')
+        ?.getAttribute("data-silan-author"),
+    ).toBeNull();
+
+    // Select prose inside `b-user` to trigger `SelectionActions`, morph in place on `Tighten`, and apply `Replace ⏎`.
+    const userEditable = screen.container.querySelector<HTMLElement>(
+      '.block[data-block-id="b-user"] .block__editable',
+    )!;
+    userEditable.focus();
+    const textNode = userEditable.firstChild!;
+    const domRange = document.createRange();
+    domRange.setStart(textNode, 0);
+    domRange.setEnd(textNode, (textNode.textContent ?? "").length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(domRange);
+    document.dispatchEvent(new Event("selectionchange"));
+
+    const selectionBar = page.getByTestId("silan-selection-actions");
+    await expect.element(selectionBar).toBeVisible();
+    expect(selectionBar.element().getAttribute("data-morphed")).toBeNull();
+
+    await userEvent.click(selectionBar.getByRole("button", { name: "Tighten" }));
+    await expect.element(selectionBar).toHaveAttribute("data-morphed", "true");
+    await expect.element(page.getByTestId("silan-selection-preview")).toBeVisible();
+
+    await userEvent.click(selectionBar.getByRole("button", { name: "Replace ⏎" }));
+    await expect.element(selectionBar).not.toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(userEditable.textContent).not.toContain("In order to");
+      expect(userEditable.textContent).toContain("To prevent rollback issues");
+    });
+
+    // Cmd/Ctrl+Z undoes the in-place replacement cleanly.
+    userEditable.focus();
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => {
+      expect(userEditable.textContent).toContain("In order to prevent rollback issues");
+    });
+  });
+});

@@ -54,12 +54,15 @@ describe("Silan shell", () => {
     const wrapper = screen.container.querySelector('[data-slot="sidebar-wrapper"]')!;
     const rail = screen.getByRole("navigation", { name: "Navigation" });
     const toggle = rail.getByRole("button", { name: "Toggle main sidebar" });
-    const silanLink = rail.getByRole("link", { name: "Silan" });
+    const silanItem = () => {
+      const collapsed = wrapper.getAttribute("data-sidebar-state") === "collapsed";
+      return rail.getByRole(collapsed ? "button" : "link", { name: "Silan" });
+    };
 
     await expect
       .element(rail.getByRole("link", { name: "Notes" }))
       .toHaveAttribute("aria-current", "page");
-    await expect.element(silanLink).not.toHaveAttribute("aria-current");
+    await expect.element(silanItem()).not.toHaveAttribute("aria-current");
 
     // The open state persists across tests, so assert each flip rather than a start state.
     for (const _ of [0, 1]) {
@@ -69,8 +72,8 @@ describe("Silan shell", () => {
       const collapsed = wrapper.getAttribute("data-sidebar-state") === "collapsed";
       await expect.element(rail).toBeVisible();
       await expect.element(toggle).toHaveAttribute("aria-expanded", String(!collapsed));
-      // Collapsed, the rail's first item becomes her status mark.
-      expect(silanLink.element().querySelector("img") !== null).toBe(collapsed);
+      // Collapsed, the rail's first item becomes her status mark popover trigger.
+      expect(silanItem().element().querySelector("img") !== null).toBe(collapsed);
     }
   });
 });

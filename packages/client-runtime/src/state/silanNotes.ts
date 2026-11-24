@@ -122,3 +122,5 @@ export function silanNoteRefreshInput(
 }
 
 export type SilanNotesSaveStatus = "saved" | "dirty" | "saving" | "error" | "conflict" | "invalid";
+export type SilanNoteLiveBlock = LiveBlock;
+export { SilanNotesEditor, type SilanNotesEditorTransport } from "./silanNotesEditor.ts";

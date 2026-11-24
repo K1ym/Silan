@@ -863,3 +863,81 @@ button[data-silan-fchip]:hover,
   --gutter-start: 0px;
   --head-top: 8px;
 }
+
+/* Notes v2 co-editing authorship bars, review pill & sidebar drag cues (ui-notes-main & notes-manage). */
+[data-silan-notes-surface] .block[data-silan-author="silan"]::after,
+[data-silan-notes-surface] .block[data-silan-author="bot"]::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: -12px;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+[data-silan-notes-surface] .block[data-silan-author="silan"]::after {
+  background: var(--color-silan-ochre);
+}
+
+[data-silan-notes-surface] .block[data-silan-author="bot"]::after {
+  background: var(--border);
+}
+
+[data-silan-notes-surface] .block[data-silan-author="bot"] > .block__content {
+  color: var(--muted-foreground);
+}
+
+[data-silan-notes-surface]
+  .block[data-silan-author="bot"]
+  .block__editable[data-silan-author-badge]::after {
+  content: "（" attr(data-silan-author-badge) "）";
+  margin-inline-start: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  opacity: 0.85;
+}
+
+[data-silan-notes-rev-pill] {
+  background: var(--color-silan-ochre-surface);
+  color: var(--color-silan-ochre-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-silan-ochre) 34%, transparent);
+}
+
+[data-silan-notes-drop="subpage"] {
+  background: var(--silan-pale-cobalt);
+  color: var(--primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 42%, transparent);
+}
+
+[data-silan-notes-drop="category"] {
+  background: var(--silan-pale-cobalt);
+  color: var(--primary);
+}
+
+[data-silan-notes-insert-line] {
+  height: 2px;
+  background: var(--primary);
+  position: relative;
+}
+
+[data-silan-notes-insert-line]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -4px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--primary);
+}
+
+[data-silan-notes-search] {
+  box-shadow: inset 0 0 0 1px var(--input);
+}
+
+[data-silan-notes-search]:focus-within,
+[data-silan-notes-rename] {
+  box-shadow: inset 0 0 0 1.5px var(--primary);
+}

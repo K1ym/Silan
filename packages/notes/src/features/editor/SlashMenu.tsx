@@ -1,13 +1,22 @@
-import { CalendarDays, Columns3, Database, Images, LayoutGrid, LayoutList } from "lucide-react";
-import { useId } from "react";
+import {
+  CalendarDays,
+  ChevronRight,
+  Columns3,
+  Database,
+  Images,
+  LayoutGrid,
+  LayoutList,
+} from "lucide-react";
+import { useId, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import { useCaretListbox } from "../../hooks/useCaretListbox.ts";
 import type { BlockKind, DatabaseViewKind } from "../../core/types.ts";
 import { BLOCK_DEFINITIONS, DatabaseIcon, PageIcon } from "./block-registry.tsx";
 
-/** The menu's two sections: what a line can become, and the pages and
- *  databases it can make. */
-type CommandGroup = "Basic" | "Database";
+/** Basic blocks appear immediately; tables, groups, sub-pages and databases fold under More. */
+type CommandGroup = "Basic" | "More";
+
+const MORE_KINDS = new Set<BlockKind>(["table", "group"]);
 
 export interface Command {
   id: string;
@@ -33,7 +42,7 @@ const COMMANDS: Command[] = [
             id: definition.kind,
             label: definition.label,
             icon: definition.icon,
-            group: "Basic" as const,
+            group: MORE_KINDS.has(definition.kind) ? ("More" as const) : ("Basic" as const),
             aliases: definition.slash.aliases,
             kind: definition.kind,
             ...(definition.shortcuts[0] ? { hint: definition.shortcuts[0] } : {}),
@@ -42,26 +51,26 @@ const COMMANDS: Command[] = [
       : [],
   ),
   {
-    id: "gallery",
-    label: "Gallery",
-    icon: Images,
-    group: "Basic",
-    aliases: ["images", "pictures", "photos", "media", "grid"],
-    action: "gallery",
-  },
-  {
     id: "sub-page",
     label: "Page",
     icon: PageIcon,
-    group: "Database",
+    group: "More",
     aliases: ["subpage", "child", "doc"],
     action: "page",
+  },
+  {
+    id: "gallery",
+    label: "Gallery",
+    icon: Images,
+    group: "More",
+    aliases: ["images", "pictures", "photos", "media", "grid"],
+    action: "gallery",
   },
   {
     id: "table-view",
     label: "Table view",
     icon: DatabaseIcon,
-    group: "Database",
+    group: "More",
     aliases: ["table", "database", "inline", "grid", "spreadsheet"],
     action: "database-inline",
     view: "table",
@@ -70,7 +79,7 @@ const COMMANDS: Command[] = [
     id: "board-view",
     label: "Board view",
     icon: Columns3,
-    group: "Database",
+    group: "More",
     aliases: ["board", "kanban", "status", "database"],
     action: "database-inline",
     view: "board",
@@ -79,7 +88,7 @@ const COMMANDS: Command[] = [
     id: "list-view",
     label: "List view",
     icon: LayoutList,
-    group: "Database",
+    group: "More",
     aliases: ["list", "rows"],
     action: "database-inline",
     view: "list",
@@ -88,7 +97,7 @@ const COMMANDS: Command[] = [
     id: "gallery-view",
     label: "Gallery view",
     icon: LayoutGrid,
-    group: "Database",
+    group: "More",
     aliases: ["gallery", "cards", "grid"],
     action: "database-inline",
     view: "gallery",
@@ -97,7 +106,7 @@ const COMMANDS: Command[] = [
     id: "calendar-view",
     label: "Calendar view",
     icon: CalendarDays,
-    group: "Database",
+    group: "More",
     aliases: ["calendar", "month", "date", "schedule"],
     action: "database-inline",
     view: "calendar",
@@ -106,13 +115,13 @@ const COMMANDS: Command[] = [
     id: "database-page",
     label: "Full-page database",
     icon: Database,
-    group: "Database",
+    group: "More",
     aliases: ["database", "full page", "collection"],
     action: "database-page",
   },
 ];
 
-const DATABASE_PENALTY = 2.5;
+const MORE_PENALTY = 2.5;
 
 /** Ranks a query against a command: a prefix of the label beats a prefix of an
  *  alias, which beats a substring anywhere. Anything else is not a match. */
@@ -132,27 +141,32 @@ export function slashCommands(query: string): Command[] {
   return COMMANDS.map((command) => ({ command, rank: score(command, normalized) }))
     .filter((entry) => entry.rank >= 0)
     .map((entry) =>
-      entry.command.group === "Database"
-        ? { ...entry, rank: entry.rank + DATABASE_PENALTY }
-        : entry,
+      entry.command.group === "More" ? { ...entry, rank: entry.rank + MORE_PENALTY } : entry,
     )
     .toSorted((left, right) => left.rank - right.rank)
     .map((entry) => entry.command);
 }
 
-const GROUP_ORDER: CommandGroup[] = ["Basic", "Database"];
-
 export function SlashMenu({
   commands,
   activeIndex,
+  query = "",
   onSelect,
 }: {
   commands: Command[];
   activeIndex: number;
+  query?: string | undefined;
   onSelect(command: Command): void;
 }) {
   const listId = useId();
-  useCaretListbox(listId, commands[activeIndex] ? `${listId}-${activeIndex}` : undefined);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const basicItems = commands.filter((command) => command.group === "Basic");
+  const moreItems = commands.filter((command) => command.group === "More");
+  const normalized = query.replace(/^\//, "").trim();
+  const activeCommand = commands[activeIndex];
+  const showMore = moreOpen || Boolean(normalized) || activeCommand?.group === "More";
+
+  useCaretListbox(listId, activeCommand ? `${listId}-${activeIndex}` : undefined);
   if (!commands.length) {
     return (
       <div className="menu slash" id={listId}>
@@ -160,42 +174,63 @@ export function SlashMenu({
       </div>
     );
   }
-  const grouped = GROUP_ORDER.map((group) => ({
-    group,
-    items: commands.filter((command) => command.group === group),
-  })).filter((entry) => entry.items.length);
+
+  const renderItem = (command: Command) => {
+    const Icon = command.icon;
+    const index = commands.indexOf(command);
+    return (
+      <button
+        type="button"
+        key={command.id}
+        id={`${listId}-${index}`}
+        tabIndex={-1}
+        role="option"
+        aria-selected={index === activeIndex}
+        data-slash-index={index}
+        className={`menu__item ${index === activeIndex ? "is-active" : ""}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onSelect(command)}
+      >
+        <span className="menu__icon">
+          <Icon size={16} />
+        </span>
+        <span className="menu__label">{command.label}</span>
+        {command.hint ? <kbd className="menu__hint slash__hint">{command.hint}</kbd> : null}
+      </button>
+    );
+  };
 
   return (
     <div className="menu slash" id={listId} role="listbox" aria-label="Blocks">
-      {grouped.map(({ group, items }) => (
-        <div className="menu__section" key={group}>
-          <div className="menu__section-title">{group}</div>
-          {items.map((command) => {
-            const Icon = command.icon;
-            const index = commands.indexOf(command);
-            return (
-              <button
-                type="button"
-                key={command.id}
-                id={`${listId}-${index}`}
-                tabIndex={-1}
-                role="option"
-                aria-selected={index === activeIndex}
-                data-slash-index={index}
-                className={`menu__item ${index === activeIndex ? "is-active" : ""}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => onSelect(command)}
-              >
-                <span className="menu__icon">
-                  <Icon size={16} />
-                </span>
-                <span className="menu__label">{command.label}</span>
-                {command.hint ? <kbd className="menu__hint slash__hint">{command.hint}</kbd> : null}
-              </button>
-            );
-          })}
+      {basicItems.length > 0 ? (
+        <div className="menu__section">
+          <div className="menu__section-title">Basic</div>
+          {basicItems.map(renderItem)}
         </div>
-      ))}
+      ) : null}
+      {moreItems.length > 0 ? (
+        <div className="menu__section">
+          {showMore ? (
+            <>
+              <div className="menu__section-title">More</div>
+              {moreItems.map(renderItem)}
+            </>
+          ) : (
+            <button
+              type="button"
+              tabIndex={-1}
+              className="menu__item"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setMoreOpen(true)}
+            >
+              <span className="menu__icon">
+                <ChevronRight size={15} />
+              </span>
+              <span className="menu__label">More</span>
+            </button>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

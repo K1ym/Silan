@@ -28,6 +28,7 @@ import { shortcutLabelForCommand } from "../../keybindings";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { SilanCompanionAvatar } from "../silanAvatars";
+import { SilanNotesSidebar } from "../notes/SilanNotesSidebar";
 import {
   navigateToSilanCompanion,
   parseActiveSilanCompanionRoute,
@@ -245,28 +246,35 @@ function SilanRail() {
   );
 }
 
-/** The panel beside the rail: her letterhead on top, Now and the lists below in S5/S6. */
+/** The panel beside the rail: Notes management on `/notes`, her letterhead + Now + lists elsewhere. */
 function SilanSidebarPanel() {
   // On phones the sheet carries the rail; on wider screens it stays outside the panel.
   const { isMobile } = useSidebar();
+  const isNotesRoute = useLocation({ select: (location) => location.pathname === "/notes" });
   return (
     <div className="flex h-full min-h-0">
       {isMobile ? <SilanRail /> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-silan-mist">
-        <SilanSidebarHeader />
-        <div className="mt-2.5 shrink-0 px-2">
-          <SilanNow />
-        </div>
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-3">
-          <SilanSidebarList />
-        </div>
-        <div className="flex shrink-0 flex-col gap-2 px-2 pb-2">
-          <SidebarProviderUpdatePill />
-          <SidebarUpdateArchitectureWarning />
-          <SidebarMenu className="flex-row items-center">
-            <SidebarUpdatePill />
-          </SidebarMenu>
-        </div>
+        {isNotesRoute ? (
+          <SilanNotesSidebar />
+        ) : (
+          <>
+            <SilanSidebarHeader />
+            <div className="mt-2.5 shrink-0 px-2">
+              <SilanNow />
+            </div>
+            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-3">
+              <SilanSidebarList />
+            </div>
+            <div className="flex shrink-0 flex-col gap-2 px-2 pb-2">
+              <SidebarProviderUpdatePill />
+              <SidebarUpdateArchitectureWarning />
+              <SidebarMenu className="flex-row items-center">
+                <SidebarUpdatePill />
+              </SidebarMenu>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

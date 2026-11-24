@@ -25,7 +25,8 @@ import * as Schema from "effect/Schema";
 
 import type { SilanNotesSaveStatus } from "./silanNotes.ts";
 
-type LiveBlock = Exclude<SilanNoteBlock, { data: null }>;
+export type SilanNoteLiveBlock = Exclude<SilanNoteBlock, { data: null }>;
+type LiveBlock = SilanNoteLiveBlock;
 type ConfirmedPage = {
   readonly page: NotePage;
   readonly revision: SilanRevision;
@@ -39,7 +40,10 @@ type LoadedPage = {
 
 export interface SilanNotesEditorTransport {
   readonly read: (id: SilanWorkObjectId) => Promise<LoadedPage>;
-  readonly list: (after: SilanWorkObjectId | null) => Promise<SilanListNotesResult>;
+  readonly list: (
+    after: SilanWorkObjectId | null,
+    lifecycle?: SilanNotePage["lifecycle"],
+  ) => Promise<SilanListNotesResult>;
   readonly mutate: (input: SilanMutateNotesInput) => Promise<SilanMutateNotesResult>;
 }
 
@@ -47,6 +51,7 @@ const validChange = Schema.is(SilanMutateNotesInput);
 const validId = Schema.is(SilanWorkObjectId);
 const fields = new Set(Object.keys(SilanNotePageFields.fields));
 const localPath = new Set(["roots", "preferences", "versions"]);
+const maxBatchMutations = 16;
 
 function project(page: SilanNotePage, blocks?: LoadedPage["blocks"]): NotePage {
   const { id, title, createdAt, updatedAt, createdBy, updatedBy } = page;
@@ -147,6 +152,7 @@ export class SilanNotesEditor {
   private readonly deferredChanges = new Map<SilanWorkObjectId, SilanNoteChange>();
   private readonly deleted = new Set<SilanWorkObjectId>();
   private readonly reads = new Map<SilanWorkObjectId, Promise<void>>();
+  private readonly activeListLifecycles = new Set<SilanNotePage["lifecycle"]>();
   private workspace = emptyWorkspace();
   private pending: PendingSave | null = null;
   private composing = false;
@@ -154,6 +160,11 @@ export class SilanNotesEditor {
   private snapshot = {
     status: "saved" as SilanNotesSaveStatus,
     nextCursor: null as SilanWorkObjectId | null,
+    nextCursors: {
+      active: null,
+      archived: null,
+      trashed: null,
+    } as Readonly<Record<SilanNotePage["lifecycle"], SilanWorkObjectId | null>>,
     listing: false,
     listError: false,
     loads: new Map<SilanWorkObjectId, "loading" | "error">() as ReadonlyMap<
@@ -163,6 +174,14 @@ export class SilanNotesEditor {
     history: new Map<SilanWorkObjectId, LoadedPage["history"]>() as ReadonlyMap<
       SilanWorkObjectId,
       LoadedPage["history"]
+    >,
+    summaries: new Map<SilanWorkObjectId, SilanNotePage>() as ReadonlyMap<
+      SilanWorkObjectId,
+      SilanNotePage
+    >,
+    blockAuthors: new Map<SilanWorkObjectId, LoadedPage["blocks"]>() as ReadonlyMap<
+      SilanWorkObjectId,
+      LoadedPage["blocks"]
     >,
   };
 
@@ -239,12 +258,48 @@ export class SilanNotesEditor {
     this.workspace = applyMutations(before, writes);
     if (this.workspace === before) return;
     if (record) this.history.record(before, this.workspace, writes);
+
+    let authorsChanged = false;
+    if (record) {
+      for (const write of writes) {
+        const pageId = write.path[1];
+        const blockId = write.path[4];
+        if (
+          write.path[0] === "pages" &&
+          validId(pageId) &&
+          write.path[2] === "block_tree" &&
+          write.path[3] === "by_id" &&
+          typeof blockId === "string"
+        ) {
+          const pageBlocks = this.blockAuthors.get(pageId);
+          const existing = pageBlocks?.get(blockId);
+          if (!existing) continue;
+          const afterBlock = this.workspace.pages[pageId]?.block_tree.by_id[blockId];
+          const beforeBlock = before.pages[pageId]?.block_tree.by_id[blockId];
+          if (sameValue(beforeBlock, afterBlock)) continue;
+          const nextMap = new Map(pageBlocks);
+          if (!afterBlock) {
+            nextMap.delete(blockId);
+          } else {
+            const { botAuthorId: _clearedBot, ...rest } = existing;
+            nextMap.set(blockId, {
+              ...rest,
+              updatedBy: { ...existing.updatedBy, actor: "client" },
+            });
+          }
+          this.blockAuthors.set(pageId, nextMap);
+          authorsChanged = true;
+        }
+      }
+    }
+
     for (const id of ids) this.dirty.add(id);
     const { status } = this.snapshot;
+    const metaPatch = authorsChanged ? { blockAuthors: new Map(this.blockAuthors) } : undefined;
     if (ids.size && (status === "saved" || status === "dirty" || status === "invalid")) {
-      this.publish({ status: "dirty" });
+      this.publish({ ...metaPatch, status: "dirty" });
       this.schedule();
-    } else this.publish();
+    } else this.publish(metaPatch);
   };
 
   private schedule() {
@@ -254,24 +309,200 @@ export class SilanNotesEditor {
     }, 450);
   }
 
-  async list(after: SilanWorkObjectId | null = null) {
-    if (this.snapshot.listing) return;
-    this.publish({ listing: true, listError: false });
+  async list(
+    after: SilanWorkObjectId | null = null,
+    lifecycle: SilanNotePage["lifecycle"] = "active",
+  ) {
+    if (this.activeListLifecycles.has(lifecycle)) return;
+    this.activeListLifecycles.add(lifecycle);
+    if (lifecycle === "active") {
+      this.publish({ listing: true, listError: false });
+    }
     try {
-      const result = await this.transport.list(after);
+      const result = await this.transport.list(after, lifecycle);
       const pages = { ...this.workspace.pages };
       for (const header of result.pages) {
         if (this.deleted.has(header.id)) continue;
         const previous = this.summaries.get(header.id);
         if (previous && previous.revision > header.revision) continue;
         this.summaries.set(header.id, header);
-        if (!pages[header.id] || pages[header.id]?.body_unread) pages[header.id] = project(header);
+        if (!pages[header.id] || pages[header.id]?.body_unread) {
+          pages[header.id] = project(header);
+        } else if (Boolean(pages[header.id]?.archived) !== (header.lifecycle !== "active")) {
+          const current = pages[header.id]!;
+          if (header.lifecycle === "active") {
+            const { archived: _archived, ...activePage } = current;
+            pages[header.id] = activePage;
+          } else {
+            pages[header.id] = { ...current, archived: true };
+          }
+        }
       }
       this.workspace = { ...this.workspace, pages };
-      this.publish({ listing: false, nextCursor: result.nextCursor });
+      const nextCursors = { ...this.snapshot.nextCursors, [lifecycle]: result.nextCursor };
+      this.publish({
+        ...(lifecycle === "active" ? { listing: false, nextCursor: result.nextCursor } : {}),
+        nextCursors,
+        summaries: new Map(this.summaries),
+      });
     } catch {
-      this.publish({ listing: false, listError: true });
+      this.publish(lifecycle === "active" ? { listing: false, listError: true } : undefined);
+    } finally {
+      this.activeListLifecycles.delete(lifecycle);
     }
+  }
+
+  async listAllLifecycles() {
+    await Promise.all([
+      this.list(null, "active"),
+      this.list(null, "archived"),
+      this.list(null, "trashed"),
+    ]);
+  }
+
+  readonly archivePages = (ids: readonly SilanWorkObjectId[]) =>
+    this.mutateLifecycle("archive", ids);
+
+  readonly trashPages = (ids: readonly SilanWorkObjectId[]) => this.mutateLifecycle("trash", ids);
+
+  readonly restorePages = (ids: readonly SilanWorkObjectId[]) =>
+    this.mutateLifecycle("restore", ids);
+
+  readonly permanentlyDeletePages = (ids: readonly SilanWorkObjectId[]) =>
+    this.mutateLifecycle("permanentlyDelete", ids);
+
+  readonly setPageReadOnly = async (id: SilanWorkObjectId, readOnly: boolean) => {
+    if (!validId(id)) return false;
+    if (this.dirty.has(id)) await this.save();
+    const expectedRevision = this.confirmed.get(id)?.revision ?? this.summaries.get(id)?.revision;
+    if (expectedRevision === undefined) return false;
+    try {
+      const result = await this.transport.mutate({
+        commandId: CommandId.make(crypto.randomUUID()),
+        mutations: [{ action: "setReadOnly", objectId: id, expectedRevision, readOnly }],
+      });
+      const change = result.changes.find((item) => item.objectId === id);
+      if (!change?.lifecycle) return false;
+      const summary = this.summaries.get(id);
+      if (summary) {
+        this.summaries.set(id, {
+          ...summary,
+          revision: change.revision,
+          lifecycle: change.lifecycle,
+          readOnly,
+        });
+      }
+      const confirmed = this.confirmed.get(id);
+      if (confirmed) {
+        this.confirmed.set(id, {
+          ...confirmed,
+          revision: change.revision,
+          lifecycle: change.lifecycle,
+        });
+      }
+      this.publish({ summaries: new Map(this.summaries) });
+      return true;
+    } catch {
+      await this.refresh(id);
+      return false;
+    }
+  };
+
+  private async mutateLifecycle(
+    action: "archive" | "trash" | "restore" | "permanentlyDelete",
+    rawIds: readonly SilanWorkObjectId[],
+  ): Promise<boolean> {
+    const uniqueIds = [...new Set(rawIds.filter(validId))];
+    if (uniqueIds.length === 0) return true;
+    if (uniqueIds.some((id) => this.dirty.has(id))) {
+      await this.save();
+    }
+
+    const actionable = uniqueIds.flatMap((objectId) => {
+      const currentLifecycle =
+        this.confirmed.get(objectId)?.lifecycle ?? this.summaries.get(objectId)?.lifecycle;
+      const expectedRevision =
+        this.confirmed.get(objectId)?.revision ?? this.summaries.get(objectId)?.revision;
+      if (expectedRevision === undefined) return [];
+      if (action === "archive" && currentLifecycle === "archived") return [];
+      if (action === "trash" && currentLifecycle === "trashed") return [];
+      if (action === "restore" && currentLifecycle === "active") return [];
+      return [{ action, objectId, expectedRevision } satisfies SilanNoteMutation];
+    });
+    if (actionable.length === 0) return true;
+
+    let ok = true;
+    for (let offset = 0; offset < actionable.length; offset += maxBatchMutations) {
+      const slice = actionable.slice(offset, offset + maxBatchMutations);
+      if (slice.length === 0) continue;
+      const input: SilanMutateNotesInput = {
+        commandId: CommandId.make(crypto.randomUUID()),
+        mutations: [slice[0]!, ...slice.slice(1)],
+      };
+      try {
+        const result = await this.transport.mutate(input);
+        const pages = { ...this.workspace.pages };
+        const toRefresh: SilanWorkObjectId[] = [];
+        for (const change of result.changes) {
+          const { objectId: id, revision, lifecycle } = change;
+          this.dirty.delete(id);
+          if (lifecycle === null) {
+            this.deleted.add(id);
+            this.confirmed.delete(id);
+            this.summaries.delete(id);
+            this.blockAuthors.delete(id);
+            delete pages[id];
+            continue;
+          }
+          const summary = this.summaries.get(id);
+          if (summary) {
+            this.summaries.set(id, { ...summary, revision, lifecycle });
+          }
+          const confirmed = this.confirmed.get(id);
+          const currentLocal = pages[id];
+          if (lifecycle === "active") {
+            if (currentLocal) {
+              const { archived: _archived, ...restored } = currentLocal;
+              pages[id] = restored;
+            } else if (summary) {
+              pages[id] = project({ ...summary, revision, lifecycle });
+            }
+            if (confirmed) {
+              const { archived: _archived, ...restoredConfirmed } = confirmed.page;
+              this.confirmed.set(id, { page: restoredConfirmed, revision, lifecycle });
+            } else {
+              toRefresh.push(id);
+            }
+            if (pages[id]?.body_unread) {
+              toRefresh.push(id);
+            }
+          } else {
+            if (currentLocal) {
+              pages[id] = { ...currentLocal, archived: true };
+            }
+            if (confirmed) {
+              this.confirmed.set(id, {
+                page: { ...confirmed.page, archived: true },
+                revision,
+                lifecycle,
+              });
+            }
+          }
+        }
+        this.workspace = { ...this.workspace, pages };
+        this.publish({
+          summaries: new Map(this.summaries),
+          blockAuthors: new Map(this.blockAuthors),
+        });
+        for (const id of toRefresh) {
+          void this.refresh(id);
+        }
+      } catch {
+        ok = false;
+        await Promise.all(slice.map(({ objectId }) => this.refresh(objectId)));
+      }
+    }
+    return ok;
   }
 
   async observeChanges(changes: readonly SilanNoteChange[]) {
@@ -293,7 +524,11 @@ export class SilanNotesEditor {
           ]);
           const history = new Map(this.snapshot.history);
           history.delete(id);
-          this.publish({ history });
+          this.publish({
+            history,
+            summaries: new Map(this.summaries),
+            blockAuthors: new Map(this.blockAuthors),
+          });
           return;
         }
         const inFlight = this.reads.has(id);
@@ -369,6 +604,11 @@ export class SilanNotesEditor {
           this.workspace = applyMutations(this.workspace, [
             { type: "delete", path: ["pages", id] },
           ]);
+          this.snapshot = {
+            ...this.snapshot,
+            summaries: new Map(this.summaries),
+            blockAuthors: new Map(this.blockAuthors),
+          };
         }
         this.snapshot = { ...this.snapshot, loads: new Map(this.snapshot.loads).set(id, "error") };
       })
@@ -400,7 +640,7 @@ export class SilanNotesEditor {
       lifecycle: loaded.page.lifecycle,
       page: remote,
     });
-    if (changes.length) {
+    if (changes.length || !this.workspace.pages[id]) {
       this.workspace = { ...this.workspace, pages: { ...this.workspace.pages, [id]: remote } };
       const newer = loaded.history.filter(
         ({ revision }) => before && revision > before.revision && revision <= loaded.page.revision,
@@ -421,7 +661,12 @@ export class SilanNotesEditor {
         this.history.checkpoint();
       }
     }
-    this.snapshot = { ...this.snapshot, history };
+    this.snapshot = {
+      ...this.snapshot,
+      history,
+      summaries: new Map(this.summaries),
+      blockAuthors: new Map(this.blockAuthors),
+    };
   }
 
   readonly save = async () => {
@@ -476,11 +721,40 @@ export class SilanNotesEditor {
             : pending.pages.get(id);
         if (!page || !lifecycle) continue;
         this.confirmed.set(id, { page, revision, lifecycle });
+        const existingSummary = this.summaries.get(id);
+        if (existingSummary) {
+          this.summaries.set(id, {
+            ...existingSummary,
+            title: page.title,
+            revision,
+            lifecycle,
+            updatedAt: result.receipt.committedAt,
+          });
+        } else if (action === "create") {
+          this.summaries.set(id, {
+            id,
+            kind: "note",
+            environmentId: result.receipt.environmentId,
+            ownerScope: result.receipt.targetScope,
+            revision,
+            lifecycle,
+            readOnly: false,
+            title: page.title,
+            createdAt: result.receipt.committedAt,
+            updatedAt: result.receipt.committedAt,
+            createdBy: { principalId: result.receipt.principalId, actor: "client" },
+            updatedBy: { principalId: result.receipt.principalId, actor: "client" },
+            participants: [{ principalId: result.receipt.principalId, actor: "client" }],
+          });
+        }
         if (!mutationFor(id, this.confirmed.get(id), this.workspace.pages[id]))
           this.dirty.delete(id);
       }
       this.pending = null;
-      this.publish({ status: this.dirty.size ? "dirty" : "saved" });
+      this.publish({
+        status: this.dirty.size ? "dirty" : "saved",
+        summaries: new Map(this.summaries),
+      });
       if (this.dirty.size) this.schedule();
     } catch (error) {
       const tag = errorTag(error);

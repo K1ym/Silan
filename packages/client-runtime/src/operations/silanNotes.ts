@@ -203,7 +203,11 @@ export function createSilanNotesOperations<R, E>(
       };
       workspace = new SilanNotesEditor({
         read: (id) => run(readDocument, id),
-        list: (after) => run(listDocuments, after ? { after } : {}),
+        list: (after, lifecycle) =>
+          run(listDocuments, {
+            ...(after ? { after } : {}),
+            ...(lifecycle ? { lifecycle } : {}),
+          }),
         mutate: (input) => run(mutate, input),
       });
       environments.set(environmentId, workspace);

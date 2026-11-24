@@ -1136,6 +1136,9 @@
     opacity: 0;
     pointer-events: none;
   }
+  .block--text > .block__content .block__editable::before {
+    content: var(--notes-empty-placeholder, attr(data-placeholder));
+  }
   .block.is-empty > .block__content .block__editable:focus::before,
   .block.is-empty.is-lonely > .block__content .block__editable::before,
   .block--heading1.is-empty > .block__content .block__editable::before,

@@ -257,3 +257,113 @@ it("refreshes clean Notes revisions, preserves dirty edits, and ignores its own 
   expect(editor.getSnapshot().status).toBe("conflict");
   expect(editor.getState().pages[objectId]?.title).toBe("Keep this draft");
 });
+
+it("clears Silan block authorship on local edits and supports archive, trash, restore, and delete lifecycles", async () => {
+  const archivedId = SilanWorkObjectId.make("archived-note");
+  const trashedId = SilanWorkObjectId.make("trashed-note");
+  const commands: SilanMutateNotesInput[] = [];
+  let currentRemote = page(2, "Release note", "Silan wrote this section", silan);
+
+  const editor = new SilanNotesEditor({
+    list: async (_after, lifecycle = "active") => {
+      if (lifecycle === "archived") {
+        return {
+          pages: [
+            {
+              ...currentRemote.page,
+              id: archivedId,
+              title: "Old spec",
+              lifecycle: "archived",
+              revision: revision(3),
+            },
+          ],
+          nextCursor: null,
+        };
+      }
+      if (lifecycle === "trashed") {
+        return {
+          pages: [
+            {
+              ...currentRemote.page,
+              id: trashedId,
+              title: "Scratch draft",
+              lifecycle: "trashed",
+              revision: revision(4),
+            },
+          ],
+          nextCursor: null,
+        };
+      }
+      return { pages: [currentRemote.page], nextCursor: null };
+    },
+    read: async (id) => ({
+      ...currentRemote,
+      page: { ...currentRemote.page, id },
+    }),
+    mutate: async (command) => {
+      commands.push(command);
+      return {
+        receipt: {
+          commandId: command.commandId,
+          operation: "mutateNotes",
+          environmentId,
+          principalId: owner,
+          targetScope: ownerScope,
+          revision: revision(10 + commands.length),
+          committedAt: date,
+        },
+        changes: command.mutations.map((item) => ({
+          objectId: item.objectId,
+          revision: revision(("expectedRevision" in item ? item.expectedRevision : 0) + 1),
+          lifecycle:
+            item.action === "archive"
+              ? ("archived" as const)
+              : item.action === "trash"
+                ? ("trashed" as const)
+                : item.action === "permanentlyDelete"
+                  ? null
+                  : ("active" as const),
+        })),
+        scopeContextEpoch: SilanScopeContextEpoch.make(1),
+      };
+    },
+  });
+
+  await editor.listAllLifecycles();
+  expect(editor.getSnapshot().summaries.get(objectId)?.lifecycle).toBe("active");
+  expect(editor.getSnapshot().summaries.get(archivedId)?.lifecycle).toBe("archived");
+  expect(editor.getSnapshot().summaries.get(trashedId)?.lifecycle).toBe("trashed");
+
+  await editor.refresh(objectId);
+  expect(editor.getSnapshot().blockAuthors.get(objectId)?.get("root")?.updatedBy.actor).toBe(
+    "silan",
+  );
+
+  // Editing a Silan-authored block clears its Silan authorship immediately before save completes.
+  editor.commit([
+    {
+      type: "set",
+      path: rootPath,
+      value: {
+        ...editor.getState().pages[objectId]!.block_tree.by_id.root!,
+        content: [{ text: "User revised this section" }],
+      },
+    },
+  ]);
+  expect(editor.getSnapshot().blockAuthors.get(objectId)?.get("root")?.updatedBy.actor).toBe(
+    "client",
+  );
+  await editor.save();
+
+  await editor.archivePages([objectId]);
+  expect(editor.getSnapshot().summaries.get(objectId)?.lifecycle).toBe("archived");
+  expect(editor.getState().pages[objectId]?.archived).toBe(true);
+
+  await editor.restorePages([archivedId]);
+  expect(editor.getSnapshot().summaries.get(archivedId)?.lifecycle).toBe("active");
+  expect(editor.getState().pages[archivedId]?.archived).toBeUndefined();
+
+  await editor.permanentlyDeletePages([trashedId]);
+  expect(editor.getSnapshot().summaries.has(trashedId)).toBe(false);
+  expect(editor.getState().pages[trashedId]).toBeUndefined();
+});
