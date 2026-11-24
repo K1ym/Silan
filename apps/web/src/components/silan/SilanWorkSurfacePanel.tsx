@@ -8,6 +8,7 @@ import {
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { SilanBotGroupId } from "@t3tools/contracts/silan/bots";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
@@ -31,11 +32,16 @@ import { useNowSecond } from "../../hooks/useNowSecond";
 import { focusTerminal } from "../../lib/terminalFocus";
 import { cn, newMessageId } from "../../lib/utils";
 import {
+  parseSilanPanelRef,
   type SilanWorkSubtab,
   type SilanWorkSurface,
   useRightPanelStore,
 } from "../../rightPanelStore";
-import { rememberSilanRouteSelection } from "../../silan/shell/silanShellState";
+import {
+  rememberSilanRouteSelection,
+  useSilanShellEnvironmentState,
+} from "../../silan/shell/silanShellState";
+import { recordSilanExpandToThread } from "../../silan/shell/silanThreadReturn";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { useProject, useQuietThreadShell, useThreadVisibleTurnItems } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
@@ -93,6 +99,7 @@ export default function SilanWorkSurfacePanel({
 }) {
   const gt = useGT();
   const now = useNowSecond();
+  const { explicitEnvironmentId } = useSilanShellEnvironmentState();
   const conversationId = (surface.conversationId as SilanConversationId | undefined) ?? null;
   const workId = (surface.workId as SilanWorkId | undefined) ?? null;
 
@@ -271,10 +278,38 @@ export default function SilanWorkSurfacePanel({
   };
 
   const rememberSelection = () => {
+    if (!workThreadRef) return;
+    const panelOrigin = parseSilanPanelRef(hostRef);
+    if (panelOrigin?.kind === "group") {
+      recordSilanExpandToThread({
+        threadRef: workThreadRef,
+        origin: {
+          kind: "group",
+          explicitEnvironmentId,
+          groupId: SilanBotGroupId.make(panelOrigin.groupId),
+        },
+        scrollEnvironmentId: environmentId,
+      });
+      return;
+    }
+    const targetConversationId =
+      conversationId ??
+      (panelOrigin?.kind === "topic" && panelOrigin.conversationId
+        ? (panelOrigin.conversationId as SilanConversationId)
+        : undefined);
     rememberSilanRouteSelection({
-      explicitEnvironmentId: environmentId,
+      explicitEnvironmentId,
       resolvedEnvironmentId: environmentId,
-      conversationId: conversationId ?? undefined,
+      conversationId: targetConversationId,
+    });
+    recordSilanExpandToThread({
+      threadRef: workThreadRef,
+      origin: {
+        kind: "topic",
+        explicitEnvironmentId,
+        ...(targetConversationId ? { conversationId: targetConversationId } : {}),
+      },
+      scrollEnvironmentId: environmentId,
     });
   };
 

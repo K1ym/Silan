@@ -66,6 +66,7 @@ import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { observeResize } from "../../lib/observeResize";
 import { cn, randomUUID } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import {
@@ -84,6 +85,11 @@ import {
   silanEnvironmentSelectionAtom,
   type SilanPanel,
 } from "../../silan/shell/silanShellState";
+import {
+  readSilanConversationScroll,
+  saveSilanConversationScroll,
+  silanConversationScrollKey,
+} from "../../silan/shell/silanThreadReturn";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
@@ -468,7 +474,8 @@ export function SilanConversation({
 
   return (
     <SidebarInset
-      {...workspaceAreaProps("home", 1, "Silan")}
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
+      aria-label="Silan"
       role="main"
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
@@ -959,9 +966,15 @@ function SilanEnvironmentView({
       >
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {status !== "ready" ? (
-            <SilanStatus status={status} />
+            <div
+              {...(status === "offline" ? {} : workspaceAreaProps("home", 1, "Silan"))}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <SilanStatus status={status} />
+            </div>
           ) : newTopic ? null : (
             <SilanTimeline
+              key={conversationId ?? "draft"}
               environmentId={environmentId}
               explicitEnvironmentId={explicitEnvironmentId}
               conversationId={conversationId}
@@ -993,8 +1006,8 @@ function SilanEnvironmentView({
           )}
           {status === "ready" || status === "offline" ? (
             <div
+              {...workspaceAreaProps("composer", 2)}
               ref={setComposerOverlayElement}
-              tabIndex={newTopic ? -1 : undefined}
               data-workspace-focus-default={newTopic ? "" : undefined}
               style={
                 {
@@ -1121,7 +1134,7 @@ function SilanEnvironmentView({
   );
 }
 
-function SilanTimeline({
+export function SilanTimeline({
   environmentId,
   explicitEnvironmentId,
   conversationId,
@@ -1178,9 +1191,13 @@ function SilanTimeline({
   const registry = useContext(RegistryContext);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const viewport = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [behind, setBehind] = useState(false);
-  const [scrolledUp, setScrolledUp] = useState(false);
+  const [scrolledUp, setScrolledUp] = useState(() => {
+    const saved = readSilanConversationScroll(environmentId, conversationId);
+    return Boolean(saved && !saved.followBottom && saved.scrollTop > 0);
+  });
   const [behindNewCount, setBehindNewCount] = useState(0);
   const newest = messages.at(-1)?.id;
   const canFork = useAtomValue(silan.canFork(environmentId));
@@ -1207,20 +1224,95 @@ function SilanTimeline({
   );
   const appendUserMessage = useAtomCommand(silan.appendUserMessage, { reportFailure: false });
   const [recoveringRunId, setRecoveringRunId] = useState<SilanRunId | null>(null);
+  const scrollKey = silanConversationScrollKey(environmentId, conversationId);
+  const settledScrollKeyRef = useRef<string | null>(null);
+  const pendingRestoreScrollTopRef = useRef<number | null>(null);
+  const prevNewestMessageRef = useRef<SilanMessageId | undefined>(undefined);
+  const appliedScrollStateRef = useRef<{
+    key: string;
+    hadMessages: boolean;
+  } | null>(null);
   const scrollToEnd = () => {
     const element = viewport.current;
     if (element) element.scrollTop = element.scrollHeight;
   };
-  const followEnd = useStableCallback(() => {
+  const applyPendingScrollRestore = useStableCallback(() => {
+    const targetTop = pendingRestoreScrollTopRef.current;
+    const element = viewport.current;
+    if (targetTop === null || !element) return;
+    const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
+    element.scrollTop = Math.min(targetTop, maxTop);
+    if (maxTop >= targetTop) {
+      pendingRestoreScrollTopRef.current = null;
+    }
+  });
+  const followEnd = useStableCallback((countAsUpdate = true) => {
+    if (pendingRestoreScrollTopRef.current !== null) {
+      applyPendingScrollRestore();
+      return;
+    }
+    if (settledScrollKeyRef.current !== scrollKey) {
+      return;
+    }
     if (follow.current) {
       scrollToEnd();
-    } else {
+    } else if (countAsUpdate) {
       setBehind(true);
       setBehindNewCount((prev) => prev + 1);
     }
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows new messages while the viewport is at the bottom
-  useLayoutEffect(followEnd, [newest, followEnd]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved DOM scrollTop on mount and follows newly appended messages while at the bottom
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    const hasMessages = messages.length > 0;
+    const prev = appliedScrollStateRef.current;
+    const isNewConversation = prev === null || prev.key !== scrollKey;
+    const justLoadedMessages = !isNewConversation && !prev.hadMessages && hasMessages;
+
+    if (isNewConversation || justLoadedMessages) {
+      appliedScrollStateRef.current = { key: scrollKey, hadMessages: hasMessages };
+      prevNewestMessageRef.current = newest;
+      const saved = readSilanConversationScroll(environmentId, conversationId);
+      if (saved && !saved.followBottom) {
+        follow.current = false;
+        pendingRestoreScrollTopRef.current = saved.scrollTop;
+        applyPendingScrollRestore();
+      } else {
+        pendingRestoreScrollTopRef.current = null;
+        follow.current = true;
+        if (element) {
+          element.scrollTop = element.scrollHeight;
+        }
+      }
+      settledScrollKeyRef.current = hasMessages || !pending ? scrollKey : null;
+      return;
+    }
+
+    settledScrollKeyRef.current = scrollKey;
+    if (prevNewestMessageRef.current !== newest) {
+      prevNewestMessageRef.current = newest;
+      followEnd();
+    }
+  }, [
+    applyPendingScrollRestore,
+    conversationId,
+    environmentId,
+    followEnd,
+    messages.length,
+    newest,
+    pending,
+    scrollKey,
+  ]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes timeline content ResizeObserver to restore saved DOM scrollTop once async content expands
+  useLayoutEffect(() => {
+    const contentEl = contentRef.current;
+    if (!contentEl) return;
+    return observeResize(contentEl, () => {
+      if (pendingRestoreScrollTopRef.current !== null) {
+        applyPendingScrollRestore();
+      }
+    });
+  }, [applyPendingScrollRestore]);
   const {
     works,
     error: worksError,
@@ -1357,17 +1449,35 @@ function SilanTimeline({
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div
+      {...workspaceAreaProps("conversation", 1, gt("Conversation"))}
+      className="relative flex min-h-0 flex-1 flex-col"
+    >
       <div
         tabIndex={-1}
         data-workspace-focus-default=""
+        data-silan-conversation-environment={environmentId}
+        data-silan-conversation-viewport={conversationId ?? ""}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-both outline-none"
         ref={viewport}
+        onWheel={() => {
+          pendingRestoreScrollTopRef.current = null;
+        }}
+        onTouchMove={() => {
+          pendingRestoreScrollTopRef.current = null;
+        }}
         onScroll={(event) => {
+          if (pendingRestoreScrollTopRef.current !== null) {
+            return;
+          }
           const element = event.currentTarget;
           const atBottom = element.scrollHeight - element.clientHeight - element.scrollTop < 48;
           follow.current = atBottom;
           setScrolledUp(!atBottom);
+          saveSilanConversationScroll(environmentId, conversationId, {
+            scrollTop: element.scrollTop,
+            followBottom: atBottom,
+          });
           if (atBottom) {
             setBehind(false);
             setBehindNewCount(0);
@@ -1375,6 +1485,7 @@ function SilanTimeline({
         }}
       >
         <div
+          ref={contentRef}
           style={
             {
               paddingInlineStart: "calc(1rem + var(--chat-lane-inset-start, 0px))",
@@ -1511,11 +1622,16 @@ function SilanTimeline({
               size="sm"
               variant="outline"
               onClick={() => {
+                pendingRestoreScrollTopRef.current = null;
                 follow.current = true;
                 setBehind(false);
                 setScrolledUp(false);
                 setBehindNewCount(0);
                 scrollToEnd();
+                saveSilanConversationScroll(environmentId, conversationId, {
+                  scrollTop: viewport.current?.scrollTop ?? 0,
+                  followBottom: true,
+                });
               }}
             >
               <ArrowDownIcon />
@@ -1858,15 +1974,24 @@ function SilanResponse({
     runId: SilanRunId,
     action: "continue" | "continueNewTurn" | "resend",
   ) => void;
-  readonly followEnd: () => void;
+  readonly followEnd: (countAsUpdate?: boolean) => void;
 }) {
   const gt = useGT();
   const run = useAtomValue(silan.runSummary(environmentId)(conversationId)(message.id));
   const text = useAtomValue(
     run ? silan.runText(environmentId)(conversationId)(run.id) : emptyRunText,
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a streamed reply while the viewport is at the bottom
-  useLayoutEffect(followEnd, [text, followEnd]);
+  const prevTextRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a streamed reply while at bottom and only counts live streaming tokens as behind updates
+  useLayoutEffect(() => {
+    const prev = prevTextRef.current;
+    prevTextRef.current = text;
+    if (prev === null || prev === text) {
+      followEnd(false);
+      return;
+    }
+    followEnd(busy && isLatest);
+  }, [busy, followEnd, isLatest, text]);
   const steering = silanSteeringStatus(message, run);
   if (steering === "pending") {
     return (

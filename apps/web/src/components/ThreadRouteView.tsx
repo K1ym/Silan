@@ -9,6 +9,8 @@ import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import { ChatHeaderLeadingActionContext } from "./chat/ChatHeader";
+import { SilanBackToChatButton } from "./silan/SilanBackToChatButton";
 import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -155,6 +157,7 @@ export function ThreadRouteView({
   }, [background, bootstrapComplete, environmentHasAnyThreads, navigate, renderState, target]);
 
   let view: React.ReactNode = null;
+  let leadingAction: React.ReactNode = null;
   let redirect: React.ReactNode = null;
   if (target.kind === "draft") {
     if (
@@ -166,6 +169,12 @@ export function ThreadRouteView({
       // A draft whose thread is already live and hidden (mid-promotion): never mount it.
       redirect = <Navigate to="/" replace />;
     } else if (draftSession) {
+      leadingAction = (
+        <SilanBackToChatButton
+          environmentId={draftSession.environmentId}
+          threadId={draftSession.threadId}
+        />
+      );
       view = (
         <ChatView
           key={target.draftId}
@@ -190,6 +199,12 @@ export function ThreadRouteView({
       );
     } else if (draftRedirect) {
       // Same slot and key as the server route renders, so the swap keeps this instance.
+      leadingAction = (
+        <SilanBackToChatButton
+          environmentId={draftRedirect.environmentId}
+          threadId={draftRedirect.threadId}
+        />
+      );
       view = (
         <ChatView
           key={target.draftId}
@@ -214,6 +229,12 @@ export function ThreadRouteView({
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;
   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {
+    leadingAction = (
+      <SilanBackToChatButton
+        environmentId={target.threadRef.environmentId}
+        threadId={target.threadRef.threadId}
+      />
+    );
     view = (
       <ChatView
         key={nextHandoffKey?.key}
@@ -230,7 +251,11 @@ export function ThreadRouteView({
       inert={background}
     >
       <BackgroundThreadContext value={background}>
-        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+        <HiddenThreadContext value={background}>
+          <ChatHeaderLeadingActionContext value={leadingAction}>
+            {view}
+          </ChatHeaderLeadingActionContext>
+        </HiddenThreadContext>
       </BackgroundThreadContext>
       {background ? null : redirect}
     </SidebarInset>

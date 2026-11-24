@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SilanCompanionAvatarInput } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
@@ -32,6 +33,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
 import { cn, randomUUID } from "../../lib/utils";
 import { rememberSilanRouteSelection } from "../../silan/shell/silanShellState";
+import { recordSilanExpandToThread } from "../../silan/shell/silanThreadReturn";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { silan } from "../../state/silan";
 import { useEnvironmentQuery } from "../../state/query";
@@ -57,7 +59,7 @@ import {
 export function useConversationWorks(
   environmentId: EnvironmentId,
   conversationId: SilanConversationId | null,
-  followEnd: () => void,
+  followEnd: (countAsUpdate?: boolean) => void,
 ) {
   const supported = useAtomValue(silan.workCapability(environmentId));
   const query = useEnvironmentQuery(
@@ -65,8 +67,21 @@ export function useConversationWorks(
   );
   const works = query.data?.works ?? emptyWorks;
   const newest = works[0]?.id;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a newly proposed or started Work when the conversation is already at the bottom
-  useLayoutEffect(followEnd, [newest, followEnd]);
+  const worksKey = conversationId ? `${environmentId}:${conversationId}` : null;
+  const hydratedWorksRef = useRef<{ key: string | null; newest: SilanWorkId | undefined }>({
+    key: null,
+    newest: undefined,
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows newly proposed or started Work without counting initial hydration as behind updates
+  useLayoutEffect(() => {
+    if (worksKey === null || query.data === undefined) {
+      return;
+    }
+    const prev = hydratedWorksRef.current;
+    const isInitialHydration = prev.key !== worksKey;
+    hydratedWorksRef.current = { key: worksKey, newest };
+    followEnd(!isInitialHydration && newest !== undefined && newest !== prev.newest);
+  }, [followEnd, newest, query.data, worksKey]);
   const defaultExpandedId = selectDefaultExpandedWorkId(works);
   const [expandedOverrides, setExpandedOverrides] = useState<ReadonlyMap<SilanWorkId, boolean>>(
     () => new Map(),
@@ -310,6 +325,18 @@ function WorkEntry({
       resolvedEnvironmentId: environmentId,
       conversationId: work.conversationId,
     });
+    const threadId = work.delegation?.threadId;
+    if (threadId) {
+      recordSilanExpandToThread({
+        threadRef: scopeThreadRef(environmentId, threadId),
+        origin: {
+          kind: "topic",
+          explicitEnvironmentId,
+          conversationId: work.conversationId,
+        },
+        scrollEnvironmentId: environmentId,
+      });
+    }
   };
 
   async function decide(action: WorkAction) {
@@ -1178,26 +1205,39 @@ function WorkItemRow({
             </button>
           ) : null}
           {delegation?.threadId ? (
-            <Link
-              to="/$environmentId/$threadId"
-              params={{ environmentId, threadId: delegation.threadId }}
-              data-silan-pill-btn=""
-              onClick={onRememberSelection}
-              aria-label={gt("Expand to thread")}
-              title={gt("Expand to thread")}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
-            >
-              {onOpenWorkInPanel ? (
-                <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
-              ) : (
-                <>
-                  <PanelRightIcon aria-hidden="true" className="size-3" />
-                  <span>
-                    {changedFiles.length > 0 ? gt("View diff in panel") : gt("Expand to thread")}
-                  </span>
-                </>
-              )}
-            </Link>
+            onOpenWorkInPanel ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Link
+                      to="/$environmentId/$threadId"
+                      params={{ environmentId, threadId: delegation.threadId }}
+                      data-silan-pill-btn=""
+                      onClick={onRememberSelection}
+                      aria-label={gt("Expand to thread")}
+                      className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+                    />
+                  }
+                >
+                  <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
+                </TooltipTrigger>
+                <TooltipPopup>{gt("Expand to thread")}</TooltipPopup>
+              </Tooltip>
+            ) : (
+              <Link
+                to="/$environmentId/$threadId"
+                params={{ environmentId, threadId: delegation.threadId }}
+                data-silan-pill-btn=""
+                onClick={onRememberSelection}
+                aria-label={gt("Expand to thread")}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+              >
+                <PanelRightIcon aria-hidden="true" className="size-3" />
+                <span>
+                  {changedFiles.length > 0 ? gt("View diff in panel") : gt("Expand to thread")}
+                </span>
+              </Link>
+            )
           ) : null}
           {canStop ? (
             <Tooltip>

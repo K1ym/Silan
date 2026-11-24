@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   formatSilanRunnerName,
   SILAN_FLOWER_PATH,
@@ -32,6 +33,7 @@ import {
   setSilanActivePanel,
   useSilanShellEnvironmentState,
 } from "./silanShellState";
+import { recordSilanExpandToThread } from "./silanThreadReturn";
 
 const noPermissionAtom = Atom.make(false);
 
@@ -356,6 +358,16 @@ export function SilanNow({
         conversationId: target.conversationId,
       });
     }
+    const originConversationId = target.conversationId ?? activeConversationId;
+    recordSilanExpandToThread({
+      threadRef: scopeThreadRef(targetEnvId, target.threadId),
+      origin: {
+        kind: "topic",
+        explicitEnvironmentId,
+        ...(originConversationId === undefined ? {} : { conversationId: originConversationId }),
+      },
+      scrollEnvironmentId: targetEnvId,
+    });
     void navigate({
       to: "/$environmentId/$threadId",
       params: { environmentId: targetEnvId, threadId: target.threadId },

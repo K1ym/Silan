@@ -122,6 +122,8 @@ export function SilanEntityChip({
   return (
     <PreviewCard>
       <PreviewCardTrigger
+        delay={120}
+        closeDelay={100}
         render={<button type="button" data-silan-echip="" onClick={() => onOpenEntity(entity)} />}
       >
         {entity.kind === "bot" ? (

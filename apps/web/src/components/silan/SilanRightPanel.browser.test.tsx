@@ -192,8 +192,10 @@ describe("Silan S9 floating details, topics popover, and right-panel tabs", () =
     await vi.waitFor(() => {
       expect(document.querySelector("[data-thread-details-panel='inline']")).toBeNull();
     });
+    const groupTrigger = page.getByRole("button", { name: "This Group" });
+    await expect.element(groupTrigger).toHaveAttribute("aria-haspopup", "dialog");
 
-    await userEvent.click(page.getByRole("button", { name: "This Group" }));
+    await userEvent.click(groupTrigger);
     await vi.waitFor(() => {
       expect(document.querySelector("[data-thread-details-panel='popover']")).not.toBeNull();
     });

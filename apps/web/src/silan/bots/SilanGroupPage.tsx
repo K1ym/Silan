@@ -35,6 +35,7 @@ import ChatMarkdown from "../../components/ChatMarkdown";
 import { SilanGroupDetailsCard } from "../../components/silan/SilanGroupDetailsCard";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
+import { rememberSilanThreadReturnOrigin } from "../shell/silanThreadReturn";
 import { Button } from "../../components/ui/button";
 import { PopoverCreateHandle, PopoverTrigger } from "../../components/ui/popover";
 import { Toggle } from "../../components/ui/toggle";
@@ -689,6 +690,7 @@ export function DissolveGroupDialog({
 
 function GroupThreadFeedCard({
   environmentId,
+  groupId,
   assignment,
   bot,
   branch,
@@ -697,6 +699,7 @@ function GroupThreadFeedCard({
   onOpenInPanel,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly groupId: SilanBotGroupId;
   readonly assignment: SilanBotThreadAssignment;
   readonly bot: SilanBotRosterEntry | undefined;
   readonly branch: string | null;
@@ -758,6 +761,13 @@ function GroupThreadFeedCard({
           <Link
             to="/$environmentId/$threadId"
             params={threadParams}
+            onClick={() => {
+              rememberSilanThreadReturnOrigin(threadRef, {
+                kind: "group",
+                explicitEnvironmentId: environmentId,
+                groupId,
+              });
+            }}
             className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
           >
             {gt("Open thread")}
@@ -1364,6 +1374,7 @@ export function SilanGroupPage({
                       <GroupThreadFeedCard
                         key={assignment.threadId}
                         environmentId={environmentId}
+                        groupId={group.id}
                         assignment={assignment}
                         bot={botsById.get(assignment.botId)}
                         branch={shell?.branch ?? null}
