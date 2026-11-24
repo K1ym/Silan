@@ -44,7 +44,7 @@ const commandIn = (
     const fs = yield* FileSystem.FileSystem;
     const baseDir = input.baseDir ?? path.join(input.home, ".t3");
     yield* fs.makeDirectory(path.join(baseDir, "userdata"), { recursive: true });
-    const make = DesktopCliCommand.make.pipe(
+    const make = DesktopCliCommand.makeWithOptions({ enabled: true }).pipe(
       Effect.provideService(
         DesktopEnvironment.DesktopEnvironment,
         environmentFor(path, { ...input, baseDir }),
@@ -94,6 +94,31 @@ const fakePowerShell = (initial: string, inherited: Record<string, string> = {})
 };
 
 it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
+  it.effect("reports unsupported and installs nothing by default in Silan 1", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const baseDir = path.join(home, ".silan");
+      const command = yield* DesktopCliCommand.make.pipe(
+        Effect.provideService(
+          DesktopEnvironment.DesktopEnvironment,
+          environmentFor(path, { home, baseDir }),
+        ),
+        Effect.provideService(HostProcess.Environment, { PATH: "", SHELL: "/bin/zsh" }),
+      );
+
+      expect(yield* command.state).toEqual({
+        supported: false,
+        installedPath: null,
+        onPath: false,
+        launcherPath: null,
+      });
+      yield* command.installOnFirstLaunch;
+      expect(yield* fs.exists(path.join(home, ".local", "bin", "t3"))).toBe(false);
+    }),
+  );
+
   it.effect("links the launcher onto PATH and removes only that link", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };

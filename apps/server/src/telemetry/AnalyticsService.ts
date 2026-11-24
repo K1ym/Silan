@@ -70,20 +70,28 @@ function retryDelayMs(failures: number, random: number): number {
 
 const TelemetryEndpointEnvConfig = Config.all({
   silanKey: Config.String("SILAN_TELEMETRY_KEY").pipe(Config.option),
+  silanPosthogKey: Config.String("SILAN_POSTHOG_KEY").pipe(Config.option),
   silanHost: Config.String("SILAN_TELEMETRY_HOST").pipe(Config.option),
+  silanPosthogHost: Config.String("SILAN_POSTHOG_HOST").pipe(Config.option),
 });
 
 const resolveTelemetryEndpointConfig = Effect.map(
   TelemetryEndpointEnvConfig,
-  ({ silanKey, silanHost }) => {
+  ({ silanKey, silanPosthogKey, silanHost, silanPosthogHost }) => {
     const buildKey =
       typeof __SILAN_BUILD_TELEMETRY_KEY__ === "string" ? __SILAN_BUILD_TELEMETRY_KEY__.trim() : "";
     const buildHost =
       typeof __SILAN_BUILD_TELEMETRY_HOST__ === "string"
         ? __SILAN_BUILD_TELEMETRY_HOST__.trim()
         : "";
-    const apiKey = Option.getOrUndefined(silanKey)?.trim() || buildKey;
-    const rawHost = Option.getOrUndefined(silanHost)?.trim() || buildHost;
+    const apiKey =
+      Option.getOrUndefined(silanKey)?.trim() ||
+      Option.getOrUndefined(silanPosthogKey)?.trim() ||
+      buildKey;
+    const rawHost =
+      Option.getOrUndefined(silanHost)?.trim() ||
+      Option.getOrUndefined(silanPosthogHost)?.trim() ||
+      buildHost;
     const host = rawHost.replace(/\/+$/, "");
     return apiKey.length > 0 && host.length > 0 ? ({ apiKey, host } as const) : null;
   },
@@ -253,7 +261,10 @@ export const make = Effect.gen(function* () {
   const sendBatch = Effect.fn("AnalyticsService.sendBatch")(function* (
     events: ReadonlyArray<BufferedAnalyticsEvent>,
   ) {
-    if (endpoint === null || !(yield* telemetryEnabled) || !distinctId) return;
+    if (endpoint === null || !(yield* telemetryEnabled) || !distinctId) {
+      yield* Ref.set(bufferRef, []);
+      return;
+    }
 
     const payload = {
       api_key: endpoint.apiKey,
@@ -365,7 +376,10 @@ export const make = Effect.gen(function* () {
 
   const record: AnalyticsService["Service"]["record"] = Effect.fn("AnalyticsService.record")(
     function* (event, properties) {
-      if (!(yield* telemetryEnabled) || !distinctId) return;
+      if (!(yield* telemetryEnabled) || !distinctId) {
+        yield* Ref.set(bufferRef, []);
+        return;
+      }
 
       // Catch Node UUID defects too; best-effort telemetry drops events without UUIDs.
       const uuid = yield* Effect.exit(crypto.uuidV7());

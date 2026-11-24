@@ -3,10 +3,8 @@ import { cn } from "~/lib/utils";
 
 import { CommandBlock } from "./CommandBlock";
 
-/**
- * Setup steps for another computer: install `t3`, then run `command`. Both installers are shown
- * because the browser showing this is often not the computer being set up.
- */
+const CLI_INSTALLER_SCRIPT_ENABLED: boolean = false;
+
 export function InstallT3Commands({
   command,
   className,
@@ -14,12 +12,15 @@ export function InstallT3Commands({
   readonly command: string;
   readonly className?: string;
 }) {
+  if (!CLI_INSTALLER_SCRIPT_ENABLED) {
+    return (
+      <div className={cn("space-y-2", className)}>
+        <CommandBlock command={command} />
+      </div>
+    );
+  }
   return (
     <div className={cn("space-y-2", className)}>
-      <p className="text-xs text-muted-foreground">macOS, Linux</p>
-      <CommandBlock command="curl -fsSL https://t3.codes/install.sh | sh" />
-      <p className="text-xs text-muted-foreground">Windows (PowerShell)</p>
-      <CommandBlock command="irm https://t3.codes/install.ps1 | iex" />
       <p className="text-xs text-muted-foreground">
         <T>Then</T>
       </p>

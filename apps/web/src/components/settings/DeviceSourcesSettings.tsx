@@ -57,6 +57,7 @@ import {
 } from "./simlockDeviceHostsSettings.logic";
 import { useHostConnectionChecks } from "./useHostConnectionChecks";
 
+const SSH_DEVICE_HOSTS_ENABLED: boolean = false;
 const deviceHostStatesAtom = environmentAtomList("web-device-host-states", (environmentId) =>
   deviceEnvironment.state({ environmentId, input: {} }),
 );
@@ -439,52 +440,59 @@ export function DeviceSourcesSettings(props: {
         members: [{ environmentId: member.environmentId, label: member.label, host }],
       })),
     );
-  for (const group of sshGroups) {
-    const host = group.host;
-    const holders = new Set(group.members.map((member) => member.environmentId));
-    const testing = group.members.some((member) => testingHosts.has(member.host.id));
-    rows.push({
-      key: `ssh:${host.id}:${group.members.map((member) => member.environmentId).join(",")}`,
-      shared: true,
-      title: host.label,
-      kind: "SSH",
-      description: host.target,
-      environments: active.map((member) => {
-        const held = group.members.find(
-          (candidate) => candidate.environmentId === member.environmentId,
-        );
-        if (!held)
-          return { environmentId: member.environmentId, label: member.label, added: false };
-        const status = testing
-          ? ({ tone: "pending", label: gt("Testing connection") } as const)
-          : hostStatus(member.state, held.host.id, m);
-        return {
-          environmentId: member.environmentId,
-          label: member.label,
-          added: true,
-          platforms: hostPlatforms(member.state, held.host.id),
-          status:
-            status?.tone === "error" && member.state?.supportsHostRetry
-              ? {
-                  ...status,
-                  label: gt("Can't connect"),
-                  action: {
-                    label: gt("Retry"),
-                    run: () => retry(member.environmentId, held.host.id),
-                  },
-                }
-              : status,
-        };
-      }),
-      actions: rowActions(
-        () =>
-          setEditing({ kind: "ssh", host, original: host, ...(grouped ? {} : { only: holders }) }),
-        () => void saveSsh(host, true, host, holders),
-        <MenuItem onClick={() => void testSsh(group)}>
-          <T>Test connection</T>
-        </MenuItem>,
-      ),
-    });
+  if (SSH_DEVICE_HOSTS_ENABLED) {
+    for (const group of sshGroups) {
+      const host = group.host;
+      const holders = new Set(group.members.map((member) => member.environmentId));
+      const testing = group.members.some((member) => testingHosts.has(member.host.id));
+      rows.push({
+        key: `ssh:${host.id}:${group.members.map((member) => member.environmentId).join(",")}`,
+        shared: true,
+        title: host.label,
+        kind: "SSH",
+        description: host.target,
+        environments: active.map((member) => {
+          const held = group.members.find(
+            (candidate) => candidate.environmentId === member.environmentId,
+          );
+          if (!held)
+            return { environmentId: member.environmentId, label: member.label, added: false };
+          const status = testing
+            ? ({ tone: "pending", label: gt("Testing connection") } as const)
+            : hostStatus(member.state, held.host.id, m);
+          return {
+            environmentId: member.environmentId,
+            label: member.label,
+            added: true,
+            platforms: hostPlatforms(member.state, held.host.id),
+            status:
+              status?.tone === "error" && member.state?.supportsHostRetry
+                ? {
+                    ...status,
+                    label: gt("Can't connect"),
+                    action: {
+                      label: gt("Retry"),
+                      run: () => retry(member.environmentId, held.host.id),
+                    },
+                  }
+                : status,
+          };
+        }),
+        actions: rowActions(
+          () =>
+            setEditing({
+              kind: "ssh",
+              host,
+              original: host,
+              ...(grouped ? {} : { only: holders }),
+            }),
+          () => void saveSsh(host, true, host, holders),
+          <MenuItem onClick={() => void testSsh(group)}>
+            <T>Test connection</T>
+          </MenuItem>,
+        ),
+      });
+    }
   }
 
   if (props.supportsEas) {
@@ -564,6 +572,9 @@ export function DeviceSourcesSettings(props: {
     }
   }
 
+  const hasAddableSource =
+    SSH_DEVICE_HOSTS_ENABLED || props.supportsEas || (props.supportsSimlock && simlockEnabled);
+
   const addMenu = (
     <Menu>
       <MenuTrigger
@@ -573,17 +584,19 @@ export function DeviceSourcesSettings(props: {
         <ChevronDownIcon className="size-3.5" />
       </MenuTrigger>
       <MenuPopup align="end">
-        <MenuItem
-          onClick={() =>
-            setEditing({
-              kind: "ssh",
-              host: { kind: "ssh", id: randomUUID(), label: "", target: "" },
-              original: null,
-            })
-          }
-        >
-          <T>Machine over SSH</T>
-        </MenuItem>
+        {SSH_DEVICE_HOSTS_ENABLED ? (
+          <MenuItem
+            onClick={() =>
+              setEditing({
+                kind: "ssh",
+                host: { kind: "ssh", id: randomUUID(), label: "", target: "" },
+                original: null,
+              })
+            }
+          >
+            <T>Machine over SSH</T>
+          </MenuItem>
+        ) : null}
         {props.supportsEas ? (
           <MenuItem
             onClick={() =>
@@ -613,7 +626,11 @@ export function DeviceSourcesSettings(props: {
   );
 
   return (
-    <SettingsSection id="device-sources" title={gt("Device sources")} headerAction={addMenu}>
+    <SettingsSection
+      id="device-sources"
+      title={gt("Device sources")}
+      headerAction={hasAddableSource ? addMenu : undefined}
+    >
       {rows.map((row) => (
         <DeviceSourceRow key={row.key} row={row} />
       ))}

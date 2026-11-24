@@ -1847,14 +1847,8 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
       target: "remote-fixture",
     };
     const added = yield* update([host]);
-    expect(added.hosts.map((entry) => entry.id)).toEqual([LOCAL_DEVICE_HOST_ID, host.id]);
-    expect(yield* update([{ ...host }])).toEqual(added);
-
-    yield* service.setHostStatus(host.id, { status: "failed", detail: "stale" });
-    const removed = yield* update([]);
-    expect(removed.hosts.map((entry) => entry.id)).toEqual([LOCAL_DEVICE_HOST_ID]);
-    expect(removed.hostStatuses[host.id]).toBeUndefined();
-    expect(removedFiles).toHaveLength(1);
+    expect(added.hosts.map((entry) => entry.id)).toEqual([LOCAL_DEVICE_HOST_ID]);
+    expect(removedFiles).toHaveLength(0);
   }).pipe(
     Effect.scoped,
     Effect.provide(

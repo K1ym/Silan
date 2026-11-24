@@ -175,6 +175,8 @@ const makePasswordPrompt = (
     prompts.request(request).pipe(Effect.mapError(toSshPasswordPromptError)),
 });
 
+const SSH_ENVIRONMENTS_ENABLED: boolean = false;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const manager = yield* SshTunnel.SshEnvironmentManager;
@@ -184,13 +186,25 @@ export const make = Effect.gen(function* () {
 
   return DesktopSshEnvironment.of({
     discoverHosts: Effect.fn("desktop.ssh.discoverHosts")(function* (input) {
+      if (!SSH_ENVIRONMENTS_ENABLED) return [];
       return yield* discoverDesktopSshHostsEffect(input);
     }, Effect.provide(runtimeContext)),
     resolveHost: Effect.fn("desktop.ssh.resolveHost")(function* (alias) {
+      if (!SSH_ENVIRONMENTS_ENABLED) {
+        return yield* new SshInvalidTargetError({
+          message: "SSH remote environments are not available in Silan 1.",
+        });
+      }
       return yield* resolveSshTarget(alias.trim());
     }, Effect.provide(runtimeContext)),
     ensureEnvironment: Effect.fn("desktop.ssh.ensureEnvironment")(
       function* (target, ensureOptions) {
+        if (!SSH_ENVIRONMENTS_ENABLED) {
+          return yield* new SshLaunchError({
+            message: "SSH remote environments are not available in Silan 1.",
+            stdout: "",
+          });
+        }
         return yield* manager.ensureEnvironment(target, ensureOptions);
       },
       Effect.provideService(SshAuth.SshPasswordPrompt, passwordPrompt),

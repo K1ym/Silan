@@ -107,8 +107,8 @@ export function loadRepoEnv({
 
 function resolvePublicConfig(...sources: readonly Environment[]): T3CodePublicConfig {
   return {
-    silanTelemetryKey: firstNonEmpty(sources, "SILAN_TELEMETRY_KEY"),
-    silanTelemetryHost: firstNonEmpty(sources, "SILAN_TELEMETRY_HOST"),
+    silanTelemetryKey: firstNonEmpty(sources, "SILAN_TELEMETRY_KEY", "SILAN_POSTHOG_KEY"),
+    silanTelemetryHost: firstNonEmpty(sources, "SILAN_TELEMETRY_HOST", "SILAN_POSTHOG_HOST"),
     clerkPublishableKey: firstNonEmpty(
       sources,
       "T3CODE_CLERK_PUBLISHABLE_KEY",

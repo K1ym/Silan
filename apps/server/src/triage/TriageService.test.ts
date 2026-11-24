@@ -59,7 +59,9 @@ const makeTriage = (
   Effect.gen(function* () {
     const git = yield* GitVcsDriver.GitVcsDriver;
     const commands: string[] = [];
-    const triage = yield* Layer.build(TriageService.layer).pipe(
+    const triage = yield* Layer.build(
+      Layer.effect(TriageService.TriageService, TriageService.makeWithOptions({ enabled: true })),
+    ).pipe(
       Effect.map(Context.get(TriageService.TriageService)),
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
         ...git,
@@ -159,5 +161,26 @@ it.effect("does not trust a folder without its own .git, even inside a repo at t
 
     assert.notInclude(commands, "rev-parse");
     assert.include(yield* readContext, "is not a complete checkout");
+  }).pipe(Effect.provide(TestLayer)),
+);
+
+it.effect("is disabled by default in Silan 1 and executes zero git commands", () =>
+  Effect.gen(function* () {
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const commands: string[] = [];
+    const triage = yield* Layer.build(TriageService.layer).pipe(
+      Effect.map(Context.get(TriageService.TriageService)),
+      Effect.provideService(GitVcsDriver.GitVcsDriver, {
+        ...git,
+        execute: (input) => {
+          commands.push(input.args[0] ?? "");
+          return Effect.die("default TriageService.layer must not run git");
+        },
+      }),
+    );
+
+    const exit = yield* Effect.exit(triage.prepare({ client: {} }));
+    assert.isTrue(exit._tag === "Failure");
+    assert.deepEqual(commands, []);
   }).pipe(Effect.provide(TestLayer)),
 );

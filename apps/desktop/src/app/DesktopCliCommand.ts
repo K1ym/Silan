@@ -77,7 +77,28 @@ export class DesktopCliCommand extends Context.Service<
   }
 >()("@t3tools/desktop/app/DesktopCliCommand") {}
 
-export const make = Effect.gen(function* () {
+const UNSUPPORTED_CLI_COMMAND_STATE: DesktopCliCommandState = {
+  supported: false,
+  installedPath: null,
+  onPath: false,
+  launcherPath: null,
+};
+
+export const makeWithOptions = Effect.fn("DesktopCliCommand.make")(function* (
+  options: { readonly enabled?: boolean } = {},
+) {
+  if (!options.enabled) {
+    const failDisabled = Effect.fail(
+      new DesktopCliCommandError({ message: "The CLI command is not available in Silan 1." }),
+    );
+    return DesktopCliCommand.of({
+      state: Effect.succeed(UNSUPPORTED_CLI_COMMAND_STATE),
+      install: failDisabled,
+      uninstall: Effect.succeed(UNSUPPORTED_CLI_COMMAND_STATE),
+      addToPath: failDisabled,
+      installOnFirstLaunch: Effect.void,
+    });
+  }
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fs = yield* FileSystem.FileSystem;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -464,5 +485,7 @@ export const make = Effect.gen(function* () {
 
   return DesktopCliCommand.of({ state, install, uninstall, addToPath, installOnFirstLaunch });
 });
+
+export const make = makeWithOptions();
 
 export const layer = Layer.effect(DesktopCliCommand, make);
