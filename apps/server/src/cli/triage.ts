@@ -161,10 +161,8 @@ export const triageCommand = Command.make("triage", {
     Effect.gen(function* () {
       // Triage is a user-facing feature: always the userdata state, never dev.
       const explicitBaseDir = Option.getOrUndefined(flags.baseDir);
-      const silanHome = Option.filter(
-        yield* Config.String("SILAN_HOME").pipe(Config.option),
-        (value) => value.trim().length > 0,
-      );
+      const rawSilanHome = yield* Config.String("SILAN_HOME").pipe(Config.option);
+      const silanHome = Option.filter(rawSilanHome, (value) => value.trim().length > 0);
       const t3Home = yield* Config.String("T3CODE_HOME").pipe(Config.option);
       const envHome = Option.orElse(silanHome, () => t3Home);
       const baseDir = yield* resolveBaseDir(explicitBaseDir ?? Option.getOrUndefined(envHome));

@@ -70,12 +70,13 @@ export const makeWithOptions = Effect.fn("TriageService.make")(function* (
 ) {
   if (!options.enabled) {
     return TriageService.of({
-      prepare: () =>
+      prepare: Effect.fn("TriageService.prepare")(() =>
         Effect.fail(
           new ServerPrepareTriageError({
             cause: new Error("Triage is not available in Silan 1."),
           }),
         ),
+      ),
     });
   }
   const config = yield* ServerConfig.ServerConfig;

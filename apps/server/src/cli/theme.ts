@@ -182,8 +182,10 @@ const hasLiveServer = (statePath: string) =>
   );
 
 const resolveThemePaths = Effect.fn(function* (explicitBaseDir: Option.Option<string>) {
-  const silanHome = Option.filter(yield* envSilanHome, (value) => value.trim().length > 0);
-  const t3Home = Option.filter(yield* envT3Home, (value) => value.trim().length > 0);
+  const rawSilanHome = yield* envSilanHome;
+  const rawT3Home = yield* envT3Home;
+  const silanHome = Option.filter(rawSilanHome, (value) => value.trim().length > 0);
+  const t3Home = Option.filter(rawT3Home, (value) => value.trim().length > 0);
   const envHome = Option.orElse(silanHome, () => t3Home);
   const configuredBaseDir = Option.orElse(explicitBaseDir, () => envHome);
   const baseDir = yield* resolveBaseDir(Option.getOrUndefined(configuredBaseDir));

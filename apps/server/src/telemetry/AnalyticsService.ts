@@ -97,9 +97,9 @@ const resolveTelemetryEndpointConfig = Effect.map(
   },
 );
 
-export const isTelemetryConfigured = Effect.map(
-  resolveTelemetryEndpointConfig,
-  (endpoint) => endpoint !== null,
+export const isTelemetryConfigured: Effect.Effect<boolean> = resolveTelemetryEndpointConfig.pipe(
+  Effect.map((endpoint) => endpoint !== null),
+  Effect.orElseSucceed(() => false),
 );
 
 const TelemetryEnvConfig = Config.all({
