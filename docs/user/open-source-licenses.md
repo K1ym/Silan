@@ -1,13 +1,7 @@
 # Open source licenses
 
-T3 Code includes third-party software and adapted assets. To read their license and attribution
-notices:
+Silan is built on [T3 Code](https://github.com/pingdotgg/t3code) (MIT License) and includes third-party open-source software and adapted assets. To read their license and attribution notices:
 
-- On web and desktop, open **Settings → About**, find **Open source licenses** under **Legal**,
-  and select **View licenses**.
-- On mobile, open **Settings → About T3 Code → Open source licenses**.
+- Open **Settings → About Silan**, find **Open source licenses**, and select **View licenses**.
 
-The page lists the version when available, license identifier, and the parts of T3 Code that include
-or use the item. This also covers optional device tools that T3 Code installs on demand instead of
-bundling. Select a row to read the complete notice text. Use the search field to find a package,
-version, license, or app component.
+The page lists the version when available, license identifier, and the components of Silan that include or use the item, including optional device tools installed on demand. Select a row to read the complete notice text, or use the search field to find a package, version, license, or component.
