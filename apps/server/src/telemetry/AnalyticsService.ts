@@ -1,4 +1,4 @@
-// T3 ingest retains events and forwards to PostHog; UUIDs deduplicate retries there.
+// Silan telemetry batches events to a configured PostHog-compatible ingest endpoint; UUIDs deduplicate retries.
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { ClientOs } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -22,7 +22,11 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { getTelemetryIdentity, type TelemetryOwner } from "./Identify.ts";
+
+declare const __SILAN_BUILD_TELEMETRY_KEY__: string | undefined;
+declare const __SILAN_BUILD_TELEMETRY_HOST__: string | undefined;
 
 interface BufferedAnalyticsEvent {
   readonly uuid: string;
@@ -64,17 +68,40 @@ function retryDelayMs(failures: number, random: number): number {
   return Math.round(ceiling / 2 + (ceiling / 2) * random);
 }
 
+const TelemetryEndpointEnvConfig = Config.all({
+  silanKey: Config.String("SILAN_TELEMETRY_KEY").pipe(Config.option),
+  silanHost: Config.String("SILAN_TELEMETRY_HOST").pipe(Config.option),
+});
+
+const resolveTelemetryEndpointConfig = Effect.map(
+  TelemetryEndpointEnvConfig,
+  ({ silanKey, silanHost }) => {
+    const buildKey =
+      typeof __SILAN_BUILD_TELEMETRY_KEY__ === "string" ? __SILAN_BUILD_TELEMETRY_KEY__.trim() : "";
+    const buildHost =
+      typeof __SILAN_BUILD_TELEMETRY_HOST__ === "string"
+        ? __SILAN_BUILD_TELEMETRY_HOST__.trim()
+        : "";
+    const apiKey = Option.getOrUndefined(silanKey)?.trim() || buildKey;
+    const rawHost = Option.getOrUndefined(silanHost)?.trim() || buildHost;
+    const host = rawHost.replace(/\/+$/, "");
+    return apiKey.length > 0 && host.length > 0 ? ({ apiKey, host } as const) : null;
+  },
+);
+
+export const isTelemetryConfigured = Effect.map(
+  resolveTelemetryEndpointConfig,
+  (endpoint) => endpoint !== null,
+);
+
 const TelemetryEnvConfig = Config.all({
-  posthogKey: Config.String("T3CODE_POSTHOG_KEY").pipe(
-    Config.withDefault("phc_XOWci4oZP4VvLiEyrFqkFjP4CZn55mjYYBMREK5Wd6m"),
-  ),
-  posthogHost: Config.String("T3CODE_POSTHOG_HOST").pipe(
-    Config.withDefault("https://ingest.t3.codes"),
-  ),
-  enabled: Config.Boolean("T3CODE_TELEMETRY_ENABLED").pipe(Config.withDefault(true)),
-  flushBatchSize: Config.Number("T3CODE_TELEMETRY_FLUSH_BATCH_SIZE").pipe(Config.withDefault(20)),
-  maxBufferedEvents: Config.Number("T3CODE_TELEMETRY_MAX_BUFFERED_EVENTS").pipe(
-    Config.withDefault(1_000),
+  silanEnabled: Config.Boolean("SILAN_TELEMETRY_ENABLED").pipe(Config.option),
+  legacyEnabled: Config.Boolean("T3CODE_TELEMETRY_ENABLED").pipe(Config.option),
+  silanFlushBatchSize: Config.Number("SILAN_TELEMETRY_FLUSH_BATCH_SIZE").pipe(Config.option),
+  legacyFlushBatchSize: Config.Number("T3CODE_TELEMETRY_FLUSH_BATCH_SIZE").pipe(Config.option),
+  silanMaxBufferedEvents: Config.Number("SILAN_TELEMETRY_MAX_BUFFERED_EVENTS").pipe(Config.option),
+  legacyMaxBufferedEvents: Config.Number("T3CODE_TELEMETRY_MAX_BUFFERED_EVENTS").pipe(
+    Config.option,
   ),
   wslDistroName: Config.String("WSL_DISTRO_NAME").pipe(Config.option),
 });
@@ -119,29 +146,56 @@ function serverOsFromNodePlatform(platform: string): ClientOs {
 /** @public */
 /** @public */
 export const make = Effect.gen(function* () {
+  const endpoint = yield* resolveTelemetryEndpointConfig;
   const telemetryConfig = yield* TelemetryEnvConfig;
+  const envEnabled = Option.getOrElse(telemetryConfig.silanEnabled, () =>
+    Option.getOrElse(telemetryConfig.legacyEnabled, () => true),
+  );
+  const flushBatchSize = Option.getOrElse(telemetryConfig.silanFlushBatchSize, () =>
+    Option.getOrElse(telemetryConfig.legacyFlushBatchSize, () => 20),
+  );
+  const maxBufferedEvents = Option.getOrElse(telemetryConfig.silanMaxBufferedEvents, () =>
+    Option.getOrElse(telemetryConfig.legacyMaxBufferedEvents, () => 1_000),
+  );
+  const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
   const hostEnvironment = yield* HostProcess.Environment;
   const awaitingShellConsent = hostEnvironment.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING === "1";
   // A managed policy can switch analytics off over the environment, never on.
   const policyAllows =
     ManagedPolicy.deniedBy(yield* ManagedPolicy.ManagedPolicy, "telemetry") === undefined;
+  const settingsAllows = Option.match(serverSettings, {
+    onNone: () => Effect.succeed(true),
+    onSome: (service) =>
+      service.getSettings.pipe(
+        Effect.map((settings) => settings.telemetryEnabled),
+        Effect.orElseSucceed(() => false),
+      ),
+  });
   // A cached PATH does not establish consent from the current login shell.
-  const telemetryEnabled = Effect.suspend(() => {
-    if (!telemetryConfig.enabled || !policyAllows) return Effect.succeed(false);
+  const shellConsentAllows = Effect.suspend(() => {
     if (!awaitingShellConsent) return Effect.succeed(true);
     if (hostEnvironment.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING === "1")
       return Effect.succeed(false);
-    const preference = hostEnvironment.T3CODE_TELEMETRY_ENABLED;
-    return Config.Boolean("T3CODE_TELEMETRY_ENABLED").pipe(
+    const silanPreference = hostEnvironment.SILAN_TELEMETRY_ENABLED;
+    const legacyPreference = hostEnvironment.T3CODE_TELEMETRY_ENABLED;
+    const preference = silanPreference ?? legacyPreference;
+    const variableName =
+      silanPreference !== undefined ? "SILAN_TELEMETRY_ENABLED" : "T3CODE_TELEMETRY_ENABLED";
+    return Config.Boolean(variableName).pipe(
       Config.withDefault(true),
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromEnv({
-          env: preference === undefined ? {} : { T3CODE_TELEMETRY_ENABLED: preference },
+          env: preference === undefined ? {} : { [variableName]: preference },
         }),
       ),
       Effect.orElseSucceed(() => false),
     );
+  });
+  const telemetryEnabled = Effect.gen(function* () {
+    if (endpoint === null || !envEnabled || !policyAllows) return false;
+    if (!(yield* shellConsentAllows)) return false;
+    return yield* settingsAllows;
   });
   const httpClient = yield* HttpClient.HttpClient;
   const serverConfig = yield* ServerConfig.ServerConfig;
@@ -182,8 +236,8 @@ export const make = Effect.gen(function* () {
         ];
 
         const next =
-          appended.length > telemetryConfig.maxBufferedEvents
-            ? appended.slice(appended.length - telemetryConfig.maxBufferedEvents)
+          appended.length > maxBufferedEvents
+            ? appended.slice(appended.length - maxBufferedEvents)
             : appended;
 
         return [
@@ -199,10 +253,10 @@ export const make = Effect.gen(function* () {
   const sendBatch = Effect.fn("AnalyticsService.sendBatch")(function* (
     events: ReadonlyArray<BufferedAnalyticsEvent>,
   ) {
-    if (!(yield* telemetryEnabled) || !distinctId) return;
+    if (endpoint === null || !(yield* telemetryEnabled) || !distinctId) return;
 
     const payload = {
-      api_key: telemetryConfig.posthogKey,
+      api_key: endpoint.apiKey,
       batch: events.map((event) => ({
         uuid: event.uuid,
         event: event.event,
@@ -227,7 +281,7 @@ export const make = Effect.gen(function* () {
       })),
     };
 
-    yield* HttpClientRequest.post(`${telemetryConfig.posthogHost}/batch/`).pipe(
+    yield* HttpClientRequest.post(`${endpoint.host}/batch/`).pipe(
       HttpClientRequest.bodyJson(payload),
       Effect.flatMap(httpClient.execute),
       Effect.flatMap(HttpClientResponse.filterStatusOk),
@@ -236,7 +290,7 @@ export const make = Effect.gen(function* () {
   });
 
   const takeBatch = Ref.modify(bufferRef, (current) => {
-    const nextBatch = current.slice(0, telemetryConfig.flushBatchSize);
+    const nextBatch = current.slice(0, flushBatchSize);
     return [nextBatch, current.slice(nextBatch.length)] as const;
   });
 
@@ -350,13 +404,15 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  yield* Effect.forever(Effect.sleep(FLUSH_INTERVAL_MS).pipe(Effect.andThen(flushWhenDue)), {
-    disableYield: true,
-  }).pipe(Effect.forkScoped);
+  if (endpoint !== null) {
+    yield* Effect.forever(Effect.sleep(FLUSH_INTERVAL_MS).pipe(Effect.andThen(flushWhenDue)), {
+      disableYield: true,
+    }).pipe(Effect.forkScoped);
 
-  yield* Effect.addFinalizer(() =>
-    flush.pipe(Effect.timeout(SHUTDOWN_FLUSH_TIMEOUT), Effect.ignore),
-  );
+    yield* Effect.addFinalizer(() =>
+      flush.pipe(Effect.timeout(SHUTDOWN_FLUSH_TIMEOUT), Effect.ignore),
+    );
+  }
 
   return AnalyticsService.of({ record, flush, recordOwners });
 });

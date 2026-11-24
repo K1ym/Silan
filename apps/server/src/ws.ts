@@ -1885,6 +1885,7 @@ export const layerWsRpc = (
             ? { silanModelSettings: true as const }
             : {}),
           silanRuns: { modelConfigured: yield* silan.modelConfigured },
+          telemetryConfigured: yield* AnalyticsService.isTelemetryConfigured,
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,

@@ -24,6 +24,7 @@ import type { ManagedPolicyDocument } from "@t3tools/contracts";
 
 import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { getTelemetryIdentity } from "./Identify.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 
@@ -121,9 +122,9 @@ const analyticsLayerWith = (client: HttpClient.HttpClient, policy?: ManagedPolic
     Layer.provide(
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({
-          T3CODE_TELEMETRY_ENABLED: true,
-          T3CODE_POSTHOG_KEY: "phc_test_key",
-          T3CODE_POSTHOG_HOST: "http://localhost",
+          SILAN_TELEMETRY_ENABLED: true,
+          SILAN_TELEMETRY_KEY: "phc_silan_test_key",
+          SILAN_TELEMETRY_HOST: "http://localhost",
         }),
       ),
     ),
@@ -187,11 +188,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           const analytics = yield* AnalyticsService.AnalyticsService;
           yield* analytics.record("test.before-discovery");
           yield* analytics.flush;
-          env.T3CODE_TELEMETRY_ENABLED = "false";
+          env.SILAN_TELEMETRY_ENABLED = "false";
           delete env.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING;
           yield* analytics.record("test.opted-out");
           yield* analytics.flush;
-          env.T3CODE_TELEMETRY_ENABLED = "true";
+          env.SILAN_TELEMETRY_ENABLED = "true";
           yield* analytics.record("test.allowed");
           yield* analytics.flush;
         }),
@@ -302,10 +303,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       const layerTelemetry = AnalyticsService.layer.pipe(Layer.provideMerge(layerServerConfig));
       const layerConfig = ConfigProvider.layer(
         ConfigProvider.fromUnknown({
-          T3CODE_TELEMETRY_ENABLED: true,
-          T3CODE_POSTHOG_KEY: "phc_test_key",
-          T3CODE_POSTHOG_HOST: "http://localhost",
-          T3CODE_TELEMETRY_FLUSH_BATCH_SIZE: 20,
+          SILAN_TELEMETRY_ENABLED: true,
+          SILAN_TELEMETRY_KEY: "phc_silan_test_key",
+          SILAN_TELEMETRY_HOST: "http://localhost",
+          SILAN_TELEMETRY_FLUSH_BATCH_SIZE: 20,
         }),
       );
       const layerBatchServer = HttpServer.serve(
@@ -404,9 +405,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       const layerTelemetry = AnalyticsService.layer.pipe(Layer.provideMerge(layerServerConfig));
       const layerConfig = ConfigProvider.layer(
         ConfigProvider.fromUnknown({
-          T3CODE_TELEMETRY_ENABLED: false,
-          T3CODE_POSTHOG_KEY: "phc_test_key",
-          T3CODE_POSTHOG_HOST: "http://localhost",
+          SILAN_TELEMETRY_ENABLED: false,
+          SILAN_TELEMETRY_KEY: "phc_silan_test_key",
+          SILAN_TELEMETRY_HOST: "http://localhost",
         }),
       );
       const layerBatchServer = HttpServer.serve(
@@ -436,6 +437,90 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       }).pipe(Effect.provide(layerRuntime));
 
       assert.deepEqual(capturedPaths, []);
+    }),
+  );
+
+  it.effect(
+    "is completely disabled and sends zero requests when Silan telemetry endpoint is unconfigured",
+    () =>
+      Effect.gen(function* () {
+        const requests: Array<string> = [];
+        const client = HttpClient.make((request) => {
+          requests.push(request.url);
+          return respondWithStatus(204)(request);
+        });
+        const unconfiguredConfig = ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            SILAN_TELEMETRY_ENABLED: true,
+            T3CODE_POSTHOG_KEY: "phc_ignored_legacy",
+            T3CODE_POSTHOG_HOST: "https://ingest.t3.codes",
+          }),
+        );
+        const configured = yield* AnalyticsService.isTelemetryConfigured.pipe(
+          Effect.provide(unconfiguredConfig),
+        );
+        assert.equal(configured, false);
+
+        const layerRuntime = AnalyticsService.layer.pipe(
+          Layer.provideMerge(
+            ServerConfig.ServerConfig.layerTest(process.cwd(), {
+              prefix: "silan-telemetry-unconfigured-",
+            }),
+          ),
+          Layer.provide(unconfiguredConfig),
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(HostProcess.Platform, "linux"),
+              Layer.succeed(HostProcess.Architecture, "arm64"),
+              Layer.succeed(HttpClient.HttpClient, client),
+              ManagedPolicy.layerTest(),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const analytics = yield* AnalyticsService.AnalyticsService;
+          yield* analytics.record("test.unconfigured", { index: 1 });
+          yield* analytics.flush;
+        }).pipe(Effect.provide(layerRuntime));
+
+        assert.deepEqual(requests, []);
+      }),
+  );
+
+  it.effect("respects ServerSettings.telemetryEnabled toggle at runtime", () =>
+    Effect.gen(function* () {
+      const batches: Array<ReadonlyArray<SentEvent>> = [];
+      const client = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          if (request.body._tag === "Uint8Array") {
+            const body = yield* decodeSentBatch(new TextDecoder().decode(request.body.body)).pipe(
+              Effect.orDie,
+            );
+            batches.push(body.batch);
+          }
+          return yield* respondWithStatus(204)(request);
+        }),
+      );
+      const settingsLayer = ServerSettingsService.layerTest({ telemetryEnabled: false });
+      const layerRuntime = analyticsLayerWith(client).pipe(Layer.provideMerge(settingsLayer));
+
+      yield* Effect.gen(function* () {
+        const analytics = yield* AnalyticsService.AnalyticsService;
+        const settings = yield* ServerSettingsService;
+        yield* analytics.record("test.settings-off");
+        yield* analytics.flush;
+        assert.deepEqual(batches, []);
+
+        yield* settings.updateSettings({ telemetryEnabled: true }).pipe(Effect.orDie);
+        yield* analytics.record("test.settings-on");
+        yield* analytics.flush;
+      }).pipe(Effect.provide(layerRuntime));
+
+      assert.deepEqual(
+        batches.flat().map((event) => event.event),
+        ["test.settings-on"],
+      );
     }),
   );
 });

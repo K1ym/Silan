@@ -321,10 +321,12 @@ export const load: Effect.Effect<OtelEnvironment> = Config.all({
 export const isRelayTracingEnabled = (env: Readonly<Record<string, string | undefined>>) =>
   Config.all({
     ...sdkFlags,
+    silanTelemetry: flag("SILAN_TELEMETRY_ENABLED", T3CODE_TRUE, T3CODE_FALSE, String),
     telemetry: flag("T3CODE_TELEMETRY_ENABLED", T3CODE_TRUE, T3CODE_FALSE, String),
   }).pipe(
     Effect.map(
-      ({ telemetry, t3, spec }) => telemetry.value !== false && !(t3.value ?? spec.value ?? false),
+      ({ silanTelemetry, telemetry, t3, spec }) =>
+        (silanTelemetry.value ?? telemetry.value) !== false && !(t3.value ?? spec.value ?? false),
     ),
     Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
     Effect.orDie,

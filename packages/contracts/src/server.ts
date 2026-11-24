@@ -711,6 +711,7 @@ export const ServerConfig = Schema.Struct({
   silanMcpSettings: Schema.optionalKey(Schema.Literal(true)),
   silanConversationFork: Schema.optionalKey(Schema.Literal(true)),
   silanModelSettings: Schema.optionalKey(Schema.Literal(true)),
+  telemetryConfigured: Schema.optionalKey(Schema.Boolean),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,

@@ -5,6 +5,8 @@ import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
 export interface T3CodePublicConfig {
+  readonly silanTelemetryKey: string | undefined;
+  readonly silanTelemetryHost: string | undefined;
   readonly clerkPublishableKey: string | undefined;
   readonly clerkJwtTemplate: string | undefined;
   readonly clerkCliOAuthClientId: string | undefined;
@@ -36,6 +38,8 @@ export function loadRepoEnv({
     ...rootEnv,
     ...localEnv,
     ...baseEnv,
+    ...(config.silanTelemetryKey ? { SILAN_TELEMETRY_KEY: config.silanTelemetryKey } : {}),
+    ...(config.silanTelemetryHost ? { SILAN_TELEMETRY_HOST: config.silanTelemetryHost } : {}),
     ...(config.clerkPublishableKey
       ? {
           T3CODE_CLERK_PUBLISHABLE_KEY: config.clerkPublishableKey,
@@ -103,6 +107,8 @@ export function loadRepoEnv({
 
 function resolvePublicConfig(...sources: readonly Environment[]): T3CodePublicConfig {
   return {
+    silanTelemetryKey: firstNonEmpty(sources, "SILAN_TELEMETRY_KEY"),
+    silanTelemetryHost: firstNonEmpty(sources, "SILAN_TELEMETRY_HOST"),
     clerkPublishableKey: firstNonEmpty(
       sources,
       "T3CODE_CLERK_PUBLISHABLE_KEY",
