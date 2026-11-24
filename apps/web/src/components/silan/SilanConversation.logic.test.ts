@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  describeSilanRunFailure,
   silanComposerAction,
   silanShortcutSearch,
   isSilanEntryPath,
@@ -72,27 +73,106 @@ it("keeps outcomes and failures visible while folding lookups and inspection pag
   const metadata = { kind: "inspection", name: "other.md" } as const;
   const page = { kind: "inspection", name: "notes.md", range: { start: 0, end: 26 } } as const;
   const nextPage = { ...page, range: { start: 26, end: 42 } };
-  expect(
-    projectSilanActivity([
-      lookup,
-      title,
-      metadata,
-      page,
-      failure,
-      nextPage,
-      change,
-      memory,
-      matter,
-      plan,
-      budget,
-      subtask,
-      { kind: "recovery", recovered: { ...recovered, retried: 0 } },
-      { kind: "recovery", recovered },
-    ]),
-  ).toEqual({
+  const entries = [
+    lookup,
+    title,
+    metadata,
+    page,
+    failure,
+    nextPage,
+    change,
+    memory,
+    matter,
+    plan,
+    budget,
+    subtask,
+    { kind: "recovery" as const, recovered: { ...recovered, retried: 0 } },
+    { kind: "recovery" as const, recovered },
+  ];
+  expect(projectSilanActivity(entries)).toEqual({
     outcomes: [title, failure, change, memory, matter, plan, budget, subtask],
     inspected: ["notes.md"],
     details: [lookup, metadata, page, nextPage],
     recovered,
+  });
+  expect(projectSilanActivity(entries, { hideBudgetOutcome: true }).outcomes).toEqual([
+    title,
+    failure,
+    change,
+    memory,
+    matter,
+    plan,
+    subtask,
+  ]);
+});
+
+it("chooses failure explanations and recovery actions from run status and activity", () => {
+  const ready = { isLatest: true, busy: false, modelConfigured: true, canSubmit: true };
+  expect(
+    describeSilanRunFailure(
+      {
+        status: "failed",
+        failure: "modelTimeout",
+        usage: {
+          modelCalls: 1,
+          inputTokens: 0,
+          outputTokens: 0,
+          durationMs: 180_000,
+        },
+      },
+      ready,
+    ),
+  ).toEqual({
+    kind: "modelTimeout",
+    waitedSeconds: 180,
+    actions: ["retry", "settings"],
+  });
+
+  expect(
+    describeSilanRunFailure(
+      {
+        status: "failed",
+        failure: "rateLimited",
+        // Non-retry-safe side effect already committed: manual retry is withheld.
+        activity: [{ kind: "memory", action: "record", memoryKind: "practical" }],
+      },
+      ready,
+    ),
+  ).toEqual({
+    kind: "rateLimited",
+    actions: ["settings"],
+  });
+
+  expect(
+    describeSilanRunFailure(
+      {
+        status: "failed",
+        failure: "budgetExceeded",
+        activity: [{ kind: "budget", limit: "wallClock" }],
+        usage: {
+          modelCalls: 2,
+          inputTokens: 100,
+          outputTokens: 50,
+          durationMs: 300_000,
+          wallClockBudgetMs: 360_000,
+        },
+      },
+      ready,
+    ),
+  ).toEqual({
+    kind: "budgetExceeded",
+    budgetLimit: "wallClock",
+    wallClockMinutes: 6,
+    actions: ["continueNewTurn", "raiseLimit"],
+  });
+
+  expect(describeSilanRunFailure({ status: "failed", failure: "accessChanged" }, ready)).toEqual({
+    kind: "accessChanged",
+    actions: ["resend"],
+  });
+
+  expect(describeSilanRunFailure({ status: "interrupted", failure: null }, ready)).toEqual({
+    kind: "interrupted",
+    actions: ["continue"],
   });
 });

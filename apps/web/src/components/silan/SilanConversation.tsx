@@ -14,10 +14,15 @@ import type {
   SilanConversation as Conversation,
   SilanConversationId,
   SilanConversationMessage,
+  SilanMessageId,
   SilanRunId,
 } from "@t3tools/contracts/silan/domain";
-import { SILAN_MATERIAL_MAX_COUNT } from "@t3tools/contracts/silan/protocol";
-import { useNavigate, useRouter } from "@tanstack/react-router";
+import {
+  isSilanRunRetryable,
+  SILAN_MATERIAL_MAX_COUNT,
+  type SilanRunSummary,
+} from "@t3tools/contracts/silan/protocol";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { T, useGT, useLocale } from "gt-react";
 import {
@@ -58,7 +63,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
@@ -69,11 +74,15 @@ import { SilanRunActivity } from "./SilanRunActivity";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
+  describeSilanRunFailure,
   readSilanTextAttachment,
   silanComposerAction,
+  type SilanRunFailureAction,
+  type SilanRunFailureDescription,
   type SilanSearch,
 } from "./SilanConversation.logic";
-import { WorkApprovals } from "./WorkApproval";
+import { partitionConversationWorks } from "./WorkApproval.logic";
+import { useConversationWorks, WorkEntries, WorkListError } from "./WorkApproval";
 import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { UnderstandingPanel } from "./UnderstandingPanel";
@@ -101,6 +110,11 @@ const noRun = Atom.make(undefined);
 const noCapability = Atom.make(false);
 const noTitle = Atom.make(null);
 const noConversation = Atom.make(undefined);
+const emptyRuns = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
+const noBusy = Atom.make(false);
+
+const SILAN_FLOWER_PATH =
+  "M-0.4261 -0.5864C-0.4315 -0.6224 -0.4329 -0.6576 -0.4295 -0.6913C-0.4235 -0.7518 -0.4017 -0.8073 -0.3641 -0.8536C-0.3265 -0.8998 -0.2732 -0.9369 -0.2098 -0.9619C-0.1688 -0.9782 -0.1236 -0.9893 -0.0769 -0.9952C-0.0554 -0.9794 -0.0288 -0.97 0 -0.97C0.0288 -0.97 0.0554 -0.9794 0.0769 -0.9952C0.1236 -0.9893 0.1688 -0.9782 0.2098 -0.9619C0.2732 -0.9369 0.3265 -0.8998 0.3641 -0.8536C0.4017 -0.8073 0.4235 -0.7518 0.4295 -0.6913C0.4329 -0.6576 0.4315 -0.6224 0.4261 -0.5864C0.4586 -0.6027 0.4917 -0.615 0.5248 -0.6222C0.5842 -0.6351 0.6436 -0.6315 0.6993 -0.61C0.7549 -0.5886 0.8066 -0.5493 0.85 -0.4968C0.8781 -0.4628 0.9027 -0.4233 0.9227 -0.3807C0.9185 -0.3679 0.9162 -0.3542 0.9162 -0.3399C0.9162 -0.2964 0.9375 -0.258 0.9703 -0.2344C0.9791 -0.1882 0.9824 -0.1418 0.9797 -0.0977C0.9755 -0.0297 0.9567 0.0325 0.9243 0.0825C0.8919 0.1325 0.8459 0.1704 0.7902 0.1949C0.7592 0.2085 0.7252 0.2181 0.6894 0.224C0.7149 0.2499 0.7368 0.2776 0.7539 0.3068C0.7845 0.3593 0.7995 0.417 0.7963 0.4765C0.7931 0.5361 0.7717 0.5974 0.7352 0.6549C0.7115 0.6922 0.6815 0.7278 0.6472 0.7599C0.647 0.7599 0.6468 0.7599 0.6466 0.7599C0.5886 0.7599 0.5394 0.7979 0.5227 0.8504C0.4815 0.8731 0.4384 0.8906 0.3957 0.9016C0.3297 0.9185 0.2648 0.9199 0.2072 0.9045C0.1495 0.8892 0.0993 0.8571 0.0589 0.8118C0.0363 0.7865 0.0167 0.7571 0 0.7248C-0.0167 0.7571 -0.0363 0.7865 -0.0589 0.8118C-0.0993 0.8571 -0.1495 0.8892 -0.2072 0.9045C-0.2648 0.9199 -0.3297 0.9185 -0.3957 0.9016C-0.4384 0.8906 -0.4815 0.8731 -0.5227 0.8504C-0.5394 0.7979 -0.5886 0.7599 -0.6466 0.7599C-0.6468 0.7599 -0.647 0.7599 -0.6472 0.7599C-0.6815 0.7278 -0.7115 0.6922 -0.7352 0.6549C-0.7717 0.5974 -0.7931 0.5361 -0.7963 0.4765C-0.7995 0.417 -0.7845 0.3593 -0.7539 0.3068C-0.7368 0.2776 -0.7149 0.2499 -0.6894 0.224C-0.7252 0.2181 -0.7592 0.2085 -0.7902 0.1949C-0.8459 0.1704 -0.8919 0.1325 -0.9243 0.0825C-0.9567 0.0325 -0.9755 -0.0297 -0.9797 -0.0977C-0.9824 -0.1418 -0.9791 -0.1882 -0.9703 -0.2344C-0.9375 -0.258 -0.9162 -0.2964 -0.9162 -0.3399C-0.9162 -0.3542 -0.9185 -0.3679 -0.9227 -0.3807C-0.9027 -0.4233 -0.8781 -0.4628 -0.85 -0.4968C-0.8066 -0.5493 -0.7549 -0.5886 -0.6993 -0.61C-0.6436 -0.6315 -0.5842 -0.6351 -0.5248 -0.6222C-0.4917 -0.615 -0.4586 -0.6027 -0.4261 -0.5864ZM0 -0.2C-0.1105 -0.2 -0.2 -0.1105 -0.2 0C-0.2 0.1105 -0.1105 0.2 0 0.2C0.1105 0.2 0.2 0.1105 0.2 0C0.2 -0.1105 0.1105 -0.2 0 -0.2Z";
 
 const emptyMessages: ReadonlyArray<SilanConversationMessage> = [];
 
@@ -452,6 +466,14 @@ function SilanEnvironmentView({
     return <SilanStatus status="access-denied" />;
   }
   const newTopic = status === "ready" && conversationId === null;
+  const canSaveMessage =
+    status === "ready" &&
+    state.afterSequence !== undefined &&
+    (conversationId === null ||
+      (active?.cursor !== undefined &&
+        !detail.isPending &&
+        active.conversation?.lifecycle === "active"));
+  const modelReady = selection.status === "ready" && selection.modelConfigured;
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -461,10 +483,14 @@ function SilanEnvironmentView({
           <SilanTimeline
             environmentId={environmentId}
             conversationId={conversationId}
+            conversation={active?.conversation ?? null}
             messages={active?.messages ?? emptyMessages}
+            modelConfigured={modelReady}
+            canSave={canSaveMessage}
             detailFailure={detail.failure}
             detailError={detail.error !== null}
             retry={detail.refresh}
+            onConflict={detail.refresh}
             onDenied={onDenied}
             pending={
               conversationId !== null && active?.cursor === undefined && detail.error === null
@@ -512,16 +538,9 @@ function SilanEnvironmentView({
               environmentId={environmentId}
               conversationId={conversationId}
               conversation={active?.conversation ?? null}
-              modelConfigured={selection.status === "ready" && selection.modelConfigured}
+              modelConfigured={modelReady}
               noteReference={noteReference}
-              canSave={
-                status === "ready" &&
-                state.afterSequence !== undefined &&
-                (conversationId === null ||
-                  (active?.cursor !== undefined &&
-                    !detail.isPending &&
-                    active.conversation?.lifecycle === "active"))
-              }
+              canSave={canSaveMessage}
               onCreated={(id) => select(environmentId, id)}
               onConflict={detail.refresh}
               onDenied={onDenied}
@@ -630,20 +649,28 @@ function ConversationLabel({ conversation }: { readonly conversation: Conversati
 function SilanTimeline({
   environmentId,
   conversationId,
+  conversation,
   messages,
+  modelConfigured,
+  canSave,
   detailFailure,
   detailError,
   retry,
+  onConflict,
   onDenied,
   pending,
   more,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversationId: SilanConversationId | null;
+  readonly conversation: Conversation | null;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
+  readonly modelConfigured: boolean;
+  readonly canSave: boolean;
   readonly detailFailure: unknown;
   readonly detailError: boolean;
   readonly retry: () => void;
+  readonly onConflict: () => void;
   readonly onDenied: () => void;
   readonly pending: boolean;
   readonly more: {
@@ -658,6 +685,13 @@ function SilanTimeline({
   const [behind, setBehind] = useState(false);
   const newest = messages.at(-1)?.id;
   const canFork = useAtomValue(silan.canFork(environmentId));
+  const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
+  const runs = useAtomValue(conversationId ? silan.runs(environmentId)(conversationId) : emptyRuns);
+  const runBusy = useAtomValue(
+    conversationId ? silan.runBusy(environmentId)(conversationId) : noBusy,
+  );
+  const appendUserMessage = useAtomCommand(silan.appendUserMessage, { reportFailure: false });
+  const [recoveringRunId, setRecoveringRunId] = useState<SilanRunId | null>(null);
   const scrollToEnd = () => {
     const element = viewport.current;
     if (element) element.scrollTop = element.scrollHeight;
@@ -668,6 +702,54 @@ function SilanTimeline({
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows new messages while the viewport is at the bottom
   useLayoutEffect(followEnd, [newest, followEnd]);
+  const {
+    works,
+    error: worksError,
+    refresh: refreshWorks,
+    isExpanded,
+    toggleExpanded,
+  } = useConversationWorks(environmentId, conversationId, followEnd);
+  const runIdByMessageId = new Map<SilanMessageId, SilanRunId>();
+  for (const [messageId, summary] of runs) {
+    runIdByMessageId.set(messageId, summary.id);
+  }
+  const partitionedWorks = partitionConversationWorks(works, runIdByMessageId);
+
+  async function recoverRun(
+    runId: SilanRunId,
+    action: "continue" | "continueNewTurn" | "resend",
+    originalContent: string,
+  ) {
+    if (!conversation || !canSave || !canAppend || recoveringRunId !== null) return;
+    setRecoveringRunId(runId);
+    const result = await appendUserMessage({
+      environmentId,
+      input:
+        action === "continue"
+          ? {
+              commandId: CommandId.make(randomUUID()),
+              conversationId: conversation.id,
+              expectedRevision: conversation.revision,
+              continueFromRunId: runId,
+            }
+          : {
+              commandId: CommandId.make(randomUUID()),
+              conversationId: conversation.id,
+              expectedRevision: conversation.revision,
+              content:
+                action === "resend" ? originalContent : gt("Continue from where you stopped."),
+              clientMetadata: { surface: isElectron ? "desktop" : "web" },
+              runRequest: { materials: [] },
+            },
+    });
+    setRecoveringRunId(null);
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      if (isSilanAccessDenied(failure)) onDenied();
+      else if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) onConflict();
+    }
+  }
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
@@ -717,46 +799,68 @@ function SilanTimeline({
                 </EmptyHeader>
               </Empty>
             ) : null}
-            {messages.map((message, index) => (
-              <div key={message.id} className="flex flex-col gap-6">
-                {startsNewDay(messages[index - 1]?.createdAt, message.createdAt) ? (
-                  <p className="text-center text-xs text-muted-foreground">
-                    {formatDayAwareTimestamp(message.createdAt, timestampFormat)}
-                  </p>
-                ) : null}
-                <article
-                  className="group/timeline-row flex items-center justify-end gap-2"
-                  aria-label={gt("You")}
-                >
-                  {conversationId && canFork && message.lifecycle === "active" ? (
-                    <span className="opacity-0 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
-                      <ForkMessage environmentId={environmentId} message={message} />
-                    </span>
+            {messages.map((message, index) => {
+              const anchoredWorks = partitionedWorks.byMessageId.get(message.id);
+              return (
+                <div key={message.id} className="flex flex-col gap-6">
+                  {startsNewDay(messages[index - 1]?.createdAt, message.createdAt) ? (
+                    <p className="text-center text-xs text-muted-foreground">
+                      {formatDayAwareTimestamp(message.createdAt, timestampFormat)}
+                    </p>
                   ) : null}
-                  <div
-                    dir="auto"
-                    className="max-w-3/4 rounded-xl bg-muted px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                  <article
+                    className="group/timeline-row flex items-center justify-end gap-2"
+                    aria-label={gt("You")}
                   >
-                    {message.content}
-                  </div>
-                </article>
-                {conversationId ? (
-                  <SilanResponse
-                    environmentId={environmentId}
-                    conversationId={conversationId}
-                    message={message}
-                    followEnd={followEnd}
-                    canFork={canFork}
-                  />
-                ) : null}
-              </div>
-            ))}
+                    {conversationId && canFork && message.lifecycle === "active" ? (
+                      <span className="opacity-0 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
+                        <ForkMessage environmentId={environmentId} message={message} />
+                      </span>
+                    ) : null}
+                    <div
+                      dir="auto"
+                      className="max-w-3/4 rounded-xl bg-muted px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                    >
+                      {message.content}
+                    </div>
+                  </article>
+                  {conversationId ? (
+                    <SilanResponse
+                      environmentId={environmentId}
+                      conversationId={conversationId}
+                      message={message}
+                      isLatest={index === messages.length - 1}
+                      busy={runBusy || recoveringRunId !== null}
+                      modelConfigured={modelConfigured}
+                      canSubmit={canSave && canAppend}
+                      onRecover={(runId, action) => void recoverRun(runId, action, message.content)}
+                      followEnd={followEnd}
+                      canFork={canFork}
+                    />
+                  ) : null}
+                  {anchoredWorks ? (
+                    <WorkEntries
+                      environmentId={environmentId}
+                      works={anchoredWorks}
+                      refresh={refreshWorks}
+                      isExpanded={isExpanded}
+                      onToggleExpanded={toggleExpanded}
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
             {conversationId ? (
-              <WorkApprovals
-                environmentId={environmentId}
-                conversationId={conversationId}
-                followEnd={followEnd}
-              />
+              <>
+                <WorkEntries
+                  environmentId={environmentId}
+                  works={partitionedWorks.trailing}
+                  refresh={refreshWorks}
+                  isExpanded={isExpanded}
+                  onToggleExpanded={toggleExpanded}
+                />
+                {worksError ? <WorkListError onRetry={refreshWorks} /> : null}
+              </>
             ) : null}
           </div>
         </div>
@@ -858,6 +962,11 @@ function SilanResponse({
   environmentId,
   conversationId,
   message,
+  isLatest,
+  busy,
+  modelConfigured,
+  canSubmit,
+  onRecover,
   followEnd,
   canFork,
 }: {
@@ -865,10 +974,22 @@ function SilanResponse({
   readonly conversationId: SilanConversationId;
   readonly canFork: boolean;
   readonly message: SilanConversationMessage;
+  readonly isLatest: boolean;
+  readonly busy: boolean;
+  readonly modelConfigured: boolean;
+  readonly canSubmit: boolean;
+  readonly onRecover: (
+    runId: SilanRunId,
+    action: "continue" | "continueNewTurn" | "resend",
+  ) => void;
   readonly followEnd: () => void;
 }) {
-  const gt = useGT();
   const run = useAtomValue(silan.runSummary(environmentId)(conversationId)(message.id));
+  const text = useAtomValue(
+    run ? silan.runText(environmentId)(conversationId)(run.id) : emptyRunText,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a streamed reply while the viewport is at the bottom
+  useLayoutEffect(followEnd, [text, followEnd]);
   const steering = silanSteeringStatus(message, run);
   if (steering === "pending") {
     return (
@@ -879,23 +1000,13 @@ function SilanResponse({
   }
   if (steering === "consumed") return null;
   if (!run) return null;
-  const status =
-    run.status === "completed"
-      ? null
-      : {
-          queued: gt("Response queued"),
-          running: gt("Responding…"),
-          failed: gt("Response failed"),
-          interrupted: gt("Response interrupted"),
-        }[run.status];
-  const failure =
-    run.failure === "modelUnavailable"
-      ? gt("The selected model is unavailable.")
-      : run.failure === "budgetExceeded"
-        ? gt("The response reached its generation limit.")
-        : run.failure === "accessChanged"
-          ? gt("Access changed during this response.")
-          : null;
+  const preSpeech = (run.status === "queued" || run.status === "running") && text === "";
+  const failure = describeSilanRunFailure(run, {
+    isLatest,
+    busy,
+    modelConfigured,
+    canSubmit,
+  });
   return (
     // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
     <article className="group/silan-reply min-w-0 space-y-2" aria-label="Silan">
@@ -906,54 +1017,208 @@ function SilanResponse({
           {run.materialNames.join(", ")}
         </p>
       ) : null}
-      {status ? (
-        <p
-          className={
-            run.status === "failed" ? "text-xs text-destructive" : "text-xs text-muted-foreground"
+      {preSpeech ? <SilanThinkingFlower /> : null}
+      {text ? (
+        <SilanResponseText
+          text={text}
+          streaming={run.status === "running"}
+          fork={
+            canFork && message.lifecycle === "active" ? (
+              <ForkMessage environmentId={environmentId} message={message} includeReply />
+            ) : undefined
           }
-          role="status"
-        >
-          {status}
-        </p>
+        />
       ) : null}
-      {failure ? <p className="text-xs text-muted-foreground">{failure}</p> : null}
-      <SilanResponseText
-        environmentId={environmentId}
-        conversationId={conversationId}
-        runId={run.id}
-        streaming={run.status === "running"}
-        followEnd={followEnd}
-        fork={
-          canFork && message.lifecycle === "active" ? (
-            <ForkMessage environmentId={environmentId} message={message} includeReply />
-          ) : undefined
-        }
-      />
-      {run.activity ? <SilanRunActivity activity={run.activity} /> : null}
+      {failure ? (
+        <SilanRunFailureNotice
+          failure={failure}
+          busy={busy}
+          onAction={(action) => {
+            if (action === "retry" || action === "retryLater" || action === "continue") {
+              onRecover(run.id, "continue");
+            } else if (action === "continueNewTurn") {
+              onRecover(run.id, "continueNewTurn");
+            } else if (action === "resend") {
+              onRecover(run.id, "resend");
+            }
+          }}
+        />
+      ) : null}
+      {run.activity ? (
+        <SilanRunActivity
+          activity={run.activity}
+          hideBudgetOutcome={run.status === "failed" && run.failure === "budgetExceeded"}
+        />
+      ) : null}
     </article>
   );
 }
 
+const emptyRunText = Atom.make("");
+
+function SilanThinkingFlower() {
+  return (
+    <div className="flex items-center gap-2 text-sm leading-6 text-muted-foreground" role="status">
+      <svg
+        aria-hidden="true"
+        data-silan-flower=""
+        viewBox="-1.08 -1.08 2.16 2.16"
+        className="size-5 shrink-0 overflow-visible"
+      >
+        <path
+          data-plate="ochre"
+          d={SILAN_FLOWER_PATH}
+          fill="none"
+          stroke="var(--color-silan-ochre)"
+          strokeWidth="1.1"
+          vectorEffect="non-scaling-stroke"
+        />
+        <path
+          data-plate="primary"
+          d={SILAN_FLOWER_PATH}
+          fill="none"
+          stroke="var(--primary)"
+          strokeWidth="1.3"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      <T>Thinking</T>
+    </div>
+  );
+}
+
+function SilanRunFailureNotice({
+  failure,
+  busy,
+  onAction,
+}: {
+  readonly failure: SilanRunFailureDescription;
+  readonly busy: boolean;
+  readonly onAction: (action: SilanRunFailureAction) => void;
+}) {
+  const gt = useGT();
+  const isInterrupted = failure.kind === "interrupted";
+  const headline = {
+    interrupted: gt("Stopped", { $context: "silan status" }),
+    modelTimeout: gt("Model timed out while thinking"),
+    rateLimited: gt("Rate limit or quota reached"),
+    modelUnavailable: gt("Model unavailable"),
+    modelFailed: gt("Model returned an error"),
+    invalidResponse: gt("Unreadable model response"),
+    budgetExceeded: gt("Reached the turn limit"),
+    accessChanged: gt("Permissions changed mid-reply"),
+  }[failure.kind];
+
+  const reason = (() => {
+    switch (failure.kind) {
+      case "interrupted":
+        return gt("You stopped this reply, or the connection dropped.");
+      case "modelTimeout":
+        return failure.waitedSeconds !== undefined
+          ? gt(
+              "Waited {seconds}s with no reply. You can lengthen “Wait for first words” in Settings.",
+              { seconds: failure.waitedSeconds },
+            )
+          : gt(
+              "No first words arrived in time. You can lengthen “Wait for first words” in Settings.",
+            );
+      case "rateLimited":
+        return gt(
+          "The model provider rate-limited this request or ran out of quota. Your connection is fine.",
+        );
+      case "modelUnavailable":
+        return gt("The configured model is currently unavailable.");
+      case "modelFailed":
+        return gt("The model returned an error and stopped this turn.");
+      case "invalidResponse":
+        return gt("The response format was invalid and was discarded.");
+      case "budgetExceeded": {
+        switch (failure.budgetLimit) {
+          case "wallClock":
+            return failure.wallClockMinutes !== undefined
+              ? gt("Reached the time limit (about {minutes} min) and stopped partway through.", {
+                  minutes: failure.wallClockMinutes,
+                })
+              : gt("Reached the time limit and stopped partway through.");
+          case "tokens":
+          case "output":
+            return gt("Reached the token limit and stopped partway through.");
+          case "cost":
+            return gt("Reached the spend limit and stopped partway through.");
+          case "toolRounds":
+          case "modelEvents":
+            return gt("Reached the tool-call limit and stopped partway through.");
+          case "context":
+            return gt("Reached the context limit and stopped partway through.");
+          default:
+            return gt("Reached the turn limit and stopped partway through.");
+        }
+      }
+      case "accessChanged":
+        return gt("Permissions or settings changed during this reply, so this turn stopped.");
+    }
+  })();
+
+  const actionLabels: Record<SilanRunFailureAction, string> = {
+    retry: gt("Retry"),
+    retryLater: gt("Retry later"),
+    continue: gt("Continue"),
+    continueNewTurn: gt("Keep going"),
+    resend: gt("Run with new settings"),
+    settings: gt("Open settings", { $context: "silan action" }),
+    changeModel: gt("Change model"),
+    raiseLimit: gt("Adjust limits"),
+  };
+
+  return (
+    <div className="space-y-1 text-sm leading-6" role="status">
+      <div>
+        {isInterrupted ? (
+          <span className="font-medium text-muted-foreground">{headline}</span>
+        ) : (
+          <>
+            <span className="font-medium text-destructive-foreground">{gt("Didn’t work")}</span>
+            {" · "}
+            <span className="font-medium text-foreground">{headline}</span>
+          </>
+        )}
+      </div>
+      <p className="text-muted-foreground">{reason}</p>
+      {failure.actions.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-4 pt-0.5 text-xs">
+          {failure.actions.map((action) =>
+            action === "settings" || action === "changeModel" || action === "raiseLimit" ? (
+              <InlineButton key={action} tone="default" render={<Link to="/settings/providers" />}>
+                {actionLabels[action]}
+              </InlineButton>
+            ) : (
+              <InlineButton
+                key={action}
+                tone="default"
+                disabled={busy}
+                onClick={() => onAction(action)}
+              >
+                {actionLabels[action]}
+              </InlineButton>
+            ),
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function SilanResponseText({
-  environmentId,
-  conversationId,
-  runId,
+  text,
   streaming,
-  followEnd,
   fork,
 }: {
-  readonly environmentId: EnvironmentId;
-  readonly conversationId: SilanConversationId;
-  readonly runId: SilanRunId;
+  readonly text: string;
   readonly streaming: boolean;
   readonly fork?: ReactNode;
-  readonly followEnd: () => void;
 }) {
-  const text = useAtomValue(silan.runText(environmentId)(conversationId)(runId));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a streamed reply while the viewport is at the bottom
-  useLayoutEffect(followEnd, [text, followEnd]);
-  return text ? (
-    <div>
+  return (
+    <div data-silan-reply="">
       <ChatMarkdown
         text={text}
         cwd={undefined}
@@ -969,7 +1234,7 @@ function SilanResponseText({
         </div>
       ) : null}
     </div>
-  ) : null;
+  );
 }
 
 function LoadMore(
@@ -1059,12 +1324,7 @@ function SilanComposer({
   const latestRun = useAtomValue(
     conversationId ? silan.latestRun(environmentId)(conversationId) : noRun,
   );
-  const canRetry =
-    latestRun?.status === "failed" &&
-    (latestRun.failure === "modelFailed" ||
-      latestRun.failure === "modelUnavailable" ||
-      latestRun.failure === "invalidResponse") &&
-    !latestRun.activity?.some(({ kind }) => kind !== "tool" && kind !== "inspection");
+  const canRetry = latestRun ? isSilanRunRetryable(latestRun) : false;
   const stopRun = useAtomCommand(silan.stopRun);
   const [stopping, setStopping] = useState(false);
   const createConversation = useAtomCommand(silan.createConversation, { reportFailure: false });

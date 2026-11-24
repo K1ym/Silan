@@ -1,5 +1,13 @@
-import { SILAN_MATERIAL_MAX_BYTES, SilanMaterialInput } from "@t3tools/contracts/silan/protocol";
-import type { SilanRunActivity, SilanRunRecovery } from "@t3tools/contracts/silan/protocol";
+import {
+  isSilanRunRetryable,
+  SILAN_MATERIAL_MAX_BYTES,
+  SilanMaterialInput,
+  type SilanRunActivity,
+  type SilanRunBudget,
+  type SilanRunFailure,
+  type SilanRunRecovery,
+  type SilanRunSummary,
+} from "@t3tools/contracts/silan/protocol";
 import { EnvironmentId } from "@t3tools/contracts";
 import { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import * as Option from "effect/Option";
@@ -53,7 +61,10 @@ export async function readSilanTextAttachment(file: File): Promise<SilanMaterial
   }
 }
 
-export function projectSilanActivity(activity: readonly SilanRunActivity[]) {
+export function projectSilanActivity(
+  activity: readonly SilanRunActivity[],
+  options?: { readonly hideBudgetOutcome?: boolean },
+) {
   const outcomes: Array<Exclude<SilanRunActivity, { kind: "inspection" | "recovery" }>> = [];
   const details: Array<Extract<SilanRunActivity, { kind: "inspection" | "tool" }>> = [];
   const inspected = new Set<string>();
@@ -66,6 +77,8 @@ export function projectSilanActivity(activity: readonly SilanRunActivity[]) {
       recovered = entry.recovered;
     } else if (entry.kind === "tool" && entry.error === undefined) {
       details.push(entry);
+    } else if (entry.kind === "budget" && options?.hideBudgetOutcome) {
+      continue;
     } else {
       outcomes.push(entry);
     }
@@ -80,4 +93,99 @@ export function silanComposerAction(input: {
   readonly text: string;
 }): "stop" | "send" {
   return input.replying && !input.pending && input.text.trim() === "" ? "stop" : "send";
+}
+
+export type SilanRunFailureAction =
+  | "retry"
+  | "retryLater"
+  | "continue"
+  | "continueNewTurn"
+  | "resend"
+  | "settings"
+  | "changeModel"
+  | "raiseLimit";
+
+export interface SilanRunFailureDescription {
+  readonly kind: SilanRunFailure | "interrupted";
+  readonly budgetLimit?: SilanRunBudget;
+  readonly waitedSeconds?: number;
+  readonly wallClockMinutes?: number;
+  readonly actions: ReadonlyArray<SilanRunFailureAction>;
+}
+
+export function describeSilanRunFailure(
+  run: Pick<SilanRunSummary, "status" | "failure" | "activity" | "usage">,
+  options: {
+    readonly isLatest: boolean;
+    readonly busy: boolean;
+    readonly modelConfigured: boolean;
+    readonly canSubmit: boolean;
+  },
+): SilanRunFailureDescription | null {
+  const canActOnTurn =
+    options.isLatest && !options.busy && options.modelConfigured && options.canSubmit;
+  if (run.status === "interrupted") {
+    return {
+      kind: "interrupted",
+      actions: canActOnTurn ? ["continue"] : [],
+    };
+  }
+  if (run.status !== "failed") return null;
+  const kind: SilanRunFailure = run.failure ?? "modelFailed";
+  const canRetry = canActOnTurn && isSilanRunRetryable(run as SilanRunSummary);
+  switch (kind) {
+    case "modelTimeout": {
+      const waitedSeconds =
+        run.usage?.durationMs !== undefined && run.usage.durationMs >= 1_000
+          ? Math.max(1, Math.round(run.usage.durationMs / 1_000))
+          : undefined;
+      return {
+        kind,
+        ...(waitedSeconds === undefined ? {} : { waitedSeconds }),
+        actions: [...(canRetry ? (["retry"] as const) : []), "settings"],
+      };
+    }
+    case "rateLimited":
+      return {
+        kind,
+        actions: [...(canRetry ? (["retryLater"] as const) : []), "settings"],
+      };
+    case "modelUnavailable":
+      return {
+        kind,
+        actions: [...(canRetry ? (["retry"] as const) : []), "changeModel"],
+      };
+    case "modelFailed":
+      return {
+        kind,
+        actions: [...(canRetry ? (["retry"] as const) : []), "settings"],
+      };
+    case "invalidResponse":
+      return {
+        kind,
+        actions: canRetry ? ["retry"] : [],
+      };
+    case "budgetExceeded": {
+      let budgetLimit: SilanRunBudget | undefined;
+      for (const entry of run.activity ?? []) {
+        if (entry.kind === "budget") budgetLimit = entry.limit;
+      }
+      const budgetMs = run.usage?.wallClockBudgetMs ?? run.usage?.durationMs;
+      const wallClockMinutes =
+        budgetLimit === "wallClock" && budgetMs !== undefined && budgetMs > 0
+          ? Math.max(1, Math.round(budgetMs / 60_000))
+          : undefined;
+      return {
+        kind,
+        ...(budgetLimit === undefined ? {} : { budgetLimit }),
+        ...(wallClockMinutes === undefined ? {} : { wallClockMinutes }),
+        actions: [...(canActOnTurn ? (["continueNewTurn"] as const) : []), "raiseLimit"],
+      };
+    }
+    case "accessChanged":
+      return {
+        kind,
+        actions: canActOnTurn ? ["resend"] : [],
+      };
+  }
 }

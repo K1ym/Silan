@@ -6,8 +6,17 @@ import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { projectSilanActivity } from "./SilanConversation.logic";
 
-export function SilanRunActivity({ activity }: { readonly activity: readonly Activity[] }) {
-  const { outcomes, inspected, details, recovered } = projectSilanActivity(activity);
+export function SilanRunActivity({
+  activity,
+  hideBudgetOutcome,
+}: {
+  readonly activity: readonly Activity[];
+  readonly hideBudgetOutcome?: boolean;
+}) {
+  const { outcomes, inspected, details, recovered } = projectSilanActivity(
+    activity,
+    hideBudgetOutcome ? { hideBudgetOutcome: true } : undefined,
+  );
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
       {recovered ? (

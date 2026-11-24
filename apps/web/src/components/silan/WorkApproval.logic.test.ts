@@ -1,9 +1,24 @@
-import { ThreadId, ProviderInstanceId } from "@t3tools/contracts";
-import { SilanExperienceId, SilanRevision, SilanRunId } from "@t3tools/contracts/silan/domain";
-import type { SilanWork } from "@t3tools/contracts/silan/work";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  SilanConversationId,
+  SilanExperienceId,
+  SilanMessageId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanRunId,
+  SilanScopeId,
+} from "@t3tools/contracts/silan/domain";
+import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
 
-import { workApprovalState } from "./WorkApproval.logic";
+import {
+  classifySilanWork,
+  formatWorkRunnerName,
+  partitionConversationWorks,
+  selectDefaultExpandedWorkId,
+  workApprovalState,
+  workAskKeyboardAction,
+} from "./WorkApproval.logic";
 
 const work = {
   status: "approved",
@@ -17,7 +32,36 @@ const work = {
     model: "test-model",
     status: "clarification",
   },
-} satisfies Pick<SilanWork, "status" | "delegation">;
+} satisfies Pick<SilanWork, "status" | "delegation" | "acceptance">;
+
+const defaultScope = {
+  approval: "silan" as const,
+  askBefore: [],
+  maxAttempts: 4,
+  maxMinutes: 30,
+  maxConcurrent: 2,
+};
+
+function makeFullWork(id: string, overrides: Partial<SilanWork> = {}): SilanWork {
+  return {
+    id: SilanWorkId.make(id.padEnd(32, "0").slice(0, 32)),
+    conversationId: SilanConversationId.make("conv-1"),
+    environmentId: EnvironmentId.make("env-1"),
+    principalId: SilanPrincipalId.make("owner-1"),
+    ownerScope: SilanScopeId.make("scope-1"),
+    title: `Task ${id}`,
+    goal: `Goal ${id}`,
+    categories: ["read", "write"],
+    budget: 2,
+    inputs: [],
+    executor: { kind: "t3Provider" },
+    resource: { kind: "sandboxDirectory", directory: "silan/work" },
+    expiresAt: "2026-11-24T12:00:00.000Z",
+    status: "proposed",
+    revision: SilanRevision.make(1),
+    ...overrides,
+  };
+}
 
 describe("Work card", () => {
   it.each([false, true])(
@@ -182,5 +226,151 @@ describe("Work card", () => {
       canAccept: false,
       canReject: true,
     });
+  });
+
+  it("classifies proposals, boundary holds, self-approved receipts, and task row tones", () => {
+    const proposal = makeFullWork("a", {
+      status: "proposed",
+      approval: {
+        by: "silan",
+        decision: "asked",
+        at: "2026-11-24T01:00:00.000Z",
+        parameterHash: "a".repeat(64),
+        scope: defaultScope,
+        pendingReasons: ["approvalMode"],
+      },
+    });
+    expect(classifySilanWork(proposal, false)).toMatchObject({
+      surface: { kind: "ask", askKind: "proposal", canPrimary: true, canSecondary: true },
+      decision: null,
+    });
+
+    const selfApproved = makeFullWork("b", {
+      status: "approved",
+      approval: {
+        by: "silan",
+        decision: "selfApproved",
+        at: "2026-11-24T01:05:00.000Z",
+        reason: "You said tests can run anytime",
+        parameterHash: "b".repeat(64),
+        scope: defaultScope,
+      },
+    });
+    expect(classifySilanWork(selfApproved, false)).toMatchObject({
+      surface: { kind: "decisionOnly" },
+      decision: {
+        kind: "silanApproved",
+        reason: "You said tests can run anytime",
+        canUndo: true,
+        alreadyDone: false,
+      },
+    });
+
+    const runningWork = makeFullWork("c", {
+      status: "approved",
+      approval: selfApproved.approval!,
+      delegation: { ...work.delegation, status: "running" },
+    });
+    expect(classifySilanWork(runningWork, false)).toMatchObject({
+      surface: { kind: "row", tone: "working", avatar: "work" },
+      decision: { kind: "silanApproved", canUndo: false, alreadyDone: true },
+    });
+
+    const boundaryWork = makeFullWork("d", {
+      status: "approved",
+      acceptance: [{ description: "Output exists" }],
+      delegation: {
+        ...work.delegation,
+        status: "executed",
+        result: {
+          status: "boundaryViolation",
+          files: [],
+          filesTruncated: false,
+          finalMessage: "",
+          checkpoint: null,
+          experience: {
+            experienceId: SilanExperienceId.make("exp-1"),
+            experienceRevision: SilanRevision.make(1),
+          },
+        },
+      },
+    });
+    expect(classifySilanWork(boundaryWork, false)).toMatchObject({
+      surface: { kind: "ask", askKind: "boundary", canPrimary: false, canSecondary: true },
+    });
+  });
+
+  it("expands only the newest running task when several run concurrently", () => {
+    const olderRunning = makeFullWork("1", {
+      status: "approved",
+      delegation: {
+        ...work.delegation,
+        status: "running",
+        startedAt: "2026-11-24T01:00:00.000Z",
+      },
+    });
+    const newerRunning = makeFullWork("2", {
+      status: "approved",
+      delegation: {
+        ...work.delegation,
+        status: "running",
+        startedAt: "2026-11-24T01:05:00.000Z",
+      },
+    });
+    const finished = makeFullWork("3", {
+      status: "completed",
+      delegation: {
+        ...work.delegation,
+        status: "executed",
+        startedAt: "2026-11-24T01:10:00.000Z",
+      },
+    });
+    expect(selectDefaultExpandedWorkId([finished, newerRunning, olderRunning])).toBe(
+      newerRunning.id,
+    );
+    expect(selectDefaultExpandedWorkId([finished])).toBeNull();
+  });
+
+  it("anchors delegated tasks at their source run and keeps proposals trailing in order", () => {
+    const anchored = makeFullWork("1", {
+      status: "approved",
+      delegation: {
+        ...work.delegation,
+        sourceRunId: SilanRunId.make("run-1"),
+        status: "running",
+      },
+    });
+    const proposal = makeFullWork("2", { status: "proposed" });
+    const selfApproved = makeFullWork("3", { status: "approved" });
+    // `listWork` returns newest first: [proposal, selfApproved, anchored].
+    const partitioned = partitionConversationWorks(
+      [proposal, selfApproved, anchored],
+      new Map([[SilanMessageId.make("msg-1"), SilanRunId.make("run-1")]]),
+    );
+    expect(partitioned.byMessageId.get(SilanMessageId.make("msg-1"))).toEqual([anchored]);
+    expect(partitioned.trailing).toEqual([selfApproved, proposal]);
+  });
+
+  it("maps Enter and Escape on the approval block while ignoring Cmd+Enter and child buttons", () => {
+    const base = {
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+      onInteractiveChild: false,
+      canPrimary: true,
+      canSecondary: true,
+    };
+    expect(workAskKeyboardAction({ ...base, key: "Enter" })).toBe("primary");
+    expect(workAskKeyboardAction({ ...base, key: "Escape" })).toBe("secondary");
+    expect(workAskKeyboardAction({ ...base, key: "Enter", metaKey: true })).toBeNull();
+    expect(workAskKeyboardAction({ ...base, key: "Enter", ctrlKey: true })).toBeNull();
+    expect(workAskKeyboardAction({ ...base, key: "Enter", onInteractiveChild: true })).toBeNull();
+    expect(workAskKeyboardAction({ ...base, key: "Escape", onInteractiveChild: true })).toBe(
+      "secondary",
+    );
+    expect(formatWorkRunnerName("acpRegistry_devin")).toBe("Devin");
+    expect(formatWorkRunnerName("claudeAgent")).toBe("Claude");
   });
 });

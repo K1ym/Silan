@@ -8,6 +8,7 @@ import {
   type SilanMessageId,
   type SilanRunId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanWorkId } from "@t3tools/contracts/silan/work";
 import {
   SILAN_OWNER_CLIENT_SCOPES,
   type SilanCreateConversationResult,
@@ -38,6 +39,7 @@ import {
   applySilanRunEvent,
   emptySilanRuns,
   mergeSilanRunsPage,
+  seedSilanWorkProgress,
   applySilanMutation,
   beginSilanDetail,
   emptySilanState,
@@ -644,13 +646,44 @@ export function createSilanOperations<R, E>(
   const workSequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.workSequence),
   );
+  const workProgressRefetchFamily = Atom.family((key: string) =>
+    Atom.map(runsForFamily(key), (state) => state.workProgressRefetch),
+  );
+  const workProgressMapFamily = Atom.family((key: string) =>
+    Atom.map(runsForFamily(key), (state) => state.workProgress),
+  );
+  const workProgressItemFamily = Atom.family((key: string) => {
+    const [id, conversationId, workId] = JSON.parse(key) as [
+      EnvironmentId,
+      SilanConversationId,
+      SilanWorkId,
+    ];
+    return Atom.map(workProgressMapFamily(conversationKey(id, conversationId)), (progress) =>
+      progress.get(workId),
+    );
+  });
+  const workProgress =
+    (id: EnvironmentId) => (conversationId: SilanConversationId) => (workId: SilanWorkId) =>
+      workProgressItemFamily(scopedItemKey(id, conversationId, workId));
   const workFamily = Atom.family((key: string) => {
     const [id, conversationId] = JSON.parse(key) as [EnvironmentId, SilanConversationId];
     return runtime.atom((get) => {
       get(generationAtom(id));
       get(workSequence(id));
+      get(workProgressRefetchFamily(key));
       if (!get(workCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runPanelQuery(get.registry, id, WS_METHODS.silanListWork, { conversationId });
+      const runAtom = runsFor(id)(conversationId);
+      const runGen = get.registry.get(runAtom).generation;
+      return runPanelQuery(get.registry, id, WS_METHODS.silanListWork, { conversationId }).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            const current = get.registry.get(runAtom);
+            if (current.generation !== runGen) return;
+            const next = seedSilanWorkProgress(current, result.works);
+            if (next !== current) get.registry.set(runAtom, next);
+          }),
+        ),
+      );
     });
   });
 
@@ -768,6 +801,8 @@ export function createSilanOperations<R, E>(
     activeRun,
     runBusy,
     latestRun,
+    runs: (id: EnvironmentId) => (conversationId: SilanConversationId) =>
+      runStructureFamily(conversationKey(id, conversationId)),
     runSummary,
     runText,
     conversationTitle,
@@ -787,6 +822,7 @@ export function createSilanOperations<R, E>(
     workCapability,
     workAtom: (id: EnvironmentId, conversationId: SilanConversationId) =>
       workFamily(conversationKey(id, conversationId)),
+    workProgress,
     approveWork,
     revokeWork,
     startWork,
