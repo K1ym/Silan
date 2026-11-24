@@ -23,7 +23,7 @@ const SILAN_SIDEBAR_WIDTH = 264;
 const SILAN_SIDEBAR_WIDTH_STORAGE_KEY = "silan_sidebar_width";
 
 const railItemClass =
-  "relative grid size-10 shrink-0 place-items-center rounded-lg text-muted-foreground outline-hidden hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-row-on aria-[current=page]:text-foreground [&_svg]:size-[19px]";
+  "relative grid size-10 shrink-0 place-items-center rounded-lg text-muted-foreground outline-hidden hover:bg-silan-rail-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-rail-on aria-[current=page]:text-foreground [&_svg]:size-[19px]";
 
 function RailTooltip({ label, children }: { label: string; children: ReactElement }) {
   return (
