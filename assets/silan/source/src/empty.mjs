@@ -1,6 +1,8 @@
 // Quiet printmaking empty-state illustrations -> B/empty/*.svg + silan-empty.css + manifest.json
 // Themeable via --silan-empty-* CSS custom properties (with light-mode hex fallbacks).
-import { B, C, FL, QUARTER, write } from "./common.mjs";
+import { B, C, FL, QUARTER, pathOf, read, write } from "./common.mjs";
+
+const ICON_SM = pathOf(read(`${B}/icon/silan-icon-small.svg`));
 
 const V = {
   paper: `var(--silan-empty-paper,${C.white})`,
@@ -17,9 +19,6 @@ const V = {
 
 const regCross = (x, y, s = 3.5, col = V.rule) =>
   `<path d="M${x - s} ${y}H${x + s}M${x} ${y - s}V${y + s}" stroke="${col}" stroke-width="1" stroke-linecap="round"/>`;
-
-const cornerTicks = (x, y, w, h, l = 5, col = V.rule) =>
-  `<path d="M${x} ${y + l}V${y}H${x + l}M${x + w - l} ${y}H${x + w}V${y + l}M${x} ${y + h - l}V${y + h}H${x + l}M${x + w - l} ${y + h}H${x + w}V${y + h - l}" fill="none" stroke="${col}" stroke-width="1" stroke-linecap="round"/>`;
 
 const wrap = (inner, w = 200, h = 140) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none">${inner}</svg>`;
@@ -49,23 +48,21 @@ export function writeEmpty() {
     ),
   );
 
-  // 03 no-bots: 还没有 Bot — uninked circular 3/4 companion woodblock mount + registration ticks
+  // 03 no-bots: 还没有 Bot — "现在只有我，席位虚位以待": Silan squircle mark + two overlapping circular seats
   write(
     `${B}/empty/no-bots.svg`,
     wrap(
-      cornerTicks(46, 20, 108, 100, 6) +
-        `<circle cx="100" cy="68" r="38" fill="${V.paper}" stroke="${V.rule}" stroke-width="1" stroke-dasharray="4 3"/>` +
-        `<defs><clipPath id="silan-empty-bot-clip"><circle cx="100" cy="68" r="33"/></clipPath></defs>` +
-        `<g clip-path="url(#silan-empty-bot-clip)">` +
-        `<circle cx="100" cy="68" r="33" fill="${V.wash}"/>` +
-        // 3/4 right-facing quiet companion bust guide
-        `<path d="M76 104C78 92 87 86 101 86C113 86 121 92 123 104" fill="${V.paper}" stroke="${V.cobalt}" stroke-width="1.2" stroke-linecap="round"/>` +
-        `<path d="M90 52C90 44 96 39 104 39C112 39 117 45 117 54C117 63 113 70 106 72L104 86H94L95 72C90 70 87 65 87 60C85 59 85 55 88 54" fill="${V.paper}" stroke="${V.cobalt}" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>` +
-        `<rect x="103.5" y="53" width="2.2" height="5.2" rx="1.1" fill="${V.cobalt}"/>` +
-        `<rect x="110.5" y="53" width="2.2" height="5.2" rx="1.1" fill="${V.cobalt}"/>` +
+      `<rect x="24" y="34" width="152" height="72" rx="12" fill="${V.paper}" stroke="${V.line}" stroke-width="1"/>` +
+        `<defs><clipPath id="silan-empty-bot-ic"><rect x="42" y="51" width="38" height="38" rx="8.4"/></clipPath></defs>` +
+        `<g clip-path="url(#silan-empty-bot-ic)">` +
+        `<rect x="42" y="51" width="38" height="38" rx="8.4" fill="${C.cobalt}"/>` +
+        `<g transform="translate(42 51) scale(0.037109375)"><path d="${ICON_SM}" fill="${C.white}"/></g>` +
         `</g>` +
-        `<circle cx="127" cy="95" r="10" fill="${V.paper}" stroke="${V.line}" stroke-width="1"/>` +
-        `<path d="M127 91V99M123 95H131" stroke="${V.cobalt}" stroke-width="1.4" stroke-linecap="round"/>`,
+        `<path d="M93 57V83" stroke="${V.line}" stroke-width="1"/>` +
+        `<circle cx="143" cy="70" r="16.5" fill="${V.mist}" stroke="${V.rule}" stroke-width="1" stroke-dasharray="3 3"/>` +
+        `<circle cx="118" cy="70" r="19" fill="${V.paper}"/>` +
+        `<circle cx="118" cy="70" r="16.5" fill="${V.wash}" stroke="${V.cobalt}" stroke-width="1.3" stroke-dasharray="3.5 3"/>` +
+        `<path d="M118 65.5V74.5M113.5 70H122.5" stroke="${V.cobalt}" stroke-width="1.4" stroke-linecap="round"/>`,
     ),
   );
 
