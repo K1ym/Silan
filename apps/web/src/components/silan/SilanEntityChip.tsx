@@ -60,6 +60,7 @@ export type SilanCitationEntity =
       readonly botId: SilanBotId;
       readonly label: string;
       readonly summary?: string | undefined;
+      readonly botReason?: "draftedBot" | "delegatedBot" | "mentionedBot" | undefined;
       readonly avatar: SilanCompanionAvatarInput;
     };
 
@@ -111,7 +112,12 @@ export function SilanEntityChip({
                 : entity.noteReason === "referencedNote"
                   ? gt("Referenced note “{title}”.", { title: displayLabel })
                   : gt("Referenced this note in this turn.")))
-        : (entity.summary ?? gt("Drafted companion for this conversation."));
+        : (entity.summary ??
+          (entity.botReason === "delegatedBot"
+            ? gt("Handed a task to this Bot in this turn.")
+            : entity.botReason === "mentionedBot"
+              ? gt("Mentioned in this turn.")
+              : gt("Drafted companion for this conversation.")));
 
   const canSkip =
     onSkipThisTime !== undefined &&

@@ -722,6 +722,34 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   ::after {
     outline-offset: -2px;
   }
+  /* Never show browser UA outlines on mouse click, programmatic focus, or text inputs (which use border-ring). */
+  :where(:focus:not(:focus-visible), [tabindex="-1"]:focus, [tabindex="-1"]:focus-visible) {
+    outline: none;
+  }
+  :where(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not(
+        [type="submit"]
+      ):not([type="reset"]),
+    textarea,
+    [contenteditable]:not([contenteditable="false"])
+  ):is(:focus, :focus-visible) {
+    outline: none;
+  }
+  :where(
+      button,
+      [role="button"],
+      [role="tab"],
+      [role="radio"],
+      [role="menuitem"],
+      [role="option"],
+      a[href],
+      summary,
+      select,
+      [tabindex]:not([tabindex="-1"])
+    ):not([class*="focus-visible:ring"]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
   :where([data-slot="menu-popup"], [data-slot="select-popup"], [data-slot="popover-popup"]):focus,
   :where(
     [data-slot="menu-popup"],

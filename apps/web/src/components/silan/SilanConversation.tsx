@@ -3,7 +3,6 @@ import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contract
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { makeSilanPendingMessage } from "@t3tools/client-runtime/operations/silan";
 import {
-  extractSilanProjectMonogram,
   silanSteeringStatus,
   hasSilanErrorTag,
   isSilanAccessDenied,
@@ -116,12 +115,20 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import {
+  SILAN_COMPOSER_FRAME_CLASS,
+  SILAN_COMPOSER_TEXTAREA_CLASS,
+  SilanProjectPickerChip,
+} from "./SilanComposerBox";
+import {
   describeSilanRunFailure,
   detectSilanComposerTrigger,
+  filterSilanTraceCoveredCitations,
   formatShortSilanMonthDay,
+  groupSilanTurnCitations,
   readSilanTextAttachment,
   shortenSilanMemoryLabel,
   silanComposerAction,
+  type SilanCitationActionKind,
   type SilanRunFailureAction,
   type SilanRunFailureDescription,
   type SilanSearch,
@@ -260,6 +267,14 @@ export function SilanConversation({
   );
   const topicDetailsOpen =
     detailsCardMode === "inline" ? topicDetailsInlineOpen : topicDetailsPopoverOpen;
+  const [topicsPopoverOpen, setTopicsPopoverOpen] = useState(false);
+  const [prevTopicDetailsOpen, setPrevTopicDetailsOpen] = useState(topicDetailsOpen);
+  if (prevTopicDetailsOpen !== topicDetailsOpen) {
+    setPrevTopicDetailsOpen(topicDetailsOpen);
+    if (topicDetailsOpen && topicsPopoverOpen) {
+      setTopicsPopoverOpen(false);
+    }
+  }
 
   const allProjects = useProjects();
   const projects = id === null ? [] : allProjects.filter((project) => project.environmentId === id);
@@ -457,10 +472,14 @@ export function SilanConversation({
       variant="ghost"
       size="sm"
       pressed={topicDetailsOpen}
+      onClick={() => {
+        if (topicsPopoverOpen) setTopicsPopoverOpen(false);
+      }}
       onPressedChange={
         detailsCardMode === "popover"
           ? undefined
           : () => {
+              setTopicsPopoverOpen(false);
               if (hostRef) useRightPanelStore.getState().toggleThreadPanel(hostRef, "inline");
             }
       }
@@ -593,6 +612,15 @@ export function SilanConversation({
             ) : null}
             {selection.status === "ready" ? (
               <SilanTopicsPopover
+                open={topicsPopoverOpen}
+                onOpenChange={(nextOpen) => {
+                  setTopicsPopoverOpen(nextOpen);
+                  if (nextOpen && hostRef) {
+                    const store = useRightPanelStore.getState();
+                    store.setThreadPanelOpen(hostRef, "inline", false);
+                    store.setThreadPanelOpen(hostRef, "popover", false);
+                  }
+                }}
                 environmentId={id}
                 activeConversationId={search.conversationId ?? null}
                 conversations={silanEnvState?.conversations ?? []}
@@ -1757,6 +1785,7 @@ function resolveTurnCitations(input: {
     readonly avatar: { readonly seed: string };
     readonly defaultRunner: { readonly instanceId: string };
   }>;
+  readonly turnWorks?: ReadonlyArray<Pick<SilanWork, "botId">> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
   readonly activeNoteReference: SilanObjectRef | null;
   readonly isLatest: boolean;
@@ -1811,6 +1840,7 @@ function resolveTurnCitations(input: {
         botId: entry.botId,
         label: bot?.name ?? entry.name,
         summary: bot?.summary,
+        botReason: "draftedBot",
         avatar: {
           seed: bot?.avatar.seed,
           title: bot?.name ?? entry.name,
@@ -1819,6 +1849,29 @@ function resolveTurnCitations(input: {
         },
       });
     }
+  }
+
+  for (const work of input.turnWorks ?? []) {
+    if (!work.botId) continue;
+    const key = `bot:${work.botId}`;
+    if (seen.has(key)) continue;
+    const bot = input.bots.find((item) => item.id === work.botId);
+    if (!bot) continue;
+    seen.add(key);
+    entities.push({
+      kind: "bot",
+      key,
+      botId: bot.id,
+      label: bot.name,
+      summary: bot.summary,
+      botReason: "delegatedBot",
+      avatar: {
+        seed: bot.avatar.seed,
+        title: bot.name,
+        summary: bot.summary,
+        runnerInstanceId: bot.defaultRunner.instanceId,
+      },
+    });
   }
 
   // Match explicit `《Note Title》` or `@NoteTitle` references against live notes.
@@ -1846,6 +1899,7 @@ function resolveTurnCitations(input: {
       botId: bot.id,
       label: bot.name,
       summary: bot.summary,
+      botReason: "mentionedBot",
       avatar: {
         seed: bot.avatar.seed,
         title: bot.name,
@@ -2035,6 +2089,7 @@ function SilanResponse({
     memories,
     understandings,
     bots,
+    turnWorks: anchoredWorks,
     conversationTitles,
     activeNoteReference,
     isLatest,
@@ -2042,6 +2097,21 @@ function SilanResponse({
     canPauseMemory,
     canPauseUnderstanding,
   });
+  const citationGroups = groupSilanTurnCitations(
+    filterSilanTraceCoveredCitations(citations, {
+      activity: run.activity,
+      anchoredWorks,
+    }),
+  );
+  const citationActionLabels: Record<SilanCitationActionKind, string> = {
+    draftedBot: gt("Drafted Bot", { $context: "silan turn action label" }),
+    delegatedBot: gt("Handed to", { $context: "silan turn action label" }),
+    createdNote: gt("Created note", { $context: "silan turn action label" }),
+    updatedNote: gt("Added to note", { $context: "silan turn action label" }),
+    checkedNote: gt("Checked note", { $context: "silan turn action label" }),
+    used: gt("Used", { $context: "silan reply citations label" }),
+    mentionedBot: gt("Mentioned", { $context: "silan turn action label" }),
+  };
 
   return (
     <article className="group/silan-reply min-w-0 space-y-2.5" aria-label="Silan">
@@ -2090,16 +2160,20 @@ function SilanResponse({
           });
         }}
       />
-      {citations.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-          <span>{gt("Used", { $context: "silan reply citations label" })}</span>
-          {citations.map((entity) => (
-            <SilanEntityChip
-              key={entity.key}
-              entity={entity}
-              onOpenEntity={onOpenEntity}
-              onSkipThisTime={onSkipEntityThisTime}
-            />
+      {citationGroups.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+          {citationGroups.map((group) => (
+            <div key={group.kind} className="inline-flex flex-wrap items-center gap-1.5">
+              <span>{citationActionLabels[group.kind]}</span>
+              {group.entities.map((entity) => (
+                <SilanEntityChip
+                  key={entity.key}
+                  entity={entity}
+                  onOpenEntity={onOpenEntity}
+                  onSkipThisTime={onSkipEntityThisTime}
+                />
+              ))}
+            </div>
           ))}
         </div>
       ) : null}
@@ -2906,7 +2980,7 @@ function SilanComposer({
         ref={form}
         data-silan-composer=""
         data-steering={replying ? "" : undefined}
-        className="w-full rounded-xl border border-input bg-background ps-4 pe-3 pt-3 pb-2 text-base leading-7 transition-colors focus-within:border-ring"
+        className={SILAN_COMPOSER_FRAME_CLASS}
         onSubmit={(event) => {
           event.preventDefault();
           void save();
@@ -3000,7 +3074,7 @@ function SilanComposer({
           value={draft.text}
           maxLength={32000}
           rows={1}
-          className="block field-sizing-content max-h-64 min-h-7 w-full resize-none bg-transparent text-base leading-7 placeholder:text-muted-foreground focus:outline-none wrap-anywhere"
+          className={SILAN_COMPOSER_TEXTAREA_CLASS}
           onChange={(event) => {
             const nextValue = event.target.value;
             setCaretOffset(event.target.selectionStart ?? nextValue.length);
@@ -3101,49 +3175,11 @@ function SilanComposer({
             </>
           ) : null}
           {projects.length > 0 && !replying ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={
-                      selectedProject
-                        ? `${gt("Project")}: ${selectedProject.title}`
-                        : gt("Choose project")
-                    }
-                    className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md bg-silan-mist px-2 text-xs text-muted-foreground hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
-                  />
-                }
-              >
-                {selectedProject ? (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      data-silan-wordmark=""
-                      className="inline-grid size-3.5 place-items-center rounded-xs bg-background text-3xs font-medium text-foreground ring-1 ring-inset ring-border"
-                    >
-                      {extractSilanProjectMonogram(selectedProject.title)}
-                    </span>
-                    <span className="max-w-32 truncate">{selectedProject.title}</span>
-                  </>
-                ) : (
-                  <span>{gt("Choose project")}</span>
-                )}
-              </MenuTrigger>
-              <MenuPopup align="start" side="top">
-                {projects.map((project) => (
-                  <MenuItem key={project.id} onClick={() => onSelectProject(project.id)}>
-                    {project.title}
-                  </MenuItem>
-                ))}
-                {selectedProject ? (
-                  <>
-                    <MenuSeparator />
-                    <MenuItem onClick={() => onSelectProject(null)}>{gt("Clear project")}</MenuItem>
-                  </>
-                ) : null}
-              </MenuPopup>
-            </Menu>
+            <SilanProjectPickerChip
+              projects={projects}
+              selectedProject={selectedProject}
+              onSelectProject={onSelectProject}
+            />
           ) : null}
           {replying ? (
             <span className="text-xs font-medium text-primary">

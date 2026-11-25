@@ -1,11 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { makeSilanPendingMessage } from "@t3tools/client-runtime/operations/silan";
-import {
-  CommandId,
-  type EnvironmentId,
-  type ProjectId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
 import {
   SilanBotCategoryId,
   type SilanBotCategory,
@@ -79,8 +74,8 @@ import { CreateGroupDialog } from "./SilanGroupPage";
 const NEW_CATEGORY_SENTINEL = "__new_category__";
 const UNCATEGORIZED_SENTINEL = "__uncategorized__";
 
-function pickDefaultRunner(entries: ReadonlyArray<ProviderInstanceEntry>): SilanBotRunner {
-  const options = buildRunnerOptions(entries, null);
+function pickDefaultRunner(entries: ReadonlyArray<ProviderInstanceEntry>): SilanBotRunner | null {
+  const options = buildRunnerOptions(entries);
   const first = options[0];
   if (first) {
     return {
@@ -88,10 +83,7 @@ function pickDefaultRunner(entries: ReadonlyArray<ProviderInstanceEntry>): Silan
       model: first.model,
     };
   }
-  return {
-    instanceId: ProviderInstanceId.make("codex"),
-    model: "gpt-5.4",
-  };
+  return null;
 }
 
 export function formatBotRoleLabel(
@@ -355,12 +347,25 @@ export function CreateBotDialog({
     reportFailure: false,
   });
 
-  const initialRunner = proposalBot?.defaultRunner ?? pickDefaultRunner(providerEntries);
+  const readyRunnerOptions = buildRunnerOptions(providerEntries);
+  const initialRunner = proposalBot
+    ? readyRunnerOptions.some(
+        (opt) =>
+          opt.instanceId === proposalBot.defaultRunner.instanceId &&
+          opt.model === proposalBot.defaultRunner.model,
+      )
+      ? proposalBot.defaultRunner
+      : pickDefaultRunner(providerEntries)
+    : pickDefaultRunner(providerEntries);
   const [avatarSeed, setAvatarSeed] = useState<string>(proposalBot?.avatar.seed ?? "eng");
   const [name, setName] = useState<string>(proposalBot?.name ?? "");
   const [summary, setSummary] = useState<string>(proposalBot?.summary ?? "");
   const [instructions, setInstructions] = useState<string>(proposalBot?.instructions ?? "");
-  const [runner, setRunner] = useState<SilanBotRunner>(initialRunner);
+  const [runner, setRunner] = useState<SilanBotRunner | null>(initialRunner);
+  const effectiveRunner: SilanBotRunner | null =
+    runner === null && readyRunnerOptions[0]
+      ? { instanceId: readyRunnerOptions[0].instanceId, model: readyRunnerOptions[0].model }
+      : runner;
   const [tenancy, setTenancy] = useState<SilanBotTenancy>(proposalBot?.tenancy ?? "permanent");
   const [categorySelection, setCategorySelection] = useState<string>(
     proposalBot?.categoryId ?? UNCATEGORIZED_SENTINEL,
@@ -433,8 +438,8 @@ export function CreateBotDialog({
     const validation = validateCreateBotDraft({
       name,
       summary,
-      instanceId: runner.instanceId,
-      model: runner.model,
+      instanceId: effectiveRunner?.instanceId ?? "",
+      model: effectiveRunner?.model ?? "",
     });
     if (validation === "missingName") {
       setErrorMessage(gt("Enter a name for this Bot."));
@@ -444,7 +449,7 @@ export function CreateBotDialog({
       setErrorMessage(gt("Enter a one-line specialty so you and Silan know what it owns."));
       return;
     }
-    if (validation === "missingRunner") {
+    if (validation === "missingRunner" || !effectiveRunner) {
       setErrorMessage(gt("Select a default provider and model."));
       return;
     }
@@ -507,7 +512,7 @@ export function CreateBotDialog({
               name: name.trim(),
               summary: summary.trim(),
               ...(instructions.trim().length > 0 ? { instructions: instructions.trim() } : {}),
-              defaultRunner: runner,
+              defaultRunner: effectiveRunner,
               tenancy,
               categoryId: resolvedCategoryId,
               memberships: membershipPatches,
@@ -518,7 +523,7 @@ export function CreateBotDialog({
               avatar: { seed: normalizedSeed },
               summary: summary.trim(),
               ...(instructions.trim().length > 0 ? { instructions: instructions.trim() } : {}),
-              defaultRunner: runner,
+              defaultRunner: effectiveRunner,
               tenancy,
               categoryId: resolvedCategoryId,
               createSkillNote: true,
@@ -607,7 +612,7 @@ export function CreateBotDialog({
                         onClick={() => setAvatarSeed(preset.id)}
                         aria-label={preset.labelEn}
                         className={cn(
-                          "rounded-full p-0.5 transition-colors",
+                          "rounded-full p-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                           selected ? "ring-2 ring-primary" : "opacity-80 hover:opacity-100",
                         )}
                       >
@@ -695,7 +700,7 @@ export function CreateBotDialog({
               <div className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
                 <span>{gt("Default provider & model")}</span>
                 <BotRunnerSelect
-                  value={runner}
+                  value={effectiveRunner}
                   entries={providerEntries}
                   ariaLabel={gt("Default provider & model")}
                   onChange={setRunner}
@@ -867,7 +872,7 @@ export function CreateBotDialog({
           <Button
             type="button"
             variant="default"
-            disabled={submitting}
+            disabled={submitting || readyRunnerOptions.length === 0}
             onClick={() => void handleSubmit()}
           >
             {submitting ? gt("Saving…") : proposalBot ? gt("Create & enable") : gt("Create Bot")}

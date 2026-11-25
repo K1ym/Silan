@@ -9,6 +9,9 @@ import type {
   SilanBotRunner,
   SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
+import { Link } from "@tanstack/react-router";
+import { useGT } from "gt-react";
+import { ArrowUpRightIcon } from "lucide-react";
 import { memo } from "react";
 
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
@@ -21,7 +24,7 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { cn } from "../../lib/utils";
-import type { ProviderInstanceEntry } from "../../providerInstances";
+import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
 import { resolveBotAvatarRenderSpec } from "./botAssets";
 import { deriveBotAvatarRingState, type BotAvatarRingState } from "./botState.logic";
 
@@ -180,17 +183,26 @@ export interface RunnerOptionItem {
   readonly entry: ProviderInstanceEntry | null;
 }
 
+function isSilanRunnerProviderReady(entry: ProviderInstanceEntry): boolean {
+  if (entry.instanceId === "devReplay" || entry.driverKind === "devReplay") return false;
+  if (!entry.installed) return false;
+  if (entry.snapshot?.auth?.status === "unauthenticated") return false;
+  if (entry.snapshot?.setup?.canAuthenticate && entry.snapshot?.auth?.status !== "authenticated") {
+    return false;
+  }
+  return isProviderInstancePickerReady(entry);
+}
+
 export function buildRunnerOptions(
   entries: ReadonlyArray<ProviderInstanceEntry>,
-  currentRunner?: SilanBotRunner | null,
 ): ReadonlyArray<RunnerOptionItem> {
   const options: Array<RunnerOptionItem> = [];
   const seenKeys = new Set<string>();
 
   for (const entry of entries) {
-    if (!entry.enabled) continue;
-    const models = entry.models.length > 0 ? entry.models : [];
-    for (const modelInfo of models) {
+    if (!isSilanRunnerProviderReady(entry)) continue;
+    for (const modelInfo of entry.models) {
+      if (entry.driverKind === "antigravity" && modelInfo.slug === "default") continue;
       const key = `${entry.instanceId}::${modelInfo.slug}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
@@ -201,22 +213,6 @@ export function buildRunnerOptions(
         providerLabel: entry.displayName,
         modelLabel: getDisplayModelName(modelInfo),
         entry,
-      });
-    }
-  }
-
-  if (currentRunner && currentRunner.model.trim().length > 0) {
-    const currentKey = `${currentRunner.instanceId}::${currentRunner.model}`;
-    if (!seenKeys.has(currentKey)) {
-      const matchedEntry =
-        entries.find((item) => item.instanceId === currentRunner.instanceId) ?? null;
-      options.unshift({
-        key: currentKey,
-        instanceId: currentRunner.instanceId,
-        model: currentRunner.model,
-        providerLabel: matchedEntry?.displayName ?? String(currentRunner.instanceId),
-        modelLabel: getDisplayModelName({ slug: currentRunner.model, name: currentRunner.model }),
-        entry: matchedEntry,
       });
     }
   }
@@ -273,22 +269,73 @@ export function BotRunnerSelect({
   onChange,
   wrapperClassName,
 }: {
-  readonly value: SilanBotRunner;
+  readonly value: SilanBotRunner | null;
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
   readonly disabled?: boolean;
   readonly ariaLabel?: string;
   readonly onChange: (next: SilanBotRunner) => void;
   readonly wrapperClassName?: string;
 }) {
-  const options = buildRunnerOptions(entries, value);
-  const selectedKey = `${value.instanceId}::${value.model}`;
-  const activeOption = options.find((opt) => opt.key === selectedKey) ?? options[0];
+  const gt = useGT();
+  const options = buildRunnerOptions(entries);
+  const selectedKey = value ? `${value.instanceId}::${value.model}` : "";
+  const activeOption = selectedKey ? options.find((opt) => opt.key === selectedKey) : undefined;
+
+  const fallbackLabelEntry = value
+    ? (entries.find((item) => item.instanceId === value.instanceId) ?? null)
+    : null;
+  const fallbackLabel =
+    value && value.model.trim().length > 0
+      ? `${fallbackLabelEntry?.displayName ?? String(value.instanceId)} · ${getDisplayModelName({
+          slug: value.model,
+          name: value.model,
+        })}`
+      : gt("Select provider & model");
+  const unavailableReason =
+    value && value.model.trim().length > 0 && !activeOption
+      ? !fallbackLabelEntry
+        ? gt("Unavailable")
+        : !fallbackLabelEntry.enabled
+          ? gt("Disabled")
+          : !fallbackLabelEntry.installed
+            ? gt("Not installed")
+            : fallbackLabelEntry.snapshot?.auth?.status === "unauthenticated" ||
+                (fallbackLabelEntry.snapshot?.setup?.canAuthenticate &&
+                  fallbackLabelEntry.snapshot?.auth?.status !== "authenticated")
+              ? gt("Not signed in")
+              : fallbackLabelEntry.snapshot?.message?.trim() || gt("Unavailable")
+      : null;
+
+  if (options.length === 0) {
+    return (
+      <div
+        data-testid="bot-runner-empty"
+        className={cn(
+          "flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs text-muted-foreground",
+          wrapperClassName,
+        )}
+      >
+        <span>
+          {unavailableReason
+            ? `${fallbackLabel} · ${unavailableReason}`
+            : gt("No signed-in providers ready.")}
+        </span>
+        <Link
+          to="/settings/providers"
+          className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
+        >
+          {gt("Sign in in Settings")}
+          <ArrowUpRightIcon className="size-3" />
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className={wrapperClassName}>
       <Select
-        value={activeOption?.key ?? selectedKey}
-        disabled={disabled || options.length === 0}
+        value={activeOption?.key ?? ""}
+        disabled={disabled}
         onValueChange={(nextKey) => {
           if (!nextKey) return;
           const chosen = options.find((opt) => opt.key === nextKey);
@@ -319,7 +366,10 @@ export function BotRunnerSelect({
                 </span>
               </span>
             ) : (
-              <span data-silan-mono="">{value.model}</span>
+              <span className="truncate text-muted-foreground">
+                {fallbackLabel}
+                {unavailableReason ? ` · ${unavailableReason}` : ""}
+              </span>
             )}
           </SelectValue>
         </SelectTrigger>

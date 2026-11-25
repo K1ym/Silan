@@ -102,7 +102,7 @@ describe("resolveSilanModelDraft", () => {
     ).toEqual({ kind: "invalid", error: "invalidTimeout" });
   });
 
-  it("accepts keyless Ollama and encodes non-default timeout, responses effort, and key clearing", () => {
+  it("accepts keyless Ollama and encodes non-default timeout, effort across protocols, and key clearing", () => {
     const ollama = applySilanModelPreset(createInitialSilanModelDraft(null), "ollama");
     expect(resolveSilanModelDraft(ollama, { savedModel: null, allowEmptyExit: true })).toEqual({
       kind: "valid",
@@ -110,6 +110,20 @@ describe("resolveSilanModelDraft", () => {
         protocol: "chatCompletions",
         baseUrl: "http://localhost:11434/v1",
         model: "qwen3:8b",
+      },
+    });
+    expect(
+      resolveSilanModelDraft(
+        { ...ollama, effort: "medium" },
+        { savedModel: null, allowEmptyExit: false },
+      ),
+    ).toEqual({
+      kind: "valid",
+      value: {
+        protocol: "chatCompletions",
+        baseUrl: "http://localhost:11434/v1",
+        model: "qwen3:8b",
+        reasoningEffort: "medium",
       },
     });
 

@@ -15,6 +15,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { CreateBotDialog } from "./BotFlows";
 import { silanBots } from "./botOperations";
+import { buildRunnerOptions } from "./SilanBotAvatar";
 import { DissolveGroupDialog } from "./SilanGroupPage";
 
 const mockState = vi.hoisted(() => ({
@@ -193,5 +194,69 @@ describe("SilanBotFlows browser interactions", () => {
       silanBots.stopBot.label,
       silanBots.mutateBotGroup.label,
     ]);
+  });
+
+  it("excludes unauthenticated, uninstalled, and devReplay providers and links to Settings when none are ready", async () => {
+    await setup();
+    const mixedEntries = [
+      ...SAMPLE_PROVIDER_ENTRIES,
+      {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driverKind: "claudeAgent" as never,
+        displayName: "Claude",
+        enabled: true,
+        installed: true,
+        status: "warning" as const,
+        isDefault: true,
+        isAvailable: true,
+        snapshot: { auth: { status: "unauthenticated" } } as never,
+        models: [{ slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }] as never,
+      },
+      {
+        instanceId: ProviderInstanceId.make("cursor"),
+        driverKind: "cursor" as never,
+        displayName: "Cursor",
+        enabled: true,
+        installed: false,
+        status: "error" as const,
+        isDefault: true,
+        isAvailable: false,
+        snapshot: { auth: { status: "unknown" } } as never,
+        models: [{ slug: "cursor-default", name: "Cursor" }] as never,
+      },
+      {
+        instanceId: ProviderInstanceId.make("devReplay"),
+        driverKind: "acpRegistry" as never,
+        displayName: "Replay (dev)",
+        enabled: true,
+        installed: true,
+        status: "ready" as const,
+        isDefault: false,
+        isAvailable: true,
+        snapshot: { auth: { status: "unknown" } } as never,
+        models: [{ slug: "showcase", name: "Showcase" }] as never,
+      },
+    ];
+    expect(buildRunnerOptions(mixedEntries).map((item) => item.instanceId)).toEqual(["codex"]);
+
+    const unreadyOnly = mixedEntries.slice(1);
+    expect(buildRunnerOptions(unreadyOnly)).toEqual([]);
+
+    await using _screen = await render(
+      <CreateBotDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        categories={[]}
+        providerEntries={unreadyOnly}
+      />,
+      { router: "/bots" },
+    );
+
+    await expect.element(page.getByTestId("bot-runner-empty")).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "Sign in in Settings" }))
+      .toHaveAttribute("href", "/settings/providers");
+    await expect.element(page.getByRole("button", { name: "Create Bot" })).toBeDisabled();
   });
 });

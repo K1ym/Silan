@@ -2,6 +2,7 @@ import {
   isSilanRunRetryable,
   SILAN_MATERIAL_MAX_BYTES,
   SilanMaterialInput,
+  type SilanRunActivity,
   type SilanRunBudget,
   type SilanRunFailure,
   type SilanRunSummary,
@@ -59,6 +60,162 @@ export async function readSilanTextAttachment(file: File): Promise<SilanMaterial
   }
 }
 
+export type SilanCitationActionKind =
+  | "draftedBot"
+  | "delegatedBot"
+  | "createdNote"
+  | "updatedNote"
+  | "checkedNote"
+  | "used"
+  | "mentionedBot";
+
+const CITATION_ACTION_ORDER: ReadonlyArray<SilanCitationActionKind> = [
+  "draftedBot",
+  "delegatedBot",
+  "createdNote",
+  "updatedNote",
+  "checkedNote",
+  "used",
+  "mentionedBot",
+];
+
+function classifySilanCitationAction<
+  T extends {
+    readonly kind: "memory" | "understanding" | "note" | "bot";
+    readonly noteReason?:
+      | "pinnedBlocks"
+      | "pinnedNote"
+      | "createdNote"
+      | "updatedNote"
+      | "referencedNote"
+      | undefined;
+    readonly botReason?: "draftedBot" | "delegatedBot" | "mentionedBot" | undefined;
+  },
+>(entity: T): SilanCitationActionKind {
+  if (entity.kind === "bot") {
+    if (entity.botReason === "delegatedBot") return "delegatedBot";
+    if (entity.botReason === "mentionedBot") return "mentionedBot";
+    return "draftedBot";
+  }
+  if (entity.kind === "note") {
+    if (entity.noteReason === "createdNote") return "createdNote";
+    if (entity.noteReason === "updatedNote") return "updatedNote";
+    return "checkedNote";
+  }
+  return "used";
+}
+
+/**
+ * Drops tool-step entities (notes and bots) that `SilanTurnTrace` already surfaces as clickable
+ * pills, leaving passive citations (memories, understandings, and non-trace mentions) below.
+ */
+export function filterSilanTraceCoveredCitations<
+  T extends {
+    readonly kind: "memory" | "understanding" | "note" | "bot";
+    readonly objectId?: string | undefined;
+    readonly botId?: string | undefined;
+    readonly noteReason?:
+      | "pinnedBlocks"
+      | "pinnedNote"
+      | "createdNote"
+      | "updatedNote"
+      | "referencedNote"
+      | undefined;
+  },
+>(
+  entities: ReadonlyArray<T>,
+  input: {
+    readonly activity?: ReadonlyArray<SilanRunActivity> | undefined;
+    readonly anchoredWorks?: ReadonlyArray<{ readonly botId?: string | undefined }> | undefined;
+  },
+): ReadonlyArray<T> {
+  const activity = input.activity ?? [];
+  if (activity.length === 0 || entities.length === 0) return entities;
+
+  const traceNoteIds = new Set<string>();
+  const traceBotIds = new Set<string>();
+  let hasReadNoteTool = false;
+  let hasWorkDispatch = false;
+
+  for (const entry of activity) {
+    if (entry.kind === "note") {
+      traceNoteIds.add(entry.objectId);
+    } else if (entry.kind === "bot") {
+      traceBotIds.add(entry.botId);
+    } else if (entry.kind === "subtask") {
+      hasWorkDispatch = true;
+    } else if (entry.kind === "tool" && entry.error === undefined) {
+      if (entry.tool === "readNote") {
+        hasReadNoteTool = true;
+      } else if (
+        entry.tool === "proposeWork" ||
+        entry.tool === "startWork" ||
+        entry.tool === "delegateSubtask"
+      ) {
+        hasWorkDispatch = true;
+      }
+    }
+  }
+
+  if (hasWorkDispatch) {
+    const primaryWorkBotId = input.anchoredWorks?.[0]?.botId;
+    if (primaryWorkBotId) {
+      traceBotIds.add(primaryWorkBotId);
+    }
+  }
+
+  return entities.filter((entity) => {
+    if (entity.kind === "note") {
+      if (entity.objectId && traceNoteIds.has(entity.objectId)) return false;
+      if (hasReadNoteTool && entity.noteReason === "referencedNote") return false;
+      return true;
+    }
+    if (entity.kind === "bot") {
+      if (entity.botId && traceBotIds.has(entity.botId)) return false;
+      return true;
+    }
+    return true;
+  });
+}
+
+export function groupSilanTurnCitations<
+  T extends {
+    readonly kind: "memory" | "understanding" | "note" | "bot";
+    readonly noteReason?:
+      | "pinnedBlocks"
+      | "pinnedNote"
+      | "createdNote"
+      | "updatedNote"
+      | "referencedNote"
+      | undefined;
+    readonly botReason?: "draftedBot" | "delegatedBot" | "mentionedBot" | undefined;
+  },
+>(
+  entities: ReadonlyArray<T>,
+): ReadonlyArray<{ readonly kind: SilanCitationActionKind; readonly entities: ReadonlyArray<T> }> {
+  if (entities.length === 0) return [];
+  const buckets = new Map<SilanCitationActionKind, T[]>();
+  for (const entity of entities) {
+    const actionKind = classifySilanCitationAction(entity);
+    const list = buckets.get(actionKind);
+    if (list) {
+      list.push(entity);
+    } else {
+      buckets.set(actionKind, [entity]);
+    }
+  }
+  const groups: Array<{
+    readonly kind: SilanCitationActionKind;
+    readonly entities: ReadonlyArray<T>;
+  }> = [];
+  for (const kind of CITATION_ACTION_ORDER) {
+    const list = buckets.get(kind);
+    if (list && list.length > 0) {
+      groups.push({ kind, entities: list });
+    }
+  }
+  return groups;
+}
 /** While she replies the send key stops her, until there is something to send instead. */
 export function silanComposerAction(input: {
   readonly replying: boolean;

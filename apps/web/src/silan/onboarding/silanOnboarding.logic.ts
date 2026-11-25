@@ -139,7 +139,7 @@ export function listSilanReadyProviders(input: {
   if (!providers) return [];
   const badges: SilanReadyProviderBadge[] = [];
   for (const provider of providers) {
-    if (provider.driver === "devReplay") continue;
+    if (provider.instanceId === "devReplay" || provider.driver === "devReplay") continue;
     if (!isManagedDriverAllowed(policy, provider.driver)) continue;
     if (welcomeAgentState(provider, settings) !== "ready") continue;
     const defaultId = defaultInstanceIdForDriver(provider.driver);

@@ -16,8 +16,9 @@ import {
 } from "@t3tools/contracts";
 import { SILAN_BOT_DEFAULT_MAX_FAILURES } from "@t3tools/contracts/silan/bots";
 import { SILAN_DELEGATION_MAX_ASK_RULES } from "@t3tools/contracts/silan/delegation";
+import { Link } from "@tanstack/react-router";
 import * as Equal from "effect/Equal";
-import { PlusIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, PlusIcon, XIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { useId, useState } from "react";
 
@@ -57,13 +58,19 @@ import {
 } from "./silanDelegation.logic";
 import "./silanSettings.css";
 
-const CORE_DELEGATION_DRIVERS = ["codex", "claudeAgent", "cursor", "opencode"] as const;
-
 interface ProviderChipItem {
   readonly instanceId: ProviderInstanceId;
   readonly driverKind: ProviderDriverKind;
   readonly label: string;
   readonly statusNote: string | null;
+}
+
+function isDelegationProviderSignedInReady(live: ServerProvider | undefined): boolean {
+  if (!live || live.instanceId === "devReplay" || live.driver === "devReplay") return false;
+  if (!live.installed || live.availability === "unavailable") return false;
+  if (live.auth?.status === "unauthenticated") return false;
+  if (live.setup?.canAuthenticate && live.auth?.status !== "authenticated") return false;
+  return live.status === "ready" || live.auth?.status === "authenticated";
 }
 
 function buildProviderChips(
@@ -77,6 +84,7 @@ function buildProviderChips(
       readonly config?: unknown;
     }
   >,
+  configuredExecutors: ReadonlyArray<ProviderInstanceId> | null | undefined,
   labels: {
     readonly notSignedIn: string;
     readonly notInstalled: string;
@@ -103,30 +111,26 @@ function buildProviderChips(
         ? labels.notInstalled
         : !enabled
           ? labels.disabled
-          : live?.auth.status === "unauthenticated"
+          : live?.auth?.status === "unauthenticated"
             ? labels.notSignedIn
             : null;
     items.push({ instanceId, driverKind, label: baseLabel, statusNote });
   };
 
-  for (const rawDriver of CORE_DELEGATION_DRIVERS) {
-    const driverKind = ProviderDriverKind.make(rawDriver);
-    const instanceId = ProviderInstanceId.make(rawDriver);
-    const explicit = providerInstances[instanceId];
-    const live = serverProviders.find((entry) => entry.instanceId === instanceId);
-    if (rawDriver === "cursor" && !explicit && (!live || live.installed === false)) continue;
-    pushItem(instanceId, driverKind, explicit?.label);
-  }
-
-  for (const [rawId, config] of Object.entries(providerInstances)) {
-    pushItem(ProviderInstanceId.make(rawId), config.driver, config.label);
-  }
-
   for (const live of serverProviders) {
-    if (live.installed === false || live.driver === "devReplay" || live.driver === "acpRegistry") {
-      continue;
+    const explicit = providerInstances[live.instanceId];
+    const enabled = explicit ? resolveProviderInstanceEnabled(explicit) : live.enabled;
+    if (!enabled || !isDelegationProviderSignedInReady(live)) continue;
+    pushItem(live.instanceId, live.driver, explicit?.label);
+  }
+
+  for (const savedId of configuredExecutors ?? []) {
+    const explicit = providerInstances[savedId];
+    const live = serverProviders.find((entry) => entry.instanceId === savedId);
+    const driver = explicit?.driver ?? live?.driver;
+    if (driver) {
+      pushItem(savedId, driver, explicit?.label);
     }
-    pushItem(live.instanceId, live.driver);
   }
 
   return items;
@@ -180,11 +184,16 @@ function EnvironmentDelegationSettings({
   const [executorInstanceId, setExecutorInstanceId] = useState("");
   const [ruleError, setRuleError] = useState<"empty" | "duplicate" | "limit" | null>(null);
 
-  const providerChips = buildProviderChips(serverProviders, settings.providerInstances ?? {}, {
-    notSignedIn: gt("Not signed in"),
-    notInstalled: gt("Not installed"),
-    disabled: gt("Disabled"),
-  });
+  const providerChips = buildProviderChips(
+    serverProviders,
+    settings.providerInstances ?? {},
+    delegation.executors,
+    {
+      notSignedIn: gt("Not signed in"),
+      notInstalled: gt("Not installed"),
+      disabled: gt("Disabled"),
+    },
+  );
   const candidateInstanceIds = providerChips.map((chip) => chip.instanceId);
   const customRules = listCustomAskRules(delegation.askBefore);
 
@@ -314,46 +323,59 @@ function EnvironmentDelegationSettings({
           }
         >
           <div className="flex flex-wrap items-center gap-2 pt-1 pb-2">
-            {providerChips.map((chip) => {
-              const allowed = isDelegationExecutorAllowed(delegation.executors, chip.instanceId);
-              return (
-                <button
-                  key={chip.instanceId}
-                  type="button"
-                  aria-pressed={allowed}
-                  disabled={!canWrite}
-                  onClick={() => {
-                    const nextExecutors = toggleDelegationExecutor({
-                      configuredExecutors: delegation.executors,
-                      candidateInstanceIds,
-                      toggledInstanceId: chip.instanceId,
-                    });
-                    updateSettings({
-                      silanDelegation: {
-                        executors: nextExecutors === null ? null : [...nextExecutors],
-                      },
-                    });
-                  }}
-                  className={cn(
-                    "inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg bg-background px-3 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
-                    allowed
-                      ? "font-medium text-foreground ring-1 ring-inset ring-primary"
-                      : "text-muted-foreground ring-1 ring-inset ring-border hover:bg-silan-row hover:text-foreground",
-                  )}
+            {providerChips.length === 0 ? (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                <span>{gt("No signed-in providers ready.")}</span>
+                <Link
+                  to="/settings/providers"
+                  className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
                 >
-                  <ProviderInstanceIcon
-                    driverKind={chip.driverKind}
-                    displayName={chip.label}
-                    badgeContent="none"
-                    iconClassName="size-3.5"
-                  />
-                  <span>{chip.label}</span>
-                  {chip.statusNote ? (
-                    <span className="text-muted-foreground">({chip.statusNote})</span>
-                  ) : null}
-                </button>
-              );
-            })}
+                  {gt("Sign in in Settings")}
+                  <ArrowUpRightIcon className="size-3" />
+                </Link>
+              </div>
+            ) : (
+              providerChips.map((chip) => {
+                const allowed = isDelegationExecutorAllowed(delegation.executors, chip.instanceId);
+                return (
+                  <button
+                    key={chip.instanceId}
+                    type="button"
+                    aria-pressed={allowed}
+                    disabled={!canWrite}
+                    onClick={() => {
+                      const nextExecutors = toggleDelegationExecutor({
+                        configuredExecutors: delegation.executors,
+                        candidateInstanceIds,
+                        toggledInstanceId: chip.instanceId,
+                      });
+                      updateSettings({
+                        silanDelegation: {
+                          executors: nextExecutors === null ? null : [...nextExecutors],
+                        },
+                      });
+                    }}
+                    className={cn(
+                      "inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg bg-background px-3 text-xs outline-none transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
+                      allowed
+                        ? "font-medium text-foreground ring-1 ring-inset ring-primary"
+                        : "text-muted-foreground ring-1 ring-inset ring-border hover:bg-silan-row hover:text-foreground",
+                    )}
+                  >
+                    <ProviderInstanceIcon
+                      driverKind={chip.driverKind}
+                      displayName={chip.label}
+                      badgeContent="none"
+                      iconClassName="size-3.5"
+                    />
+                    <span>{chip.label}</span>
+                    {chip.statusNote ? (
+                      <span className="text-muted-foreground">({chip.statusNote})</span>
+                    ) : null}
+                  </button>
+                );
+              })
+            )}
           </div>
         </SettingsRow>
       </SettingsSection>

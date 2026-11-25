@@ -214,7 +214,6 @@ export function SilanModelCard({
         />
         <div className="min-w-0 flex-1">
           <div className="text-base leading-5 font-medium tracking-tight text-foreground">
-            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
             Silan
           </div>
           <div className="truncate text-xs leading-4.5 text-muted-foreground">
@@ -443,30 +442,28 @@ export function SilanModelCard({
             />
           </label>
 
-          {draft.protocol === "responses" ? (
-            <div className="inline-flex items-center gap-1.5">
-              <span>
-                <T>Reasoning effort</T>
-              </span>
-              <Select
-                items={efforts}
-                value={draft.effort}
-                disabled={!canEdit || saving}
-                onValueChange={(value) => value && updateDraft({ effort: value })}
-              >
-                <SelectTrigger size="compact" className="w-auto min-w-28">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {(["default", ...SilanReasoningEffort.literals] as const).map((value) => (
-                    <SelectItem key={value} value={value}>
-                      {efforts[value]}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-          ) : null}
+          <div className="inline-flex items-center gap-1.5">
+            <span>
+              <T>Reasoning effort</T>
+            </span>
+            <Select
+              items={efforts}
+              value={draft.effort}
+              disabled={!canEdit || saving}
+              onValueChange={(value) => value && updateDraft({ effort: value })}
+            >
+              <SelectTrigger size="compact" className="w-auto min-w-28">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {(["default", ...SilanReasoningEffort.literals] as const).map((value) => (
+                  <SelectItem key={value} value={value}>
+                    {efforts[value]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
 
           <div className="inline-flex flex-wrap items-center gap-2">
             <label htmlFor={`${id}-timeout`}>

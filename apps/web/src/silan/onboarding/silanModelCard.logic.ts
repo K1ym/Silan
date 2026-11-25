@@ -236,9 +236,7 @@ export function resolveSilanModelDraft(
     model,
     ...(contextWindow === "empty" ? {} : { contextWindowTokens: contextWindow }),
     ...(maxOutput === "empty" ? {} : { maxOutputTokens: maxOutput }),
-    ...(draft.protocol === "responses" && draft.effort !== "default"
-      ? { reasoningEffort: draft.effort }
-      : {}),
+    ...(draft.effort !== "default" ? { reasoningEffort: draft.effort } : {}),
     ...(timeout === SILAN_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS
       ? {}
       : { firstOutputTimeoutSeconds: timeout }),

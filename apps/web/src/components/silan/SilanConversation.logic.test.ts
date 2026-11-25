@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   describeSilanRunFailure,
   detectSilanComposerTrigger,
+  filterSilanTraceCoveredCitations,
+  groupSilanTurnCitations,
   silanComposerAction,
   silanShortcutSearch,
   isSilanEntryPath,
@@ -59,6 +61,49 @@ it("preserves UTF-8 file contents and rejects binary or oversized input", async 
   }
 });
 
+it("groups turn entities by action verb and filters tool entities already shown in SilanTurnTrace", () => {
+  const grouped = groupSilanTurnCitations([
+    { kind: "memory" as const, id: "m-1" },
+    { kind: "bot" as const, id: "bot-qa", botReason: "draftedBot" as const },
+    { kind: "note" as const, id: "n-ref", noteReason: "referencedNote" as const },
+    { kind: "bot" as const, id: "bot-eng", botReason: "delegatedBot" as const },
+    { kind: "note" as const, id: "n-new", noteReason: "createdNote" as const },
+    { kind: "note" as const, id: "n-upd", noteReason: "updatedNote" as const },
+    { kind: "bot" as const, id: "bot-sec", botReason: "mentionedBot" as const },
+  ]);
+  expect(grouped.map((g) => [g.kind, g.entities.map((e) => e.id)])).toEqual([
+    ["draftedBot", ["bot-qa"]],
+    ["delegatedBot", ["bot-eng"]],
+    ["createdNote", ["n-new"]],
+    ["updatedNote", ["n-upd"]],
+    ["checkedNote", ["n-ref"]],
+    ["used", ["m-1"]],
+    ["mentionedBot", ["bot-sec"]],
+  ]);
+
+  const remaining = filterSilanTraceCoveredCitations(
+    [
+      { kind: "note" as const, objectId: "note-1", noteReason: "createdNote" as const },
+      { kind: "note" as const, objectId: "note-2", noteReason: "referencedNote" as const },
+      { kind: "bot" as const, botId: "bot-qa", botReason: "draftedBot" as const },
+      { kind: "bot" as const, botId: "bot-eng", botReason: "delegatedBot" as const },
+      { kind: "bot" as const, botId: "bot-sec", botReason: "mentionedBot" as const },
+      { kind: "memory" as const, id: "m-1" },
+      { kind: "understanding" as const, id: "u-1" },
+    ],
+    {
+      activity: [
+        { kind: "note", tool: "createNote", objectId: "note-1" as never, revision: 1 as never },
+        { kind: "tool", tool: "readNote" },
+        { kind: "bot", action: "propose", botId: "bot-qa" as never, name: "QA" },
+        { kind: "tool", tool: "proposeWork" },
+      ],
+      anchoredWorks: [{ botId: "bot-eng" }],
+    },
+  );
+  expect(remaining.map((entry) => entry.kind)).toEqual(["bot", "memory", "understanding"]);
+  expect(remaining[0]).toMatchObject({ botId: "bot-sec" });
+});
 it("chooses failure explanations and recovery actions from run status and activity", () => {
   const ready = { isLatest: true, busy: false, modelConfigured: true, canSubmit: true };
   expect(

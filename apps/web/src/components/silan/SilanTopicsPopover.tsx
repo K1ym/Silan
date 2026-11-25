@@ -35,6 +35,8 @@ const busyConversationsAtomFamily = Atom.family((environmentId: EnvironmentId) =
 );
 
 export function SilanTopicsPopover({
+  open: controlledOpen,
+  onOpenChange,
   environmentId,
   activeConversationId,
   conversations,
@@ -51,6 +53,8 @@ export function SilanTopicsPopover({
   onSelectTopic,
   onNewTopic,
 }: {
+  readonly open?: boolean | undefined;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
   readonly environmentId: EnvironmentId;
   readonly activeConversationId: SilanConversationId | null;
   readonly conversations: ReadonlyArray<SilanConversation>;
@@ -71,8 +75,19 @@ export function SilanTopicsPopover({
   const state = useAtomValue(silan.stateAtom(environmentId));
   const environmentWorks = useAtomValue(silan.environmentWorksAtom(environmentId));
   const busyConversationIds = useAtomValue(busyConversationsAtomFamily(environmentId));
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const open = controlledOpen ?? uncontrolledOpen;
+
+  const updateOpen = (nextOpen: boolean) => {
+    if (controlledOpen === undefined) {
+      setUncontrolledOpen(nextOpen);
+    }
+    if (!nextOpen) {
+      setQuery("");
+    }
+    onOpenChange?.(nextOpen);
+  };
 
   const worksByConversationId = new Map<SilanConversationId, SilanWork[]>();
   for (const work of environmentWorks) {
@@ -112,23 +127,17 @@ export function SilanTopicsPopover({
   });
 
   const handleSelect = (conversationId: SilanConversationId) => {
-    setOpen(false);
+    updateOpen(false);
     onSelectTopic(conversationId);
   };
 
   const handleNew = () => {
-    setOpen(false);
+    updateOpen(false);
     onNewTopic();
   };
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen);
-        if (!nextOpen) setQuery("");
-      }}
-    >
+    <Popover open={open} onOpenChange={updateOpen}>
       <Tooltip>
         <TooltipTrigger
           render={

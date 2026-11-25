@@ -21,7 +21,6 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import {
-  ArrowUpIcon,
   ArrowUpRightIcon,
   EllipsisIcon,
   GitBranchIcon,
@@ -93,6 +92,7 @@ import {
   type BotDetailSearch,
   type BotDetailTab,
 } from "./botState.logic";
+import { SilanComposerBox, SilanProjectPickerChip } from "../../components/silan/SilanComposerBox";
 import { BotRunnerSelect, SilanBotAvatar, SilanCornerCalmFlower } from "./SilanBotAvatar";
 import { CreateGroupDialog, formatGroupMemberRoleBadge } from "./SilanGroupPage";
 
@@ -1395,550 +1395,541 @@ export function SilanBotPage({
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <ScrollArea className="min-h-0 flex-1">
-          <div className="relative mx-auto flex max-w-[780px] flex-col gap-6 px-6 py-7">
-            <SilanCornerCalmFlower />
+          <div className="px-4 py-7">
+            <div className="relative mx-auto flex w-full max-w-180 flex-col gap-6">
+              <SilanCornerCalmFlower />
 
-            {/* Bot Header */}
-            <header className="flex flex-col gap-4 border-b border-border/70 pb-5">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="flex min-w-0 flex-1 items-start gap-4">
-                  <SilanBotAvatar
-                    seed={bot.avatar.seed}
-                    state={deriveBotAvatarRingState(bot)}
-                    size={58}
-                    alt={bot.name}
-                  />
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h1 data-silan-display="" className="text-xl font-medium text-foreground">
-                        {bot.name}
-                      </h1>
-                      <span className="rounded-md bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
-                        {formatBotSourceBadge(bot, gt)}
-                      </span>
-                      {categoryName ? (
-                        <span className="rounded-md border border-border/80 px-2 py-0.5 text-xs text-muted-foreground">
-                          {categoryName}
+              {/* Bot Header */}
+              <header className="flex flex-col gap-4 border-b border-border/70 pb-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex min-w-0 flex-1 items-start gap-4">
+                    <SilanBotAvatar
+                      seed={bot.avatar.seed}
+                      state={deriveBotAvatarRingState(bot)}
+                      size={58}
+                      alt={bot.name}
+                    />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h1 data-silan-display="" className="text-xl font-medium text-foreground">
+                          {bot.name}
+                        </h1>
+                        <span className="rounded-md bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
+                          {formatBotSourceBadge(bot, gt)}
                         </span>
-                      ) : null}
-                      {bot.tenancy === "temporary" && bot.lifecycle !== "proposed" ? (
-                        <button
-                          type="button"
-                          onClick={() => setKeepDialogOpen(true)}
-                          className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary hover:bg-primary/15"
-                        >
-                          {gt("Keep as permanent…")}
-                        </button>
-                      ) : null}
-                    </div>
+                        {categoryName ? (
+                          <span className="rounded-md border border-border/80 px-2 py-0.5 text-xs text-muted-foreground">
+                            {categoryName}
+                          </span>
+                        ) : null}
+                        {bot.tenancy === "temporary" && bot.lifecycle !== "proposed" ? (
+                          <button
+                            type="button"
+                            onClick={() => setKeepDialogOpen(true)}
+                            className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary outline-none hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                          >
+                            {gt("Keep as permanent…")}
+                          </button>
+                        ) : null}
+                      </div>
 
-                    <p className="text-sm text-foreground/90">{bot.summary}</p>
+                      <p className="text-sm text-foreground/90">{bot.summary}</p>
 
-                    <div className="flex flex-wrap items-center gap-2.5 pt-1 text-xs text-muted-foreground">
-                      <BotRunnerSelect
-                        value={bot.defaultRunner}
-                        entries={providerEntries}
-                        ariaLabel={gt("Switch Bot runner")}
-                        onChange={(nextRunner) => {
-                          void handleUpdateRunner(nextRunner);
-                        }}
-                      />
-                      <span>·</span>
-                      <span>{gt("Reports to {lead}", { lead: reportsToLabel })}</span>
-                      <span>·</span>
-                      <span className="text-foreground/85">{formatBotActivityShort(bot, gt)}</span>
+                      <div className="flex flex-wrap items-center gap-2.5 pt-1 text-xs text-muted-foreground">
+                        <BotRunnerSelect
+                          value={bot.defaultRunner}
+                          entries={providerEntries}
+                          ariaLabel={gt("Switch Bot runner")}
+                          onChange={(nextRunner) => {
+                            void handleUpdateRunner(nextRunner);
+                          }}
+                        />
+                        <span>·</span>
+                        <span>{gt("Reports to {lead}", { lead: reportsToLabel })}</span>
+                        <span>·</span>
+                        <span className="text-foreground/85">
+                          {formatBotActivityShort(bot, gt)}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {/* Header CTA cluster */}
-                <div className="flex shrink-0 items-center gap-2">
-                  {bot.lifecycle === "proposed" ? (
-                    <>
-                      <Button size="sm" variant="ghost" onClick={() => void handleRejectProposal()}>
-                        {gt("Dismiss", { $context: "silan bot proposal dismiss" })}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setCustomizeProposalOpen(true)}
-                      >
-                        {gt("Customize…")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="default"
-                        onClick={() => void handleAcceptProposal()}
-                      >
-                        {gt("Create & enable")}
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      {isActivelyRunning ? (
+                  {/* Header CTA cluster */}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {bot.lifecycle === "proposed" ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleRejectProposal()}
+                        >
+                          {gt("Dismiss", { $context: "silan bot proposal dismiss" })}
+                        </Button>
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => void handleStopRunningWork()}
+                          onClick={() => setCustomizeProposalOpen(true)}
                         >
-                          <SquareIcon className="size-3.5" />
-                          {gt("Stop", { $context: "silan stop action" })}
+                          {gt("Customize…")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          onClick={() => void handleAcceptProposal()}
+                        >
+                          {gt("Create & enable")}
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        {isActivelyRunning ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleStopRunningWork()}
+                          >
+                            <SquareIcon className="size-3.5" />
+                            {gt("Stop", { $context: "silan stop action" })}
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setGroupDialogOpen(true)}
+                        >
+                          <UsersIcon className="size-3.5" />
+                          {gt("Add to Group")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          onClick={() => {
+                            setSelectedThreadKey(NEW_THREAD_SENTINEL);
+                            if (activeTab !== "chat") {
+                              setTab("chat");
+                            }
+                            setTimeout(() => composerRef.current?.focus(), 0);
+                          }}
+                        >
+                          {gt("Assign a task")}
+                        </Button>
+
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                aria-label={gt("More Bot actions")}
+                              />
+                            }
+                          >
+                            <EllipsisIcon className="size-4" />
+                          </MenuTrigger>
+                          <MenuPopup align="end">
+                            {isPausedOrHeld ? (
+                              <MenuItem onClick={() => void handleResumeBot()}>
+                                <PlayIcon className="size-4" />
+                                {gt("Resume incoming tasks")}
+                              </MenuItem>
+                            ) : (
+                              <MenuItem onClick={() => void handlePauseBot()}>
+                                <PauseIcon className="size-4" />
+                                {gt("Pause incoming tasks")}
+                              </MenuItem>
+                            )}
+                            {bot.tenancy === "temporary" ? (
+                              <MenuItem onClick={() => setKeepDialogOpen(true)}>
+                                <PlusIcon className="size-4" />
+                                {gt("Keep as permanent…")}
+                              </MenuItem>
+                            ) : null}
+                            <MenuItem
+                              onClick={() => {
+                                setRenameDraft(bot.name);
+                                setRenameSummaryDraft(bot.summary);
+                                setRenameDialogOpen(true);
+                              }}
+                            >
+                              <NotebookPenIcon className="size-4" />
+                              {gt("Rename…")}
+                            </MenuItem>
+                            <MenuSeparator />
+                            <MenuItem
+                              variant="destructive"
+                              onClick={() => setRemoveDialogOpen(true)}
+                            >
+                              <Trash2Icon className="size-4" />
+                              {gt("Remove Bot…")}
+                            </MenuItem>
+                          </MenuPopup>
+                        </Menu>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Active Hold Banner */}
+                {isPausedOrHeld ? (
+                  <div
+                    role="status"
+                    data-testid="bot-hold-banner"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/40 px-4 py-3"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-medium text-foreground">
+                        {bot.holds[0]
+                          ? formatHoldHeadline(
+                              bot.holds[0],
+                              bot.budgetPolicy.maxConsecutiveFailures,
+                              gt,
+                            )
+                          : gt("Paused", { $context: "silan status label" })}
+                      </div>
+                      {bot.holds[0]?.detail ? (
+                        <p className="text-xs text-muted-foreground">{bot.holds[0].detail}</p>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {bot.holds[0]?.reason === "consecutiveFailures" && bot.holds[0].threadId ? (
+                        <Link
+                          to="/$environmentId/$threadId"
+                          params={buildThreadRouteParams(
+                            scopeThreadRef(environmentId, bot.holds[0].threadId),
+                          )}
+                          className="text-xs text-primary hover:underline"
+                        >
+                          {gt("Inspect last failure")}
+                        </Link>
+                      ) : null}
+                      {bot.holds[0]?.reason === "budgetExceeded" ? (
+                        <Button size="xs" variant="ghost" onClick={() => setTab("access")}>
+                          {gt("Raise limit")}
                         </Button>
                       ) : null}
-                      <Button size="sm" variant="outline" onClick={() => setGroupDialogOpen(true)}>
-                        <UsersIcon className="size-3.5" />
-                        {gt("Add to Group")}
+                      {bot.holds[0]?.reason === "boundaryViolation" ? (
+                        <Button size="xs" variant="ghost" onClick={() => setTab("access")}>
+                          {gt("Check permissions")}
+                        </Button>
+                      ) : null}
+                      <Button size="xs" variant="outline" onClick={() => void handleResumeBot()}>
+                        {gt("Resume incoming tasks")}
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="default"
-                        onClick={() => {
-                          setSelectedThreadKey(NEW_THREAD_SENTINEL);
-                          if (activeTab !== "chat") {
-                            setTab("chat");
-                          }
-                          setTimeout(() => composerRef.current?.focus(), 0);
-                        }}
-                      >
-                        {gt("Assign a task")}
-                      </Button>
-
-                      <Menu>
-                        <MenuTrigger
-                          render={
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              aria-label={gt("More Bot actions")}
-                            />
-                          }
-                        >
-                          <EllipsisIcon className="size-4" />
-                        </MenuTrigger>
-                        <MenuPopup align="end">
-                          {isPausedOrHeld ? (
-                            <MenuItem onClick={() => void handleResumeBot()}>
-                              <PlayIcon className="size-4" />
-                              {gt("Resume incoming tasks")}
-                            </MenuItem>
-                          ) : (
-                            <MenuItem onClick={() => void handlePauseBot()}>
-                              <PauseIcon className="size-4" />
-                              {gt("Pause incoming tasks")}
-                            </MenuItem>
-                          )}
-                          {bot.tenancy === "temporary" ? (
-                            <MenuItem onClick={() => setKeepDialogOpen(true)}>
-                              <PlusIcon className="size-4" />
-                              {gt("Keep as permanent…")}
-                            </MenuItem>
-                          ) : null}
-                          <MenuItem
-                            onClick={() => {
-                              setRenameDraft(bot.name);
-                              setRenameSummaryDraft(bot.summary);
-                              setRenameDialogOpen(true);
-                            }}
-                          >
-                            <NotebookPenIcon className="size-4" />
-                            {gt("Rename…")}
-                          </MenuItem>
-                          <MenuSeparator />
-                          <MenuItem variant="destructive" onClick={() => setRemoveDialogOpen(true)}>
-                            <Trash2Icon className="size-4" />
-                            {gt("Remove Bot…")}
-                          </MenuItem>
-                        </MenuPopup>
-                      </Menu>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* Active Hold Banner */}
-              {isPausedOrHeld ? (
-                <div
-                  role="status"
-                  data-testid="bot-hold-banner"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/40 px-4 py-3"
-                >
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-medium text-foreground">
-                      {bot.holds[0]
-                        ? formatHoldHeadline(
-                            bot.holds[0],
-                            bot.budgetPolicy.maxConsecutiveFailures,
-                            gt,
-                          )
-                        : gt("Paused", { $context: "silan status label" })}
-                    </div>
-                    {bot.holds[0]?.detail ? (
-                      <p className="text-xs text-muted-foreground">{bot.holds[0].detail}</p>
-                    ) : null}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {bot.holds[0]?.reason === "consecutiveFailures" && bot.holds[0].threadId ? (
-                      <Link
-                        to="/$environmentId/$threadId"
-                        params={buildThreadRouteParams(
-                          scopeThreadRef(environmentId, bot.holds[0].threadId),
-                        )}
-                        className="text-xs text-primary hover:underline"
-                      >
-                        {gt("Inspect last failure")}
-                      </Link>
-                    ) : null}
-                    {bot.holds[0]?.reason === "budgetExceeded" ? (
-                      <Button size="xs" variant="ghost" onClick={() => setTab("access")}>
-                        {gt("Raise limit")}
-                      </Button>
-                    ) : null}
-                    {bot.holds[0]?.reason === "boundaryViolation" ? (
-                      <Button size="xs" variant="ghost" onClick={() => setTab("access")}>
-                        {gt("Check permissions")}
-                      </Button>
-                    ) : null}
-                    <Button size="xs" variant="outline" onClick={() => void handleResumeBot()}>
-                      {gt("Resume incoming tasks")}
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Pending Step-Up Decisions */}
-              {botDecisions.map((decision) => (
-                <BotDecisionStepUpCard
-                  key={decision.id}
-                  environmentId={environmentId}
-                  botName={bot.name}
-                  decision={decision}
-                />
-              ))}
-
-              {pageError ? (
-                <p role="alert" className="text-xs text-destructive">
-                  {pageError}
-                </p>
-              ) : null}
-
-              {/* 4 Underline Tabs */}
-              <nav
-                aria-label={gt("Bot sections")}
-                className="-mb-5 flex items-center gap-5 border-t border-border/50 pt-2"
-              >
-                {(
-                  [
-                    { id: "chat", label: gt("Chat", { $context: "silan bot tab label" }) },
-                    {
-                      id: "tasks",
-                      label:
-                        activeAssignments.length > 0
-                          ? gt("Active tasks · {count}", { count: activeAssignments.length })
-                          : gt("Active tasks"),
-                    },
-                    { id: "skills", label: gt("Skills & notes") },
-                    { id: "access", label: gt("Access & holds") },
-                  ] as const
-                ).map((tab) => {
-                  const selected = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => setTab(tab.id)}
-                      className={cn(
-                        "border-b-2 py-2.5 text-xs font-medium transition-colors",
-                        selected
-                          ? "border-primary text-foreground"
-                          : "border-transparent text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </nav>
-            </header>
-
-            {/* Tab Content */}
-            {activeTab === "chat" ? (
-              <div className="flex flex-col gap-4">
-                <div className="rounded-lg border border-border/70 bg-secondary/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-                  {gt(
-                    "Direct messages here stay visible to Silan as well; sensitive or out-of-bounds actions still pass through delegation rules.",
-                  )}
-                </div>
-
-                {directAssignments.length > 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-56">
-                      <Select
-                        value={effectiveThreadKey}
-                        onValueChange={(nextKey) => {
-                          if (nextKey) setSelectedThreadKey(nextKey);
-                        }}
-                      >
-                        <SelectTrigger size="sm" aria-label={gt("Select Bot thread")}>
-                          <SelectValue>
-                            {effectiveThreadKey === NEW_THREAD_SENTINEL
-                              ? gt("+ Start a new task thread")
-                              : (shellsByThreadId.get(effectiveThreadKey as ThreadId)?.title ??
-                                activeDirectAssignment?.headline ??
-                                effectiveThreadKey)}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectPopup>
-                          <SelectItem value={NEW_THREAD_SENTINEL}>
-                            {gt("+ Start a new task thread")}
-                          </SelectItem>
-                          {directAssignments.map((assignment) => {
-                            const shell = shellsByThreadId.get(assignment.threadId);
-                            return (
-                              <SelectItem key={assignment.threadId} value={assignment.threadId}>
-                                {shell?.title ?? assignment.headline ?? assignment.threadId}
-                              </SelectItem>
-                            );
-                          })}
-                        </SelectPopup>
-                      </Select>
                     </div>
                   </div>
                 ) : null}
 
-                {activeDirectAssignment ? (
-                  <BotDirectThreadMessages
+                {/* Pending Step-Up Decisions */}
+                {botDecisions.map((decision) => (
+                  <BotDecisionStepUpCard
+                    key={decision.id}
                     environmentId={environmentId}
-                    threadId={activeDirectAssignment.threadId}
-                    bot={bot}
-                    branch={shellsByThreadId.get(activeDirectAssignment.threadId)?.branch ?? null}
-                    cwd={
-                      envProjects.find((p) => p.id === activeDirectAssignment.projectId)
-                        ?.workspaceRoot
-                    }
+                    botName={bot.name}
+                    decision={decision}
                   />
-                ) : (
-                  <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-                    {gt("Send a message below to spin up an isolated worktree task for {name}.", {
-                      name: bot.name,
-                    })}
-                  </div>
-                )}
-              </div>
-            ) : activeTab === "tasks" ? (
-              <div className="flex flex-col gap-6">
-                <section className="flex flex-col gap-2.5">
-                  <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                    {gt("Running now · {count}", { count: activeAssignments.length })}
-                  </h2>
-                  {activeAssignments.length === 0 ? (
-                    <p className="rounded-xl border border-dashed border-border p-4 text-xs text-muted-foreground">
-                      {gt("Nothing running right now.")}
-                    </p>
-                  ) : (
-                    activeAssignments.map((assignment) => {
-                      const shell = shellsByThreadId.get(assignment.threadId);
-                      const badge = formatGroupMemberRoleBadge(assignment.roleInTask, gt);
-                      const group = assignment.groupId
-                        ? groupsById.get(assignment.groupId)
-                        : undefined;
-                      return (
-                        <div
-                          key={assignment.threadId}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5"
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={cn("rounded px-1.5 py-0.5 text-2xs", badge.className)}
-                              >
-                                {badge.label}
-                              </span>
-                              <span className="truncate text-sm font-medium text-foreground">
-                                {shell?.title ?? assignment.headline ?? assignment.threadId}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                              <span>
-                                {projectNamesById.get(assignment.projectId) ?? assignment.projectId}
-                              </span>
-                              {shell?.branch ? (
-                                <span data-silan-mono="">· {shell.branch}</span>
-                              ) : null}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {group ? (
-                              <Link
-                                to="/groups/$groupId"
-                                params={{ groupId: group.id }}
-                                search={{ environmentId }}
-                                className="text-xs text-muted-foreground hover:text-foreground hover:underline"
-                              >
-                                {gt("Open Group")}
-                              </Link>
-                            ) : null}
-                            <Link
-                              to="/$environmentId/$threadId"
-                              params={buildThreadRouteParams(
-                                scopeThreadRef(environmentId, assignment.threadId),
-                              )}
-                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                            >
-                              {gt("Open thread")}
-                              <ArrowUpRightIcon className="size-3" />
-                            </Link>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </section>
+                ))}
 
-                <section className="flex flex-col gap-2.5">
-                  <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                    {gt("Recently finished · {count}", { count: recentAssignments.length })}
-                  </h2>
-                  {recentAssignments.length === 0 ? (
-                    <p className="rounded-xl border border-dashed border-border p-4 text-xs text-muted-foreground">
-                      {gt("No completed tasks yet.")}
-                    </p>
-                  ) : (
-                    recentAssignments.map((assignment) => {
-                      const shell = shellsByThreadId.get(assignment.threadId);
-                      const badge = formatGroupMemberRoleBadge(assignment.roleInTask, gt);
-                      const group = assignment.groupId
-                        ? groupsById.get(assignment.groupId)
-                        : undefined;
-                      return (
-                        <div
-                          key={assignment.threadId}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/75 bg-card/70 p-3.5"
+                {pageError ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {pageError}
+                  </p>
+                ) : null}
+
+                {/* 4 Underline Tabs */}
+                <nav
+                  aria-label={gt("Bot sections")}
+                  className="-mb-5 flex items-center gap-5 border-t border-border/50 pt-2"
+                >
+                  {(
+                    [
+                      { id: "chat", label: gt("Chat", { $context: "silan bot tab label" }) },
+                      {
+                        id: "tasks",
+                        label:
+                          activeAssignments.length > 0
+                            ? gt("Active tasks · {count}", { count: activeAssignments.length })
+                            : gt("Active tasks"),
+                      },
+                      { id: "skills", label: gt("Skills & notes") },
+                      { id: "access", label: gt("Access & holds") },
+                    ] as const
+                  ).map((tab) => {
+                    const selected = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => setTab(tab.id)}
+                        className={cn(
+                          "border-b-2 py-2.5 text-xs font-medium transition-colors",
+                          selected
+                            ? "border-primary text-foreground"
+                            : "border-transparent text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </nav>
+              </header>
+
+              {/* Tab Content */}
+              {activeTab === "chat" ? (
+                <div className="flex flex-col gap-4">
+                  <div className="rounded-lg border border-border/70 bg-secondary/25 px-3.5 py-2.5 text-xs text-muted-foreground">
+                    {gt(
+                      "Direct messages here stay visible to Silan as well; sensitive or out-of-bounds actions still pass through delegation rules.",
+                    )}
+                  </div>
+
+                  {directAssignments.length > 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-56">
+                        <Select
+                          value={effectiveThreadKey}
+                          onValueChange={(nextKey) => {
+                            if (nextKey) setSelectedThreadKey(nextKey);
+                          }}
                         >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={cn("rounded px-1.5 py-0.5 text-2xs", badge.className)}
-                              >
-                                {badge.label}
-                              </span>
-                              <span className="truncate text-sm text-foreground">
-                                {shell?.title ?? assignment.headline ?? assignment.threadId}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                              <span>
-                                {projectNamesById.get(assignment.projectId) ?? assignment.projectId}
-                              </span>
-                              {shell?.branch ? (
-                                <span data-silan-mono="">· {shell.branch}</span>
-                              ) : null}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {group ? (
-                              <Link
-                                to="/groups/$groupId"
-                                params={{ groupId: group.id }}
-                                search={{ environmentId }}
-                                className="text-xs text-muted-foreground hover:text-foreground hover:underline"
-                              >
-                                {gt("Open Group")}
-                              </Link>
-                            ) : null}
-                            <Link
-                              to="/$environmentId/$threadId"
-                              params={buildThreadRouteParams(
-                                scopeThreadRef(environmentId, assignment.threadId),
-                              )}
-                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                            >
-                              {gt("Open thread")}
-                              <ArrowUpRightIcon className="size-3" />
-                            </Link>
-                          </div>
-                        </div>
-                      );
-                    })
+                          <SelectTrigger size="sm" aria-label={gt("Select Bot thread")}>
+                            <SelectValue>
+                              {effectiveThreadKey === NEW_THREAD_SENTINEL
+                                ? gt("+ Start a new task thread")
+                                : (shellsByThreadId.get(effectiveThreadKey as ThreadId)?.title ??
+                                  activeDirectAssignment?.headline ??
+                                  effectiveThreadKey)}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value={NEW_THREAD_SENTINEL}>
+                              {gt("+ Start a new task thread")}
+                            </SelectItem>
+                            {directAssignments.map((assignment) => {
+                              const shell = shellsByThreadId.get(assignment.threadId);
+                              return (
+                                <SelectItem key={assignment.threadId} value={assignment.threadId}>
+                                  {shell?.title ?? assignment.headline ?? assignment.threadId}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {activeDirectAssignment ? (
+                    <BotDirectThreadMessages
+                      environmentId={environmentId}
+                      threadId={activeDirectAssignment.threadId}
+                      bot={bot}
+                      branch={shellsByThreadId.get(activeDirectAssignment.threadId)?.branch ?? null}
+                      cwd={
+                        envProjects.find((p) => p.id === activeDirectAssignment.projectId)
+                          ?.workspaceRoot
+                      }
+                    />
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+                      {gt("Send a message below to spin up an isolated worktree task for {name}.", {
+                        name: bot.name,
+                      })}
+                    </div>
                   )}
-                </section>
-              </div>
-            ) : activeTab === "skills" ? (
-              <BotSkillsAndNotesTab environmentId={environmentId} bot={bot} botsById={botsById} />
-            ) : (
-              <BotAccessAndHoldsTab
-                environmentId={environmentId}
-                bot={bot}
-                providerEntries={providerEntries}
-                onUpdateRunner={handleUpdateRunner}
-                onResumeBot={handleResumeBot}
-                onPauseBot={handlePauseBot}
-              />
-            )}
+                </div>
+              ) : activeTab === "tasks" ? (
+                <div className="flex flex-col gap-6">
+                  <section className="flex flex-col gap-2.5">
+                    <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                      {gt("Running now · {count}", { count: activeAssignments.length })}
+                    </h2>
+                    {activeAssignments.length === 0 ? (
+                      <p className="rounded-xl border border-dashed border-border p-4 text-xs text-muted-foreground">
+                        {gt("Nothing running right now.")}
+                      </p>
+                    ) : (
+                      activeAssignments.map((assignment) => {
+                        const shell = shellsByThreadId.get(assignment.threadId);
+                        const badge = formatGroupMemberRoleBadge(assignment.roleInTask, gt);
+                        const group = assignment.groupId
+                          ? groupsById.get(assignment.groupId)
+                          : undefined;
+                        return (
+                          <div
+                            key={assignment.threadId}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={cn("rounded px-1.5 py-0.5 text-2xs", badge.className)}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span className="truncate text-sm font-medium text-foreground">
+                                  {shell?.title ?? assignment.headline ?? assignment.threadId}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                <span>
+                                  {projectNamesById.get(assignment.projectId) ??
+                                    assignment.projectId}
+                                </span>
+                                {shell?.branch ? (
+                                  <span data-silan-mono="">· {shell.branch}</span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {group ? (
+                                <Link
+                                  to="/groups/$groupId"
+                                  params={{ groupId: group.id }}
+                                  search={{ environmentId }}
+                                  className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                                >
+                                  {gt("Open Group")}
+                                </Link>
+                              ) : null}
+                              <Link
+                                to="/$environmentId/$threadId"
+                                params={buildThreadRouteParams(
+                                  scopeThreadRef(environmentId, assignment.threadId),
+                                )}
+                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                              >
+                                {gt("Open thread")}
+                                <ArrowUpRightIcon className="size-3" />
+                              </Link>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </section>
+
+                  <section className="flex flex-col gap-2.5">
+                    <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                      {gt("Recently finished · {count}", { count: recentAssignments.length })}
+                    </h2>
+                    {recentAssignments.length === 0 ? (
+                      <p className="rounded-xl border border-dashed border-border p-4 text-xs text-muted-foreground">
+                        {gt("No completed tasks yet.")}
+                      </p>
+                    ) : (
+                      recentAssignments.map((assignment) => {
+                        const shell = shellsByThreadId.get(assignment.threadId);
+                        const badge = formatGroupMemberRoleBadge(assignment.roleInTask, gt);
+                        const group = assignment.groupId
+                          ? groupsById.get(assignment.groupId)
+                          : undefined;
+                        return (
+                          <div
+                            key={assignment.threadId}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/75 bg-card/70 p-3.5"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={cn("rounded px-1.5 py-0.5 text-2xs", badge.className)}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span className="truncate text-sm text-foreground">
+                                  {shell?.title ?? assignment.headline ?? assignment.threadId}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                <span>
+                                  {projectNamesById.get(assignment.projectId) ??
+                                    assignment.projectId}
+                                </span>
+                                {shell?.branch ? (
+                                  <span data-silan-mono="">· {shell.branch}</span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {group ? (
+                                <Link
+                                  to="/groups/$groupId"
+                                  params={{ groupId: group.id }}
+                                  search={{ environmentId }}
+                                  className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                                >
+                                  {gt("Open Group")}
+                                </Link>
+                              ) : null}
+                              <Link
+                                to="/$environmentId/$threadId"
+                                params={buildThreadRouteParams(
+                                  scopeThreadRef(environmentId, assignment.threadId),
+                                )}
+                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                              >
+                                {gt("Open thread")}
+                                <ArrowUpRightIcon className="size-3" />
+                              </Link>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </section>
+                </div>
+              ) : activeTab === "skills" ? (
+                <BotSkillsAndNotesTab environmentId={environmentId} bot={bot} botsById={botsById} />
+              ) : (
+                <BotAccessAndHoldsTab
+                  environmentId={environmentId}
+                  bot={bot}
+                  providerEntries={providerEntries}
+                  onUpdateRunner={handleUpdateRunner}
+                  onResumeBot={handleResumeBot}
+                  onPauseBot={handlePauseBot}
+                />
+              )}
+            </div>
           </div>
         </ScrollArea>
 
         {/* Direct 1:1 Composer on Chat Tab */}
         {activeTab === "chat" && bot.lifecycle !== "proposed" ? (
-          <div className="border-t border-border/70 bg-background px-6 py-3.5">
-            <div className="mx-auto flex max-w-[780px] flex-col gap-2">
-              {!activeDirectAssignment && envProjects.length > 0 ? (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>{gt("Target project:")}</span>
-                  <Select
-                    value={effectiveProjectId}
-                    onValueChange={(val) => {
-                      if (val) setSelectedProjectId(val);
-                    }}
-                  >
-                    <SelectTrigger size="sm" className="w-52">
-                      <SelectValue>
-                        {projectNamesById.get(effectiveProjectId as ProjectId) ??
-                          effectiveProjectId}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {envProjects.map((project) => (
-                        <SelectItem key={project.id} value={project.id}>
-                          {project.title}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </div>
-              ) : null}
-
-              <div className="flex items-end gap-2 rounded-xl border border-border bg-card p-2">
-                <textarea
-                  ref={composerRef}
-                  rows={2}
-                  disabled={isPausedOrHeld}
-                  value={composerText}
-                  onChange={(event) => setComposerText(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                      event.preventDefault();
-                      void handleSendDirectMessage();
-                    }
-                  }}
-                  placeholder={
-                    isPausedOrHeld
-                      ? gt("Resume this Bot before assigning new tasks…")
-                      : gt("Tell {name} what to work on…", { name: bot.name })
-                  }
-                  className="min-h-[44px] flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0"
-                />
-                <Button
-                  size="icon-sm"
-                  variant="default"
-                  disabled={sending || isPausedOrHeld || composerText.trim().length === 0}
-                  aria-label={gt("Send to Bot")}
-                  onClick={() => void handleSendDirectMessage()}
-                >
-                  <ArrowUpIcon className="size-4" />
-                </Button>
-              </div>
+          <div className="shrink-0 bg-background px-4 pb-4 sm:pb-6">
+            <div className="mx-auto w-full max-w-180">
+              <SilanComposerBox
+                textareaRef={composerRef}
+                disabled={isPausedOrHeld}
+                value={composerText}
+                onChange={setComposerText}
+                onSubmit={() => {
+                  void handleSendDirectMessage();
+                }}
+                placeholder={
+                  isPausedOrHeld
+                    ? gt("Resume this Bot before assigning new tasks…")
+                    : gt("Tell {name} what to work on…", { name: bot.name })
+                }
+                ariaLabel={gt("Tell {name} what to work on…", { name: bot.name })}
+                submitLabel={gt("Send to Bot")}
+                busy={sending}
+                sendDisabled={sending || isPausedOrHeld || composerText.trim().length === 0}
+                footerStartSlot={
+                  !activeDirectAssignment && envProjects.length > 0 ? (
+                    <SilanProjectPickerChip
+                      projects={envProjects}
+                      selectedProject={envProjects.find((p) => p.id === effectiveProjectId) ?? null}
+                      allowClear={false}
+                      onSelectProject={(projectId) => {
+                        if (projectId) setSelectedProjectId(projectId);
+                      }}
+                    />
+                  ) : undefined
+                }
+              />
             </div>
           </div>
         ) : null}

@@ -18,7 +18,6 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import {
-  ArrowUpIcon,
   ArrowUpRightIcon,
   GitBranchIcon,
   PanelRightIcon,
@@ -32,6 +31,7 @@ import { useStore } from "zustand";
 import { createChatCanvasStore, resolveChatCanvasModel } from "../../components/chat/canvasStore";
 import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import ChatMarkdown from "../../components/ChatMarkdown";
+import { SilanComposerBox } from "../../components/silan/SilanComposerBox";
 import { SilanGroupDetailsCard } from "../../components/silan/SilanGroupDetailsCard";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
@@ -1297,12 +1297,12 @@ export function SilanGroupPage({
             <ScrollArea className="min-h-0 flex-1">
               <div
                 style={{
-                  paddingInlineStart: "calc(1.5rem + var(--chat-lane-inset-start, 0px))",
-                  paddingInlineEnd: "calc(1.5rem + var(--chat-lane-inset-end, 0px))",
+                  paddingInlineStart: "calc(1rem + var(--chat-lane-inset-start, 0px))",
+                  paddingInlineEnd: "calc(1rem + var(--chat-lane-inset-end, 0px))",
                 }}
                 className="py-6"
               >
-                <div className="mx-auto flex max-w-[760px] flex-col gap-4">
+                <div className="mx-auto flex max-w-180 flex-col gap-4">
                   {group.goal ? (
                     <div className="rounded-xl border border-border/70 bg-secondary/25 px-4 py-3">
                       <div className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
@@ -1402,83 +1402,72 @@ export function SilanGroupPage({
               <div
                 ref={setComposerOverlayElement}
                 style={{
-                  paddingInlineStart: "calc(1.5rem + var(--chat-lane-inset-start, 0px))",
-                  paddingInlineEnd: "calc(1.5rem + var(--chat-lane-inset-end, 0px))",
+                  paddingInlineStart: "calc(1rem + var(--chat-lane-inset-start, 0px))",
+                  paddingInlineEnd: "calc(1rem + var(--chat-lane-inset-end, 0px))",
                 }}
-                className="border-t border-border/70 bg-background py-3.5"
+                className="shrink-0 bg-background pb-4 sm:pb-6"
               >
-                <div className="mx-auto flex max-w-[760px] flex-col gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setComposerTarget(TARGET_ALL_SENTINEL)}
-                      className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors",
-                        composerTarget === TARGET_ALL_SENTINEL
-                          ? "border-primary/40 bg-primary/10 text-primary"
-                          : "border-border text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      <span>@{leadName}</span>
-                      <span className="text-3xs opacity-80">({gt("Lead")})</span>
-                    </button>
-                    {group.members.map((member) => {
-                      const memberBot = botsById.get(member.botId);
-                      if (!memberBot) return null;
-                      const active = composerTarget === member.botId;
-                      return (
-                        <button
-                          key={member.botId}
-                          type="button"
-                          onClick={() => {
-                            setComposerTarget(member.botId);
-                            composerRef.current?.focus();
-                          }}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors",
-                            active
-                              ? "border-primary/40 bg-primary/10 text-primary"
-                              : "border-border text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          <SilanBotAvatar seed={memberBot.avatar.seed} size={16} />
-                          <span>@{memberBot.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
+                <div className="mx-auto flex w-full max-w-180 flex-col gap-2">
                   {actionError ? (
                     <p role="alert" className="text-xs text-destructive">
                       {actionError}
                     </p>
                   ) : null}
 
-                  <div className="flex items-end gap-2 rounded-xl border border-border bg-card p-2">
-                    <textarea
-                      ref={composerRef}
-                      rows={2}
-                      value={composerText}
-                      onChange={(event) => setComposerText(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                          event.preventDefault();
-                          void handleSendGroupMessage();
-                        }
-                      }}
-                      placeholder={gt("Message the Group or @mention a Bot to assign a slice…")}
-                      className="min-h-11 flex-1 resize-none bg-transparent px-2 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
-                    />
-                    <Button
-                      size="icon-sm"
-                      variant="default"
-                      disabled={sending || composerText.trim().length === 0}
-                      aria-label={gt("Send Group message")}
-                      onClick={() => void handleSendGroupMessage()}
-                    >
-                      <ArrowUpIcon className="size-4" />
-                    </Button>
-                  </div>
+                  <SilanComposerBox
+                    textareaRef={composerRef}
+                    value={composerText}
+                    onChange={setComposerText}
+                    onSubmit={() => {
+                      void handleSendGroupMessage();
+                    }}
+                    placeholder={gt("Message the Group or @mention a Bot to assign a slice…")}
+                    ariaLabel={gt("Message the Group or @mention a Bot to assign a slice…")}
+                    submitLabel={gt("Send Group message")}
+                    busy={sending}
+                    sendDisabled={sending || composerText.trim().length === 0}
+                    footerStartSlot={
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setComposerTarget(TARGET_ALL_SENTINEL)}
+                          className={cn(
+                            "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                            composerTarget === TARGET_ALL_SENTINEL
+                              ? "bg-silan-accent-surface font-medium text-primary"
+                              : "bg-silan-mist text-muted-foreground hover:bg-silan-row hover:text-foreground",
+                          )}
+                        >
+                          <span>@{leadName}</span>
+                          <span className="text-3xs opacity-80">({gt("Lead")})</span>
+                        </button>
+                        {group.members.map((member) => {
+                          const memberBot = botsById.get(member.botId);
+                          if (!memberBot) return null;
+                          const active = composerTarget === member.botId;
+                          return (
+                            <button
+                              key={member.botId}
+                              type="button"
+                              onClick={() => {
+                                setComposerTarget(member.botId);
+                                composerRef.current?.focus();
+                              }}
+                              className={cn(
+                                "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                                active
+                                  ? "bg-silan-accent-surface font-medium text-primary"
+                                  : "bg-silan-mist text-muted-foreground hover:bg-silan-row hover:text-foreground",
+                              )}
+                            >
+                              <SilanBotAvatar seed={memberBot.avatar.seed} size={14} />
+                              <span>@{memberBot.name}</span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    }
+                  />
                 </div>
               </div>
             ) : null}

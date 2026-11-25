@@ -115,7 +115,7 @@ function makeGroup(): SilanBotGroup {
   };
 }
 
-function DualModeGroupHarness() {
+function DualModeGroupHarness({ includeTopics = false }: { readonly includeTopics?: boolean }) {
   const hostRef = silanGroupPanelRef(ENV_ID, GROUP_ID);
   const [store] = useState(() => createChatCanvasStore());
   const [handle] = useState(() => PopoverCreateHandle());
@@ -137,29 +137,68 @@ function DualModeGroupHarness() {
         detailsCardInlineOpen: inlineOpen,
       }).detailsCardMode,
   );
+  const detailsOpen = mode === "inline" ? inlineOpen : popoverOpen;
+  const [topicsOpen, setTopicsOpen] = useState(false);
+  const [prevDetailsOpen, setPrevDetailsOpen] = useState(detailsOpen);
+  if (prevDetailsOpen !== detailsOpen) {
+    setPrevDetailsOpen(detailsOpen);
+    if (detailsOpen && topicsOpen) {
+      setTopicsOpen(false);
+    }
+  }
+  const groupToggle = (
+    <Toggle
+      pressed={detailsOpen}
+      onClick={() => {
+        if (topicsOpen) setTopicsOpen(false);
+      }}
+      onPressedChange={
+        mode === "popover"
+          ? undefined
+          : () => {
+              setTopicsOpen(false);
+              useRightPanelStore.getState().toggleThreadPanel(hostRef, "inline");
+            }
+      }
+      aria-label="This Group"
+    >
+      This Group
+    </Toggle>
+  );
   return (
     <div className="flex h-[820px] w-full flex-col overflow-hidden">
-      <div className="flex h-11 shrink-0 items-center justify-end border-b px-4" ref={anchorRef}>
-        {mode === "popover" ? (
-          <PopoverTrigger
-            handle={handle}
-            render={
-              <Toggle pressed={popoverOpen} aria-label="This Group">
-                This Group
-              </Toggle>
-            }
+      <div
+        className="flex h-11 shrink-0 items-center justify-end gap-1 border-b px-4"
+        ref={anchorRef}
+      >
+        {mode === "popover" ? <PopoverTrigger handle={handle} render={groupToggle} /> : groupToggle}
+        {includeTopics ? (
+          <SilanTopicsPopover
+            open={topicsOpen}
+            onOpenChange={(nextOpen) => {
+              setTopicsOpen(nextOpen);
+              if (nextOpen) {
+                const s = useRightPanelStore.getState();
+                s.setThreadPanelOpen(hostRef, "inline", false);
+                s.setThreadPanelOpen(hostRef, "popover", false);
+              }
+            }}
+            environmentId={ENV_ID}
+            activeConversationId={null}
+            conversations={[]}
+            pinnedIds={[]}
+            onTogglePin={() => {}}
+            projectOverrides={new Map()}
+            inferredProjectTitle={null}
+            projectsById={new Map()}
+            hasMore={false}
+            loading={false}
+            error={false}
+            onRetry={() => {}}
+            onSelectTopic={() => {}}
+            onNewTopic={() => {}}
           />
-        ) : (
-          <Toggle
-            pressed={inlineOpen}
-            onPressedChange={() =>
-              useRightPanelStore.getState().toggleThreadPanel(hostRef, "inline")
-            }
-            aria-label="This Group"
-          >
-            This Group
-          </Toggle>
-        )}
+        ) : null}
       </div>
       <ChatCanvas store={store} threadRef={hostRef} preview={null} composerOverlayElement={null}>
         <div className="flex-1 p-6">Group stream</div>
@@ -181,7 +220,9 @@ function DualModeGroupHarness() {
 describe("Silan S9 floating details, topics popover, and right-panel tabs", () => {
   it("floats ThreadDetailsCard inline on wide canvas and switches to Popover on narrow viewport", async () => {
     await setup();
-    await using _screen = await render(<DualModeGroupHarness />, { router: "/groups/grp-1" });
+    await using _screen = await render(<DualModeGroupHarness includeTopics />, {
+      router: "/groups/grp-1",
+    });
 
     await vi.waitFor(() => {
       expect(document.querySelector("[data-thread-details-panel='inline']")).not.toBeNull();
@@ -198,6 +239,27 @@ describe("Silan S9 floating details, topics popover, and right-panel tabs", () =
     await userEvent.click(groupTrigger);
     await vi.waitFor(() => {
       expect(document.querySelector("[data-thread-details-panel='popover']")).not.toBeNull();
+    });
+
+    // Opening Topics closes the popover details card; opening Details closes Topics.
+    await userEvent.click(page.getByTestId("silan-topics-trigger"));
+    await expect.element(page.getByTestId("silan-topics-popover")).toBeVisible();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-thread-details-panel='popover']")).toBeNull();
+    });
+
+    await page.viewport(1400, 900);
+    await userEvent.click(groupTrigger);
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-thread-details-panel='inline']")).not.toBeNull();
+    });
+    await expect.element(page.getByTestId("silan-topics-popover")).not.toBeInTheDocument();
+
+    // Opening Topics on wide canvas also dismisses the inline details card so they never stack.
+    await userEvent.click(page.getByTestId("silan-topics-trigger"));
+    await expect.element(page.getByTestId("silan-topics-popover")).toBeVisible();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-thread-details-panel='inline']")).toBeNull();
     });
   });
 

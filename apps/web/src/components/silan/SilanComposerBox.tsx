@@ -1,0 +1,162 @@
+import { extractSilanProjectMonogram } from "@t3tools/client-runtime/state/silan";
+import type { ProjectId } from "@t3tools/contracts";
+import { useGT } from "gt-react";
+import { ArrowUpIcon } from "lucide-react";
+import { useRef, type ReactNode, type Ref } from "react";
+
+import { cn } from "../../lib/utils";
+import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+
+export const SILAN_COMPOSER_FRAME_CLASS =
+  "w-full rounded-xl border border-input bg-background ps-4 pe-3 pt-3 pb-2 text-base leading-7 transition-colors focus-within:border-ring";
+
+export const SILAN_COMPOSER_TEXTAREA_CLASS =
+  "block field-sizing-content max-h-64 min-h-7 w-full resize-none bg-transparent text-base leading-7 text-foreground placeholder:text-muted-foreground outline-none wrap-anywhere disabled:cursor-not-allowed disabled:opacity-60";
+
+export function SilanProjectPickerChip({
+  projects,
+  selectedProject,
+  allowClear = true,
+  onSelectProject,
+}: {
+  readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
+  readonly selectedProject: { readonly id: ProjectId; readonly title: string } | null;
+  readonly allowClear?: boolean | undefined;
+  readonly onSelectProject: (projectId: ProjectId | null) => void;
+}) {
+  const gt = useGT();
+  if (projects.length === 0) return null;
+
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <button
+            type="button"
+            aria-label={
+              selectedProject ? `${gt("Project")}: ${selectedProject.title}` : gt("Choose project")
+            }
+            className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md bg-silan-mist px-2 text-xs text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        }
+      >
+        {selectedProject ? (
+          <>
+            <span
+              aria-hidden="true"
+              data-silan-wordmark=""
+              className="inline-grid size-3.5 place-items-center rounded-xs bg-background text-3xs font-medium text-foreground ring-1 ring-border ring-inset"
+            >
+              {extractSilanProjectMonogram(selectedProject.title)}
+            </span>
+            <span className="max-w-32 truncate">{selectedProject.title}</span>
+          </>
+        ) : (
+          <span>{gt("Choose project")}</span>
+        )}
+      </MenuTrigger>
+      <MenuPopup align="start" side="top">
+        {projects.map((project) => (
+          <MenuItem key={project.id} onClick={() => onSelectProject(project.id)}>
+            {project.title}
+          </MenuItem>
+        ))}
+        {allowClear && selectedProject ? (
+          <>
+            <MenuSeparator />
+            <MenuItem onClick={() => onSelectProject(null)}>{gt("Clear project")}</MenuItem>
+          </>
+        ) : null}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+export function SilanComposerBox({
+  textareaRef,
+  value,
+  onChange,
+  onSubmit,
+  placeholder,
+  ariaLabel,
+  submitLabel,
+  disabled = false,
+  sendDisabled = false,
+  busy = false,
+  headerSlot,
+  footerStartSlot,
+  className,
+}: {
+  readonly textareaRef?: Ref<HTMLTextAreaElement> | undefined;
+  readonly value: string;
+  readonly onChange: (nextValue: string) => void;
+  readonly onSubmit: () => void;
+  readonly placeholder: string;
+  readonly ariaLabel?: string | undefined;
+  readonly submitLabel: string;
+  readonly disabled?: boolean | undefined;
+  readonly sendDisabled?: boolean | undefined;
+  readonly busy?: boolean | undefined;
+  readonly headerSlot?: ReactNode | undefined;
+  readonly footerStartSlot?: ReactNode | undefined;
+  readonly className?: string | undefined;
+}) {
+  const formRef = useRef<HTMLFormElement>(null);
+
+  return (
+    <form
+      ref={formRef}
+      data-silan-composer=""
+      className={cn(SILAN_COMPOSER_FRAME_CLASS, className)}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!disabled && !sendDisabled) {
+          onSubmit();
+        }
+      }}
+    >
+      {headerSlot ? (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">{headerSlot}</div>
+      ) : null}
+      <textarea
+        ref={textareaRef}
+        data-silan-composer-input=""
+        aria-label={ariaLabel ?? placeholder}
+        placeholder={placeholder}
+        value={value}
+        disabled={disabled}
+        maxLength={32000}
+        rows={1}
+        className={SILAN_COMPOSER_TEXTAREA_CLASS}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (
+            event.key === "Enter" &&
+            !event.shiftKey &&
+            !event.nativeEvent.isComposing &&
+            event.keyCode !== 229
+          ) {
+            event.preventDefault();
+            formRef.current?.requestSubmit();
+          }
+        }}
+      />
+      <div className="mt-2 -ms-1 flex flex-wrap items-center gap-1.5">
+        {footerStartSlot}
+        <span className="flex-1" />
+        <Button
+          size="icon-sm"
+          variant={disabled || sendDisabled ? "secondary" : "default"}
+          type="submit"
+          aria-label={submitLabel}
+          title={submitLabel}
+          aria-busy={busy}
+          disabled={disabled || sendDisabled}
+        >
+          <ArrowUpIcon />
+        </Button>
+      </div>
+    </form>
+  );
+}
