@@ -245,8 +245,8 @@ describe("SilanSidebarHeader", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Needs you" }));
     await vi.waitFor(() => {
-      expect(screen.router?.state.location.pathname).toBe("/silan");
-      expect(mockState.activePanel).toBe("matters");
+      expect(screen.router?.state.location.pathname).toBe("/inbox");
+      expect(mockState.activePanel).toBeNull();
     });
 
     await userEvent.click(screen.getByRole("button", { name: "New topic" }));

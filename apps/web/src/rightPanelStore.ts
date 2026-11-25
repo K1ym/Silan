@@ -53,6 +53,7 @@ export interface SilanNoteSurfaceTarget {
 
 const SILAN_TOPIC_PANEL_PREFIX = "silan-topic:";
 const SILAN_GROUP_PANEL_PREFIX = "silan-group:";
+const SILAN_INBOX_PANEL_PREFIX = "silan-inbox:";
 
 export function silanTopicPanelRef(
   environmentId: EnvironmentId,
@@ -68,11 +69,16 @@ export function silanGroupPanelRef(environmentId: EnvironmentId, groupId: string
   return scopeThreadRef(environmentId, ThreadId.make(`${SILAN_GROUP_PANEL_PREFIX}${groupId}`));
 }
 
+export function silanInboxPanelRef(environmentId: EnvironmentId): ScopedThreadRef {
+  return scopeThreadRef(environmentId, ThreadId.make(`${SILAN_INBOX_PANEL_PREFIX}main`));
+}
+
 export function parseSilanPanelRef(
   ref: ScopedThreadRef,
 ):
   | { readonly kind: "topic"; readonly conversationId: string | null }
   | { readonly kind: "group"; readonly groupId: string }
+  | { readonly kind: "inbox" }
   | null {
   if (ref.threadId.startsWith(SILAN_TOPIC_PANEL_PREFIX)) {
     const raw = ref.threadId.slice(SILAN_TOPIC_PANEL_PREFIX.length);
@@ -81,6 +87,9 @@ export function parseSilanPanelRef(
   if (ref.threadId.startsWith(SILAN_GROUP_PANEL_PREFIX)) {
     const groupId = ref.threadId.slice(SILAN_GROUP_PANEL_PREFIX.length);
     return groupId.length > 0 ? { kind: "group", groupId } : null;
+  }
+  if (ref.threadId.startsWith(SILAN_INBOX_PANEL_PREFIX)) {
+    return { kind: "inbox" };
   }
   return null;
 }

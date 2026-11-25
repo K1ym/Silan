@@ -3273,7 +3273,16 @@ export function SilanComposer({
           setSilanActivePanel("memory");
           return;
         case "needs-you":
-          setSilanActivePanel("matters");
+          rememberSilanRouteSelection({
+            explicitEnvironmentId,
+            resolvedEnvironmentId: environmentId,
+            conversationId: conversationId ?? undefined,
+          });
+          void router.navigate({
+            to: "/inbox",
+            search:
+              explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
+          });
           return;
         case "notes":
           onOpenNotes();

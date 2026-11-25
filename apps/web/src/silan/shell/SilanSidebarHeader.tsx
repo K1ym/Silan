@@ -13,23 +13,20 @@ import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
 import { BookIcon, InboxIcon, SquarePenIcon } from "lucide-react";
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 
 import { Button } from "../../components/ui/button";
 import { useSidebar } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isElectron } from "../../env";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
 import { silan } from "../../state/silan";
 import { SilanMachineMenu } from "./SilanMachineMenu";
 import {
   rememberSilanRouteSelection,
   setSilanActivePanel,
-  silanActivePanelAtom,
-  toggleSilanActivePanel,
   useSilanShellEnvironmentState,
-  type SilanPanel,
 } from "./silanShellState";
 
 const noCapability = Atom.make(false);
@@ -112,7 +109,6 @@ export function SilanSidebarHeader({
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const { environments } = useEnvironments();
-  const activePanel = useAtomValue(silanActivePanelAtom);
   const {
     now,
     pathname,
@@ -129,6 +125,10 @@ export function SilanSidebarHeader({
   const canViewMatters = useAtomValue(
     environmentId === null ? noCapability : silan.mattersCapability(environmentId),
   );
+  const canViewWork = useAtomValue(
+    environmentId === null ? noCapability : (silan.workCapability?.(environmentId) ?? noCapability),
+  );
+  const canViewInbox = canViewWork || canViewMatters;
   const canViewMemory = useAtomValue(
     environmentId === null ? noCapability : silan.memoryCapability(environmentId),
   );
@@ -269,19 +269,29 @@ export function SilanSidebarHeader({
     if (isMobile) setOpenMobile(false);
   };
 
-  const openHeaderPanel = (panel: Extract<SilanPanel, "matters">) => {
+  const openInboxPage = () => {
     closeMobile();
-    if (onSilanRoute) {
-      toggleSilanActivePanel(panel);
+    setSilanActivePanel(null);
+    if (pathname === "/inbox") {
+      void navigate({
+        to: "/silan",
+        search: {
+          ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
+          ...(activeConversationId === undefined ? {} : { conversationId: activeConversationId }),
+        },
+      });
       return;
     }
-    setSilanActivePanel(panel);
+    if (onSilanRoute || pathname === "/notes") {
+      rememberSilanRouteSelection({
+        explicitEnvironmentId,
+        resolvedEnvironmentId: environmentId,
+        conversationId: activeConversationId,
+      });
+    }
     void navigate({
-      to: "/silan",
-      search: {
-        ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
-        ...(activeConversationId === undefined ? {} : { conversationId: activeConversationId }),
-      },
+      to: "/inbox",
+      search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
     });
   };
 
@@ -333,7 +343,14 @@ export function SilanSidebarHeader({
       resolvedEnvironmentId: nextEnvironmentId,
       conversationId: undefined,
     });
-    const destination = pathname === "/notes" ? "/notes" : pathname === "/her" ? "/her" : "/silan";
+    const destination =
+      pathname === "/inbox"
+        ? "/inbox"
+        : pathname === "/notes"
+          ? "/notes"
+          : pathname === "/her"
+            ? "/her"
+            : "/silan";
     void navigate({
       to: destination,
       search: { environmentId: nextEnvironmentId },
@@ -344,6 +361,23 @@ export function SilanSidebarHeader({
   const remembersLabel = gt("Remembers", { $context: "silan sidebar header button" });
   const newTopicLabel = gt("New topic");
   const panelReady = environmentId !== null && selection.status === "ready";
+
+  // Mod+Shift+I toggles the "Needs you" (/inbox) page (copy.md §7).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches a window keydown listener for the Mod+Shift+I Needs-you page shortcut while mounted.
+  useEffect(() => {
+    if (!panelReady || !canViewInbox) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const mod = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+      const otherMod = isMacPlatform(navigator.platform) ? event.ctrlKey : event.metaKey;
+      if (!mod || otherMod || event.altKey || !event.shiftKey) return;
+      if (event.key.toLowerCase() !== "i") return;
+      event.preventDefault();
+      openInboxPage();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   return (
     <header
@@ -414,11 +448,11 @@ export function SilanSidebarHeader({
         <HeaderIconTooltip label={needsYouLabel}>
           <Button
             size="icon-sm"
-            variant="ghost-muted"
+            variant={pathname === "/inbox" ? "secondary" : "ghost-muted"}
             aria-label={needsYouLabel}
-            aria-expanded={onSilanRoute && activePanel === "matters"}
-            disabled={!panelReady || !canViewMatters}
-            onClick={() => openHeaderPanel("matters")}
+            aria-current={pathname === "/inbox" ? "page" : undefined}
+            disabled={!panelReady || !canViewInbox}
+            onClick={openInboxPage}
           >
             <InboxIcon strokeWidth={1.5} />
           </Button>

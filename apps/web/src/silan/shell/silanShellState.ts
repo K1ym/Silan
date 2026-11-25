@@ -172,6 +172,7 @@ export function useSilanShellEnvironmentState() {
     isSilanEntryPath(location.pathname) ||
     location.pathname === "/notes" ||
     location.pathname === "/her" ||
+    location.pathname === "/inbox" ||
     isSilanCompanionPath(location.pathname);
   const urlSearch = onSilanSurface
     ? validateSilanSearch(location.search as Record<string, unknown>)
