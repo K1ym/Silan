@@ -14,6 +14,9 @@ const GENERATE: Record<string, readonly [string, ...string[]]> = {
   "apps/desktop": [process.execPath, "scripts/i18n-generate.mjs"],
 };
 const APPS = Object.keys(GENERATE);
+// Silan 1 ships English (source) and Simplified Chinese only; keep the remaining catalogs
+// non-blocking until additional locales are enabled.
+const REQUIRED_LOCALES: ReadonlySet<string> = new Set(["en", "zh"]);
 
 // JSX entries (`<T>`) are arrays and objects, so values compare by their JSON text.
 type Catalog = Record<string, unknown>;
@@ -23,6 +26,7 @@ const missingFrom = (from: Catalog, catalog: Catalog) =>
 
 const root = NodePath.resolve(import.meta.dirname, "..");
 const problems: string[] = [];
+const optionalDrift: string[] = [];
 
 for (const [app, [command, ...args]] of Object.entries(GENERATE)) {
   const appDir = NodePath.join(root, app);
@@ -65,21 +69,34 @@ for (const [app, [command, ...args]] of Object.entries(GENERATE)) {
 
   for (const locale of config.locales) {
     const catalog: Catalog = readJson(NodePath.join(catalogDir, `${locale}.json`));
-    for (const key of missingFrom(source, catalog)) {
-      problems.push(`${app}: ${locale}.json is missing ${key} ${JSON.stringify(source[key])}`);
-    }
-    for (const key of missingFrom(catalog, source)) {
-      problems.push(`${app}: ${locale}.json has ${key}, which en.json lacks`);
+    const missing = missingFrom(source, catalog);
+    const extra = missingFrom(catalog, source);
+    if (REQUIRED_LOCALES.has(locale)) {
+      for (const key of missing) {
+        problems.push(`${app}: ${locale}.json is missing ${key} ${JSON.stringify(source[key])}`);
+      }
+      for (const key of extra) {
+        problems.push(`${app}: ${locale}.json has ${key}, which en.json lacks`);
+      }
+    } else if (missing.length > 0 || extra.length > 0) {
+      optionalDrift.push(`${app}/${locale} (-${missing.length}/+${extra.length})`);
     }
   }
+}
+
+const requiredList = [...REQUIRED_LOCALES].join(", ");
+if (optionalDrift.length > 0) {
+  console.log(
+    `i18n optional locales (not gated; required: ${requiredList}): ${optionalDrift.join(", ")}.`,
+  );
 }
 
 if (problems.length > 0) {
   console.error(problems.join("\n"));
   console.error(
-    "\nRun `vp run i18n:generate` in the app, then translate any new keys in every locale catalog.",
+    `\nRun \`vp run i18n:generate\` in the app, then translate any new keys in required locales (${requiredList}).`,
   );
   process.exitCode = 1;
 } else {
-  console.log(`i18n catalogs match the source in ${APPS.join(", ")}.`);
+  console.log(`i18n catalogs (${requiredList}) match the source in ${APPS.join(", ")}.`);
 }
