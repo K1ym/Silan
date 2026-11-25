@@ -140,8 +140,7 @@ export function SilanSidebarHeader() {
 
   const selectedEnvironment = environments.find((env) => env.environmentId === environmentId);
   const selectedEnvironmentKnown = selectedEnvironment !== undefined;
-  const showEnvironmentSwitcher =
-    environments.length > 1 || (!selectedEnvironmentKnown && environments.length > 0);
+  const showEnvironmentSwitcher = environments.length > 0;
   const machineLabel = selectedEnvironment?.label ?? gt("This machine");
 
   const attentionByEnvironment = new Map<EnvironmentId, number>();
@@ -344,7 +343,6 @@ export function SilanSidebarHeader() {
           data-silan-wordmark=""
           className="text-3xl leading-8 font-normal tracking-tight text-foreground"
         >
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
           {"Silan"}
         </span>
         {showEnvironmentSwitcher ? (
@@ -428,7 +426,7 @@ export function SilanSidebarHeader() {
                     void navigate({ to: "/settings/connections" });
                   }}
                 >
-                  {gt("Manage machines…", { $context: "silan machine switcher" })}
+                  {gt("Connect other devices…", { $context: "silan machine switcher" })}
                 </MenuItem>
               </MenuPopup>
             </Menu>

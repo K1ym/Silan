@@ -1,4 +1,5 @@
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
@@ -29,7 +30,9 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 
+import { dismissAutoConnectEnvironment } from "~/cloud/autoConnectEnvironments.logic";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   applyWslEnableSelection,
   connectDeviceName,
@@ -723,6 +726,13 @@ function ConnectionsSettingsContent({
     setSavedBackendError(null);
     const result = await removeEnvironment(environmentId);
     setRemovingSavedEnvironmentId(null);
+    if (result._tag === "Success" && environment.relayManaged) {
+      const accountId = appAtomRegistry.get(managedRelaySessionAtom)?.accountId;
+      if (accountId) {
+        dismissAutoConnectEnvironment(accountId, environmentId);
+      }
+      return;
+    }
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       const message =

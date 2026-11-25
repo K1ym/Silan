@@ -10,18 +10,17 @@ export class RelayClientInstallConfirmationConflictError extends Schema.TaggedEr
   {
     requestedVersion: Schema.String,
     activeVersion: Schema.String,
-    activeDialogStatus: Schema.Literals(["confirming", "installing", "closing"]),
+    activeDialogStatus: Schema.Literals(["installing", "closing"]),
     activeInstallStage: Schema.optional(RelayClientInstallProgressStageSchema),
   },
 ) {
   override get message(): string {
-    return `Cannot confirm relay client installation ${this.requestedVersion}; installation ${this.activeVersion} has dialog status ${this.activeDialogStatus}.`;
+    return `Cannot start relay client installation ${this.requestedVersion}; installation ${this.activeVersion} has dialog status ${this.activeDialogStatus}.`;
   }
 }
 
 export type RelayClientInstallDialogState =
   | { readonly status: "idle" }
-  | { readonly status: "confirming"; readonly version: string }
   | {
       readonly status: "installing";
       readonly version: string;
@@ -29,18 +28,15 @@ export type RelayClientInstallDialogState =
     }
   | {
       readonly status: "closing";
-      readonly view:
-        | { readonly status: "confirming"; readonly version: string }
-        | {
-            readonly status: "installing";
-            readonly version: string;
-            readonly stage: RelayClientInstallProgressStage;
-          };
+      readonly view: {
+        readonly status: "installing";
+        readonly version: string;
+        readonly stage: RelayClientInstallProgressStage;
+      };
     };
 
 const idleState: RelayClientInstallDialogState = { status: "idle" };
 let state: RelayClientInstallDialogState = idleState;
-let resolveConfirmation: ((confirmed: boolean) => void) | null = null;
 const listeners = new Set<() => void>();
 
 function publish(next: RelayClientInstallDialogState) {
@@ -61,40 +57,18 @@ export function subscribeRelayClientInstallDialog(listener: () => void): () => v
   };
 }
 
-export function requestRelayClientInstallConfirmation(version: string): Promise<boolean> {
+export function beginRelayClientInstall(version: string): void {
   if (state.status !== "idle") {
     const activeInstall = state.status === "closing" ? state.view : state;
-    return Promise.reject(
-      new RelayClientInstallConfirmationConflictError({
-        requestedVersion: version,
-        activeVersion: activeInstall.version,
-        activeDialogStatus: state.status,
-        ...(activeInstall.status === "installing"
-          ? { activeInstallStage: activeInstall.stage }
-          : {}),
-      }),
-    );
+    throw new RelayClientInstallConfirmationConflictError({
+      requestedVersion: version,
+      activeVersion: activeInstall.version,
+      activeDialogStatus: state.status,
+      activeInstallStage: activeInstall.stage,
+    });
   }
 
-  publish({ status: "confirming", version });
-  return new Promise<boolean>((resolve) => {
-    resolveConfirmation = resolve;
-  });
-}
-
-export function respondToRelayClientInstallConfirmation(confirmed: boolean): void {
-  if (state.status !== "confirming" || !resolveConfirmation) {
-    return;
-  }
-
-  const resolve = resolveConfirmation;
-  resolveConfirmation = null;
-  publish(
-    confirmed
-      ? { status: "installing", version: state.version, stage: "checking" }
-      : { status: "closing", view: state },
-  );
-  resolve(confirmed);
+  publish({ status: "installing", version, stage: "checking" });
 }
 
 export function reportRelayClientInstallProgress(event: RelayClientInstallProgressEvent): void {
@@ -105,9 +79,7 @@ export function reportRelayClientInstallProgress(event: RelayClientInstallProgre
 }
 
 export function finishRelayClientInstall(): void {
-  resolveConfirmation?.(false);
-  resolveConfirmation = null;
-  if (state.status === "confirming" || state.status === "installing") {
+  if (state.status === "installing") {
     publish({ status: "closing", view: state });
   }
 }
@@ -119,8 +91,6 @@ export function completeRelayClientInstallDialogClose(): void {
 }
 
 export function resetRelayClientInstallDialogForTests(): void {
-  resolveConfirmation?.(false);
-  resolveConfirmation = null;
   publish(idleState);
   listeners.clear();
 }

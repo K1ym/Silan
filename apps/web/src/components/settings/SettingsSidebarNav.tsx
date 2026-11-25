@@ -394,7 +394,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       data-silan-settings-nav=""
       role="navigation"
       className={cn(
-        "flex w-62 shrink-0 flex-col bg-silan-mist text-sidebar-foreground max-md:w-14",
+        "flex min-h-0 w-62 shrink-0 flex-col overflow-hidden bg-silan-mist text-sidebar-foreground max-md:w-14",
         compactSearchOpen &&
           "max-md:absolute max-md:inset-y-0 max-md:start-0 max-md:z-10 max-md:w-full",
       )}
@@ -545,7 +545,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </div>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="empty:hidden max-md:hidden">
+      <SidebarFooter className="shrink-0 empty:hidden max-md:hidden">
         <Suspense fallback={null}>
           <T3ConnectSidebarSignIn />
         </Suspense>

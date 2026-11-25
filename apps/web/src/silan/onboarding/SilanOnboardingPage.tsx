@@ -236,6 +236,7 @@ export function SilanOnboardingPage({
       {connectMachineOpen ? (
         <AddEnvironmentDialog
           open
+          showTrigger={false}
           routeTarget={null}
           error={connectMachineError}
           savedEnvironments={environments}

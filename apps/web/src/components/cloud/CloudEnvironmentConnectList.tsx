@@ -11,7 +11,7 @@ import {
   RelayConnectionTarget,
   orchestrationProtocolCompatibilityError,
 } from "@t3tools/client-runtime/connection";
-import { relayOfflineReasonMessage } from "@t3tools/client-runtime/relay";
+import { managedRelaySessionAtom, relayOfflineReasonMessage } from "@t3tools/client-runtime/relay";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -30,9 +30,11 @@ import * as Option from "effect/Option";
 import { T, useGT, useMessages } from "gt-react";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 
+import { clearDismissedAutoConnectEnvironment } from "~/cloud/autoConnectEnvironments.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { cn } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { relayEnvironmentDiscovery } from "~/state/relay";
 import { useRelayEnvironmentDiscovery } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -167,6 +169,10 @@ export function CloudEnvironmentConnectRows({
       return next;
     });
     if (result._tag === "Success") {
+      const accountId = appAtomRegistry.get(managedRelaySessionAtom)?.accountId;
+      if (accountId) {
+        clearDismissedAutoConnectEnvironment(accountId, environment.environmentId);
+      }
       toastManager.add({
         type: "success",
         title: savedWithoutRelay.has(environment.environmentId)

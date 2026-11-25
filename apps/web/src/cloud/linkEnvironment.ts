@@ -29,9 +29,9 @@ import { executeConnectedEnvironmentHttpRequest } from "@t3tools/client-runtime/
 import { m } from "../i18n/messages";
 import { resolveCloudPublicConfig } from "./publicConfig";
 import {
+  beginRelayClientInstall,
   finishRelayClientInstall,
   reportRelayClientInstallProgress,
-  requestRelayClientInstallConfirmation,
 } from "./relayClientInstallDialog";
 
 function relayUrl(): string | null {
@@ -77,15 +77,10 @@ const ensureRelayClientAvailable = Effect.fn("linkEnvironment.ensureRelayClientA
       });
     }
 
-    const confirmed = yield* Effect.tryPromise({
-      try: () => requestRelayClientInstallConfirmation(status.version),
-      catch: relayClientRpcError(m(msg("Could not confirm relay client installation."))),
+    yield* Effect.try({
+      try: () => beginRelayClientInstall(status.version),
+      catch: relayClientRpcError(m(msg("Could not start relay client installation."))),
     });
-    if (!confirmed) {
-      return yield* new CloudEnvironmentLinkError({
-        message: m(msg("Relay client installation was cancelled.")),
-      });
-    }
 
     const installed = yield* registry
       .runStream(

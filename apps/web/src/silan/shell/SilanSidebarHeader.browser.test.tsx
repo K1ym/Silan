@@ -257,7 +257,7 @@ describe("SilanSidebarHeader", () => {
 
     await userEvent.click(machineTrigger);
     await expect.element(page.getByRole("menuitem", { name: /VPS/ })).toBeVisible();
-    await userEvent.click(page.getByRole("menuitem", { name: "Manage machines…" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Connect other devices…" }));
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/settings/connections");
     });

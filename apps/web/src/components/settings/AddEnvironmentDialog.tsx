@@ -1,7 +1,14 @@
+import { useAuth } from "@clerk/react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { pipe } from "effect/Function";
-import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
+import {
+  ChevronsLeftRightEllipsisIcon,
+  LogInIcon,
+  PlusIcon,
+  RotateCwIcon,
+  TerminalIcon,
+} from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -45,6 +52,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { AnimatedHeight } from "../AnimatedHeight";
+import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { environmentCatalog } from "~/connection/catalog";
 import {
   connectPairing as connectPairingAtom,
@@ -52,7 +60,14 @@ import {
 } from "~/connection/onboarding";
 import { useEnvironmentQuery } from "~/state/query";
 import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desktopSshHosts";
-import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
+import {
+  type EnvironmentPresentation,
+  usePrimaryEnvironmentId,
+  useRelayEnvironmentDiscovery,
+} from "~/state/environments";
+import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
+import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
+import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
@@ -81,6 +96,7 @@ export function AddEnvironmentDialog({
   routeTarget,
   error,
   savedEnvironments,
+  showTrigger = true,
   onOpenChange,
   onErrorChange,
 }: {
@@ -88,6 +104,7 @@ export function AddEnvironmentDialog({
   readonly routeTarget: EnvironmentPresentation | null;
   readonly error: string | null;
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
+  readonly showTrigger?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onErrorChange: (error: string | null) => void;
 }) {
@@ -662,25 +679,27 @@ export function AddEnvironmentDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <DialogTrigger
-              render={
-                <Button size="xs" variant="ghost-muted" aria-label={gt("Add environment")}>
-                  <PlusIcon className="size-3" />
-                  <span>
-                    <T>Add environment</T>
-                  </span>
-                </Button>
-              }
-            />
-          }
-        />
-        <TooltipPopup side="top">
-          <T>Add environment</T>
-        </TooltipPopup>
-      </Tooltip>
+      {showTrigger ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <DialogTrigger
+                render={
+                  <Button size="xs" variant="ghost-muted" aria-label={gt("Add environment")}>
+                    <PlusIcon className="size-3" />
+                    <span>
+                      <T>Add environment</T>
+                    </span>
+                  </Button>
+                }
+              />
+            }
+          />
+          <TooltipPopup side="top">
+            <T>Add environment</T>
+          </TooltipPopup>
+        </Tooltip>
+      ) : null}
       <DialogPopup className="max-h-[80dvh] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
@@ -698,6 +717,9 @@ export function AddEnvironmentDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
+            {routeTarget === null && hasCloudPublicConfig() ? (
+              <AddEnvironmentCloudSignInSection savedEnvironments={savedEnvironments} />
+            ) : null}
             <div
               className={cn(
                 "grid gap-3",
@@ -728,5 +750,62 @@ export function AddEnvironmentDialog({
         </DialogPanel>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+function AddEnvironmentCloudSignInSection({
+  savedEnvironments,
+}: {
+  readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
+}) {
+  const gt = useGT();
+  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const loadFailed = useClerkLoadFailed();
+  const { openAuthPrompt } = useT3ConnectAuthPrompt();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+
+  return (
+    <div className="space-y-3 rounded-lg border border-border/70 bg-muted/25 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-foreground">
+            <T>Sign in to automatically connect your other computers</T>
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            <T>
+              Sign in to Silan Connect and compatible computers on your account will join
+              automatically.
+            </T>
+          </p>
+        </div>
+        {loadFailed ? (
+          <Button size="sm" variant="outline" onClick={retryClerkLoad}>
+            <RotateCwIcon className="size-3.5" />
+            <T>Retry sign-in</T>
+          </Button>
+        ) : !isSignedIn ? (
+          <Button size="sm" disabled={!isLoaded} onClick={openAuthPrompt}>
+            <LogInIcon className="size-3.5" />
+            <T>Sign in</T>
+          </Button>
+        ) : null}
+      </div>
+      {isSignedIn ? (
+        <div className="overflow-hidden rounded-md border border-border/70 bg-background">
+          <CloudEnvironmentConnectRows
+            primaryEnvironmentId={primaryEnvironmentId}
+            savedEnvironments={savedEnvironments}
+            showSavedEnvironments
+            empty={
+              <p className="px-3 py-3 text-xs text-muted-foreground">
+                {gt(
+                  "Signed in. Compatible computers linked to your account will appear and connect automatically.",
+                )}
+              </p>
+            }
+          />
+        </div>
+      ) : null}
+    </div>
   );
 }
