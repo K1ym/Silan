@@ -25,6 +25,8 @@
 | 要我的                                                 | Needs you                                                               | 头部第一个按钮和对应的页面                                         |
 | 她记得                                                 | What she remembers                                                      | 她的页面；图标按钮提示文字用 `Remembers`                           |
 | 关于你 / 你说过的 / 她看出来的                         | About you / You said / She noticed                                      | 跨话题记忆与会过期的推断                                           |
+| 全局 / 按空间筛选 / 换空间…                            | Global / Filter by space / Move to space…                               | 「她记得」记忆与理解的归属范围（全局或指定空间）                   |
+| 纠正 / 保存纠正 / 暂停 / 已暂停 · 暂不生效 / 恢复使用  | Correct / Save correction / Pause / Paused · inactive / Resume          | 「她记得」条目原地纠正与可逆暂停（含对话来源浮卡里的「暂停这条」） |
 | 等你看 / 别再猜这类 / 不让她猜的                       | For you to check / Stop guessing this / Off limits                      | 敏感候选推断与类别阻断                                             |
 | 她写给你的样子                                         | How she writes for you                                                  | 回复、文档、周报、代码说明的默认写法                               |
 | 你让她记下的                                           | Kept for you                                                            | 纪念与见证                                                         |
@@ -62,11 +64,11 @@
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | 封面动作与语言     | 中文 / EN · 开始 · 连到你的其他电脑 · 不登录也能在这台电脑直接用                                                            | 中文 / EN · Get started · Connect your other computers · Works locally without signing in                                         |
 | 书脊汇总标题       | 她的模型 · 其他电脑（可选）· 语言 · 密钥和对话只留在你这台电脑上，不登录也能完整使用，进去后随时能在设置里改。 · ← 返回封面 | Her model · Other computers (optional) · Language · Keys and chats stay on this computer. Change anytime in Settings. · ← Back    |
-| 配置页主标题       | 准备她的模型 · 挑一家常用接口拉取模型并设好默认；如果暂时没密钥，也可以先进去随便逛逛。                                     | Set up her model · Pick a provider to fetch models and choose a default — or jump in and configure later.                         |
+| 配置页主标题       | 准备她的模型 · 挑一家常用接口拉取模型并设好默认；如果暂时没密钥，也可以先逛逛，稍后再配。                                   | Set up her model · Pick a provider to fetch models and choose a default — or browse first and configure later.                    |
 | 模型拉取与默认     | 拉取模型列表 · 测试连通 · 已连通 · {t}s · 在 {n} 个模型里筛选… · 全部导入 · 默认模型 / 设为默认 · + 手填模型名              | Fetch models · Test connection · Connected · {t}s · Filter {n} models… · Import all · Default / Set as default · + Enter manually |
 | 可选跨设备与工具   | 连到你的其他电脑（可选）· 登录或配对… / 写代码和跑任务的工具（可选）· 展开 6 个工具                                         | Connect your other computers (optional) · Sign in or pair… / Coding & task tools (optional) · Show 6 tools                        |
-| 未配模型不卡死双路 | 先随便聊聊 · 去配置模型 · 进入对话                                                                                          | Explore first · Configure model · Start chatting                                                                                  |
-| 未配模型承接条     | 还没有配她的模型，可以先看看界面、建空间或写笔记；开始对话前配好就行。· 未配模型 · 去配置                                   | No model set up yet — feel free to explore, start a space, or take notes first. · No model · Set up                               |
+| 未配模型不卡死双路 | 先逛逛（或稍后再配） · 去配置模型 · 进入对话                                                                                | Browse first (or Configure later) · Set up model · Enter chat                                                                     |
+| 未配模型承接条     | 还没配置模型，她暂时没法回复（你可以先输入保存想法、建空间或写笔记）。· 去配置                                              | No model set up yet — she can't reply until one is added (you can still draft ideas, start spaces, or write notes). · Set up      |
 | 首屏侧栏空提示     | 还没有空间。聊到需要持续推进的事，我可以随时替你开一个。 · 还没有别的 Bot，需要时让我拟一个就行。                           | No spaces yet. Whenever something ongoing comes up, I can start one for you. · No other bots yet.                                 |
 | 首屏三条起手式     | 帮我理一件正在做的事 · 记下我的习惯 · 拟一个帮手 Bot                                                                        | Sort out something I'm working on · Remember my habits · Draft a helper bot                                                       |
 
@@ -168,6 +170,16 @@
 | 报错 · 连接建立  | 安全连接未能建立 · 这台电脑暂时无法被其他设备远程访问，可能是防火墙或网络限制导致；本机使用一切正常。 · 排查说明 · 重新连接                                                                     | Couldn't establish secure connection · Other devices can't reach this computer right now (likely blocked by a firewall or network). Local use is unaffected. · Troubleshooting · Reconnect                                             |
 | 报错 · 设备离线  | 设备已离线 · 连不上「{name}」，上次在线在 {time}。请确认那台电脑已开机并打开 Silan。 · 切回本机 · 现在重连                                                                                      | Device offline · Can't reach "{name}". Last seen {time}. Make sure it's awake with Silan open. · Back to this computer · Reconnect now                                                                                                 |
 
+### 3.8 命令面板（`⌘K`，`ui-palette.html`）
+
+| 位置             | 中文                                                                                | English                                                                                                   |
+| ---------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 顶栏搜索占位     | 搜空间、话题、笔记、Bot、设置项，或直接执行动作…                                    | Search spaces, topics, notes, bots, settings, or run an action…                                           |
+| 范围筛选胶囊     | 全部 · 空间 · 话题 · 笔记 · Bot · 设置                                              | All · Spaces · Topics · Notes · Bots · Settings                                                           |
+| 空间高频动作     | 开个空间… · 把当前话题移入空间… · 移入「{space}」 · + 用「{query}」开个新空间并移入 | Start a space… · Move current topic to a space… · Move to "{space}" · + Start "{query}" and move topic in |
+| 移入空间二级顶栏 | ← 移入空间 · 把《{topic}》移入哪个空间？                                            | ← Move to space · Which space should "{topic}" move into?                                                 |
+| 右栏打开提示     | ↵ 打开 · ⌘↵ 在右栏打开 · Esc 关闭                                                   | ↵ Open · ⌘↵ Open in side panel · Esc Close                                                                |
+
 ---
 
 ## 4. 全站空状态文案（对齐 `assets/silan/empty/manifest.json`）
@@ -242,17 +254,17 @@
 
 已经对照 `packages/shared/src/keybindings.ts` 查过冲突。T3 已占用：`⌘N`（新线程）、`⌘⇧M`（模型选择）、`⌘⇧E`（思考深度）、`⌘⌥B`（右栏）、`⌘⏎`（输入框另一种发送）。
 
-| 键                                  | 中文说明                                         | English                            | 备注                                                           |
-| ----------------------------------- | ------------------------------------------------ | ---------------------------------- | -------------------------------------------------------------- |
-| ⌘K                                  | 命令面板（含话题、事、长期的事、她记得的、笔记） | Command palette                    | 扩展原有面板                                                   |
-| ⌘⏎（在命令面板里）                  | 在右栏打开，不离开当前对话                       | Open in side panel                 | 只在命令面板打开时生效                                         |
-| ⌘N（在她的页面里）                  | 新话题                                           | New topic                          | 用 `when` 区分：在她的页面里是新话题，在工作台里仍是 T3 新线程 |
-| ⌘⌥E                                 | 回到她（沿用 `silan.open`）                      | Go to Silan                        | 沿用                                                           |
-| ⌘⇧I                                 | 要我的                                           | Needs you                          | 空闲，无冲突                                                   |
-| ⌘⌥M                                 | 她记得                                           | What she remembers                 | 空闲；`⌘⇧M` 已被模型选择占用                                   |
-| ⌘.                                  | 停下她这一轮                                     | Stop current reply                 | 空闲                                                           |
-| Enter / Esc（焦点在等你确认卡上时） | 允许 / 不要                                      | Allow / Deny                       | 不用 `⌘⏎`，避免和输入框发送冲突                                |
-| ⌘B / ⌘⌥B                            | 收起侧栏 / 开关右栏                              | Toggle sidebar / Toggle side panel | 原有                                                           |
+| 键                                  | 中文说明                                              | English                            | 备注                                                           |
+| ----------------------------------- | ----------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------- |
+| ⌘K                                  | 命令面板（搜空间、话题、笔记、Bot、设置项与空间动作） | Command palette                    | 扩展原有面板                                                   |
+| ⌘⏎（在命令面板里）                  | 在右栏打开，不离开当前对话                            | Open in side panel                 | 只在命令面板打开时生效                                         |
+| ⌘N（在她的页面里）                  | 新话题                                                | New topic                          | 用 `when` 区分：在她的页面里是新话题，在工作台里仍是 T3 新线程 |
+| ⌘⌥E                                 | 回到她（沿用 `silan.open`）                           | Go to Silan                        | 沿用                                                           |
+| ⌘⇧I                                 | 要我的                                                | Needs you                          | 空闲，无冲突                                                   |
+| ⌘⌥M                                 | 她记得                                                | What she remembers                 | 空闲；`⌘⇧M` 已被模型选择占用                                   |
+| ⌘.                                  | 停下她这一轮                                          | Stop current reply                 | 空闲                                                           |
+| Enter / Esc（焦点在等你确认卡上时） | 允许 / 不要                                           | Allow / Deny                       | 不用 `⌘⏎`，避免和输入框发送冲突                                |
+| ⌘B / ⌘⌥B                            | 收起侧栏 / 开关右栏                                   | Toggle sidebar / Toggle side panel | 原有                                                           |
 
 ---
 
