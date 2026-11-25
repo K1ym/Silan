@@ -4,7 +4,6 @@ import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-reac
 import { makeSilanPendingMessage } from "@t3tools/client-runtime/operations/silan";
 import {
   extractSilanProjectMonogram,
-  SILAN_FLOWER_PATH,
   silanSteeringStatus,
   hasSilanErrorTag,
   isSilanAccessDenied,
@@ -119,7 +118,6 @@ import { MemoryPanel } from "./MemoryPanel";
 import {
   describeSilanRunFailure,
   detectSilanComposerTrigger,
-  extractSilanPreSpeechHint,
   formatShortSilanMonthDay,
   readSilanTextAttachment,
   shortenSilanMemoryLabel,
@@ -131,10 +129,11 @@ import {
 import { SilanEntityChip, type SilanCitationEntity } from "./SilanEntityChip";
 import { SILAN_PINNED_TOPICS_STORAGE_KEY, togglePinnedTopicId } from "./SilanRightPanel.logic";
 import { SilanRightPanelHost } from "./SilanRightPanelHost";
-import { SilanRunActivity } from "./SilanRunActivity";
 import { SilanTopicDetailsCard, type TopicBotSummary } from "./SilanTopicDetailsCard";
 import { SilanTopicsPopover } from "./SilanTopicsPopover";
+import { SilanTurnTrace } from "./SilanTurnTrace";
 import { UnderstandingPanel } from "./UnderstandingPanel";
+import { useSilanStreamBuffer } from "./useSilanStreamBuffer";
 import {
   classifySilanWork,
   partitionConversationWorks,
@@ -1560,16 +1559,22 @@ export function SilanTimeline({
                   {conversationId ? (
                     <SilanResponse
                       environmentId={environmentId}
+                      explicitEnvironmentId={explicitEnvironmentId}
                       conversationId={conversationId}
+                      hostRef={hostRef}
+                      conversations={conversations}
                       message={message}
                       notes={notes}
                       memories={memories}
                       understandings={understandings}
                       bots={bots}
+                      anchoredWorks={anchoredWorks}
                       conversationTitles={conversationTitles}
                       activeNoteReference={noteReference}
                       canPauseMemory={canMutateMemory}
                       canPauseUnderstanding={canMutateUnderstanding}
+                      onOpenNotes={onOpenNotes}
+                      onOpenWorkInPanel={onOpenWorkInPanel}
                       onOpenEntity={handleOpenEntity}
                       onSkipEntityThisTime={(entity) => void handleSkipEntityThisTime(entity)}
                       isLatest={isLatest}
@@ -1924,16 +1929,22 @@ function resolveTurnCitations(input: {
 
 function SilanResponse({
   environmentId,
+  explicitEnvironmentId,
   conversationId,
+  hostRef,
+  conversations,
   message,
   notes,
   memories,
   understandings,
   bots,
+  anchoredWorks,
   conversationTitles,
   activeNoteReference,
   canPauseMemory,
   canPauseUnderstanding,
+  onOpenNotes,
+  onOpenWorkInPanel,
   onOpenEntity,
   onSkipEntityThisTime,
   isLatest,
@@ -1946,7 +1957,10 @@ function SilanResponse({
   canFork,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId;
+  readonly hostRef: ReturnType<typeof silanTopicPanelRef>;
+  readonly conversations: ReadonlyArray<Conversation>;
   readonly canFork: boolean;
   readonly message: SilanConversationMessage;
   readonly notes: ReadonlyArray<SilanNotePage>;
@@ -1959,10 +1973,13 @@ function SilanResponse({
     readonly avatar: { readonly seed: string };
     readonly defaultRunner: { readonly instanceId: string };
   }>;
+  readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
   readonly activeNoteReference: SilanObjectRef | null;
   readonly canPauseMemory: boolean;
   readonly canPauseUnderstanding: boolean;
+  readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
+  readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
   readonly onSkipEntityThisTime: (entity: SilanCitationEntity) => void;
   readonly isLatest: boolean;
@@ -1977,21 +1994,24 @@ function SilanResponse({
   readonly followEnd: (countAsUpdate?: boolean) => void;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const run = useAtomValue(silan.runSummary(environmentId)(conversationId)(message.id));
   const text = useAtomValue(
     run ? silan.runText(environmentId)(conversationId)(run.id) : emptyRunText,
   );
-  const prevTextRef = useRef<string | null>(null);
+  const runActive = run?.status === "running";
+  const { displayedText, isDraining } = useSilanStreamBuffer(text, runActive);
+  const prevDisplayedRef = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a streamed reply while at bottom and only counts live streaming tokens as behind updates
   useLayoutEffect(() => {
-    const prev = prevTextRef.current;
-    prevTextRef.current = text;
-    if (prev === null || prev === text) {
+    const prev = prevDisplayedRef.current;
+    prevDisplayedRef.current = displayedText;
+    if (prev === null || prev === displayedText) {
       followEnd(false);
       return;
     }
-    followEnd(busy && isLatest);
-  }, [busy, followEnd, isLatest, text]);
+    followEnd((busy || isDraining) && isLatest);
+  }, [busy, displayedText, followEnd, isDraining, isLatest]);
   const steering = silanSteeringStatus(message, run);
   if (steering === "pending") {
     return (
@@ -2002,7 +2022,6 @@ function SilanResponse({
   }
   if (steering === "consumed") return null;
   if (!run) return null;
-  const preSpeech = (run.status === "queued" || run.status === "running") && text === "";
   const failure = describeSilanRunFailure(run, {
     isLatest,
     busy,
@@ -2035,7 +2054,44 @@ function SilanResponse({
           {run.materialNames.join(", ")}
         </p>
       ) : null}
-      {preSpeech ? <SilanThinkingFlower activity={run.activity} /> : null}
+      <SilanTurnTrace
+        hostRef={hostRef}
+        run={run}
+        hasVisibleText={displayedText.length > 0}
+        bufferDraining={isDraining}
+        hideBudgetOutcome={run.status === "failed" && run.failure === "budgetExceeded"}
+        conversationId={conversationId}
+        conversations={conversations}
+        messageCreatedAt={message.createdAt}
+        nextMessageCreatedAt={nextMessageCreatedAt}
+        combinedText={`${message.content}\n${text}`}
+        notes={notes}
+        memories={memories}
+        understandings={understandings}
+        bots={bots}
+        anchoredWorks={anchoredWorks}
+        conversationTitles={conversationTitles}
+        canPauseMemory={canPauseMemory}
+        canPauseUnderstanding={canPauseUnderstanding}
+        onOpenNotes={onOpenNotes}
+        onOpenWorkInPanel={(work) => onOpenWorkInPanel(work)}
+        onOpenEntity={onOpenEntity}
+        onSkipEntityThisTime={onSkipEntityThisTime}
+        onSelectTopic={(targetConversationId) => {
+          rememberSilanRouteSelection({
+            explicitEnvironmentId,
+            resolvedEnvironmentId: environmentId,
+            conversationId: targetConversationId,
+          });
+          void navigate({
+            to: "/silan",
+            search: {
+              environmentId: explicitEnvironmentId ?? environmentId,
+              conversationId: targetConversationId,
+            },
+          });
+        }}
+      />
       {citations.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <span>{gt("Used", { $context: "silan reply citations label" })}</span>
@@ -2049,10 +2105,10 @@ function SilanResponse({
           ))}
         </div>
       ) : null}
-      {text ? (
+      {displayedText ? (
         <SilanResponseText
-          text={text}
-          streaming={run.status === "running"}
+          text={displayedText}
+          streaming={runActive || isDraining}
           fork={
             canFork && message.lifecycle === "active" ? (
               <ForkMessage environmentId={environmentId} message={message} includeReply />
@@ -2075,61 +2131,11 @@ function SilanResponse({
           }}
         />
       ) : null}
-      {run.activity ? (
-        <SilanRunActivity
-          activity={run.activity}
-          hideBudgetOutcome={run.status === "failed" && run.failure === "budgetExceeded"}
-        />
-      ) : null}
     </article>
   );
 }
 
 const emptyRunText = Atom.make("");
-
-function SilanThinkingFlower({ activity }: { readonly activity?: SilanRunSummary["activity"] }) {
-  const gt = useGT();
-  const hint = extractSilanPreSpeechHint(activity);
-  const hintText = hint
-    ? hint.kind === "inspect"
-      ? gt("Reading {name}", { name: hint.label })
-      : hint.label
-    : null;
-  return (
-    <div
-      className="inline-flex items-center gap-2 text-sm leading-6 text-muted-foreground"
-      role="status"
-    >
-      <svg
-        aria-hidden="true"
-        data-silan-flower=""
-        viewBox="-1.08 -1.08 2.16 2.16"
-        className="size-4.5 shrink-0 overflow-visible"
-      >
-        <path
-          data-plate="ochre"
-          d={SILAN_FLOWER_PATH}
-          fill="none"
-          stroke="var(--color-silan-ochre)"
-          strokeWidth="1.1"
-          vectorEffect="non-scaling-stroke"
-        />
-        <path
-          data-plate="primary"
-          d={SILAN_FLOWER_PATH}
-          fill="none"
-          stroke="var(--primary)"
-          strokeWidth="1.3"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-      <span className="font-medium text-foreground">
-        <T>Thinking</T>
-      </span>
-      {hintText ? <span className="truncate">· {hintText}</span> : null}
-    </div>
-  );
-}
 
 function SilanRunFailureNotice({
   failure,

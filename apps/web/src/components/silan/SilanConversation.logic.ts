@@ -2,10 +2,8 @@ import {
   isSilanRunRetryable,
   SILAN_MATERIAL_MAX_BYTES,
   SilanMaterialInput,
-  type SilanRunActivity,
   type SilanRunBudget,
   type SilanRunFailure,
-  type SilanRunRecovery,
   type SilanRunSummary,
 } from "@t3tools/contracts/silan/protocol";
 import { EnvironmentId } from "@t3tools/contracts";
@@ -59,31 +57,6 @@ export async function readSilanTextAttachment(file: File): Promise<SilanMaterial
   } catch {
     return null;
   }
-}
-
-export function projectSilanActivity(
-  activity: readonly SilanRunActivity[],
-  options?: { readonly hideBudgetOutcome?: boolean },
-) {
-  const outcomes: Array<Exclude<SilanRunActivity, { kind: "inspection" | "recovery" }>> = [];
-  const details: Array<Extract<SilanRunActivity, { kind: "inspection" | "tool" }>> = [];
-  const inspected = new Set<string>();
-  let recovered: SilanRunRecovery | undefined;
-  for (const entry of activity) {
-    if (entry.kind === "inspection") {
-      details.push(entry);
-      if (entry.range && entry.range.end > entry.range.start) inspected.add(entry.name);
-    } else if (entry.kind === "recovery") {
-      recovered = entry.recovered;
-    } else if (entry.kind === "tool" && entry.error === undefined) {
-      details.push(entry);
-    } else if (entry.kind === "budget" && options?.hideBudgetOutcome) {
-      continue;
-    } else {
-      outcomes.push(entry);
-    }
-  }
-  return { outcomes, inspected: [...inspected], details, ...(recovered ? { recovered } : {}) };
 }
 
 /** While she replies the send key stops her, until there is something to send instead. */
@@ -230,27 +203,6 @@ export function detectSilanComposerTrigger(
     };
   }
 
-  return null;
-}
-
-export function extractSilanPreSpeechHint(
-  activity: readonly SilanRunActivity[] | undefined,
-): { readonly kind: "inspect" | "step" | "tool" | "note" | "bot"; readonly label: string } | null {
-  if (!activity || activity.length === 0) return null;
-  for (let index = activity.length - 1; index >= 0; index -= 1) {
-    const entry = activity[index]!;
-    if (entry.kind === "plan") {
-      const activeStep =
-        entry.steps.find((step) => step.status === "in_progress") ?? entry.steps.at(-1);
-      if (activeStep) return { kind: "step", label: activeStep.step };
-    } else if (entry.kind === "inspection") {
-      return { kind: "inspect", label: entry.name };
-    } else if (entry.kind === "bot") {
-      return { kind: "bot", label: entry.name };
-    } else if (entry.kind === "tool" && !entry.error) {
-      return { kind: "tool", label: entry.tool };
-    }
-  }
   return null;
 }
 
