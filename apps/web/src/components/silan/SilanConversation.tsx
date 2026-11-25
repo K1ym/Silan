@@ -1,7 +1,17 @@
 import type { SilanObjectRef } from "@t3tools/contracts/silan/domain";
-import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type ChatAttachment,
+  type EnvironmentId,
+  type ProjectId,
+} from "@t3tools/contracts";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { makeSilanPendingMessage } from "@t3tools/client-runtime/operations/silan";
+import {
+  makeSilanPendingMessage,
+  resolveSilanClientTimeZone,
+} from "@t3tools/client-runtime/operations/silan";
+import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
+import { deletePendingAttachmentUpload } from "@t3tools/client-runtime/state/attachments";
 import {
   silanSteeringStatus,
   hasSilanErrorTag,
@@ -11,7 +21,7 @@ import {
   type SilanCompanionAvatarInput,
   type SilanLiveReasoning,
 } from "@t3tools/client-runtime/state/silan";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation as Conversation,
@@ -24,11 +34,7 @@ import type {
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
-import {
-  isSilanRunRetryable,
-  SILAN_MATERIAL_MAX_COUNT,
-  type SilanRunSummary,
-} from "@t3tools/contracts/silan/protocol";
+import { isSilanRunRetryable, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -54,6 +60,7 @@ import {
 } from "lucide-react";
 import {
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -93,8 +100,11 @@ import {
 } from "../../silan/shell/silanThreadReturn";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { useProjects } from "../../state/entities";
+import { attachmentEnvironment } from "../../state/attachments";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { readPreparedConnection } from "../../state/session";
 import { silan, silanDrafts } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
@@ -118,18 +128,40 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
+import { SILAN_COMPOSER_TEXTAREA_CLASS } from "./SilanComposerBox";
 import {
-  SILAN_COMPOSER_FRAME_CLASS,
-  SILAN_COMPOSER_TEXTAREA_CLASS,
-  SilanProjectPickerChip,
-} from "./SilanComposerBox";
+  SilanAttachmentTray,
+  SilanComposerModelEffortPills,
+  SilanMessageAttachments,
+  SilanNonVisionGuardBar,
+  type SilanComposerPopoverKind,
+} from "./SilanComposerPillControls";
+import {
+  INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+  SILAN_IMAGE_MAX_COUNT,
+  SILAN_IMAGE_MAX_TOTAL_BYTES,
+  applyComposerEffortSelection,
+  applyComposerModelSelection,
+  buildSilanComposerModelChoices,
+  buildSilanRunRequestOverrides,
+  classifySilanAttachmentFile,
+  extractFileExtensionBadge,
+  findFallbackVisionModel,
+  formatSilanComposerModelLabel,
+  hasBlockingComposerAttachments,
+  isKnownNonVisionSilanModel,
+  isSilanComposerExpanded,
+  resetOnceComposerOverrides,
+  resolveEffectiveComposerSelection,
+  type SilanComposerAttachmentItem,
+  type SilanComposerOverrideState,
+} from "./silanComposerPill.logic";
 import {
   describeSilanRunFailure,
   detectSilanComposerTrigger,
   filterSilanTraceCoveredCitations,
   formatShortSilanMonthDay,
   groupSilanTurnCitations,
-  readSilanTextAttachment,
   shortenSilanMemoryLabel,
   silanComposerAction,
   type SilanCitationActionKind,
@@ -587,8 +619,8 @@ export function SilanConversation({
                 }
               }}
             >
-              <SelectTrigger size="sm" variant="ghost" aria-label={gt("Environment")}>
-                <SelectValue placeholder={gt("Choose environment")} />
+              <SelectTrigger size="sm" variant="ghost" aria-label={gt("Computer")}>
+                <SelectValue placeholder={gt("Switch computer")} />
               </SelectTrigger>
               <SelectPopup>
                 {environments.map((environment) => (
@@ -1140,9 +1172,6 @@ function SilanEnvironmentView({
                 noteReference={noteReference}
                 notes={notes}
                 memories={memories}
-                projects={projects}
-                selectedProject={selectedProject}
-                onSelectProject={onSelectProject}
                 onOpenNotes={onOpenNotes}
                 onNewTopic={() => void select(environmentId)}
                 canSave={canSaveMessage}
@@ -1501,6 +1530,7 @@ export function SilanTimeline({
   ) {
     if (!conversation || !canSave || !canAppend || recoveringRunId !== null) return;
     setRecoveringRunId(runId);
+    const timeZone = resolveSilanClientTimeZone();
     const result = await appendUserMessage({
       environmentId,
       input:
@@ -1517,7 +1547,10 @@ export function SilanTimeline({
               expectedRevision: conversation.revision,
               content:
                 action === "resend" ? originalContent : gt("Continue from where you stopped."),
-              clientMetadata: { surface: isElectron ? "desktop" : "web" },
+              clientMetadata: {
+                surface: isElectron ? "desktop" : "web",
+                ...(timeZone === undefined ? {} : { timeZone }),
+              },
               runRequest: { materials: [] },
             },
     });
@@ -1631,11 +1664,21 @@ export function SilanTimeline({
                         <ForkMessage environmentId={environmentId} message={message} />
                       </span>
                     ) : null}
-                    <div
-                      dir="auto"
-                      className="max-w-3/4 rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
-                    >
-                      {message.content}
+                    <div className="flex max-w-3/4 flex-col items-end gap-1.5">
+                      {message.attachments && message.attachments.length > 0 ? (
+                        <SilanMessageAttachments
+                          environmentId={environmentId}
+                          attachments={message.attachments}
+                        />
+                      ) : null}
+                      {message.content.trim().length > 0 ? (
+                        <div
+                          dir="auto"
+                          className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                        >
+                          {message.content}
+                        </div>
+                      ) : null}
                     </div>
                   </article>
                   {conversationId ? (
@@ -2105,6 +2148,8 @@ function SilanResponse({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const savedDefaultModel = serverConfig?.settings.silanModel?.model.trim() ?? "";
   const run = useAtomValue(silan.runSummary(environmentId)(conversationId)(message.id));
   const text = useAtomValue(
     run ? silan.runText(environmentId)(conversationId)(run.id) : emptyRunText,
@@ -2256,6 +2301,11 @@ function SilanResponse({
         <SilanResponseText
           text={displayedText}
           streaming={runActive || isDraining}
+          modelBadge={
+            run.model && savedDefaultModel && run.model !== savedDefaultModel
+              ? formatSilanComposerModelLabel(run.model)
+              : undefined
+          }
           fork={
             canFork && message.lifecycle === "active" ? (
               <ForkMessage environmentId={environmentId} message={message} includeReply />
@@ -2411,7 +2461,15 @@ function SilanRunFailureNotice({
         linkActions.length > 0 ? (
           <>
             {linkActions.map((action) => (
-              <InlineButton key={action} tone="muted" render={<Link to="/settings/providers" />}>
+              <InlineButton
+                key={action}
+                tone="muted"
+                render={
+                  <Link
+                    to={action === "changeModel" ? "/settings/silan-model" : "/settings/providers"}
+                  />
+                }
+              >
                 <span>{actionLabels[action]}</span>
                 <ArrowUpRightIcon aria-hidden="true" className="size-3" />
               </InlineButton>
@@ -2444,10 +2502,12 @@ function SilanRunFailureNotice({
 function SilanResponseText({
   text,
   streaming,
+  modelBadge,
   fork,
 }: {
   readonly text: string;
   readonly streaming: boolean;
+  readonly modelBadge?: string | undefined;
   readonly fork?: ReactNode;
 }) {
   return (
@@ -2461,9 +2521,18 @@ function SilanResponseText({
         headingLevelOffset={3}
         className="text-base leading-7"
       />
-      {fork ? (
-        <div className="opacity-0 group-hover/silan-reply:opacity-100 group-focus-within/silan-reply:opacity-100">
-          {fork}
+      {modelBadge || fork ? (
+        <div className="mt-1 flex items-center gap-2">
+          {modelBadge ? (
+            <span data-silan-mono="" className="text-2xs text-muted-foreground/80">
+              {modelBadge}
+            </span>
+          ) : null}
+          {fork ? (
+            <div className="opacity-0 group-hover/silan-reply:opacity-100 group-focus-within/silan-reply:opacity-100">
+              {fork}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -2559,6 +2628,8 @@ interface ComposerSelectedMention {
   readonly noteId?: SilanWorkObjectId;
 }
 
+const composerOverridesByScope = new Map<string, SilanComposerOverrideState>();
+
 function SilanComposer({
   environmentId,
   explicitEnvironmentId,
@@ -2568,9 +2639,6 @@ function SilanComposer({
   noteReference,
   notes,
   memories,
-  projects,
-  selectedProject,
-  onSelectProject,
   onOpenNotes,
   onNewTopic,
   canSave,
@@ -2587,9 +2655,6 @@ function SilanComposer({
   readonly noteReference: SilanObjectRef | null;
   readonly notes: ReadonlyArray<SilanNotePage>;
   readonly memories: ReadonlyArray<SilanMemory>;
-  readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
-  readonly selectedProject: { readonly id: ProjectId; readonly title: string } | null;
-  readonly onSelectProject: (projectId: ProjectId | null) => void;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId) => void;
   readonly onNewTopic: () => void;
   readonly canSave: boolean;
@@ -2603,6 +2668,55 @@ function SilanComposer({
   const registry = useContext(RegistryContext);
   const draftAtom = silanDrafts.atom(environmentId, conversationId);
   const draft = useAtomValue(draftAtom);
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const savedModel = serverConfig?.settings.silanModel ?? null;
+  const modelChoices = buildSilanComposerModelChoices(savedModel);
+  const overrideScopeKey = `${environmentId}:${conversationId ?? "__draft__"}`;
+  const [overrideStateByKey, setOverrideStateByKey] = useState<{
+    readonly key: string;
+    readonly state: SilanComposerOverrideState;
+  }>(() => ({
+    key: overrideScopeKey,
+    state: composerOverridesByScope.get(overrideScopeKey) ?? INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+  }));
+  const activeOverrideState =
+    overrideStateByKey.key === overrideScopeKey
+      ? overrideStateByKey.state
+      : (composerOverridesByScope.get(overrideScopeKey) ?? INITIAL_SILAN_COMPOSER_OVERRIDE_STATE);
+  const updateOverrideState = (
+    updater: (prev: SilanComposerOverrideState) => SilanComposerOverrideState,
+  ) => {
+    const next = updater(activeOverrideState);
+    composerOverridesByScope.set(overrideScopeKey, next);
+    setOverrideStateByKey({ key: overrideScopeKey, state: next });
+  };
+  const resolvedSelection = resolveEffectiveComposerSelection({
+    state: activeOverrideState,
+    savedModel,
+    choices: modelChoices,
+  });
+  const fallbackVisionModel = findFallbackVisionModel(
+    modelChoices,
+    resolvedSelection.activeModelId,
+  );
+  const [openPopover, setOpenPopover] = useState<SilanComposerPopoverKind>(null);
+  const [localAttachments, setLocalAttachments] = useState<
+    ReadonlyArray<SilanComposerAttachmentItem>
+  >([]);
+  const [dragActive, setDragActive] = useState(false);
+  const blobUrlsRef = useRef<Set<string>>(new Set());
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const localAttachmentsRef = useRef<ReadonlyArray<SilanComposerAttachmentItem>>([]);
+  const updateLocalAttachments = (
+    updater: (
+      prev: ReadonlyArray<SilanComposerAttachmentItem>,
+    ) => ReadonlyArray<SilanComposerAttachmentItem>,
+  ) => {
+    const next = updater(localAttachmentsRef.current);
+    localAttachmentsRef.current = next;
+    setLocalAttachments(next);
+  };
+
   const canCreate = useAtomValue(silan.createConversation.permissionAtom(environmentId));
   const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
   const canStop = useAtomValue(silan.stopRun.permissionAtom(environmentId));
@@ -2631,6 +2745,39 @@ function SilanComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const isSaving = useRef(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts in-flight uploads and revokes browser object URLs on unmount
+  useEffect(() => {
+    const urls = blobUrlsRef.current;
+    const controllers = uploadControllersRef.current;
+    return () => {
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds global Cmd/Ctrl+Shift+M/E shortcuts while composer is mounted
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return;
+      if (event.code === "KeyM" && modelChoices.length > 0) {
+        event.preventDefault();
+        setOpenPopover((prev) => (prev === "model" ? null : "model"));
+      } else if (event.code === "KeyE" && resolvedSelection.supportedEfforts.length > 0) {
+        event.preventDefault();
+        setOpenPopover((prev) => (prev === "effort" ? null : "effort"));
+      }
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [modelChoices.length, resolvedSelection.supportedEfforts.length]);
+
   const pendingMessage =
     draft.pending?._tag === "Create"
       ? draft.pending.input.initialMessage
@@ -2649,7 +2796,8 @@ function SilanComposer({
   const triggerKey = rawTrigger
     ? `${rawTrigger.mode}:${rawTrigger.replaceStart}:${rawTrigger.query}`
     : null;
-  const activeTrigger = rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
+  const activeTrigger =
+    openPopover === null && rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
 
   const replaceTriggerToken = (replacement: string) => {
     if (!activeTrigger) return;
@@ -2836,18 +2984,367 @@ function SilanComposer({
     );
   }
 
-  async function attach(file: File) {
+  function postAttachmentBytes(input: {
+    readonly url: string;
+    readonly file: File;
+    readonly mimeType: string;
+    readonly signal: AbortSignal;
+    readonly onProgress: (percent: number) => void;
+  }): Promise<void> {
+    const xhr = new XMLHttpRequest();
+    return new Promise<void>((resolve, reject) => {
+      xhr.open("POST", input.url, true);
+      xhr.setRequestHeader("Content-Type", input.mimeType);
+      xhr.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          input.onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
+        }
+      });
+      xhr.addEventListener("load", () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+        } else {
+          reject(new Error(`Upload failed (${xhr.status})`));
+        }
+      });
+      xhr.addEventListener("error", () => reject(new Error("Upload failed")));
+      xhr.addEventListener("abort", () => reject(new Error("Upload cancelled")));
+      input.signal.addEventListener("abort", () => xhr.abort(), { once: true });
+      xhr.send(input.file);
+    });
+  }
+
+  async function attach(file: File, retryId?: string) {
     setError(null);
     const location = router.state.location;
-    const material = await readSilanTextAttachment(file);
-    if (!material) {
-      setError(gt("Choose a UTF-8 text file up to 32 KB."));
+    const classified = classifySilanAttachmentFile(file);
+    const id = retryId ?? randomUUID();
+    const existingItem = retryId
+      ? localAttachmentsRef.current.find((item) => item.id === retryId)
+      : undefined;
+
+    if (classified.oversize) {
+      const oversizeItem: SilanComposerAttachmentItem = {
+        id,
+        kind: classified.kind,
+        name: file.name,
+        mimeType: classified.mimeType,
+        sizeBytes: file.size,
+        extension: classified.extension,
+        status: "oversize",
+        maxBytes: classified.maxBytes,
+      };
+      updateLocalAttachments((prev) =>
+        retryId
+          ? prev.map((item) => (item.id === retryId ? oversizeItem : item))
+          : [...prev, oversizeItem],
+      );
       return;
     }
-    silanDrafts.editMaterials(registry, environmentId, conversationId, (materials) =>
-      materials.length < SILAN_MATERIAL_MAX_COUNT ? [...materials, material] : materials,
+
+    if (classified.kind === "image" && !classified.supportedImageMime) {
+      const unsupportedItem: SilanComposerAttachmentItem = {
+        id,
+        kind: "image",
+        name: file.name || "image",
+        mimeType: classified.mimeType,
+        sizeBytes: file.size,
+        extension: classified.extension,
+        status: "failed",
+        errorReason: "unsupportedImageType",
+      };
+      updateLocalAttachments((prev) =>
+        retryId
+          ? prev.map((item) => (item.id === retryId ? unsupportedItem : item))
+          : [...prev, unsupportedItem],
+      );
+      return;
+    }
+
+    if (classified.kind === "image") {
+      const activeImages = localAttachmentsRef.current.filter(
+        (item) =>
+          item.id !== id &&
+          item.kind === "image" &&
+          (item.status === "ready" || item.status === "uploading"),
+      );
+      if (activeImages.length >= SILAN_IMAGE_MAX_COUNT) {
+        const countItem: SilanComposerAttachmentItem = {
+          id,
+          kind: "image",
+          name: file.name || "image.png",
+          mimeType: classified.mimeType,
+          sizeBytes: file.size,
+          extension: classified.extension,
+          status: "failed",
+          errorReason: "imageCountLimit",
+        };
+        updateLocalAttachments((prev) =>
+          retryId
+            ? prev.map((item) => (item.id === retryId ? countItem : item))
+            : [...prev, countItem],
+        );
+        return;
+      }
+      const totalImageBytes =
+        activeImages.reduce((sum, item) => sum + item.sizeBytes, 0) + file.size;
+      if (totalImageBytes > SILAN_IMAGE_MAX_TOTAL_BYTES) {
+        const totalItem: SilanComposerAttachmentItem = {
+          id,
+          kind: "image",
+          name: file.name || "image.png",
+          mimeType: classified.mimeType,
+          sizeBytes: file.size,
+          extension: classified.extension,
+          status: "failed",
+          errorReason: "totalImageLimit",
+        };
+        updateLocalAttachments((prev) =>
+          retryId
+            ? prev.map((item) => (item.id === retryId ? totalItem : item))
+            : [...prev, totalItem],
+        );
+        return;
+      }
+    }
+
+    let previewUrl = existingItem?.previewUrl;
+    if (classified.kind === "image" && !previewUrl) {
+      previewUrl = URL.createObjectURL(file);
+      blobUrlsRef.current.add(previewUrl);
+    }
+
+    const attachmentName =
+      file.name.trim() || (classified.kind === "image" ? "image.png" : "attachment");
+    const uploadingItem: SilanComposerAttachmentItem = {
+      id,
+      kind: classified.kind,
+      name: attachmentName,
+      mimeType: classified.mimeType,
+      sizeBytes: file.size,
+      extension: classified.extension,
+      status: "uploading",
+      progressPercent: 0,
+      ...(previewUrl ? { previewUrl } : {}),
+      file,
+    };
+    updateLocalAttachments((prev) =>
+      retryId
+        ? prev.map((item) => (item.id === retryId ? uploadingItem : item))
+        : [...prev, uploadingItem],
+    );
+
+    const controller = new AbortController();
+    uploadControllersRef.current.set(id, controller);
+
+    const uploadType = classified.kind === "image" ? ("image" as const) : ("file" as const);
+    const minted = await runAtomCommand(
+      registry,
+      attachmentEnvironment.createUploadUrl,
+      {
+        environmentId,
+        input: {
+          ...(uploadType === "file" ? { type: "file" as const } : {}),
+          name: attachmentName,
+          mimeType: classified.mimeType,
+          sizeBytes: file.size,
+        },
+      },
+      { reportFailure: false },
+    );
+
+    if (controller.signal.aborted) {
+      if (minted._tag === "Success") {
+        deletePendingAttachmentUpload({
+          registry,
+          remove: attachmentEnvironment.remove,
+          environmentId,
+          attachmentId: minted.value.attachmentId,
+        });
+      }
+      uploadControllersRef.current.delete(id);
+      return;
+    }
+
+    if (minted._tag === "Failure") {
+      uploadControllersRef.current.delete(id);
+      updateLocalAttachments((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, status: "failed", errorReason: "uploadFailed" } : item,
+        ),
+      );
+      return;
+    }
+
+    const attachmentId = minted.value.attachmentId;
+    const connection = readPreparedConnection(environmentId);
+    const uploadUrl = connection
+      ? resolveAssetUrl(connection.httpBaseUrl, minted.value.relativeUrl)
+      : null;
+
+    if (!uploadUrl) {
+      uploadControllersRef.current.delete(id);
+      deletePendingAttachmentUpload({
+        registry,
+        remove: attachmentEnvironment.remove,
+        environmentId,
+        attachmentId,
+      });
+      updateLocalAttachments((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, status: "failed", errorReason: "offline" } : item,
+        ),
+      );
+      return;
+    }
+
+    try {
+      await postAttachmentBytes({
+        url: uploadUrl,
+        file,
+        mimeType: classified.mimeType,
+        signal: controller.signal,
+        onProgress: (percent) => {
+          updateLocalAttachments((prev) =>
+            prev.map((item) =>
+              item.id === id && item.status === "uploading"
+                ? { ...item, progressPercent: percent }
+                : item,
+            ),
+          );
+        },
+      });
+    } catch {
+      uploadControllersRef.current.delete(id);
+      deletePendingAttachmentUpload({
+        registry,
+        remove: attachmentEnvironment.remove,
+        environmentId,
+        attachmentId,
+      });
+      if (!controller.signal.aborted) {
+        updateLocalAttachments((prev) =>
+          prev.map((item) =>
+            item.id === id ? { ...item, status: "failed", errorReason: "uploadFailed" } : item,
+          ),
+        );
+      }
+      return;
+    }
+
+    uploadControllersRef.current.delete(id);
+    if (controller.signal.aborted) {
+      deletePendingAttachmentUpload({
+        registry,
+        remove: attachmentEnvironment.remove,
+        environmentId,
+        attachmentId,
+      });
+      return;
+    }
+
+    const chatAttachment: ChatAttachment =
+      uploadType === "image"
+        ? {
+            type: "image",
+            id: attachmentId,
+            name: attachmentName,
+            mimeType: classified.mimeType,
+            sizeBytes: file.size,
+          }
+        : {
+            type: "file",
+            id: attachmentId,
+            name: attachmentName,
+            mimeType: classified.mimeType,
+            sizeBytes: file.size,
+          };
+
+    updateLocalAttachments((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              status: "ready",
+              progressPercent: 100,
+              attachmentId,
+              chatAttachment,
+            }
+          : item,
+      ),
     );
     if (router.state.location === location) await pinEnvironment();
+  }
+
+  function handleAttachFiles(files: FileList | ReadonlyArray<File>) {
+    for (const file of Array.from(files)) {
+      void attach(file);
+    }
+  }
+
+  function removeAttachment(id: string) {
+    if (id.startsWith("material:")) {
+      const index = Number(id.slice("material:".length));
+      if (Number.isInteger(index) && index >= 0) {
+        silanDrafts.editMaterials(registry, environmentId, conversationId, (materials) =>
+          materials.filter((_, position) => position !== index),
+        );
+      }
+      return;
+    }
+    const controller = uploadControllersRef.current.get(id);
+    if (controller) {
+      controller.abort();
+      uploadControllersRef.current.delete(id);
+    }
+    const target = localAttachmentsRef.current.find((item) => item.id === id);
+    if (target?.attachmentId) {
+      deletePendingAttachmentUpload({
+        registry,
+        remove: attachmentEnvironment.remove,
+        environmentId,
+        attachmentId: target.attachmentId,
+      });
+    }
+    if (target?.previewUrl) {
+      URL.revokeObjectURL(target.previewUrl);
+      blobUrlsRef.current.delete(target.previewUrl);
+    }
+    updateLocalAttachments((prev) => prev.filter((item) => item.id !== id));
+  }
+
+  function removeReadyImages() {
+    const imagesToRemove = localAttachmentsRef.current.filter(
+      (item) => item.kind === "image" && (item.status === "ready" || item.status === "uploading"),
+    );
+    for (const item of imagesToRemove) {
+      const controller = uploadControllersRef.current.get(item.id);
+      if (controller) {
+        controller.abort();
+        uploadControllersRef.current.delete(item.id);
+      }
+      if (item.attachmentId) {
+        deletePendingAttachmentUpload({
+          registry,
+          remove: attachmentEnvironment.remove,
+          environmentId,
+          attachmentId: item.attachmentId,
+        });
+      }
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+        blobUrlsRef.current.delete(item.previewUrl);
+      }
+    }
+    const removedIds = new Set(imagesToRemove.map((item) => item.id));
+    updateLocalAttachments((prev) => prev.filter((item) => !removedIds.has(item.id)));
+  }
+
+  function retryAttachment(id: string) {
+    const target = localAttachments.find((item) => item.id === id);
+    if (target?.file) {
+      void attach(target.file, id);
+    }
   }
 
   async function stop() {
@@ -2864,7 +3361,7 @@ function SilanComposer({
   }
 
   async function save(continueFromRunId?: SilanRunId) {
-    if (!canSubmit || isSaving.current) return;
+    if (!canSubmit || isSaving.current || hasBlockingAttachments) return;
     const current = registry.get(draftAtom);
     const pending =
       current.pending ??
@@ -2881,10 +3378,21 @@ function SilanComposer({
         : makeSilanPendingMessage({
             conversation,
             text: current.text,
+            ...(readyChatAttachments.length > 0 ? { attachments: readyChatAttachments } : {}),
             surface: isElectron ? "desktop" : "web",
             commandId: randomUUID(),
             ...(noteReference ? { noteReference } : {}),
-            ...(modelConfigured ? { runRequest: { materials: current.materials ?? [] } } : {}),
+            ...(modelConfigured
+              ? {
+                  runRequest: {
+                    materials: current.materials ?? [],
+                    ...buildSilanRunRequestOverrides({
+                      selection: resolvedSelection,
+                      savedModel,
+                    }),
+                  },
+                }
+              : {}),
           }));
     if (pending === null) return;
     const location = router.state.location;
@@ -2917,6 +3425,29 @@ function SilanComposer({
     setSaving(false);
     if (result._tag === "Success") {
       setSelectedMentions([]);
+      const nextOverrides = resetOnceComposerOverrides(activeOverrideState);
+      if (pending._tag === "Create") {
+        const createdKey = `${environmentId}:${result.value.conversation.id}`;
+        if (nextOverrides.topicModel !== null || nextOverrides.topicEffort !== "default") {
+          composerOverridesByScope.set(createdKey, nextOverrides);
+        }
+        composerOverridesByScope.delete(overrideScopeKey);
+        setOverrideStateByKey({
+          key: overrideScopeKey,
+          state: INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+        });
+      } else {
+        updateOverrideState(() => nextOverrides);
+      }
+      updateLocalAttachments((prev) => {
+        for (const item of prev) {
+          if (item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+            blobUrlsRef.current.delete(item.previewUrl);
+          }
+        }
+        return [];
+      });
       settleDraft(true, pending._tag === "Create" ? result.value.conversation.id : undefined);
       if (pending._tag === "Create" && router.state.location === location) {
         await onCreated(result.value.conversation.id);
@@ -2961,10 +3492,14 @@ function SilanComposer({
       failure &&
       typeof failure === "object" &&
       "reason" in failure &&
-      failure.reason === "invalidNoteReference"
+      (failure.reason === "invalidNoteReference" || failure.reason === "invalidAttachments")
     ) {
       settleDraft(false);
-      setError(gt("The selected note or blocks are unavailable."));
+      setError(
+        failure.reason === "invalidAttachments"
+          ? gt("One or more attachments expired or could not be used. Remove and re-attach them.")
+          : gt("The selected note or blocks are unavailable."),
+      );
     } else {
       if (
         [
@@ -2979,23 +3514,229 @@ function SilanComposer({
     }
   }
 
-  const sendDisabled = saving || !canSubmit || (!draft.pending && !draft.text.trim());
+  const materialAttachmentItems: ReadonlyArray<SilanComposerAttachmentItem> = (
+    draft.materials ?? []
+  ).map((material, index) => ({
+    id: `material:${index}`,
+    kind: "document",
+    name: material.name,
+    mimeType: "text/plain",
+    sizeBytes: new TextEncoder().encode(material.text).byteLength,
+    extension: extractFileExtensionBadge(material.name),
+    status: "ready",
+    materialIndex: index,
+  }));
+  const allAttachments: ReadonlyArray<SilanComposerAttachmentItem> = [
+    ...localAttachments,
+    ...materialAttachmentItems,
+  ];
+  const readyChatAttachments: ReadonlyArray<ChatAttachment> = localAttachments
+    .filter((item) => item.status === "ready" && item.chatAttachment !== undefined)
+    .map((item) => item.chatAttachment!);
+  const hasBlockingAttachments = hasBlockingComposerAttachments(allAttachments);
+  const readyImageCount = allAttachments.filter(
+    (item) => item.kind === "image" && (item.status === "ready" || item.status === "uploading"),
+  ).length;
+  const showNonVisionGuard =
+    readyImageCount > 0 && isKnownNonVisionSilanModel(resolvedSelection.activeModelId);
+
+  const visibleMentions = selectedMentions.filter((mention) => draft.text.includes(mention.token));
+  const composerAction = silanComposerAction({
+    replying,
+    pending: draft.pending !== null,
+    text: draft.text,
+    hasAttachments: readyChatAttachments.length > 0,
+  });
+  const sendDisabled =
+    saving ||
+    !canSubmit ||
+    hasBlockingAttachments ||
+    (!draft.pending && !draft.text.trim() && readyChatAttachments.length === 0);
   const submitLabel = saving
     ? modelConfigured
       ? gt("Sending…")
       : gt("Saving…")
-    : draft.pending
-      ? pendingMessage
-        ? gt("Confirm previous message")
-        : gt("Continue")
-      : modelConfigured
-        ? gt("Send message")
-        : gt("Save message");
+    : hasBlockingAttachments
+      ? gt("Wait for upload or remove failed files to send")
+      : draft.pending
+        ? pendingMessage
+          ? gt("Confirm previous message")
+          : gt("Continue")
+        : modelConfigured
+          ? gt("Send message")
+          : gt("Save message");
 
-  const visibleMentions = selectedMentions.filter((mention) => draft.text.includes(mention.token));
+  const hasRetryOrContinue =
+    !activeRun && latestRun && (latestRun.status === "interrupted" || canRetry) && modelConfigured;
+
+  const expanded = isSilanComposerExpanded({
+    text: draft.text,
+    hasAttachments: allAttachments.length > 0,
+    hasMentions: Boolean(attachedNote) || visibleMentions.length > 0,
+    hasPending: draft.pending !== null,
+    hasFooterNotice: Boolean(error) || Boolean(hasRetryOrContinue),
+  });
+
+  const placeholderText = replying
+    ? gt("She's replying, anything you send will steer her…")
+    : modelConfigured
+      ? gt("Talk to her…")
+      : gt("Write a message…");
+
+  const attachButton = modelConfigured ? (
+    <button
+      type="button"
+      data-silan-pill-ic=""
+      data-size={expanded ? "sm" : undefined}
+      aria-label={gt("Attach image or document")}
+      onClick={() => fileInput.current?.click()}
+    >
+      <PlusIcon aria-hidden="true" className="size-4" strokeWidth={1.75} />
+    </button>
+  ) : null;
+
+  const sendOrStopButton =
+    composerAction === "stop" ? (
+      <button
+        type="button"
+        data-silan-pill-send=""
+        data-state="stop"
+        aria-label={gt("Stop")}
+        disabled={!canStop || stopping}
+        onClick={() => void stop()}
+      >
+        <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+      </button>
+    ) : (
+      <button
+        type="submit"
+        data-silan-pill-send=""
+        data-state={sendDisabled ? "disabled" : "ready"}
+        aria-label={submitLabel}
+        aria-busy={saving}
+        disabled={sendDisabled}
+      >
+        <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
+      </button>
+    );
+
+  const modelEffortPills = modelConfigured ? (
+    <SilanComposerModelEffortPills
+      expanded={expanded}
+      choices={modelChoices}
+      activeModelId={resolvedSelection.activeModelId}
+      activeModelLabel={resolvedSelection.activeModelLabel}
+      modelIsOnce={resolvedSelection.modelIsOnce}
+      supportedEfforts={resolvedSelection.supportedEfforts}
+      activeEffort={resolvedSelection.activeEffort}
+      effortIsOnce={resolvedSelection.effortIsOnce}
+      defaultEffort={resolvedSelection.defaultEffort}
+      openPopover={openPopover}
+      onOpenPopoverChange={(next) => {
+        if (next !== null) setDismissedTriggerKey(triggerKey);
+        setOpenPopover(next);
+      }}
+      onSelectModel={(modelId, scope) =>
+        updateOverrideState((prev) => applyComposerModelSelection(prev, modelId, scope))
+      }
+      onSelectEffort={(effort, scope) =>
+        updateOverrideState((prev) => applyComposerEffortSelection(prev, effort, scope))
+      }
+    />
+  ) : null;
+
+  const textareaNode = (
+    <textarea
+      ref={textareaRef}
+      data-silan-composer-input=""
+      aria-label={gt("Message for Silan")}
+      placeholder={placeholderText}
+      value={draft.text}
+      maxLength={32000}
+      rows={1}
+      className={SILAN_COMPOSER_TEXTAREA_CLASS}
+      onChange={(event) => {
+        const nextValue = event.target.value;
+        setCaretOffset(event.target.selectionStart ?? nextValue.length);
+        setActiveOptionIndex(0);
+        setDismissedTriggerKey(null);
+        if (openPopover !== null) setOpenPopover(null);
+        silanDrafts.setText(registry, environmentId, conversationId, nextValue);
+        if (draft.text === "" && nextValue !== "") void pinEnvironment();
+      }}
+      onSelect={(event) => {
+        setCaretOffset(event.currentTarget.selectionStart ?? 0);
+      }}
+      onPaste={(event) => {
+        if (!modelConfigured) return;
+        const pastedFiles: File[] = [];
+        for (const item of Array.from(event.clipboardData?.items ?? [])) {
+          if (item.kind === "file") {
+            const file = item.getAsFile();
+            if (file) pastedFiles.push(file);
+          }
+        }
+        if (pastedFiles.length > 0) {
+          event.preventDefault();
+          handleAttachFiles(pastedFiles);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (activeTrigger && menuOptions.length > 0 && !event.nativeEvent.isComposing) {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setActiveOptionIndex((prev) => (prev + 1) % menuOptions.length);
+            return;
+          }
+          if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setActiveOptionIndex((prev) => (prev <= 0 ? menuOptions.length - 1 : prev - 1));
+            return;
+          }
+          if (event.key === "Enter" || event.key === "Tab") {
+            event.preventDefault();
+            const selected = menuOptions[clampedOptionIndex];
+            if (selected) applyMenuOption(selected);
+            return;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setDismissedTriggerKey(triggerKey);
+            return;
+          }
+        }
+        if (
+          event.key === "Enter" &&
+          !event.shiftKey &&
+          !event.nativeEvent.isComposing &&
+          event.keyCode !== 229
+        ) {
+          event.preventDefault();
+          form.current?.requestSubmit();
+        }
+      }}
+    />
+  );
 
   return (
-    <div className="relative mx-auto w-full max-w-180">
+    <div data-silan-composer-root="" className="relative mx-auto w-full max-w-180">
+      {modelConfigured ? (
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          className="hidden"
+          accept="image/*,.pdf,.doc,.docx,.txt,.md,.csv,.tsv,.json,.log,text/plain,text/markdown,text/csv"
+          onChange={(event) => {
+            const files = event.currentTarget.files;
+            if (files && files.length > 0) {
+              handleAttachFiles(files);
+            }
+            event.currentTarget.value = "";
+          }}
+        />
+      ) : null}
+
       {/* `@` Mention & `/` Quick-Action Popover with 140ms GlideMenu highlight (parts-spec sections 5 & 10) */}
       {activeTrigger && menuOptions.length > 0 ? (
         <div
@@ -3061,239 +3802,168 @@ function SilanComposer({
       <form
         ref={form}
         data-silan-composer=""
+        data-pill-layout={expanded ? "expanded" : "idle"}
         data-steering={replying ? "" : undefined}
-        className={SILAN_COMPOSER_FRAME_CLASS}
+        data-drag-active={dragActive ? "true" : undefined}
+        onDragOver={(event) => {
+          if (!modelConfigured) return;
+          if (event.dataTransfer.types.includes("Files")) {
+            event.preventDefault();
+            setDragActive(true);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setDragActive(false);
+          }
+        }}
+        onDrop={(event) => {
+          if (!modelConfigured) return;
+          setDragActive(false);
+          if (event.dataTransfer.files.length > 0) {
+            event.preventDefault();
+            handleAttachFiles(event.dataTransfer.files);
+          }
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           void save();
         }}
       >
-        {draft.pending ? (
-          <div role="status" className="mb-2 rounded-md border p-2 text-sm">
-            {pendingMessage ? (
-              <>
-                <T>
-                  A previous message is awaiting confirmation. Retry confirms that exact message;
-                  your edits below are kept separately.
-                </T>
-                <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
-              </>
-            ) : (
-              <T>Continue</T>
-            )}
-            {pendingMaterialNames?.length ? (
-              <p className="mt-1 text-xs text-muted-foreground">
-                {pendingMaterialNames.join(", ")}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-        {attachedNote || visibleMentions.length > 0 ? (
-          <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-            {attachedNote ? (
-              <span className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary">
-                <NotebookPenIcon aria-hidden="true" className="size-3" />
-                <span className="max-w-44 truncate">
-                  {attachedNoteTitle ??
-                    (attachedNote.blockIds ? gt("Shared blocks") : gt("Shared note"))}
-                </span>
-                {!draft.pending ? (
-                  <button
-                    type="button"
-                    aria-label={gt("Clear selection")}
-                    className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
-                    onClick={() =>
-                      useRightPanelStore
-                        .getState()
-                        .updateSilanNotesPanel(environmentId, { reference: null })
-                    }
-                  >
-                    <XIcon aria-hidden="true" className="size-2.5" />
-                  </button>
-                ) : null}
-              </span>
-            ) : null}
-            {visibleMentions
-              .filter(
-                (mention) =>
-                  mention.noteId === undefined || mention.noteId !== attachedNote?.objectId,
-              )
-              .map((mention) => (
-                <span
-                  key={mention.key}
-                  className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary"
-                >
-                  <span className="max-w-40 truncate">{mention.label}</span>
-                  <button
-                    type="button"
-                    aria-label={gt("Remove")}
-                    className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
-                    onClick={() => {
-                      const nextText = draft.text
-                        .replace(mention.token, "")
-                        .replace(/\s{2,}/gu, " ");
-                      silanDrafts.setText(registry, environmentId, conversationId, nextText);
-                      setSelectedMentions((prev) =>
-                        prev.filter((item) => item.key !== mention.key),
-                      );
-                    }}
-                  >
-                    <XIcon aria-hidden="true" className="size-2.5" />
-                  </button>
-                </span>
-              ))}
-          </div>
-        ) : null}
-        <textarea
-          ref={textareaRef}
-          data-silan-composer-input=""
-          aria-label={gt("Message for Silan")}
-          placeholder={
-            modelConfigured
-              ? gt("Talk to her (@ to mention, / for actions)…")
-              : gt("Write a message…")
-          }
-          value={draft.text}
-          maxLength={32000}
-          rows={1}
-          className={SILAN_COMPOSER_TEXTAREA_CLASS}
-          onChange={(event) => {
-            const nextValue = event.target.value;
-            setCaretOffset(event.target.selectionStart ?? nextValue.length);
-            setActiveOptionIndex(0);
-            setDismissedTriggerKey(null);
-            silanDrafts.setText(registry, environmentId, conversationId, nextValue);
-            if (draft.text === "" && nextValue !== "") void pinEnvironment();
-          }}
-          onSelect={(event) => {
-            setCaretOffset(event.currentTarget.selectionStart ?? 0);
-          }}
-          onKeyDown={(event) => {
-            if (activeTrigger && menuOptions.length > 0 && !event.nativeEvent.isComposing) {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                setActiveOptionIndex((prev) => (prev + 1) % menuOptions.length);
-                return;
-              }
-              if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setActiveOptionIndex((prev) => (prev <= 0 ? menuOptions.length - 1 : prev - 1));
-                return;
-              }
-              if (event.key === "Enter" || event.key === "Tab") {
-                event.preventDefault();
-                const selected = menuOptions[clampedOptionIndex];
-                if (selected) applyMenuOption(selected);
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setDismissedTriggerKey(triggerKey);
-                return;
-              }
-            }
-            // Enter sends and Shift+Enter breaks the line, like other assistants.
-            if (
-              event.key === "Enter" &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229
-            ) {
-              event.preventDefault();
-              form.current?.requestSubmit();
-            }
-          }}
-        />
-        {draft.materials?.length ? (
-          <ul className="mt-1 flex flex-wrap gap-2">
-            {draft.materials.map((material, index) => (
-              // oxlint-disable-next-line react/no-array-index-key -- bounded attachment list can contain duplicate filenames
-              <li key={index} className="flex min-w-0 items-center gap-1 text-xs">
-                <span className="truncate">{material.name}</span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() =>
-                    silanDrafts.editMaterials(
-                      registry,
-                      environmentId,
-                      conversationId,
-                      (materials) => materials.filter((_, position) => position !== index),
-                    )
-                  }
-                >
-                  <T>Remove</T>
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        <div className="mt-2 -ms-1 flex flex-wrap items-center gap-1.5">
-          {modelConfigured ? (
-            <>
-              <input
-                ref={fileInput}
-                type="file"
-                className="hidden"
-                accept=".txt,.md,.csv,.tsv,.json,.log,text/plain,text/markdown,text/csv"
-                onChange={(event) => {
-                  const file = event.currentTarget.files?.[0];
-                  event.currentTarget.value = "";
-                  if (file) void attach(file);
-                }}
-              />
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                aria-label={gt("Attach text")}
-                title={gt("Attachments are sent as saved copies.")}
-                disabled={(draft.materials?.length ?? 0) >= SILAN_MATERIAL_MAX_COUNT}
-                onClick={() => fileInput.current?.click()}
-              >
-                <PlusIcon />
-              </Button>
-            </>
+        <div data-silan-pill-top="">
+          {draft.pending ? (
+            <div role="status" className="rounded-xl border border-border p-2.5 text-sm">
+              {pendingMessage ? (
+                <>
+                  <T>
+                    A previous message is awaiting confirmation. Retry confirms that exact message;
+                    your edits below are kept separately.
+                  </T>
+                  <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
+                </>
+              ) : (
+                <T>Continue</T>
+              )}
+              {pendingMaterialNames?.length ? (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {pendingMaterialNames.join(", ")}
+                </p>
+              ) : null}
+            </div>
           ) : null}
-          {projects.length > 0 && !replying ? (
-            <SilanProjectPickerChip
-              projects={projects}
-              selectedProject={selectedProject}
-              onSelectProject={onSelectProject}
+
+          {attachedNote || visibleMentions.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {attachedNote ? (
+                <span className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary">
+                  <NotebookPenIcon aria-hidden="true" className="size-3" />
+                  <span className="max-w-44 truncate">
+                    {attachedNoteTitle ??
+                      (attachedNote.blockIds ? gt("Shared blocks") : gt("Shared note"))}
+                  </span>
+                  {!draft.pending ? (
+                    <button
+                      type="button"
+                      aria-label={gt("Clear selection")}
+                      className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
+                      onClick={() =>
+                        useRightPanelStore
+                          .getState()
+                          .updateSilanNotesPanel(environmentId, { reference: null })
+                      }
+                    >
+                      <XIcon aria-hidden="true" className="size-2.5" />
+                    </button>
+                  ) : null}
+                </span>
+              ) : null}
+              {visibleMentions
+                .filter(
+                  (mention) =>
+                    mention.noteId === undefined || mention.noteId !== attachedNote?.objectId,
+                )
+                .map((mention) => (
+                  <span
+                    key={mention.key}
+                    className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary"
+                  >
+                    <span className="max-w-40 truncate">{mention.label}</span>
+                    <button
+                      type="button"
+                      aria-label={gt("Remove")}
+                      className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
+                      onClick={() => {
+                        const nextText = draft.text
+                          .replace(mention.token, "")
+                          .replace(/\s{2,}/gu, " ");
+                        silanDrafts.setText(registry, environmentId, conversationId, nextText);
+                        setSelectedMentions((prev) =>
+                          prev.filter((item) => item.key !== mention.key),
+                        );
+                      }}
+                    >
+                      <XIcon aria-hidden="true" className="size-2.5" />
+                    </button>
+                  </span>
+                ))}
+            </div>
+          ) : null}
+
+          <SilanAttachmentTray
+            items={allAttachments}
+            onRemove={removeAttachment}
+            onRetry={retryAttachment}
+          />
+
+          {showNonVisionGuard ? (
+            <SilanNonVisionGuardBar
+              modelLabel={resolvedSelection.activeModelLabel}
+              imageCount={readyImageCount}
+              fallbackVisionModel={fallbackVisionModel}
+              onSwitchModel={(modelId) =>
+                updateOverrideState((prev) => applyComposerModelSelection(prev, modelId, "topic"))
+              }
+              onRemoveImages={removeReadyImages}
             />
           ) : null}
-          {replying ? (
-            <span className="text-xs font-medium text-primary">
-              {gt("She's replying, send to steer")}
-            </span>
+        </div>
+
+        {textareaNode}
+
+        {attachButton}
+
+        <div data-silan-pill-trailing="">
+          {expanded ? (
+            <>
+              {hasBlockingAttachments ? (
+                <span className="text-xs text-muted-foreground" role="status">
+                  {gt("Wait for upload or remove failed files to send")}
+                </span>
+              ) : error ? (
+                <p className="text-xs text-destructive" role="status">
+                  {error}
+                </p>
+              ) : replying ? (
+                <span className="text-xs font-medium text-primary">
+                  {gt("She's replying, send to steer")}
+                </span>
+              ) : null}
+              <span className="flex-1" />
+              {hasRetryOrContinue && latestRun ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  type="button"
+                  disabled={!canSubmit || saving || draft.pending !== null}
+                  onClick={() => void save(latestRun.id)}
+                >
+                  {canRetry ? <T>Retry response</T> : <T>Continue</T>}
+                </Button>
+              ) : null}
+            </>
           ) : null}
-          {error ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              {error}
-            </p>
-          ) : null}
-          <span className="flex-1" />
-          {!activeRun &&
-          latestRun &&
-          (latestRun.status === "interrupted" || canRetry) &&
-          modelConfigured ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              type="button"
-              disabled={!canSubmit || saving || draft.pending !== null}
-              onClick={() => void save(latestRun.id)}
-            >
-              {canRetry ? <T>Retry response</T> : <T>Continue</T>}
-            </Button>
-          ) : null}
-          {replying &&
-          silanComposerAction({
-            replying,
-            pending: draft.pending !== null,
-            text: draft.text,
-          }) === "send" ? (
+          {modelEffortPills}
+          {expanded && replying && composerAction === "send" ? (
             <span className="me-1 text-xs">
               <InlineButton
                 tone="muted"
@@ -3304,35 +3974,7 @@ function SilanComposer({
               </InlineButton>
             </span>
           ) : null}
-          {silanComposerAction({
-            replying,
-            pending: draft.pending !== null,
-            text: draft.text,
-          }) === "stop" ? (
-            <Button
-              size="icon-sm"
-              variant="secondary"
-              type="button"
-              aria-label={gt("Stop")}
-              title={gt("Stop")}
-              disabled={!canStop || stopping}
-              onClick={() => void stop()}
-            >
-              <SquareIcon className="fill-current" />
-            </Button>
-          ) : (
-            <Button
-              size="icon-sm"
-              variant={sendDisabled ? "secondary" : "default"}
-              type="submit"
-              aria-label={submitLabel}
-              title={submitLabel}
-              aria-busy={saving}
-              disabled={sendDisabled}
-            >
-              <ArrowUpIcon />
-            </Button>
-          )}
+          {sendOrStopButton}
         </div>
       </form>
     </div>

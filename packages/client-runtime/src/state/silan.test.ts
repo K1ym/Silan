@@ -18,7 +18,7 @@ import {
 import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
 import { AtomRegistry } from "effect/reactivity";
-import { makeSilanPendingMessage } from "../operations/silan.ts";
+import { makeSilanPendingMessage, resolveSilanClientTimeZone } from "../operations/silan.ts";
 
 import {
   silanModelConfigured,
@@ -339,6 +339,66 @@ it.each(["Create", "Append"] as const)("settles %s drafts across tabs", (kind) =
     materials: [{ name: "second.txt", text: "Added from stale tab" }],
     pending: null,
   });
+});
+
+it("attaches valid client timeZone to pending Silan messages and omits invalid values", () => {
+  expect(resolveSilanClientTimeZone("Asia/Shanghai")).toBe("Asia/Shanghai");
+  expect(resolveSilanClientTimeZone("  America/Los_Angeles  ")).toBe("America/Los_Angeles");
+  expect(resolveSilanClientTimeZone("")).toBeUndefined();
+  expect(resolveSilanClientTimeZone("   ")).toBeUndefined();
+  expect(resolveSilanClientTimeZone("A".repeat(65))).toBeUndefined();
+  expect(resolveSilanClientTimeZone(null)).toBeUndefined();
+
+  const withZone = makeSilanPendingMessage({
+    conversation: null,
+    text: "hello",
+    surface: "web",
+    commandId: "tz-1",
+    timeZone: "Asia/Shanghai",
+  });
+  expect(withZone?._tag).toBe("Create");
+  if (withZone?._tag === "Create") {
+    expect(withZone.input.initialMessage?.clientMetadata).toEqual({
+      surface: "web",
+      timeZone: "Asia/Shanghai",
+    });
+  }
+
+  const withoutZone = makeSilanPendingMessage({
+    conversation: conversation(),
+    text: "follow up",
+    surface: "desktop",
+    commandId: "tz-2",
+    timeZone: "X".repeat(65),
+  });
+  expect(withoutZone?._tag).toBe("Append");
+  if (withoutZone?._tag === "Append" && "clientMetadata" in withoutZone.input) {
+    expect(withoutZone.input.clientMetadata).toEqual({ surface: "desktop" });
+    expect("timeZone" in (withoutZone.input.clientMetadata ?? {})).toBe(false);
+  }
+
+  const imageOnly = makeSilanPendingMessage({
+    conversation: null,
+    text: "",
+    attachments: [
+      {
+        type: "image",
+        id: "att-1",
+        name: "whiteboard.png",
+        mimeType: "image/png",
+        sizeBytes: 4096,
+      },
+    ],
+    surface: "web",
+    commandId: "img-only-1",
+    timeZone: "UTC",
+  });
+  expect(imageOnly?._tag).toBe("Create");
+  if (imageOnly?._tag === "Create") {
+    expect(imageOnly.input.title).toBe("whiteboard.png");
+    expect(imageOnly.input.initialMessage?.content).toBe("");
+    expect(imageOnly.input.initialMessage?.attachments).toHaveLength(1);
+  }
 });
 
 it("merges run deltas without replacing the structure and resets gaps with a new baseline", () => {

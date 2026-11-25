@@ -1,7 +1,14 @@
-import { CommandId, WS_METHODS, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import {
+  CommandId,
+  WS_METHODS,
+  type ChatAttachment,
+  type EnvironmentId,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import {
+  isWellFormedUnicode,
   SilanConversationId,
-  SilanMessageContent,
+  SilanMessageContentOrEmpty,
   SilanObjectRef,
   type SilanRevision,
   type SilanMemoryId,
@@ -83,8 +90,32 @@ const requestSilan = Effect.fn("SilanClient.request")(function* <T extends Silan
   return yield* requestInSession(session, tag, input);
 });
 
-const isMessageContent = Schema.is(SilanMessageContent);
+const isMessageContentOrEmpty = Schema.is(SilanMessageContentOrEmpty);
 const isObjectRef = Schema.is(SilanObjectRef);
+const SILAN_CLIENT_TIME_ZONE_MAX_LENGTH = 64;
+
+export function resolveSilanClientTimeZone(override?: string | null): string | undefined {
+  let raw: string | undefined;
+  if (override !== undefined) {
+    raw = override ?? undefined;
+  } else {
+    try {
+      raw = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      raw = undefined;
+    }
+  }
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > SILAN_CLIENT_TIME_ZONE_MAX_LENGTH ||
+    !isWellFormedUnicode(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
 
 export function makeSilanPendingMessage(input: {
   readonly conversation: {
@@ -92,30 +123,38 @@ export function makeSilanPendingMessage(input: {
     readonly revision: SilanRevision;
   } | null;
   readonly text: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly surface: "web" | "desktop" | "mobile";
   readonly commandId: string;
+  readonly timeZone?: string | null;
   readonly runRequest?: SilanRunRequest;
   readonly noteReference?: SilanObjectRef;
 }): SilanPendingMessage | null {
-  if (!isMessageContent(input.text)) return null;
+  if (!isMessageContentOrEmpty(input.text)) return null;
+  const hasAttachments = input.attachments !== undefined && input.attachments.length > 0;
+  if (!/\S/u.test(input.text) && !hasAttachments) return null;
   const commandId = CommandId.make(input.commandId);
+  const timeZone = resolveSilanClientTimeZone(input.timeZone);
   const message = {
     content: input.text,
-    clientMetadata: { surface: input.surface },
+    ...(hasAttachments ? { attachments: input.attachments } : {}),
+    clientMetadata: {
+      surface: input.surface,
+      ...(timeZone === undefined ? {} : { timeZone }),
+    },
     ...(input.runRequest ? { runRequest: input.runRequest } : {}),
     ...(isObjectRef(input.noteReference) ? { noteReference: input.noteReference } : {}),
   };
-  const title = Array.from(input.text.trim().split(/[\r\n]/u, 1)[0] ?? "")
-    .slice(0, 64)
-    .join("")
-    .trimEnd();
+  const rawTitle =
+    input.text.trim().split(/[\r\n]/u, 1)[0] || input.attachments?.[0]?.name?.trim() || "";
+  const title = Array.from(rawTitle).slice(0, 64).join("").trimEnd();
   return input.conversation === null
     ? {
         _tag: "Create",
         input: {
           commandId,
           conversationId: SilanConversationId.make(input.commandId),
-          title,
+          ...(title ? { title } : {}),
           initialMessage: message,
         },
       }

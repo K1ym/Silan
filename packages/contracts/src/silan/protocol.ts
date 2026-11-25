@@ -142,7 +142,7 @@ export const SILAN_OWNER_CLIENT_SCOPES = [
 ] as const satisfies ReadonlyArray<AuthEnvironmentScope>;
 
 export const SILAN_MATERIAL_MAX_BYTES = 32_768;
-export const SILAN_MATERIAL_MAX_COUNT = 2;
+const SILAN_MATERIAL_MAX_COUNT = 2;
 const utf8 = new TextEncoder();
 
 export const SilanMaterialInput = Schema.Struct({

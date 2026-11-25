@@ -1,7 +1,5 @@
 import {
   isSilanRunRetryable,
-  SILAN_MATERIAL_MAX_BYTES,
-  SilanMaterialInput,
   type SilanRunActivity,
   type SilanRunBudget,
   type SilanRunFailure,
@@ -41,23 +39,6 @@ export function silanShortcutSearch(
   const search = validateSilanSearch(location.search);
   if (action === "open") return search;
   return search.environmentId === undefined ? {} : { environmentId: search.environmentId };
-}
-
-const isMaterial = Schema.is(SilanMaterialInput);
-
-export async function readSilanTextAttachment(file: File): Promise<SilanMaterialInput | null> {
-  if (file.size > SILAN_MATERIAL_MAX_BYTES) return null;
-  try {
-    const material = {
-      name: file.name,
-      text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-        await file.arrayBuffer(),
-      ),
-    };
-    return isMaterial(material) ? material : null;
-  } catch {
-    return null;
-  }
 }
 
 export type SilanCitationActionKind =
@@ -221,8 +202,11 @@ export function silanComposerAction(input: {
   readonly replying: boolean;
   readonly pending: boolean;
   readonly text: string;
+  readonly hasAttachments?: boolean;
 }): "stop" | "send" {
-  return input.replying && !input.pending && input.text.trim() === "" ? "stop" : "send";
+  return input.replying && !input.pending && input.text.trim() === "" && !input.hasAttachments
+    ? "stop"
+    : "send";
 }
 
 export type SilanRunFailureAction =

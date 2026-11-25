@@ -7,7 +7,6 @@ import {
   silanComposerAction,
   silanShortcutSearch,
   isSilanEntryPath,
-  readSilanTextAttachment,
   validateSilanSearch,
 } from "./SilanConversation.logic";
 
@@ -36,8 +35,11 @@ describe("Silan routes", () => {
   it("turns the send key into Stop only while she replies with nothing typed", () => {
     expect(silanComposerAction({ replying: true, pending: false, text: "" })).toBe("stop");
     expect(silanComposerAction({ replying: true, pending: false, text: "  " })).toBe("stop");
-    // Typing mid-reply sends the words to her instead of stopping her.
+    // Typing or attaching mid-reply sends to her instead of stopping her.
     expect(silanComposerAction({ replying: true, pending: false, text: "also" })).toBe("send");
+    expect(
+      silanComposerAction({ replying: true, pending: false, text: "", hasAttachments: true }),
+    ).toBe("send");
     expect(silanComposerAction({ replying: true, pending: true, text: "" })).toBe("send");
     expect(silanComposerAction({ replying: false, pending: false, text: "" })).toBe("send");
   });
@@ -48,17 +50,6 @@ describe("Silan routes", () => {
       expect(isSilanEntryPath(path)).toBe(false);
     }
   });
-});
-
-it("preserves UTF-8 file contents and rejects binary or oversized input", async () => {
-  const text = "\uFEFFMira 🎉 opens the meeting.\r\n";
-  expect(await readSilanTextAttachment(new File([text], "agenda.md"))).toEqual({
-    name: "agenda.md",
-    text,
-  });
-  for (const contents of [new Uint8Array([0xff]), "abc\0", "中".repeat(11_000)]) {
-    expect(await readSilanTextAttachment(new File([contents], "invalid.txt"))).toBeNull();
-  }
 });
 
 it("groups turn entities by action verb and filters tool entities already shown in SilanTurnTrace", () => {
