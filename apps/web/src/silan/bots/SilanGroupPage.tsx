@@ -1176,7 +1176,7 @@ export function SilanGroupPage({
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
   const [canvasStore] = useState(() => createChatCanvasStore());
   const [groupDetailsPopoverHandle] = useState(() => PopoverCreateHandle());
-  const groupDetailsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const groupDetailsAnchorRef = useRef<HTMLElement | null>(null);
 
   const [dissolveDialogOpen, setDissolveDialogOpen] = useState<boolean>(
     search.dialog === "dissolve",
@@ -1724,7 +1724,7 @@ export function SilanGroupPage({
   return (
     <>
       <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
-        <WorkspacePageHeader electron={isElectron}>
+        <WorkspacePageHeader ref={groupDetailsAnchorRef} electron={isElectron}>
           <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
             {/* Left: Bound space seal + Space title + / + Group title + Lead tag */}
             <div className="flex min-w-0 items-center gap-2">
@@ -1770,10 +1770,7 @@ export function SilanGroupPage({
             </div>
 
             {/* Right: Member presence stack pill + 这个群 icon toggle + Right panel toggle */}
-            <div
-              ref={groupDetailsAnchorRef}
-              className="[-webkit-app-region:no-drag] flex shrink-0 items-center gap-1.5"
-            >
+            <div className="[-webkit-app-region:no-drag] flex shrink-0 items-center gap-1.5">
               <Tooltip>
                 <TooltipTrigger
                   render={

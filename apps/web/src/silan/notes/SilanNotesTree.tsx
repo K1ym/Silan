@@ -155,7 +155,7 @@ export function SilanNotesTree({
               onDragLeave={() => onSectionDragLeave(section)}
               onDrop={(event) => onSectionDrop(event, section)}
               className={cn(
-                "group/nsec sticky top-0 z-10 flex h-6.5 items-center bg-silan-mist pr-4.5 pl-7.5 text-xs",
+                "group/nsec sticky top-0 z-10 flex h-6.5 items-center bg-(--silan-side-panel) pr-4.5 pl-7.5 text-xs",
                 isDropSpace && "mx-2.5 rounded-md pr-2 pl-5",
               )}
             >
@@ -322,7 +322,7 @@ export function SilanNotesTree({
                           }}
                           className={cn(
                             "absolute top-1/2 z-10 grid size-3.5 -translate-y-1/2 cursor-pointer place-items-center rounded-xs text-muted-foreground hover:text-foreground",
-                            row.depth > 0 && "bg-silan-mist",
+                            row.depth > 0 && "bg-(--silan-side-panel)",
                           )}
                         >
                           {row.collapsed ? (

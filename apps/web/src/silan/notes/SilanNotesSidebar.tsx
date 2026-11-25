@@ -509,7 +509,7 @@ export function SilanNotesSidebar() {
       <aside
         aria-label={title}
         data-testid={`silan-notes-subview-${subview}`}
-        className="relative flex min-h-0 flex-1 flex-col bg-silan-mist"
+        className="relative flex min-h-0 flex-1 flex-col bg-(--silan-side-panel)"
       >
         <div className="flex items-center gap-1.5 pt-6 pr-3.5 pb-2 pl-3.5">
           <Button
@@ -625,7 +625,7 @@ export function SilanNotesSidebar() {
     <aside
       aria-label={gt("Notes")}
       data-testid="silan-notes-sidebar"
-      className="relative flex min-h-0 flex-1 flex-col bg-silan-mist"
+      className="relative flex min-h-0 flex-1 flex-col bg-(--silan-side-panel)"
     >
       {/* Header aligned to 20px left axis with sunken top breathing room */}
       <div className="flex shrink-0 items-center justify-between pt-7.5 pr-4 pb-3 pl-5 2xl:pt-8.5">

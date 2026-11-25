@@ -6,7 +6,7 @@
    custom themes stay coherent; the silan-white scopes below carry the
    brand-only exceptions. The theme id lives in ./silanTheme.ts. */
 @theme inline {
-  --color-silan-mist: var(--sidebar);
+  --color-silan-mist: var(--silan-mist-surface);
   --color-silan-rail: var(--silan-rail);
   --color-silan-rail-hover: var(--silan-rail-hover);
   --color-silan-rail-on: var(--silan-rail-on);
@@ -292,11 +292,28 @@ html[data-theme-id="silan-white"] {
   }
 }
 
-[data-silan-nested-shell] [data-thread-details-card] {
+html[data-theme-id]:not([data-theme-id=""]):not([data-theme-id="silan-white"]) {
+  --silan-mist-surface: var(--muted);
+}
+
+:root:has([data-silan-nested-shell]) {
+  --thread-details-panel-width: 290px;
+  --silan-details-card-radius: 13px;
+}
+
+@media (min-width: 1800px) {
+  :root:has([data-silan-nested-shell]) {
+    --silan-details-card-radius: 15px;
+  }
+}
+
+:root:has([data-silan-nested-shell]) [data-thread-details-card] {
   background: var(--silan-paper);
+  border: 0;
   box-shadow: var(--silan-overlay-shadow);
   backdrop-filter: none;
-  border-radius: 15px;
+  -webkit-backdrop-filter: none;
+  border-radius: var(--silan-details-card-radius);
 }
 
 /* Forget-me-not 72deg petal rotation & unified top turn-trace (parts-spec section 10). */

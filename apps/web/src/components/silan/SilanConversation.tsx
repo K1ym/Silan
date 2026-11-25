@@ -317,7 +317,7 @@ export function SilanConversation({
 
   const [canvasStore] = useState(() => createChatCanvasStore());
   const [topicDetailsPopoverHandle] = useState(() => PopoverCreateHandle());
-  const topicDetailsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const topicDetailsAnchorRef = useRef<HTMLElement | null>(null);
   const [pinnedTopicIds, setPinnedTopicIds] = useLocalStorage(
     SILAN_PINNED_TOPICS_STORAGE_KEY,
     [],
@@ -588,7 +588,7 @@ export function SilanConversation({
         role="main"
         className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
       >
-        <WorkspacePageHeader electron={isElectron}>
+        <WorkspacePageHeader ref={topicDetailsAnchorRef} electron={isElectron}>
           <SilanTopicTitle
             environmentId={id}
             explicitEnvironmentId={search.environmentId}
@@ -642,10 +642,7 @@ export function SilanConversation({
             </div>
           ) : null}
           {id !== null && panelAvailable(selection.status) ? (
-            <div
-              ref={topicDetailsAnchorRef}
-              className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1"
-            >
+            <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
               {topicBots.length > 0 ? (
                 <div className="me-1.5 inline-flex items-center">
                   {topicBots.map((bot, idx) => (
