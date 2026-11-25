@@ -18,7 +18,14 @@ import {
 } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { T, useGT, useLocale, useMessages } from "gt-react";
+import { T, useGT, useLocale } from "gt-react";
+import {
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  LaptopIcon,
+  ShieldIcon,
+} from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
@@ -57,11 +64,10 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { terminalEnvironment } from "../../state/terminal";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { SilanCoverFlower, SilanWordmark } from "./SilanBrandMarks";
+import { SilanCoverFlower, SilanSpineFlower, SilanWordmark } from "./SilanBrandMarks";
 import { SilanModelCard } from "./SilanModelCard";
 import {
   createInitialSilanModelDraft,
-  formatSilanModelSummary,
   resolveSilanModelDraft,
   type SilanModelDraft,
   type SilanModelValidationError,
@@ -69,6 +75,7 @@ import {
 import {
   buildSilanCommonProviderCells,
   listSilanReadyProviders,
+  resolveSilanOnboardingSetupState,
   type SilanCommonProviderCell,
 } from "./silanOnboarding.logic";
 import "./silanOnboarding.css";
@@ -92,6 +99,92 @@ function asTerminalLoginDriver(driver: ProviderDriverKind): TerminalLoginDriver 
   return null;
 }
 
+function SilanLanguageSwitch({
+  isChinese,
+  variant,
+  onSwitch,
+}: {
+  readonly isChinese: boolean;
+  readonly variant: "cover" | "surface";
+  readonly onSwitch: (locale: "zh" | "en") => void;
+}) {
+  const gt = useGT();
+  if (variant === "cover") {
+    return (
+      <div
+        role="group"
+        aria-label={gt("Language")}
+        className="inline-flex items-center gap-3.5 text-sm"
+      >
+        <button
+          type="button"
+          data-silan-cover-lang=""
+          aria-pressed={isChinese}
+          onClick={() => onSwitch("zh")}
+          className={cn(
+            "cursor-pointer pb-0.5 transition-opacity focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg)",
+            isChinese
+              ? "font-medium text-(--silan-cover-fg)"
+              : "text-(--silan-cover-faint) hover:text-(--silan-cover-muted)",
+          )}
+        >
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- native language toggle */}
+          中文
+        </button>
+        <button
+          type="button"
+          data-silan-cover-lang=""
+          aria-pressed={!isChinese}
+          onClick={() => onSwitch("en")}
+          className={cn(
+            "cursor-pointer pb-0.5 transition-opacity focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg)",
+            !isChinese
+              ? "font-medium text-(--silan-cover-fg)"
+              : "text-(--silan-cover-faint) hover:text-(--silan-cover-muted)",
+          )}
+        >
+          EN
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="group"
+      aria-label={gt("Language")}
+      className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+    >
+      <button
+        type="button"
+        aria-pressed={isChinese}
+        onClick={() => onSwitch("zh")}
+        className={cn(
+          "cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+          isChinese ? "font-semibold text-foreground" : "hover:text-foreground",
+        )}
+      >
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- native language toggle */}
+        中文
+      </button>
+      <span aria-hidden="true" className="text-muted-foreground/55">
+        /
+      </span>
+      <button
+        type="button"
+        aria-pressed={!isChinese}
+        onClick={() => onSwitch("en")}
+        className={cn(
+          "cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+          !isChinese ? "font-semibold text-foreground" : "hover:text-foreground",
+        )}
+      >
+        EN
+      </button>
+    </div>
+  );
+}
+
 export function SilanOnboardingPage({
   environmentId,
   initialStep = "cover",
@@ -101,7 +194,6 @@ export function SilanOnboardingPage({
   readonly initialStep?: "cover" | "setup";
   readonly onDone: () => void | Promise<void>;
 }) {
-  const gt = useGT();
   const locale = useLocale();
   const onboardingCompletedAt = useClientSettings((settings) => settings.onboardingCompletedAt);
   const { environments } = useEnvironments();
@@ -144,6 +236,11 @@ export function SilanOnboardingPage({
     );
   };
 
+  const openConnectComputers = () => {
+    setConnectMachineError(null);
+    setConnectMachineOpen(true);
+  };
+
   return (
     <>
       {step === "cover" ? (
@@ -151,8 +248,8 @@ export function SilanOnboardingPage({
           data-silan-onboarding="cover"
           data-silan-stage-fade=""
           className={cn(
-            "relative flex h-dvh min-h-0 w-full flex-col justify-between overflow-hidden bg-(--silan-cover-bg) px-7 pt-10 pb-14 text-(--silan-cover-fg) ring-1 ring-inset ring-(--silan-cover-border) sm:px-14 sm:pt-12 sm:pb-16 lg:px-22 lg:pt-12 lg:pb-19",
-            isElectron && isMacPlatform(navigator.platform) && "pt-14",
+            "relative flex h-dvh min-h-0 w-full flex-col justify-between overflow-hidden bg-(--silan-cover-bg) px-6 pt-8 pb-11 text-(--silan-cover-fg) ring-1 ring-inset ring-(--silan-cover-border) sm:px-14 sm:pt-12 sm:pb-16 lg:px-24 lg:pt-13.5 lg:pb-21.5",
+            isElectron && isMacPlatform(navigator.platform) && "pt-14 sm:pt-14 lg:pt-14",
           )}
         >
           {isElectron ? (
@@ -160,74 +257,50 @@ export function SilanOnboardingPage({
           ) : null}
 
           <div className="relative z-10 flex items-center justify-between">
-            <div
-              role="group"
-              aria-label={gt("Language")}
-              className="inline-flex items-center gap-3 text-xs"
-            >
-              <button
-                type="button"
-                aria-pressed={isChinese}
-                onClick={() => switchLanguage("zh")}
-                className={cn(
-                  "cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg)",
-                  isChinese
-                    ? "font-medium text-(--silan-cover-fg)"
-                    : "text-(--silan-cover-faint) hover:text-(--silan-cover-muted)",
-                )}
-              >
-                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- native language toggle */}
-                中文
-              </button>
-              <button
-                type="button"
-                aria-pressed={!isChinese}
-                onClick={() => switchLanguage("en")}
-                className={cn(
-                  "cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg)",
-                  !isChinese
-                    ? "font-medium text-(--silan-cover-fg)"
-                    : "text-(--silan-cover-faint) hover:text-(--silan-cover-muted)",
-                )}
-              >
-                EN
-              </button>
-            </div>
+            <SilanLanguageSwitch isChinese={isChinese} variant="cover" onSwitch={switchLanguage} />
           </div>
 
-          <div className="relative z-10 max-w-130">
-            <SilanWordmark height={68} className="text-(--silan-cover-fg)" />
-            <p className="mt-4.5 text-xl leading-7.5 font-normal tracking-wide text-(--silan-cover-muted)">
+          <div className="relative z-10 max-w-140">
+            <div className="sm:hidden">
+              <SilanWordmark height={40} className="text-(--silan-cover-fg)" />
+            </div>
+            <div className="hidden sm:block">
+              <SilanWordmark height={68} className="text-(--silan-cover-fg)" />
+            </div>
+            <p className="mt-2.5 text-base leading-6 font-normal tracking-wide text-(--silan-cover-muted) sm:mt-4.5 sm:text-xl sm:leading-7.5">
               <T>For now, that's your name</T>
             </p>
-            <div className="mt-10 flex flex-wrap items-center gap-6">
+            <div className="mt-6 flex flex-col gap-3 sm:mt-10.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-6">
               <button
                 type="button"
                 onClick={() => setStep("setup")}
-                className="inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-(--silan-cover-fg) px-6.5 text-sm font-medium text-(--silan-cover-bg) transition-opacity hover:opacity-92 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--silan-protagonist-border)"
+                className="inline-flex h-10 w-full cursor-pointer items-center justify-center rounded-lg bg-(--silan-cover-fg) px-7 text-sm font-medium text-(--silan-cover-bg) transition-opacity hover:opacity-92 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--silan-protagonist-border) sm:w-auto"
               >
                 <T>Get started</T>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setConnectMachineError(null);
-                  setConnectMachineOpen(true);
-                }}
-                className="cursor-pointer text-sm text-(--silan-cover-subtle) underline-offset-4 hover:text-(--silan-cover-fg) hover:underline focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg)"
+                onClick={openConnectComputers}
+                className="cursor-pointer text-center text-sm text-(--silan-cover-subtle) underline-offset-4 hover:text-(--silan-cover-fg) hover:underline focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg) sm:text-left"
               >
-                <T>Connect to an existing machine</T>
+                <T>Connect your other computers</T>
               </button>
             </div>
+            <p className="mt-4 text-xs leading-5 text-(--silan-cover-faint) sm:mt-4.5">
+              <T>Works locally without signing in.</T>
+            </p>
           </div>
 
-          <SilanCoverFlower className="absolute -top-65 -right-65 size-130 text-(--silan-cover-fg) sm:-top-87.5 sm:-right-87.5 sm:size-175" />
+          <SilanCoverFlower className="absolute -top-22 -right-22 size-56 text-(--silan-cover-fg) opacity-92 sm:-top-65 sm:-right-65 sm:size-155 sm:opacity-96" />
         </main>
       ) : (
         <SilanOnboardingSetupStep
           key={`${environmentId}:${JSON.stringify(serverConfig?.settings.silanModel ?? null)}`}
           environmentId={environmentId}
           serverConfig={serverConfig}
+          isChinese={isChinese}
+          onSwitchLanguage={switchLanguage}
+          onOpenConnectComputers={openConnectComputers}
           onBack={() => setStep("cover")}
           onDone={onDone}
         />
@@ -251,21 +324,26 @@ export function SilanOnboardingPage({
 function SilanOnboardingSetupStep({
   environmentId,
   serverConfig,
+  isChinese,
+  onSwitchLanguage,
+  onOpenConnectComputers,
   onBack,
   onDone,
 }: {
   readonly environmentId: EnvironmentId;
   readonly serverConfig: ServerConfig | null;
+  readonly isChinese: boolean;
+  readonly onSwitchLanguage: (locale: "zh" | "en") => void;
+  readonly onOpenConnectComputers: () => void;
   readonly onBack: () => void;
   readonly onDone: () => void | Promise<void>;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const navigate = useNavigate();
   const { environments } = useEnvironments();
-  const environmentLabel =
+  const computerLabel =
     environments.find((candidate) => candidate.environmentId === environmentId)?.label ??
-    gt("this machine");
+    gt("this computer");
 
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
@@ -293,7 +371,20 @@ function SilanOnboardingSetupStep({
   const [validationError, setValidationError] = useState<SilanModelValidationError | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
   const finishingRef = useRef(false);
+  const modelCardRef = useRef<HTMLDivElement | null>(null);
+
+  const setupState = resolveSilanOnboardingSetupState({
+    environmentId,
+    draft,
+    savedModel,
+    computers: environments.map((candidate) => ({
+      environmentId: candidate.environmentId,
+      label: candidate.label,
+      connected: candidate.connection?.phase === "connected",
+    })),
+  });
 
   const [addingMoreOpen, setAddingMoreOpen] = useState(false);
   const [turningOnId, setTurningOnId] = useState<ProviderInstanceId | null>(null);
@@ -425,20 +516,46 @@ function SilanOnboardingSetupStep({
     finishingRef.current = false;
   };
 
+  const focusModelField = (error: SilanModelValidationError) => {
+    const root = modelCardRef.current;
+    if (!root) return;
+    root.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const selector =
+      error === "invalidBaseUrl"
+        ? 'input[type="url"]'
+        : error === "missingApiKey"
+          ? 'input[type="password"]'
+          : 'input[id$="-manual-model"], input[type="text"]';
+    root.querySelector<HTMLInputElement>(selector)?.focus();
+  };
+
+  const handleFocusModelSetup = () => {
+    setSaveError(null);
+    const strict = resolveSilanModelDraft(draft, {
+      savedModel,
+      allowEmptyExit: false,
+    });
+    const error = strict.kind === "invalid" ? strict.error : "missingApiKey";
+    setValidationError(error);
+    focusModelField(error);
+  };
+
   const handleFinish = async () => {
     if (finishingRef.current || saving) return;
     setSaveError(null);
 
     const resolution = resolveSilanModelDraft(draft, {
       savedModel,
-      allowEmptyExit: true,
+      allowEmptyExit: false,
     });
-    if (resolution.kind === "invalid") {
-      setValidationError(resolution.error);
+    if (resolution.kind !== "valid") {
+      const error = resolution.kind === "invalid" ? resolution.error : "missingModel";
+      setValidationError(error);
+      focusModelField(error);
       return;
     }
 
-    if (resolution.kind === "empty" || !canSaveModel || serverConfig?.silanModelSettings !== true) {
+    if (!canSaveModel || serverConfig?.silanModelSettings !== true) {
       await completeAndExit();
       return;
     }
@@ -463,14 +580,13 @@ function SilanOnboardingSetupStep({
     finishingRef.current = false;
   };
 
-  const handleSkipModel = async () => {
+  const handleBrowseFirst = async () => {
     if (finishingRef.current || saving) return;
     setValidationError(null);
     setSaveError(null);
     await completeAndExit();
   };
 
-  const modelSummary = formatSilanModelSummary(draft, m);
   const commonCells = buildSilanCommonProviderCells({
     providers,
     settings: serverConfig?.settings,
@@ -493,284 +609,448 @@ function SilanOnboardingSetupStep({
     <div
       data-silan-onboarding="setup"
       data-silan-stage-fade=""
-      className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+      className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-background text-foreground lg:flex-row lg:gap-2 lg:bg-(--silan-onboard-tray) lg:p-2.5"
     >
-      {/* Left 324px Mist Spine (aligns seamlessly with SilanShell 60+264=324px) */}
+      {/* Left 320px Nested Rounded Spine (Desktop >= 1024px) */}
       <aside
+        data-silan-onboard-spine=""
         className={cn(
-          "flex shrink-0 flex-col justify-between bg-silan-mist px-6 py-5 lg:h-full lg:px-9 lg:pt-10 lg:pb-9",
-          isElectron && isMacPlatform(navigator.platform) && "pt-12 lg:pt-12",
+          "relative hidden h-full w-80 shrink-0 flex-col justify-between overflow-hidden bg-(--silan-onboard-side) px-7 pt-8.5 pb-6.5 ring-1 ring-inset ring-(--silan-onboard-side-border) lg:flex",
+          isElectron && isMacPlatform(navigator.platform) && "lg:pt-11",
         )}
       >
-        <div>
-          <div className="flex items-center justify-between gap-4">
-            <SilanWordmark height={20} className="text-foreground" />
-            <button
-              type="button"
-              onClick={onBack}
-              className="cursor-pointer text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring lg:hidden"
-            >
-              <T>← Back</T>
-            </button>
+        <SilanSpineFlower className="absolute -top-17.5 -right-17.5 size-37.5 text-(--silan-onboard-idle-flower)" />
+
+        <div className="relative z-10">
+          <div className="flex items-center justify-between gap-3">
+            <SilanWordmark height={24} className="text-foreground" />
+            <SilanLanguageSwitch
+              isChinese={isChinese}
+              variant="surface"
+              onSwitch={onSwitchLanguage}
+            />
           </div>
 
-          <div className="mt-6 grid grid-cols-2 gap-5 lg:mt-13 lg:flex lg:flex-col lg:gap-5.5">
+          <div className="mt-8.5 flex flex-col gap-5">
             <div className="min-w-0">
               <div className="text-xs text-muted-foreground">
-                <T>Chat model</T>
+                <T>Her model</T>
               </div>
-              {modelSummary ? (
-                <div
-                  data-silan-mono=""
-                  className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xs leading-5 text-foreground"
-                >
-                  {modelSummary.driverKind ? (
-                    <ProviderInstanceIcon
-                      driverKind={modelSummary.driverKind}
-                      displayName={modelSummary.providerLabel}
-                      badgeContent="none"
-                      iconClassName="size-3.5"
-                    />
+              {setupState.spineModel.ready ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-sm font-medium text-foreground">
+                  <span
+                    className="size-1.75 shrink-0 rounded-full bg-silan-ok"
+                    aria-hidden="true"
+                  />
+                  <span data-silan-mono="" className="min-w-0 truncate text-xs text-foreground">
+                    {setupState.spineModel.model}
+                  </span>
+                  {setupState.spineModel.importedCount > 1 ? (
+                    <span className="text-2xs font-normal text-muted-foreground">
+                      {gt("({count} imported)", { count: setupState.spineModel.importedCount })}
+                    </span>
                   ) : null}
-                  <span className="min-w-0 truncate">
-                    {modelSummary.providerLabel} · {modelSummary.model}
+                </div>
+              ) : (
+                <div className="mt-1.5 flex items-center gap-1.5 text-sm text-muted-foreground">
+                  <span
+                    className="size-1.75 shrink-0 rounded-full bg-silan-ochre"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    <T>Not configured yet</T>
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="min-w-0">
+              <div className="text-xs text-muted-foreground">
+                <T>Other computers (optional)</T>
+              </div>
+              {setupState.connectedOtherComputers > 0 ? (
+                <div className="mt-1.5 flex items-center gap-1.5 text-xs text-foreground">
+                  <span
+                    className="size-1.75 shrink-0 rounded-full bg-silan-ok"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {gt(
+                      "{count, plural, one {Connected {count} other computer} other {Connected {count} other computers}}",
+                      { count: setupState.connectedOtherComputers },
+                    )}
                   </span>
                 </div>
               ) : (
                 <div className="mt-1.5 text-xs leading-5 text-muted-foreground">
-                  <T>Not configured yet</T>
+                  {setupState.customComputerName
+                    ? gt("Not signed in · Using {computer} only", {
+                        computer: setupState.customComputerName,
+                      })
+                    : gt("Not signed in · Local to this computer")}
                 </div>
               )}
             </div>
 
             <div className="min-w-0">
               <div className="text-xs text-muted-foreground">
-                <T>Ready providers</T>
+                <T>Language</T>
               </div>
-              {providers == null ? (
-                <div className="mt-1.5 text-xs leading-5 text-muted-foreground">
-                  <T>Checking…</T>
-                </div>
-              ) : readyProviders.length > 0 ? (
-                <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1.5 lg:flex-col lg:gap-1.5">
-                  {readyProviders.map((badge) => (
-                    <span
-                      key={badge.instanceId}
-                      className="inline-flex min-w-0 items-center gap-2 text-sm font-medium text-foreground"
-                    >
-                      <ProviderInstanceIcon
-                        driverKind={badge.driver}
-                        displayName={badge.displayName}
-                        badgeContent="none"
-                        iconClassName="size-3.5"
-                      />
-                      <span className="truncate">{badge.displayName}</span>
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <div className="mt-1.5 text-xs leading-5 text-muted-foreground">
-                  <T>None signed in yet</T>
-                </div>
-              )}
+              <div className="mt-1.5 text-xs leading-5 text-muted-foreground">
+                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- native language display name */}
+                {isChinese ? "简体中文" : "English"}
+              </div>
             </div>
           </div>
         </div>
 
-        <div className="hidden lg:block">
-          <p className="text-xs leading-5.5 text-muted-foreground">
-            <T>Keys and sign-ins stay on this machine. You can change them anytime in Settings.</T>
-          </p>
+        <div className="relative z-10 flex flex-col gap-3.5">
+          <div className="flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
+            <ShieldIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <p>
+              <T>
+                Keys and chats stay on this computer. Works in full without signing in, and you can
+                change anything anytime in Settings.
+              </T>
+            </p>
+          </div>
           <button
             type="button"
             onClick={onBack}
-            className="mt-4.5 inline-block cursor-pointer text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex w-fit cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <T>← Back</T>
+            <ChevronLeftIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              <T>Back to cover</T>
+            </span>
           </button>
         </div>
       </aside>
 
-      {/* Right Paper Sheet */}
-      <ScrollArea className="min-h-0 flex-1">
-        <main className="mx-auto flex min-h-full w-full max-w-214 flex-col justify-center px-6 py-8 sm:px-12 lg:px-21 lg:py-10">
-          <form
-            noValidate
-            className="w-full max-w-172"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void handleFinish();
-            }}
+      {/* Right Nested Rounded Paper Panel (Full-bleed on narrow < 1024px) */}
+      <main
+        data-silan-onboard-main=""
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--silan-onboard-paper) lg:shadow-(--silan-onboard-paper-lift) lg:ring-1 lg:ring-inset lg:ring-(--silan-onboard-paper-border)"
+      >
+        {isElectron ? (
+          <div aria-hidden="true" className="drag-region h-7 shrink-0 lg:hidden" />
+        ) : null}
+
+        {/* Narrow (< 1024px) top bar replacing the 320px spine */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 px-4 py-2.5 sm:px-8 lg:hidden">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <h1
-              data-silan-display=""
-              className="text-2xl leading-8 font-medium tracking-tight text-foreground"
-            >
-              <T>Model & providers</T>
-            </h1>
+            <ChevronLeftIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              <T>Back to cover</T>
+            </span>
+          </button>
+          <SilanLanguageSwitch
+            isChinese={isChinese}
+            variant="surface"
+            onSwitch={onSwitchLanguage}
+          />
+        </div>
 
-            {serverConfig === null ? (
-              <p className="mt-4 text-sm text-muted-foreground" role="status">
-                <T>Connecting…</T>
-              </p>
-            ) : (
-              <div className="mt-4.5">
-                <SilanModelCard
-                  mode="onboarding"
-                  environmentId={environmentId}
-                  savedModel={savedModel}
-                  draft={draft}
-                  onDraftChange={(next) => {
-                    setSaveError(null);
-                    setDraft(next);
-                  }}
-                  validationError={validationError}
-                  onValidationErrorChange={setValidationError}
-                  saving={saving}
-                />
-              </div>
-            )}
-
-            {/* 6 Most Common Providers (2x3 Hairline Matrix on Paper) */}
-            <div className="mt-6 flex flex-wrap items-baseline justify-between gap-3 text-xs">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <h2 className="text-sm font-medium text-foreground">
-                  <T>Common providers</T>
-                </h2>
-                <span className="text-muted-foreground">
-                  <T>For coding and background tasks</T>
-                </span>
-              </div>
-              <InlineButton
-                tone="default"
-                disabled={!canManageProviders}
-                onClick={() => setAddingMoreOpen(true)}
-              >
-                <T>+ More providers…</T>
-              </InlineButton>
-            </div>
-
-            <div className="mt-2.5 grid grid-cols-1 border-y border-border sm:grid-cols-2">
-              {commonCells.map((cell, index) => (
-                <div
-                  key={cell.driver}
-                  className={cn(
-                    "flex h-12.5 min-w-0 items-center gap-2.5 border-border",
-                    index > 0 && "max-sm:border-t",
-                    index >= 2 && "sm:border-t",
-                    index % 2 === 0 ? "sm:border-r sm:pe-4.5 sm:ps-0.5" : "sm:pe-0.5 sm:ps-4.5",
-                  )}
+        <form
+          noValidate
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleFinish();
+          }}
+        >
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="mx-auto flex w-full max-w-240 flex-col gap-3.5 px-4 py-5 sm:px-8 lg:px-14.5 lg:pt-6 lg:pb-4">
+              <div>
+                <h1
+                  data-silan-display=""
+                  className="text-xl leading-7 font-medium tracking-tight text-foreground sm:text-2xl sm:leading-8"
                 >
-                  <span className="grid size-7 shrink-0 place-items-center rounded-md bg-silan-mist ring-1 ring-inset ring-foreground/6">
-                    <ProviderInstanceIcon
-                      driverKind={cell.driver}
-                      displayName={cell.displayName}
-                      badgeContent="none"
-                      iconClassName="size-4"
-                    />
-                  </span>
-                  <span className="min-w-0 truncate text-sm font-medium text-foreground">
-                    {cell.displayName}
-                  </span>
-                  {cell.version ? (
-                    <span
-                      data-silan-mono=""
-                      className="shrink-0 text-xs leading-4 text-muted-foreground"
-                    >
-                      {cell.version}
-                    </span>
-                  ) : null}
-                  <span className="flex-1" />
-                  <SilanCommonProviderStatusAction
+                  <T>Set up her model</T>
+                </h1>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground sm:text-sm">
+                  <T>
+                    Pick a provider to fetch models and choose a default, or browse first and
+                    configure later.
+                  </T>
+                </p>
+              </div>
+
+              {/* Protagonist Card: Her Model (reuses W-19 SilanModelCard picker mode) */}
+              <div ref={modelCardRef} data-silan-onboarding-model-slot="" className="space-y-2.5">
+                {serverConfig === null ? (
+                  <p className="py-4 text-sm text-muted-foreground" role="status">
+                    <T>Connecting…</T>
+                  </p>
+                ) : (
+                  <SilanModelCard
+                    mode="picker"
+                    showProtocol={false}
                     environmentId={environmentId}
-                    cell={cell}
-                    turningOn={turningOnId === cell.instanceId}
-                    canManageProviders={canManageProviders}
-                    onSignIn={() => handleSignInClick(cell)}
-                    onTurnOn={() => {
-                      if (cell.provider) void handleTurnOnProvider(cell.provider);
+                    savedModel={savedModel}
+                    draft={draft}
+                    onDraftChange={(next) => {
+                      setSaveError(null);
+                      setDraft(next);
                     }}
+                    validationError={validationError}
+                    onValidationErrorChange={setValidationError}
+                    saving={saving}
                   />
+                )}
+
+                {!setupState.isModelReady && savedModel === null ? (
+                  <div className="rounded-xl bg-background px-3.5 py-2.5 ring-1 ring-inset ring-border">
+                    <div className="text-xs font-medium text-foreground">
+                      <T>No API key handy right now?</T>
+                    </div>
+                    <p className="mt-0.5 text-xs leading-4.5 text-muted-foreground">
+                      <T>
+                        Click “Browse first” below to start spaces or write notes right away. She
+                        won't be able to reply until a model is added, and you can set one up
+                        anytime.
+                      </T>
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Middle Optional Strip: Connect Your Other Computers (No Login Wall) */}
+              <div
+                data-silan-onboarding-connect=""
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-silan-mist px-3.5 py-3 ring-1 ring-inset ring-border"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-background text-primary ring-1 ring-inset ring-border">
+                    <LaptopIcon className="size-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-sm leading-5 font-medium text-foreground">
+                      <T>Connect your other computers (optional)</T>
+                    </div>
+                    <p className="text-xs leading-4.5 text-muted-foreground">
+                      <T>
+                        Sign in with the same account to find your other computers automatically
+                        with email code, GitHub, or Google, or set it up later.
+                      </T>
+                    </p>
+                  </div>
                 </div>
-              ))}
-            </div>
-
-            {/* Inline Codex setup card */}
-            {codexSetupProvider !== null && serverConfig !== null ? (
-              <div className="mt-4">
-                <OnboardingCodexInlineSetup
-                  environmentId={environmentId}
-                  provider={codexSetupProvider}
-                  serverConfig={serverConfig}
-                  onUseCliChange={(useCli) =>
-                    setCliTerminalFor(useCli ? codexSetupProvider.instanceId : null)
-                  }
-                />
+                <button
+                  type="button"
+                  onClick={onOpenConnectComputers}
+                  className="inline-flex h-7.5 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-silan-row px-3 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-silan-row-on focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <T>Sign in or pair…</T>
+                </button>
               </div>
-            ) : null}
 
-            {/* Inline provider authentication section */}
-            {activeAuthProvider !== undefined ? (
-              <div className="mt-4 rounded-xl border border-border bg-background px-3 py-1">
-                <ProviderAuthenticationSection
-                  key={`${environmentId}:${activeAuthProvider.instanceId}`}
-                  environmentId={environmentId}
-                  environmentLabel={environmentLabel}
-                  instanceId={activeAuthProvider.instanceId}
-                  provider={activeAuthProvider}
-                  readOnly={!canManageProviders}
-                />
+              {/* Bottom Optional Collapsible Strip: Coding & Task Tools */}
+              <div
+                data-silan-onboarding-tools=""
+                className="overflow-hidden rounded-xl bg-background ring-1 ring-inset ring-border"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm leading-5 font-medium text-foreground">
+                      <T>Coding & task tools (optional)</T>
+                    </div>
+                    <p className="text-xs leading-4.5 text-muted-foreground">
+                      {providers == null ? (
+                        <T>Checking coding tools on this computer…</T>
+                      ) : readyProviders.length > 0 ? (
+                        gt(
+                          "Detected {names} signed in on this computer. Other tools can be enabled anytime in Settings > Coding providers.",
+                          {
+                            names: readyProviders.map((entry) => entry.displayName).join(" · "),
+                          },
+                        )
+                      ) : (
+                        <T>
+                          Used when bots write code or run tasks. Enable anytime in Settings &gt;
+                          Coding providers.
+                        </T>
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-expanded={toolsExpanded}
+                    onClick={() => setToolsExpanded((open) => !open)}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs font-medium whitespace-nowrap text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <span>
+                      {toolsExpanded ? (
+                        <T>Hide tools</T>
+                      ) : (
+                        gt("Show {count} tools", { count: commonCells.length })
+                      )}
+                    </span>
+                    {toolsExpanded ? (
+                      <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+
+                {toolsExpanded ? (
+                  <div className="border-t border-border px-3.5 pt-2.5 pb-3">
+                    <div className="mb-2 flex items-center justify-end text-xs">
+                      <InlineButton
+                        tone="default"
+                        disabled={!canManageProviders}
+                        onClick={() => setAddingMoreOpen(true)}
+                      >
+                        <T>+ More providers…</T>
+                      </InlineButton>
+                    </div>
+
+                    <div className="grid grid-cols-1 border-y border-border sm:grid-cols-2">
+                      {commonCells.map((cell, index) => (
+                        <div
+                          key={cell.driver}
+                          className={cn(
+                            "flex h-12 min-w-0 items-center gap-2.5 border-border",
+                            index > 0 && "max-sm:border-t",
+                            index >= 2 && "sm:border-t",
+                            index % 2 === 0 ? "sm:border-r sm:pe-4 sm:ps-0.5" : "sm:pe-0.5 sm:ps-4",
+                          )}
+                        >
+                          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-silan-mist ring-1 ring-inset ring-foreground/6">
+                            <ProviderInstanceIcon
+                              driverKind={cell.driver}
+                              displayName={cell.displayName}
+                              badgeContent="none"
+                              iconClassName="size-4"
+                            />
+                          </span>
+                          <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                            {cell.displayName}
+                          </span>
+                          {cell.version ? (
+                            <span
+                              data-silan-mono=""
+                              className="shrink-0 text-xs leading-4 text-muted-foreground"
+                            >
+                              {cell.version}
+                            </span>
+                          ) : null}
+                          <span className="flex-1" />
+                          <SilanCommonProviderStatusAction
+                            environmentId={environmentId}
+                            cell={cell}
+                            turningOn={turningOnId === cell.instanceId}
+                            canManageProviders={canManageProviders}
+                            onSignIn={() => handleSignInClick(cell)}
+                            onTurnOn={() => {
+                              if (cell.provider) void handleTurnOnProvider(cell.provider);
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    {codexSetupProvider !== null && serverConfig !== null ? (
+                      <div className="mt-3">
+                        <OnboardingCodexInlineSetup
+                          environmentId={environmentId}
+                          provider={codexSetupProvider}
+                          serverConfig={serverConfig}
+                          onUseCliChange={(useCli) =>
+                            setCliTerminalFor(useCli ? codexSetupProvider.instanceId : null)
+                          }
+                        />
+                      </div>
+                    ) : null}
+
+                    {activeAuthProvider !== undefined ? (
+                      <div className="mt-3 rounded-xl border border-border bg-background px-3 py-1">
+                        <ProviderAuthenticationSection
+                          key={`${environmentId}:${activeAuthProvider.instanceId}`}
+                          environmentId={environmentId}
+                          environmentLabel={computerLabel}
+                          instanceId={activeAuthProvider.instanceId}
+                          provider={activeAuthProvider}
+                          readOnly={!canManageProviders}
+                        />
+                      </div>
+                    ) : null}
+
+                    {terminalSession !== null ? (
+                      <OnboardingProviderTerminal
+                        key={`${terminalSession.environmentId}:${terminalSession.providerInstanceId}:${terminalSession.driver}`}
+                        session={terminalSession}
+                        onCommandFinished={() =>
+                          void refreshProviders({
+                            environmentId,
+                            input: { instanceId: terminalSession.providerInstanceId },
+                          })
+                        }
+                        onClose={() => {
+                          setTerminalSession(null);
+                          void refreshProviders({ environmentId, input: {} });
+                        }}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
-            ) : null}
 
-            {/* Inline PTY terminal for CLI sign-in / install */}
-            {terminalSession !== null ? (
-              <OnboardingProviderTerminal
-                key={`${terminalSession.environmentId}:${terminalSession.providerInstanceId}:${terminalSession.driver}`}
-                session={terminalSession}
-                onCommandFinished={() =>
-                  void refreshProviders({
-                    environmentId,
-                    input: { instanceId: terminalSession.providerInstanceId },
-                  })
-                }
-                onClose={() => {
-                  setTerminalSession(null);
-                  void refreshProviders({ environmentId, input: {} });
-                }}
-              />
-            ) : null}
-
-            {saveError ? (
-              <p role="alert" className="mt-3 text-xs text-destructive-foreground">
-                {saveError}
-              </p>
-            ) : null}
-
-            <div className="mt-6 flex flex-wrap items-center gap-4 text-xs">
-              <Button type="submit" size="lg" disabled={saving}>
-                {saving ? <T>Saving…</T> : <T>Done</T>}
-              </Button>
-              {validationError !== null || saveError !== null ? (
-                <InlineButton tone="muted" disabled={saving} onClick={() => void handleSkipModel()}>
-                  <T>Skip for now</T>
-                </InlineButton>
+              {saveError ? (
+                <p role="alert" className="text-xs text-destructive-foreground">
+                  {saveError}
+                </p>
               ) : null}
-              <p className="text-muted-foreground lg:hidden">
-                <T>
-                  Keys and sign-ins stay on this machine. You can change them anytime in Settings.
-                </T>
-              </p>
             </div>
-          </form>
-        </main>
-      </ScrollArea>
+          </ScrollArea>
+
+          {/* Sticky Unblocked Dual-Path Footer */}
+          <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-(--silan-onboard-paper) px-4 py-3 sm:px-8 lg:h-16 lg:px-14.5">
+            <span className="hidden text-xs text-muted-foreground sm:inline">
+              <T>Everything here can be changed anytime in Settings</T>
+            </span>
+            <div className="grid w-full grid-cols-2 items-center gap-2.5 sm:ms-auto sm:flex sm:w-auto">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleBrowseFirst()}
+                className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-lg bg-silan-row px-3.5 text-sm font-medium whitespace-nowrap text-foreground transition-colors hover:bg-silan-row-on focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
+              >
+                <T>Browse first</T>
+              </button>
+              {setupState.isModelReady ? (
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-lg bg-silan-action px-4 text-sm font-medium whitespace-nowrap text-silan-action-foreground transition-colors hover:bg-silan-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
+                >
+                  {saving ? <T>Saving…</T> : <T>Enter chat</T>}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleFocusModelSetup}
+                  className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-lg bg-silan-action px-4 text-sm font-medium whitespace-nowrap text-silan-action-foreground transition-colors hover:bg-silan-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <T>Set up model</T>
+                </button>
+              )}
+            </div>
+          </footer>
+        </form>
+      </main>
 
       {addingMoreOpen ? (
         <AddProviderInstanceDialog
           open
           environmentId={environmentId}
-          environmentLabel={environmentLabel}
+          environmentLabel={computerLabel}
           showMoreProviders
           onOpenChange={setAddingMoreOpen}
           onCreated={() => {

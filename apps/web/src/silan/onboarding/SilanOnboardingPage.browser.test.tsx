@@ -134,11 +134,14 @@ function setup() {
   state.canTestModel = Atom.make(true).pipe(Atom.keepAlive);
   state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.updateSilanModel.mockReset().mockResolvedValue(AsyncResult.success(undefined));
-  state.listSilanModels
-    .mockReset()
-    .mockResolvedValue(
-      AsyncResult.success({ models: [{ id: "claude-sonnet-4-6", name: "claude-sonnet-4-6" }] }),
-    );
+  state.listSilanModels.mockReset().mockResolvedValue(
+    AsyncResult.success({
+      models: [
+        { id: "claude-sonnet-4-6", name: "claude-sonnet-4-6" },
+        { id: "claude-haiku-4-5", name: "claude-haiku-4-5" },
+      ],
+    }),
+  );
   state.completeOnboarding.mockReset().mockResolvedValue(undefined);
   state.persistClientSettingsUpdate.mockReset().mockResolvedValue(undefined);
   state.onDone.mockReset();
@@ -157,27 +160,37 @@ async function mountOnboarding(initialStep: "cover" | "setup" = "cover") {
   );
 }
 
-it("walks from cover to setup, tests connectivity, updates spine summary, and saves on Done", async () => {
+it("walks from cover to setup, fetches & imports models, tests connectivity, and saves on Enter chat", async () => {
   setup();
   await using screen = await mountOnboarding("cover");
 
   await expect.element(screen.getByText("For now, that's your name")).toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Connect your other computers" }))
+    .toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Get started" }));
 
   await expect
-    .element(screen.getByRole("heading", { name: "Model & providers" }))
+    .element(screen.getByRole("heading", { name: "Set up her model" }))
     .toBeInTheDocument();
-  await expect.element(screen.getByText("Not configured yet")).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Browse first" })).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Set up model" })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Show 6 tools" }));
   await expect.element(screen.getByText("Claude Code")).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
-  await expect.element(screen.getByText("Anthropic · claude-sonnet-4-6")).toBeInTheDocument();
-
   await userEvent.type(screen.getByLabelText("API key"), "sk-ant-secret-9999");
-  await userEvent.click(screen.getByRole("button", { name: "Test" }));
+  await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeInTheDocument();
 
+  await userEvent.click(screen.getByRole("button", { name: "Fetch models" }));
   await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledOnce());
-  expect(state.listSilanModels).toHaveBeenCalledWith(
+  await userEvent.click(screen.getByRole("checkbox", { name: "claude-haiku-4-5" }));
+  await expect.element(screen.getByText("(2 imported)")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledTimes(2));
+  expect(state.listSilanModels).toHaveBeenLastCalledWith(
     expect.objectContaining({
       environmentId: primaryId,
       input: {
@@ -190,7 +203,7 @@ it("walks from cover to setup, tests connectivity, updates spine summary, and sa
   );
   await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Done" }));
+  await userEvent.click(screen.getByRole("button", { name: "Enter chat" }));
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
   expect(state.updateSilanModel).toHaveBeenCalledWith({
     environmentId: primaryId,
@@ -199,6 +212,7 @@ it("walks from cover to setup, tests connectivity, updates spine summary, and sa
         protocol: "chatCompletions",
         baseUrl: "https://api.anthropic.com/v1",
         model: "claude-sonnet-4-6",
+        models: ["claude-sonnet-4-6", "claude-haiku-4-5"],
         apiKey: "sk-ant-secret-9999",
       },
     },
@@ -206,29 +220,29 @@ it("walks from cover to setup, tests connectivity, updates spine summary, and sa
   expect(state.completeOnboarding).toHaveBeenCalledOnce();
 });
 
-it("redacts echoed secrets on failed connectivity tests and preserves exit doors when incomplete", async () => {
+it("redacts echoed secrets on failed connectivity tests and preserves Browse first exit door when incomplete", async () => {
   setup();
   state.listSilanModels.mockResolvedValueOnce(
     AsyncResult.fail(new Error("401 Invalid key sk-leak-token-42")),
   );
   await using screen = await mountOnboarding("setup");
 
-  await userEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+  await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
   await userEvent.type(screen.getByLabelText("API key"), "sk-leak-token-42");
-  await userEvent.click(screen.getByRole("button", { name: "Test" }));
+  await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
 
   await expect.element(screen.getByText("Couldn't connect · Check URL or key")).toBeInTheDocument();
   await expect.element(screen.getByText("401 Invalid key ••••")).toBeInTheDocument();
   expect(screen.container.textContent).not.toContain("sk-leak-token-42");
 
-  // Break the URL to trigger validation, then verify "Skip for now" exits without locking the user in.
+  // Break the URL to trigger validation, then verify "Browse first" exits without locking the user in.
   const urlInput = screen.getByLabelText("Base URL");
   await userEvent.clear(urlInput);
   await userEvent.type(urlInput, "not-a-valid-url");
-  await userEvent.click(screen.getByRole("button", { name: "Done" }));
+  await userEvent.click(screen.getByRole("button", { name: "Set up model" }));
   await expect.element(screen.getByText("Enter an HTTP or HTTPS base URL.")).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+  await userEvent.click(screen.getByRole("button", { name: "Browse first" }));
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
   expect(state.updateSilanModel).not.toHaveBeenCalled();
   expect(state.completeOnboarding).toHaveBeenCalledOnce();

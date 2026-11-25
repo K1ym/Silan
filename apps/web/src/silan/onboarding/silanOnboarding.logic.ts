@@ -3,6 +3,7 @@ import {
   defaultInstanceIdForDriver,
   isManagedDriverAllowed,
   ProviderDriverKind,
+  type EnvironmentId,
   type ManagedPolicySummary,
   type ProviderInstanceId,
   type ServerProvider,
@@ -10,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 
 import { isBrokenVersion, welcomeAgentState } from "../../onboarding/welcomePage.logic";
+import { resolveSilanModelDraft, type SilanModelDraft } from "./silanModelCard.logic";
 
 /**
  * The 6 primary coding providers shown in the Onboarding v5 2x3 matrix
@@ -33,7 +35,7 @@ const COMMON_DISPLAY_LABELS: Readonly<Record<string, string>> = {
   grok: "Grok",
 };
 
-export type SilanCommonProviderStatus =
+type SilanCommonProviderStatus =
   | "checking"
   | "ready"
   | "signIn"
@@ -50,7 +52,7 @@ export interface SilanCommonProviderCell {
   readonly provider: ServerProvider | undefined;
 }
 
-export interface SilanReadyProviderBadge {
+interface SilanReadyProviderBadge {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly displayName: string;
@@ -156,4 +158,84 @@ export function listSilanReadyProviders(input: {
     });
   }
   return badges;
+}
+
+const GENERIC_COMPUTER_LABELS = new Set([
+  "primary",
+  "local",
+  "localhost",
+  "127.0.0.1",
+  "this machine",
+  "this computer",
+]);
+
+interface SilanOnboardingComputerCandidate {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly connected: boolean;
+}
+
+interface SilanOnboardingSetupState {
+  readonly isModelReady: boolean;
+  readonly spineModel:
+    | {
+        readonly ready: true;
+        readonly model: string;
+        readonly importedCount: number;
+      }
+    | {
+        readonly ready: false;
+      };
+  readonly connectedOtherComputers: number;
+  readonly customComputerName: string | null;
+}
+
+export function resolveSilanOnboardingSetupState(input: {
+  readonly environmentId: EnvironmentId;
+  readonly draft: SilanModelDraft;
+  readonly savedModel: ServerSettings["silanModel"];
+  readonly computers: ReadonlyArray<SilanOnboardingComputerCandidate>;
+}): SilanOnboardingSetupState {
+  const resolution = resolveSilanModelDraft(input.draft, {
+    savedModel: input.savedModel,
+    allowEmptyExit: true,
+  });
+
+  const savedModelsList = input.savedModel?.models ?? [];
+  const candidateImports = input.draft.models.length > 0 ? input.draft.models : savedModelsList;
+
+  const spineModel: SilanOnboardingSetupState["spineModel"] =
+    resolution.kind === "valid"
+      ? (() => {
+          const uniqueModels = new Set(
+            candidateImports.map((entry) => entry.trim()).filter((entry) => entry.length > 0),
+          );
+          uniqueModels.add(resolution.value.model);
+          return {
+            ready: true,
+            model: resolution.value.model,
+            importedCount: uniqueModels.size,
+          };
+        })()
+      : { ready: false };
+
+  let connectedOtherComputers = 0;
+  let currentLabel: string | null = null;
+  for (const computer of input.computers) {
+    if (computer.environmentId === input.environmentId) {
+      currentLabel = computer.label.trim();
+    } else if (computer.connected) {
+      connectedOtherComputers += 1;
+    }
+  }
+
+  const customComputerName =
+    currentLabel && !GENERIC_COMPUTER_LABELS.has(currentLabel.toLowerCase()) ? currentLabel : null;
+
+  return {
+    isModelReady: resolution.kind === "valid",
+    spineModel,
+    connectedOtherComputers,
+    customComputerName,
+  };
 }

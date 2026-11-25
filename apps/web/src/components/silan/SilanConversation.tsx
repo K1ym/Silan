@@ -56,6 +56,7 @@ import {
   SlashIcon,
   SquareIcon,
   SquareMenuIcon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -1158,9 +1159,31 @@ function SilanEnvironmentView({
                 {status === "ready" &&
                 selection.status === "ready" &&
                 !selection.modelConfigured ? (
-                  <p className="mb-2 text-sm text-muted-foreground">
-                    <T>No model is configured. You can still save messages here.</T>
-                  </p>
+                  <div
+                    role="status"
+                    data-silan-unconfigured-banner=""
+                    className="mb-3.5 flex w-full items-center justify-between gap-3 rounded-xl bg-silan-ochre-surface px-3.5 py-2.5 text-xs leading-5 text-silan-ochre-foreground ring-1 ring-inset ring-silan-ochre/40"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-2">
+                      <TriangleAlertIcon
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-silan-ochre"
+                      />
+                      <span className="min-w-0">
+                        <T>
+                          No model set up yet, so she can't reply until one is added (you can still
+                          draft ideas, start spaces, or write notes).
+                        </T>
+                      </span>
+                    </span>
+                    <Link
+                      to="/settings/silan-model"
+                      search={{ machine: environmentId }}
+                      className="inline-flex h-7 shrink-0 items-center justify-center rounded-lg bg-silan-action px-2.75 text-xs font-medium whitespace-nowrap text-silan-action-foreground transition-colors hover:bg-silan-action-hover focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <T context="silan unconfigured model banner">Set up</T>
+                    </Link>
+                  </div>
                 ) : null}
               </div>
               <SilanComposer

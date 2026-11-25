@@ -1,10 +1,17 @@
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { applySilanModelPreset, createInitialSilanModelDraft } from "./silanModelCard.logic";
 import {
   buildSilanCommonProviderCells,
   formatShortProviderVersion,
   listSilanReadyProviders,
+  resolveSilanOnboardingSetupState,
 } from "./silanOnboarding.logic";
 
 function makeProvider(driver: string, overrides: Partial<ServerProvider> = {}): ServerProvider {
@@ -100,5 +107,50 @@ describe("buildSilanCommonProviderCells", () => {
     expect(formatShortProviderVersion("v1.18.0-rc.2")).toBe("1.18.0");
     expect(formatShortProviderVersion("0.9")).toBe("0.9");
     expect(formatShortProviderVersion(null)).toBeNull();
+  });
+
+  it("derives v6 dual-path footer readiness, spine model counts, and computer summary", () => {
+    const primaryId = EnvironmentId.make("primary");
+    const remoteId = EnvironmentId.make("remote-studio");
+    const initialDraft = createInitialSilanModelDraft(null);
+
+    const unconfigured = resolveSilanOnboardingSetupState({
+      environmentId: primaryId,
+      draft: initialDraft,
+      savedModel: null,
+      computers: [{ environmentId: primaryId, label: "primary", connected: true }],
+    });
+    expect(unconfigured).toEqual({
+      isModelReady: false,
+      spineModel: { ready: false },
+      connectedOtherComputers: 0,
+      customComputerName: null,
+    });
+
+    const configuredDraft = {
+      ...applySilanModelPreset(initialDraft, "openrouter"),
+      model: "google/gemini-2.5-pro",
+      models: ["google/gemini-2.5-pro", "anthropic/claude-sonnet-4.5", "openai/gpt-4o"],
+      keyDraft: "sk-or-v1-test",
+    };
+    const configured = resolveSilanOnboardingSetupState({
+      environmentId: primaryId,
+      draft: configuredDraft,
+      savedModel: null,
+      computers: [
+        { environmentId: primaryId, label: "MacBook Pro", connected: true },
+        { environmentId: remoteId, label: "Mac Studio", connected: true },
+      ],
+    });
+    expect(configured).toEqual({
+      isModelReady: true,
+      spineModel: {
+        ready: true,
+        model: "google/gemini-2.5-pro",
+        importedCount: 3,
+      },
+      connectedOtherComputers: 1,
+      customComputerName: "MacBook Pro",
+    });
   });
 });

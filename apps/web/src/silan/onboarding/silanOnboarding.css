@@ -1,14 +1,25 @@
 @import "../../../../../assets/silan/fonts/silan-fonts.css";
 
-/* Silan onboarding & protagonist model card tokens, derived strictly from
-   assets/silan/color/tokens.css and the active Silan theme palette. */
+/* Silan onboarding v6 nested shell & protagonist model card tokens, derived
+   from assets/silan/color/tokens.css and the active Silan theme palette. */
 :root {
   --silan-cover-bg: var(--silan-cobalt);
   --silan-cover-fg: var(--silan-white);
   --silan-cover-border: color-mix(in srgb, var(--silan-white) 8%, transparent);
-  --silan-cover-muted: color-mix(in srgb, var(--silan-white) 86%, transparent);
-  --silan-cover-subtle: color-mix(in srgb, var(--silan-white) 70%, transparent);
-  --silan-cover-faint: color-mix(in srgb, var(--silan-white) 50%, transparent);
+  --silan-cover-muted: color-mix(in srgb, var(--silan-white) 88%, transparent);
+  --silan-cover-subtle: color-mix(in srgb, var(--silan-white) 78%, transparent);
+  --silan-cover-faint: color-mix(in srgb, var(--silan-white) 54%, transparent);
+
+  /* 3-layer nested rounded-panel shell (Tray -> Side Spine -> Main Paper). */
+  --silan-onboard-tray: color-mix(in srgb, var(--silan-neutral-150) 65%, var(--silan-neutral-100));
+  --silan-onboard-side: color-mix(in srgb, var(--background) 62%, var(--sidebar));
+  --silan-onboard-side-border: color-mix(in srgb, var(--foreground) 6.5%, transparent);
+  --silan-onboard-paper: var(--background);
+  --silan-onboard-paper-border: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --silan-onboard-paper-lift:
+    0 1px 2px color-mix(in srgb, var(--foreground) 3%, transparent),
+    0 4px 14px color-mix(in srgb, var(--foreground) 2.5%, transparent);
+  --silan-onboard-idle-flower: var(--silan-header-idle-grey);
 
   --silan-protagonist-bg: color-mix(in srgb, var(--silan-cobalt-50) 65%, var(--silan-white));
   --silan-protagonist-border: color-mix(
@@ -26,6 +37,13 @@
   --silan-protagonist-chip-border: color-mix(in srgb, var(--silan-ink) 8%, transparent);
 
   @variant dark {
+    --silan-onboard-tray: #0c0c0d;
+    --silan-onboard-side: #141416;
+    --silan-onboard-side-border: rgb(255 255 255 / 7%);
+    --silan-onboard-paper: var(--background);
+    --silan-onboard-paper-border: rgb(255 255 255 / 8.5%);
+    --silan-onboard-paper-lift: 0 2px 10px rgb(0 0 0 / 28%);
+
     --silan-protagonist-bg: color-mix(
       in srgb,
       var(--silan-cobalt-900) 45%,
@@ -55,17 +73,24 @@
   font-family: var(--font-silan-display);
 }
 
+[data-silan-cover-lang][aria-pressed="true"] {
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--silan-white) 85%, transparent);
+}
+
+[data-silan-onboard-spine] {
+  border-radius: 0.875rem;
+}
+
+@media (min-width: 64rem) {
+  [data-silan-onboard-main] {
+    border-radius: 0.875rem;
+  }
+}
+
 /* IBM Plex Mono subset only ships weight 400; never synthesize faux bold. */
 [data-silan-mono] {
   font-family: var(--font-silan-mono);
   font-weight: 400;
-}
-
-@media (min-width: 64rem) {
-  [data-silan-onboarding="setup"] {
-    display: grid;
-    grid-template-columns: 324px minmax(0, 1fr);
-  }
 }
 
 @media (min-width: 40rem) {

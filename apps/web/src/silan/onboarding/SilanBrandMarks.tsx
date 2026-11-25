@@ -43,7 +43,6 @@ export function SilanWordmark({
       {...(ariaHidden
         ? { "aria-hidden": true }
         : {
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- brand wordmark
             "aria-label": "Silan",
             role: "img" as const,
           })}
@@ -69,6 +68,29 @@ export function SilanCoverFlower({ className }: { readonly className?: string })
       <g fill="currentColor">
         {FLOWER_PATHS.map((d) => (
           <path key={d} d={d} />
+        ))}
+      </g>
+    </svg>
+  );
+}
+
+/** Outlined quarter forget-me-not at the top-right corner of the setup spine. */
+export function SilanSpineFlower({ className }: { readonly className?: string }) {
+  return (
+    <svg
+      viewBox="-1 -1 2 2"
+      aria-hidden="true"
+      className={cn("pointer-events-none overflow-visible select-none", className)}
+    >
+      <g
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.1}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {FLOWER_PATHS.map((d) => (
+          <path key={d} d={d} vectorEffect="non-scaling-stroke" />
         ))}
       </g>
     </svg>
