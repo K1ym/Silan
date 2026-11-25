@@ -1,5 +1,6 @@
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
+import { useNavigate } from "@tanstack/react-router";
 import {
   ChevronRightIcon,
   ChevronsLeftRightEllipsisIcon,
@@ -9,10 +10,11 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useEffectEvent, useState } from "react";
 import {
+  AuthAccessWriteScope,
   AuthRelayWriteScope,
+  AuthStandardClientScopes,
   type EnvironmentId,
   connectReachabilityHelpUrl,
-  formatConnectReachable,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
 import {
@@ -22,6 +24,11 @@ import {
   connectionStatusText,
   environmentMcpUrl,
 } from "@t3tools/client-runtime/connection";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import * as Option from "effect/Option";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -37,7 +44,7 @@ import {
   ConnectionDiagnosisSummary,
   useConnectionDiagnosis,
 } from "./ConnectionDiagnosisDetails";
-import { usePreparedConnection } from "~/state/session";
+import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
 import { EnvironmentRow, environmentTransportLabel } from "./EnvironmentRow";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
@@ -57,6 +64,7 @@ import { useManagedTunnelUsage } from "~/cloud/managedRelayState";
 import { useT3ConnectAccountPage } from "../clerk/T3ConnectAccountPages";
 import { TunnelLimitAlert, TunnelUsageMeter } from "../cloud/TunnelUsage";
 import { environmentCatalog } from "~/connection/catalog";
+import { authEnvironment } from "~/state/auth";
 import { readEnvironmentScope } from "~/state/session";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import { APP_VERSION } from "~/branding";
@@ -64,6 +72,9 @@ import { useManagedPolicy } from "~/state/managedPolicy";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
+import { rememberSilanRouteSelection } from "~/silan/shell/silanShellState";
+import { resolveCurrentOriginPairingUrl } from "./ConnectionsSettings.logic";
+import { resolveDesktopPairingUrl, resolveHostedPairingUrl } from "./pairingUrls";
 import {
   OutdatedServerUpdateAction,
   ServerUpdateAction,
@@ -132,6 +143,7 @@ export function SavedBackendListRow({
 }: SavedBackendListRowProps) {
   const messages = useMessages();
   const gt = useGT();
+  const navigate = useNavigate();
   const [routesOpen, setRoutesOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
@@ -409,6 +421,30 @@ export function SavedBackendListRow({
           appearance="icon"
         />
       ) : null}
+      {enabled && isConnected ? (
+        <button
+          type="button"
+          onClick={() => {
+            rememberSilanRouteSelection({
+              explicitEnvironmentId: environmentId,
+              resolvedEnvironmentId: environmentId,
+              conversationId: undefined,
+            });
+            void navigate({ to: "/silan", search: { environmentId } });
+          }}
+          className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <T>Switch</T>
+        </button>
+      ) : null}
+      <button
+        type="button"
+        disabled={isRemoving}
+        onClick={() => onRemove(environment)}
+        className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-silan-row hover:text-destructive disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        {isRemoving ? gt("Removing…") : gt("Remove")}
+      </button>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -426,7 +462,11 @@ export function SavedBackendListRow({
           }
         />
         <TooltipPopup side="top">
-          {blocked ? gt("Client not supported") : enabled ? gt("Switch off") : gt("Switch on")}
+          {blocked
+            ? gt("This app version is not supported")
+            : enabled
+              ? gt("Switch off")
+              : gt("Switch on")}
         </TooltipPopup>
       </Tooltip>
       <Menu>
@@ -530,7 +570,7 @@ function T3ConnectTunnelUsage({ tunnelLimit }: { readonly tunnelLimit: number | 
           // At the cap the alert below carries the same actions.
           !openAccountPage || showLimitAlert ? null : usage.used >= usage.limit ? (
             <InlineButton onClick={() => openAccountPage("t3-connect")}>
-              <T>Manage tunnels</T>
+              <T>Manage connected computers</T>
             </InlineButton>
           ) : null
         }
@@ -594,6 +634,35 @@ function ConfiguredCloudLinkRow({
   const showSwitch = turnOn.kind !== "on-host" || managedTunnelActive;
   const [isUpdating, setIsUpdating] = useState(false);
   const [isUpdatingPreference, setIsUpdatingPreference] = useState(false);
+  const [isCopyingPairingLink, setIsCopyingPairingLink] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const canWriteAccess = useEnvironmentScope(environmentId, AuthAccessWriteScope);
+  const createPairingCredential = useAtomCommand(authEnvironment.createPairingCredential, {
+    reportFailure: false,
+  });
+  const { copyToClipboard: copyPairingUrlToClipboard } = useCopyToClipboard({
+    target: {
+      target: "pairing link",
+      unavailableMessage: msg("Clipboard is unavailable right now."),
+      failureMessage: msg("Could not copy the pairing link."),
+    },
+    onCopy: () => {
+      toastManager.add({
+        type: "success",
+        title: gt("Pairing link copied"),
+        description: gt("Paste it on another computer to connect."),
+      });
+    },
+    onError: (error) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not copy pairing link"),
+          description: error.message,
+        }),
+      );
+    },
+  });
 
   const disabledReason = canManageRelay
     ? null
@@ -606,7 +675,7 @@ function ConfiguredCloudLinkRow({
     cloudLinkState.isPending ||
     isBusy;
   const configureReason = gt(
-    "This connection needs the relay configuration permission to configure Silan Connect.",
+    "This connection does not have permission to change remote access settings.",
   );
   const tunnelNeedsConfigure = needsRelayConfiguration({
     managedTunnel: !managedTunnelActive,
@@ -630,14 +699,42 @@ function ConfiguredCloudLinkRow({
     return () => window.clearInterval(interval);
   }, []);
   const reachability = managedTunnelActive ? cloudLinkState.data?.reachability : undefined;
-  const reachabilityStatus =
-    reachability?.status === "reachable" ? (
-      <span className="inline-flex items-center gap-1.5 text-silan-ok-foreground">
-        <span aria-hidden className="size-2 rounded-full bg-silan-ok" />
-        <span>{gt("Secure connection ready")}</span>
-        <span className="text-muted-foreground">· {formatConnectReachable(reachability)}</span>
-      </span>
-    ) : null;
+  const tunnelHostname = cloudLinkState.data?.tunnelHostname ?? null;
+
+  const handleCopyPairingLink = async () => {
+    if (!readEnvironmentScope(environmentId, AuthAccessWriteScope)) return;
+    setIsCopyingPairingLink(true);
+    const result = await createPairingCredential({
+      environmentId,
+      input: { scopes: [...AuthStandardClientScopes] },
+    });
+    setIsCopyingPairingLink(false);
+    if (result._tag !== "Success") {
+      if (isAtomCommandInterrupted(result)) return;
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not create pairing link"),
+          description:
+            error instanceof Error
+              ? (thrownErrorMessage(error, messages) ?? error.message)
+              : gt("Please try again in a moment."),
+        }),
+      );
+      return;
+    }
+    const credential = result.value.credential;
+    const tunnelEndpoint = tunnelHostname ? `https://${tunnelHostname}` : null;
+    const pairingUrl =
+      (tunnelEndpoint
+        ? (resolveHostedPairingUrl(tunnelEndpoint, credential) ??
+          resolveDesktopPairingUrl(tunnelEndpoint, credential))
+        : null) ??
+      resolveCurrentOriginPairingUrl(credential) ??
+      credential;
+    copyPairingUrlToClipboard(pairingUrl);
+  };
 
   const updateManagedTunnel = async (enabled: boolean) => {
     if (!readEnvironmentScope(environmentId, AuthRelayWriteScope)) return;
@@ -671,18 +768,22 @@ function ConfiguredCloudLinkRow({
     if (ok) {
       toastManager.add({
         type: "success",
-        title: enabled ? gt("Webhooks held while offline") : gt("Webhooks no longer held"),
+        title: enabled
+          ? gt("Offline notifications held")
+          : gt("Offline notifications no longer held"),
         description: enabled
           ? gt(
-              "Silan Connect keeps webhook requests for up to 24 hours while this environment is offline.",
+              "Incoming external notifications are held for up to 24 hours while this computer is offline.",
             )
           : gt(
-              "Requests to an offline environment now fail. Anything already held is still delivered.",
+              "New external notifications will not be held while this computer is offline. Anything already held is still delivered.",
             ),
       });
     }
     setIsUpdatingPreference(false);
   };
+
+  const hasAdvancedRows = managedTunnelActive && (!signedOut || connectDeviceApproval !== null);
 
   return (
     <>
@@ -709,7 +810,7 @@ function ConfiguredCloudLinkRow({
                         )
                       : reachability?.status === "reachable"
                         ? gt(
-                            "This computer is online over an end-to-end encrypted link and ready to switch to from your other devices.",
+                            "When enabled, computers signed into the same account can access chats and files here; everything stays on this computer.",
                           )
                         : gt("Checking remote access readiness…")
                     : managedTunnelOutOfSync
@@ -720,7 +821,7 @@ function ConfiguredCloudLinkRow({
                           "When enabled, computers signed into the same account can access chats and files here; everything stays on this computer.",
                         )
           }
-          status={operationError ?? cloudLinkState.error ?? reachabilityStatus}
+          status={operationError ?? cloudLinkState.error}
           managed={managedTunnelActive ? undefined : connectDenial}
           control={
             signedOut ? (
@@ -762,47 +863,102 @@ function ConfiguredCloudLinkRow({
           description={gt("Turn on remote access from that computer to reach it here.")}
         />
       )}
-      {managedTunnelActive && !signedOut ? (
-        <SettingsRow
-          title={setting("hold-webhooks-while-offline").title}
-          description={gt(
-            "Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: Silan Connect only forwards requests and stores nothing.",
-          )}
-          managed={connectDenial}
-          control={
-            <CloudLinkSwitch
-              ariaLabel={gt("Hold webhook requests while this environment is offline")}
-              checked={holdWebhooksWhileOffline}
-              disabled={switchDisabled}
-              disabledReason={disabledReason}
-              onCheckedChange={(enabled) => void updateHoldWebhooks(enabled)}
-            />
-          }
-        />
+      {managedTunnelActive && reachability?.status === "reachable" ? (
+        <div
+          data-silan-connect-ready-row=""
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="inline-flex items-center gap-1.5 text-xs font-medium text-silan-ok-foreground">
+              <span aria-hidden className="size-2 shrink-0 rounded-full bg-silan-ok" />
+              <T>Secure connection ready</T>
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              <T>
+                This computer is online over an end-to-end encrypted link and ready to switch to
+                from your other devices.
+              </T>
+            </p>
+          </div>
+          {canWriteAccess ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={isCopyingPairingLink}
+              onClick={() => void handleCopyPairingLink()}
+            >
+              {isCopyingPairingLink ? gt("Copying…") : gt("Copy pairing link")}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
-      {managedTunnelActive && connectDeviceApproval ? (
-        <SettingsRow
-          title={setting("connect-device-approval").title}
-          description={gt(
-            "Devices that sign in to your Silan Connect account wait until someone already connected here approves them.",
-          )}
-          managed={connectDenial}
-          control={
-            <CloudLinkSwitch
-              ariaLabel={gt("Require approval for new Silan Connect devices")}
-              checked={connectDeviceApproval.required}
-              disabled={!connectDeviceApproval.canManage}
-              disabledReason={
-                connectDeviceApproval.canManage
-                  ? null
-                  : gt("Your session does not have permission to manage access.")
-              }
-              onCheckedChange={(enabled) =>
-                updateEnvironmentSettings({ requireConnectDeviceApproval: enabled })
-              }
+      {hasAdvancedRows ? (
+        <div>
+          <button
+            type="button"
+            data-silan-connect-advanced-toggle=""
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((open) => !open)}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-silan-row/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <span>
+              <T>Advanced</T>
+            </span>
+            <ChevronRightIcon
+              aria-hidden
+              className={cn(
+                "size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+                advancedOpen && "rotate-90",
+              )}
             />
-          }
-        />
+          </button>
+          {advancedOpen ? (
+            <div className="divide-y divide-border/70 border-t border-border/70">
+              {!signedOut ? (
+                <SettingsRow
+                  title={setting("hold-webhooks-while-offline").title}
+                  description={gt(
+                    "When this computer is offline, hold incoming external notifications for up to 24 hours and deliver them once it is back online. Off: forward only and store nothing.",
+                  )}
+                  managed={connectDenial}
+                  control={
+                    <CloudLinkSwitch
+                      ariaLabel={gt("Hold external notifications while this computer is offline")}
+                      checked={holdWebhooksWhileOffline}
+                      disabled={switchDisabled}
+                      disabledReason={disabledReason}
+                      onCheckedChange={(enabled) => void updateHoldWebhooks(enabled)}
+                    />
+                  }
+                />
+              ) : null}
+              {connectDeviceApproval ? (
+                <SettingsRow
+                  title={setting("connect-device-approval").title}
+                  description={gt(
+                    "When another computer signs in with your account for the first time, approve it on this computer first.",
+                  )}
+                  managed={connectDenial}
+                  control={
+                    <CloudLinkSwitch
+                      ariaLabel={gt("Require approval for new devices on this computer")}
+                      checked={connectDeviceApproval.required}
+                      disabled={!connectDeviceApproval.canManage}
+                      disabledReason={
+                        connectDeviceApproval.canManage
+                          ? null
+                          : gt("Your session does not have permission to manage access.")
+                      }
+                      onCheckedChange={(enabled) =>
+                        updateEnvironmentSettings({ requireConnectDeviceApproval: enabled })
+                      }
+                    />
+                  }
+                />
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </>
   );

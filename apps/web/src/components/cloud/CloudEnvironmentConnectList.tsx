@@ -26,6 +26,7 @@ import type {
   RelayClientEnvironmentRecord,
   RelayEnvironmentStatusResponse,
 } from "@t3tools/contracts/relay";
+import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { T, useGT, useMessages } from "gt-react";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
@@ -38,6 +39,7 @@ import { environmentCatalog } from "~/connection/catalog";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { rememberSilanRouteSelection } from "~/silan/shell/silanShellState";
 import { relayEnvironmentDiscovery } from "~/state/relay";
 import { useRelayEnvironmentDiscovery } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -90,6 +92,7 @@ export function CloudEnvironmentConnectRows({
   empty = null,
   selection,
   onDiscoveryReady,
+  onRemoveEnvironment,
 }: {
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly savedEnvironments: ReadonlyArray<SavedCloudEnvironmentConnection>;
@@ -97,6 +100,7 @@ export function CloudEnvironmentConnectRows({
   readonly refreshWhileEmpty?: boolean;
   readonly empty?: ReactNode;
   readonly onDiscoveryReady?: () => void;
+  readonly onRemoveEnvironment?: (environmentId: EnvironmentId) => void;
   readonly selection?: {
     readonly autoSelectedComputers?: Set<EnvironmentId>;
     readonly selectedIds: ReadonlySet<EnvironmentId>;
@@ -105,6 +109,7 @@ export function CloudEnvironmentConnectRows({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const navigate = useNavigate();
   const environmentsState = useRelayEnvironmentDiscovery();
   const registerEnvironment = useAtomCommand(environmentCatalog.register, {
     reportFailure: false,
@@ -394,7 +399,9 @@ export function CloudEnvironmentConnectRows({
         : offlineReason !== null
           ? offlineReason
           : savedConnection
-            ? savedConnection.statusText
+            ? savedConnection.tone === "connected"
+              ? gt("Online · Found via your account")
+              : savedConnection.statusText
             : savedWithoutRelay.has(environment.environmentId)
               ? gt("Found via your account")
               : availability === "online"
@@ -518,26 +525,67 @@ export function CloudEnvironmentConnectRows({
                   <T context="verb, adds an environment">Add</T>
                 </Button>
               </TooltipTrigger>
-              <TooltipPopup>{unsupportedDetail ?? gt("Client not supported")}</TooltipPopup>
+              <TooltipPopup>
+                {unsupportedDetail ?? gt("This app version is not supported")}
+              </TooltipPopup>
             </Tooltip>
           ) : savedConnection ? (
-            <Button size="sm" variant="outline" disabled>
-              {savedConnection.buttonLabel}
-            </Button>
+            savedConnection.tone === "connected" ? (
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    rememberSilanRouteSelection({
+                      explicitEnvironmentId: environment.environmentId,
+                      resolvedEnvironmentId: environment.environmentId,
+                      conversationId: undefined,
+                    });
+                    void navigate({
+                      to: "/silan",
+                      search: { environmentId: environment.environmentId },
+                    });
+                  }}
+                  className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <T>Switch</T>
+                </button>
+                {onRemoveEnvironment ? (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveEnvironment(environment.environmentId)}
+                    className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-silan-row hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <T>Remove</T>
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <Button size="sm" variant="outline" disabled>
+                {savedConnection.buttonLabel}
+              </Button>
+            )
+          ) : wasManuallyRemoved ? (
+            <button
+              type="button"
+              disabled={connectingEnvironmentIds.size > 0}
+              onClick={() => void connectEnvironment(environment)}
+              className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-silan-row disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {connectingEnvironmentIds.has(environment.environmentId)
+                ? gt("Adding…")
+                : gt("Add back")}
+            </button>
           ) : (
             <Button
               size="sm"
-              variant={wasManuallyRemoved ? "ghost" : "default"}
               disabled={connectingEnvironmentIds.size > 0}
               onClick={() => void connectEnvironment(environment)}
             >
               {connectingEnvironmentIds.has(environment.environmentId)
                 ? gt("Adding…")
-                : wasManuallyRemoved
-                  ? gt("Add back")
-                  : savedWithoutRelay.has(environment.environmentId)
-                    ? gt("Add route")
-                    : gt("Add", { $context: "verb, adds an environment" })}
+                : savedWithoutRelay.has(environment.environmentId)
+                  ? gt("Add route")
+                  : gt("Add", { $context: "verb, adds an environment" })}
             </Button>
           )}
         </div>

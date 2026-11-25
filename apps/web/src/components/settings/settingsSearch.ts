@@ -1432,10 +1432,10 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "hold-webhooks-while-offline",
     localEnvironmentOnly: true,
-    title: msg("Hold webhooks while offline"),
+    title: msg("Hold external notifications while offline"),
     to: "/settings/access",
     targetId: "connections-environment",
-    searchTerms: [msg("webhook automations offline queue mailbox silan connect")],
+    searchTerms: [msg("webhook automations offline queue mailbox silan connect notifications")],
     cloudOnly: true,
     managedTunnelOnly: true,
   },
