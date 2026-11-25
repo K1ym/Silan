@@ -17,6 +17,7 @@ import {
   type SilanRunId,
   SilanScopeContextEpoch,
   SilanScopeId,
+  type SilanSpaceId,
   isWellFormedUnicode,
 } from "@t3tools/contracts/silan/domain";
 import {
@@ -37,8 +38,10 @@ import {
   SilanCommandConflictError,
   SilanConversationNotFoundError,
   SilanCreateConversationResult,
+  SilanSetConversationSpaceResult,
   SilanSetConversationTitleResult,
   SilanStopRunResult,
+  type SilanSetConversationSpaceInput,
   type SilanSetConversationTitleInput,
   type SilanStopRunInput,
   SilanRevisionConflictError,
@@ -217,6 +220,7 @@ const notesReceiptJson = Schema.fromJsonString(SilanMutateNotesResult);
 const createReceiptJson = Schema.fromJsonString(SilanCreateConversationResult);
 const stopReceiptJson = Schema.fromJsonString(SilanStopRunResult);
 const titleReceiptJson = Schema.fromJsonString(SilanSetConversationTitleResult);
+const spaceReceiptJson = Schema.fromJsonString(SilanSetConversationSpaceResult);
 const appendReceiptJson = Schema.fromJsonString(SilanAppendUserMessageResult);
 const encodeClientMetadata = Schema.encodeSync(
   Schema.fromJsonString(SilanConversationMessage.fields.clientMetadata.schema),
@@ -456,6 +460,16 @@ export class SilanStore extends Context.Service<
       input: SilanSetConversationTitleInput,
       actor: "client" | "silan",
     ) => Effect.Effect<Committed<SilanSetConversationTitleResult>, SilanMutationError>;
+    readonly setConversationSpace: (
+      owner: SilanOwner,
+      input: SilanSetConversationSpaceInput,
+    ) => Effect.Effect<Committed<SilanSetConversationSpaceResult>, SilanMutationError>;
+    readonly bindConversationSpaceInTx: (
+      owner: SilanOwner,
+      conversationId: SilanConversationId,
+      spaceId: SilanSpaceId,
+      now: string,
+    ) => Effect.Effect<SilanConversation | undefined, SqlError.SqlError>;
     readonly getConversation: (
       caller: SilanCaller,
       input: SilanGetConversationInput,
@@ -745,9 +759,10 @@ const make = Effect.gen(function* () {
 
   const conversationColumns = sql`
     c.environment_id AS environmentId, c.owner_scope AS ownerScope, c.conversation_id AS id,
-    c.created_by_principal_id AS createdByPrincipalId, c.title AS title, c.lifecycle AS lifecycle,
-    c.revision AS revision, c.message_count AS messageCount, c.last_message_at AS lastMessageAt,
-    c.created_at AS createdAt, c.updated_at AS updatedAt, c.provenance_json AS provenanceJson
+    c.space_id AS spaceId, c.created_by_principal_id AS createdByPrincipalId, c.title AS title,
+    c.lifecycle AS lifecycle, c.revision AS revision, c.message_count AS messageCount,
+    c.last_message_at AS lastMessageAt, c.created_at AS createdAt, c.updated_at AS updatedAt,
+    c.provenance_json AS provenanceJson
   `;
   const messageColumns = sql`
     environment_id AS environmentId, owner_scope AS ownerScope, conversation_id AS conversationId,
@@ -919,7 +934,11 @@ const make = Effect.gen(function* () {
           return (reservedSequence ??= yield* nextScopeEventSequence(owner, now));
         });
         // Notes can be written before a conversation creates the scope state.
-        if (operation !== "mutateUnderstanding" && operation !== "mutateMatter") {
+        if (
+          operation !== "mutateUnderstanding" &&
+          operation !== "mutateMatter" &&
+          operation !== "mutateSpace"
+        ) {
           yield* eventSequence;
         }
         const result = yield* mutate(now, eventSequence, prepared);
@@ -1088,6 +1107,7 @@ const make = Effect.gen(function* () {
               ? [change.sourceMessageId, change.text, change.scope, change.origin]
               : null,
           "confirm" in change,
+          ...("spaceId" in change ? [["space", change.spaceId]] : []),
           ...("matterId" in change ? [change.matterId] : []),
           ...("inferenceCategory" in change ? [change.inferenceCategory] : []),
           ...(change.action !== "proposeRule" && "quote" in change ? [change.quote] : []),
@@ -1220,6 +1240,7 @@ const make = Effect.gen(function* () {
               environmentId: owner.environmentId,
               ownerScope: owner.ownerScope,
               id,
+              spaceId: source.spaceId ?? null,
               createdByPrincipalId: owner.principalId,
               title: source.title,
               lifecycle: "active",
@@ -1231,9 +1252,9 @@ const make = Effect.gen(function* () {
             };
             yield* sql`
             INSERT INTO silan_conversations (
-              environment_id, owner_scope, conversation_id, created_by_principal_id, title, lifecycle,
+              environment_id, owner_scope, conversation_id, space_id, created_by_principal_id, title, lifecycle,
               revision, message_count, last_message_at, created_sequence, created_at, updated_at
-            ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${owner.principalId},
+            ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${conversation.spaceId ?? null}, ${owner.principalId},
               ${conversation.title}, 'active', 1, ${conversation.messageCount},
               ${conversation.lastMessageAt}, ${sequence}, ${now}, ${now})
           `;
@@ -1256,6 +1277,20 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: Effect.die }),
   );
 
+  const ensureSpaceExists = Effect.fn("SilanStore.ensureSpaceExists")(function* (
+    owner: SilanOwner,
+    spaceId: SilanSpaceId | null | undefined,
+  ) {
+    if (spaceId === undefined || spaceId === null) return;
+    const [row] = yield* sql`
+      SELECT 1 FROM silan_spaces
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+        AND space_id = ${spaceId} AND status <> 'candidate'
+      LIMIT 1
+    `;
+    if (!row) return yield* new SilanValidationError({ reason: "spaceNotFound" });
+  });
+
   const createConversation = Effect.fn("SilanStore.createConversation")(
     function* (
       caller: SilanCaller,
@@ -1267,6 +1302,7 @@ const make = Effect.gen(function* () {
       yield* validateWellFormed([
         input.commandId,
         input.conversationId,
+        input.spaceId ?? undefined,
         input.title,
         input.initialMessage?.content,
         input.initialMessage?.clientMetadata?.clientMessageId,
@@ -1280,17 +1316,20 @@ const make = Effect.gen(function* () {
           input.conversationId,
           input.title,
           input.initialMessage && messageFingerprint(input.initialMessage),
+          ...(input.spaceId === undefined ? [] : [["space", input.spaceId]]),
         ],
         createReceiptJson,
         (result) => result.conversation.revision,
         prepare(owner, undefined, input.initialMessage, prepareRun),
         (now, eventSequence, prepared) =>
           Effect.gen(function* () {
+            yield* ensureSpaceExists(owner, input.spaceId);
             const sequence = yield* eventSequence;
             const conversation: SilanConversation = {
               id: input.conversationId ?? SilanConversationId.make(yield* random.uuidV4()),
               environmentId: owner.environmentId,
               ownerScope: owner.ownerScope,
+              spaceId: input.spaceId ?? null,
               createdByPrincipalId: owner.principalId,
               title: input.title ?? null,
               lifecycle: "active",
@@ -1300,7 +1339,22 @@ const make = Effect.gen(function* () {
               createdAt: now,
               updatedAt: now,
             };
-            const [inserted] = yield* sql`
+            const [inserted] =
+              conversation.spaceId !== null && conversation.spaceId !== undefined
+                ? yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, owner_scope, conversation_id, space_id, created_by_principal_id, title, lifecycle,
+            revision, message_count, last_message_at, created_sequence, created_at, updated_at
+          ) VALUES (
+            ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
+            ${conversation.spaceId}, ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
+            ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
+            ${sequence}, ${now}, ${now}
+          )
+          ON CONFLICT (environment_id, conversation_id) DO NOTHING
+          RETURNING conversation_id
+        `
+                : yield* sql`
           INSERT INTO silan_conversations (
             environment_id, owner_scope, conversation_id, created_by_principal_id, title, lifecycle,
             revision, message_count, last_message_at, created_sequence, created_at, updated_at
@@ -1543,6 +1597,92 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: Effect.die }),
   );
 
+  const bindConversationSpaceInTx = Effect.fn("SilanStore.bindConversationSpaceInTx")(function* (
+    owner: SilanOwner,
+    conversationId: SilanConversationId,
+    spaceId: SilanSpaceId,
+    now: string,
+  ) {
+    const [row] = yield* sql<{ readonly provenanceJson: string | null }>`
+      SELECT ${conversationColumns} FROM silan_conversations c
+      WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
+        AND c.conversation_id = ${conversationId}
+    `;
+    if (!row) return undefined;
+    const current = conversationFromRow({
+      ...row,
+      ...(row.provenanceJson === null ? {} : { provenance: decodeProvenance(row.provenanceJson) }),
+    });
+    if (current.lifecycle === "archived") return undefined;
+    if ((current.spaceId ?? null) === spaceId) return current;
+    const updated: SilanConversation = {
+      ...current,
+      spaceId,
+      revision: SilanRevision.make(current.revision + 1),
+      updatedAt: now < current.updatedAt ? current.updatedAt : now,
+    };
+    yield* sql`
+      UPDATE silan_conversations
+      SET space_id = ${spaceId}, revision = ${updated.revision}, updated_at = ${updated.updatedAt}
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+        AND conversation_id = ${current.id}
+    `;
+    return updated;
+  });
+
+  const setConversationSpace = Effect.fn("SilanStore.setConversationSpace")(
+    function* (owner: SilanOwner, input: SilanSetConversationSpaceInput) {
+      yield* validateWellFormed([
+        input.commandId,
+        input.conversationId,
+        input.spaceId ?? undefined,
+      ]);
+      return yield* withReceipt(
+        owner,
+        Effect.void,
+        "setConversationSpace",
+        input.commandId,
+        [input.conversationId, input.expectedRevision, input.spaceId],
+        spaceReceiptJson,
+        (result) => result.conversation.revision,
+        undefined,
+        (now) =>
+          Effect.gen(function* () {
+            const current = yield* readConversation(owner, input.conversationId);
+            if (current.revision !== input.expectedRevision) {
+              return yield* new SilanRevisionConflictError({
+                conversationId: current.id,
+                expectedRevision: input.expectedRevision,
+                actualRevision: current.revision,
+              });
+            }
+            if (current.lifecycle === "archived") {
+              return yield* new SilanValidationError({ reason: "conversationArchived" });
+            }
+            yield* ensureSpaceExists(owner, input.spaceId);
+            if ((current.spaceId ?? null) === input.spaceId) {
+              return { conversation: current, unchanged: true as const };
+            }
+            const conversation: SilanConversation = {
+              ...current,
+              spaceId: input.spaceId,
+              revision: SilanRevision.make(current.revision + 1),
+              updatedAt: now < current.updatedAt ? current.updatedAt : now,
+            };
+            yield* sql`
+              UPDATE silan_conversations
+              SET space_id = ${input.spaceId}, revision = ${conversation.revision},
+                updated_at = ${conversation.updatedAt}
+              WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                AND conversation_id = ${current.id}
+            `;
+            return { conversation };
+          }),
+      );
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
   const pageLimit = Effect.fn("SilanStore.pageLimit")(function* (limit = DEFAULT_PAGE_LIMIT) {
     if (!Number.isInteger(limit) || limit < 1 || limit > SILAN_PAGE_MAX_LIMIT) {
       return yield* new SilanValidationError({ reason: "invalidPageLimit" });
@@ -1556,6 +1696,7 @@ const make = Effect.gen(function* () {
       const limit = yield* pageLimit(input.limit);
       const lifecycle = input.lifecycle ?? "active";
       const cursor = input.cursor;
+      yield* validateWellFormed([input.spaceId ?? undefined]);
       if (cursor) {
         if (
           !isWellFormedUnicode(cursor.updatedAt) ||
@@ -1581,6 +1722,12 @@ const make = Effect.gen(function* () {
                 AND m.conversation_id = c.conversation_id
                 AND m.sequence <= ${snapshotSequence}
             ), c.created_at)`;
+            const spaceFilter =
+              input.spaceId === undefined
+                ? sql``
+                : input.spaceId === null
+                  ? sql`AND c.space_id IS NULL`
+                  : sql`AND c.space_id = ${input.spaceId}`;
             const rows = yield* sql<{
               readonly id: SilanConversationId;
               readonly provenanceJson: string | null;
@@ -1590,6 +1737,7 @@ const make = Effect.gen(function* () {
               FROM silan_conversations c
               WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
                 AND c.lifecycle = ${lifecycle}
+                ${spaceFilter}
                 AND c.created_sequence <= ${snapshotSequence}
                 ${cursor ? sql`AND (${snapshotUpdatedAt}, c.conversation_id) < (${cursor.updatedAt}, ${cursor.conversationId})` : sql``}
               ORDER BY snapshotUpdatedAt DESC, c.conversation_id DESC LIMIT ${limit + 1}
@@ -1917,6 +2065,8 @@ const make = Effect.gen(function* () {
     appendUserMessage,
     stopRun,
     setConversationTitle,
+    setConversationSpace,
+    bindConversationSpaceInTx,
     getConversation,
     listConversations,
     listMessages,

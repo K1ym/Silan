@@ -21,6 +21,20 @@ import {
   SilanStopBotResult,
 } from "./silan/bots.ts";
 import {
+  SilanGetSpaceInput,
+  SilanGetSpaceResult,
+  SilanListMountableProjectsInput,
+  SilanListMountableProjectsResult,
+  SilanListSpacesInput,
+  SilanListSpacesResult,
+  SilanMutateSpaceInput,
+  SilanMutateSpaceMountInput,
+  SilanMutateSpaceMountResult,
+  SilanMutateSpaceResult,
+  SilanSpaceMutationError,
+  SilanSpaceReadError,
+} from "./silan/spaces.ts";
+import {
   SilanCancelWorkInput,
   SilanWorkAttemptInput,
   SilanDecideWorkInput,
@@ -66,6 +80,8 @@ import {
   SilanStopRunResult,
   SilanSetConversationTitleInput,
   SilanSetConversationTitleResult,
+  SilanSetConversationSpaceInput,
+  SilanSetConversationSpaceResult,
   SilanGetConversationInput,
   SilanGetConversationResult,
   SilanListConversationsInput,
@@ -2442,6 +2458,42 @@ const WsSilanMutateMatterRpc = Rpc.make(WS_METHODS.silanMutateMatter, {
   error: SilanMatterMutationError,
 });
 
+const WsSilanSetConversationSpaceRpc = Rpc.make(WS_METHODS.silanSetConversationSpace, {
+  payload: SilanSetConversationSpaceInput,
+  success: SilanSetConversationSpaceResult,
+  error: SilanMutationError,
+});
+
+const WsSilanListSpacesRpc = Rpc.make(WS_METHODS.silanListSpaces, {
+  payload: SilanListSpacesInput,
+  success: SilanListSpacesResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanGetSpaceRpc = Rpc.make(WS_METHODS.silanGetSpace, {
+  payload: SilanGetSpaceInput,
+  success: SilanGetSpaceResult,
+  error: SilanSpaceReadError,
+});
+
+const WsSilanMutateSpaceRpc = Rpc.make(WS_METHODS.silanMutateSpace, {
+  payload: SilanMutateSpaceInput,
+  success: SilanMutateSpaceResult,
+  error: SilanSpaceMutationError,
+});
+
+const WsSilanListMountableProjectsRpc = Rpc.make(WS_METHODS.silanListMountableProjects, {
+  payload: SilanListMountableProjectsInput,
+  success: SilanListMountableProjectsResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanMutateSpaceMountRpc = Rpc.make(WS_METHODS.silanMutateSpaceMount, {
+  payload: SilanMutateSpaceMountInput,
+  success: SilanMutateSpaceMountResult,
+  error: SilanSpaceMutationError,
+});
+
 const WsSilanListNotesRpc = Rpc.make(WS_METHODS.silanListNotes, {
   payload: SilanListNotesInput,
   success: SilanListNotesResult,
@@ -2603,6 +2655,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanAppendUserMessageRpc,
   WsSilanStopRunRpc,
   WsSilanSetConversationTitleRpc,
+  WsSilanSetConversationSpaceRpc,
   WsSilanListWorkRpc,
   WsSilanApproveWorkRpc,
   WsSilanRevokeWorkRpc,
@@ -2610,6 +2663,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanCancelWorkRpc,
   WsSilanAcceptWorkRpc,
   WsSilanRejectWorkRpc,
+  WsSilanListSpacesRpc,
+  WsSilanGetSpaceRpc,
+  WsSilanMutateSpaceRpc,
+  WsSilanListMountableProjectsRpc,
+  WsSilanMutateSpaceMountRpc,
   WsSilanListMattersRpc,
   WsSilanMutateMatterRpc,
   WsSilanListMemoriesRpc,

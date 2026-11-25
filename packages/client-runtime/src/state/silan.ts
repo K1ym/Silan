@@ -263,7 +263,7 @@ export function applySilanEvent(
   if (state.afterSequence !== undefined && event.sequence <= state.afterSequence) return state;
   // The server's bounded subscriber can drop events if the reader falls behind.
   const next = event.sequence === (state.afterSequence ?? -1) + 1 ? state : reset();
-  if (event.type === "notesChanged") {
+  if (event.type === "notesChanged" || event.type === "spacesChanged") {
     return { ...next, afterSequence: event.sequence };
   }
   if (event.type === "botsChanged" || event.type === "botActivityChanged") {

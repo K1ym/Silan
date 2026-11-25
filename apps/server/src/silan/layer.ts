@@ -12,6 +12,7 @@ import * as SilanHooks from "./runtime/SilanHooks.ts";
 import * as SilanRunControl from "./runtime/SilanRunControl.ts";
 import * as SilanOutbox from "./foundation/SilanOutbox.ts";
 import * as SilanRunStore from "./foundation/SilanRunStore.ts";
+import * as SilanSpaces from "./foundation/SilanSpaces.ts";
 import * as SilanStore from "./foundation/SilanStore.ts";
 import * as SilanModelDriver from "./model/SilanModelDriver.ts";
 import * as SilanRuntime from "./runtime/SilanRuntime.ts";
@@ -45,6 +46,7 @@ const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     ),
     Layer.provideMerge(Layer.merge(SilanExperiences.layer, SilanMemoryIndex.layer)),
     Layer.provide(SilanPrompts.layer),
+    Layer.provideMerge(SilanSpaces.layer),
     Layer.provideMerge(SilanStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
     Layer.provideMerge(Layer.merge(SilanRunStore.layer, SilanOutbox.layer)),
   );

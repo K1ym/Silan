@@ -2,7 +2,7 @@ import type { SqlClient } from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 import type { SilanRunScope } from "../foundation/SilanRunStore.ts";
 
-export function matterEligibility(sql: SqlClient, use: "context" | "list") {
+export function spaceEligibility(sql: SqlClient, use: "context" | "list") {
   return sql`m.adopted = 1 AND ${use === "context" ? sql`m.status = 'active'` : sql`m.status <> 'candidate'`}`;
 }
 
@@ -39,6 +39,7 @@ export function understandingEligibility(
         AND e.experience_id = ${experienceId} AND e.revision = ${revision}
     )
   `;
+  const linkedSpaceId = sql`coalesce(u.space_id, u.matter_id)`;
   return sql`
     u.environment_id = ${scope.environmentId} AND u.owner_scope = ${scope.ownerScope}
     AND (u.scope = 'owner' OR u.conversation_id = ${scope.conversationId}
@@ -50,10 +51,10 @@ export function understandingEligibility(
       AND (u.supporting_experience_id IS NULL OR
         ${validSource(sql`u.supporting_experience_id`, sql`u.supporting_experience_revision`)})
     ))
-    AND (u.matter_id IS NULL OR EXISTS (
-      SELECT 1 FROM silan_matters m
+    AND (${linkedSpaceId} IS NULL OR EXISTS (
+      SELECT 1 FROM silan_spaces m
       WHERE m.environment_id = u.environment_id AND m.owner_scope = u.owner_scope
-        AND m.matter_id = u.matter_id AND ${matterEligibility(sql, "context")}
+        AND m.space_id = ${linkedSpaceId} AND ${spaceEligibility(sql, "context")}
     ))
     AND ((u.rule_key IS NULL AND u.inference_category IS NULL) OR NOT EXISTS (
       SELECT 1 FROM silan_understanding_suppressions s

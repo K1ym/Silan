@@ -31,6 +31,18 @@ export const SilanScopeId = SilanId.pipe(Schema.brand("SilanScopeId"));
 export type SilanScopeId = typeof SilanScopeId.Type;
 export const SilanConversationId = SilanId.pipe(Schema.brand("SilanConversationId"));
 export type SilanConversationId = typeof SilanConversationId.Type;
+export const SilanSpaceId = SilanId.pipe(Schema.brand("SilanSpaceId"));
+export type SilanSpaceId = typeof SilanSpaceId.Type;
+export const SilanSpaceMountId = SilanId.pipe(Schema.brand("SilanSpaceMountId"));
+export type SilanSpaceMountId = typeof SilanSpaceMountId.Type;
+export const SilanSpaceStatus = Schema.Literals([
+  "candidate",
+  "active",
+  "paused",
+  "completed",
+  "abandoned",
+]);
+export type SilanSpaceStatus = typeof SilanSpaceStatus.Type;
 export const SilanWorkObjectId = Schema.String.check(
   Schema.isPattern(/^(?!(?:__proto__|prototype|constructor)$)[A-Za-z0-9_-]{1,80}$/u),
 ).pipe(Schema.brand("SilanWorkObjectId"));
@@ -46,6 +58,7 @@ export const SilanNoteChange = Schema.Struct({
   objectId: SilanWorkObjectId,
   revision: SilanRevision,
   lifecycle: Schema.NullOr(SilanNoteLifecycle),
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
 });
 export type SilanNoteChange = typeof SilanNoteChange.Type;
 export const SilanScopeContextEpoch = NonNegativeInt.pipe(Schema.brand("SilanScopeContextEpoch"));
@@ -77,6 +90,7 @@ export const SilanConversationTitle = TrimmedNonEmptyString.check(
 export const SilanConversation = Schema.Struct({
   ...silanRecordFields,
   id: SilanConversationId,
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   createdByPrincipalId: SilanPrincipalId,
   title: Schema.NullOr(SilanConversationTitle),
   messageCount: NonNegativeInt,
@@ -205,6 +219,7 @@ export const SilanUnderstanding = Schema.Struct({
   expiresAt: Schema.optionalKey(IsoDateTime),
   supportingSource: Schema.optionalKey(SilanExperienceRef),
   contextUse: Schema.optionalKey(Schema.Literals(["onRequest", "privateDefault"])),
+  spaceId: Schema.optionalKey(SilanSpaceId),
   matterId: Schema.optionalKey(SilanMatterId),
   source: SilanExperienceRef,
   supersededBy: Schema.NullOr(SilanUnderstandingId),
@@ -225,6 +240,7 @@ export const SilanMemoryText = TrimmedNonEmptyString.check(
 );
 
 export const SilanMemoryReference = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("space"), id: SilanSpaceId, revision: SilanRevision }),
   Schema.Struct({ kind: Schema.Literal("matter"), id: SilanMatterId, revision: SilanRevision }),
   Schema.Struct({ kind: Schema.Literal("object"), id: SilanId, revision: SilanRevision }),
 ]);

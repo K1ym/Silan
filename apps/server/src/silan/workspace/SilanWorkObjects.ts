@@ -1,4 +1,8 @@
-import { SilanRevision, type SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanRevision,
+  type SilanSpaceId,
+  type SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import {
   SilanNoteError,
   type SilanNoteActor,
@@ -14,6 +18,7 @@ import type { SilanOwner } from "../foundation/SilanStore.ts";
 
 type Lifecycle = SilanWorkObject["lifecycle"] | "deleted";
 type ObjectRow = Pick<SilanWorkObject, "id" | "kind" | "revision" | "createdAt" | "updatedAt"> & {
+  readonly spaceId: SilanSpaceId | null;
   readonly lifecycle: Lifecycle;
   readonly readOnly: number;
   readonly createdActor: SilanNoteActor;
@@ -26,12 +31,13 @@ const asWorkObject = (
   row: ObjectRow,
   lifecycle: SilanWorkObject["lifecycle"],
 ): SilanWorkObject => {
-  const { id, kind, revision, createdAt, updatedAt } = row;
+  const { id, kind, spaceId, revision, createdAt, updatedAt } = row;
   const { environmentId, ownerScope, principalId } = owner;
   const createdBy = { principalId, actor: row.createdActor };
   return {
     id,
     kind,
+    spaceId,
     revision,
     createdAt,
     updatedAt,
@@ -60,12 +66,14 @@ export class SilanWorkObjects extends Context.Service<
       lifecycle: SilanWorkObject["lifecycle"],
       after: SilanWorkObjectId | undefined,
       limit: number,
+      spaceId?: SilanSpaceId | null,
     ) => Effect.Effect<ReadonlyArray<SilanWorkObject>>;
     readonly create: (
       owner: SilanOwner,
       id: SilanWorkObjectId,
       actor: SilanNoteActor,
       now: string,
+      spaceId?: SilanSpaceId | null,
     ) => Effect.Effect<SilanWorkObject, SilanNoteError | SqlError.SqlError>;
     readonly revise: (
       object: SilanWorkObject,
@@ -73,13 +81,14 @@ export class SilanWorkObjects extends Context.Service<
       readOnly: boolean,
       actor: SilanNoteActor,
       now: string,
+      spaceId?: SilanSpaceId | null,
     ) => Effect.Effect<SilanRevision, SqlError.SqlError>;
   }
 >()("t3/silan/workspace/SilanWorkObjects") {}
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const columns = sql`object_id AS id, kind, revision, lifecycle, read_only AS readOnly,
+  const columns = sql`object_id AS id, kind, space_id AS spaceId, revision, lifecycle, read_only AS readOnly,
     created_at AS createdAt, updated_at AS updatedAt, created_actor AS createdActor,
     updated_actor AS updatedActor, has_other_actor AS hasOtherActor`;
 
@@ -107,11 +116,20 @@ const make = Effect.gen(function* () {
     lifecycle: SilanWorkObject["lifecycle"],
     after: SilanWorkObjectId | undefined,
     limit: number,
+    spaceId?: SilanSpaceId | null,
   ) {
+    const spaceFilter =
+      spaceId === undefined
+        ? sql``
+        : spaceId === null
+          ? sql`AND space_id IS NULL`
+          : sql`AND space_id = ${spaceId}`;
     const rows = yield* sql<ObjectRow>`
       SELECT ${columns} FROM silan_work_objects
       WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-        AND kind = 'note' AND lifecycle = ${lifecycle} AND object_id > ${after ?? ""}
+        AND kind = 'note' AND lifecycle = ${lifecycle}
+        ${spaceFilter}
+        AND object_id > ${after ?? ""}
       ORDER BY object_id LIMIT ${limit}
     `.pipe(Effect.orDie);
     return rows.map((row) => asWorkObject(owner, row, lifecycle));
@@ -122,12 +140,13 @@ const make = Effect.gen(function* () {
     id: SilanWorkObjectId,
     actor: SilanNoteActor,
     now: string,
+    spaceId: SilanSpaceId | null = null,
   ) {
     const [row] = yield* sql<ObjectRow>`
       INSERT INTO silan_work_objects (
-        environment_id, owner_scope, object_id, kind, revision, lifecycle, read_only,
+        environment_id, owner_scope, object_id, space_id, kind, revision, lifecycle, read_only,
         created_at, updated_at, created_actor, updated_actor, has_other_actor
-      ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, 'note', 1, 'active', 0,
+      ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${spaceId}, 'note', 1, 'active', 0,
         ${now}, ${now}, ${actor}, ${actor}, 0)
       ON CONFLICT (environment_id, owner_scope, object_id) DO NOTHING
       RETURNING ${columns}
@@ -142,12 +161,14 @@ const make = Effect.gen(function* () {
     readOnly: boolean,
     actor: SilanNoteActor,
     now: string,
+    spaceId?: SilanSpaceId | null,
   ) {
     const revision = SilanRevision.make(object.revision + 1);
+    const nextSpaceId = spaceId === undefined ? (object.spaceId ?? null) : spaceId;
     yield* sql`
       UPDATE silan_work_objects
-      SET revision = ${revision}, lifecycle = ${lifecycle}, read_only = ${readOnly ? 1 : 0},
-        updated_at = ${now}, updated_actor = ${actor},
+      SET space_id = ${nextSpaceId}, revision = ${revision}, lifecycle = ${lifecycle},
+        read_only = ${readOnly ? 1 : 0}, updated_at = ${now}, updated_actor = ${actor},
         has_other_actor = (has_other_actor OR created_actor <> ${actor})
       WHERE environment_id = ${object.environmentId} AND owner_scope = ${object.ownerScope}
         AND object_id = ${object.id}

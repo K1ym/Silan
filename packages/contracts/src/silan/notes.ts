@@ -17,6 +17,7 @@ import {
   SilanRevision,
   SilanScopeContextEpoch,
   SilanScopeId,
+  SilanSpaceId,
   SilanWorkObjectId,
   isWellFormedUnicode,
 } from "./domain.ts";
@@ -84,6 +85,7 @@ export const SilanWorkObject = Schema.Struct({
   kind: Schema.Literal("note"),
   environmentId: EnvironmentId,
   ownerScope: SilanScopeId,
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   revision: SilanRevision,
   lifecycle,
   readOnly: Schema.Boolean,
@@ -118,6 +120,7 @@ const notePage = Schema.Struct({ ...SilanWorkObject.fields, title, fields });
 export type SilanNotePage = typeof notePage.Type;
 
 export const SilanListNotesInput = Schema.Struct({
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   lifecycle: Schema.optionalKey(lifecycle),
   after: Schema.optionalKey(SilanWorkObjectId),
   limit: noteLimit,
@@ -182,6 +185,7 @@ const mutation = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("create"),
     objectId: SilanWorkObjectId,
+    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
     title,
     fields,
     blocks: blockChanges,
@@ -189,6 +193,7 @@ const mutation = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("edit"),
     ...target,
+    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
     title: Schema.optionalKey(title),
     fields,
     blocks: blockChanges,
@@ -300,6 +305,7 @@ const noteText = Schema.String.check(
 );
 const commandId = CommandId.check(Schema.isMaxLength(128));
 export const SilanFindNotePagesInput = Schema.Struct({
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   query: Schema.optionalKey(title),
   after: Schema.optionalKey(SilanWorkObjectId),
   limit: noteLimit,
@@ -344,6 +350,7 @@ export const SilanExportNoteMarkdownResult = Schema.Struct({
 export const SilanCreateNotePageInput = Schema.Struct({
   commandId,
   objectId: SilanWorkObjectId,
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   title: title.check(Schema.isPattern(/\S/u)),
 });
 export const SilanCreateNoteBlockInput = Schema.Struct({

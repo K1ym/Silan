@@ -67,6 +67,8 @@ import {
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceStatus,
   SilanRunId,
   SilanWorkObjectId,
   isWellFormedUnicode,
@@ -79,9 +81,15 @@ export const SILAN_WS_METHODS = {
   silanAppendUserMessage: "silan.appendUserMessage",
   silanStopRun: "silan.stopRun",
   silanSetConversationTitle: "silan.setConversationTitle",
+  silanSetConversationSpace: "silan.setConversationSpace",
   silanGetConversation: "silan.getConversation",
   silanListConversations: "silan.listConversations",
   silanListMessages: "silan.listMessages",
+  silanListSpaces: "silan.listSpaces",
+  silanGetSpace: "silan.getSpace",
+  silanMutateSpace: "silan.mutateSpace",
+  silanListMountableProjects: "silan.listMountableProjects",
+  silanMutateSpaceMount: "silan.mutateSpaceMount",
   silanListNotes: "silan.listNotes",
   silanGetNote: "silan.getNote",
   silanListNoteHistory: "silan.listNoteHistory",
@@ -280,6 +288,20 @@ export const SilanRunActivity = Schema.Union([
     kind: Schema.Literal("memory"),
     action: Schema.Literals(["record", "revise"]),
     memoryKind: SilanMemoryKind,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("space"),
+    action: Schema.Literals([
+      "create",
+      "revise",
+      "confirm",
+      "pause",
+      "complete",
+      "abandon",
+      "reopen",
+    ]),
+    title: Schema.String,
+    status: SilanSpaceStatus,
   }),
   Schema.Struct({
     kind: Schema.Literal("matter"),
@@ -498,6 +520,7 @@ export const SilanCommandId = CommandId.check(Schema.isMaxLength(128));
 export const SilanCreateConversationInput = Schema.Struct({
   commandId: SilanCommandId,
   conversationId: Schema.optionalKey(SilanConversationId),
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   title: Schema.optionalKey(SilanConversationTitle),
   initialMessage: Schema.optionalKey(Schema.Struct(userMessageFields)),
 });
@@ -537,14 +560,25 @@ export const SilanSetConversationTitleInput = Schema.Struct({
 });
 export type SilanSetConversationTitleInput = typeof SilanSetConversationTitleInput.Type;
 
+export const SilanSetConversationSpaceInput = Schema.Struct({
+  commandId: SilanCommandId,
+  conversationId: SilanConversationId,
+  expectedRevision: SilanRevision,
+  spaceId: Schema.NullOr(SilanSpaceId),
+});
+export type SilanSetConversationSpaceInput = typeof SilanSetConversationSpaceInput.Type;
+
 export const SilanOperation = Schema.Literals([
   "createConversation",
   "forkConversation",
   "appendUserMessage",
   "stopRun",
   "setConversationTitle",
+  "setConversationSpace",
   "mutateUnderstanding",
   "mutateMemory",
+  "mutateSpace",
+  "mutateSpaceMount",
   "mutateMatter",
   "mutateNotes",
   "proposeWork",
@@ -585,6 +619,7 @@ const understandingFields = {
   origin: SilanUnderstandingOrigin,
   quote: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
   inferenceCategory: Schema.optionalKey(SilanInferenceCategory),
+  spaceId: Schema.optionalKey(SilanSpaceId),
   matterId: Schema.optionalKey(SilanMatterId),
 };
 const understandingTarget = {
@@ -815,6 +850,12 @@ export const SilanSetConversationTitleResult = Schema.Struct({
 });
 export type SilanSetConversationTitleResult = typeof SilanSetConversationTitleResult.Type;
 
+export const SilanSetConversationSpaceResult = Schema.Struct({
+  conversation: SilanConversation,
+  receipt: SilanReceipt,
+});
+export type SilanSetConversationSpaceResult = typeof SilanSetConversationSpaceResult.Type;
+
 export const SILAN_PAGE_MAX_LIMIT = 100;
 const pageLimit = Schema.optionalKey(
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: SILAN_PAGE_MAX_LIMIT })),
@@ -840,6 +881,7 @@ const SilanMessageCursor = Schema.Struct({
 });
 
 export const SilanListConversationsInput = Schema.Struct({
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   lifecycle: Schema.optionalKey(SilanLifecycle),
   limit: pageLimit,
   cursor: Schema.optionalKey(SilanConversationCursor),
@@ -884,6 +926,7 @@ export const SilanSubscribeInput = Schema.Struct({
   afterSequence: Schema.optionalKey(NonNegativeInt),
   includeUnderstanding: Schema.optionalKey(Schema.Boolean),
   includeMemory: Schema.optionalKey(Schema.Boolean),
+  includeSpaces: Schema.optionalKey(Schema.Boolean),
   includeMatters: Schema.optionalKey(Schema.Boolean),
   includeWork: Schema.optionalKey(Schema.Boolean),
   includeNotes: Schema.optionalKey(Schema.Boolean),
@@ -899,6 +942,11 @@ const streamPosition = {
 };
 
 export const SilanStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("spacesChanged"),
+    ...streamPosition,
+    spaceIds: Schema.optionalKey(Schema.Array(SilanSpaceId)),
+  }),
   Schema.Struct({
     type: Schema.Literal("botsChanged"),
     ...streamPosition,
@@ -1007,6 +1055,7 @@ export class SilanValidationError extends Schema.TaggedError<SilanValidationErro
     reason: Schema.Literals([
       "conversationExists",
       "conversationArchived",
+      "spaceNotFound",
       "runNotFound",
       "messageNotFound",
       "customTitle",
@@ -1023,6 +1072,8 @@ export class SilanValidationError extends Schema.TaggedError<SilanValidationErro
         return "The Silan conversation ID already exists.";
       case "conversationArchived":
         return "The Silan conversation is archived.";
+      case "spaceNotFound":
+        return "The Silan space was not found.";
       case "messageNotFound":
         return "The Silan message was not found in this conversation.";
       case "runNotFound":

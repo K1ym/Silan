@@ -1,10 +1,12 @@
 import {
   SilanPrincipalId,
   SilanRevision,
+  SilanSpaceId,
   SilanUnderstanding,
   SilanUnderstandingId,
   type SilanConversationId,
   type SilanExperienceRef,
+  type SilanMatterId,
   type SilanMessageId,
 } from "@t3tools/contracts/silan/domain";
 import {
@@ -40,9 +42,17 @@ const PAGE_SIZE = 20;
 
 type Row = Omit<
   SilanUnderstanding,
-  "source" | "confirmed" | "matterId" | "ruleKey" | "ruleValue" | "expiresAt" | "supportingSource"
+  | "source"
+  | "confirmed"
+  | "spaceId"
+  | "matterId"
+  | "ruleKey"
+  | "ruleValue"
+  | "expiresAt"
+  | "supportingSource"
 > &
   SilanExperienceRef & {
+    readonly spaceId: SilanUnderstanding["spaceId"] | null;
     readonly matterId: SilanUnderstanding["matterId"] | null;
     readonly confirmed: number;
     readonly position: number;
@@ -59,6 +69,7 @@ function fromUnderstandingRow({
   experienceId,
   experienceRevision,
   confirmed,
+  spaceId,
   matterId,
   policyKey,
   ruleValue,
@@ -69,9 +80,12 @@ function fromUnderstandingRow({
   blocked: _blocked,
   ...row
 }: Row) {
+  const resolvedSpaceId =
+    spaceId ?? (matterId === null || matterId === undefined ? null : SilanSpaceId.make(matterId));
   return fromRow({
     ...row,
-    ...(matterId === null ? {} : { matterId }),
+    ...(resolvedSpaceId === null ? {} : { spaceId: resolvedSpaceId }),
+    ...(matterId === null || matterId === undefined ? {} : { matterId }),
     ...(ruleValue === null ? {} : { ruleKey: policyKey, ruleValue }),
     ...(policyKey?.startsWith("inference:") ? { inferenceCategory: policyKey.slice(10) } : {}),
     ...(expiresAt === null ? {} : { expiresAt }),
@@ -114,7 +128,8 @@ const make = Effect.gen(function* () {
     u.position, u.understanding_id AS id, u.environment_id AS environmentId, u.owner_scope AS ownerScope,
     u.conversation_id AS conversationId, u.author_principal_id AS authorPrincipalId,
     u.revision, u.text, u.scope, u.origin, u.status, u.confirmed,
-    u.matter_id AS matterId, u.experience_id AS experienceId, u.experience_revision AS experienceRevision,
+    u.space_id AS spaceId, u.matter_id AS matterId,
+    u.experience_id AS experienceId, u.experience_revision AS experienceRevision,
     u.superseded_by AS supersededBy, u.created_at AS createdAt, u.updated_at AS updatedAt,
     coalesce(u.rule_key, 'inference:' || u.inference_category) AS policyKey,
     u.rule_value AS ruleValue, u.expires_at AS expiresAt,
@@ -308,13 +323,13 @@ const make = Effect.gen(function* () {
       INSERT INTO silan_understandings (
         environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
         revision, text, scope, origin, status, confirmed, experience_id, experience_revision,
-        matter_id, created_at, updated_at, rule_key, rule_value, inference_category, expires_at,
+        space_id, matter_id, created_at, updated_at, rule_key, rule_value, inference_category, expires_at,
         supporting_experience_id, supporting_experience_revision, context_use, evidence_quote
       ) VALUES (
         ${entry.environmentId}, ${entry.ownerScope}, ${entry.id}, ${entry.conversationId},
         ${entry.authorPrincipalId}, ${entry.revision}, ${entry.text}, ${entry.scope}, ${entry.origin},
         ${entry.status}, ${Number(entry.confirmed)}, ${entry.source.experienceId},
-        ${entry.source.experienceRevision}, ${entry.matterId ?? null}, ${entry.createdAt}, ${entry.updatedAt},
+        ${entry.source.experienceRevision}, ${entry.spaceId ?? entry.matterId ?? null}, ${entry.matterId ?? null}, ${entry.createdAt}, ${entry.updatedAt},
         ${entry.ruleKey ?? null}, ${entry.ruleValue ?? null}, ${entry.inferenceCategory ?? null}, ${entry.expiresAt ?? null}, ${entry.supportingSource?.experienceId ?? null},
         ${entry.supportingSource?.experienceRevision ?? null}, ${entry.contextUse ?? "onRequest"}, ${evidenceQuote}
       ) RETURNING position
@@ -732,7 +747,17 @@ const make = Effect.gen(function* () {
               : origin === "thirdPartyClaim"
                 ? "thirdParty"
                 : (details.inferenceCategory ?? prior?.inferenceCategory ?? "personal");
-          const matterId =
+          const spaceId: SilanSpaceId | null =
+            actor === "silan" && status === "candidate"
+              ? null
+              : (details.spaceId ??
+                previous?.spaceId ??
+                (details.matterId
+                  ? SilanSpaceId.make(details.matterId)
+                  : previous?.matterId
+                    ? SilanSpaceId.make(previous.matterId)
+                    : null));
+          const matterId: SilanMatterId | null =
             actor === "silan" && status === "candidate"
               ? null
               : (details.matterId ?? previous?.matterId ?? null);
@@ -854,6 +879,7 @@ const make = Effect.gen(function* () {
             ...(confirming && prior?.supportingSource
               ? { supportingSource: prior.supportingSource }
               : {}),
+            ...(spaceId === null ? {} : { spaceId }),
             ...(matterId === null ? {} : { matterId }),
             supersededBy: null,
             createdAt: now,

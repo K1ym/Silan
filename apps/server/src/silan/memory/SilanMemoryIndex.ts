@@ -1,81 +1,78 @@
-import type {
-  SilanConversationId,
-  SilanMatter,
+import {
   SilanMatterId,
-  SilanMemory,
-  SilanMemoryReference,
-  SilanUnderstanding,
+  SilanSpaceId,
+  type SilanConversationId,
+  type SilanMatter,
+  type SilanMemory,
+  type SilanMemoryReference,
+  type SilanUnderstanding,
 } from "@t3tools/contracts/silan/domain";
-import * as DateTime from "effect/DateTime";
+import type { SilanSpace } from "@t3tools/contracts/silan/spaces";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
-import type { SilanRunScope } from "../foundation/SilanRunStore.ts";
 
-import { matterEligibility, understandingEligibility } from "./SilanContextEligibility.ts";
+import { silanFtsLiteralQuery, silanFtsTerms } from "../foundation/SilanFtsTerms.ts";
+import type { SilanRunScope } from "../foundation/SilanRunStore.ts";
+import { spaceEligibility, understandingEligibility } from "./SilanContextEligibility.ts";
 
 type UnderstandingRecall = Pick<
   SilanUnderstanding,
-  "id" | "revision" | "text" | "scope" | "origin" | "source" | "confirmed" | "matterId"
+  "id" | "revision" | "text" | "scope" | "origin" | "source" | "confirmed" | "spaceId" | "matterId"
 >;
 
-type UnderstandingRecallRow = Omit<UnderstandingRecall, "source" | "confirmed" | "matterId"> &
-  UnderstandingRecall["source"] & { confirmed: number; matterId: SilanMatterId | null };
+type UnderstandingRecallRow = Omit<
+  UnderstandingRecall,
+  "source" | "confirmed" | "spaceId" | "matterId"
+> &
+  UnderstandingRecall["source"] & {
+    confirmed: number;
+    spaceId: string | null;
+  };
 
 function understandingRecall({
   experienceId,
   experienceRevision,
   confirmed,
-  matterId,
+  spaceId,
   ...entry
 }: UnderstandingRecallRow): UnderstandingRecall {
   return {
     ...entry,
     confirmed: confirmed === 1,
-    ...(matterId === null ? {} : { matterId }),
+    ...(spaceId === null
+      ? {}
+      : {
+          spaceId: SilanSpaceId.make(spaceId),
+          matterId: SilanMatterId.make(spaceId),
+        }),
     source: { experienceId, experienceRevision },
   };
 }
 
 type RecallScope = SilanRunScope & {
-  readonly reference?: SilanMemoryReference;
-  readonly matterId?: SilanMatterId;
+  readonly reference?: SilanMemoryReference | undefined;
+  readonly spaceId?: SilanSpaceId | null | undefined;
+  readonly matterId?: SilanMatterId | null | undefined;
 };
 
 export interface MemoryRetriever<Entry> {
   readonly retrieve: (scope: RecallScope, query: string) => Effect.Effect<ReadonlyArray<Entry>>;
 }
 
-const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
-const terms = (text: string) =>
-  Array.from(segmenter.segment(text.normalize("NFC").toLowerCase())).flatMap(
-    ({ segment, isWordLike }) => (isWordLike && segment !== "" ? [segment] : []),
-  );
-
-const encodeTerms = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-
-const quoteFtsLiteral = (term: string) => `"${term.replaceAll('"', '""')}"`;
-
-function literalQuery(query: string) {
-  const tokens = [...new Set(terms(query))].slice(0, 32);
-  return tokens.length === 0
-    ? undefined
-    : { match: tokens.map(quoteFtsLiteral).join(" OR "), encoded: encodeTerms(tokens) };
-}
-
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
-  const activeMatterLink = (scope: SilanRunScope, matterId: Fragment) => sql`
+  const activeSpaceLink = (scope: SilanRunScope, spaceId: Fragment) => sql`
     EXISTS (
-      SELECT 1 FROM silan_matter_recall_links l
-      JOIN silan_matters m USING (environment_id, owner_scope, matter_id)
-      WHERE ${matterEligibility(sql, "context")}
+      SELECT 1 FROM silan_space_recall_links l
+      JOIN silan_spaces m USING (environment_id, owner_scope, space_id)
+      WHERE ${spaceEligibility(sql, "context")}
         AND l.environment_id = ${scope.environmentId} AND l.owner_scope = ${scope.ownerScope}
-        AND l.matter_id = ${matterId}
+        AND l.space_id = ${spaceId}
     )
   `;
 
@@ -90,21 +87,23 @@ const make = Effect.gen(function* () {
         understanding_id, revision, text, scope, origin, confirmed, updated_at,
         experience_id, experience_revision
       ) VALUES (
-        ${position}, ${terms(entry.text).join(" ")}, ${entry.environmentId}, ${entry.ownerScope},
+        ${position}, ${silanFtsTerms(entry.text).join(" ")}, ${entry.environmentId}, ${entry.ownerScope},
         ${entry.conversationId}, ${entry.id}, ${entry.revision}, ${entry.text}, ${entry.scope},
         ${entry.origin}, ${Number(entry.confirmed)}, ${entry.updatedAt},
         ${entry.source.experienceId}, ${entry.source.experienceRevision}
       )
     `;
-    if (entry.matterId) {
+    const targetSpaceId = entry.spaceId ?? entry.matterId;
+    if (targetSpaceId) {
       yield* sql`
-        INSERT INTO silan_understanding_recall_links (position, matter_id)
-        VALUES (${position}, ${entry.matterId})
+        INSERT INTO silan_understanding_space_links (position, space_id)
+        VALUES (${position}, ${targetSpaceId})
       `;
     }
   }, Effect.orDie);
+
   const remove = Effect.fn("SilanMemoryIndex.remove")(function* (position: number) {
-    yield* sql`DELETE FROM silan_understanding_recall_links WHERE position = ${position}`;
+    yield* sql`DELETE FROM silan_understanding_space_links WHERE position = ${position}`;
     yield* sql`DELETE FROM silan_understanding_fts WHERE rowid = ${position}`;
   }, Effect.orDie);
 
@@ -112,9 +111,10 @@ const make = Effect.gen(function* () {
     scope: RecallScope,
     query: string,
   ) {
-    const literal = literalQuery(query);
+    const literal = silanFtsLiteralQuery(query);
     if (!literal) return [];
     const now = DateTime.formatIso(yield* DateTime.now);
+    const activeSpace = scope.spaceId ?? scope.matterId ?? null;
     const rows = yield* sql<UnderstandingRecallRow>`
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
@@ -132,10 +132,10 @@ const make = Effect.gen(function* () {
       )
       SELECT fts.understanding_id AS id, fts.revision, fts.text, fts.scope, fts.origin, fts.confirmed,
         fts.experience_id AS experienceId, fts.experience_revision AS experienceRevision,
-        link.matter_id AS matterId
+        link.space_id AS spaceId
       FROM ranked JOIN silan_understanding_fts fts ON fts.rowid = ranked.position
-      LEFT JOIN silan_understanding_recall_links link ON link.position = ranked.position
-      ORDER BY round(relevance, 12) DESC, (link.matter_id IS ${scope.matterId ?? null} AND link.matter_id IS NOT NULL) DESC,
+      LEFT JOIN silan_understanding_space_links link ON link.position = ranked.position
+      ORDER BY round(relevance, 12) DESC, (link.space_id IS ${activeSpace} AND link.space_id IS NOT NULL) DESC,
         (fts.scope = 'conversation') DESC,
         (fts.origin = 'userStated') DESC, fts.updated_at DESC, ranked.position DESC
       LIMIT 4
@@ -148,7 +148,8 @@ const make = Effect.gen(function* () {
       const now = DateTime.formatIso(yield* DateTime.now);
       const rows = yield* sql<UnderstandingRecallRow>`
         SELECT understanding_id AS id, revision, text, scope, origin, confirmed,
-          experience_id AS experienceId, experience_revision AS experienceRevision, matter_id AS matterId
+          experience_id AS experienceId, experience_revision AS experienceRevision,
+          coalesce(space_id, matter_id) AS spaceId
         FROM silan_understandings u
         WHERE (u.scope = 'owner' OR u.confirmed = 1) AND ${understandingEligibility(sql, scope, now, "context")}
         ORDER BY updated_at DESC, position DESC LIMIT ${limit}
@@ -203,7 +204,7 @@ const make = Effect.gen(function* () {
         rowid, tokens, environment_id, owner_scope, conversation_id, reference_kind, reference_id,
         origin, updated_at
       ) VALUES (
-        ${position}, ${terms(entry.text).join(" ")}, ${entry.environmentId}, ${entry.ownerScope},
+        ${position}, ${silanFtsTerms(entry.text).join(" ")}, ${entry.environmentId}, ${entry.ownerScope},
         ${entry.conversationId}, ${entry.reference?.kind ?? null}, ${entry.reference?.id ?? null},
         ${entry.origin}, ${entry.updatedAt}
       )
@@ -218,8 +219,11 @@ const make = Effect.gen(function* () {
     scope: RecallScope,
     query: string,
   ) {
-    const literal = literalQuery(query);
+    const literal = silanFtsLiteralQuery(query);
     if (!literal) return [];
+    const activeSpaceId = scope.spaceId ?? scope.matterId ?? null;
+    const targetRefKind = activeSpaceId ? "space" : (scope.reference?.kind ?? null);
+    const targetRefId = activeSpaceId ?? scope.reference?.id ?? null;
     const rows = yield* sql<{ position: number }>`
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
@@ -228,7 +232,7 @@ const make = Effect.gen(function* () {
           ON instr(' ' || fts.tokens || ' ', ' ' || q.value || ' ') > 0
         WHERE silan_memory_fts MATCH ${literal.match}
           AND fts.environment_id = ${scope.environmentId} AND fts.owner_scope = ${scope.ownerScope}
-          AND (fts.reference_kind IS NOT 'matter' OR ${activeMatterLink(scope, sql`fts.reference_id`)})
+          AND (fts.reference_kind NOT IN ('space', 'matter') OR fts.reference_kind IS NULL OR ${activeSpaceLink(scope, sql`fts.reference_id`)})
       ),
       frequencies AS (SELECT term, count(*) AS documents FROM visible_hits GROUP BY term),
       ranked AS (
@@ -237,8 +241,13 @@ const make = Effect.gen(function* () {
       )
       SELECT ranked.position FROM ranked JOIN silan_memory_fts fts ON fts.rowid = ranked.position
       ORDER BY round(relevance, 12) DESC,
-        coalesce(fts.reference_kind = ${scope.matterId ? "matter" : (scope.reference?.kind ?? null)}
-          AND fts.reference_id = ${scope.matterId ?? scope.reference?.id ?? null}, 0) DESC,
+        coalesce(
+          (
+            (fts.reference_kind = ${targetRefKind} OR (${targetRefKind} = 'space' AND fts.reference_kind IN ('space', 'matter')))
+            AND fts.reference_id = ${targetRefId}
+          ),
+          0
+        ) DESC,
         (fts.conversation_id = ${scope.conversationId}) DESC,
         (fts.origin = 'userStated') DESC, fts.updated_at DESC, ranked.position DESC
       LIMIT 4
@@ -246,46 +255,87 @@ const make = Effect.gen(function* () {
     return rows.map(({ position }) => position);
   });
 
+  const addSpace = Effect.fn("SilanMemoryIndex.addSpace")(function* (
+    position: number,
+    entry: Pick<
+      SilanSpace,
+      | "id"
+      | "environmentId"
+      | "ownerScope"
+      | "origin"
+      | "updatedAt"
+      | "title"
+      | "goal"
+      | "progressSummary"
+      | "blocker"
+      | "nextStep"
+    >,
+  ) {
+    const tokens = silanFtsTerms(
+      [entry.title, entry.goal, entry.progressSummary, entry.blocker, entry.nextStep]
+        .filter((part): part is string => part !== null && part !== undefined && part.length > 0)
+        .join(" "),
+    ).join(" ");
+    yield* sql`
+      INSERT INTO silan_space_fts (rowid, tokens, environment_id, owner_scope, origin, updated_at)
+      VALUES (${position}, ${tokens}, ${entry.environmentId}, ${entry.ownerScope}, ${entry.origin}, ${entry.updatedAt})
+    `;
+    yield* sql`
+      INSERT OR REPLACE INTO silan_space_recall_links (environment_id, owner_scope, space_id)
+      VALUES (${entry.environmentId}, ${entry.ownerScope}, ${entry.id})
+    `;
+  }, Effect.orDie);
+
+  const removeSpace = Effect.fn("SilanMemoryIndex.removeSpace")(function* (
+    position: number,
+    entry: { readonly id: string; readonly environmentId: string; readonly ownerScope: string },
+  ) {
+    yield* sql`DELETE FROM silan_space_fts WHERE rowid = ${position}`;
+    yield* sql`
+      DELETE FROM silan_space_recall_links
+      WHERE environment_id = ${entry.environmentId} AND owner_scope = ${entry.ownerScope} AND space_id = ${entry.id}
+    `;
+  }, Effect.orDie);
+
   const addMatter = Effect.fn("SilanMemoryIndex.addMatter")(function* (
     position: number,
     entry: SilanMatter,
   ) {
-    const tokens = terms([entry.title, entry.summary, entry.openQuestion].join(" ")).join(" ");
-    yield* sql`
-      INSERT INTO silan_matter_fts (rowid, tokens, environment_id, owner_scope, origin, updated_at)
-      VALUES (${position}, ${tokens}, ${entry.environmentId}, ${entry.ownerScope}, ${entry.origin}, ${entry.updatedAt})
-    `;
-    yield* sql`
-      INSERT INTO silan_matter_recall_links (environment_id, owner_scope, matter_id)
-      VALUES (${entry.environmentId}, ${entry.ownerScope}, ${entry.id})
-    `;
-  }, Effect.orDie);
+    yield* addSpace(position, {
+      id: SilanSpaceId.make(entry.id),
+      environmentId: entry.environmentId,
+      ownerScope: entry.ownerScope,
+      origin: entry.origin,
+      updatedAt: entry.updatedAt,
+      title: entry.title,
+      goal: entry.summary,
+      progressSummary: null,
+      blocker: null,
+      nextStep: entry.openQuestion,
+    });
+  });
 
   const removeMatter = Effect.fn("SilanMemoryIndex.removeMatter")(function* (
     position: number,
     entry: SilanMatter,
   ) {
-    yield* sql`DELETE FROM silan_matter_fts WHERE rowid = ${position}`;
-    yield* sql`
-      DELETE FROM silan_matter_recall_links
-      WHERE environment_id = ${entry.environmentId} AND owner_scope = ${entry.ownerScope} AND matter_id = ${entry.id}
-    `;
-  }, Effect.orDie);
+    yield* removeSpace(position, entry);
+  });
 
-  const retrieveMatterPositions = Effect.fn("SilanMemoryIndex.retrieveMatterPositions")(function* (
+  const retrieveSpacePositions = Effect.fn("SilanMemoryIndex.retrieveSpacePositions")(function* (
     scope: SilanRunScope,
     query: string,
   ) {
-    const literal = literalQuery(query);
+    const literal = silanFtsLiteralQuery(query);
     if (!literal) return [];
     const rows = yield* sql<{ position: number }>`
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
-        FROM silan_matter_fts fts
-        JOIN silan_matters m ON m.position = fts.rowid
+        FROM silan_space_fts fts
+        JOIN silan_spaces m ON m.position = fts.rowid
         JOIN json_each(${literal.encoded}) q
           ON instr(' ' || fts.tokens || ' ', ' ' || q.value || ' ') > 0
-        WHERE silan_matter_fts MATCH ${literal.match} AND ${matterEligibility(sql, "context")}
+        WHERE silan_space_fts MATCH ${literal.match} AND ${spaceEligibility(sql, "context")}
           AND fts.environment_id = ${scope.environmentId} AND fts.owner_scope = ${scope.ownerScope}
       ),
       frequencies AS (SELECT term, count(*) AS documents FROM visible_hits GROUP BY term),
@@ -293,7 +343,7 @@ const make = Effect.gen(function* () {
         SELECT position, sum(1.0 / documents) AS relevance FROM visible_hits
         JOIN frequencies USING (term) GROUP BY position
       )
-      SELECT ranked.position FROM ranked JOIN silan_matter_fts fts ON fts.rowid = ranked.position
+      SELECT ranked.position FROM ranked JOIN silan_space_fts fts ON fts.rowid = ranked.position
       ORDER BY round(relevance, 12) DESC, (fts.origin = 'userStated') DESC,
         fts.updated_at DESC, ranked.position DESC
       LIMIT 4
@@ -311,9 +361,12 @@ const make = Effect.gen(function* () {
     addMemory,
     removeMemory,
     retrieveMemoryPositions,
+    addSpace,
+    removeSpace,
+    retrieveSpacePositions,
     addMatter,
     removeMatter,
-    retrieveMatterPositions,
+    retrieveMatterPositions: retrieveSpacePositions,
   };
 });
 

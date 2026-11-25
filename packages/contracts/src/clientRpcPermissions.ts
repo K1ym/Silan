@@ -24,6 +24,12 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanAppendUserMessage]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanStopRun]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanSetConversationTitle]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanSetConversationSpace]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanListSpaces]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanGetSpace]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanMutateSpace]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanListMountableProjects]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanMutateSpaceMount]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanListWork]: AuthOrchestrationReadScope,
   [WS_METHODS.silanApproveWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanRevokeWork]: AuthOrchestrationOperateScope,
@@ -136,6 +142,12 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanAppendUserMessage ||
     method === WS_METHODS.silanStopRun ||
     method === WS_METHODS.silanSetConversationTitle ||
+    method === WS_METHODS.silanSetConversationSpace ||
+    method === WS_METHODS.silanListSpaces ||
+    method === WS_METHODS.silanGetSpace ||
+    method === WS_METHODS.silanMutateSpace ||
+    method === WS_METHODS.silanListMountableProjects ||
+    method === WS_METHODS.silanMutateSpaceMount ||
     method === WS_METHODS.silanListWork ||
     method === WS_METHODS.silanApproveWork ||
     method === WS_METHODS.silanRevokeWork ||

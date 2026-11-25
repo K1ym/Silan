@@ -103,6 +103,8 @@ describe("V2 preview upgrade", () => {
         [115, "SilanSteering"],
         [116, "SilanRecovery"],
         [117, "SilanExtensions"],
+        [118, "SilanBots"],
+        [119, "SilanSpaces"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -260,6 +262,8 @@ describe("V2 preview upgrade", () => {
         [115, "SilanSteering"],
         [116, "SilanRecovery"],
         [117, "SilanExtensions"],
+        [118, "SilanBots"],
+        [119, "SilanSpaces"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -342,7 +346,7 @@ it.effect(
       yield* sql`
       INSERT INTO silan_matter_recall_links SELECT environment_id, owner_scope, matter_id FROM silan_matters
     `;
-      assert.deepEqual(yield* runMigrations(), [
+      assert.deepEqual(yield* runMigrations({ silanToMigrationInclusive: 118 }), [
         [110, "SilanInferencePolicy"],
         [111, "SilanWork"],
         [112, "SilanDelegation"],
@@ -351,6 +355,7 @@ it.effect(
         [115, "SilanSteering"],
         [116, "SilanRecovery"],
         [117, "SilanExtensions"],
+        [118, "SilanBots"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT matter_id, adopted, revision, status FROM silan_matters ORDER BY position`,
@@ -367,5 +372,14 @@ it.effect(
       assert.deepEqual(yield* sql`SELECT scope_context_epoch FROM silan_scope_states`, [
         { scope_context_epoch: 4 },
       ]);
+      assert.deepEqual(yield* runMigrations(), [[119, "SilanSpaces"]]);
+      assert.deepEqual(
+        yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
+        [],
+      );
+      assert.deepEqual(
+        yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('silan_spaces', 'silan_space_mounts') ORDER BY name`,
+        [{ name: "silan_space_mounts" }, { name: "silan_spaces" }],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

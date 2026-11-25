@@ -4,6 +4,7 @@ import {
   SilanPrincipalId,
   SilanRevision,
   type SilanExperienceRef,
+  type SilanMessageId,
 } from "@t3tools/contracts/silan/domain";
 import {
   SilanMatterError,
@@ -24,26 +25,30 @@ import {
   type SilanMatterAnchor,
   type SilanRunScope,
 } from "../foundation/SilanRunStore.ts";
+import { normalizeSpaceTitle } from "../foundation/SilanSpaces.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
-import { matterEligibility } from "./SilanContextEligibility.ts";
+import { spaceEligibility } from "./SilanContextEligibility.ts";
 import { SilanExperiences } from "./SilanExperiences.ts";
 import { SilanMemoryIndex } from "./SilanMemoryIndex.ts";
 
-const silan = SilanPrincipalId.make("silan");
+export const normalizeMatterTitle = normalizeSpaceTitle;
+
 const decode = Schema.decodeUnknownSync(SilanMatter);
 type Row = Omit<SilanMatter, "source" | "adopted"> &
-  SilanExperienceRef & { readonly position: number; readonly adopted: number };
+  SilanExperienceRef & {
+    readonly position: number;
+    readonly adopted: number;
+  };
 
-function fromRow({ experienceId, experienceRevision, adopted, ...row }: Row) {
+function fromRow({ position: _position, adopted, experienceId, experienceRevision, ...row }: Row) {
   return decode({ ...row, adopted: adopted === 1, source: { experienceId, experienceRevision } });
 }
 
-export function normalizeMatterTitle(title: string) {
-  return title.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-}
-
+const silan = SilanPrincipalId.make("silan");
+const PAGE_SIZE = 20;
+const ACTIVE_LIMIT = 3;
 const transitions = {
-  confirm: { from: ["candidate", "abandoned"], to: "active" },
+  confirm: { from: ["candidate"], to: "active" },
   pause: { from: ["active"], to: "paused" },
   complete: { from: ["active", "paused"], to: "completed" },
   abandon: { from: ["candidate", "active", "paused", "completed"], to: "abandoned" },
@@ -52,20 +57,24 @@ const transitions = {
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const random = yield* SecureRandom.SecureRandom;
   const store = yield* SilanStore;
   const runs = yield* SilanRunStore;
   const experiences = yield* SilanExperiences;
   const index = yield* SilanMemoryIndex;
+  const random = yield* SecureRandom.SecureRandom;
+
+  // Backed directly by silan_spaces (goal -> summary, next_step -> openQuestion) while
+  // legacy callers (MattersPanel / SilanContext / SilanTools) bridge through Slice A.
   const columns = sql`
-    position, adopted, matter_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
-    author_principal_id AS authorPrincipalId, conversation_id AS conversationId, revision,
-    title, summary, open_question AS openQuestion, origin, status,
-    experience_id AS experienceId, experience_revision AS experienceRevision,
-    created_at AS createdAt, updated_at AS updatedAt
+    m.position, m.space_id AS id, m.environment_id AS environmentId, m.owner_scope AS ownerScope,
+    m.author_principal_id AS authorPrincipalId, m.origin_conversation_id AS conversationId,
+    m.revision, m.title, m.goal AS summary, m.next_step AS openQuestion,
+    m.origin, m.status, m.adopted,
+    m.origin_experience_id AS experienceId, m.origin_experience_revision AS experienceRevision,
+    m.created_at AS createdAt, m.updated_at AS updatedAt
   `;
   const scoped = (owner: Pick<SilanOwner, "environmentId" | "ownerScope">) => sql`
-    environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+    m.environment_id = ${owner.environmentId} AND m.owner_scope = ${owner.ownerScope}
   `;
 
   const list = Effect.fn("SilanMatters.list")(function* (
@@ -73,12 +82,13 @@ const make = Effect.gen(function* () {
     { before }: SilanListMattersInput,
     modelOnly = false,
   ) {
-    const limit = modelOnly ? 4 : 20;
+    const limit = modelOnly ? 10 : PAGE_SIZE;
     const rows = yield* sql<Row>`
-      SELECT ${columns} FROM silan_matters m WHERE ${scoped(owner)}
-        ${modelOnly ? sql`AND ${matterEligibility(sql, "list")}` : sql``}
-        ${before === undefined ? sql`` : sql`AND position < ${before}`}
-      ORDER BY position DESC LIMIT ${limit + 1}
+      SELECT ${columns} FROM silan_spaces m WHERE ${scoped(owner)}
+        AND m.origin_experience_id IS NOT NULL
+        ${modelOnly ? sql`AND ${spaceEligibility(sql, "list")}` : sql``}
+        ${before === undefined ? sql`` : sql`AND m.position < ${before}`}
+      ORDER BY m.position DESC LIMIT ${limit + 1}
     `.pipe(Effect.orDie);
     const page = rows.slice(0, limit);
     return {
@@ -88,12 +98,12 @@ const make = Effect.gen(function* () {
   });
 
   const isActive = Effect.fn("SilanMatters.isActive")(function* (
-    owner: SilanOwner,
+    owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
     matterId: SilanMatterId,
   ) {
-    const [row] = yield* sql<{ readonly present: number }>`
-      SELECT 1 AS present FROM silan_matters m WHERE ${scoped(owner)}
-        AND matter_id = ${matterId} AND ${matterEligibility(sql, "context")}
+    const [row] = yield* sql<{ present: number }>`
+      SELECT 1 AS present FROM silan_spaces m WHERE ${scoped(owner)}
+        AND m.space_id = ${matterId} AND ${spaceEligibility(sql, "context")}
     `.pipe(Effect.orDie);
     return row !== undefined;
   });
@@ -104,29 +114,51 @@ const make = Effect.gen(function* () {
       query: string,
       anchors: ReadonlyArray<SilanMatterAnchor> = [],
     ) {
-      const positions = yield* index.retrieveMatterPositions(scope, query);
-      const revisions = new Map(anchors.map(({ matterId, revision }) => [matterId, revision]));
-      const rows = yield* sql<Row>`
-        SELECT ${columns} FROM silan_matters m
-        WHERE ${scoped(scope)} AND ${matterEligibility(sql, "context")} AND (
-          position IN (
-            SELECT position FROM silan_matters m WHERE ${scoped(scope)} AND ${matterEligibility(sql, "context")}
-              AND conversation_id = ${scope.conversationId}
-            ORDER BY updated_at DESC, position DESC LIMIT 3
+      const active = yield* sql<Row>`
+        SELECT ${columns} FROM silan_spaces m
+        WHERE m.origin_experience_id IS NOT NULL AND m.position IN (
+          SELECT position FROM (
+            SELECT m.position FROM silan_spaces m WHERE ${scoped(scope)} AND ${spaceEligibility(sql, "context")}
+              AND m.origin_experience_id IS NOT NULL AND m.origin_conversation_id = ${scope.conversationId}
+            ORDER BY m.updated_at DESC, m.position DESC LIMIT ${ACTIVE_LIMIT}
           )
-          ${positions.length ? sql`OR position IN ${sql.in(positions)}` : sql``}
-          ${anchors.length ? sql`OR matter_id IN ${sql.in([...revisions.keys()])}` : sql``}
+          UNION
+          SELECT m.position FROM silan_spaces m WHERE ${scoped(scope)} AND ${spaceEligibility(sql, "context")}
+            AND m.origin_experience_id IS NOT NULL
+            AND ${
+              anchors.length === 0
+                ? sql`0`
+                : sql.or(
+                    anchors.map(
+                      ({ matterId, revision }) =>
+                        sql`(m.space_id = ${matterId} AND m.revision = ${revision})`,
+                    ),
+                  )
+            }
         )
-        ORDER BY updated_at DESC, position DESC
+        ORDER BY (m.origin_conversation_id = ${scope.conversationId}) DESC, m.updated_at DESC, m.position DESC
+        LIMIT ${ACTIVE_LIMIT}
       `;
-      const byPosition = new Map(rows.map((row) => [row.position, row]));
-      const related = positions.flatMap((position) => {
-        const row = byPosition.get(position);
-        return row ? [row] : [];
+      const positions = yield* index.retrieveSpacePositions(scope, query);
+      const recalled =
+        positions.length === 0
+          ? []
+          : yield* sql<Row>`
+              SELECT ${columns} FROM silan_spaces m WHERE ${scoped(scope)} AND ${spaceEligibility(sql, "context")}
+                AND m.origin_experience_id IS NOT NULL AND m.position IN ${sql.in(positions)}
+            `;
+      const byPosition = new Map(recalled.map((row) => [row.position, row]));
+      const seen = new Set<SilanMatterId>();
+      return [
+        ...active,
+        ...positions.flatMap((position) =>
+          byPosition.has(position) ? [byPosition.get(position)!] : [],
+        ),
+      ].flatMap((row) => {
+        if (seen.has(row.id) || seen.size >= ACTIVE_LIMIT) return [];
+        seen.add(row.id);
+        return [fromRow(row)];
       });
-      const carried = rows.filter((row) => revisions.get(row.id) === row.revision);
-      const local = rows.filter((row) => row.conversationId === scope.conversationId);
-      return [...new Set([...related, ...carried, ...local])].slice(0, 4).map(fromRow);
     },
     (effect) => sql.withTransaction(effect).pipe(Effect.orDie),
   );
@@ -136,8 +168,9 @@ const make = Effect.gen(function* () {
     limit: number,
   ) {
     const rows = yield* sql<Row>`
-      SELECT ${columns} FROM silan_matters m WHERE ${scoped(scope)} AND ${matterEligibility(sql, "context")}
-      ORDER BY updated_at DESC, position DESC LIMIT ${limit}
+      SELECT ${columns} FROM silan_spaces m WHERE ${scoped(scope)} AND ${spaceEligibility(sql, "context")}
+        AND m.origin_experience_id IS NOT NULL
+      ORDER BY m.updated_at DESC, m.position DESC LIMIT ${limit}
     `.pipe(Effect.orDie);
     return rows.map(fromRow);
   });
@@ -145,7 +178,7 @@ const make = Effect.gen(function* () {
   const capture = Effect.fn("SilanMatters.capture")(function* (
     owner: SilanOwner,
     { conversationId }: SilanMutateMatterInput,
-    sourceMessageId: Parameters<typeof experiences.captureMessage>[1],
+    sourceMessageId: SilanMessageId,
     now: string,
   ) {
     if (!conversationId) return yield* new SilanMatterError({ reason: "sourceNotFound" });
@@ -174,11 +207,11 @@ const make = Effect.gen(function* () {
             const source = yield* capture(owner, input, change.sourceMessageId, now);
             if (change.origin === "silanInferred") {
               const candidates = yield* sql<Row>`
-                SELECT ${columns} FROM silan_matters WHERE ${scoped(owner)}
-                  AND origin = 'silanInferred' AND status = 'candidate'
-                  AND experience_id = ${source.experienceId}
-                  AND experience_revision = ${source.experienceRevision}
-                ORDER BY position
+                SELECT ${columns} FROM silan_spaces m WHERE ${scoped(owner)}
+                  AND m.origin = 'silanInferred' AND m.status = 'candidate'
+                  AND m.origin_experience_id = ${source.experienceId}
+                  AND m.origin_experience_revision = ${source.experienceRevision}
+                ORDER BY m.position
               `.pipe(Effect.orDie);
               const title = normalizeMatterTitle(change.title);
               const existing = candidates.find((row) => normalizeMatterTitle(row.title) === title);
@@ -209,10 +242,10 @@ const make = Effect.gen(function* () {
               updatedAt: now,
             };
             const [row] = yield* sql<{ position: number }>`
-              INSERT INTO silan_matters (
-                environment_id, owner_scope, matter_id, author_principal_id, conversation_id,
-                revision, title, summary, open_question, origin, status, experience_id,
-                experience_revision, created_at, updated_at, adopted
+              INSERT INTO silan_spaces (
+                environment_id, owner_scope, space_id, author_principal_id, origin_conversation_id,
+                revision, title, goal, next_step, origin, status, origin_experience_id,
+                origin_experience_revision, created_at, updated_at, adopted
               ) VALUES (
                 ${matter.environmentId}, ${matter.ownerScope}, ${matter.id}, ${matter.authorPrincipalId},
                 ${matter.conversationId}, ${matter.revision}, ${matter.title}, ${matter.summary},
@@ -220,14 +253,15 @@ const make = Effect.gen(function* () {
                 ${source.experienceRevision}, ${now}, ${now}, ${Number(matter.status === "active")}
               ) RETURNING position
             `.pipe(Effect.orDie);
-            if (!row) return yield* Effect.die("Silan matter insert returned no position.");
+            if (!row) return yield* Effect.die("Silan space insert returned no position.");
             if (matter.status === "active") yield* index.addMatter(row.position, matter);
             return { matter, scopeContextEpoch: yield* store.readEpoch(owner) };
           }
 
           const [row] = yield* sql<Row>`
-            SELECT ${columns} FROM silan_matters
-            WHERE ${scoped(owner)} AND matter_id = ${change.matterId}
+            SELECT ${columns} FROM silan_spaces m
+            WHERE ${scoped(owner)} AND m.space_id = ${change.matterId}
+              AND m.origin_experience_id IS NOT NULL
           `.pipe(Effect.orDie);
           if (!row || (actor === "silan" && !row.adopted)) {
             return yield* new SilanMatterError({ reason: "notFound" });
@@ -272,9 +306,10 @@ const make = Effect.gen(function* () {
             };
           }
           yield* sql`
-            UPDATE silan_matters SET revision = ${matter.revision}, title = ${matter.title},
-              summary = ${matter.summary}, open_question = ${matter.openQuestion}, status = ${matter.status},
-              experience_id = ${matter.source.experienceId}, experience_revision = ${matter.source.experienceRevision},
+            UPDATE silan_spaces SET revision = ${matter.revision}, title = ${matter.title},
+              goal = ${matter.summary}, next_step = ${matter.openQuestion}, status = ${matter.status},
+              origin_experience_id = ${matter.source.experienceId},
+              origin_experience_revision = ${matter.source.experienceRevision},
               updated_at = ${now}, adopted = ${Number(row.adopted === 1 || change.action === "confirm")}
             WHERE position = ${row.position}
           `.pipe(Effect.orDie);

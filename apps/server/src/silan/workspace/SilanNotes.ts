@@ -1,4 +1,9 @@
-import { SilanBotId, type SilanRevision, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanBotId,
+  type SilanRevision,
+  type SilanSpaceId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import {
   SilanCreateNoteBlockInput,
   SilanCreateNotePageInput,
@@ -175,6 +180,10 @@ export class SilanNotes extends Context.Service<
       owner: SilanStore.SilanOwner,
       reference: SilanObjectRef,
     ) => Effect.Effect<SilanRevision | undefined>;
+    readonly readObject: (
+      owner: SilanStore.SilanOwner,
+      objectId: SilanWorkObjectId,
+    ) => Effect.Effect<SilanWorkObject, SilanNoteError>;
     readonly createPage: NoteWrite<SilanCreateNotePageInput>;
     readonly createBlock: NoteWrite<SilanCreateNoteBlockInput>;
     readonly importMarkdown: NoteWrite<SilanImportNoteMarkdownInput>;
@@ -210,6 +219,85 @@ const make = Effect.gen(function* () {
     return decodeJson(row.json) as StoredPage;
   });
 
+  const ensureValidSpace = Effect.fn("SilanNotes.ensureValidSpace")(function* (
+    owner: SilanStore.SilanOwner,
+    objectId: SilanWorkObjectId,
+    spaceId: SilanSpaceId | null | undefined,
+  ) {
+    if (spaceId === undefined || spaceId === null) return;
+    const [row] = yield* sql`
+      SELECT 1 FROM silan_spaces
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+        AND space_id = ${spaceId} AND status <> 'candidate'
+      LIMIT 1
+    `;
+    if (!row) {
+      return yield* new SilanNoteError({ objectId, reason: "invalidChange" });
+    }
+  });
+
+  const resolveParentSpace = Effect.fn("SilanNotes.resolveParentSpace")(function* (
+    owner: SilanStore.SilanOwner,
+    objectId: SilanWorkObjectId,
+    parentId: SilanWorkObjectId,
+    explicitSpaceId: SilanSpaceId | null | undefined,
+  ) {
+    const invalid = new SilanNoteError({ objectId, reason: "invalidChange" });
+    if (parentId === objectId) return yield* invalid;
+    const parentObject = yield* objects.read(owner, parentId).pipe(Effect.mapError(() => invalid));
+    if (parentObject.lifecycle !== "active") return yield* invalid;
+    let cursor: string | null | undefined = (yield* readPage(owner, parentId)).parent_id;
+    let depth = 0;
+    while (cursor !== null && cursor !== undefined) {
+      const ancestorId = SilanWorkObjectId.make(cursor);
+      if (ancestorId === objectId || depth > 64) return yield* invalid;
+      depth += 1;
+      const ancestorObj = yield* objects
+        .read(owner, ancestorId)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (!ancestorObj) break;
+      cursor = (yield* readPage(owner, ancestorId)).parent_id;
+    }
+    const inheritedSpaceId = parentObject.spaceId ?? null;
+    if (explicitSpaceId !== undefined && explicitSpaceId !== inheritedSpaceId) {
+      return yield* invalid;
+    }
+    return inheritedSpaceId;
+  });
+
+  const propagateDescendantSpace = Effect.fn("SilanNotes.propagateDescendantSpace")(function* (
+    owner: SilanStore.SilanOwner,
+    rootId: SilanWorkObjectId,
+    spaceId: SilanSpaceId | null,
+    now: string,
+  ) {
+    const descendants = yield* sql<{ objectId: SilanWorkObjectId }>`
+      WITH RECURSIVE tree(object_id) AS (
+        SELECT p.object_id
+        FROM silan_note_pages p
+        JOIN silan_work_objects o USING (environment_id, owner_scope, object_id)
+        WHERE p.environment_id = ${owner.environmentId} AND p.owner_scope = ${owner.ownerScope}
+          AND o.lifecycle <> 'deleted'
+          AND json_extract(p.page_json, '$.parent_id') = ${rootId}
+        UNION
+        SELECT p.object_id
+        FROM silan_note_pages p
+        JOIN silan_work_objects o USING (environment_id, owner_scope, object_id)
+        JOIN tree t ON json_extract(p.page_json, '$.parent_id') = t.object_id
+        WHERE p.environment_id = ${owner.environmentId} AND p.owner_scope = ${owner.ownerScope}
+          AND o.lifecycle <> 'deleted'
+      )
+      SELECT object_id AS objectId FROM tree
+    `;
+    if (descendants.length === 0) return;
+    yield* sql`
+      UPDATE silan_work_objects
+      SET space_id = ${spaceId}, revision = revision + 1, updated_at = ${now}
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+        AND object_id IN ${sql.in(descendants.map((row) => row.objectId))}
+    `;
+  });
+
   const findPages = Effect.fn("SilanNotes.findPages")(function* (
     authorize: Authorize,
     input: SilanFindNotePagesInput,
@@ -221,12 +309,20 @@ const make = Effect.gen(function* () {
         objectId: input.after ?? SilanWorkObjectId.make("notes"),
         reason: "invalidChange",
       });
-    const { query, after, limit = 16 } = decoded.success;
+    const { spaceId, query, after, limit = 16 } = decoded.success;
+    const spaceFilter =
+      spaceId === undefined
+        ? sql``
+        : spaceId === null
+          ? sql`AND o.space_id IS NULL`
+          : sql`AND o.space_id = ${spaceId}`;
     const rows = yield* sql<SilanFindNotePagesResult["pages"][number]>`
       SELECT p.object_id AS objectId, o.revision, json_extract(p.page_json, '$.title') AS title
       FROM silan_note_pages p JOIN silan_work_objects o USING (environment_id, owner_scope, object_id)
       WHERE p.environment_id = ${owner.environmentId} AND p.owner_scope = ${owner.ownerScope}
-        AND o.lifecycle = 'active' AND p.object_id > ${after ?? ""}
+        AND o.lifecycle = 'active'
+        ${spaceFilter}
+        AND p.object_id > ${after ?? ""}
         ${query?.trim() ? sql`AND instr(lower(json_extract(p.page_json, '$.title')), lower(${query.trim()})) > 0` : sql``}
       ORDER BY p.object_id LIMIT ${limit + 1}
     `.pipe(Effect.orDie);
@@ -367,7 +463,13 @@ const make = Effect.gen(function* () {
   ) {
     const owner = yield* store.resolveOwnerPrincipal(caller);
     const limit = input.limit ?? 16;
-    const rows = yield* objects.list(owner, input.lifecycle ?? "active", input.after, limit + 1);
+    const rows = yield* objects.list(
+      owner,
+      input.lifecycle ?? "active",
+      input.after,
+      limit + 1,
+      input.spaceId,
+    );
     const pageObjects = rows.slice(0, limit);
     if (pageObjects.length === 0) return { pages: [], nextCursor: null };
     const headers = yield* sql<{ id: SilanWorkObjectId; json: string }>`
@@ -646,9 +748,24 @@ const make = Effect.gen(function* () {
     let page: NotePage;
     let revision: SilanRevision;
     let lifecycle: SilanWorkObject["lifecycle"] = "active";
+    let shouldPropagateSpace: { readonly spaceId: SilanSpaceId | null } | undefined;
+
     if (action === "create") {
       if (removedBlockIds.length) return yield* invalid;
-      revision = (yield* objects.create(owner, id, actor, now)).revision;
+      const parentId = change.fields?.parent_id ?? null;
+      let effectiveSpaceId: SilanSpaceId | null;
+      if (parentId !== null) {
+        effectiveSpaceId = yield* resolveParentSpace(
+          owner,
+          id,
+          SilanWorkObjectId.make(parentId),
+          change.spaceId,
+        );
+      } else {
+        effectiveSpaceId = change.spaceId ?? null;
+        yield* ensureValidSpace(owner, id, effectiveSpaceId);
+      }
+      revision = (yield* objects.create(owner, id, actor, now, effectiveSpaceId)).revision;
       const initial = newPage(
         id,
         "document",
@@ -676,6 +793,7 @@ const make = Effect.gen(function* () {
         action === "edit" &&
         (current.lifecycle !== "active" ||
           (change.title === undefined &&
+            change.spaceId === undefined &&
             !Object.keys(change.fields ?? {}).length &&
             !changes.length))
       ) {
@@ -695,9 +813,31 @@ const make = Effect.gen(function* () {
       ) {
         return yield* invalid;
       }
+      const storedPage = yield* readPage(owner, id);
+      const currentSpaceId = current.spaceId ?? null;
+      let nextSpaceId = currentSpaceId;
+      if (action === "edit") {
+        const previousParentId = storedPage.parent_id ?? null;
+        const nextParentId =
+          change.fields?.parent_id === undefined ? previousParentId : change.fields.parent_id;
+        if (nextParentId !== null) {
+          nextSpaceId = yield* resolveParentSpace(
+            owner,
+            id,
+            SilanWorkObjectId.make(nextParentId),
+            change.spaceId,
+          );
+        } else if (change.spaceId !== undefined) {
+          nextSpaceId = change.spaceId;
+          yield* ensureValidSpace(owner, id, nextSpaceId);
+        }
+        if (nextSpaceId !== currentSpaceId) {
+          shouldPropagateSpace = { spaceId: nextSpaceId };
+        }
+      }
       const readOnly = action === "setReadOnly" ? change.readOnly : current.readOnly;
-      revision = yield* objects.revise(current, lifecycle, readOnly, actor, now);
-      page = { ...(yield* readPage(owner, id)), block_tree: { by_id: {} } };
+      revision = yield* objects.revise(current, lifecycle, readOnly, actor, now, nextSpaceId);
+      page = { ...storedPage, block_tree: { by_id: {} } };
     }
     const state = pageState(page);
     const updated = applyMutations(state, [
@@ -732,6 +872,9 @@ const make = Effect.gen(function* () {
       VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${encodeJson(header)})
       ON CONFLICT (environment_id, owner_scope, object_id) DO UPDATE SET page_json = excluded.page_json
     `;
+    if (shouldPropagateSpace !== undefined) {
+      yield* propagateDescendantSpace(owner, id, shouldPropagateSpace.spaceId, now);
+    }
     yield* writeBlocks(
       owner,
       id,
@@ -796,16 +939,30 @@ const make = Effect.gen(function* () {
       yield* authorize;
       return yield* new SilanNoteError({ objectId: input.objectId, reason: "invalidChange" });
     }
-    const { commandId, objectId, title } = decoded.success;
+    const { commandId, objectId, spaceId, title } = decoded.success;
     return yield* store.commitNotes(
       authorize,
-      { commandId, objectId, fingerprint: ["createPage", objectId, title] },
+      {
+        commandId,
+        objectId,
+        fingerprint: [
+          "createPage",
+          objectId,
+          title,
+          ...(spaceId === undefined ? [] : [["space", spaceId]]),
+        ],
+      },
       actor,
       (owner, now) =>
         Effect.gen(function* () {
           const change = yield* mutateObject(
             owner,
-            { action: "create", objectId, title },
+            {
+              action: "create",
+              objectId,
+              title,
+              ...(spaceId === undefined ? {} : { spaceId }),
+            },
             actor,
             now,
           );
@@ -962,6 +1119,7 @@ const make = Effect.gen(function* () {
     findPages,
     exportMarkdown,
     pinReference,
+    readObject: objects.read,
     createPage,
     createBlock,
     importMarkdown,

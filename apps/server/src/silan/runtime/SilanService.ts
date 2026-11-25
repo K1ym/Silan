@@ -46,6 +46,21 @@ import type {
   SilanStopBotInput,
   SilanStopBotResult,
 } from "@t3tools/contracts/silan/bots";
+import {
+  SilanSpaceError,
+  type SilanGetSpaceInput,
+  type SilanGetSpaceResult,
+  type SilanListMountableProjectsInput,
+  type SilanListMountableProjectsResult,
+  type SilanListSpacesInput,
+  type SilanListSpacesResult,
+  type SilanMutateSpaceInput,
+  type SilanMutateSpaceMountInput,
+  type SilanMutateSpaceMountResult,
+  type SilanMutateSpaceResult,
+  type SilanSpaceMutationError,
+  type SilanSpaceReadError,
+} from "@t3tools/contracts/silan/spaces";
 import { SilanBotService } from "../execution/SilanBotService.ts";
 import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
@@ -89,6 +104,8 @@ import {
   type SilanUnderstandingMutationError,
   type SilanStopRunInput,
   type SilanStopRunResult,
+  type SilanSetConversationSpaceInput,
+  type SilanSetConversationSpaceResult,
   type SilanSetConversationTitleInput,
   type SilanSetConversationTitleResult,
   type SilanRunRequest,
@@ -123,6 +140,8 @@ import * as Stream from "effect/Stream";
 import type * as SqlError from "effect/sql/SqlError";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { SilanSpaces } from "../foundation/SilanSpaces.ts";
+import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
 import { SilanMemoryStore } from "../memory/SilanMemory.ts";
@@ -377,11 +396,40 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanSetConversationTitleInput,
     ) => Effect.Effect<SilanSetConversationTitleResult, SilanMutationError>;
+    readonly setConversationSpace: (
+      caller: SilanStore.SilanCaller,
+      input: SilanSetConversationSpaceInput,
+    ) => Effect.Effect<SilanSetConversationSpaceResult, SilanMutationError>;
     readonly setRunConversationTitle: (
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
       input: Omit<SilanSetConversationTitleInput, "conversationId">,
     ) => Effect.Effect<SilanSetConversationTitleResult, SilanMutationError>;
+    readonly listSpaces: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListSpacesInput,
+    ) => Effect.Effect<SilanListSpacesResult, SilanAccessDeniedError>;
+    readonly getSpace: (
+      caller: SilanStore.SilanCaller,
+      input: SilanGetSpaceInput,
+    ) => Effect.Effect<SilanGetSpaceResult, SilanSpaceReadError>;
+    readonly mutateSpace: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateSpaceInput,
+    ) => Effect.Effect<SilanMutateSpaceResult, SilanSpaceMutationError>;
+    readonly mutateRunSpace: (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      input: Omit<SilanMutateSpaceInput, "conversationId">,
+    ) => Effect.Effect<SilanMutateSpaceResult, SilanSpaceMutationError>;
+    readonly listMountableProjects: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListMountableProjectsInput,
+    ) => Effect.Effect<SilanListMountableProjectsResult, SilanAccessDeniedError>;
+    readonly mutateSpaceMount: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateSpaceMountInput,
+    ) => Effect.Effect<SilanMutateSpaceMountResult, SilanSpaceMutationError>;
     readonly listMemories: (
       caller: SilanStore.SilanCaller,
       input: SilanListMemoriesInput,
@@ -457,6 +505,8 @@ const make = Effect.gen(function* () {
   const actions = yield* SilanActionGate.SilanActionGate;
   const control = yield* SilanRunControl.SilanRunControl;
   const model = yield* SilanModelDriver;
+  const spaces = yield* SilanSpaces;
+  const experiences = yield* SilanExperiences;
   const matters = yield* SilanMatters;
   const memory = yield* SilanMemoryStore;
   const memoryIndex = yield* SilanMemoryIndex;
@@ -626,6 +676,30 @@ const make = Effect.gen(function* () {
       writeTitle(actions.authorizeClient(caller), input),
   );
 
+  const setConversationSpace = Effect.fn("SilanService.setConversationSpace")(
+    function* (caller: SilanStore.SilanCaller, input: SilanSetConversationSpaceInput) {
+      const { result, replayed, sequence } = yield* outbox
+        .transaction(
+          Effect.gen(function* () {
+            const owner = yield* actions.authorizeClient(caller);
+            return yield* store.setConversationSpace(owner, input);
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      if (!replayed && sequence > 0) {
+        yield* publishLiveEvent({
+          type: "conversationUpdated",
+          environmentId: result.conversation.environmentId,
+          ownerScope: result.conversation.ownerScope,
+          sequence,
+          conversation: result.conversation,
+        });
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
   const setRunConversationTitle = Effect.fn("SilanService.setRunConversationTitle")(function* (
     job: SilanJob,
     run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
@@ -717,6 +791,132 @@ const make = Effect.gen(function* () {
             sequence > 0 ? runs.publish(run.conversationId) : Effect.void,
           ),
         ),
+  );
+
+  const captureSpaceSource = (
+    scope: SilanActionGate.SilanRunAuthority extends infer _
+      ? Parameters<typeof experiences.captureMessage>[0]
+      : never,
+    messageId: Parameters<typeof experiences.captureMessage>[1],
+    now: string,
+  ) =>
+    experiences
+      .captureMessage(scope, messageId, now)
+      .pipe(Effect.mapError(() => new SilanSpaceError({ reason: "sourceNotFound" })));
+
+  const publishSpaceMutation = Effect.fn("SilanService.publishSpaceMutation")(function* ({
+    result,
+    replayed,
+    sequence,
+    boundConversationSequence,
+  }: SilanStore.Committed<SilanMutateSpaceResult> & {
+    readonly boundConversationSequence?: number;
+  }) {
+    if (!replayed) {
+      const pending: Array<SilanLiveEvent> = [];
+      if (sequence > 0) {
+        pending.push({
+          type: "spacesChanged",
+          environmentId: result.receipt.environmentId,
+          ownerScope: result.receipt.targetScope,
+          sequence,
+          spaceIds: [result.space.id],
+        });
+      }
+      if (
+        result.boundConversation !== undefined &&
+        boundConversationSequence !== undefined &&
+        boundConversationSequence > 0
+      ) {
+        pending.push({
+          type: "conversationUpdated",
+          environmentId: result.boundConversation.environmentId,
+          ownerScope: result.boundConversation.ownerScope,
+          sequence: boundConversationSequence,
+          conversation: result.boundConversation,
+        });
+      }
+      pending.sort((left, right) => left.sequence - right.sequence);
+      for (const event of pending) {
+        yield* publishLiveEvent(event);
+      }
+    }
+    return result;
+  });
+
+  const listSpaces = Effect.fn("SilanService.listSpaces")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListSpacesInput,
+  ) {
+    return yield* spaces.list(yield* actions.authorizeClient(caller), input);
+  });
+
+  const getSpace = Effect.fn("SilanService.getSpace")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanGetSpaceInput,
+  ) {
+    return yield* spaces.get(yield* actions.authorizeClient(caller), input);
+  });
+
+  const mutateSpace = Effect.fn("SilanService.mutateSpace")(
+    (caller: SilanStore.SilanCaller, input: SilanMutateSpaceInput) =>
+      spaces
+        .mutate(actions.authorizeClient(caller), input, "client", captureSpaceSource)
+        .pipe(Effect.flatMap(publishSpaceMutation)),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateRunSpace = Effect.fn("SilanService.mutateRunSpace")(
+    (
+      job: SilanJob,
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      input: Omit<SilanMutateSpaceInput, "conversationId">,
+    ) =>
+      commitRunContextChange(
+        job,
+        run,
+        (authorize) =>
+          spaces.mutate(
+            authorize,
+            { ...input, conversationId: run.conversationId },
+            "silan",
+            captureSpaceSource,
+          ),
+        ({ space }) => ({
+          kind: "space",
+          action: input.change.action,
+          title: space.title,
+          status: space.status,
+        }),
+      ).pipe(Effect.catchTags({ SqlError: Effect.die }), Effect.flatMap(publishSpaceMutation)),
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const listMountableProjects = Effect.fn("SilanService.listMountableProjects")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListMountableProjectsInput,
+  ) {
+    return yield* spaces.listMountableProjects(yield* actions.authorizeClient(caller), input);
+  });
+
+  const mutateSpaceMount = Effect.fn("SilanService.mutateSpaceMount")(
+    function* (caller: SilanStore.SilanCaller, input: SilanMutateSpaceMountInput) {
+      const { result, replayed, sequence } = yield* spaces.mutateMount(
+        actions.authorizeClient(caller),
+        input,
+      );
+      if (!replayed && sequence > 0) {
+        yield* publishLiveEvent({
+          type: "spacesChanged",
+          environmentId: result.receipt.environmentId,
+          ownerScope: result.receipt.targetScope,
+          sequence,
+          spaceIds: [result.spaceId],
+        });
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
   const listMatters = Effect.fn("SilanService.listMatters")(function* (
@@ -924,6 +1124,7 @@ const make = Effect.gen(function* () {
             if (
               (event.type === "understandingChanged" && !input.includeUnderstanding) ||
               (event.type === "memoryChanged" && !input.includeMemory) ||
+              (event.type === "spacesChanged" && !input.includeSpaces) ||
               (event.type === "matterChanged" && !input.includeMatters) ||
               (event.type === "workChanged" && !input.includeWork) ||
               (event.type === "notesChanged" && !input.includeNotes) ||
@@ -1413,9 +1614,18 @@ const make = Effect.gen(function* () {
     importNoteMarkdown: Effect.fn("SilanService.importNoteMarkdown")(
       clientNotes(notes.importMarkdown),
     ),
-    findRunNotePages: Effect.fn("SilanService.findRunNotePages")((job, run, input) =>
-      notes.findPages(authorizeNoteRun(job, run), input),
-    ),
+    findRunNotePages: Effect.fn("SilanService.findRunNotePages")(function* (job, run, input) {
+      const owner = yield* authorizeNoteRun(job, run);
+      const conversation = yield* store
+        .readConversation(owner, run.conversationId)
+        .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+      const scopedSpaceId =
+        input.spaceId !== undefined ? input.spaceId : (conversation.spaceId ?? null);
+      return yield* notes.findPages(Effect.succeed(owner), {
+        ...input,
+        spaceId: scopedSpaceId,
+      });
+    }),
     exportRunNoteMarkdown: Effect.fn("SilanService.exportRunNoteMarkdown")((job, run, input) =>
       notes.exportMarkdown(authorizeNoteRun(job, run), input),
     ),
@@ -1423,12 +1633,43 @@ const make = Effect.gen(function* () {
       const hash = yield* digest.digestHex(Digest.sha256, encoder.encode(input.commandId));
       const objectId = SilanWorkObjectId.make(`note_${hash}`);
       return yield* commitRunNote(job, run, "createNote", objectId, (authorize) =>
-        notes.createPage(authorize, { ...input, objectId }, "silan"),
+        Effect.gen(function* () {
+          const owner = yield* authorize;
+          const conversation = yield* store
+            .readConversation(owner, run.conversationId)
+            .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+          const spaceId =
+            input.spaceId !== undefined ? input.spaceId : (conversation.spaceId ?? null);
+          return yield* notes.createPage(
+            Effect.succeed(owner),
+            { ...input, objectId, spaceId },
+            "silan",
+          );
+        }),
       );
     }),
     appendRunNote: Effect.fn("SilanService.appendRunNote")((job, run, input, namedPage) =>
       commitRunNote(job, run, "appendToNote", input.objectId, (authorize) => {
-        const allowed = actions.authorizeNoteAppend(authorize, run, input.objectId, namedPage);
+        const allowed = Effect.gen(function* () {
+          const owner = yield* actions.authorizeNoteAppend(
+            authorize,
+            run,
+            input.objectId,
+            namedPage,
+          );
+          if (!(yield* store.hasNoteReference(run, input.objectId))) {
+            const conversation = yield* store
+              .readConversation(owner, run.conversationId)
+              .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+            const targetObj = yield* notes
+              .readObject(owner, input.objectId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            if (targetObj && (targetObj.spaceId ?? null) !== (conversation.spaceId ?? null)) {
+              return yield* new SilanAccessDeniedError({});
+            }
+          }
+          return owner;
+        });
         return "markdown" in input
           ? notes.importMarkdown(allowed, input, "silan")
           : notes.createBlock(allowed, input, "silan");
@@ -1442,8 +1683,15 @@ const make = Effect.gen(function* () {
     appendUserMessage,
     stopRun: Effect.fn("SilanService.stopRun")(control.stopRun, gate.withPermit),
     setConversationTitle,
+    setConversationSpace,
     setRunConversationTitle,
     listMemories,
+    listSpaces,
+    getSpace,
+    mutateSpace,
+    mutateRunSpace,
+    listMountableProjects,
+    mutateSpaceMount,
     listMatters,
     mutateMatter,
     mutateRunMatter,

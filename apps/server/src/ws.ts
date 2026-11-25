@@ -2037,6 +2037,15 @@ export const layerWsRpc = (
           silan.appendBotSkillNote(currentSession, input),
         [WS_METHODS.silanListMatters]: (input) => silan.listMatters(currentSession, input),
         [WS_METHODS.silanMutateMatter]: (input) => silan.mutateMatter(currentSession, input),
+        [WS_METHODS.silanSetConversationSpace]: (input) =>
+          silan.setConversationSpace(currentSession, input),
+        [WS_METHODS.silanListSpaces]: (input) => silan.listSpaces(currentSession, input),
+        [WS_METHODS.silanGetSpace]: (input) => silan.getSpace(currentSession, input),
+        [WS_METHODS.silanMutateSpace]: (input) => silan.mutateSpace(currentSession, input),
+        [WS_METHODS.silanListMountableProjects]: (input) =>
+          silan.listMountableProjects(currentSession, input),
+        [WS_METHODS.silanMutateSpaceMount]: (input) =>
+          silan.mutateSpaceMount(currentSession, input),
         ...silanNotesRpcHandlers(silan, currentSession),
         [WS_METHODS.silanListMemories]: (input) => silan.listMemories(currentSession, input),
         [WS_METHODS.silanInspectMemory]: (input) => silan.inspectMemory(currentSession, input),

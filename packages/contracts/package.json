@@ -19,6 +19,10 @@
       "types": "./src/silan/bots.ts",
       "import": "./src/silan/bots.ts"
     },
+    "./silan/spaces": {
+      "types": "./src/silan/spaces.ts",
+      "import": "./src/silan/spaces.ts"
+    },
     "./silan/domain": {
       "types": "./src/silan/domain.ts",
       "import": "./src/silan/domain.ts"
