@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "deploy": "alchemy deploy",
+    "deploy": "node --env-file-if-exists=.env scripts/migrate-postgres.ts && alchemy deploy",
+    "db:migrate": "node --env-file-if-exists=.env scripts/migrate-postgres.ts",
     "push:android:smoke": "node scripts/android-push-smoke.ts",
     "push:android:watch": "node scripts/android-push-watch.ts",
     "tunnels:census": "node scripts/tunnel-census.ts",
@@ -35,6 +36,7 @@
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@electric-sql/pglite": "0.3.15",
+    "@neon/config": "1.14.6",
     "@types/node": "catalog:",
     "drizzle-kit": "1.0.0-rc.5",
     "vite": "catalog:",

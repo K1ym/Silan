@@ -1463,6 +1463,9 @@ importers:
       '@electric-sql/pglite':
         specifier: 0.3.15
         version: 0.3.15
+      '@neon/config':
+        specifier: 1.14.6
+        version: 1.14.6
       '@types/node':
         specifier: 24.12.4
         version: 24.12.4
@@ -5293,6 +5296,14 @@ packages:
 
   '@neon-rs/load@0.0.4':
     resolution: {integrity: sha512-kTPhdZyTQxB+2wpiRcFWrDcejc4JI6tkPuS7UZCG4l6Zvc5kU/gGQ/ozvHTh1XR5tS+UlfAfGuPajjzQjCiHCw==}
+
+  '@neon/config@1.14.6':
+    resolution: {integrity: sha512-w04pCgGoOoQb/306Zf2kg0YlKRT+iWfLhM6WE7+iKflxfrrXtNVgkOghMlmiXscfBZqKFfF6mrIv0fpsQOkAMQ==}
+    engines: {node: '>=20.19.0'}
+
+  '@neon/sdk@7.15.0':
+    resolution: {integrity: sha512-+5gi8Kt8Fc01U5Ssz4aLTnYIxwCebviV0e6J+YpwIhz4hCAw2m21eb/tO5zPMjz3bmUn8G1tezhKzsSfr3CzeA==}
+    engines: {node: '>=20.19.0'}
 
   '@noble/curves@1.9.1':
     resolution: {integrity: sha512-k11yZxZg+t+gWvBbIswW0yoJlu8cHOC7dhunwOzoWH/mXGBiYyR4YY6hAEK/3EUs4UpB8la1RfdRpeGsFHkWsA==}
@@ -15920,6 +15931,14 @@ snapshots:
 
   '@neon-rs/load@0.0.4':
     optional: true
+
+  '@neon/config@1.14.6':
+    dependencies:
+      '@neon/sdk': 7.15.0
+      jiti: 2.7.0
+      zod: 4.6.7
+
+  '@neon/sdk@7.15.0': {}
 
   '@noble/curves@1.9.1':
     dependencies:

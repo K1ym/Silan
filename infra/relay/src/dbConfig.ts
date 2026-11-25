@@ -91,9 +91,17 @@ export const parseHyperdrivePostgresOrigin = Effect.fn("dbConfig.parseHyperdrive
   },
 );
 
-export const databaseUrlConfig = Config.option(Config.Redacted("DATABASE_URL")).pipe(
-  Config.map(Option.filter((value) => Redacted.value(value).trim().length > 0)),
-);
+const nonBlankUrl = (name: string) =>
+  Config.option(Config.Redacted(name)).pipe(
+    Config.map(Option.filter((value) => Redacted.value(value).trim().length > 0)),
+  );
+
+// Hyperdrive pools connections itself, so it should reach Neon's direct endpoint
+// (`neon env pull` writes it as DATABASE_URL_UNPOOLED) rather than the -pooler one.
+export const databaseUrlConfig = Config.all([
+  nonBlankUrl("DATABASE_URL_UNPOOLED"),
+  nonBlankUrl("DATABASE_URL"),
+]).pipe(Config.map(([unpooled, pooled]) => Option.orElse(unpooled, () => pooled)));
 
 export const databaseOriginConfig = databaseUrlConfig.pipe(
   Config.mapEffect((databaseUrl) =>

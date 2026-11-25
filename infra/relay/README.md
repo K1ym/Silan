@@ -36,7 +36,7 @@ vp run typecheck
 1. Copy [`infra/relay/.env.example`](./.env.example) to `infra/relay/.env` (never commit `.env`) and provide:
    - `RELAY_API_ZONE_NAME=silan.io` and `RELAY_TUNNEL_ZONE_NAME=silan.io` (serves `https://relay.silan.io` and `https://prod-<hex>.silan.io`)
    - `RELAY_TUNNEL_CLEANUP_MODE=enabled`
-   - `DATABASE_URL=postgresql://...` (for example Neon Postgres; connects via Cloudflare Hyperdrive without PlanetScale)
+   - Neon Postgres: run `neon env pull --file .env --services postgres` (project linked in `.neon`, policy in `neon.ts`). It writes `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` (direct). Hyperdrive and migrations use the direct URL when present, since Hyperdrive pools on its own. Any other `DATABASE_URL=postgresql://...` works too; without one the stack provisions PlanetScale.
    - `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and `CLERK_JWT_AUDIENCE=silan-relay`
    - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `ALCHEMY_PASSWORD` in the deployment shell environment
 2. Optional integrations are off by default (`AXIOM_ENABLED=false`, `MOBILE_SOURCEMAPS_ENABLED=false`, `APNS_ENABLED=false`, `FCM_SERVICE_ACCOUNT` unset). When APNs and FCM are disabled, no Cloudflare Queues are provisioned.
@@ -45,5 +45,7 @@ vp run typecheck
    ```sh
    vp run --filter t3code-relay deploy -- --stage prod
    ```
+
+   With a `DATABASE_URL`, `deploy` first applies `migrations/postgres` (`vp run db:migrate` runs that step alone); PlanetScale applies them itself.
 
    `PublishClientConfig` writes `T3CODE_RELAY_URL` into the repository-root `.env` automatically.

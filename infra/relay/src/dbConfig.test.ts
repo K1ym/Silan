@@ -117,6 +117,13 @@ describe("optional relay feature flags", () => {
       );
 
       expect(Option.isSome(flags.databaseUrl)).toBe(true);
+      const neonUrls = yield* withEnv(databaseUrlConfig, {
+        DATABASE_URL: "postgresql://u:p@ep-x-pooler.neon.tech/silan",
+        DATABASE_URL_UNPOOLED: "postgresql://u:p@ep-x.neon.tech/silan",
+      });
+      expect(Option.map(neonUrls, Redacted.value)).toEqual(
+        Option.some("postgresql://u:p@ep-x.neon.tech/silan"),
+      );
       expect(flags.axiomEnabled).toBe(true);
       expect(flags.mobileSourceMapsEnabled).toBe(true);
       expect(flags.apnsEnabled).toBe(true);
