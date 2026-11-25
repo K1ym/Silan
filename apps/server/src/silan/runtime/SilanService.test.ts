@@ -9678,3 +9678,129 @@ it.effect("requeue allows persisted reasoning runs but rejects mutating tool run
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   }),
 );
+
+it.effect(
+  "persists and applies per-turn model and reasoningEffort overrides (including null) across retries and surfaces actual values on SilanRunSummary",
+  () =>
+    Effect.gen(function* () {
+      const seen: Array<{
+        readonly model: string;
+        readonly reasoningEffort: SilanModelRequest["reasoningEffort"];
+      }> = [];
+      let failFirst = true;
+      const customDriver = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: { instanceId: ProviderInstanceId.make("silan-model"), model: "default-model" },
+          reasoningEffort: "low" as const,
+          stream: (request: SilanModelRequest) => {
+            seen.push({
+              model: request.selection.model,
+              reasoningEffort: request.reasoningEffort,
+            });
+            if (failFirst) {
+              failFirst = false;
+              return Stream.fail(new SilanModelError({ reason: "modelTimeout" }));
+            }
+            return reply("Handled.");
+          },
+        }),
+      });
+      const layer = Silan.layerServices.pipe(
+        Layer.provide(customDriver),
+        Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
+        Layer.provide(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* registerOwner();
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const runs = yield* SilanRunStore;
+
+        // Turn 1: explicit model + high effort; fails transiently first, then requeue keeps overrides!
+        const c1 = yield* service.createConversation(owner, {
+          ...createInput,
+          conversationId: SilanConversationId.make("conv-w18-overrides"),
+          commandId: CommandId.make("cmd-w18-t1"),
+          initialMessage: {
+            content: "Use deep override",
+            runRequest: { materials: [], model: "override-pro", reasoningEffort: "high" },
+          },
+        });
+        yield* runtime.drain("foreground");
+        const failedDetail = yield* service.getConversation(owner, {
+          conversationId: c1.conversation.id,
+          includeRuns: true,
+        });
+        const failedRun = failedDetail.runs?.[0];
+        assert.ok(failedRun);
+        expect(failedRun.status).toBe("failed");
+        expect(failedRun.model).toBe("override-pro");
+        expect(failedRun.reasoningEffort).toBe("high");
+        expect(failedRun.activity).toBeUndefined();
+        expect(isSilanRunRetryable(failedRun)).toBe(true);
+
+        const requeued = yield* runs.requeue(
+          {
+            environmentId: c1.conversation.environmentId,
+            ownerScope: c1.conversation.ownerScope,
+            conversationId: c1.conversation.id,
+          },
+          failedRun.id,
+          owner.sessionId,
+          0,
+        );
+        assert.ok(requeued);
+        const outbox = yield* SilanOutbox;
+        yield* outbox.enqueue("foreground", requeued.runId, requeued.runId);
+        yield* outbox.wake("foreground");
+        yield* runtime.drain("foreground");
+
+        // Turn 2: reasoningEffort: null explicitly omits upstream effort while inheriting default model.
+        const t2 = yield* service.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w18-t2"),
+          conversationId: c1.conversation.id,
+          expectedRevision: c1.conversation.revision,
+          content: "Use model default effort",
+          runRequest: { materials: [], reasoningEffort: null },
+        });
+        yield* runtime.drain("foreground");
+
+        // Turn 3: no overrides -> inherits default model & configured default effort ("low").
+        const t3 = yield* service.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w18-t3"),
+          conversationId: c1.conversation.id,
+          expectedRevision: t2.conversation.revision,
+          content: "Inherit defaults",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        expect(seen).toEqual([
+          { model: "override-pro", reasoningEffort: "high" },
+          { model: "override-pro", reasoningEffort: "high" },
+          { model: "default-model", reasoningEffort: null },
+          { model: "default-model", reasoningEffort: undefined },
+        ]);
+
+        const final = yield* service.getConversation(owner, {
+          conversationId: c1.conversation.id,
+          includeRuns: true,
+        });
+        const byMessage = new Map((final.runs ?? []).map((r) => [r.inputMessageId, r]));
+        const summaries = [c1.message!.id, t2.message.id, t3.message.id].map((id) => {
+          const r = byMessage.get(id);
+          return {
+            status: r?.status,
+            model: r?.model,
+            reasoningEffort: r?.reasoningEffort,
+          };
+        });
+        expect(summaries).toEqual([
+          { status: "completed", model: "override-pro", reasoningEffort: "high" },
+          { status: "completed", model: "default-model", reasoningEffort: null },
+          { status: "completed", model: "default-model", reasoningEffort: "low" },
+        ]);
+      }).pipe(Effect.provide(layer));
+    }),
+);

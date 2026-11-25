@@ -1,4 +1,9 @@
-import type { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
+import {
+  type AuthSessionId,
+  type EnvironmentId,
+  SilanReasoningEffort,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import {
   SilanMatterId,
   SilanRevision,
@@ -63,11 +68,27 @@ const FoundActivity = Schema.Struct({
   kind: Schema.Literal("found"),
   materialIds: Schema.Array(Schema.String),
 });
+// Internal `model` entry stores per-turn overrides (persisted while queued and
+// across retries) and the resolved model/effort folded onto `SilanRunSummary`.
+const ModelActivity = Schema.Struct({
+  kind: Schema.Literal("model"),
+  requestedModel: Schema.optionalKey(TrimmedNonEmptyString),
+  requestedReasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
+  model: Schema.optionalKey(TrimmedNonEmptyString),
+  reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
+});
+type ModelActivity = typeof ModelActivity.Type;
 const storedActivityJson = Schema.fromJsonString(
-  Schema.Array(Schema.Union([...SilanRunActivity.members, UsageActivity, FoundActivity])),
+  Schema.Array(
+    Schema.Union([...SilanRunActivity.members, UsageActivity, FoundActivity, ModelActivity]),
+  ),
 );
 const decodeStoredActivity = Schema.decodeSync(storedActivityJson);
 const encodeStoredActivity = Schema.encodeSync(storedActivityJson);
+const isInternalStoredActivity = (
+  entry: (typeof storedActivityJson.Type)[number],
+): entry is UsageActivity | typeof FoundActivity.Type | ModelActivity =>
+  entry.kind === "usage" || entry.kind === "found" || entry.kind === "model";
 const usageFromEntry = ({ kind: _kind, ...usage }: UsageActivity): SilanRunUsage => usage;
 const namesJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const encodeNames = Schema.encodeSync(namesJson);
@@ -149,10 +170,14 @@ type RunChange =
 const summaryFromRow = (row: RunRow): SilanRunSummary => {
   const entries = decodeStoredActivity(row.activityJson);
   const usage = entries.find((entry) => entry.kind === "usage");
-  const activity = entries.flatMap((entry) =>
-    entry.kind === "usage" || entry.kind === "found" ? [] : [entry],
-  );
+  const modelEntry = entries.find((entry) => entry.kind === "model");
+  const activity = entries.flatMap((entry) => (isInternalStoredActivity(entry) ? [] : [entry]));
   const recovery = activity.find((entry) => entry.kind === "recovery");
+  const effectiveModel = modelEntry?.model ?? modelEntry?.requestedModel;
+  const effectiveReasoningEffort =
+    modelEntry?.reasoningEffort !== undefined
+      ? modelEntry.reasoningEffort
+      : modelEntry?.requestedReasoningEffort;
   return {
     id: row.id,
     inputMessageId: row.inputMessageId,
@@ -165,6 +190,10 @@ const summaryFromRow = (row: RunRow): SilanRunSummary => {
     ...(row.steeringRunId && row.status === "completed" ? { steering: "consumed" } : {}),
     ...(activity.length > 0 ? { activity } : {}),
     ...(usage === undefined ? {} : { usage: usageFromEntry(usage) }),
+    ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
+    ...(effectiveReasoningEffort === undefined
+      ? {}
+      : { reasoningEffort: effectiveReasoningEffort }),
     ...(recovery ? { recovered: recovery.recovered } : {}),
   };
 };
@@ -296,17 +325,33 @@ const make = Effect.gen(function* () {
     epoch: number,
     materials: ReadonlyArray<SilanMaterial>,
     steeringRunId?: SilanRunId,
+    overrides?: {
+      readonly model?: string;
+      readonly reasoningEffort?: SilanReasoningEffort | null;
+    },
   ) {
     const id = SilanRunId.make(yield* random.uuidV4());
     const materialNames = materials.map(({ name }) => name);
+    const hasOverrides = overrides?.model !== undefined || overrides?.reasoningEffort !== undefined;
+    const initialActivity = hasOverrides
+      ? encodeStoredActivity([
+          {
+            kind: "model",
+            ...(overrides?.model === undefined ? {} : { requestedModel: overrides.model }),
+            ...(overrides?.reasoningEffort === undefined
+              ? {}
+              : { requestedReasoningEffort: overrides.reasoningEffort }),
+          },
+        ])
+      : "[]";
     yield* sql`
       INSERT INTO silan_runs (
         run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
-        scope_context_epoch, materials_json, material_names_json, status, created_at, steering_run_id
+        scope_context_epoch, materials_json, material_names_json, activity_json, status, created_at, steering_run_id
       ) VALUES (
         ${id}, ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
         ${sessionId}, ${epoch}, ${encodeMaterials(materials)},
-        ${encodeNames(materialNames)}, 'queued', ${message.createdAt}, ${steeringRunId ?? null}
+        ${encodeNames(materialNames)}, ${initialActivity}, 'queued', ${message.createdAt}, ${steeringRunId ?? null}
       )
     `;
     yield* record(message, id, {
@@ -318,6 +363,10 @@ const make = Effect.gen(function* () {
         failure: null,
         materialNames,
         ...(steeringRunId ? { steering: "pending" } : {}),
+        ...(overrides?.model === undefined ? {} : { model: overrides.model }),
+        ...(overrides?.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: overrides.reasoningEffort }),
       },
     });
     return id;
@@ -354,14 +403,20 @@ const make = Effect.gen(function* () {
     `;
     if (!row) return undefined;
     const { materialNamesJson: _materialNamesJson, activityJson: _activityJson, ...fields } = row;
-    const recovery = decodeStoredActivity(row.activityJson).find(
-      (entry) => entry.kind === "recovery",
-    );
+    const entries = decodeStoredActivity(row.activityJson);
+    const recovery = entries.find((entry) => entry.kind === "recovery");
+    const modelEntry = entries.find((entry) => entry.kind === "model");
     return {
       ...fields,
       truncated: row.truncated === 1,
       budgetLimited: row.budgetLimited === 1,
       ...(recovery ? { recovered: recovery.recovered } : {}),
+      ...(modelEntry?.requestedModel === undefined
+        ? {}
+        : { requestedModel: modelEntry.requestedModel }),
+      ...(modelEntry?.requestedReasoningEffort === undefined
+        ? {}
+        : { requestedReasoningEffort: modelEntry.requestedReasoningEffort }),
     };
   });
 
@@ -382,7 +437,7 @@ const make = Effect.gen(function* () {
             status = 'failed' AND failure IN ${sql.in([...SILAN_RETRYABLE_FAILURES])}
             AND NOT EXISTS (
               SELECT 1 FROM json_each(activity_json)
-              WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...SILAN_RETRY_SAFE_ACTIVITY_KINDS, "usage", "found"])}
+              WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...SILAN_RETRY_SAFE_ACTIVITY_KINDS, "usage", "found", "model"])}
                 OR (json_extract(value, '$.kind') = 'tool' AND json_extract(value, '$.mutating') = 1)
             )
           )
@@ -450,11 +505,10 @@ const make = Effect.gen(function* () {
     `;
     if (row) {
       // The appended entry is always the last client-visible one; internal
-      // `usage`/`found` entries share the array but are never pushed or counted.
+      // `usage`/`found`/`model` entries share the array but are never pushed or counted.
       const index =
-        decodeStoredActivity(row.activityJson).filter(
-          (entry) => entry.kind !== "usage" && entry.kind !== "found",
-        ).length - 1;
+        decodeStoredActivity(row.activityJson).filter((entry) => !isInternalStoredActivity(entry))
+          .length - 1;
       yield* record(row, id, { type: "activityAppended", runId: id, index, activity });
     }
     return row !== undefined;
@@ -575,6 +629,42 @@ const make = Effect.gen(function* () {
       yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
     }
     return true;
+  });
+
+  const setRunModel = Effect.fn("SilanRunStore.setRunModel")(function* (
+    id: SilanRunId,
+    lease: string,
+    actual: {
+      readonly model: string;
+      readonly reasoningEffort?: SilanReasoningEffort | null;
+    },
+  ) {
+    const [existing] = yield* sql<RunRow>`
+      SELECT ${columns} FROM silan_runs r WHERE r.run_id = ${id} AND r.status = 'running' AND r.lease = ${lease}
+    `;
+    if (!existing) return false;
+    const entries = decodeStoredActivity(existing.activityJson);
+    const index = entries.findIndex((entry) => entry.kind === "model");
+    const prev = index === -1 ? undefined : (entries[index] as ModelActivity);
+    const merged: ModelActivity = {
+      kind: "model",
+      ...(prev?.requestedModel === undefined ? {} : { requestedModel: prev.requestedModel }),
+      ...(prev?.requestedReasoningEffort === undefined
+        ? {}
+        : { requestedReasoningEffort: prev.requestedReasoningEffort }),
+      model: actual.model,
+      ...(actual.reasoningEffort === undefined ? {} : { reasoningEffort: actual.reasoningEffort }),
+    };
+    const [row] = yield* sql`
+      UPDATE silan_runs SET activity_json = ${encodeStoredActivity(
+        index === -1
+          ? [...entries, merged]
+          : entries.map((entry, i) => (i === index ? merged : entry)),
+      )}
+      WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
+      RETURNING run_id AS id
+    `;
+    return row !== undefined;
   });
 
   const isRunning = Effect.fn("SilanRunStore.isRunning")(function* (
@@ -983,6 +1073,7 @@ const make = Effect.gen(function* () {
         case "memory":
         case "usage":
         case "found":
+        case "model":
           break;
       }
     }
@@ -1122,6 +1213,7 @@ const make = Effect.gen(function* () {
     recoveryForRun,
     settle,
     mergeUsage,
+    setRunModel,
     isRunning,
     advanceContextEpoch,
     stop,

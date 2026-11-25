@@ -570,6 +570,14 @@ const make = Effect.gen(function* () {
     let budgetLimit: SilanRunBudget | undefined;
     let usedTokens = 0;
     let usedCostUsd = 0;
+    const effectiveSelection = {
+      ...binding.selection,
+      model: initial.requestedModel ?? binding.selection.model,
+    };
+    const requestedEffortProp =
+      initial.requestedReasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: initial.requestedReasoningEffort };
     // Reserve one full request for the tools-disabled reply, even on very large models.
     const window = Math.min(
       binding.contextWindowTokens ?? SILAN_DEFAULT_WINDOW,
@@ -618,9 +626,10 @@ const make = Effect.gen(function* () {
         usedTokens += inputTokens + maxTokens;
         const child = yield* round(
           {
-            selection: binding.selection,
+            selection: effectiveSelection,
             messages,
             maxTokens,
+            ...requestedEffortProp,
             ...(tools.length ? { tools } : {}),
           },
           binding,
@@ -1011,10 +1020,11 @@ const make = Effect.gen(function* () {
           Effect.andThen(
             round(
               {
-                selection: binding.selection,
+                selection: effectiveSelection,
                 messages: context.messages,
                 ...(finalizing ? {} : { tools: availableTools }),
                 maxTokens,
+                ...requestedEffortProp,
                 // The call's first-output cap never outlives the run budget: the
                 // outer timeout still resolves the tighter bound as wallClock.
                 firstOutputTimeoutMs: Math.min(
@@ -1861,6 +1871,17 @@ const make = Effect.gen(function* () {
                   const firstOutputMs =
                     binding.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
                   const runTimeout = silanRunWallClockBudgetMs(firstOutputMs / 1_000);
+                  const resolvedModel = run.requestedModel ?? binding.selection.model;
+                  const resolvedReasoningEffort =
+                    run.requestedReasoningEffort !== undefined
+                      ? run.requestedReasoningEffort
+                      : binding.reasoningEffort;
+                  yield* runs.setRunModel(run.id, job.lease, {
+                    model: resolvedModel,
+                    ...(resolvedReasoningEffort === undefined
+                      ? {}
+                      : { reasoningEffort: resolvedReasoningEffort }),
+                  });
                   yield* runs.mergeUsage(run.id, {
                     modelCalls: 0,
                     inputTokens: 0,

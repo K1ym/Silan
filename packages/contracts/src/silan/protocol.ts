@@ -176,6 +176,11 @@ const SilanWorkspaceFileGrant = Schema.Struct({
 });
 export type SilanWorkspaceFileGrant = typeof SilanWorkspaceFileGrant.Type;
 
+const SilanRunModelName = TrimmedNonEmptyString.check(
+  Schema.makeFilter((value) => isWellFormedUnicode(value) || "Expected well-formed Unicode"),
+  Schema.isMaxLength(256),
+);
+
 export const SilanRunRequest = Schema.Struct({
   materials: Schema.Array(SilanMaterialInput).check(Schema.isMaxLength(SILAN_MATERIAL_MAX_COUNT)),
   materialReferences: Schema.optionalKey(
@@ -184,6 +189,15 @@ export const SilanRunRequest = Schema.Struct({
   workspaceFiles: Schema.optionalKey(
     Schema.Array(SilanWorkspaceFileGrant).check(Schema.isMaxLength(SILAN_MATERIAL_MAX_COUNT)),
   ),
+  /** Optional per-turn model override; omitted inherits the configured default `silanModel.model`. */
+  model: Schema.optionalKey(SilanRunModelName),
+  /**
+   * Optional per-turn reasoning effort override.
+   * - omitted (`undefined`): inherit configured default `silanModel.reasoningEffort`
+   * - `null`: omit reasoning effort from the upstream request (use upstream model default)
+   * - literal level: send that level for this turn
+   */
+  reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
 }).check(
   Schema.makeFilter(
     ({ materials, materialReferences, workspaceFiles }) =>
@@ -376,6 +390,10 @@ export const SilanRunSummary = Schema.Struct({
   // known kind that fails to decode still fails the whole summary.
   activity: Schema.optionalKey(ForwardCompatibleUnionArray(SilanRunActivity.members, "kind")),
   usage: Schema.optionalKey(SilanRunUsage),
+  /** Effective model used for this run (requested per-turn override or resolved configured model). */
+  model: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Effective reasoning effort used for this run (`null` when explicitly omitted for the turn). */
+  reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
 });
 export type SilanRunSummary = typeof SilanRunSummary.Type;
 
@@ -1261,7 +1279,7 @@ export const SilanModelRequest = Schema.Struct({
     Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
   ),
   maxTokens: Schema.optionalKey(PositiveInt),
-  reasoningEffort: Schema.optionalKey(SilanReasoningEffort),
+  reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
   /**
    * Per-request cap, in milliseconds, from issuing the request to the first text
    * or tool-call output. Unset falls back to the configured or default timeout.

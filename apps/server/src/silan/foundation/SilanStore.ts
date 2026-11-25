@@ -741,6 +741,10 @@ const make = Effect.gen(function* () {
     return {
       materials: yield* prepareRun(request.value, references),
       referenceEpoch: references.length > 0 ? epoch : undefined,
+      ...(request.value.model === undefined ? {} : { model: request.value.model }),
+      ...(request.value.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: request.value.reasoningEffort }),
     };
   });
 
@@ -758,12 +762,22 @@ const make = Effect.gen(function* () {
     if (prepared.referenceEpoch !== undefined && prepared.referenceEpoch !== epoch) {
       return yield* new SilanRunRequestError({ reason: "invalidMaterials" });
     }
+    const overrides =
+      prepared.model !== undefined || prepared.reasoningEffort !== undefined
+        ? {
+            ...(prepared.model === undefined ? {} : { model: prepared.model }),
+            ...(prepared.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: prepared.reasoningEffort }),
+          }
+        : undefined;
     const id = yield* runs.insert(
       message,
       caller.sessionId,
       epoch,
       prepared.materials,
       steeringRunId,
+      overrides,
     );
     yield* outbox.enqueue("foreground", id, id);
     return { runId: id };

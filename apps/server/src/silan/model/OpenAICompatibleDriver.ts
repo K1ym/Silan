@@ -437,7 +437,10 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
   input: SilanModelRequest,
   signal?: AbortSignal,
 ) {
-  const effort = input.reasoningEffort ?? connection.reasoningEffort;
+  const effort: SilanReasoningEffort | undefined =
+    input.reasoningEffort === null
+      ? undefined
+      : (input.reasoningEffort ?? connection.reasoningEffort);
   const endpointUrl = `${connection.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const timeoutMs =
     input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;

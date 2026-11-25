@@ -636,3 +636,61 @@ it.effect("falls back without reasoning.summary on HTTP 400 and caches the endpo
     ]);
   }),
 );
+
+it.effect(
+  "honors per-turn model override and explicit reasoningEffort null/level overrides on /responses",
+  () =>
+    Effect.gen(function* () {
+      const binding = yield* bind({
+        baseUrl: "https://responses-override.test/v1/",
+        model: "gpt-default",
+        reasoningEffort: "low",
+      });
+      expect(binding.reasoningEffort).toBe("low");
+      const bodies: Array<Record<string, unknown>> = [];
+      const upstream: typeof fetch = async (url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return reply(created + text("ok") + completed())(url, init);
+      };
+
+      // 1. Per-turn model + high effort override.
+      yield* binding
+        .stream({
+          selection: { instanceId: binding.selection.instanceId, model: "gpt-custom" },
+          messages,
+          reasoningEffort: "high",
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      // 2. Per-turn reasoningEffort: null explicitly omits reasoning.effort (keeps summary only).
+      yield* binding
+        .stream({
+          selection: binding.selection,
+          messages,
+          reasoningEffort: null,
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      // 3. Omitted reasoningEffort inherits configured default "low".
+      yield* binding
+        .stream({
+          selection: binding.selection,
+          messages,
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(bodies[0]).toMatchObject({
+        model: "gpt-custom",
+        reasoning: { effort: "high", summary: "auto" },
+      });
+      expect(bodies[1]).toMatchObject({
+        model: "gpt-default",
+        reasoning: { summary: "auto" },
+      });
+      expect(bodies[1]?.reasoning).not.toHaveProperty("effort");
+      expect(bodies[2]).toMatchObject({
+        model: "gpt-default",
+        reasoning: { effort: "low", summary: "auto" },
+      });
+    }),
+);

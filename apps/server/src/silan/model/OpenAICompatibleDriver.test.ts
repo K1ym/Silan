@@ -953,3 +953,66 @@ it.effect(
       ]);
     }),
 );
+
+it.effect(
+  "honors per-turn model override and explicit reasoningEffort null/level overrides over configured defaults",
+  () =>
+    Effect.gen(function* () {
+      const sentBodies: Array<Record<string, unknown>> = [];
+      const upstream: typeof fetch = async (url, init) => {
+        sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return reply(chunk({ content: "OK" }) + chunk({}, "stop") + done)(url, init);
+      };
+      const binding = yield* SilanModelDriver.SilanModelDriver.pipe(
+        Effect.flatMap((service) => service.binding),
+        Effect.provide(
+          SilanModelDriver.layer.pipe(
+            Layer.provide(
+              ServerSettings.layerTest({
+                silanModel: {
+                  protocol: "chatCompletions",
+                  baseUrl: "https://override.test/v1/",
+                  apiKey: "fixture-key",
+                  model: "gpt-default",
+                  reasoningEffort: "low",
+                },
+              }),
+            ),
+            Layer.provide([NodeServices.layer, NodeCrypto.layer]),
+          ),
+        ),
+      );
+      expect(binding.reasoningEffort).toBe("low");
+
+      // 1. Per-turn model + effort level override.
+      yield* binding
+        .stream({
+          selection: { instanceId: binding.selection.instanceId, model: "gpt-custom" },
+          messages: request.messages,
+          reasoningEffort: "high",
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      // 2. Per-turn reasoningEffort: null explicitly omits reasoning_effort even though default is "low".
+      yield* binding
+        .stream({
+          selection: binding.selection,
+          messages: request.messages,
+          reasoningEffort: null,
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      // 3. Omitted reasoningEffort inherits configured default "low".
+      yield* binding
+        .stream({
+          selection: binding.selection,
+          messages: request.messages,
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(sentBodies[0]).toMatchObject({ model: "gpt-custom", reasoning_effort: "high" });
+      expect(sentBodies[1]).toMatchObject({ model: "gpt-default" });
+      expect(sentBodies[1]).not.toHaveProperty("reasoning_effort");
+      expect(sentBodies[2]).toMatchObject({ model: "gpt-default", reasoning_effort: "low" });
+    }),
+);

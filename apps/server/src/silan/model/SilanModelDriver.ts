@@ -1,4 +1,8 @@
-import { ProviderInstanceId, textGeneratorForSelection } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  type SilanReasoningEffort,
+  textGeneratorForSelection,
+} from "@t3tools/contracts";
 import {
   SilanModelError,
   type SilanModelRequest,
@@ -23,6 +27,7 @@ import * as OpenAIResponsesDriver from "./OpenAIResponsesDriver.ts";
 
 export interface SilanModelBinding {
   readonly selection: SilanModelSelection;
+  readonly reasoningEffort?: SilanReasoningEffort;
   readonly contextWindowTokens?: number;
   readonly maxOutputTokens?: number;
   readonly firstOutputTimeoutMs?: number;
@@ -74,7 +79,13 @@ const make = Effect.gen(function* () {
     const firstOutputTimeoutMs =
       (configured?.firstOutputTimeoutSeconds ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS / 1000) * 1000;
     const stream: SilanModelBinding["stream"] = (request, signal) => {
-      const input = { ...request, selection };
+      const input: SilanModelRequest = {
+        ...request,
+        selection: {
+          instanceId: selection.instanceId,
+          model: request.selection.model || selection.model,
+        },
+      };
       const connection = {
         baseUrl: generator.baseUrl,
         apiKey,
@@ -112,6 +123,9 @@ const make = Effect.gen(function* () {
     };
     return {
       selection,
+      ...(configured?.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: configured.reasoningEffort }),
       ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       firstOutputTimeoutMs,
