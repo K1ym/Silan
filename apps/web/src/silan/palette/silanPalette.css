@@ -1,19 +1,19 @@
 /* Silan ⌘K Space-native Command Palette tokens & geometry (ui-palette.html). */
 :root {
-  --silan-palette-bar: color-mix(in srgb, var(--background) 62%, var(--sidebar));
+  --silan-palette-bar: var(--silan-side-panel);
   --silan-palette-cobalt-tint: color-mix(in srgb, var(--silan-cobalt-50) 88%, var(--background));
-  --silan-palette-ochre-ink: #745002;
-  --silan-palette-scrim: rgb(27 27 27 / 22%);
+  --silan-palette-ochre-ink: var(--color-silan-ochre-foreground);
+  --silan-palette-scrim: color-mix(in srgb, var(--silan-ink) 22%, transparent);
   --silan-palette-shadow:
     0 20px 56px color-mix(in srgb, var(--silan-ink) 18%, transparent),
     0 0 0 1px color-mix(in srgb, var(--silan-ink) 8%, transparent);
 
   @variant dark {
-    --silan-palette-bar: #141416;
-    --silan-palette-cobalt-tint: #1e2838;
-    --silan-palette-ochre-ink: #e2b66d;
-    --silan-palette-scrim: rgb(0 0 0 / 50%);
-    --silan-palette-shadow: 0 24px 64px rgb(0 0 0 / 62%), 0 0 0 1px rgb(255 255 255 / 10%);
+    --silan-palette-cobalt-tint: var(--color-silan-accent-surface);
+    --silan-palette-scrim: color-mix(in srgb, black 50%, transparent);
+    --silan-palette-shadow:
+      0 24px 64px color-mix(in srgb, black 62%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--silan-white) 10%, transparent);
   }
 }
 

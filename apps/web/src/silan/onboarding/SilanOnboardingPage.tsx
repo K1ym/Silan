@@ -609,13 +609,13 @@ function SilanOnboardingSetupStep({
     <div
       data-silan-onboarding="setup"
       data-silan-stage-fade=""
-      className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-background text-foreground lg:flex-row lg:gap-2 lg:bg-(--silan-onboard-tray) lg:p-2.5"
+      className="flex h-dvh min-h-0 w-full flex-col overflow-hidden text-foreground lg:flex-row"
     >
       {/* Left 320px Nested Rounded Spine (Desktop >= 1024px) */}
       <aside
         data-silan-onboard-spine=""
         className={cn(
-          "relative hidden h-full w-80 shrink-0 flex-col justify-between overflow-hidden bg-(--silan-onboard-side) px-7 pt-8.5 pb-6.5 ring-1 ring-inset ring-(--silan-onboard-side-border) lg:flex",
+          "relative hidden h-full w-80 shrink-0 flex-col justify-between overflow-hidden px-7 pt-8.5 pb-6.5 lg:flex",
           isElectron && isMacPlatform(navigator.platform) && "lg:pt-11",
         )}
       >
@@ -730,7 +730,7 @@ function SilanOnboardingSetupStep({
       {/* Right Nested Rounded Paper Panel (Full-bleed on narrow < 1024px) */}
       <main
         data-silan-onboard-main=""
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--silan-onboard-paper) lg:shadow-(--silan-onboard-paper-lift) lg:ring-1 lg:ring-inset lg:ring-(--silan-onboard-paper-border)"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
         {isElectron ? (
           <div aria-hidden="true" className="drag-region h-7 shrink-0 lg:hidden" />
@@ -1010,7 +1010,7 @@ function SilanOnboardingSetupStep({
           </ScrollArea>
 
           {/* Sticky Unblocked Dual-Path Footer */}
-          <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-(--silan-onboard-paper) px-4 py-3 sm:px-8 lg:h-16 lg:px-14.5">
+          <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-(--silan-paper) px-4 py-3 sm:px-8 lg:h-16 lg:px-14.5">
             <span className="hidden text-xs text-muted-foreground sm:inline">
               <T>Everything here can be changed anytime in Settings</T>
             </span>
