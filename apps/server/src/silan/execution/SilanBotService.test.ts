@@ -20,6 +20,7 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type Project,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -66,6 +67,7 @@ import {
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { ProjectNotFoundError, ProjectService } from "../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriverModule from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -1288,4 +1290,267 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect(
+  "selects first ready provider and its default model in proposeFromRun, fails with providerUnavailable when none are ready, and gates launchBotThread preflight",
+  () =>
+    Effect.gen(function* () {
+      const claudeInstance = ProviderInstanceId.make("claudeAgent");
+      const claudeAdapter: ProviderAdapterV2["Service"] = {
+        instanceId: claudeInstance,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        getCapabilities: () => Effect.die("unused in test"),
+        planSelectionTransition: () => Effect.die("unused in test"),
+        openSession: () => Effect.die("unused in test"),
+      };
+      const projectId = ProjectId.make("proj-w21");
+      const projectRecord: Project = {
+        id: projectId,
+        title: "W21 Project",
+        workspaceRoot: "/tmp/w21-project",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-11-25T00:00:00.000Z",
+        updatedAt: "2026-11-25T00:00:00.000Z",
+        deletedAt: null,
+      };
+
+      const unreadyCodexSnapshot: ServerProvider = {
+        instanceId: runnerInstance,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: false,
+        version: null,
+        status: "error",
+        auth: { status: "unauthenticated" },
+        checkedAt: "2026-11-25T00:00:00.000Z",
+        message: "Codex CLI not installed",
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      const readyClaudeSnapshot: ServerProvider = {
+        instanceId: claudeInstance,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-25T00:00:00.000Z",
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      let currentProviders: ReadonlyArray<ServerProvider> = [
+        unreadyCodexSnapshot,
+        readyClaudeSnapshot,
+      ];
+      let launchCalls = 0;
+      const seenToolResults: string[] = [];
+      let modelRound = 0;
+
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: {
+            instanceId: ProviderInstanceId.make("silan-model"),
+            model: "gemini-4-pro",
+          },
+          stream: (request: SilanModelRequest) => {
+            const toolMsg = [...request.messages].toReversed().find((m) => m.role === "tool");
+            if (toolMsg && typeof toolMsg.content === "string") {
+              seenToolResults.push(toolMsg.content);
+            }
+            modelRound += 1;
+            if (modelRound === 1 || modelRound === 3) {
+              const name = modelRound === 1 ? "代码审查助手" : "无可用执行器时的助手";
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: `tc-w21-${modelRound}`,
+                  toolName: "proposeBot",
+                  arguments: {
+                    name,
+                    summary: "负责审查提交",
+                    rationale: "持续把关质量",
+                    tenancy: "permanent",
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gemini-4-pro" },
+              {
+                type: "textDelta",
+                text: modelRound === 2 ? "已提议代码审查助手。" : "当前没有已就绪的执行器可用。",
+              },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          },
+        }),
+      });
+
+      const deps = Layer.mergeAll(
+        // Both adapters exist in V2 registry, while ProviderRegistry carries live readiness!
+        layerFromAdapters([mockAdapter, claudeAdapter]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => currentProviders),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId
+              ? Effect.succeedSome(projectRecord)
+              : Effect.fail(new ProjectNotFoundError({ projectId: id }) as never),
+          snapshot: Effect.succeed({
+            updatedAt: "2026-11-25T00:00:00.000Z",
+            projects: [projectRecord],
+          }),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              launchCalls += 1;
+              const now = yield* DateTime.now;
+              const built = buildThreadProjection(input, now);
+              return {
+                threadId: built.threadId,
+                resumed: false,
+                snapshotSequence: 1,
+                projection: built.projection,
+              };
+            }),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: (threadId) =>
+            Effect.fail(
+              new OrchestratorProjectionError({
+                threadId,
+                cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+              }),
+            ),
+          dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+        }),
+      );
+
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provide(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner;
+
+        // 1. Codex is unready, Claude is ready with default model claude-opus-4-6.
+        const convId = SilanConversationId.make("conv-w21");
+        const created = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-w21-c1"),
+          conversationId: convId,
+          initialMessage: {
+            content: "招一个代码审查助手",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+
+        const rosterAfterReady = yield* silan.getBotRoster(owner);
+        const proposed = rosterAfterReady.bots.find((b) => b.name === "代码审查助手");
+        expect(proposed?.defaultRunner).toEqual({
+          instanceId: claudeInstance,
+          model: "claude-opus-4-6",
+        });
+
+        // Accept the proposed Bot and add it to the project.
+        const { bot: activeBot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-w21-accept"),
+          change: {
+            action: "acceptProposal",
+            botId: proposed!.id,
+            expectedRevision: proposed!.revision,
+            memberships: [{ projectId, role: "reviewer" }],
+          },
+        });
+
+        // 2. Now make ALL providers unready: proposeBot must fail with providerUnavailable,
+        // and launchBotThread must reject in preflight without calling launch or tripping holds.
+        currentProviders = [
+          unreadyCodexSnapshot,
+          {
+            ...readyClaudeSnapshot,
+            status: "error",
+            auth: { status: "unauthenticated" },
+          },
+        ];
+
+        yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w21-c2"),
+          conversationId: convId,
+          expectedRevision: created.conversation.revision,
+          content: "再招一个助手",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        expect(seenToolResults.at(-1)).toContain('"error":"providerUnavailable"');
+        const rosterAfterNoneReady = yield* silan.getBotRoster(owner);
+        expect(
+          rosterAfterNoneReady.bots.find((b) => b.name === "无可用执行器时的助手"),
+        ).toBeUndefined();
+
+        const preflightRejected = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-w21-launch-unready"),
+            botId: activeBot.id,
+            projectId,
+            initialMessage: "审查最新改动",
+          })
+          .pipe(Effect.flip);
+        expect(preflightRejected).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "providerUnavailable",
+        });
+        expect(launchCalls).toBe(0);
+
+        const rosterAfterRejectedLaunch = yield* silan.getBotRoster(owner);
+        expect(rosterAfterRejectedLaunch.threadAssignments).toEqual([]);
+        expect(rosterAfterRejectedLaunch.bots.find((b) => b.id === activeBot.id)?.holds).toEqual(
+          [],
+        );
+      }).pipe(Effect.provide(testLayer));
+    }),
 );

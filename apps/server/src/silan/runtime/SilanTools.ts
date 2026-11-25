@@ -1398,6 +1398,13 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     const result = yield* Effect.result(actions.proposeBot(input.success));
     if (Result.isFailure(result)) {
       const error = result.failure;
+      if (error._tag === "SilanBotError" && error.reason === "providerUnavailable") {
+        return respond({
+          error: error.reason,
+          message:
+            "No ready execution provider is available right now. Tell the user truthfully that no execution provider is installed and ready yet, and do not claim a Bot was proposed.",
+        });
+      }
       return respond({ error: error._tag === "SilanBotError" ? error.reason : error._tag });
     }
     const { bot } = result.success;

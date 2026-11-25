@@ -1,11 +1,13 @@
 import {
   CommandId,
+  DEFAULT_MODEL_BY_PROVIDER,
+  isProviderAvailable,
   type OrchestrationV2StoredEvent,
   type ProjectId,
-  ProviderInstanceId,
   type ProviderRequestKind,
   type RunId,
   type RuntimeRequestId,
+  type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -85,6 +87,7 @@ import {
   type ThreadLaunchWorkspaceStrategy,
 } from "../../orchestration-v2/ThreadLaunchService.ts";
 import { ProjectService } from "../../project/ProjectService.ts";
+import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { type AvailableBotContext, utf8Prefix } from "../context/SilanContext.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
@@ -101,6 +104,7 @@ import {
   type BotLaunchCaller,
   type TrackedBotThreadState,
 } from "./SilanBotGovernance.ts";
+import { executorAllowed } from "./SilanDelegationScope.ts";
 import { isLiveWorkRun } from "./SilanRecovery.ts";
 import { SilanWorkerScheduler } from "./SilanWorkerScheduler.ts";
 
@@ -198,6 +202,38 @@ function formatBotGuidancePrompt(input: {
   return sections.join("\n\n");
 }
 
+function isReadyBotProvider(provider: ServerProvider): boolean {
+  return (
+    isProviderAvailable(provider) &&
+    provider.enabled &&
+    provider.installed &&
+    (provider.status === "ready" || provider.status === "warning") &&
+    provider.auth.status !== "unauthenticated"
+  );
+}
+
+function resolveDefaultProviderModel(provider: ServerProvider): string | undefined {
+  const model =
+    provider.models.find((candidate) => candidate.isDefault && !candidate.isCustom)?.slug ??
+    provider.models.find((candidate) => candidate.isDefault)?.slug ??
+    provider.models.find((candidate) => !candidate.isCustom)?.slug ??
+    provider.models[0]?.slug ??
+    DEFAULT_MODEL_BY_PROVIDER[provider.driver];
+  const trimmed = model?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isModelAdvertised(provider: ServerProvider, model: string): boolean {
+  return (
+    provider.models.length === 0 ||
+    provider.models.some(
+      (candidate) =>
+        candidate.slug === model ||
+        candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+    )
+  );
+}
+
 const make = Effect.gen(function* () {
   const store = yield* SilanStore;
   const notes = yield* SilanNotes;
@@ -212,6 +248,7 @@ const make = Effect.gen(function* () {
   const launch = Option.getOrUndefined(yield* Effect.serviceOption(ThreadLaunchService));
   const orchestrator = Option.getOrUndefined(yield* Effect.serviceOption(OrchestratorV2));
   const registry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderAdapterRegistryV2));
+  const providerRegistry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderRegistry));
   const git = Option.getOrUndefined(yield* Effect.serviceOption(GitWorkflowService));
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
 
@@ -2021,12 +2058,29 @@ const make = Effect.gen(function* () {
         const project = Option.getOrUndefined(projectOption);
         if (!project) return yield* fail("projectNotFound");
 
+        if (!registry && !providerRegistry) return yield* fail("providerUnavailable");
         let driver = String(bot.defaultRunner.instanceId);
         if (registry) {
           const adapter = yield* registry
             .get(bot.defaultRunner.instanceId)
             .pipe(Effect.mapError(() => fail("providerUnavailable")));
           driver = adapter.driver;
+        }
+        if (providerRegistry) {
+          const providers = yield* providerRegistry.getProviders;
+          const providerSnapshot = providers.find(
+            (candidate) => candidate.instanceId === bot.defaultRunner.instanceId,
+          );
+          if (
+            !providerSnapshot ||
+            !isReadyBotProvider(providerSnapshot) ||
+            !isModelAdvertised(providerSnapshot, bot.defaultRunner.model)
+          ) {
+            return yield* fail("providerUnavailable");
+          }
+          if (!registry) {
+            driver = providerSnapshot.driver;
+          }
         }
 
         const repoRoot = git
@@ -2831,14 +2885,60 @@ const make = Effect.gen(function* () {
       }
     }
     const delSettings = yield* delegationSettings();
+    if (!registry && !providerRegistry) return yield* fail("providerUnavailable");
     const registeredIds = registry
       ? yield* registry.list().pipe(Effect.map((ids) => [...ids]))
-      : [];
-    const preferredInstanceId =
-      delSettings.executors?.[0] ??
-      registeredIds.find((id) => String(id).startsWith("codex")) ??
-      registeredIds[0] ??
-      ProviderInstanceId.make("codex");
+      : undefined;
+    const registeredSet = registeredIds ? new Set<string>(registeredIds) : undefined;
+
+    let defaultRunner:
+      | {
+          readonly instanceId: SilanBot["defaultRunner"]["instanceId"];
+          readonly model: string;
+        }
+      | undefined;
+    if (providerRegistry) {
+      const providers = yield* providerRegistry.getProviders;
+      const readyProviders = providers.filter(
+        (provider) =>
+          isReadyBotProvider(provider) &&
+          (!registeredSet || registeredSet.has(provider.instanceId)) &&
+          executorAllowed(
+            delSettings,
+            provider.instanceId,
+            registeredIds ?? providers.map((item) => item.instanceId),
+          ),
+      );
+      const orderedProviders =
+        delSettings.executors && delSettings.executors.length > 0
+          ? delSettings.executors.flatMap((executorId) =>
+              readyProviders.filter((provider) => provider.instanceId === executorId),
+            )
+          : readyProviders;
+      for (const provider of orderedProviders) {
+        const model = resolveDefaultProviderModel(provider);
+        if (model !== undefined) {
+          defaultRunner = { instanceId: provider.instanceId, model };
+          break;
+        }
+      }
+    } else if (registry && registeredIds) {
+      const candidateIds =
+        delSettings.executors && delSettings.executors.length > 0
+          ? delSettings.executors.filter((id) => registeredSet?.has(id))
+          : registeredIds;
+      for (const id of candidateIds) {
+        const adapter = yield* registry.get(id).pipe(Effect.option);
+        if (Option.isNone(adapter)) continue;
+        const model = DEFAULT_MODEL_BY_PROVIDER[adapter.value.driver]?.trim();
+        if (model) {
+          defaultRunner = { instanceId: id, model };
+          break;
+        }
+      }
+    }
+
+    if (!defaultRunner) return yield* fail("providerUnavailable");
     return yield* mutateBot(
       authorize,
       {
@@ -2849,7 +2949,7 @@ const make = Effect.gen(function* () {
           summary: input.summary,
           ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
           tenancy: input.tenancy,
-          defaultRunner: { instanceId: preferredInstanceId, model: "gpt-5" },
+          defaultRunner,
           proposal: {
             rationale: input.rationale,
             sourceConversationId: input.conversationId,
