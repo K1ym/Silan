@@ -3939,7 +3939,7 @@ it.effect("accepts a 2,000-character Chinese message with the default context wi
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
-it.effect.each([12_288, 128_000])(
+it.effect.each([16_384, 128_000])(
   "bounds a 32 KiB inspection by the configured context window (%s)",
   (window) => {
     const pageSize = 2_048;
@@ -4024,8 +4024,8 @@ it.effect.each([12_288, 128_000])(
 
 it.effect("keeps in-use material pages through compaction and recalls each result once", () => {
   const pageSize = 2_048;
-  const window = 12_288;
-  const text = "ab".repeat(6_144);
+  const window = 16_384;
+  const text = "ab".repeat(8_192);
   const plan: ReadonlyArray<readonly [string, SilanModelToolCall["arguments"]]> = [
     ["inspectMaterial", { offset: 0, limit: pageSize }],
     ["inspectMaterial", { offset: 2_048, limit: pageSize }],
@@ -4034,13 +4034,15 @@ it.effect("keeps in-use material pages through compaction and recalls each resul
     ["inspectMaterial", { offset: 6_144, limit: pageSize }],
     ["inspectMaterial", { offset: 8_192, limit: pageSize }],
     ["inspectMaterial", { offset: 10_240, limit: pageSize }],
+    ["inspectMaterial", { offset: 12_288, limit: pageSize }],
+    ["inspectMaterial", { offset: 14_336, limit: pageSize }],
     ["recallToolResult", { id: "r0.0", offset: 0 }],
     ["recallToolResult", { id: "r0.0", offset: 512 }],
     ["recallToolResult", { id: "r0.0", offset: 1_024 }],
     ["recallToolResult", { id: "r0.0", offset: 1_536 }],
     ["recallToolResult", { id: "r0.0", offset: 2_048 }],
     ["recallToolResult", { id: "r0.0" }],
-    ["recallToolResult", { id: "r6.0" }],
+    ["recallToolResult", { id: "r8.0" }],
   ];
   let requests = 0;
   const compacted: { id: string; tool: string }[] = [];
@@ -4107,9 +4109,9 @@ it.effect("keeps in-use material pages through compaction and recalls each resul
     );
     // Each compacted result is recalled exactly once; a second recall and a
     // recall of a result still in context answer with short status results.
-    assert.equal(results[12]?.status, "alreadyRecalled");
-    assert.equal(results[13]?.status, "inContext");
-    assert.notProperty(results[13] ?? {}, "text");
+    assert.equal(results[14]?.status, "alreadyRecalled");
+    assert.equal(results[15]?.status, "inContext");
+    assert.notProperty(results[15] ?? {}, "text");
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 

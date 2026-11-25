@@ -199,7 +199,7 @@ const workEvidenceProperty = { type: "string", maxLength: SILAN_WORK_MAX_EVIDENC
 export const proposeMcpWriteTool = {
   name: "proposeMcpWrite",
   description:
-    "Propose one external MCP write. Use the server and tool names supplied by the owner, specify the exact arguments, and explain the intended effect in the goal. askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label.",
+    "Propose one external MCP write. Use the server and tool names supplied by the owner, specify the exact arguments, and explain the intended effect in the goal. Pending writes surface in chat and Now (此刻). askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label.",
   parameters: {
     type: "object",
     properties: {
@@ -311,7 +311,7 @@ const toolInventory = [
     name: "proposeWork",
     access: "write",
     description:
-      "Propose delegated Work. askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label. Include acceptance criteria and read/write scope for file results. Use only material IDs the user attached or referenced this turn. Set includePinnedNote for their attached Notes selection and matterId for the active matter they named.",
+      "Propose delegated Work. Pending Work surfaces in chat and Now (此刻); self-approved shows as Decided for you. askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label. Include acceptance criteria and read/write scope for file results. Use only material IDs the user attached or referenced this turn. Set includePinnedNote for their attached Notes selection and matterId for the active matter they named.",
     parameters: {
       type: "object",
       properties: {
@@ -397,16 +397,20 @@ const toolInventory = [
         },
         includePinnedNote: { type: "boolean" },
         matterId: { type: "string" },
-        target: { enum: ["mountedRepo", "sandbox"] },
-        spaceId: idProperty,
-        mountId: idProperty,
+        target: {
+          enum: ["mountedRepo", "sandbox"],
+          description:
+            "mountedRepo runs in a Space mount (挂载); sandbox runs in an isolated scratch workspace.",
+        },
+        spaceId: { ...idProperty, description: "Target Space ID (空间)." },
+        mountId: { ...idProperty, description: "Target mount ID (挂载) from currentSpace.mounts." },
         botId: {
           type: "string",
           description: "Active Bot ID from availableBots when delegating to a specific Bot.",
         },
         projectId: {
           type: "string",
-          description: "Target Project ID when the Work operates in a project repository.",
+          description: "Target repository mount ID (挂载 inside a Space / 空间).",
         },
         materialIds: {
           type: "array",
@@ -432,7 +436,7 @@ const toolInventory = [
     name: "proposeBot",
     access: "write",
     description:
-      "Propose recruiting a new Bot collaborator for the user to review and accept. Never claim the Bot is active until the user accepts it.",
+      "Propose recruiting a new Bot collaborator; surfaces an Allow / No card in Now (此刻) and on the Bot page. Never claim the Bot is active until enabled.",
     parameters: {
       type: "object",
       properties: {
@@ -440,15 +444,22 @@ const toolInventory = [
         summary: { type: "string", minLength: 1, maxLength: 240 },
         instructions: { type: "string", maxLength: 4_000 },
         rationale: { type: "string", minLength: 1, maxLength: 400 },
-        tenancy: { enum: ["permanent", "temporary"] },
+        tenancy: {
+          enum: ["permanent", "temporary"],
+          description: "permanent = 常驻; temporary = 临时来帮忙.",
+        },
         suggestedProjects: {
           type: "array",
           maxItems: 8,
+          description: "Suggested repository mounts (挂载) and roles.",
           items: {
             type: "object",
             properties: {
               projectId: { type: "string" },
-              role: { enum: ["lead", "member", "reviewer"] },
+              role: {
+                enum: ["lead", "member", "reviewer"],
+                description: "lead = 主责; member = 成员; reviewer = 审查.",
+              },
             },
             required: ["projectId", "role"],
             additionalProperties: false,
@@ -457,11 +468,15 @@ const toolInventory = [
         suggestedSpaces: {
           type: "array",
           maxItems: 8,
+          description: "Suggested Spaces (空间) and roles.",
           items: {
             type: "object",
             properties: {
               spaceId: { type: "string" },
-              role: { enum: ["lead", "member", "reviewer"] },
+              role: {
+                enum: ["lead", "member", "reviewer"],
+                description: "lead = 主责; member = 成员; reviewer = 审查.",
+              },
             },
             required: ["spaceId", "role"],
             additionalProperties: false,
@@ -525,7 +540,7 @@ const toolInventory = [
     name: "verifyWork",
     access: "write",
     description:
-      "Run approved machine checks on the executed attempt. Report failed checks with evidence.",
+      "Run approved machine checks on the executed attempt. Results surface in chat and Now (此刻) for user acceptance. Report failed checks with evidence.",
     parameters: {
       type: "object",
       properties: workResultProperties,
@@ -1446,7 +1461,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
               workspaceRoot,
             })),
             message:
-              "This Space has no mounted repository yet. Ask the user which directory or repository to mount before delegating code work, or pass target='sandbox' for an isolated scratch task.",
+              "This Space has no mount (挂载) yet. Ask the user which repository to mount before delegating code work, or pass target='sandbox' for an isolated scratch task.",
           },
           undefined,
           false,
@@ -1476,7 +1491,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           {
             error: error.reason,
             message:
-              "The selected mounted repository is missing or its underlying project was deleted. Ask the user to rebind or mount another directory.",
+              "The selected mount (挂载) is missing or no longer available. Ask the user to rebind it or add another mount in this Space.",
           },
           undefined,
           false,
@@ -1539,8 +1554,8 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           : {}),
         message:
           status === "approved"
-            ? "You approved this Work yourself. Call startWork to begin it."
-            : "This Work waits for the user's approval. Explain why and do not start it.",
+            ? "Self-approved (shown as 「替你定的」 with Undo in chat). Call startWork to begin it."
+            : "Shown in chat and in Now (「此刻」) waiting for the user's Allow / No. Explain why in plain words (no raw rule or enum codes) and do not start it.",
       },
       {
         kind: "tool",
@@ -1560,7 +1575,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         return respond({
           error: error.reason,
           message:
-            "No ready execution provider is available right now. Tell the user truthfully that no execution provider is installed and ready yet, and do not claim a Bot was proposed.",
+            "No ready execution provider is available right now. Tell the user plainly to sign in or enable one in Settings → Model & providers (设置 → 模型与 Provider), and do not claim a Bot was proposed.",
         });
       }
       return respond({ error: error._tag === "SilanBotError" ? error.reason : error._tag });
@@ -1571,9 +1586,8 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         botId: bot.id,
         name: bot.name,
         status: bot.lifecycle,
-        avatarSeed: bot.avatar.seed,
         message:
-          "Bot recruitment proposal saved for the user's review. Wait for the user to accept it before delegating Work to it.",
+          "Proposal card shown in Now (「此刻」) and on the Bot page, waiting for the user to allow/enable it. Describe its role and whether it is permanent (常驻) or temporary (临时来帮忙) in plain words without raw enum names, and wait for acceptance before delegating Work to it.",
       },
       { kind: "bot", action: "propose", botId: bot.id, name: bot.name },
     );
@@ -1654,7 +1668,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         ...(call.toolName === "startWork" && works[0]?.status === "proposed"
           ? {
               message:
-                "A configured askBefore rule matched, so this Work now waits for the user's approval. Tell them which rule matched and do not retry startWork until it is approved.",
+                "A configured askBefore rule matched, so this Work is now waiting in chat and Now (「此刻」) for the user's approval. Explain which rule matched in plain words and do not retry startWork until it is approved.",
             }
           : {}),
       },

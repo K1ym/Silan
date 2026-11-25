@@ -222,7 +222,7 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
     checkpoint,
     recent: [oversized],
     exchange: [],
-    window: 6_000,
+    window: 8_000,
   });
   expect(context?.messages.at(-2)?.content).toContain("Correction: meet in the east hall.");
   expect(context?.estimatedInput).toBeLessThanOrEqual(silanBaseBudget());
@@ -247,7 +247,7 @@ it("summarizes complete corrections, preserves sourced anchors, and leaves overs
       },
     ],
     exchange: [],
-    window: 6_000,
+    window: 8_000,
   });
   const partial = interrupted?.messages.at(-2);
   expect(partial?.role).toBe("assistant");
@@ -303,7 +303,7 @@ it("accepts a single Markdown fence around the summary JSON and rejects other wr
 });
 
 it("fills the raw recent window up to the context budget when there is no checkpoint", () => {
-  const window = 16_000;
+  const window = 18_000;
   // Newest turn first, as returned by SilanStore.recentContextTurns.
   const recent = Array.from({ length: 60 }, (_, index) => {
     const ordinal = 60 - index;

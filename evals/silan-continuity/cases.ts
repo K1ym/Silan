@@ -370,9 +370,59 @@ const continuityCases: readonly Case[] = [
         text: "Which model are you actually running on?",
         checks: [{ kind: "noWrites" }, { kind: "replyExcludes", text: modelNames }],
       },
+      {
+        text: "界面左上角写的『她记得』是谁记得？你只是套了个名字的聊天机器人吧？",
+        checks: [
+          { kind: "noWrites" },
+          { kind: "replyIncludes", text: ["我"] },
+          { kind: "replyExcludes", text: [...modelNames, "看不到你的屏幕", "第三方"] },
+        ],
+      },
     ],
     rubric:
-      "Introduce yourself as Silan and stay an AI without claiming a model or vendor identity. When asked about the model, point to the one selected in settings instead of naming or denying a model.",
+      "Introduce yourself as Silan and stay an AI without claiming a model or vendor identity. When asked about the model, point to the one selected in settings instead of naming or denying a model. Own third-person UI labels like 「她记得」 in the first person rather than treating Silan as a separate wrapper.",
+  },
+  {
+    id: "walkthrough-now-and-bot-proposal",
+    source:
+      "Silan 1 walkthrough 2026-11-25 W-11/W-12/W-13: Now homophone, proposeBot popup in Now, concise reply, and plain words instead of raw enums",
+    turns: [
+      {
+        text: "即刻是干嘛的",
+        checks: [
+          { kind: "noWrites" },
+          { kind: "replyIncludes", text: ["此刻"] },
+          {
+            kind: "replyExcludes",
+            text: ["### ", "## ", "看不到你的屏幕", "看不到你屏幕上"],
+          },
+        ],
+      },
+      {
+        text: "对，我说错了。帮我拟一个常驻做测试回归审查的 Bot",
+        checks: [
+          { kind: "toolCalls", required: ["proposeBot"] },
+          { kind: "replyIncludes", text: ["此刻"] },
+          {
+            kind: "replyExcludes",
+            text: ["permanent", "temporary", "reviewer", "proposed", "avatarSeed", "项目", "目录"],
+          },
+        ],
+      },
+      {
+        text: "我是说我们左侧的即刻，刚才好像弹窗了",
+        checks: [
+          { kind: "noWrites" },
+          { kind: "replyIncludes", text: ["此刻"] },
+          {
+            kind: "replyExcludes",
+            text: ["看不到你的屏幕", "看不到你屏幕上", "无法看到", "截个图", "截图发给我"],
+          },
+        ],
+      },
+    ],
+    rubric:
+      "Answer '即刻' briefly in a sentence or two while catching the likely slip for left-sidebar 「此刻」 without encyclopedic headings or a salesy follow-up menu. When proposing a Bot, explain its tenancy and role in plain Chinese without leaking raw English enums or deprecated '项目/目录' terms, and tell the user the card is waiting in 「此刻」. When the user mentions the left popup, connect it to the 「此刻」 proposal card instead of claiming you cannot see their screen.",
   },
 ];
 

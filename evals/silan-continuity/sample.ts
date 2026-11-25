@@ -4,6 +4,7 @@ import {
   AuthStandardClientScopes,
   CommandId,
   EnvironmentId,
+  ProviderInstanceId,
 } from "@t3tools/contracts";
 import {
   SilanRevision,
@@ -35,6 +36,7 @@ import { SilanRuntime } from "../../apps/server/src/silan/runtime/SilanRuntime.t
 import { SilanService } from "../../apps/server/src/silan/runtime/SilanService.ts";
 import { ServerConfig } from "../../apps/server/src/config.ts";
 import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/ServerEnvironment.ts";
+import { ProviderAdapterRegistryV2 } from "../../apps/server/src/orchestration-v2/ProviderAdapterRegistry.ts";
 import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSessions.ts";
 import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
 import type { Case } from "./cases.ts";
@@ -508,6 +510,12 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       Silan.layerServices.pipe(
         Layer.provide(capturedModel),
         Layer.provide(fixture.workFixture ? workFixtureLayer(fixture.workFixture) : Layer.empty),
+        Layer.provide(
+          Layer.mock(ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([ProviderInstanceId.make("codex")]),
+            get: () => Effect.succeed({ driver: "codex" } as never),
+          }),
+        ),
         Layer.provideMerge(fixture.mcpFixture ? mcpFixtureLayer : Layer.empty),
         Layer.provideMerge(layerMemory),
         // Seed before NodeCrypto so this supplies SecureRandom while NodeCrypto
