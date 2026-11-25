@@ -132,10 +132,6 @@ export const layer = Api.make(
   ),
   Effect.gen(function* () {
     const { relayPublicOrigin, stage } = yield* RelayDeploymentConfig;
-    const apnsDeliveryQueue = yield* RelayApnsDeliveryQueue;
-    const apnsDeliveryDeadLetterQueue = yield* RelayApnsDeliveryDeadLetterQueue;
-    const fcmDeliveryQueue = yield* RelayFcmDeliveryQueue;
-    const fcmDeliveryDeadLetterQueue = yield* RelayFcmDeliveryDeadLetterQueue;
     const cloudMintKeyPair = yield* CloudMintKeyPair;
     const relayApiZone = yield* RelayApiZone;
     const managedEndpointZone = yield* ManagedEndpointZone;
@@ -159,8 +155,23 @@ export const layer = Api.make(
       ),
     );
     const apnsDeliveryJobSigningSecret = yield* randomApnsDeliveryJobSigningSecret;
-    const apnsDeliveryQueueSender = yield* Cloudflare.Queues.WriteQueue(apnsDeliveryQueue);
-    const fcmDeliveryQueueSender = yield* Cloudflare.Queues.WriteQueue(fcmDeliveryQueue);
+    const apnsQueues = apnsEnabled
+      ? yield* Effect.gen(function* () {
+          const queue = yield* RelayApnsDeliveryQueue;
+          const deadLetterQueue = yield* RelayApnsDeliveryDeadLetterQueue;
+          const sender = yield* Cloudflare.Queues.WriteQueue(queue);
+          return Option.some({ queue, deadLetterQueue, sender });
+        })
+      : Option.none();
+    const fcmQueues =
+      fcmServiceAccount !== undefined
+        ? yield* Effect.gen(function* () {
+            const queue = yield* RelayFcmDeliveryQueue;
+            const deadLetterQueue = yield* RelayFcmDeliveryDeadLetterQueue;
+            const sender = yield* Cloudflare.Queues.WriteQueue(queue);
+            return Option.some({ queue, deadLetterQueue, sender });
+          })
+        : Option.none();
 
     const clerkSecretKey = yield* Config.Redacted("CLERK_SECRET_KEY");
     const clerkPublishableKey = yield* Config.String("CLERK_PUBLISHABLE_KEY");
@@ -314,12 +325,14 @@ export const layer = Api.make(
         FcmDeliveries.layer.pipe(
           Layer.provide(
             Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
-              send: Effect.fn("FcmDeliveryQueueSender.send")(
-                function* (body) {
-                  return yield* fcmDeliveryQueueSender.send(body);
-                },
-                Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
-              ),
+              send: Option.isSome(fcmQueues)
+                ? Effect.fn("FcmDeliveryQueueSender.send")(
+                    function* (body) {
+                      return yield* fcmQueues.value.sender.send(body);
+                    },
+                    Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                  )
+                : Effect.fn("FcmDeliveryQueueSender.sendDisabled")(() => Effect.void),
             }),
           ),
           Layer.provideMerge(
@@ -334,7 +347,9 @@ export const layer = Api.make(
       ),
       Layer.provideMerge(ApnsClient.layer.pipe(Layer.provideMerge(ApnsProviderTokens.layer))),
       Layer.provideMerge(
-        ApnsDeliveryQueue.layerCloudflareQueues(apnsDeliveryQueueSender, alchemyRuntimeContext),
+        Option.isSome(apnsQueues)
+          ? ApnsDeliveryQueue.layerCloudflareQueues(apnsQueues.value.sender, alchemyRuntimeContext)
+          : ApnsDeliveryQueue.layerDisabled,
       ),
       Layer.provideMerge(Layer.mergeAll(AgentActivityRows.layer, Devices.layer, layerHookInbox)),
       Layer.provideMerge(EnvironmentCredentials.layer),
@@ -463,37 +478,41 @@ export const layer = Api.make(
       Layer.provide(layerRuntime),
     );
 
-    yield* Cloudflare.Queues.consumeQueueMessages<unknown>(
-      apnsDeliveryQueue,
-      {
-        batchSize: 10,
-        maxRetries: 5,
-        maxWaitTime: "5 seconds",
-        retryDelay: "30 seconds",
-        deadLetterQueue: apnsDeliveryDeadLetterQueue.queueName as unknown as string,
-      },
-      (stream) =>
-        Effect.flatMap(ApnsDeliveries.ApnsDeliveries, (deliveries) =>
-          deliveries.processBatch(stream),
-        ).pipe(Effect.provide(layerRuntime)),
-    );
+    if (Option.isSome(apnsQueues)) {
+      yield* Cloudflare.Queues.consumeQueueMessages<unknown>(
+        apnsQueues.value.queue,
+        {
+          batchSize: 10,
+          maxRetries: 5,
+          maxWaitTime: "5 seconds",
+          retryDelay: "30 seconds",
+          deadLetterQueue: apnsQueues.value.deadLetterQueue.queueName as unknown as string,
+        },
+        (stream) =>
+          Effect.flatMap(ApnsDeliveries.ApnsDeliveries, (deliveries) =>
+            deliveries.processBatch(stream),
+          ).pipe(Effect.provide(layerRuntime)),
+      );
+    }
 
-    yield* Cloudflare.Queues.consumeQueueMessages<unknown>(
-      fcmDeliveryQueue,
-      {
-        batchSize: 10,
-        maxRetries: 5,
-        maxWaitTime: "1 second",
-        retryDelay: "30 seconds",
-        deadLetterQueue: fcmDeliveryDeadLetterQueue.queueName as unknown as string,
-      },
-      (stream) =>
-        stream.pipe(
-          Stream.withSpan("relay.fcm_delivery_queue.process_batch"),
-          Stream.runForEach(FcmDeliveryQueueConsumer.processMessage),
-          Effect.provide(layerRuntime),
-        ),
-    );
+    if (Option.isSome(fcmQueues)) {
+      yield* Cloudflare.Queues.consumeQueueMessages<unknown>(
+        fcmQueues.value.queue,
+        {
+          batchSize: 10,
+          maxRetries: 5,
+          maxWaitTime: "1 second",
+          retryDelay: "30 seconds",
+          deadLetterQueue: fcmQueues.value.deadLetterQueue.queueName as unknown as string,
+        },
+        (stream) =>
+          stream.pipe(
+            Stream.withSpan("relay.fcm_delivery_queue.process_batch"),
+            Stream.runForEach(FcmDeliveryQueueConsumer.processMessage),
+            Effect.provide(layerRuntime),
+          ),
+      );
+    }
 
     yield* Cloudflare.Workers.cron("*/5 * * * *", () =>
       Effect.all(

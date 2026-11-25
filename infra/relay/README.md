@@ -39,7 +39,7 @@ vp run typecheck
    - `DATABASE_URL=postgresql://...` (for example Neon Postgres; connects via Cloudflare Hyperdrive without PlanetScale)
    - `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and `CLERK_JWT_AUDIENCE=silan-relay`
    - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `ALCHEMY_PASSWORD` in the deployment shell environment
-2. Optional integrations are off by default (`AXIOM_ENABLED=false`, `MOBILE_SOURCEMAPS_ENABLED=false`, `APNS_ENABLED=false`).
+2. Optional integrations are off by default (`AXIOM_ENABLED=false`, `MOBILE_SOURCEMAPS_ENABLED=false`, `APNS_ENABLED=false`, `FCM_SERVICE_ACCOUNT` unset). When APNs and FCM are disabled, no Cloudflare Queues are provisioned.
 3. Deploy the production stage:
 
    ```sh

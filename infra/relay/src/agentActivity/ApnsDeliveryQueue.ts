@@ -210,6 +210,37 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(ApnsDeliveryQueue, make);
 
+export const layerDisabled = Layer.succeed(
+  ApnsDeliveryQueue,
+  ApnsDeliveryQueue.of({
+    enqueueLiveActivity: Effect.fn("relay.apns_delivery_queue.enqueue_live_activity_disabled")(
+      (input) =>
+        Effect.succeed({
+          deviceId: input.deviceId,
+          kind: input.kind,
+          ok: false,
+          queued: false,
+          apnsStatus: null,
+          apnsReason: "apns_disabled",
+          apnsId: null,
+        }),
+    ),
+    enqueuePushNotification: Effect.fn(
+      "relay.apns_delivery_queue.enqueue_push_notification_disabled",
+    )((input) =>
+      Effect.succeed({
+        deviceId: input.deviceId,
+        kind: "push_notification" as const,
+        ok: false,
+        queued: false,
+        apnsStatus: null,
+        apnsReason: "apns_disabled",
+        apnsId: null,
+      }),
+    ),
+  }),
+);
+
 export const layerCloudflareQueues = (
   sender: Cloudflare.Queues.WriteQueueClient,
   alchemyRuntimeContext: Alchemy.BaseRuntimeContext,
