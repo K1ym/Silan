@@ -1,139 +1,103 @@
-# T3 Connect setup
+# Silan Connect setup
 
-Deployment and client configuration for T3 Connect. The [architecture note](../internals/t3-connect.md)
-explains the trust boundaries; the [relay README](../../infra/relay/README.md#deployment) owns relay
-provisioning instructions.
+Deployment and client build configuration for **Silan Connect**. The
+[architecture note](../internals/t3-connect.md) explains the trust boundaries; the
+[relay README](../../infra/relay/README.md#deployment) covers deploying `infra/relay`.
 
 ## Public application configuration
 
-T3 Connect is disabled in a fresh clone. To build against the production deployment, copy the
-repository-root example:
-
-```sh
-cp .env.example .env
-```
-
-For another deployment, set these values in the repository-root `.env` or `.env.local`:
+Silan Connect is disabled in a fresh clone when public Clerk and relay identifiers are unset.
+To build Silan with optional sign-in and cross-network tunnels enabled, set these public values in
+the repository-root `.env` or `.env.local` (see `.env.example`):
 
 ```dotenv
-T3CODE_CLERK_PUBLISHABLE_KEY=<publishable key>
-T3CODE_CLERK_JWT_TEMPLATE=<JWT template name>
+T3CODE_CLERK_PUBLISHABLE_KEY=pk_live_...
+T3CODE_CLERK_JWT_TEMPLATE=silan-relay
 T3CODE_CLERK_CLI_OAUTH_CLIENT_ID=<public OAuth application client ID>
-T3CODE_RELAY_URL=https://relay.example.com
+T3CODE_RELAY_URL=https://relay.silan.io
+T3CODE_HOSTED_APP_URL=https://app.silan.io
 ```
 
-Process variables take precedence over `.env.local`, then `.env`. Use these canonical names;
-the build loader supplies framework-specific aliases. These values are public identifiers.
-`CLERK_SECRET_KEY` belongs only in the relay's secrets, never in client configuration.
+Process variables take precedence over `.env.local`, then `.env`. These values are public
+identifiers embedded into client and bundled-server builds. **`CLERK_SECRET_KEY`,
+`CLOUDFLARE_API_TOKEN`, `ALCHEMY_PASSWORD`, and `DATABASE_URL` are server-side secrets and must
+never be placed in root `.env` or client builds.**
 
-Client and bundled-server builds embed the public values, so set them before building.
-EAS preview and production environments need the publishable key, JWT template name, and relay URL.
-Bundled servers also accept runtime overrides for operator-managed deployments.
+## Domain layout (`silan.io`, single-zone Plan A)
 
-Copy `infra/relay/.env.example` to `infra/relay/.env` for relay deployment settings.
-Deploy `prod` before personal stages because it owns the retained database that their branches
-depend on. The stack's `PublishClientConfig` action writes the resulting relay URL back to the root `.env`.
+Sharing the `silan.io` Cloudflare zone across the relay API and managed tunnel hostnames keeps
+every tunnel hostname at one subdomain level so Cloudflare Universal SSL covers it at no extra cost:
 
-## CLI OAuth application
+- Relay API: `https://relay.silan.io` (`RELAY_API_ZONE_NAME=silan.io`)
+- Hosted web client & `/connect` OAuth bridge: `https://app.silan.io`
+- Managed environment tunnels: `https://prod-<16-hex>.silan.io` (`RELAY_TUNNEL_ZONE_NAME=silan.io`)
+- Clerk custom Frontend API domain: `clerk.silan.io` / `accounts.silan.io`
 
-In Clerk's OAuth applications settings:
+## Clerk configuration
 
-1. Create a public OAuth application for the T3 CLI, using authorization-code exchange with PKCE.
-2. Allow the redirect URI `http://127.0.0.1:34338/callback`.
-3. Enable the `openid`, `profile`, `email`, and `offline_access` scopes.
-4. Enable **Device authorization grant** on the application. Headless and SSH authorization use
-   it, and Clerk only advertises the device endpoint once it is on. The feature is in beta and
-   Clerk enables it per account on request.
-5. Set `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` to the generated public client ID in local and release
-   build environments.
+### 1. Sign-in methods & custom domain
 
-## JWT template
+1. Create a Clerk production instance bound to `silan.io` and add the CNAME records Clerk provides
+   to Cloudflare DNS (**DNS Only / grey cloud**).
+2. Enable **Email** (verification code / magic link or password) and optional **Passkeys** / OAuth
+   providers under **User & Authentication**.
+3. Under **Customization → Branding**, set the application name to `Silan` and upload the Silan icon.
 
-Create a Clerk JWT template named `t3-relay` with claims:
+### 2. JWT template
+
+Create a Clerk JWT template named `silan-relay` with claims:
 
 ```json
-{ "aud": "t3-code-relay" }
+{ "aud": "silan-relay" }
 ```
 
-Set `T3CODE_CLERK_JWT_TEMPLATE=t3-relay` for clients and
-`CLERK_JWT_AUDIENCE=t3-code-relay` for the relay. The production relay deployment environment
-also defines `CLERK_JWT_TEMPLATE`. The audience stays the same across relay stages; the relay
-URL selects the deployment.
+Set `T3CODE_CLERK_JWT_TEMPLATE=silan-relay` for client builds and `CLERK_JWT_AUDIENCE=silan-relay`
+in `infra/relay/.env`.
 
-## Desktop OAuth redirects
+### 3. CLI / OAuth application
 
-Enable Clerk's Native API and add the desktop redirects to its SSO redirect allowlist:
+In Clerk's **OAuth applications** settings:
+
+1. Create a **Public** OAuth application using authorization-code exchange with PKCE.
+2. Allow the loopback redirect URI `http://127.0.0.1:34338/callback`.
+3. Enable the `openid`, `profile`, `email`, and `offline_access` scopes.
+4. Enable **Device authorization grant** if headless CLI authorization will be used.
+5. Set `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` to the generated public client ID.
+
+### 4. Desktop OAuth redirects
+
+Enable Clerk's **Native API** and add Silan's desktop protocol URLs to its SSO redirect allowlist:
 
 ```text
-t3code-dev://app/
-t3code://app/
+silan-dev://app/
+silan://app/
 ```
 
-Add the corresponding origin to the Clerk instance's Backend API `allowed_origins` array.
-Development uses `t3code-dev://app`; production uses `t3code://app`. Update the array with
-`PATCH https://api.clerk.com/v1/instance` using the Clerk secret key, preserving existing entries.
-The Clerk Electron integration handles token
-persistence and system-browser callback delivery.
+Also add `silan-dev://app` and `silan://app` to the Clerk instance's `allowed_origins` array via
+`PATCH https://api.clerk.com/v1/instance` using `CLERK_SECRET_KEY` (preserving any existing origins
+such as `https://app.silan.io`).
 
-## Android native sign-in redirects
+### 5. Passkeys across surfaces
 
-Clerk's native Android SDK uses `clerk://<applicationId>.callback`. In the Clerk instance selected by the app's publishable key, add each supported package to **Native applications > Allowlist for mobile SSO redirect**:
+- **Hosted web (`https://app.silan.io`):** Browser WebAuthn passkeys work directly once the RP
+  domain matches the Clerk production domain (`silan.io` / `clerk.silan.io`).
+- **Linux desktop:** `@clerk/electron-passkeys` ships native binaries only for macOS and Windows, so
+  Linux Electron builds sign in via email verification code or system-browser OAuth redirect.
+- **macOS desktop (when shipping signed macOS builds):** Requires an Apple Developer App ID with
+  **Associated Domains**, a provisioning profile, and registering `<TEAM_ID>.io.silan.desktop` in
+  Clerk's Native API settings. Override `T3CODE_CLERK_PASSKEY_RP_DOMAINS` only when the RP domain
+  differs from the Clerk Frontend API hostname.
 
-| Variant     | Callback                                      |
-| ----------- | --------------------------------------------- |
-| Development | `clerk://com.t3tools.t3code.dev.callback`     |
-| Preview     | `clerk://com.t3tools.t3code.preview.callback` |
-| Production  | `clerk://com.t3tools.t3code.callback`         |
+## Relay database & optional integrations
 
-Preserve existing entries. These callbacks are separate from the `t3code-dev` / `t3code-preview` / `t3code` navigation schemes. A private development build using the production Clerk key still needs its development callback allowed by that instance's administrator; rebuilding the same package does not change the allowlist.
+Copy `infra/relay/.env.example` to `infra/relay/.env` (gitignored) when deploying:
 
-## Desktop passkeys
-
-For a production macOS app with bundle ID `com.t3tools.t3code`:
-
-1. Create an explicit macOS App ID in the Apple Developer portal with **Associated Domains**.
-2. Create a provisioning profile for that App ID and the distribution signing certificate.
-3. In Clerk's Native API settings, add an iOS app with the same Apple Team ID and bundle ID.
-   This setting also configures Electron/macOS passkeys.
-4. Check `https://<frontend-api>/.well-known/apple-app-site-association`. Its
-   `webcredentials.apps` must include `<TEAM_ID>.com.t3tools.t3code`.
-5. Configure signing as described in the [release runbook](./release.md#2-apple-signing--notarization-setup-macos).
-
-Local signed builds additionally use:
-
-```dotenv
-T3CODE_APPLE_TEAM_ID=ABC1234567
-T3CODE_MACOS_PROVISIONING_PROFILE=/absolute/path/to/t3code.provisionprofile
-# Override only when the RP domain differs from the Clerk Frontend API hostname.
-T3CODE_CLERK_PASSKEY_RP_DOMAINS=example.clerk.accounts.dev,clerk.example.com
-```
-
-Without the override, the build derives the RP domain from the Clerk publishable key.
-After changing Associated Domains, bump the build version before rebuilding. macOS can otherwise
-reuse stale Shared Web Credentials metadata for the same app/version pair.
-
-The ordinary `dev:desktop` launcher is unsigned and cannot exercise macOS passkeys. For renderer
-HMR, install a signed build, start `vp run dev:web`, and launch the installed executable with the
-actual web and server ports. For example, with the default ports:
-
-```sh
-VITE_DEV_SERVER_URL=http://127.0.0.1:5733 \
-T3CODE_PORT=13773 \
-  "/Applications/T3 Code (Alpha).app/Contents/MacOS/T3 Code (Alpha)"
-```
-
-Rebuild the signed app after native dependency, main-process, preload, entitlement, provisioning,
-or signing changes. Renderer edits can reuse it. Verify the installed bundle before testing:
-
-```sh
-codesign --verify --deep --strict "/Applications/T3 Code (Alpha).app"
-codesign -d --entitlements :- "/Applications/T3 Code (Alpha).app"
-```
-
-## Restricting sign-ups
-
-Use Clerk's allowlist for permitted email addresses or domains, or Restricted mode for invitation-only
-sign-up. An enabled empty allowlist blocks all new sign-ups.
-
-Sign-up restrictions do not revoke an existing account's access. Ban the account in Clerk when
-its active sessions and future sign-ins must be disabled.
+- **Postgres (`DATABASE_URL`):** Setting `DATABASE_URL=postgresql://...` (for example a Neon free-tier
+  Postgres database) connects Cloudflare Hyperdrive directly to that Postgres instance without
+  provisioning PlanetScale. Leave `DATABASE_URL` unset only if using the optional PlanetScale
+  provisioning path.
+- **Idle tunnel cleanup:** Set `RELAY_TUNNEL_CLEANUP_MODE=enabled` so tunnels for offline hosts are
+  reclaimed after 5 minutes (keeping active tunnel count within Cloudflare's 1,000-tunnel free tier)
+  and transparently re-provisioned on host reconnect.
+- **Optional services (all `false` by default):** `AXIOM_ENABLED`, `MOBILE_SOURCEMAPS_ENABLED`, and
+  `APNS_ENABLED` default to `false` so deployments require no Axiom, R2, or Apple Push credentials.

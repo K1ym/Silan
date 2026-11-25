@@ -1,6 +1,29 @@
-# Product usage data
+# Privacy & product usage data
 
-Silan **never** sends telemetry, crash reports, or connection traces to T3's ingest or relay services (or Axiom).
+Silan is local-first. Your conversations, notes, source code, and provider credentials live on the machines you run Silan on, and you can use Silan locally or over direct pairing without creating an account.
+
+Silan **never** sends telemetry, crash reports, or connection traces to T3's ingest or relay services.
+
+## Optional Silan Connect & relay privacy
+
+Signing in to **Silan Connect** is optional. When you do not sign in, Silan makes zero requests to Clerk or the Silan Connect relay.
+
+### What signing in stores
+
+- **Account identity (Clerk):** When you create or sign in to a Silan account, Clerk processes your email address, display name, profile image, user ID, sign-in method (such as email verification code, OAuth provider, or passkey public key), and session tokens.
+- **Environment & tunnel metadata (Silan Connect relay):** When you publish an environment to your account, the relay database stores only the control-plane records needed to discover and reach your machine:
+  - Your account user ID, environment ID, the label you gave the machine, and the environment's public key.
+  - Managed tunnel allocation metadata: tunnel hostname (`https://prod-<hash>.silan.io`), Cloudflare tunnel ID, DNS record ID, and your server's local loopback port.
+  - SHA-256 hashes of environment relay credentials (never plaintext tokens) and short-lived DPoP proof nonces (`jti`) pruned automatically within minutes.
+  - **Optional offline webhook holding (off by default):** Only if you turn on **Hold webhooks while offline** for an environment does a Durable Object temporarily hold undelivered scheduled-task webhook requests (up to 24 hours, deleted upon delivery, unlinking, or turning holding off).
+
+### What the relay sees vs. never sees
+
+- **What the relay Worker sees:** Which environments are linked to your account, whether an environment responds to health checks, and your client's DPoP public-key thumbprint when minting a one-time bootstrap credential.
+- **What never passes through the relay Worker:** **Your chat messages, prompts, assistant responses, notes, memory entries, source code, file contents, git diffs, terminal input/output, model provider API keys, and exchanged environment session tokens.**
+  - After the one-time bootstrap credential is exchanged directly with your machine, all HTTP and WebSocket application traffic flows directly between your client and your machine's Cloudflare Tunnel endpoint—not through the relay Worker.
+  - **Optional host-side device approval:** Turn on **Require approval for new devices** in **Settings → Sharing & access** so new devices signed in to your account still wait for explicit approval on a trusted device before any session can be established.
+- **Unlinking:** Turning off **Silan Connect** on a host or deregistering the environment from your account revokes relay access and tears down its managed tunnel.
 
 ## How product usage data works in Silan
 
