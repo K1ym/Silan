@@ -4,12 +4,17 @@ import { describe, expect, it } from "vite-plus/test";
 import type { MessageResolver } from "../../i18n/messages";
 import {
   applySilanModelPreset,
+  buildSilanModelPickerList,
   createInitialSilanModelDraft,
   detectSilanModelPreset,
   formatSilanModelSummary,
+  inferSilanModelCapabilities,
   resolveSilanModelDraft,
   sanitizeModelTestError,
+  selectAllSilanModels,
+  setDefaultSilanModel,
   silanRunBudgetMinutes,
+  toggleSelectedSilanModel,
 } from "./silanModelCard.logic";
 
 const identityMessageResolver: MessageResolver = ((message: unknown) =>
@@ -18,6 +23,9 @@ const identityMessageResolver: MessageResolver = ((message: unknown) =>
 describe("Silan model preset detection and selection", () => {
   it("matches known endpoints ignoring case and trailing slashes", () => {
     expect(detectSilanModelPreset("https://api.openai.com/v1/")).toBe("openai");
+    expect(detectSilanModelPreset("https://generativelanguage.googleapis.com/v1beta/openai/")).toBe(
+      "gemini",
+    );
     expect(detectSilanModelPreset("HTTPS://API.ANTHROPIC.COM/v1")).toBe("anthropic");
     expect(detectSilanModelPreset("https://openrouter.ai/api/v1")).toBe("openrouter");
     expect(detectSilanModelPreset("http://localhost:11434/v1")).toBe("ollama");
@@ -194,5 +202,52 @@ describe("Silan model display helpers", () => {
     ).toBe("401 Invalid key •••• provided");
 
     expect(silanRunBudgetMinutes(180)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("infers vision and thinking capabilities and manages multi-model picker state", () => {
+    expect(inferSilanModelCapabilities("google/gemini-2.5-pro")).toEqual({
+      vision: true,
+      thinking: true,
+    });
+    expect(inferSilanModelCapabilities("openai/gpt-4o")).toEqual({
+      vision: true,
+      thinking: false,
+    });
+    expect(inferSilanModelCapabilities("deepseek/deepseek-r1")).toEqual({
+      vision: false,
+      thinking: true,
+    });
+
+    expect(
+      buildSilanModelPickerList({
+        fetchedModels: ["anthropic/claude-sonnet-4", "openai/gpt-5.4", "google/gemini-2.5-pro"],
+        selectedModels: ["openai/gpt-5.4", "google/gemini-2.5-pro"],
+        defaultModel: "google/gemini-2.5-pro",
+      }),
+    ).toEqual(["google/gemini-2.5-pro", "openai/gpt-5.4", "anthropic/claude-sonnet-4"]);
+
+    const toggledOff = toggleSelectedSilanModel(
+      ["google/gemini-2.5-pro", "openai/gpt-5.4"],
+      "google/gemini-2.5-pro",
+      "google/gemini-2.5-pro",
+    );
+    expect(toggledOff).toEqual({
+      selectedModels: ["openai/gpt-5.4"],
+      defaultModel: "openai/gpt-5.4",
+    });
+
+    const importedAll = selectAllSilanModels(
+      ["anthropic/claude-sonnet-4", "openai/gpt-5.4"],
+      "openai/gpt-5.4",
+    );
+    expect(importedAll).toEqual({
+      selectedModels: ["anthropic/claude-sonnet-4", "openai/gpt-5.4"],
+      defaultModel: "openai/gpt-5.4",
+    });
+
+    expect(setDefaultSilanModel(["openai/gpt-5.4"], "google/gemini-2.5-pro")).toEqual({
+      selectedModels: ["google/gemini-2.5-pro", "openai/gpt-5.4"],
+      defaultModel: "google/gemini-2.5-pro",
+    });
   });
 });

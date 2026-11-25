@@ -4,6 +4,7 @@ import { T, useGT } from "gt-react";
 import { useState } from "react";
 
 import { SilanModelCard } from "../../silan/onboarding/SilanModelCard";
+import { writeImportedSilanModels } from "../../silan/onboarding/silanImportedModels";
 import {
   createInitialSilanModelDraft,
   resolveSilanModelDraft,
@@ -67,6 +68,9 @@ function SilanModelSettingsCard({
     const result = await update({ environmentId, input: { model: next } });
     setSaving(false);
     if (result._tag === "Success") {
+      if (next === null && model?.baseUrl) {
+        writeImportedSilanModels(environmentId, model.baseUrl, []);
+      }
       setDraft((prev) => ({ ...prev, keyDraft: "", clearKey: false }));
     } else {
       setSaveError(true);

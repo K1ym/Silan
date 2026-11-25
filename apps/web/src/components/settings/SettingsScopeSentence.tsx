@@ -282,6 +282,23 @@ function ScopeMenu({
   );
 }
 
+export function SettingsEnvironmentScopePill() {
+  const scope = useOptionalSettingsScope();
+  const { environments } = useEnvironments();
+  if (scope === null) return null;
+  return (
+    <div className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <EnvironmentScopeMenu
+        value={scope.search}
+        singleEnvironment={scope.singleEnvironment}
+        groups={scope.groups}
+        environments={environments}
+        onChange={scope.selectScope}
+      />
+    </div>
+  );
+}
+
 function EnvironmentScopeMenu({
   value,
   groups,

@@ -82,7 +82,7 @@ import {
   isProviderUpdateActive,
   type ProviderSettingsUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
-import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
+import { ProviderUpdatesAction, useProviderUpdates } from "../ProviderUpdatesAction";
 import { Button } from "../ui/button";
 import {
   Empty,
@@ -102,16 +102,12 @@ import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
-import { SilanModelSettings } from "./SilanModelSettings";
-import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
-import { UsageProviderSettings } from "./UsageProviderSettings";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerClients } from "./providerDriverMeta";
 import { useSearchableSetting } from "./settingsSearch";
-import { CompactIdleThreadsRow } from "./SettingsPanels";
 import {
   backgroundActivityOverrideSettings,
   buildProviderInstanceUpdatePatch,
@@ -235,6 +231,57 @@ function providerEnvironmentDetail(
   if (environment.entry.target._tag === "SshConnectionTarget") return "SSH";
   if (isDesktopLocalConnectionTarget(environment.entry.target)) return resolve(msg("Local device"));
   return environment.displayUrl ?? resolve(msg("Remote device"));
+}
+
+function ProviderUpdatesBanner({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const { machines, updateAll } = useProviderUpdates();
+  const pendingRef = useRef(false);
+  const [isUpdatingAll, setIsUpdatingAll] = useState(false);
+
+  const matchingMachines = machines.filter((machine) => machine.environmentId === environmentId);
+  const candidates = matchingMachines.flatMap((machine) => machine.candidates);
+  if (candidates.length === 0 && !isUpdatingAll) return null;
+
+  const providerNames = candidates
+    .map((candidate) => PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver)
+    .join(", ");
+
+  const handleUpdateAll = async () => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setIsUpdatingAll(true);
+    await settlePromise(() => updateAll());
+    pendingRef.current = false;
+    setIsUpdatingAll(false);
+  };
+
+  return (
+    <div
+      data-silan-provider-updates-banner=""
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-accent/65 px-4 py-3 ring-1 ring-inset ring-primary/25"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium text-foreground">
+          {gt(
+            "{count, plural, one {{count} coding provider update available} other {{count} coding provider updates available}}",
+            { count: candidates.length },
+          )}
+        </div>
+        {providerNames ? (
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">{providerNames}</p>
+        ) : null}
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        disabled={isUpdatingAll}
+        onClick={() => void handleUpdateAll()}
+      >
+        {isUpdatingAll ? <T>Updating…</T> : <T>Update all</T>}
+      </Button>
+    </div>
+  );
 }
 
 const providerCardHeightClassName =
@@ -1025,7 +1072,7 @@ export function EnvironmentProviderSettings({
 
   return (
     <>
-      <SilanModelSettings environmentId={environmentId} model={settings.silanModel} />
+      <ProviderUpdatesBanner environmentId={environmentId} />
 
       <SettingsSection
         {...searchableSetting("providers")}
@@ -1148,25 +1195,6 @@ export function EnvironmentProviderSettings({
         </SettingsGroup>
       </SettingsSection>
 
-      <UsageProviderSettings
-        key={environmentId}
-        environmentId={environmentId}
-        environmentLabel={environmentLabel}
-        sources={settings.usageLimitSources}
-        readOnly={readOnly}
-      />
-
-      {/* The server drops text generators under a provider allow-list. */}
-      {managedPolicy?.limits?.providers?.allowedDrivers === undefined ? (
-        <TextGeneratorsSettings
-          key={`text-generators:${environmentId}`}
-          environmentId={environmentId}
-          environmentLabel={environmentLabel}
-          providers={serverProviders}
-          readOnly={readOnly}
-        />
-      ) : null}
-
       <SettingsSection title={gt("Advanced")}>
         <SettingsRow
           id={searchableSetting("provider-health-check-interval").id}
@@ -1239,7 +1267,6 @@ export function EnvironmentProviderSettings({
             </div>
           }
         />
-        <CompactIdleThreadsRow />
       </SettingsSection>
 
       {isAddInstanceDialogOpen && !readOnly ? (

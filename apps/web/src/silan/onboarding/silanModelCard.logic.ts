@@ -15,7 +15,13 @@ import { msg } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 
-export type SilanModelPresetId = "openai" | "anthropic" | "openrouter" | "ollama" | "custom";
+export type SilanModelPresetId =
+  | "openai"
+  | "gemini"
+  | "anthropic"
+  | "openrouter"
+  | "ollama"
+  | "custom";
 
 export interface SilanModelPreset {
   readonly id: SilanModelPresetId;
@@ -33,6 +39,14 @@ export const SILAN_MODEL_PRESETS: ReadonlyArray<SilanModelPreset> = [
     baseUrl: "https://api.openai.com/v1",
     suggestedModel: "gpt-5.4",
     driverKind: ProviderDriverKind.make("openai"),
+  },
+  {
+    id: "gemini",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream product name
+    label: "Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    suggestedModel: "gemini-2.5-pro",
+    driverKind: null,
   },
   {
     id: "anthropic",
@@ -110,7 +124,12 @@ export function detectSilanModelPreset(baseUrl: string): SilanModelPresetId {
 
 export function requiresSilanApiKey(baseUrl: string): boolean {
   const matched = detectSilanModelPreset(baseUrl);
-  return matched === "openai" || matched === "anthropic" || matched === "openrouter";
+  return (
+    matched === "openai" ||
+    matched === "gemini" ||
+    matched === "anthropic" ||
+    matched === "openrouter"
+  );
 }
 
 export function createInitialSilanModelDraft(saved: ServerSettings["silanModel"]): SilanModelDraft {
@@ -300,4 +319,94 @@ export function sanitizeModelTestError(rawError: string, apiKey: string): string
 
 export function silanRunBudgetMinutes(firstOutputTimeoutSeconds: number): number {
   return Math.round(silanRunWallClockBudgetMs(firstOutputTimeoutSeconds) / 60_000);
+}
+
+export interface SilanModelCapabilities {
+  readonly vision: boolean;
+  readonly thinking: boolean;
+}
+
+/** Infers coarse capability tags when OpenAI-compatible `/models` lacks capability metadata. */
+export function inferSilanModelCapabilities(modelId: string): SilanModelCapabilities {
+  const normalized = modelId.trim().toLowerCase();
+  const vision =
+    /(gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|o3|o4-mini|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku-4|gemini-1\.5|gemini-2|gemini-3|qwen2\.5-vl|qwen3-vl|llama-4|pixtral|llava|vision)/.test(
+      normalized,
+    ) && !/embedding|whisper|tts|moderation|audio-only/.test(normalized);
+  const thinking =
+    /(^|[/-])(o1|o3|o4)(-|$)|gpt-5|gemini-2\.5|gemini-3|claude-3\.7|claude-4|claude-sonnet-4|claude-opus-4|deepseek-r1|deepseek-reasoner|qwq|qwen3|thinking|reasoner/.test(
+      normalized,
+    );
+  return { vision, thinking };
+}
+
+/** Merges fetched models with already-selected and default models, putting selected ones first. */
+export function buildSilanModelPickerList(options: {
+  readonly fetchedModels: ReadonlyArray<string>;
+  readonly selectedModels: ReadonlyArray<string>;
+  readonly defaultModel: string;
+}): ReadonlyArray<string> {
+  const selectedSet = new Set(
+    options.selectedModels.map((id) => id.trim()).filter((id) => id.length > 0),
+  );
+  const defaultId = options.defaultModel.trim();
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+
+  const push = (id: string) => {
+    const trimmed = id.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    ordered.push(trimmed);
+  };
+
+  if (defaultId && selectedSet.has(defaultId)) {
+    push(defaultId);
+  }
+  for (const id of options.selectedModels) push(id);
+  for (const id of options.fetchedModels) push(id);
+  if (defaultId) push(defaultId);
+
+  return ordered;
+}
+
+export function toggleSelectedSilanModel(
+  selectedModels: ReadonlyArray<string>,
+  modelId: string,
+  currentDefault: string,
+): { readonly selectedModels: ReadonlyArray<string>; readonly defaultModel: string } {
+  const trimmed = modelId.trim();
+  if (!trimmed) return { selectedModels, defaultModel: currentDefault };
+  const exists = selectedModels.includes(trimmed);
+  if (exists) {
+    const next = selectedModels.filter((id) => id !== trimmed);
+    const nextDefault = currentDefault.trim() === trimmed ? (next[0] ?? "") : currentDefault;
+    return { selectedModels: next, defaultModel: nextDefault };
+  }
+  const next = [...selectedModels, trimmed];
+  const nextDefault = currentDefault.trim() ? currentDefault : trimmed;
+  return { selectedModels: next, defaultModel: nextDefault };
+}
+
+export function selectAllSilanModels(
+  candidateModels: ReadonlyArray<string>,
+  currentDefault: string,
+): { readonly selectedModels: ReadonlyArray<string>; readonly defaultModel: string } {
+  const next = Array.from(
+    new Set(candidateModels.map((id) => id.trim()).filter((id) => id.length > 0)),
+  );
+  const trimmedDefault = currentDefault.trim();
+  const nextDefault =
+    trimmedDefault && next.includes(trimmedDefault) ? trimmedDefault : (next[0] ?? "");
+  return { selectedModels: next, defaultModel: nextDefault };
+}
+
+export function setDefaultSilanModel(
+  selectedModels: ReadonlyArray<string>,
+  modelId: string,
+): { readonly selectedModels: ReadonlyArray<string>; readonly defaultModel: string } {
+  const trimmed = modelId.trim();
+  if (!trimmed) return { selectedModels, defaultModel: "" };
+  const next = selectedModels.includes(trimmed) ? selectedModels : [trimmed, ...selectedModels];
+  return { selectedModels: next, defaultModel: trimmed };
 }

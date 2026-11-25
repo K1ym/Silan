@@ -1,13 +1,11 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { RotateCcwIcon } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { useSettingsRestore } from "../components/settings/SettingsPanels";
 
-import { AppRouteModal, AppRouteModalClose } from "../components/AppRouteModal";
-import { SettingsBreadcrumb } from "../components/settings/SettingsBreadcrumb";
 import { SettingsSidebarNav } from "../components/settings/SettingsSidebarNav";
 import {
   SettingsScopeProvider,
@@ -27,6 +25,8 @@ import {
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
 } from "../components/settings/settingsSearch";
+import { useCloseAppModal } from "../components/sidebar/mainAppLocation";
+import { useSidebar } from "../components/ui/sidebar";
 
 function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void }) {
   const { changedSettingLabels, restoreDefaults } = useSettingsRestore(onRestored);
@@ -122,6 +122,7 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
 }
 
 const SINGLE_ENVIRONMENT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
+  "/settings/silan-model",
   "/settings/providers",
   "/settings/delegation",
   "/settings/mcp",
@@ -133,6 +134,8 @@ function SettingsContentLayout() {
   const gt = useGT();
   const contentArea = workspaceAreaProps("settings", 1, gt("Settings content"));
   const location = useLocation();
+  const closeAppModal = useCloseAppModal();
+  const { state: sidebarState, isMobile } = useSidebar();
   const { search, environment } = useSettingsScope();
   const contentScopeKey =
     location.pathname === "/settings/diagnostics" ||
@@ -140,31 +143,60 @@ function SettingsContentLayout() {
       ? environment?.environmentId
       : JSON.stringify(search);
   const [restoreSignal, setRestoreSignal] = useState(0);
+  const showSidebarNav = isMobile || sidebarState !== "collapsed";
+
+  // Escape closes full-page settings when no nested dialog, popup, or editable field claims it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window Escape shortcut for returning to chat
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.key !== "Escape") {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          target.closest(
+            '[role="dialog"], [aria-modal="true"], [data-slot$="popup"], [data-keybinding-capture]',
+          ) !== null)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      void closeAppModal();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closeAppModal]);
 
   return (
-    <AppRouteModal label={gt("Settings")}>
-      <div className="relative flex min-h-0 flex-1">
-        <SettingsSidebarNav pathname={location.pathname} />
-        <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <header className="flex h-12 shrink-0 items-center gap-3 ps-5 pe-2">
-            <SettingsBreadcrumb pathname={location.pathname} />
-            <div className="ms-auto flex shrink-0 items-center gap-1">
-              {location.pathname === "/settings/general" ? (
-                <RestoreDeviceDefaultsButton
-                  onRestored={() => setRestoreSignal((value) => value + 1)}
-                />
-              ) : null}
-              <AppRouteModalClose />
-            </div>
+    <div
+      data-silan-settings-shell=""
+      data-app-modal=""
+      className="fixed inset-y-0 right-0 left-0 z-30 flex min-h-0 min-w-0 bg-silan-rail text-foreground md:left-15 md:gap-2 md:py-2.5 md:pe-2.5 2xl:gap-2.5 2xl:py-3 2xl:pe-3"
+    >
+      {showSidebarNav ? <SettingsSidebarNav pathname={location.pathname} /> : null}
+      <main
+        {...contentArea}
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:rounded-2xl md:shadow-(--silan-settings-paper-lift) md:ring-1 md:ring-inset md:ring-(--silan-settings-paper-border)"
+      >
+        {location.pathname === "/settings/general" ? (
+          <header className="flex h-11 shrink-0 items-center justify-end px-4 pt-2">
+            <RestoreDeviceDefaultsButton
+              onRestored={() => setRestoreSignal((value) => value + 1)}
+            />
           </header>
-          <div key={`${contentScopeKey}:${restoreSignal}`} className="min-h-0 flex flex-1 flex-col">
-            <SettingsScopeBoundary pathname={location.pathname}>
-              <Outlet />
-            </SettingsScopeBoundary>
-          </div>
+        ) : null}
+        <div key={`${contentScopeKey}:${restoreSignal}`} className="flex min-h-0 flex-1 flex-col">
+          <SettingsScopeBoundary pathname={location.pathname}>
+            <Outlet />
+          </SettingsScopeBoundary>
         </div>
-      </div>
-    </AppRouteModal>
+      </main>
+    </div>
   );
 }
 
@@ -201,7 +233,7 @@ export const Route = createFileRoute("/_chat/settings")({
   search: { middlewares: [retainSettingsScope] },
   beforeLoad: async ({ location }) => {
     if (location.pathname === "/settings") {
-      throw redirect({ to: "/settings/providers", replace: true });
+      throw redirect({ to: "/settings/silan-model", replace: true });
     }
     const moved = movedSettingsPath(location.pathname, location.hash);
     if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });

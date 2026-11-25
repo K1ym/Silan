@@ -18,6 +18,7 @@ import { commandLabel } from "./KeybindingsSettings.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
 
 export type SettingsPath =
+  | "/settings/silan-model"
   | "/settings/projects"
   | "/settings/general"
   | "/settings/diagnostics"
@@ -99,28 +100,29 @@ export interface SettingsSearchAvailability {
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
+  "/settings/silan-model": msg("Her model"),
   "/settings/diagnostics": msg("Diagnostics"),
-  "/settings/projects": msg("Projects & scripts"),
+  "/settings/projects": msg("Spaces, Git & branches"),
   "/settings/general": msg("General & notifications"),
-  "/settings/appearance": msg("Appearance & fonts"),
-  "/settings/chat": msg("Chat & background work"),
+  "/settings/appearance": msg("Appearance & display"),
+  "/settings/chat": msg("Chat, voice & notifications"),
   "/settings/diffs": msg("Diffs, Git & branches"),
   "/settings/keybindings": msg("Shortcuts"),
   "/settings/snap-shot": msg("SnapShots"),
-  "/settings/providers": msg("Model & providers"),
-  "/settings/delegation": msg("Delegation & access"),
+  "/settings/providers": msg("Coding providers"),
+  "/settings/delegation": msg("Delegation & external tools"),
   "/settings/mcp": msg("External tools (MCP)"),
   "/settings/usage": msg("Usage"),
   "/settings/threads": msg("Threads"),
-  "/settings/browser": msg("Browser & devices"),
+  "/settings/browser": msg("Browser & test devices"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
-  "/settings/connections": msg("Linked machines"),
+  "/settings/connections": msg("Machines, remote & secrets"),
   "/settings/access": msg("Sharing & access"),
   "/settings/secrets": msg("Secrets", { $context: "silan settings navigation" }),
-  "/settings/maintenance": msg("Maintenance & archive"),
+  "/settings/maintenance": msg("System, archive & labs"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About Silan"),
   "/settings/voice": msg("Voice"),
@@ -136,7 +138,7 @@ export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/access": msg("Sharing & access", { $context: "settings navigation item" }),
 };
 
-/** Sidebar order. A group with `pinned: true` sticks to the bottom of the left rail. */
+/** Sidebar order (Settings v3: 4 groups, 11 items; About Silan sits in the bottom version footer). */
 export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   readonly heading: string;
   readonly headingHidden?: true;
@@ -144,36 +146,25 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   readonly paths: ReadonlyArray<SettingsPath>;
 }> = [
   {
-    heading: msg("Silan & intelligence"),
-    paths: ["/settings/providers", "/settings/delegation", "/settings/mcp", "/settings/usage"],
-  },
-  {
-    heading: msg("Interface & preferences"),
+    heading: msg("Her & companions"),
     paths: [
-      "/settings/general",
-      "/settings/appearance",
-      "/settings/chat",
-      "/settings/keybindings",
-      "/settings/voice",
+      "/settings/silan-model",
+      "/settings/providers",
+      "/settings/delegation",
+      "/settings/usage",
     ],
   },
   {
-    heading: msg("Code & projects"),
-    paths: ["/settings/projects", "/settings/diffs", "/settings/browser"],
+    heading: msg("Interface & interaction"),
+    paths: ["/settings/appearance", "/settings/chat", "/settings/keybindings"],
   },
   {
-    heading: msg("Machines & security"),
-    paths: [
-      "/settings/connections",
-      "/settings/access",
-      ...(isSecretsFeatureEnabled ? (["/settings/secrets"] as const) : []),
-    ],
+    heading: msg("Workspace & dev"),
+    paths: ["/settings/projects", "/settings/browser"],
   },
   {
-    heading: msg("More"),
-    headingHidden: true,
-    pinned: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about"],
+    heading: msg("Machines & system"),
+    paths: ["/settings/connections", "/settings/maintenance"],
   },
 ];
 
@@ -691,7 +682,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "compact-idle-threads",
     title: msg("Compact idle threads"),
-    to: "/settings/providers",
+    to: "/settings/maintenance",
     scope: "environment-defaults",
     searchTerms: [msg("claude context compaction idle cache tokens usage summary resume")],
   },
@@ -1041,7 +1032,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "usage-providers",
     title: msg("Usage providers"),
-    to: "/settings/providers",
+    to: "/settings/usage",
     searchTerms: [
       msg(
         "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
@@ -1052,7 +1043,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "text-generators",
     title: msg("Text generators"),
-    to: "/settings/providers",
+    to: "/settings/silan-model",
     searchTerms: [
       msg(
         "model api api key openai openrouter anthropic ollama lm studio custom endpoint base url thread titles commit messages",
@@ -1063,10 +1054,10 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "silan-model",
-    title: msg("Silan model"),
-    to: "/settings/providers",
+    title: msg("Her model"),
+    to: "/settings/silan-model",
     searchTerms: [
-      "silan protocol openai responses chat completions model api key context window reasoning wait for first words timeout",
+      "silan protocol openai gemini openrouter anthropic ollama responses chat completions model api key context window reasoning wait for first words timeout fetch import",
     ],
     providerSettingsOnly: true,
     silanModelSettingsOnly: true,
@@ -1527,6 +1518,7 @@ export type SettingsSearchItemId = (typeof SETTINGS_SEARCH_ITEMS)[number]["id"];
 const SEARCH_ITEMS_BY_ID = new Map(SETTINGS_SEARCH_ITEMS.map((item) => [item.id, item] as const));
 
 const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScope | null>> = {
+  "/settings/silan-model": "environment",
   "/settings/diagnostics": "environment",
   "/settings/projects": "project",
   "/settings/general": null,

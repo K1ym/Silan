@@ -23,6 +23,7 @@ import {
   InfoIcon,
   KeyboardIcon,
   KeyRoundIcon,
+  MessageCircleIcon,
   MessageSquareTextIcon,
   MessagesSquareIcon,
   MicIcon,
@@ -43,12 +44,18 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 
+import { APP_VERSION } from "../../branding";
+import { isElectron } from "../../env";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import { useImportedSilanModels } from "../../silan/onboarding/silanImportedModels";
 import { GlideMenu } from "../../silan/settings/GlideMenu";
 import "../../silan/settings/silanSettings.css";
+import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { silan } from "../../state/silan";
+import { useProviderUpdates } from "../ProviderUpdatesAction";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
@@ -101,6 +108,7 @@ const T3ConnectSidebarAvatar = lazy(() =>
 const SETTINGS_SECTION_ICONS: Readonly<
   Record<SettingsPath, ComponentType<{ className?: string }>>
 > = {
+  "/settings/silan-model": MessageCircleIcon,
   "/settings/general": Settings2Icon,
   "/settings/diagnostics": WrenchIcon,
   "/settings/voice": MicIcon,
@@ -129,16 +137,23 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/archived": ArchiveIcon,
 };
 
-// Detail or consolidated sub-routes highlight the Unified Settings v2 item that owns them.
+// Detail or consolidated sub-routes highlight the Unified Settings v3 item that owns them.
 const SETTINGS_DETAIL_PAGE_PARENTS: Readonly<Record<string, SettingsPath>> = {
+  "/settings/mcp": "/settings/delegation",
+  "/settings/general": "/settings/chat",
+  "/settings/voice": "/settings/chat",
   "/settings/threads": "/settings/chat",
   "/settings/scheduled-tasks": "/settings/chat",
   "/settings/snap-shot": "/settings/keybindings",
-  "/settings/source-control": "/settings/diffs",
-  "/settings/worktrees": "/settings/diffs",
+  "/settings/diffs": "/settings/projects",
+  "/settings/source-control": "/settings/projects",
+  "/settings/worktrees": "/settings/projects",
   "/settings/devices": "/settings/browser",
+  "/settings/access": "/settings/connections",
+  "/settings/secrets": "/settings/connections",
   "/settings/archived": "/settings/maintenance",
   "/settings/diagnostics": "/settings/maintenance",
+  "/settings/labs": "/settings/maintenance",
   "/settings/open-source-licenses": "/settings/about",
 };
 
@@ -152,18 +167,79 @@ function SettingsSectionIcon({ to }: { to: SettingsPath }) {
   return <Icon className="size-4 h-5 shrink-0 text-(--sidebar-icon-color)" />;
 }
 
-function McpCountBadge({ hidden }: { readonly hidden: boolean }) {
+function SilanModelCountBadge({ compactCollapsed }: { readonly compactCollapsed: boolean }) {
   const scope = useOptionalSettingsScope();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentId = scope?.environment?.environmentId ?? primaryEnvironmentId;
-  if (hidden || !environmentId) return null;
-  return <EnvironmentMcpCountBadge environmentId={environmentId} />;
+  if (!environmentId) return null;
+  return (
+    <EnvironmentSilanModelCountBadge
+      environmentId={environmentId}
+      compactCollapsed={compactCollapsed}
+    />
+  );
+}
+
+function EnvironmentSilanModelCountBadge({
+  environmentId,
+  compactCollapsed,
+}: {
+  readonly environmentId: NonNullable<ReturnType<typeof usePrimaryEnvironmentId>>;
+  readonly compactCollapsed: boolean;
+}) {
+  const settings = useEnvironmentSettings(environmentId);
+  const imported = useImportedSilanModels(environmentId, settings.silanModel?.baseUrl);
+  const count = imported.length > 0 ? imported.length : settings.silanModel?.model ? 1 : 0;
+  if (count <= 0) return null;
+  return (
+    <span
+      data-silan-settings-mono=""
+      aria-hidden="true"
+      className={cn(
+        "pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums",
+        compactCollapsed && "max-md:hidden",
+      )}
+    >
+      {count}
+    </span>
+  );
+}
+
+function ProviderUpdatesCountBadge({ compactCollapsed }: { readonly compactCollapsed: boolean }) {
+  const gt = useGT();
+  const { machines } = useProviderUpdates();
+  const count = machines.reduce((sum, machine) => sum + machine.candidates.length, 0);
+  if (count <= 0) return null;
+  return (
+    <span
+      data-silan-provider-updates-badge=""
+      aria-hidden="true"
+      className={cn(
+        "pointer-events-none absolute end-2 top-1/2 -translate-y-1/2 rounded-full bg-(--silan-settings-upd-bg) px-1.75 py-0.5 text-2xs leading-tight font-medium text-(--silan-settings-upd-fg) tabular-nums",
+        compactCollapsed && "max-md:hidden",
+      )}
+    >
+      {gt("{count} updates", { count })}
+    </span>
+  );
+}
+
+function McpCountBadge({ compactCollapsed }: { readonly compactCollapsed: boolean }) {
+  const scope = useOptionalSettingsScope();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentId = scope?.environment?.environmentId ?? primaryEnvironmentId;
+  if (!environmentId) return null;
+  return (
+    <EnvironmentMcpCountBadge environmentId={environmentId} compactCollapsed={compactCollapsed} />
+  );
 }
 
 function EnvironmentMcpCountBadge({
   environmentId,
+  compactCollapsed,
 }: {
   readonly environmentId: NonNullable<ReturnType<typeof usePrimaryEnvironmentId>>;
+  readonly compactCollapsed: boolean;
 }) {
   const catalog = useAtomValue(silan.mcpSettingsAtom(environmentId));
   if (!AsyncResult.isSuccess(catalog) || catalog.value.servers.length === 0) return null;
@@ -171,10 +247,67 @@ function EnvironmentMcpCountBadge({
     <span
       data-silan-settings-mono=""
       aria-hidden="true"
-      className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums"
+      className={cn(
+        "pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums",
+        compactCollapsed && "max-md:hidden",
+      )}
     >
-      {catalog.value.servers.length}
+      {`MCP ${catalog.value.servers.length}`}
     </span>
+  );
+}
+
+function AboutFooterVersionRow({
+  active,
+  compactCollapsed,
+  onClick,
+}: {
+  readonly active: boolean;
+  readonly compactCollapsed: boolean;
+  readonly onClick: () => void;
+}) {
+  const updateState = useDesktopUpdateState();
+  const statusLabel = (() => {
+    if (!isElectron || !updateState) return null;
+    if (updateState.status === "available" || updateState.status === "downloaded") {
+      return <T>Update ready</T>;
+    }
+    if (updateState.status === "up-to-date") {
+      return <T>Up to date</T>;
+    }
+    return null;
+  })();
+
+  return (
+    <div
+      className={cn(
+        "mt-auto shrink-0 border-t border-sidebar-border/80 px-3 pt-2.5 pb-3 2xl:px-3.5 2xl:pb-3.5",
+        compactCollapsed && "max-md:hidden",
+      )}
+    >
+      <button
+        type="button"
+        data-settings-about-footer=""
+        aria-current={active ? "page" : undefined}
+        onClick={onClick}
+        className={cn(
+          "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+          active
+            ? "bg-background font-medium text-foreground ring-1 ring-inset ring-border"
+            : "text-sidebar-muted-foreground hover:bg-silan-row hover:text-sidebar-foreground",
+        )}
+      >
+        <span className="truncate">
+          <T>About Silan</T> ·{" "}
+          <span data-silan-settings-mono="" className="tabular-nums">
+            v{APP_VERSION}
+          </span>
+        </span>
+        {statusLabel ? (
+          <span className="shrink-0 font-medium text-primary">{statusLabel}</span>
+        ) : null}
+      </button>
+    </div>
   );
 }
 
@@ -307,11 +440,17 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
 
   const projectCount = scopeContext?.groups.length ?? 0;
   const machineCount = environments.length > 1 ? environments.length : 0;
+  const compactCollapsed = !compactSearchOpen;
 
   const renderBadge = (to: SettingsPath) => {
-    const compactCollapsed = !compactSearchOpen;
-    if (to === "/settings/mcp") {
-      return <McpCountBadge hidden={false} />;
+    if (to === "/settings/silan-model") {
+      return <SilanModelCountBadge compactCollapsed={compactCollapsed} />;
+    }
+    if (to === "/settings/providers") {
+      return <ProviderUpdatesCountBadge compactCollapsed={compactCollapsed} />;
+    }
+    if (to === "/settings/delegation") {
+      return <McpCountBadge compactCollapsed={compactCollapsed} />;
     }
     const count =
       to === "/settings/projects"
@@ -339,15 +478,13 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       key={group.heading}
       className={cn(
         "flex flex-col gap-0.5",
-        group.pinned
-          ? "mt-auto border-t border-sidebar-border pt-2"
-          : "max-md:border-t max-md:border-sidebar-border max-md:pt-3 max-md:first:border-t-0 max-md:first:pt-0",
+        "max-md:border-t max-md:border-sidebar-border max-md:pt-3 max-md:first:border-t-0 max-md:first:pt-0",
       )}
     >
       <h3
         id={`settings-nav-group-${index}`}
         className={cn(
-          "px-2.5 pt-2 pb-1 text-xs text-sidebar-muted-foreground/80",
+          "px-2.5 pt-1 pb-0.5 text-2xs text-sidebar-muted-foreground/85",
           group.headingHidden ? "sr-only" : !compactSearchOpen && "max-md:sr-only",
         )}
       >
@@ -369,13 +506,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                   onClick={() => handleSectionClick(to)}
                 >
                   <Icon className={cn(!compactSearchOpen ? "md:hidden" : "hidden")} />
-                  <span
-                    className={cn(
-                      "truncate",
-                      isActive && "md:ps-1.5",
-                      !compactSearchOpen && "max-md:sr-only",
-                    )}
-                  >
+                  <span className={cn("truncate", !compactSearchOpen && "max-md:sr-only")}>
                     {m(SETTINGS_NAV_LABELS[to])}
                   </span>
                 </SidebarMenuButton>
@@ -394,20 +525,20 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       data-silan-settings-nav=""
       role="navigation"
       className={cn(
-        "flex min-h-0 w-62 shrink-0 flex-col overflow-hidden bg-silan-mist text-sidebar-foreground max-md:w-14",
+        "flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden bg-(--silan-settings-side) text-sidebar-foreground max-md:w-14 md:w-[284px] md:rounded-2xl md:ring-1 md:ring-inset md:ring-(--silan-settings-side-border) 2xl:w-[312px]",
         compactSearchOpen &&
           "max-md:absolute max-md:inset-y-0 max-md:start-0 max-md:z-10 max-md:w-full",
       )}
     >
-      <SidebarContent className="overflow-x-hidden">
-        <SidebarGroup className="flex min-h-full flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col gap-2 pt-1">
+      <SidebarContent>
+        <SidebarGroup>
+          <div className="flex min-h-full flex-1 flex-col gap-2.5 2xl:gap-3">
             {/* Back to chat */}
             <button
               type="button"
               onClick={() => void closeAppModal()}
               className={cn(
-                "inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                "inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-silan-row hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring",
                 !compactSearchOpen && "max-md:hidden",
               )}
             >
@@ -420,7 +551,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
             {/* Search settings */}
             <div
               className={cn(
-                "flex h-8 items-center gap-2 rounded-lg bg-background px-2.5 py-1.5 text-sm text-sidebar-muted-foreground ring-1 ring-inset ring-sidebar-border focus-within:ring-ring",
+                "flex h-8.5 items-center gap-2 rounded-lg bg-background px-2.5 text-xs text-sidebar-muted-foreground ring-1 ring-inset ring-border focus-within:ring-ring",
                 !compactSearchOpen && "max-md:hidden",
               )}
             >
@@ -536,7 +667,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                 )}
                 <div
                   onKeyDown={handleSettingsSectionKeyDown}
-                  className="flex min-h-0 flex-1 flex-col gap-2"
+                  className="flex flex-col gap-2.5 2xl:gap-3"
                 >
                   {SETTINGS_NAV_GROUPS.map((group, index) => renderNavGroup(group, index))}
                 </div>
@@ -545,6 +676,13 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </div>
         </SidebarGroup>
       </SidebarContent>
+      {isSearching ? null : (
+        <AboutFooterVersionRow
+          active={activePath === "/settings/about"}
+          compactCollapsed={compactCollapsed}
+          onClick={() => handleSectionClick("/settings/about")}
+        />
+      )}
       <SidebarFooter className="shrink-0 empty:hidden max-md:hidden">
         <Suspense fallback={null}>
           <T3ConnectSidebarSignIn />

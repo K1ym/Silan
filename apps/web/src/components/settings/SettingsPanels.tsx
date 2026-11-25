@@ -830,6 +830,136 @@ function AutoSettleDaysInput({
   );
 }
 
+export function NotificationsSettingsSection() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+
+  return (
+    <SettingsSection id="notifications" title={gt("Notifications")}>
+      <NotificationSettings />
+      <SettingsRow
+        {...setting("in-app-notifications")}
+        description={
+          <T>
+            Show a toast when another thread finishes, fails, or needs input or approval while this
+            app has focus.
+          </T>
+        }
+        control={
+          <Switch
+            checked={settings.inAppNotificationsEnabled}
+            onCheckedChange={(checked) => updateSettings({ inAppNotificationsEnabled: checked })}
+            aria-label={gt("In-app notifications")}
+          />
+        }
+      />
+    </SettingsSection>
+  );
+}
+
+export function DisplaySettingsSection() {
+  const gt = useGT();
+  const m = useMessages();
+  const setting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const languageValue = SUPPORTED_LOCALES.includes(settings.language)
+    ? settings.language
+    : SYSTEM_LANGUAGE;
+
+  return (
+    <SettingsSection id="display" title={gt("Display")}>
+      <SettingsRow
+        {...setting("language")}
+        description={<T>System default follows your browser or OS language.</T>}
+        resetAction={
+          settings.language !== DEFAULT_UNIFIED_SETTINGS.language ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset language to default")}
+              onClick={() =>
+                updateSettings({
+                  language: DEFAULT_UNIFIED_SETTINGS.language,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Select
+            value={languageValue}
+            onValueChange={(value) => {
+              if (value) {
+                updateSettings({ language: value });
+              }
+            }}
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Language")}>
+              <SelectValue>
+                {languageValue === SYSTEM_LANGUAGE
+                  ? m(TIMESTAMP_FORMAT_LABELS.locale)
+                  : nativeLanguageName(languageValue)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value={SYSTEM_LANGUAGE}>
+                {m(TIMESTAMP_FORMAT_LABELS.locale)}
+              </SelectItem>
+              {SUPPORTED_LOCALES.map((locale) => (
+                <SelectItem hideIndicator key={locale} value={locale}>
+                  {nativeLanguageName(locale)}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        {...setting("time-format")}
+        description={<T>System default follows your browser or OS clock preference.</T>}
+        resetAction={
+          settings.timestampFormat !== DEFAULT_UNIFIED_SETTINGS.timestampFormat ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset time format to default")}
+              onClick={() =>
+                updateSettings({
+                  timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Select
+            value={settings.timestampFormat}
+            onValueChange={(value) => {
+              if (value === "locale" || value === "12-hour" || value === "24-hour") {
+                updateSettings({ timestampFormat: value });
+              }
+            }}
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Timestamp format")}>
+              <SelectValue>{m(TIMESTAMP_FORMAT_LABELS[settings.timestampFormat])}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value="locale">
+                {m(TIMESTAMP_FORMAT_LABELS.locale)}
+              </SelectItem>
+              <SelectItem hideIndicator value="12-hour">
+                {m(TIMESTAMP_FORMAT_LABELS["12-hour"])}
+              </SelectItem>
+              <SelectItem hideIndicator value="24-hour">
+                {m(TIMESTAMP_FORMAT_LABELS["24-hour"])}
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+    </SettingsSection>
+  );
+}
+
 export function GeneralSettingsPanel() {
   const gt = useGT();
   const m = useMessages();
@@ -839,31 +969,10 @@ export function GeneralSettingsPanel() {
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
-  const languageValue = SUPPORTED_LOCALES.includes(settings.language)
-    ? settings.language
-    : SYSTEM_LANGUAGE;
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="notifications" title={gt("Notifications")}>
-        <NotificationSettings />
-        <SettingsRow
-          {...setting("in-app-notifications")}
-          description={
-            <T>
-              Show a toast when another thread finishes, fails, or needs input or approval while
-              this app has focus.
-            </T>
-          }
-          control={
-            <Switch
-              checked={settings.inAppNotificationsEnabled}
-              onCheckedChange={(checked) => updateSettings({ inAppNotificationsEnabled: checked })}
-              aria-label={gt("In-app notifications")}
-            />
-          }
-        />
-      </SettingsSection>
+      <NotificationsSettingsSection />
 
       <SettingsSection id="sidebar" title={gt("Sidebar")}>
         <SettingsRow
@@ -1122,97 +1231,7 @@ export function GeneralSettingsPanel() {
         ) : null}
       </SettingsSection>
 
-      <SettingsSection id="display" title={gt("Display")}>
-        <SettingsRow
-          {...setting("language")}
-          description={<T>System default follows your browser or OS language.</T>}
-          resetAction={
-            settings.language !== DEFAULT_UNIFIED_SETTINGS.language ? (
-              <SettingResetButton
-                ariaLabel={gt("Reset language to default")}
-                onClick={() =>
-                  updateSettings({
-                    language: DEFAULT_UNIFIED_SETTINGS.language,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={languageValue}
-              onValueChange={(value) => {
-                if (value) {
-                  updateSettings({ language: value });
-                }
-              }}
-            >
-              <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Language")}>
-                <SelectValue>
-                  {languageValue === SYSTEM_LANGUAGE
-                    ? m(TIMESTAMP_FORMAT_LABELS.locale)
-                    : nativeLanguageName(languageValue)}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem hideIndicator value={SYSTEM_LANGUAGE}>
-                  {m(TIMESTAMP_FORMAT_LABELS.locale)}
-                </SelectItem>
-                {SUPPORTED_LOCALES.map((locale) => (
-                  <SelectItem hideIndicator key={locale} value={locale}>
-                    {nativeLanguageName(locale)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          {...setting("time-format")}
-          description={<T>System default follows your browser or OS clock preference.</T>}
-          resetAction={
-            settings.timestampFormat !== DEFAULT_UNIFIED_SETTINGS.timestampFormat ? (
-              <SettingResetButton
-                ariaLabel={gt("Reset time format to default")}
-                onClick={() =>
-                  updateSettings({
-                    timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={settings.timestampFormat}
-              onValueChange={(value) => {
-                if (value === "locale" || value === "12-hour" || value === "24-hour") {
-                  updateSettings({ timestampFormat: value });
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="w-full sm:w-40"
-                aria-label={gt("Timestamp format")}
-              >
-                <SelectValue>{m(TIMESTAMP_FORMAT_LABELS[settings.timestampFormat])}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem hideIndicator value="locale">
-                  {m(TIMESTAMP_FORMAT_LABELS.locale)}
-                </SelectItem>
-                <SelectItem hideIndicator value="12-hour">
-                  {m(TIMESTAMP_FORMAT_LABELS["12-hour"])}
-                </SelectItem>
-                <SelectItem hideIndicator value="24-hour">
-                  {m(TIMESTAMP_FORMAT_LABELS["24-hour"])}
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
-      </SettingsSection>
+      <DisplaySettingsSection />
     </SettingsPageContainer>
   );
 }
@@ -1782,7 +1801,7 @@ export function DiffsSettingsPanel() {
 }
 
 /** The Providers panel can render without a settings scope, as its tests do; this row needs one. */
-export function CompactIdleThreadsRow() {
+function CompactIdleThreadsRow() {
   return useOptionalSettingsScope() === null ? null : <ScopedCompactIdleThreadsRow />;
 }
 
@@ -2393,6 +2412,7 @@ export function MaintenanceSettingsPanel() {
 
       <SettingsSection id="background" title={gt("Background activity")}>
         <BackgroundActivitySettingsRow />
+        <CompactIdleThreadsRow />
         <SettingsRow
           serverScoped
           settingKeys={["keepAwakeWhileAgentsWork"]}
