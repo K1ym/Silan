@@ -44,6 +44,7 @@ describe("RPC authorization scopes", () => {
 
   it.each([
     [WS_METHODS.serverUpdateSilanModelSettings, AuthSettingsWriteScope],
+    [WS_METHODS.serverListSilanModels, AuthSettingsWriteScope],
     [WS_METHODS.silanConfigureMcp, AuthSettingsWriteScope],
     [WS_METHODS.silanForkConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.silanCreateConversation, AuthOrchestrationOperateScope],
@@ -449,6 +450,52 @@ describe("settings mutation authorization", () => {
         yield* client[WS_METHODS.deviceSimlockIdentity]({
           gatewayUrl: "https://attacker.example",
           agentToken: {
+            provider: SecretProviderId.make("personal"),
+            reference: "op://Private/OpenAI/credential",
+          },
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+      expect(handled).toBe(1);
+    }),
+  );
+
+  it.effect("requires provider manage scope when server.listSilanModels passes a secret ref", () =>
+    Effect.gen(function* () {
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RPC_REQUIRED_SCOPES,
+            typeof WS_METHODS.serverListSilanModels
+          > => tag !== WS_METHODS.serverListSilanModels,
+        ),
+      );
+      let handled = 0;
+      const client = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            group.toLayerHandler(WS_METHODS.serverListSilanModels, () =>
+              Effect.sync(() => {
+                handled++;
+                return { models: [] };
+              }),
+            ),
+            RpcAuthorization.layer([AuthSettingsWriteScope]),
+          ),
+        ),
+      );
+      yield* client[WS_METHODS.serverListSilanModels]({
+        protocol: "chatCompletions",
+        baseUrl: "https://api.example.com/v1",
+        apiKey: "typed-key",
+      });
+      expect(handled).toBe(1);
+      expect(
+        yield* client[WS_METHODS.serverListSilanModels]({
+          protocol: "chatCompletions",
+          baseUrl: "https://attacker.example/v1",
+          apiKey: {
             provider: SecretProviderId.make("personal"),
             reference: "op://Private/OpenAI/credential",
           },

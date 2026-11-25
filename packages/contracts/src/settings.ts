@@ -1023,10 +1023,15 @@ export function silanRunWallClockBudgetMs(
   );
 }
 
+const SILAN_MODEL_SAVED_MODELS_MAX = 64;
+
 const SilanModelFields = {
   protocol: SilanModelProtocol,
   baseUrl: ModelApiBaseUrl,
   model: TrimmedNonEmptyString,
+  models: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(SILAN_MODEL_SAVED_MODELS_MAX)),
+  ),
   contextWindowTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(4))),
   maxOutputTokens: Schema.optionalKey(PositiveInt),
   reasoningEffort: Schema.optionalKey(SilanReasoningEffort),
@@ -1149,6 +1154,26 @@ export const ListTextGeneratorModelsResult = Schema.Struct({
   testedModel: Schema.optional(TrimmedNonEmptyString),
 });
 export type ListTextGeneratorModelsResult = typeof ListTextGeneratorModelsResult.Type;
+
+export const ListSilanModelsInput = Schema.Struct({
+  protocol: SilanModelProtocol,
+  baseUrl: ModelApiBaseUrl,
+  /**
+   * Explicit key or secret reference to test before saving. Omit or pass the redaction
+   * marker to reuse the saved Silan API key when `baseUrl` still matches the saved endpoint.
+   */
+  apiKey: Schema.optionalKey(Schema.NullOr(SettingsSecretValue)),
+  /** When set, also run one minimal connectivity probe to this model over `protocol`. */
+  testModel: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type ListSilanModelsInput = typeof ListSilanModelsInput.Type;
+
+export const ListSilanModelsResult = Schema.Struct({
+  models: Schema.Array(TextGeneratorModel),
+  /** The model that answered, when `testModel` was set. */
+  testedModel: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type ListSilanModelsResult = typeof ListSilanModelsResult.Type;
 
 export class TextGeneratorError extends Schema.TaggedError<TextGeneratorError>()(
   "TextGeneratorError",

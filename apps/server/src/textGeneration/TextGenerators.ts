@@ -1,13 +1,16 @@
 import {
+  type ListSilanModelsInput,
+  type ListSilanModelsResult,
   type ListTextGeneratorModelsInput,
   type ListTextGeneratorModelsResult,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   TextGenerationError,
   type TextGeneratorConfig,
   TextGeneratorError,
   type TextGeneratorModel,
   textGeneratorForSelection,
 } from "@t3tools/contracts";
+import type { SilanModelError } from "@t3tools/contracts/silan/protocol";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
@@ -15,12 +18,15 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { SECRET_REDACTED } from "../settingsSecrets.ts";
+import * as OpenAICompatibleDriver from "../silan/model/OpenAICompatibleDriver.ts";
+import * as OpenAIResponsesDriver from "../silan/model/OpenAIResponsesDriver.ts";
 import {
   TEXT_GENERATOR_DRIVERS,
   type TextGeneratorConnection,
@@ -38,6 +44,9 @@ export class TextGenerators extends Context.Service<
     readonly listModels: (
       input: ListTextGeneratorModelsInput,
     ) => Effect.Effect<ListTextGeneratorModelsResult, TextGeneratorError>;
+    readonly listSilanModels: (
+      input: ListSilanModelsInput,
+    ) => Effect.Effect<ListSilanModelsResult, TextGeneratorError>;
   }
 >()("t3/textGeneration/TextGenerators") {}
 
@@ -46,15 +55,38 @@ interface CachedModels {
   readonly models: ReadonlyArray<TextGeneratorModel>;
 }
 
-/** The generator's name for messages: its label, else the host it reaches. */
-const generatorLabel = (config: TextGeneratorConfig) => {
-  if (config.label) return config.label;
+const SILAN_PROBE_INSTANCE_ID = ProviderInstanceId.make("silan-model");
+const SILAN_PROBE_TIMEOUT_MS = 25_000;
+
+const normalizeBaseUrl = (baseUrl: string) => baseUrl.trim().replace(/\/+$/, "");
+
+const hostLabel = (baseUrl: string) => {
   try {
-    return new URL(config.baseUrl).host;
+    return new URL(baseUrl).host;
   } catch {
     return "The model API";
   }
 };
+
+const describeSilanProbeError = (label: string, model: string, error: SilanModelError): string => {
+  const detail = error.providerMessage?.trim().slice(0, 300);
+  const suffix = detail ? `: ${detail}` : ".";
+  switch (error.reason) {
+    case "authenticationFailed":
+      return `${label} rejected the API key${suffix}`;
+    case "modelNotFound":
+      return `${label} couldn't find model ${model}${suffix}`;
+    case "rateLimited":
+      return `${label} is rate-limiting requests${suffix}`;
+    case "modelTimeout":
+      return `${label} took too long to respond.`;
+    default:
+      return `${label} failed the model probe${suffix}`;
+  }
+};
+
+/** The generator's name for messages: its label, else the host it reaches. */
+const generatorLabel = (config: TextGeneratorConfig) => config.label || hostLabel(config.baseUrl);
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -186,7 +218,80 @@ export const make = Effect.gen(function* () {
     Effect.mapError((error) => new TextGeneratorError({ detail: error.detail })),
   );
 
-  return TextGenerators.of({ runner, listModels });
+  const listSilanModels = Effect.fn("TextGenerators.listSilanModels")(
+    function* (input: ListSilanModelsInput) {
+      if (allowListed) {
+        return yield* new TextGeneratorRequestError({
+          detail: "Your organization's provider policy turns off custom Silan model endpoints.",
+        });
+      }
+      const readSettings =
+        settingsService.getSettingsWithoutTextGenerationFallback ?? settingsService.getSettings;
+      const settings = yield* readSettings.pipe(
+        Effect.mapError(
+          () =>
+            new TextGeneratorRequestError({ detail: "Couldn't read this environment's settings." }),
+        ),
+      );
+      const saved = settings.silanModel;
+      const rawKey =
+        input.apiKey === null || input.apiKey === ""
+          ? ""
+          : input.apiKey === undefined || input.apiKey === SECRET_REDACTED
+            ? saved !== null && normalizeBaseUrl(saved.baseUrl) === normalizeBaseUrl(input.baseUrl)
+              ? saved.apiKey
+              : ""
+            : input.apiKey;
+      const apiKey =
+        rawKey === ""
+          ? ""
+          : yield* requireSettingsSecret(secrets, rawKey).pipe(
+              Effect.mapError(
+                (cause) => new TextGeneratorRequestError({ detail: cause.message, cause }),
+              ),
+            );
+      const label = hostLabel(input.baseUrl);
+      const connection: TextGeneratorConnection = { baseUrl: input.baseUrl, apiKey, label };
+      const models = yield* TEXT_GENERATOR_DRIVERS.openaiCompatible
+        .listModels(connection)
+        .pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+      if (input.testModel !== undefined) {
+        const probeConnection = {
+          baseUrl: input.baseUrl,
+          apiKey,
+          firstOutputTimeoutMs: SILAN_PROBE_TIMEOUT_MS,
+        };
+        const probeRequest = {
+          selection: { instanceId: SILAN_PROBE_INSTANCE_ID, model: input.testModel },
+          messages: [{ role: "user" as const, content: "Reply with OK." }],
+          maxTokens: 32,
+        };
+        const streamEffect =
+          input.protocol === "responses"
+            ? OpenAIResponsesDriver.connect(probeConnection, probeRequest)
+            : OpenAICompatibleDriver.connect(probeConnection, probeRequest);
+        yield* streamEffect.pipe(
+          Effect.flatMap(Stream.runDrain),
+          Effect.scoped,
+          Effect.provideService(HttpClient.HttpClient, http),
+          Effect.mapError(
+            (error) =>
+              new TextGeneratorRequestError({
+                detail: describeSilanProbeError(label, input.testModel!, error),
+                cause: error,
+              }),
+          ),
+        );
+        return { models, testedModel: input.testModel };
+      }
+
+      return { models };
+    },
+    Effect.mapError((error) => new TextGeneratorError({ detail: error.detail })),
+  );
+
+  return TextGenerators.of({ runner, listModels, listSilanModels });
 });
 
 export const layer = Layer.effect(TextGenerators, make).pipe(

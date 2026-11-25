@@ -236,3 +236,113 @@ it.effect("checks unsaved settings, keeping the saved key behind a redaction mar
     expect(seen).toHaveLength(requestsBefore);
   }),
 );
+
+it.effect(
+  "lists Silan models without probing by default, reuses saved key only for matching baseUrl, and probes over the chosen protocol when testModel is set",
+  () =>
+    Effect.gen(function* () {
+      const seen: Array<{ url: string; auth: string | null }> = [];
+      const sse = (frames: ReadonlyArray<string>) =>
+        new Response(frames.join(""), {
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+      const upstream = vi.fn<typeof fetch>(async (url, init) => {
+        const target = String(url);
+        seen.push({ url: target, auth: new Headers(init?.headers).get("authorization") });
+        if (target.endsWith("/models")) {
+          return Response.json({
+            data: [{ id: "gemini-4-hydrogen", name: "Gemini 4" }, { id: "gpt-5.4" }],
+          });
+        }
+        if (target.endsWith("/chat/completions")) {
+          return sse([
+            `data: ${JSON.stringify({ id: "c1", model: "gemini-4-hydrogen", choices: [{ index: 0, delta: { content: "OK" }, finish_reason: null }] })}\n\n`,
+            `data: ${JSON.stringify({ id: "c1", model: "gemini-4-hydrogen", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`,
+            "data: [DONE]\n\n",
+          ]);
+        }
+        if (target.endsWith("/responses")) {
+          return sse([
+            `event: response.created\ndata: ${JSON.stringify({ type: "response.created", response: { id: "r1", model: "gpt-5.4" } })}\n\n`,
+            `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: "OK" })}\n\n`,
+            `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { id: "r1", model: "gpt-5.4", status: "completed", output: [] } })}\n\n`,
+          ]);
+        }
+        return new Response("not found", { status: 404 });
+      });
+
+      const silanLayer = Layer.effect(TextGenerators.TextGenerators, TextGenerators.make).pipe(
+        Layer.provideMerge(
+          ServerSettings.layerTest({
+            silanModel: {
+              protocol: "chatCompletions",
+              baseUrl: "https://silan.test/v1/",
+              apiKey: "saved-silan-key",
+              model: "gemini-4-hydrogen",
+              models: ["gemini-4-hydrogen", "gpt-5.4"],
+            },
+          }),
+        ),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+      );
+
+      const generators = yield* TextGenerators.TextGenerators.pipe(Effect.provide(silanLayer));
+
+      // 1. Default omits testModel -> only GET /models; saved key reused for matching normalized baseUrl.
+      const listed = yield* generators
+        .listSilanModels({
+          protocol: "chatCompletions",
+          baseUrl: "https://silan.test/v1",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(listed).toEqual({
+        models: [
+          { id: "gemini-4-hydrogen", name: "Gemini 4" },
+          { id: "gpt-5.4", name: "gpt-5.4" },
+        ],
+      });
+      expect(seen).toEqual([
+        { url: "https://silan.test/v1/models", auth: "Bearer saved-silan-key" },
+      ]);
+
+      // 2. Changed baseUrl with redacted or omitted key must NEVER receive saved-silan-key.
+      yield* generators
+        .listSilanModels({
+          protocol: "chatCompletions",
+          baseUrl: "https://other-host.test/v1",
+          apiKey: SECRET_REDACTED,
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(seen.at(-1)).toEqual({ url: "https://other-host.test/v1/models", auth: null });
+
+      // 3. Explicit testModel probes via chatCompletions when protocol is chatCompletions.
+      const chatTested = yield* generators
+        .listSilanModels({
+          protocol: "chatCompletions",
+          baseUrl: "https://silan.test/v1",
+          testModel: "gemini-4-hydrogen",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(chatTested.testedModel).toBe("gemini-4-hydrogen");
+      expect(seen.slice(-2)).toEqual([
+        { url: "https://silan.test/v1/models", auth: "Bearer saved-silan-key" },
+        { url: "https://silan.test/v1/chat/completions", auth: "Bearer saved-silan-key" },
+      ]);
+
+      // 4. Explicit testModel probes via responses when protocol is responses, using typed key.
+      const respTested = yield* generators
+        .listSilanModels({
+          protocol: "responses",
+          baseUrl: "https://other-host.test/v1",
+          apiKey: "typed-silan-key",
+          testModel: "gpt-5.4",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(respTested.testedModel).toBe("gpt-5.4");
+      expect(seen.slice(-2)).toEqual([
+        { url: "https://other-host.test/v1/models", auth: "Bearer typed-silan-key" },
+        { url: "https://other-host.test/v1/responses", auth: "Bearer typed-silan-key" },
+      ]);
+    }),
+);
