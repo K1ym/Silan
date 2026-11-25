@@ -80,11 +80,14 @@ export const SILAN_MODEL_PRESETS: ReadonlyArray<SilanModelPreset> = [
   },
 ];
 
+export const SILAN_SAVED_MODELS_MAX = 64;
+
 export interface SilanModelDraft {
   readonly preset: SilanModelPresetId;
   readonly protocol: SilanModelProtocol;
   readonly baseUrl: string;
   readonly model: string;
+  readonly models: ReadonlyArray<string>;
   readonly keyDraft: string;
   readonly clearKey: boolean;
   readonly contextWindow: string;
@@ -132,14 +135,42 @@ export function requiresSilanApiKey(baseUrl: string): boolean {
   );
 }
 
+function normalizeSilanSavedModels(models: ReadonlyArray<string>): ReadonlyArray<string> {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of models) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+    if (result.length >= SILAN_SAVED_MODELS_MAX) break;
+  }
+  return result;
+}
+
+export function canReuseSavedSilanApiKey(
+  savedModel: ServerSettings["silanModel"],
+  draftBaseUrl: string,
+  clearKey: boolean,
+): boolean {
+  if (savedModel === null || savedModel.apiKey === "" || clearKey) return false;
+  return normalizeBaseUrlForMatch(savedModel.baseUrl) === normalizeBaseUrlForMatch(draftBaseUrl);
+}
+
 export function createInitialSilanModelDraft(saved: ServerSettings["silanModel"]): SilanModelDraft {
   const defaultPreset = SILAN_MODEL_PRESETS[0]!;
   const baseUrl = saved?.baseUrl ?? defaultPreset.baseUrl;
+  const savedModels = saved?.models?.length
+    ? normalizeSilanSavedModels(saved.models)
+    : saved?.model
+      ? [saved.model]
+      : [];
   return {
     preset: saved === null ? "openai" : detectSilanModelPreset(baseUrl),
     protocol: saved?.protocol ?? "chatCompletions",
     baseUrl,
     model: saved?.model ?? "",
+    models: savedModels,
     keyDraft: "",
     clearKey: false,
     contextWindow: saved?.contextWindowTokens?.toString() ?? "",
@@ -167,6 +198,7 @@ export function applySilanModelPreset(
     preset: presetId,
     baseUrl: presetId === "custom" ? draft.baseUrl : preset.baseUrl,
     protocol: presetId === "openai" || presetId === "custom" ? draft.protocol : "chatCompletions",
+    models: [],
     ...(modelWasSuggested ? { model: preset.suggestedModel } : {}),
   };
 }
@@ -249,10 +281,18 @@ export function resolveSilanModelDraft(
     return { kind: "invalid", error: "invalidTimeout" };
   }
 
+  const normalizedModels =
+    draft.models.length > 0
+      ? normalizeSilanSavedModels(
+          draft.models.includes(model) ? draft.models : [model, ...draft.models],
+        )
+      : [];
+
   const decoded = decodeModelWrite({
     protocol: draft.protocol,
     baseUrl,
     model,
+    ...(normalizedModels.length > 1 ? { models: normalizedModels } : {}),
     ...(contextWindow === "empty" ? {} : { contextWindowTokens: contextWindow }),
     ...(maxOutput === "empty" ? {} : { maxOutputTokens: maxOutput }),
     ...(draft.effort !== "default" ? { reasoningEffort: draft.effort } : {}),
@@ -383,7 +423,7 @@ export function toggleSelectedSilanModel(
     const nextDefault = currentDefault.trim() === trimmed ? (next[0] ?? "") : currentDefault;
     return { selectedModels: next, defaultModel: nextDefault };
   }
-  const next = [...selectedModels, trimmed];
+  const next = normalizeSilanSavedModels([...selectedModels, trimmed]);
   const nextDefault = currentDefault.trim() ? currentDefault : trimmed;
   return { selectedModels: next, defaultModel: nextDefault };
 }
@@ -392,10 +432,14 @@ export function selectAllSilanModels(
   candidateModels: ReadonlyArray<string>,
   currentDefault: string,
 ): { readonly selectedModels: ReadonlyArray<string>; readonly defaultModel: string } {
-  const next = Array.from(
-    new Set(candidateModels.map((id) => id.trim()).filter((id) => id.length > 0)),
-  );
   const trimmedDefault = currentDefault.trim();
+  const capped = normalizeSilanSavedModels(candidateModels);
+  const next =
+    trimmedDefault &&
+    !capped.includes(trimmedDefault) &&
+    candidateModels.some((id) => id.trim() === trimmedDefault)
+      ? [trimmedDefault, ...capped.slice(0, SILAN_SAVED_MODELS_MAX - 1)]
+      : capped;
   const nextDefault =
     trimmedDefault && next.includes(trimmedDefault) ? trimmedDefault : (next[0] ?? "");
   return { selectedModels: next, defaultModel: nextDefault };
@@ -407,6 +451,8 @@ export function setDefaultSilanModel(
 ): { readonly selectedModels: ReadonlyArray<string>; readonly defaultModel: string } {
   const trimmed = modelId.trim();
   if (!trimmed) return { selectedModels, defaultModel: "" };
-  const next = selectedModels.includes(trimmed) ? selectedModels : [trimmed, ...selectedModels];
+  const next = selectedModels.includes(trimmed)
+    ? normalizeSilanSavedModels(selectedModels)
+    : normalizeSilanSavedModels([trimmed, ...selectedModels]);
   return { selectedModels: next, defaultModel: trimmed };
 }

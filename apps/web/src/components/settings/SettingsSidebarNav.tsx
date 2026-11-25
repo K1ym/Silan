@@ -49,7 +49,6 @@ import { isElectron } from "../../env";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { useImportedSilanModels } from "../../silan/onboarding/silanImportedModels";
 import { GlideMenu } from "../../silan/settings/GlideMenu";
 import "../../silan/settings/silanSettings.css";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
@@ -188,8 +187,8 @@ function EnvironmentSilanModelCountBadge({
   readonly compactCollapsed: boolean;
 }) {
   const settings = useEnvironmentSettings(environmentId);
-  const imported = useImportedSilanModels(environmentId, settings.silanModel?.baseUrl);
-  const count = imported.length > 0 ? imported.length : settings.silanModel?.model ? 1 : 0;
+  const savedModelsCount = settings.silanModel?.models?.length ?? 0;
+  const count = savedModelsCount > 0 ? savedModelsCount : settings.silanModel?.model ? 1 : 0;
   if (count <= 0) return null;
   return (
     <span

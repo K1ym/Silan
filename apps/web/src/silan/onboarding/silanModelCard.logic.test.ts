@@ -3,8 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { MessageResolver } from "../../i18n/messages";
 import {
+  SILAN_SAVED_MODELS_MAX,
   applySilanModelPreset,
   buildSilanModelPickerList,
+  canReuseSavedSilanApiKey,
   createInitialSilanModelDraft,
   detectSilanModelPreset,
   formatSilanModelSummary,
@@ -249,5 +251,37 @@ describe("Silan model display helpers", () => {
       selectedModels: ["google/gemini-2.5-pro", "openai/gpt-5.4"],
       defaultModel: "google/gemini-2.5-pro",
     });
+
+    // Multi-model write encoding, 64-model cap, and saved-key reuse check.
+    const manyModels = Array.from(
+      { length: SILAN_SAVED_MODELS_MAX + 5 },
+      (_, index) => `model-${index}`,
+    );
+    const capped = selectAllSilanModels(manyModels, "model-0");
+    expect(capped.selectedModels).toHaveLength(SILAN_SAVED_MODELS_MAX);
+
+    const savedMulti = {
+      protocol: "chatCompletions" as const,
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "google/gemini-2.5-pro",
+      models: ["google/gemini-2.5-pro", "openai/gpt-5.4"],
+      apiKey: "__T3_REDACTED_SECRET__",
+    };
+    const multiDraft = createInitialSilanModelDraft(savedMulti);
+    expect(multiDraft.models).toEqual(["google/gemini-2.5-pro", "openai/gpt-5.4"]);
+    expect(
+      resolveSilanModelDraft(multiDraft, { savedModel: savedMulti, allowEmptyExit: false }),
+    ).toEqual({
+      kind: "valid",
+      value: {
+        protocol: "chatCompletions",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "google/gemini-2.5-pro",
+        models: ["google/gemini-2.5-pro", "openai/gpt-5.4"],
+      },
+    });
+    expect(canReuseSavedSilanApiKey(savedMulti, "https://openrouter.ai/api/v1/", false)).toBe(true);
+    expect(canReuseSavedSilanApiKey(savedMulti, "https://api.openai.com/v1", false)).toBe(false);
+    expect(canReuseSavedSilanApiKey(savedMulti, "https://openrouter.ai/api/v1", true)).toBe(false);
   });
 });

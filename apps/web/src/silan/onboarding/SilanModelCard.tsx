@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
-  ProviderInstanceId,
   SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
   SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
   SilanReasoningEffort,
@@ -11,7 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, RefreshCwIcon, SearchIcon, StarIcon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
 import { Button, InlineButton } from "../../components/ui/button";
@@ -29,10 +28,10 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { ScrubField } from "./ScrubField";
 import { silanIconSmallUrl } from "./SilanBrandMarks";
-import { useImportedSilanModels, writeImportedSilanModels } from "./silanImportedModels";
 import {
   applySilanModelPreset,
   buildSilanModelPickerList,
+  canReuseSavedSilanApiKey,
   formatModelTestSeconds,
   formatSilanModelSummary,
   inferSilanModelCapabilities,
@@ -50,13 +49,31 @@ import {
 } from "./silanModelCard.logic";
 import "./silanOnboarding.css";
 
-const SILAN_TEST_INSTANCE_ID = ProviderInstanceId.make("silan-model");
-
 export type SilanModelPingState =
   | { readonly status: "idle" }
   | { readonly status: "testing" }
   | { readonly status: "connected"; readonly seconds: string }
   | { readonly status: "failed"; readonly detail: string };
+
+export interface SilanModelCardProps {
+  /** `"settings"` shows picker + advanced bar; `"picker"` shows picker only (for onboarding v6); `"onboarding"` keeps the compact legacy form. */
+  readonly mode: "onboarding" | "settings" | "picker";
+  readonly environmentId: EnvironmentId;
+  readonly savedModel: ServerSettings["silanModel"];
+  readonly draft: SilanModelDraft;
+  readonly onDraftChange: (next: SilanModelDraft) => void;
+  readonly validationError: SilanModelValidationError | null;
+  readonly onValidationErrorChange: (error: SilanModelValidationError | null) => void;
+  readonly title?: ReactNode;
+  readonly subtitle?: ReactNode;
+  readonly showProtocol?: boolean;
+  readonly showAdvanced?: boolean;
+  readonly onPingChange?: (ping: SilanModelPingState) => void;
+  readonly saving?: boolean;
+  readonly onSaveSettings?: () => void;
+  readonly onResetToFallback?: () => void;
+  readonly className?: string;
+}
 
 export function SilanModelCard({
   mode,
@@ -66,56 +83,48 @@ export function SilanModelCard({
   onDraftChange,
   validationError,
   onValidationErrorChange,
+  title,
+  subtitle,
+  showProtocol = true,
+  showAdvanced,
+  onPingChange,
   saving = false,
   onSaveSettings,
   onResetToFallback,
-}: {
-  readonly mode: "onboarding" | "settings";
-  readonly environmentId: EnvironmentId;
-  readonly savedModel: ServerSettings["silanModel"];
-  readonly draft: SilanModelDraft;
-  readonly onDraftChange: (next: SilanModelDraft) => void;
-  readonly validationError: SilanModelValidationError | null;
-  readonly onValidationErrorChange: (error: SilanModelValidationError | null) => void;
-  readonly saving?: boolean;
-  readonly onSaveSettings?: () => void;
-  readonly onResetToFallback?: () => void;
-}) {
+  className,
+}: SilanModelCardProps) {
   const gt = useGT();
   const m = useMessages();
   const id = useId();
   const canEdit = useAtomValue(
     serverEnvironment.updateSilanModelSettings.permissionAtom(environmentId),
   );
-  const canTest = useAtomValue(
-    serverEnvironment.listTextGeneratorModels.permissionAtom(environmentId),
-  );
+  const canTest = useAtomValue(serverEnvironment.listSilanModels.permissionAtom(environmentId));
   const keyConfigured = savedModel !== null && savedModel.apiKey !== "";
-  const persistedImported = useImportedSilanModels(environmentId, draft.baseUrl);
   const [ping, setPing] = useState<SilanModelPingState>({ status: "idle" });
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [discoveredModels, setDiscoveredModels] = useState<ReadonlyArray<string>>([]);
-  const [selectedModelsOverride, setSelectedModelsOverride] =
-    useState<ReadonlyArray<string> | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
   const [manualInputOpen, setManualInputOpen] = useState(false);
   const [manualModelDraft, setManualModelDraft] = useState("");
   const testingRef = useRef(false);
   const fetchingRef = useRef(false);
 
-  const selectedModels: ReadonlyArray<string> = (() => {
-    if (selectedModelsOverride !== null) return selectedModelsOverride;
-    if (persistedImported.length > 0) return persistedImported;
-    const trimmed = draft.model.trim();
-    return trimmed ? [trimmed] : [];
-  })();
+  const selectedModels = draft.models;
+  const usesPicker = mode === "settings" || mode === "picker";
+  const resolvedShowAdvanced = showAdvanced ?? mode === "settings";
+
+  const updatePing = (next: SilanModelPingState) => {
+    setPing(next);
+    onPingChange?.(next);
+  };
 
   const updateDraft = (patch: Partial<SilanModelDraft>) => {
     onValidationErrorChange(null);
     setFetchError(null);
     if (ping.status === "connected" || ping.status === "failed") {
-      setPing({ status: "idle" });
+      updatePing({ status: "idle" });
     }
     onDraftChange({ ...draft, ...patch });
   };
@@ -124,9 +133,8 @@ export function SilanModelCard({
     onValidationErrorChange(null);
     setFetchError(null);
     setDiscoveredModels([]);
-    setSelectedModelsOverride(null);
     if (ping.status === "connected" || ping.status === "failed") {
-      setPing({ status: "idle" });
+      updatePing({ status: "idle" });
     }
     onDraftChange(applySilanModelPreset(draft, presetId));
   };
@@ -134,6 +142,29 @@ export function SilanModelCard({
   const handleProtocolClick = (protocol: SilanModelProtocol) => {
     if (draft.protocol === protocol) return;
     updateDraft({ protocol });
+  };
+
+  const resolveListModelsApiKey = (
+    baseUrl: string,
+  ):
+    | { readonly ok: true; readonly apiKey?: string | null; readonly rawKey: string }
+    | {
+        readonly ok: false;
+      } => {
+    const typedKey = draft.keyDraft.trim();
+    if (draft.clearKey) {
+      return { ok: true, apiKey: null, rawKey: "" };
+    }
+    if (typedKey !== "") {
+      return { ok: true, apiKey: typedKey, rawKey: typedKey };
+    }
+    if (canReuseSavedSilanApiKey(savedModel, baseUrl, draft.clearKey)) {
+      return { ok: true, rawKey: "" };
+    }
+    if (requiresSilanApiKey(baseUrl)) {
+      return { ok: false };
+    }
+    return { ok: true, apiKey: null, rawKey: "" };
   };
 
   const runFetchModels = async () => {
@@ -150,12 +181,8 @@ export function SilanModelCard({
       return;
     }
 
-    const apiKey = draft.clearKey ? "" : draft.keyDraft.trim();
-    if (keyConfigured && !draft.clearKey && apiKey === "") {
-      setFetchError(gt("Enter the API key again to fetch the model list."));
-      return;
-    }
-    if (requiresSilanApiKey(baseUrl) && apiKey === "") {
+    const keyResolution = resolveListModelsApiKey(baseUrl);
+    if (!keyResolution.ok) {
       onValidationErrorChange("missingApiKey");
       return;
     }
@@ -165,17 +192,13 @@ export function SilanModelCard({
     setFetchError(null);
     const result = await runAtomCommand(
       appAtomRegistry,
-      serverEnvironment.listTextGeneratorModels,
+      serverEnvironment.listSilanModels,
       {
         environmentId,
         input: {
-          id: SILAN_TEST_INSTANCE_ID,
-          config: {
-            kind: "openaiCompatible",
-            baseUrl,
-            apiKey,
-            enabled: true,
-          },
+          protocol: draft.protocol,
+          baseUrl,
+          ...(keyResolution.apiKey !== undefined ? { apiKey: keyResolution.apiKey } : {}),
         },
       },
       { reportFailure: false },
@@ -194,7 +217,9 @@ export function SilanModelCard({
       return;
     }
 
-    setFetchError(sanitizeModelTestError(formatEnvironmentQueryError(result.cause), apiKey));
+    setFetchError(
+      sanitizeModelTestError(formatEnvironmentQueryError(result.cause), keyResolution.rawKey),
+    );
   };
 
   const runConnectivityTest = async () => {
@@ -208,33 +233,26 @@ export function SilanModelCard({
       return;
     }
 
-    if (keyConfigured && !draft.clearKey && draft.keyDraft.trim() === "") {
-      setPing({
-        status: "failed",
-        detail: gt("Enter the API key again to run a live connection test."),
-      });
+    const baseUrl = draft.baseUrl.trim();
+    const keyResolution = resolveListModelsApiKey(baseUrl);
+    if (!keyResolution.ok) {
+      onValidationErrorChange("missingApiKey");
       return;
     }
 
     testingRef.current = true;
-    setPing({ status: "testing" });
+    updatePing({ status: "testing" });
     const startedAt = Date.now();
-    const apiKey = draft.clearKey ? "" : draft.keyDraft.trim();
     const result = await runAtomCommand(
       appAtomRegistry,
-      serverEnvironment.listTextGeneratorModels,
+      serverEnvironment.listSilanModels,
       {
         environmentId,
         input: {
-          id: SILAN_TEST_INSTANCE_ID,
-          config: {
-            kind: "openaiCompatible",
-            baseUrl: draft.baseUrl.trim(),
-            apiKey,
-            enabled: true,
-          },
-          test: true,
-          model: draft.model.trim(),
+          protocol: draft.protocol,
+          baseUrl,
+          ...(keyResolution.apiKey !== undefined ? { apiKey: keyResolution.apiKey } : {}),
+          testModel: draft.model.trim(),
         },
       },
       { reportFailure: false },
@@ -243,15 +261,18 @@ export function SilanModelCard({
 
     if (result._tag === "Success") {
       setDiscoveredModels(result.value.models.map((entry) => entry.id));
-      setPing({
+      updatePing({
         status: "connected",
         seconds: formatModelTestSeconds(Date.now() - startedAt),
       });
       return;
     }
 
-    const detail = sanitizeModelTestError(formatEnvironmentQueryError(result.cause), apiKey);
-    setPing({ status: "failed", detail });
+    const detail = sanitizeModelTestError(
+      formatEnvironmentQueryError(result.cause),
+      keyResolution.rawKey,
+    );
+    updatePing({ status: "failed", detail });
   };
 
   const activePreset = SILAN_MODEL_PRESETS.find((preset) => preset.id === draft.preset);
@@ -311,10 +332,7 @@ export function SilanModelCard({
 
   const handleToggleModel = (modelId: string) => {
     const next = toggleSelectedSilanModel(selectedModels, modelId, draft.model);
-    setSelectedModelsOverride(next.selectedModels);
-    if (next.defaultModel !== draft.model) {
-      updateDraft({ model: next.defaultModel });
-    }
+    updateDraft({ models: next.selectedModels, model: next.defaultModel });
   };
 
   const handleImportAll = () => {
@@ -322,48 +340,28 @@ export function SilanModelCard({
       filteredPickerModels.length > 0 ? filteredPickerModels : pickerModels,
       draft.model,
     );
-    setSelectedModelsOverride(next.selectedModels);
-    if (next.defaultModel && next.defaultModel !== draft.model) {
-      updateDraft({ model: next.defaultModel });
-    }
+    updateDraft({
+      models: next.selectedModels,
+      ...(next.defaultModel ? { model: next.defaultModel } : {}),
+    });
   };
 
   const handleClearSelection = () => {
-    setSelectedModelsOverride([]);
+    updateDraft({ models: [] });
   };
 
   const handleSetDefault = (modelId: string) => {
     const next = setDefaultSilanModel(selectedModels, modelId);
-    setSelectedModelsOverride(next.selectedModels);
-    updateDraft({ model: next.defaultModel });
+    updateDraft({ models: next.selectedModels, model: next.defaultModel });
   };
 
   const handleAddManualModel = () => {
     const trimmed = manualModelDraft.trim();
     if (!trimmed) return;
     const next = setDefaultSilanModel(selectedModels, trimmed);
-    setSelectedModelsOverride(next.selectedModels);
-    updateDraft({ model: next.defaultModel });
+    updateDraft({ models: next.selectedModels, model: next.defaultModel });
     setManualModelDraft("");
     setManualInputOpen(false);
-  };
-
-  const handleSaveSettingsWithImports = () => {
-    const baseUrl = draft.baseUrl.trim();
-    const defaultModel = draft.model.trim();
-    const modelsToPersist =
-      selectedModels.length > 0
-        ? defaultModel && !selectedModels.includes(defaultModel)
-          ? [defaultModel, ...selectedModels]
-          : selectedModels
-        : defaultModel
-          ? [defaultModel]
-          : [];
-    if (baseUrl) {
-      writeImportedSilanModels(environmentId, baseUrl, modelsToPersist);
-      setSelectedModelsOverride(null);
-    }
-    onSaveSettings?.();
   };
 
   const showManualEntry = manualInputOpen || pickerModels.length === 0;
@@ -375,9 +373,10 @@ export function SilanModelCard({
       data-silan-model-card={mode}
       className={cn(
         "bg-(--silan-protagonist-bg) ring-1 ring-inset ring-(--silan-protagonist-border)",
-        mode === "settings"
+        usesPicker
           ? "flex flex-col gap-3 rounded-2xl px-4.5 py-4 2xl:gap-3.5 2xl:px-5 2xl:py-4.5"
           : "rounded-xl px-4.5 pt-4 pb-4.5",
+        className,
       )}
     >
       {/* Top identity & live connectivity status */}
@@ -389,26 +388,34 @@ export function SilanModelCard({
         />
         <div className="min-w-0 flex-1">
           <div className="text-base leading-5 font-medium tracking-tight text-foreground">
-            {mode === "onboarding"
-              ? "Silan"
-              : gt("Primary chat endpoint · {provider}", { provider: providerTitleLabel })}
+            {title ??
+              (mode === "onboarding" ? (
+                "Silan"
+              ) : mode === "picker" ? (
+                <T>Her model</T>
+              ) : (
+                gt("Primary chat endpoint · {provider}", { provider: providerTitleLabel })
+              ))}
           </div>
           <div className="mt-0.5 truncate text-xs leading-4.5 text-muted-foreground">
-            {mode === "onboarding" ? (
-              <T>The model you talk to her with</T>
-            ) : effectiveImportedCount > 0 && draft.model.trim() ? (
-              <>
-                {gt(
-                  "{count, plural, one {Imported {count} model for composer · Default} other {Imported {count} models for composer · Default}}",
-                  { count: effectiveImportedCount },
-                )}{" "}
-                <span data-silan-mono="" className="text-foreground/85">
-                  {draft.model.trim()}
-                </span>
-              </>
-            ) : (
-              <T>The model you talk to her with (separate from coding providers)</T>
-            )}
+            {subtitle ??
+              (mode === "onboarding" ? (
+                <T>The model you talk to her with</T>
+              ) : mode === "picker" ? (
+                <T>Decides which models you chat with Silan on</T>
+              ) : effectiveImportedCount > 0 && draft.model.trim() ? (
+                <>
+                  {gt(
+                    "{count, plural, one {Imported {count} model for composer · Default} other {Imported {count} models for composer · Default}}",
+                    { count: effectiveImportedCount },
+                  )}{" "}
+                  <span data-silan-mono="" className="text-foreground/85">
+                    {draft.model.trim()}
+                  </span>
+                </>
+              ) : (
+                <T>The model you talk to her with (separate from coding providers)</T>
+              ))}
           </div>
         </div>
         <div className="ms-auto flex shrink-0 items-center gap-2.5 text-xs">
@@ -494,39 +501,41 @@ export function SilanModelCard({
           })}
         </div>
 
-        <div
-          role="group"
-          aria-label={gt("Protocol")}
-          className="ms-auto inline-flex items-center gap-2.5 text-xs whitespace-nowrap"
-        >
-          {(
-            [
-              // oxlint-disable-next-line t3code/no-untranslated-copy -- API protocol proper noun
-              { value: "chatCompletions", label: "Chat Completions" },
-              // oxlint-disable-next-line t3code/no-untranslated-copy -- API protocol proper noun
-              { value: "responses", label: "Responses" },
-            ] as const
-          ).map((option) => {
-            const active = draft.protocol === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={active}
-                disabled={!canEdit || saving}
-                onClick={() => handleProtocolClick(option.value)}
-                className={cn(
-                  "cursor-pointer pb-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
-                  active
-                    ? "border-b-2 border-primary font-medium text-foreground"
-                    : "border-b-2 border-transparent text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
+        {showProtocol ? (
+          <div
+            role="group"
+            aria-label={gt("Protocol")}
+            className="ms-auto inline-flex items-center gap-2.5 text-xs whitespace-nowrap"
+          >
+            {(
+              [
+                // oxlint-disable-next-line t3code/no-untranslated-copy -- API protocol proper noun
+                { value: "chatCompletions", label: "Chat Completions" },
+                // oxlint-disable-next-line t3code/no-untranslated-copy -- API protocol proper noun
+                { value: "responses", label: "Responses" },
+              ] as const
+            ).map((option) => {
+              const active = draft.protocol === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={!canEdit || saving}
+                  onClick={() => handleProtocolClick(option.value)}
+                  className={cn(
+                    "cursor-pointer pb-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
+                    active
+                      ? "border-b-2 border-primary font-medium text-foreground"
+                      : "border-b-2 border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
 
       {/* Endpoint & credentials inputs */}
@@ -638,10 +647,7 @@ export function SilanModelCard({
                 aria-invalid={validationError === "invalidBaseUrl" ? true : undefined}
                 placeholder="https://api.openai.com/v1"
                 value={draft.baseUrl}
-                onChange={(event) => {
-                  setSelectedModelsOverride(null);
-                  updateDraft({ baseUrl: event.currentTarget.value });
-                }}
+                onChange={(event) => updateDraft({ baseUrl: event.currentTarget.value })}
                 className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 focus:ring-1 focus:ring-ring aria-invalid:ring-destructive disabled:opacity-50"
               />
             </div>
@@ -906,7 +912,7 @@ export function SilanModelCard({
                   type="button"
                   size="sm"
                   disabled={!canEdit || saving}
-                  onClick={handleSaveSettingsWithImports}
+                  onClick={onSaveSettings}
                 >
                   {saving ? (
                     <T>Saving…</T>
@@ -921,79 +927,81 @@ export function SilanModelCard({
           </div>
 
           {/* Settings-mode advanced bottom bar */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-0.5 text-xs text-muted-foreground">
-            <div className="inline-flex items-center gap-1.5">
-              <span>
-                <T>Default thinking</T>
-              </span>
-              <Select
-                items={efforts}
-                value={draft.effort}
-                disabled={!canEdit || saving}
-                onValueChange={(value) => value && updateDraft({ effort: value })}
-              >
-                <SelectTrigger size="compact" className="w-auto min-w-24">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {(["default", ...SilanReasoningEffort.literals] as const).map((value) => (
-                    <SelectItem key={value} value={value}>
-                      {efforts[value]}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-
-            <div className="inline-flex items-center gap-1.5">
-              <label htmlFor={`${id}-timeout`}>
-                <T>Wait for first words</T>
-              </label>
-              <ScrubField
-                id={`${id}-timeout`}
-                value={draft.firstOutputTimeoutSeconds}
-                min={SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS}
-                max={SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS}
-                step={10}
-                unitLabel={gt("s", { $context: "seconds unit suffix" })}
-                ariaLabel={gt("Wait for first words (seconds)")}
-                disabled={!canEdit || saving}
-                onChange={(seconds) => updateDraft({ firstOutputTimeoutSeconds: seconds })}
-              />
-              <span className="text-muted-foreground/85">
-                {gt("Up to ~{minutes} min", { minutes: budgetMinutes })}
-              </span>
-            </div>
-
-            <label className="inline-flex items-center gap-1.5">
-              <span>
-                <T>Context window</T>
-              </span>
-              <input
-                data-silan-mono=""
-                type="number"
-                min={4}
-                disabled={!canEdit || saving}
-                placeholder="128000"
-                aria-label={gt("Context window (tokens)")}
-                value={draft.contextWindow}
-                onChange={(event) => updateDraft({ contextWindow: event.currentTarget.value })}
-                className="h-6.5 w-22 rounded-md bg-(--silan-protagonist-field-bg) px-2 text-xs text-foreground tabular-nums ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
-              />
-            </label>
-
-            {savedModel !== null && onResetToFallback ? (
-              <div className="ms-auto">
-                <InlineButton
-                  tone="muted"
+          {resolvedShowAdvanced ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-0.5 text-xs text-muted-foreground">
+              <div className="inline-flex items-center gap-1.5">
+                <span>
+                  <T>Default thinking</T>
+                </span>
+                <Select
+                  items={efforts}
+                  value={draft.effort}
                   disabled={!canEdit || saving}
-                  onClick={onResetToFallback}
+                  onValueChange={(value) => value && updateDraft({ effort: value })}
                 >
-                  <T>Reset to fallback</T>
-                </InlineButton>
+                  <SelectTrigger size="compact" className="w-auto min-w-24">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {(["default", ...SilanReasoningEffort.literals] as const).map((value) => (
+                      <SelectItem key={value} value={value}>
+                        {efforts[value]}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
               </div>
-            ) : null}
-          </div>
+
+              <div className="inline-flex items-center gap-1.5">
+                <label htmlFor={`${id}-timeout`}>
+                  <T>Wait for first words</T>
+                </label>
+                <ScrubField
+                  id={`${id}-timeout`}
+                  value={draft.firstOutputTimeoutSeconds}
+                  min={SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS}
+                  max={SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS}
+                  step={10}
+                  unitLabel={gt("s", { $context: "seconds unit suffix" })}
+                  ariaLabel={gt("Wait for first words (seconds)")}
+                  disabled={!canEdit || saving}
+                  onChange={(seconds) => updateDraft({ firstOutputTimeoutSeconds: seconds })}
+                />
+                <span className="text-muted-foreground/85">
+                  {gt("Up to ~{minutes} min", { minutes: budgetMinutes })}
+                </span>
+              </div>
+
+              <label className="inline-flex items-center gap-1.5">
+                <span>
+                  <T>Context window</T>
+                </span>
+                <input
+                  data-silan-mono=""
+                  type="number"
+                  min={4}
+                  disabled={!canEdit || saving}
+                  placeholder="128000"
+                  aria-label={gt("Context window (tokens)")}
+                  value={draft.contextWindow}
+                  onChange={(event) => updateDraft({ contextWindow: event.currentTarget.value })}
+                  className="h-6.5 w-22 rounded-md bg-(--silan-protagonist-field-bg) px-2 text-xs text-foreground tabular-nums ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
+                />
+              </label>
+
+              {savedModel !== null && onResetToFallback ? (
+                <div className="ms-auto">
+                  <InlineButton
+                    tone="muted"
+                    disabled={!canEdit || saving}
+                    onClick={onResetToFallback}
+                  >
+                    <T>Reset to fallback</T>
+                  </InlineButton>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </>
       )}
 

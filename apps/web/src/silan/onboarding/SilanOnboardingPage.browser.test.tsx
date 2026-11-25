@@ -22,7 +22,7 @@ const state = vi.hoisted(() => ({
   onboardingCompletedAt: null as string | null,
   refreshProviders: vi.fn(),
   updateSilanModel: vi.fn(),
-  listTextGeneratorModels: vi.fn(),
+  listSilanModels: vi.fn(),
   completeOnboarding: vi.fn(),
   persistClientSettingsUpdate: vi.fn(),
   onDone: vi.fn(),
@@ -69,7 +69,7 @@ vi.mock(import("../../state/server"), async (original) => {
       updateSilanModelSettings: Object.assign("updateSilanModel", {
         permissionAtom: () => state.canSaveModel,
       }) as never,
-      listTextGeneratorModels: Object.assign("listTextGeneratorModels", {
+      listSilanModels: Object.assign("listSilanModels", {
         permissionAtom: () => state.canTestModel,
       }) as never,
     },
@@ -79,8 +79,8 @@ vi.mock(import("../../state/server"), async (original) => {
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
   ...(await original()),
   runAtomCommand: ((_registry: unknown, command: unknown, payload: unknown) => {
-    if (String(command).startsWith("listTextGeneratorModels")) {
-      return state.listTextGeneratorModels(payload);
+    if (String(command).startsWith("listSilanModels")) {
+      return state.listSilanModels(payload);
     }
     return Promise.resolve(AsyncResult.success(undefined));
   }) as never,
@@ -134,9 +134,11 @@ function setup() {
   state.canTestModel = Atom.make(true).pipe(Atom.keepAlive);
   state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.updateSilanModel.mockReset().mockResolvedValue(AsyncResult.success(undefined));
-  state.listTextGeneratorModels
+  state.listSilanModels
     .mockReset()
-    .mockResolvedValue(AsyncResult.success({ models: [{ id: "claude-sonnet-4-6" }] }));
+    .mockResolvedValue(
+      AsyncResult.success({ models: [{ id: "claude-sonnet-4-6", name: "claude-sonnet-4-6" }] }),
+    );
   state.completeOnboarding.mockReset().mockResolvedValue(undefined);
   state.persistClientSettingsUpdate.mockReset().mockResolvedValue(undefined);
   state.onDone.mockReset();
@@ -174,14 +176,16 @@ it("walks from cover to setup, tests connectivity, updates spine summary, and sa
   await userEvent.type(screen.getByLabelText("API key"), "sk-ant-secret-9999");
   await userEvent.click(screen.getByRole("button", { name: "Test" }));
 
-  await vi.waitFor(() => expect(state.listTextGeneratorModels).toHaveBeenCalledOnce());
-  expect(state.listTextGeneratorModels).toHaveBeenCalledWith(
+  await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledOnce());
+  expect(state.listSilanModels).toHaveBeenCalledWith(
     expect.objectContaining({
       environmentId: primaryId,
-      input: expect.objectContaining({
-        test: true,
-        model: "claude-sonnet-4-6",
-      }),
+      input: {
+        protocol: "chatCompletions",
+        baseUrl: "https://api.anthropic.com/v1",
+        apiKey: "sk-ant-secret-9999",
+        testModel: "claude-sonnet-4-6",
+      },
     }),
   );
   await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
@@ -204,7 +208,7 @@ it("walks from cover to setup, tests connectivity, updates spine summary, and sa
 
 it("redacts echoed secrets on failed connectivity tests and preserves exit doors when incomplete", async () => {
   setup();
-  state.listTextGeneratorModels.mockResolvedValueOnce(
+  state.listSilanModels.mockResolvedValueOnce(
     AsyncResult.fail(new Error("401 Invalid key sk-leak-token-42")),
   );
   await using screen = await mountOnboarding("setup");
