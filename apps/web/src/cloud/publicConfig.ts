@@ -19,6 +19,7 @@ export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPubli
 export interface CloudPublicConfig {
   readonly clerkPublishableKey: string | null;
   readonly clerkJwtTemplate: string | null;
+  readonly clerkPasskeysEnabled: boolean;
   readonly relayUrl: string | null;
   readonly relayTracing: {
     readonly tracesUrl: string | null;
@@ -46,6 +47,8 @@ export function resolveCloudPublicConfig(): CloudPublicConfig {
       import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined,
     ),
     clerkJwtTemplate: trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE as string | undefined),
+    clerkPasskeysEnabled:
+      trimNonEmpty(import.meta.env.VITE_CLERK_PASSKEYS_ENABLED as string | undefined) === "true",
     relayUrl: normalizeSecureRelayUrl(
       (import.meta.env.VITE_T3CODE_RELAY_URL as string | undefined) ?? "",
     ),
@@ -59,6 +62,10 @@ export function resolveCloudPublicConfig(): CloudPublicConfig {
       tracesToken: trimNonEmpty(import.meta.env.VITE_RELAY_OTLP_TRACES_TOKEN as string | undefined),
     },
   };
+}
+
+export function isClerkPasskeysEnabled(): boolean {
+  return resolveCloudPublicConfig().clerkPasskeysEnabled;
 }
 
 let desktopRelayTelemetry: boolean | null = null;

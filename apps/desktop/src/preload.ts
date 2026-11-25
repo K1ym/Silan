@@ -31,7 +31,14 @@ function isSnapShotEvent(value: unknown): value is DesktopSnapShotEvent {
   );
 }
 
-exposeClerkBridge({ passkeys: true });
+declare const __T3CODE_BUILD_CLERK_PASSKEYS_ENABLED__: string | undefined;
+
+const clerkPasskeysEnabled =
+  (typeof __T3CODE_BUILD_CLERK_PASSKEYS_ENABLED__ !== "undefined" &&
+    __T3CODE_BUILD_CLERK_PASSKEYS_ENABLED__ === "true") ||
+  process.env.VITE_CLERK_PASSKEYS_ENABLED === "true" ||
+  process.env.T3CODE_CLERK_PASSKEYS_ENABLED === "true";
+exposeClerkBridge({ passkeys: clerkPasskeysEnabled });
 
 // Runs before any app script reads localStorage. See DesktopLegacyLocalStorage.
 try {
