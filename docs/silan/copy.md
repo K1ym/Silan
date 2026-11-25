@@ -88,6 +88,10 @@
 | 右栏底部直聊占位    | 直接对{bot}补充一句（在当前 worktree 继续改）…                                                                 | Tell {bot} directly (continues in this worktree)…                                                                                                   |
 | 「这个话题」分组    | 她的理解（修改）· 用到的记忆与笔记（别再用 / 右栏打开）· Git 现场（编辑器打开 / 提交改动 / 建 PR）· 本话题用量 | Her understanding (Edit) · Memories & notes used (Stop using / Open in panel) · Workspace & Git (Open in editor / Commit / Create PR) · Topic usage |
 | 「话题列表」抽屉    | 搜标题或聊过的话… · 置顶 · 最近                                                                                | Search titles or messages… · Pinned · Recent                                                                                                        |
+| 空状态问候与承接台  | 新话题 · 想聊什么，或者先交给我一件事。 / 带我看一遍代码库 · 记下我的工作习惯 · 拟一个干活的 Bot / 接着上次：  | New topic · What's on your mind, or hand me a task first. / Walk me through a codebase · Remember how I work · Draft a helper bot / Pick up from:   |
+| 侧栏「此刻」空闲态  | 此刻 · 自主：照常 / 眼下没有急事 · {n} 个 Bot 待命（离开对话页时：此刻 · 正在聊的话题 / 回到和她的对话）       | Now · Autonomy: Usual / Nothing urgent · {n} bot(s) standing by (When away: Now · Current topic / Back to chat with her)                            |
+| 侧栏桌面更新横条    | Silan {version} 已就绪 · 重启更新                                                                              | Silan {version} is ready · Restart to update                                                                                                        |
+| 思考与工具披露栏    | 在想… · 正在回复 · 想了 {t} 秒 · 查了记忆 / 读了文件 / 读了笔记 / 调了工具 / 派了核查草案 / 拟了 Bot 草案      | Thinking… · Replying · Thought for {t}s · Checked memory / Read file / Read note / Called tool / Drafted check / Drafted bot                        |
 
 ### 3.3 Bot 页与双路创建（`ui-bot.html`、`ui-bot-flows.html`）
 
