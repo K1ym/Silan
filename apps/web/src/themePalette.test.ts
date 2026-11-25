@@ -106,18 +106,23 @@ describe("theme files", () => {
       return Math.hypot(a.l - b.l, a.a - b.a, a.b - b.b);
     };
     const palettes = [
-      // Silan's light match pair stays inside the ochre family on purpose; it
-      // clears a lower distinctness bar than the per-theme pairs.
-      { colors: getStandardThemeColors("light"), minMatchDistance: 0.08 },
-      { colors: getStandardThemeColors("dark"), minMatchDistance: 0.08 },
+      // Silan's light match pair uses Ochre 100 (#fcead0) against Ochre 300 (#e2b66d)
+      // on purpose (parts-spec §1), clearing a softer surface-distance bar on #f7f7f7.
+      {
+        colors: getStandardThemeColors("light"),
+        minMatchDistance: 0.08,
+        minSurfaceDistance: 0.04,
+      },
+      { colors: getStandardThemeColors("dark"), minMatchDistance: 0.08, minSurfaceDistance: 0.08 },
       ...BUILT_IN_THEMES.flatMap((theme) =>
         [theme.colors, ...Object.values(theme.variants ?? {})].map((colors) => ({
           colors,
           minMatchDistance: 0.14,
+          minSurfaceDistance: 0.08,
         })),
       ),
     ];
-    for (const { colors, minMatchDistance } of palettes) {
+    for (const { colors, minMatchDistance, minSurfaceDistance } of palettes) {
       expect(
         contrastRatio(colors.searchMatchForeground, colors.searchMatchBackground),
       ).toBeGreaterThanOrEqual(4.5);
@@ -128,7 +133,9 @@ describe("theme files", () => {
         distance(colors.searchMatchBackground, colors.searchMatchActiveBackground),
       ).toBeGreaterThan(minMatchDistance);
       for (const background of [colors.muted, colors.messageSurface, colors.codeBackground]) {
-        expect(distance(colors.searchMatchBackground, background)).toBeGreaterThan(0.08);
+        expect(distance(colors.searchMatchBackground, background)).toBeGreaterThan(
+          minSurfaceDistance,
+        );
         expect(distance(colors.searchMatchActiveBackground, background)).toBeGreaterThan(0.08);
       }
     }

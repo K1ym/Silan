@@ -6,14 +6,14 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#1b1b1b" />
+    <meta name="theme-color" content="#1b1b1e" />
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <script>
       (() => {
         const LIGHT_BACKGROUND = "#ffffff";
-        const DARK_BACKGROUND = "#1b1b1b";
+        const DARK_BACKGROUND = "#1b1b1e";
         const CUSTOM_THEMES_STORAGE_KEY = "t3code:themes:v1";
         const ENVIRONMENT_THEMES_STORAGE_KEY = "t3code:environment-themes:v1";
         const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "t3code:theme-follow-system";
@@ -28,7 +28,7 @@
             accent: "#2f5fa8",
           },
           dark: {
-            background: "#1b1b1b",
+            background: "#1b1b1e",
             foreground: "#f0f0f0",
             accent: "#95b9f1",
           },
@@ -45,10 +45,10 @@
             chrome: "oklch(1 0 0)",
           },
           dark: {
-            background: "oklch(0.222129 0 0)",
+            background: "oklch(0.2234 0.005771 285.923)",
             foreground: "oklch(0.95514 0 0)",
             accent: "oklch(0.780106 0.089553 259.071)",
-            chrome: "oklch(0.222129 0 0)",
+            chrome: "oklch(0.2234 0.005771 285.923)",
           },
         };
         // Keep this small boot-time copy in sync with the built-in palettes so
@@ -414,7 +414,7 @@
       }
 
       html.dark body {
-        background: #1b1b1b;
+        background: #1b1b1e;
         color: #f0f0f0;
       }
 
@@ -473,7 +473,7 @@
 
       html.dark #boot-error {
         --boot-error-fg: #f0f0f0;
-        --boot-error-bg: #1b1b1b;
+        --boot-error-bg: #1b1b1e;
       }
 
       html[data-theme-selected="true"] #boot-error {

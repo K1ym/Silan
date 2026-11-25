@@ -68,4 +68,18 @@
   --silan-moss-800: #28492a;
   --silan-moss-900: #1c311d;
   --silan-moss-950: #142114;
+  /* silan-surfaces:start */
+  --silan-tray-light: #ececee;
+  --silan-tray-hover-light: #e2e2e5;
+  --silan-tray-active-light: #dadade;
+  --silan-side-panel-light: #f8f8f9;
+  --silan-paper-light: #ffffff;
+  --silan-mist-surface-light: #f5f5f7;
+  --silan-tray-dark: #0c0c0d;
+  --silan-tray-hover-dark: #1c1c1f;
+  --silan-tray-active-dark: #252529;
+  --silan-side-panel-dark: #141416;
+  --silan-paper-dark: #1b1b1e;
+  --silan-mist-surface-dark: #222226;
+  /* silan-surfaces:end */
 }

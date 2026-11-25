@@ -14,6 +14,7 @@ import { Command, Flag } from "effect/cli";
 import { BRAND_ASSET_PATHS, DEVELOPMENT_PUBLIC_ICON_OVERRIDES } from "./lib/brand-assets.ts";
 
 const SILAN_THEME_RELATIVE_PATH = "assets/silan/color/silan-theme.json";
+const SILAN_COLOR_TOKENS_RELATIVE_PATH = "assets/silan/color/tokens.css";
 const SILAN_FLOWER_SVG_RELATIVE_PATH = "assets/silan/graphics/flower-line.svg";
 const SILAN_AVATARS_DIR_RELATIVE_PATH = "assets/silan/avatars";
 const SILAN_AVATARS_MANIFEST_RELATIVE_PATH = "assets/silan/avatars/manifest.json";
@@ -32,12 +33,27 @@ const SilanThemeRoleColors = Schema.Struct({
   accent: Schema.NonEmptyString,
 });
 
+const SilanThemeSurfaceColors = Schema.Struct({
+  tray: Schema.NonEmptyString,
+  trayHover: Schema.NonEmptyString,
+  trayActive: Schema.NonEmptyString,
+  sidePanel: Schema.NonEmptyString,
+  paper: Schema.NonEmptyString,
+  mistSurface: Schema.NonEmptyString,
+});
+
 const SilanThemeDocument = Schema.Struct({
   appearance: Schema.Literals(["light", "dark"]),
   colors: SilanThemeRoleColors,
   variants: Schema.Struct({
     dark: SilanThemeRoleColors,
   }),
+  surfaces: Schema.optionalKey(
+    Schema.Struct({
+      light: SilanThemeSurfaceColors,
+      dark: SilanThemeSurfaceColors,
+    }),
+  ),
 });
 const decodeSilanThemeDocument = Schema.decodeUnknownEffect(
   Schema.fromJsonString(SilanThemeDocument),
@@ -858,6 +874,49 @@ export const syncSilanAssets = Effect.fn("syncSilanAssets")(function* (
     },
   };
   const primaryPalette = bootTheme.appearance === "dark" ? bootTheme.dark : bootTheme.light;
+
+  if (themeDoc.surfaces) {
+    const colorTokensPath = path.join(repoRoot, SILAN_COLOR_TOKENS_RELATIVE_PATH);
+    const colorTokensExists = yield* fs
+      .exists(colorTokensPath)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (colorTokensExists) {
+      const currentColorTokens = yield* readTextFile(colorTokensPath);
+      const surfacesBlock = [
+        "  /* silan-surfaces:start */",
+        `  --silan-tray-light: ${normalizeColor(themeDoc.surfaces.light.tray)};`,
+        `  --silan-tray-hover-light: ${normalizeColor(themeDoc.surfaces.light.trayHover)};`,
+        `  --silan-tray-active-light: ${normalizeColor(themeDoc.surfaces.light.trayActive)};`,
+        `  --silan-side-panel-light: ${normalizeColor(themeDoc.surfaces.light.sidePanel)};`,
+        `  --silan-paper-light: ${normalizeColor(themeDoc.surfaces.light.paper)};`,
+        `  --silan-mist-surface-light: ${normalizeColor(themeDoc.surfaces.light.mistSurface)};`,
+        `  --silan-tray-dark: ${normalizeColor(themeDoc.surfaces.dark.tray)};`,
+        `  --silan-tray-hover-dark: ${normalizeColor(themeDoc.surfaces.dark.trayHover)};`,
+        `  --silan-tray-active-dark: ${normalizeColor(themeDoc.surfaces.dark.trayActive)};`,
+        `  --silan-side-panel-dark: ${normalizeColor(themeDoc.surfaces.dark.sidePanel)};`,
+        `  --silan-paper-dark: ${normalizeColor(themeDoc.surfaces.dark.paper)};`,
+        `  --silan-mist-surface-dark: ${normalizeColor(themeDoc.surfaces.dark.mistSurface)};`,
+        "  /* silan-surfaces:end */",
+      ].join("\n");
+      const markerPattern =
+        /[ \t]*\/\* silan-surfaces:start \*\/[\s\S]*?\/\* silan-surfaces:end \*\//;
+      if (!markerPattern.test(currentColorTokens)) {
+        return yield* new SilanAssetsSyncError({
+          reason: "invalid-source",
+          details: [
+            `${SILAN_COLOR_TOKENS_RELATIVE_PATH}: missing /* silan-surfaces:start */ ... /* silan-surfaces:end */ block`,
+          ],
+        });
+      }
+      const nextColorTokens = currentColorTokens.replace(markerPattern, surfacesBlock);
+      if (nextColorTokens !== currentColorTokens) {
+        pendingWrites.push({
+          relativePath: SILAN_COLOR_TOKENS_RELATIVE_PATH,
+          contents: Buffer.from(nextColorTokens, "utf8"),
+        });
+      }
+    }
+  }
 
   const currentIndexHtml = yield* readTextFile(path.join(repoRoot, WEB_INDEX_HTML_RELATIVE_PATH));
   const syncedIndex = renderSyncedIndexHtml(currentIndexHtml, bootTheme);

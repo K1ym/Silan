@@ -54,14 +54,17 @@
   --silan-rail-badge-fg: var(--silan-white);
 
   /* Three-layer nested rounded shell & wide desktop tiers (1440 / 1920 / 2560 — ui-shell-nested). */
-  --silan-tray: #ececee;
-  --silan-tray-hover: #e2e2e5;
-  --silan-tray-on: #dadade;
-  --silan-side-panel: #f8f8f9;
-  --silan-side-border: rgb(27 27 27 / 6%);
-  --silan-paper: #ffffff;
-  --silan-paper-border: rgb(27 27 27 / 7.5%);
-  --silan-paper-lift: 0 1px 2px rgb(27 27 27 / 3%), 0 4px 14px rgb(27 27 27 / 2.5%);
+  --silan-tray: var(--silan-tray-light);
+  --silan-tray-hover: var(--silan-tray-hover-light);
+  --silan-tray-on: var(--silan-tray-active-light);
+  --silan-side-panel: var(--silan-side-panel-light);
+  --silan-side-border: color-mix(in srgb, var(--silan-ink) 6%, transparent);
+  --silan-paper: var(--silan-white);
+  --silan-paper-border: color-mix(in srgb, var(--silan-ink) 7.5%, transparent);
+  --silan-paper-lift:
+    0 1px 2px color-mix(in srgb, var(--silan-ink) 3%, transparent),
+    0 4px 14px color-mix(in srgb, var(--silan-ink) 2.5%, transparent);
+  --silan-mist-surface: var(--silan-mist-surface-light);
   --silan-shell-pad: 10px;
   --silan-shell-gap: 8px;
   --silan-panel-radius: 14px;
@@ -80,7 +83,8 @@
 
   @variant dark {
     --silan-rail: color-mix(in srgb, var(--sidebar) 82%, black);
-    --silan-overlay-shadow: 0 8px 24px rgb(0 0 0 / 40%), 0 0 0 1px var(--border);
+    --silan-overlay-shadow:
+      0 8px 24px color-mix(in srgb, black 40%, transparent), 0 0 0 1px var(--silan-paper-border);
     --silan-header-cobalt: var(--silan-cobalt-300);
     --silan-header-brick: var(--silan-brick-400);
     --silan-header-idle-grey: var(--silan-neutral-700);
@@ -91,14 +95,15 @@
     --silan-now-layer-2: var(--silan-cobalt-800);
     --silan-rail-badge-bg: var(--silan-ochre-300);
     --silan-rail-badge-fg: var(--silan-ochre-950);
-    --silan-tray: #0c0c0d;
-    --silan-tray-hover: #1c1c1f;
-    --silan-tray-on: #252529;
-    --silan-side-panel: #141416;
-    --silan-side-border: rgb(255 255 255 / 6.5%);
-    --silan-paper: #1b1b1e;
-    --silan-paper-border: rgb(255 255 255 / 8%);
-    --silan-paper-lift: 0 2px 10px rgb(0 0 0 / 28%);
+    --silan-tray: var(--silan-tray-dark);
+    --silan-tray-hover: var(--silan-tray-hover-dark);
+    --silan-tray-on: var(--silan-tray-active-dark);
+    --silan-side-panel: var(--silan-side-panel-dark);
+    --silan-side-border: color-mix(in srgb, var(--silan-white) 6.5%, transparent);
+    --silan-paper: var(--silan-paper-dark);
+    --silan-paper-border: color-mix(in srgb, var(--silan-white) 8%, transparent);
+    --silan-paper-lift: 0 2px 10px color-mix(in srgb, black 28%, transparent);
+    --silan-mist-surface: var(--silan-mist-surface-dark);
   }
 }
 
@@ -253,12 +258,12 @@ html[data-theme-id="silan-white"] {
 
 /* Silan SidePeek overlay (< 1680px) & ThreadDetailsCard paper styling (ui-right-panel-nested). */
 [data-slot="sheet-backdrop"]:has(+ [data-slot="sheet-viewport"] > [data-silan-side-peek]) {
-  background: rgb(27 27 27 / 14%);
+  background: color-mix(in srgb, var(--silan-ink) 14%, transparent);
   backdrop-filter: none;
 }
 
 .dark [data-slot="sheet-backdrop"]:has(+ [data-slot="sheet-viewport"] > [data-silan-side-peek]) {
-  background: rgb(0 0 0 / 44%);
+  background: color-mix(in srgb, black 44%, transparent);
 }
 
 [data-slot="sheet-viewport"]:has(> [data-silan-side-peek]) {
