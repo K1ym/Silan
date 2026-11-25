@@ -66,6 +66,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "../ui/sidebar";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { scrollToSettingsTarget } from "./settingsLayout";
@@ -80,6 +81,7 @@ import {
 } from "./settingsSearch";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { useAvailableSettingsSearchItems } from "./useAvailableSettingsSearchItems";
+import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 
 const SnapShotIcon = createLucideIcon("snap-shot", [
   [
@@ -166,25 +168,34 @@ function SettingsSectionIcon({ to }: { to: SettingsPath }) {
   return <Icon className="size-4 h-5 shrink-0 text-(--sidebar-icon-color)" />;
 }
 
-function SilanModelCountBadge({ compactCollapsed }: { readonly compactCollapsed: boolean }) {
+function useSettingsSidebarEnvironmentId() {
   const scope = useOptionalSettingsScope();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentId = scope?.environment?.environmentId ?? primaryEnvironmentId;
+  const { environments } = useEnvironments();
+  const machineParam = useLocation({
+    select: (location) => {
+      const search = location.search as Record<string, unknown> | undefined;
+      return typeof search?.machine === "string" ? search.machine : undefined;
+    },
+  });
+  if (scope?.environment?.environmentId) return scope.environment.environmentId;
+  if (machineParam) {
+    const matched = environments.find((environment) => environment.environmentId === machineParam);
+    if (matched) return matched.environmentId;
+  }
+  return primaryEnvironmentId;
+}
+
+function SilanModelCountBadge() {
+  const environmentId = useSettingsSidebarEnvironmentId();
   if (!environmentId) return null;
-  return (
-    <EnvironmentSilanModelCountBadge
-      environmentId={environmentId}
-      compactCollapsed={compactCollapsed}
-    />
-  );
+  return <EnvironmentSilanModelCountBadge environmentId={environmentId} />;
 }
 
 function EnvironmentSilanModelCountBadge({
   environmentId,
-  compactCollapsed,
 }: {
   readonly environmentId: NonNullable<ReturnType<typeof usePrimaryEnvironmentId>>;
-  readonly compactCollapsed: boolean;
 }) {
   const settings = useEnvironmentSettings(environmentId);
   const savedModelsCount = settings.silanModel?.models?.length ?? 0;
@@ -194,17 +205,14 @@ function EnvironmentSilanModelCountBadge({
     <span
       data-silan-settings-mono=""
       aria-hidden="true"
-      className={cn(
-        "pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums",
-        compactCollapsed && "max-md:hidden",
-      )}
+      className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums"
     >
       {count}
     </span>
   );
 }
 
-function ProviderUpdatesCountBadge({ compactCollapsed }: { readonly compactCollapsed: boolean }) {
+function ProviderUpdatesCountBadge() {
   const gt = useGT();
   const { machines } = useProviderUpdates();
   const count = machines.reduce((sum, machine) => sum + machine.candidates.length, 0);
@@ -213,32 +221,23 @@ function ProviderUpdatesCountBadge({ compactCollapsed }: { readonly compactColla
     <span
       data-silan-provider-updates-badge=""
       aria-hidden="true"
-      className={cn(
-        "pointer-events-none absolute end-2 top-1/2 -translate-y-1/2 rounded-full bg-(--silan-settings-upd-bg) px-1.75 py-0.5 text-2xs leading-tight font-medium text-(--silan-settings-upd-fg) tabular-nums",
-        compactCollapsed && "max-md:hidden",
-      )}
+      className="pointer-events-none absolute end-2 top-1/2 -translate-y-1/2 rounded-full bg-(--silan-settings-upd-bg) px-1.75 py-0.5 text-2xs leading-tight font-medium text-(--silan-settings-upd-fg) tabular-nums"
     >
       {gt("{count} updates", { count })}
     </span>
   );
 }
 
-function McpCountBadge({ compactCollapsed }: { readonly compactCollapsed: boolean }) {
-  const scope = useOptionalSettingsScope();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentId = scope?.environment?.environmentId ?? primaryEnvironmentId;
+function McpCountBadge() {
+  const environmentId = useSettingsSidebarEnvironmentId();
   if (!environmentId) return null;
-  return (
-    <EnvironmentMcpCountBadge environmentId={environmentId} compactCollapsed={compactCollapsed} />
-  );
+  return <EnvironmentMcpCountBadge environmentId={environmentId} />;
 }
 
 function EnvironmentMcpCountBadge({
   environmentId,
-  compactCollapsed,
 }: {
   readonly environmentId: NonNullable<ReturnType<typeof usePrimaryEnvironmentId>>;
-  readonly compactCollapsed: boolean;
 }) {
   const catalog = useAtomValue(silan.mcpSettingsAtom(environmentId));
   if (!AsyncResult.isSuccess(catalog) || catalog.value.servers.length === 0) return null;
@@ -246,10 +245,7 @@ function EnvironmentMcpCountBadge({
     <span
       data-silan-settings-mono=""
       aria-hidden="true"
-      className={cn(
-        "pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums",
-        compactCollapsed && "max-md:hidden",
-      )}
+      className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums"
     >
       {`MCP ${catalog.value.servers.length}`}
     </span>
@@ -258,11 +254,9 @@ function EnvironmentMcpCountBadge({
 
 function AboutFooterVersionRow({
   active,
-  compactCollapsed,
   onClick,
 }: {
   readonly active: boolean;
-  readonly compactCollapsed: boolean;
   readonly onClick: () => void;
 }) {
   const updateState = useDesktopUpdateState();
@@ -278,12 +272,7 @@ function AboutFooterVersionRow({
   })();
 
   return (
-    <div
-      className={cn(
-        "mt-auto shrink-0 border-t border-sidebar-border/80 px-3 pt-2.5 pb-3 2xl:px-3.5 2xl:pb-3.5",
-        compactCollapsed && "max-md:hidden",
-      )}
-    >
+    <div className="mt-auto shrink-0 border-t border-sidebar-border/80 px-3 pt-2.5 pb-3 min-[1800px]:px-3.5 min-[1800px]:pb-3.5">
       <button
         type="button"
         data-settings-about-footer=""
@@ -292,7 +281,7 @@ function AboutFooterVersionRow({
         className={cn(
           "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
           active
-            ? "bg-background font-medium text-foreground ring-1 ring-inset ring-border"
+            ? "bg-(--silan-paper) font-medium text-foreground ring-1 ring-inset ring-border"
             : "text-sidebar-muted-foreground hover:bg-silan-row hover:text-sidebar-foreground",
         )}
       >
@@ -316,14 +305,14 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const navArea = workspaceAreaProps("settings-nav", 0, gt("Settings sections"));
   const navigate = useNavigate();
   const closeAppModal = useCloseAppModal();
+  const { isMobile, setOpenMobile } = useSidebar();
   const scopeContext = useOptionalSettingsScope();
+  const fallbackProjectGroups = useSettingsProjectGroups();
   const { environments } = useEnvironments();
   const currentHash = useLocation({ select: (location) => location.hash });
   const activePath = SETTINGS_DETAIL_PAGE_PARENTS[pathname] ?? pathname;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  // Below md the nav is an icon rail; searching expands it over the page.
-  const [compactSearchOpen, setCompactSearchOpen] = useState(false);
   const [activeResultIndex, setActiveResultIndex] = useState(0);
   const searchableItems = useAvailableSettingsSearchItems();
   const results = searchSettings(query, searchableItems, m);
@@ -367,7 +356,6 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       }
 
       event.preventDefault();
-      setCompactSearchOpen(true);
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     };
@@ -375,12 +363,8 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the search input DOM node after the compact search opens
-  useEffect(() => {
-    if (compactSearchOpen) searchInputRef.current?.focus();
-  }, [compactSearchOpen]);
-
   const handleSectionClick = (to: SettingsPath) => {
+    if (isMobile) setOpenMobile(false);
     void navigate({
       to,
       hash: "",
@@ -395,7 +379,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   };
   const handleSearchResultClick = (item: SettingsSearchItem) => {
     clearSearch();
-    setCompactSearchOpen(false);
+    if (isMobile) setOpenMobile(false);
     const targetId = item.targetId ?? item.id;
     revealSettingsSearchTarget(targetId);
     if (pathname === item.to && currentHash.replace(/^#/, "") === targetId) {
@@ -437,19 +421,18 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     }
   };
 
-  const projectCount = scopeContext?.groups.length ?? 0;
+  const projectCount = scopeContext?.groups.length ?? fallbackProjectGroups.length;
   const machineCount = environments.length > 1 ? environments.length : 0;
-  const compactCollapsed = !compactSearchOpen;
 
   const renderBadge = (to: SettingsPath) => {
     if (to === "/settings/silan-model") {
-      return <SilanModelCountBadge compactCollapsed={compactCollapsed} />;
+      return <SilanModelCountBadge />;
     }
     if (to === "/settings/providers") {
-      return <ProviderUpdatesCountBadge compactCollapsed={compactCollapsed} />;
+      return <ProviderUpdatesCountBadge />;
     }
     if (to === "/settings/delegation") {
-      return <McpCountBadge compactCollapsed={compactCollapsed} />;
+      return <McpCountBadge />;
     }
     const count =
       to === "/settings/projects"
@@ -462,10 +445,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       <span
         data-silan-settings-mono=""
         aria-hidden="true"
-        className={cn(
-          "pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums",
-          compactCollapsed && "max-md:hidden",
-        )}
+        className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums"
       >
         {count}
       </span>
@@ -473,18 +453,12 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   };
 
   const renderNavGroup = (group: (typeof SETTINGS_NAV_GROUPS)[number], index: number) => (
-    <div
-      key={group.heading}
-      className={cn(
-        "flex flex-col gap-0.5",
-        "max-md:border-t max-md:border-sidebar-border max-md:pt-3 max-md:first:border-t-0 max-md:first:pt-0",
-      )}
-    >
+    <div key={group.heading} className="flex flex-col gap-0.5">
       <h3
         id={`settings-nav-group-${index}`}
         className={cn(
           "px-2.5 pt-1 pb-0.5 text-2xs text-sidebar-muted-foreground/85",
-          group.headingHidden ? "sr-only" : !compactSearchOpen && "max-md:sr-only",
+          group.headingHidden && "sr-only",
         )}
       >
         {m(group.heading)}
@@ -493,7 +467,6 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       <div role="group" aria-labelledby={`settings-nav-group-${index}`}>
         <SidebarMenu>
           {group.paths.map((to) => {
-            const Icon = SETTINGS_SECTION_ICONS[to];
             const isActive = activePath === to || activePath.startsWith(`${to}/`);
             return (
               <SidebarMenuItem key={to} className="relative">
@@ -504,10 +477,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                   isActive={isActive}
                   onClick={() => handleSectionClick(to)}
                 >
-                  <Icon className={cn(!compactSearchOpen ? "md:hidden" : "hidden")} />
-                  <span className={cn("truncate", !compactSearchOpen && "max-md:sr-only")}>
-                    {m(SETTINGS_NAV_LABELS[to])}
-                  </span>
+                  <span className="truncate">{m(SETTINGS_NAV_LABELS[to])}</span>
                 </SidebarMenuButton>
                 {renderBadge(to)}
               </SidebarMenuItem>
@@ -523,23 +493,19 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       {...navArea}
       data-silan-settings-nav=""
       role="navigation"
-      className={cn(
-        "flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden bg-(--silan-settings-side) text-sidebar-foreground max-md:w-14 md:w-[284px] md:rounded-2xl md:ring-1 md:ring-inset md:ring-(--silan-settings-side-border) 2xl:w-[312px]",
-        compactSearchOpen &&
-          "max-md:absolute max-md:inset-y-0 max-md:start-0 max-md:z-10 max-md:w-full",
-      )}
+      className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-transparent text-sidebar-foreground"
     >
       <SidebarContent>
         <SidebarGroup>
-          <div className="flex min-h-full flex-1 flex-col gap-2.5 2xl:gap-3">
+          <div className="flex min-h-full flex-1 flex-col gap-2.5 min-[1800px]:gap-3">
             {/* Back to chat */}
             <button
               type="button"
-              onClick={() => void closeAppModal()}
-              className={cn(
-                "inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-silan-row hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring",
-                !compactSearchOpen && "max-md:hidden",
-              )}
+              onClick={() => {
+                if (isMobile) setOpenMobile(false);
+                void closeAppModal();
+              }}
+              className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-silan-row hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <ArrowLeftIcon className="size-3.5 shrink-0" aria-hidden="true" />
               <span>
@@ -548,12 +514,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
             </button>
 
             {/* Search settings */}
-            <div
-              className={cn(
-                "flex h-8.5 items-center gap-2 rounded-lg bg-background px-2.5 text-xs text-sidebar-muted-foreground ring-1 ring-inset ring-border focus-within:ring-ring",
-                !compactSearchOpen && "max-md:hidden",
-              )}
-            >
+            <div className="flex h-8.5 items-center gap-2 rounded-lg bg-(--silan-paper) px-2.5 text-xs text-sidebar-muted-foreground ring-1 ring-inset ring-border focus-within:ring-ring">
               <SearchIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground/80" />
               {/* Native search inputs clear on Escape even during IME composition. */}
               <SidebarInput
@@ -566,10 +527,6 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                   setActiveResultIndex(0);
                 }}
                 onKeyDown={handleSearchKeyDown}
-                onFocus={() => setCompactSearchOpen(true)}
-                onBlur={() => {
-                  if (!isSearching) setCompactSearchOpen(false);
-                }}
                 placeholder={gt("Search settings…")}
                 aria-label={gt("Search settings")}
                 role="combobox"
@@ -652,21 +609,9 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
               </GlideMenu>
             ) : (
               <GlideMenu className="flex min-h-0 flex-1 flex-col">
-                {compactSearchOpen ? null : (
-                  <SidebarMenu className="mb-2 md:hidden">
-                    <SidebarMenuItem>
-                      <SidebarMenuButton
-                        aria-label={gt("Search settings")}
-                        onClick={() => setCompactSearchOpen(true)}
-                      >
-                        <SearchIcon />
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  </SidebarMenu>
-                )}
                 <div
                   onKeyDown={handleSettingsSectionKeyDown}
-                  className="flex flex-col gap-2.5 2xl:gap-3"
+                  className="flex flex-col gap-2.5 min-[1800px]:gap-3"
                 >
                   {SETTINGS_NAV_GROUPS.map((group, index) => renderNavGroup(group, index))}
                 </div>
@@ -678,11 +623,10 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       {isSearching ? null : (
         <AboutFooterVersionRow
           active={activePath === "/settings/about"}
-          compactCollapsed={compactCollapsed}
           onClick={() => handleSectionClick("/settings/about")}
         />
       )}
-      <SidebarFooter className="shrink-0 empty:hidden max-md:hidden">
+      <SidebarFooter className="shrink-0 empty:hidden">
         <Suspense fallback={null}>
           <T3ConnectSidebarSignIn />
         </Suspense>

@@ -56,9 +56,11 @@ function useOpenThreadFamily(threadRef: ScopedThreadRef | null, missing: boolean
 export function ThreadRouteView({
   target,
   background = false,
+  hidden = false,
 }: {
   target: ThreadRouteTarget;
   background?: boolean;
+  hidden?: boolean;
 }) {
   const navigate = useNavigate();
   const draftId = target.kind === "draft" ? target.draftId : null;
@@ -247,7 +249,11 @@ export function ThreadRouteView({
 
   return (
     <SidebarInset
-      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+      className={
+        hidden
+          ? "hidden! h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+          : "h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+      }
       inert={background}
     >
       <BackgroundThreadContext value={background}>

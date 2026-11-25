@@ -6,7 +6,6 @@ import { RotateCcwIcon } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { useSettingsRestore } from "../components/settings/SettingsPanels";
 
-import { SettingsSidebarNav } from "../components/settings/SettingsSidebarNav";
 import {
   SettingsScopeProvider,
   useSettingsScope,
@@ -26,7 +25,7 @@ import {
   movedSettingsPath,
 } from "../components/settings/settingsSearch";
 import { useCloseAppModal } from "../components/sidebar/mainAppLocation";
-import { useSidebar } from "../components/ui/sidebar";
+import { SidebarInset } from "../components/ui/sidebar";
 
 function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void }) {
   const { changedSettingLabels, restoreDefaults } = useSettingsRestore(onRestored);
@@ -135,7 +134,6 @@ function SettingsContentLayout() {
   const contentArea = workspaceAreaProps("settings", 1, gt("Settings content"));
   const location = useLocation();
   const closeAppModal = useCloseAppModal();
-  const { state: sidebarState, isMobile } = useSidebar();
   const { search, environment } = useSettingsScope();
   const contentScopeKey =
     location.pathname === "/settings/diagnostics" ||
@@ -143,7 +141,6 @@ function SettingsContentLayout() {
       ? environment?.environmentId
       : JSON.stringify(search);
   const [restoreSignal, setRestoreSignal] = useState(0);
-  const showSidebarNav = isMobile || sidebarState !== "collapsed";
 
   // Escape closes full-page settings when no nested dialog, popup, or editable field claims it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window Escape shortcut for returning to chat
@@ -173,15 +170,14 @@ function SettingsContentLayout() {
   }, [closeAppModal]);
 
   return (
-    <div
+    <SidebarInset
       data-silan-settings-shell=""
       data-app-modal=""
-      className="fixed inset-y-0 right-0 left-0 z-30 flex min-h-0 min-w-0 bg-silan-rail text-foreground md:left-15 md:gap-2 md:py-2.5 md:pe-2.5 2xl:gap-2.5 2xl:py-3 2xl:pe-3"
+      className="h-svh min-h-0 min-w-0 overflow-hidden md:h-dvh"
     >
-      {showSidebarNav ? <SettingsSidebarNav pathname={location.pathname} /> : null}
       <main
         {...contentArea}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:rounded-2xl md:shadow-(--silan-settings-paper-lift) md:ring-1 md:ring-inset md:ring-(--silan-settings-paper-border)"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-foreground max-md:pt-11"
       >
         {location.pathname === "/settings/general" ? (
           <header className="flex h-11 shrink-0 items-center justify-end px-4 pt-2">
@@ -196,7 +192,7 @@ function SettingsContentLayout() {
           </SettingsScopeBoundary>
         </div>
       </main>
-    </div>
+    </SidebarInset>
   );
 }
 

@@ -56,7 +56,7 @@ function EnvironmentSilanModelRoute({
   return (
     <SettingsPageContainer
       hideScopeSentence
-      className="max-w-[788px] gap-5 pt-7 2xl:max-w-[868px] 2xl:gap-6 2xl:pt-9"
+      className="max-w-[calc(var(--silan-stage-max-w)+4.25rem)] gap-4 px-5 pt-7 pb-8 sm:px-8.5 min-[1800px]:max-w-[calc(var(--silan-stage-max-w)+5.5rem)] min-[1800px]:gap-5 min-[1800px]:px-11 min-[1800px]:pt-9 min-[1800px]:pb-10"
     >
       <div className="flex flex-wrap items-start justify-between gap-3 px-0.5">
         <div className="min-w-0 flex-1">

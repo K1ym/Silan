@@ -9,6 +9,8 @@ import { FileTextIcon, MessageCircleIcon, PanelLeftIcon, SettingsIcon } from "lu
 import { lazy, Suspense, useState, type ReactElement, type ReactNode } from "react";
 
 import type { AppSidebarShell } from "../../components/AppSidebarLayout";
+import { SettingsSidebarNav } from "../../components/settings/SettingsSidebarNav";
+import { isSettingsPath } from "../../components/sidebar/mainAppLocation";
 import silanDoneIcon from "../../../../../assets/silan/status/silan-done.svg?url";
 import silanErrorIcon from "../../../../../assets/silan/status/silan-error.svg?url";
 import silanIdleIcon from "../../../../../assets/silan/status/silan-idle.svg?url";
@@ -61,10 +63,6 @@ function RailTooltip({ label, children }: { label: string; children: ReactElemen
       <TooltipPopup side="right">{label}</TooltipPopup>
     </Tooltip>
   );
-}
-
-function isSettingsPath(pathname: string) {
-  return pathname === "/settings" || pathname.startsWith("/settings/");
 }
 
 /** The icon rail: Silan and Notes on top; collapsing the panel and Settings at the bottom. */
@@ -247,7 +245,7 @@ function SilanRail() {
   );
 }
 
-/** The panel beside the rail: Notes management on `/notes`, her letterhead + Now + lists elsewhere. */
+/** The panel beside the rail: Notes on `/notes`, Settings nav on `/settings/*`, her letterhead + Now + lists elsewhere. */
 function SilanSidebarPanel({
   machineSlot,
   mobileDrawerFooter,
@@ -257,13 +255,17 @@ function SilanSidebarPanel({
 } = {}) {
   // On phones the sheet carries the rail; on wider screens it stays outside the panel.
   const { isMobile, setOpenMobile } = useSidebar();
-  const isNotesRoute = useLocation({ select: (location) => location.pathname === "/notes" });
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const isNotesRoute = pathname === "/notes";
+  const isSettingsRoute = isSettingsPath(pathname);
   return (
     <div className="flex h-full min-h-0">
       {isMobile ? <SilanRail /> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-(--silan-side-panel) md:bg-transparent">
         {isNotesRoute ? (
           <SilanNotesSidebar />
+        ) : isSettingsRoute ? (
+          <SettingsSidebarNav pathname={pathname} />
         ) : (
           <>
             <SilanSidebarHeader {...(machineSlot !== undefined ? { machineSlot } : {})} />

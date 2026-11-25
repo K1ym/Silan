@@ -76,4 +76,21 @@ describe("Silan shell", () => {
       expect(silanItem().element().querySelector("img") !== null).toBe(collapsed);
     }
   });
+
+  it("renders settings navigation inside the shared nested shell and marks the Settings rail item active", async () => {
+    await page.viewport(1280, 800);
+    await using screen = await render(
+      <AppSidebarLayout shell={silanAppShell}>
+        <main />
+      </AppSidebarLayout>,
+      { router: "/settings/silan-model" },
+    );
+    const rail = screen.getByRole("navigation", { name: "Navigation" });
+    await expect
+      .element(rail.getByRole("link", { name: "Settings" }))
+      .toHaveAttribute("aria-current", "page");
+    await expect
+      .element(screen.getByRole("navigation", { name: "Settings sections" }))
+      .toBeVisible();
+  });
 });
