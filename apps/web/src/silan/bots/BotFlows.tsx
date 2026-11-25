@@ -897,7 +897,7 @@ export function CreateBotDialog({
                     : gt("No space selected yet. Add a space so this Bot knows its boundary.")}
                 </p>
               ) : (
-                <div className="flex flex-col gap-1.5 rounded-xl bg-silan-mist p-2">
+                <div data-silan-bot-mist="" className="flex flex-col gap-1.5 rounded-xl p-2">
                   {visibleSpaceRows.map((row, rowIndex) => {
                     const selectedSpace = spaces.find((s) => s.id === row.spaceId);
                     const isPureResearch = selectedSpace

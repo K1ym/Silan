@@ -209,7 +209,6 @@ function DualModeGroupHarness({ includeTopics = false }: { readonly includeTopic
           environmentId={ENV_ID}
           group={makeGroup()}
           bots={[makeBot()]}
-          boundProjectTitle="Silan Desktop"
           onRequestDissolve={() => {}}
         />
       </ChatCanvas>

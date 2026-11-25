@@ -2,23 +2,27 @@
 @import "../../../../../assets/silan/empty/silan-empty.css";
 
 :root {
-  --silan-ring-hairline: #e1e1e1;
-  --silan-ring-thinking: #2f5fa8;
-  --silan-ring-working-main: #2f5fa8;
-  --silan-ring-working-offset: #c8963e;
-  --silan-ring-needs-you: #c8963e;
-  --silan-ring-failed-main: #7a7a7a;
-  --silan-ring-failed-offset: #ab4235;
+  --silan-ring-hairline: var(--silan-neutral-200);
+  --silan-ring-thinking: var(--silan-cobalt-600);
+  --silan-ring-working-main: var(--silan-cobalt-600);
+  --silan-ring-working-offset: var(--silan-ochre-400);
+  --silan-ring-needs-you: var(--silan-ochre-400);
+  --silan-ring-failed-main: var(--silan-neutral-500);
+  --silan-ring-failed-offset: var(--silan-brick-600);
 }
 
 .dark {
-  --silan-ring-hairline: #2e2e2e;
-  --silan-ring-thinking: #95b9f1;
-  --silan-ring-working-main: #95b9f1;
-  --silan-ring-working-offset: #e2b66d;
-  --silan-ring-needs-you: #e2b66d;
-  --silan-ring-failed-main: #9e9e9e;
-  --silan-ring-failed-offset: #d67161;
+  --silan-ring-hairline: var(--silan-neutral-800);
+  --silan-ring-thinking: var(--silan-cobalt-300);
+  --silan-ring-working-main: var(--silan-cobalt-300);
+  --silan-ring-working-offset: var(--silan-ochre-300);
+  --silan-ring-needs-you: var(--silan-ochre-300);
+  --silan-ring-failed-main: var(--silan-neutral-400);
+  --silan-ring-failed-offset: var(--silan-brick-400);
+}
+
+[data-silan-bot-mist] {
+  background: var(--silan-mist-surface);
 }
 
 [data-silan-display] {
@@ -33,7 +37,7 @@
 }
 
 [data-silan-bot-avatar] {
-  background-color: #ffffff;
+  background-color: var(--silan-white);
   border: 1px solid var(--silan-ring-hairline);
 }
 
@@ -149,7 +153,7 @@
   align-items: center;
   padding-inline: 8px;
   border-radius: 6px;
-  background: var(--color-silan-mist);
+  background: var(--silan-mist-surface);
   color: var(--muted-foreground);
   font-size: 11.5px;
 }
@@ -160,8 +164,8 @@
   align-items: center;
   gap: 8px;
   padding: 9px 12px;
-  border-radius: 10px;
-  background: var(--color-silan-mist);
+  border-radius: 12px;
+  background: var(--silan-mist-surface);
 }
 
 [data-silan-bot-space-chip] {
@@ -170,7 +174,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 9px 0 6px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--background);
   box-shadow: inset 0 0 0 1px var(--border);
   font-size: 12px;
@@ -224,8 +228,8 @@ button[data-silan-bot-space-chip]:hover {
 
 [data-silan-bot-guard-note] {
   padding: 9px 14px;
-  border-radius: 10px;
-  background: var(--color-silan-mist);
+  border-radius: 12px;
+  background: var(--silan-mist-surface);
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--muted-foreground);
@@ -238,14 +242,14 @@ button[data-silan-bot-space-chip]:hover {
   gap: 12px;
   padding: 13px 15px;
   border-radius: 12px;
-  background: var(--color-silan-mist);
+  background: var(--silan-mist-surface);
 }
 
 [data-silan-bot-mount-pill] {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--background);
   box-shadow: inset 0 0 0 1px var(--border);
   font-size: 11px;
@@ -260,7 +264,7 @@ button[data-silan-bot-space-chip]:hover {
 
 [data-silan-bot-hold-group] {
   border-radius: 12px;
-  background: var(--color-silan-mist);
+  background: var(--silan-mist-surface);
   padding: 2px 15px;
 }
 
@@ -270,8 +274,8 @@ button[data-silan-bot-space-chip]:hover {
   align-items: center;
   gap: 12px;
   padding: 12px 14px;
-  border-radius: 11px;
-  background: var(--color-silan-mist);
+  border-radius: 12px;
+  background: var(--silan-mist-surface);
 }
 
 [data-silan-bot-work-row="done"] {
@@ -329,7 +333,7 @@ button[data-silan-bot-space-chip]:hover {
   height: 30px;
   padding: 0 10px 0 8px;
   border-radius: 999px;
-  background: var(--color-silan-mist);
+  background: var(--silan-mist-surface);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -360,7 +364,7 @@ button[data-silan-bot-space-chip]:hover {
   height: 20px;
   padding-inline: 7px;
   border-radius: 6px;
-  background: var(--color-silan-mist);
+  background: var(--silan-mist-surface);
   color: var(--muted-foreground);
   font-size: 11px;
   font-weight: 500;
@@ -423,7 +427,7 @@ button[data-silan-bot-space-chip]:hover {
 [data-silan-grp-fchip] {
   height: 24px;
   padding-inline: 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--background);
   box-shadow: inset 0 0 0 1px var(--border);
   display: inline-flex;
@@ -438,7 +442,7 @@ button[data-silan-bot-space-chip]:hover {
   max-width: 520px;
   padding: 9px 15px;
   border-radius: 16px 16px 4px 16px;
-  background: var(--color-silan-mist);
+  background: var(--silan-mist-surface);
   font-size: 15px;
   line-height: 1.6;
   color: var(--foreground);
@@ -463,13 +467,9 @@ button[data-silan-bot-space-chip]:hover {
   bottom: calc(100% + 10px);
   width: min(312px, calc(100% - 32px));
   padding: 6px;
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--background);
-  box-shadow: var(
-    --silan-pill-float-shadow,
-    0 10px 28px rgba(27, 27, 27, 0.09),
-    0 0 0 1px rgba(27, 27, 27, 0.06)
-  );
+  box-shadow: var(--silan-pill-float-shadow, var(--silan-overlay-shadow));
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -489,7 +489,7 @@ button[data-silan-bot-space-chip]:hover {
 [data-silan-grp-at-item] {
   min-height: 38px;
   padding: 4px 9px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 0;
   background: transparent;
   width: 100%;
@@ -518,7 +518,7 @@ button[data-silan-bot-space-chip]:hover {
   padding-inline: 7px;
   border-radius: 6px;
   border: 0;
-  background: var(--color-silan-mist);
+  background: var(--silan-mist-surface);
   font-size: 11px;
   color: var(--muted-foreground);
   display: inline-flex;

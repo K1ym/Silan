@@ -326,6 +326,8 @@ export function extractBotCommandErrorMessage(
         case "notProjectMember":
         case "notSpaceMember":
           return gt("Add this Bot to the target space before assigning work there.");
+        case "spaceNotFound":
+          return gt("The selected space could not be found or has not been adopted yet.");
         case "crossSpaceForbidden":
           return gt(
             "This temporary Bot is locked to its own space. Keep it as permanent before joining another space.",

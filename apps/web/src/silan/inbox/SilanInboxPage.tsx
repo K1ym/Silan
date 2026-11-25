@@ -22,6 +22,7 @@ import { Toggle } from "../../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { randomUUID } from "../../lib/utils";
 import {
   selectThreadRightPanelState,
@@ -33,7 +34,8 @@ import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { type TimestampFormat } from "@t3tools/contracts/settings";
+import { formatDayAwareTimestamp, parseTimestampDate } from "../../timestampFormat";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   extractBotCommandErrorMessage,
@@ -138,6 +140,26 @@ export function SilanInboxPage({ search }: { readonly search: SilanInboxSearch }
   );
 }
 
+function formatInboxCardTimestamp(
+  isoDate: string,
+  timestampFormat: TimestampFormat,
+  nowMs: number,
+  gt: ReturnType<typeof useGT>,
+): string {
+  const date = parseTimestampDate(isoDate);
+  if (!date) return "";
+  const nowDate = new Date(nowMs);
+  const sameDay =
+    date.getFullYear() === nowDate.getFullYear() &&
+    date.getMonth() === nowDate.getMonth() &&
+    date.getDate() === nowDate.getDate();
+  if (sameDay) {
+    const time = formatDayAwareTimestamp(isoDate, timestampFormat, nowMs);
+    return nowMs - date.getTime() >= 15 * 60_000 ? gt("today at {time}", { time }) : time;
+  }
+  return formatDayAwareTimestamp(isoDate, timestampFormat, nowMs);
+}
+
 function SilanInboxConnectedView({
   environmentId,
   explicitEnvironmentId,
@@ -149,6 +171,7 @@ function SilanInboxConnectedView({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const timestampFormat = useEnvironmentSettings(environmentId, (s) => s.timestampFormat);
   const { environments } = useEnvironments();
   const projects = useProjects();
   const allThreads = useVisibleThreadShells();
@@ -980,7 +1003,12 @@ function SilanInboxConnectedView({
                                   data-silan-mono=""
                                   className="ms-auto shrink-0 text-2xs text-muted-foreground"
                                 >
-                                  {formatDayAwareTimestamp(card.headerRightMeta.iso, "locale")}
+                                  {formatInboxCardTimestamp(
+                                    card.headerRightMeta.iso,
+                                    timestampFormat,
+                                    now.getTime(),
+                                    gt,
+                                  )}
                                 </span>
                               )}
                             </div>

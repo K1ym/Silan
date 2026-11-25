@@ -611,15 +611,15 @@ describe("SilanBotFlows browser interactions", () => {
           id: botQa,
           environmentId: ENV_ID,
           ownerScope: SCOPE_ID,
-          revision: SilanRevision.make(1),
+          revision: SilanRevision.make(3),
           name: "QA",
           avatar: { seed: "qa" },
           summary: "Read-only auditor.",
           instructions: "",
           source: "ownerCreated",
-          tenancy: "permanent",
-          spaceId: null,
-          originText: null,
+          tenancy: "temporary",
+          spaceId: SPACE_SILAN,
+          originText: "Temporary migration reviewer",
           leaveAt: null,
           lifecycle: "active",
           holds: [],
@@ -642,6 +642,7 @@ describe("SilanBotFlows browser interactions", () => {
       groups: [
         {
           ...makeGroup(),
+          lead: { kind: "bot", botId: botQa },
           members: [
             { botId: BOT_A, role: "helper" },
             { botId: botQa, role: "reviewer" },
@@ -663,8 +664,68 @@ describe("SilanBotFlows browser interactions", () => {
     );
 
     await expect.element(screen.getByText("1 working · 1 waiting on you")).toBeVisible();
-    await expect.element(page.getByText("Silan leads · 3")).toBeVisible();
+    await expect.element(page.getByText("QA leads · 2")).toBeVisible();
     await expect.element(page.getByText("Shares mounts and notes in this space")).toBeVisible();
+
+    const composerForm = screen.container.querySelector(
+      "form[data-silan-composer]",
+    ) as HTMLFormElement;
+    expect(composerForm?.getAttribute("data-pill-layout")).toBe("idle");
+
+    // Trigger Switch space on the inline This Group card -> temporary Bot conflict -> atomic Remove from Group first
+    await userEvent.click(page.getByTestId("group-switch-space-trigger"));
+    await userEvent.click(page.getByRole("menuitem", { name: "AI Hardware Weekly" }));
+    await expect.element(page.getByTestId("group-temp-bot-space-dialog")).toBeVisible();
+    await userEvent.click(page.getByTestId("group-space-conflict-remove-bot"));
+
+    await vi.waitFor(() => {
+      const atomicCall = mockState.calls.find((c) => c.label === silanBots.mutateBotGroup.label);
+      expect(atomicCall?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "update",
+            groupId: GROUP_ID,
+            spaceId: SPACE_RESEARCH,
+            lead: { kind: "silan" },
+            members: [{ botId: BOT_A, role: "helper" }],
+          },
+        },
+      });
+    });
+
+    // Also verify Remove from space -> Keep as permanent -> mutateBot(keepTemporary) then mutateBotGroup(spaceId: null)
+    mockState.calls = [];
+    await userEvent.click(page.getByTestId("group-remove-space-btn"));
+    await expect.element(page.getByTestId("group-temp-bot-space-dialog")).toBeVisible();
+    await userEvent.click(page.getByTestId("group-space-conflict-keep-permanent"));
+
+    await vi.waitFor(() => {
+      expect(mockState.calls.map((c) => c.label)).toEqual([
+        silanBots.mutateBot.label,
+        silanBots.mutateBotGroup.label,
+      ]);
+      expect(mockState.calls[0]?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "keepTemporary",
+            botId: botQa,
+            expectedRevision: 3,
+          },
+        },
+      });
+      expect(mockState.calls[1]?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "update",
+            groupId: GROUP_ID,
+            spaceId: null,
+          },
+        },
+      });
+    });
 
     const composer = screen.container.querySelector(
       "textarea[data-silan-composer-input]",

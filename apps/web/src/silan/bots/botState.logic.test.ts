@@ -27,6 +27,7 @@ import {
   extractLeadingGroupMentionTarget,
   isInternalGroupSeedMessage,
   isTemporaryBotSpaceLocked,
+  planGroupSpaceSwitch,
   reduceBotStreamOverlay,
   resolveBotJoinedSpaces,
   resolveBotLaunchTarget,
@@ -390,13 +391,53 @@ describe("botState.logic", () => {
     expect(isTemporaryBotSpaceLocked(tempBound)).toBe(true);
     expect(isTemporaryBotSpaceLocked(bot)).toBe(false);
 
-    // Group Space resolution, dispatch target, presence, and @mention helpers
-    expect(
-      resolveGroupBoundSpace({ spaceId: spaceMountedId, projectId: null }, spaces)?.space.id,
-    ).toBe(spaceMountedId);
-    expect(resolveGroupBoundSpace({ spaceId: null, projectId: PROJECT_ID }, spaces)?.space.id).toBe(
+    // Group Space resolution, dispatch target, space switch plan, presence, and @mention helpers
+    expect(resolveGroupBoundSpace({ spaceId: spaceMountedId }, spaces)?.space.id).toBe(
       spaceMountedId,
     );
+    expect(resolveGroupBoundSpace({ spaceId: null }, spaces)).toBeNull();
+    const conflictBotsById = new Map<SilanBotId, SilanBotRosterEntry>([
+      [BOT_A, bot],
+      [BOT_B, tempBound],
+    ]);
+    expect(
+      planGroupSpaceSwitch({
+        group: {
+          spaceId: spaceResearchId,
+          lead: { kind: "bot", botId: BOT_B },
+          members: [
+            { botId: BOT_A, role: "helper" },
+            { botId: BOT_B, role: "reviewer" },
+          ],
+        },
+        botsById: conflictBotsById,
+        nextSpaceId: spaceMountedId,
+      }),
+    ).toEqual({
+      kind: "conflict",
+      nextSpaceId: spaceMountedId,
+      conflictingBots: [{ bot: tempBound, lockedSpaceId: spaceResearchId }],
+      canRemoveConflictingBots: true,
+      remainingMembers: [{ botId: BOT_A, role: "helper" }],
+      replacementLead: { kind: "silan" },
+    });
+    expect(
+      planGroupSpaceSwitch({
+        group: {
+          spaceId: spaceResearchId,
+          lead: { kind: "silan" },
+          members: [{ botId: BOT_B, role: "helper" }],
+        },
+        botsById: conflictBotsById,
+        nextSpaceId: null,
+      }),
+    ).toMatchObject({
+      kind: "conflict",
+      nextSpaceId: null,
+      canRemoveConflictingBots: false,
+      remainingMembers: [],
+      replacementLead: undefined,
+    });
     expect(
       resolveGroupDispatchTarget({ group: { spaceId: spaceMountedId, projectId: null }, spaces }),
     ).toEqual({

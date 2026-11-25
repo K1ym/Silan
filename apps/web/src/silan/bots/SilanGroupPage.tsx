@@ -87,6 +87,7 @@ import { Toggle } from "../../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { newMessageId, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
@@ -464,11 +465,11 @@ export function CreateGroupDialog({
               </div>
 
               {bots.length === 0 ? (
-                <p className="rounded-xl bg-silan-mist p-3 text-xs text-muted-foreground">
+                <p data-silan-bot-mist="" className="rounded-xl p-3 text-xs text-muted-foreground">
                   {gt("Create or enable at least one Bot before starting a Group.")}
                 </p>
               ) : (
-                <div className="flex flex-col rounded-xl bg-silan-mist px-3 py-1">
+                <div data-silan-bot-mist="" className="flex flex-col rounded-xl px-3 py-1">
                   {/* Lead row */}
                   <div className="flex items-center gap-2.5 py-2 text-xs">
                     {selectedLeadBot ? (
@@ -796,7 +797,10 @@ export function DissolveGroupDialog({
 
         <DialogPanel>
           <div className="flex flex-col gap-2.5">
-            <div className="rounded-xl bg-silan-mist px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
+            <div
+              data-silan-bot-mist=""
+              className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground"
+            >
               {gt(
                 'Group chat history, notes already written to the space, and committed branch changes stay intact: no code is lost. If the work is already finished, use "Archive Group" instead.',
               )}
@@ -864,6 +868,7 @@ function GroupSilanAssistantRow({
   readonly cwd: string | undefined;
 }) {
   const gt = useGT();
+  const timestampFormat = useEnvironmentSettings(environmentId, (s) => s.timestampFormat);
   const text = useAtomValue(silan.runText(environmentId)(conversationId)(runId));
   if (text.trim().length === 0) return null;
   return (
@@ -878,7 +883,7 @@ function GroupSilanAssistantRow({
             </span>
           ) : null}
           <span data-silan-mono="" className="text-2xs text-muted-foreground">
-            {formatDayAwareTimestamp(createdAt, "locale")}
+            {formatDayAwareTimestamp(createdAt, timestampFormat)}
           </span>
         </div>
         <div data-silan-grp-mtx="">
@@ -917,6 +922,7 @@ function GroupBotStreamEntry({
   readonly onOpenDiffInPanel: () => void;
 }) {
   const gt = useGT();
+  const timestampFormat = useEnvironmentSettings(environmentId, (s) => s.timestampFormat);
   const threadRef = scopeThreadRef(environmentId, assignment.threadId);
   const turnItems = useThreadVisibleTurnItems(threadRef);
   const roleTag = formatGroupRoleTag(assignment.roleInTask, gt);
@@ -978,7 +984,7 @@ function GroupBotStreamEntry({
               </span>
             ) : null}
             <span data-silan-mono="" className="text-2xs text-muted-foreground">
-              {formatDayAwareTimestamp(assignment.updatedAt, "locale")}
+              {formatDayAwareTimestamp(assignment.updatedAt, timestampFormat)}
             </span>
           </div>
 
@@ -2195,6 +2201,11 @@ export function SilanGroupPage({
                 environmentId={environmentId}
                 group={group}
                 bots={bots}
+                spaces={spacesView.spaces.map((space) => ({
+                  id: space.id,
+                  title: space.title,
+                  isPureResearch: space.mounts.length === 0,
+                }))}
                 boundSpace={
                   boundSpaceResolved
                     ? {
@@ -2204,7 +2215,6 @@ export function SilanGroupPage({
                       }
                     : null
                 }
-                boundProjectTitle={boundProject?.title ?? null}
                 spaceTileState={presence.spaceTileState}
                 providerLabelsByInstanceId={providerLabelsByInstanceId}
                 runningBotIds={presence.runningBotIds}

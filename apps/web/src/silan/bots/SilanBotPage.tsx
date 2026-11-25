@@ -68,6 +68,7 @@ import { SidebarInset } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn, newMessageId, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -220,6 +221,7 @@ function BotDecisionStepUpCard({
   readonly decision: SilanBotDecision;
 }) {
   const gt = useGT();
+  const timestampFormat = useEnvironmentSettings(environmentId, (s) => s.timestampFormat);
   const decide = useAtomCommand(silanBots.decideBotRequest, { reportFailure: false });
   const [submitting, setSubmitting] = useState(false);
 
@@ -258,7 +260,7 @@ function BotDecisionStepUpCard({
           {gt("Needs your OK · {name}", { name: botName })}
         </span>
         <span data-silan-mono="" className="text-2xs text-muted-foreground">
-          {formatDayAwareTimestamp(decision.createdAt, "locale")}
+          {formatDayAwareTimestamp(decision.createdAt, timestampFormat)}
         </span>
       </div>
       <p className="text-sm text-foreground">{decision.prompt}</p>
@@ -323,7 +325,8 @@ function BotDirectThreadMessages({
               return (
                 <div
                   key={item.id}
-                  className="ml-auto max-w-135 rounded-2xl rounded-br-xs bg-silan-mist px-4 py-2.5 text-sm leading-relaxed text-foreground"
+                  data-silan-bot-mist=""
+                  className="ml-auto max-w-135 rounded-2xl rounded-br-xs px-4 py-2.5 text-sm leading-relaxed text-foreground"
                 >
                   <p className="whitespace-pre-wrap">{stripBotGuidancePrefix(item.text)}</p>
                 </div>
@@ -581,7 +584,7 @@ function BotSkillsAndNotesTab({
       </div>
 
       {bot.instructions.trim().length > 0 ? (
-        <div className="rounded-xl bg-silan-mist p-4">
+        <div data-silan-bot-mist="" className="rounded-xl p-4">
           <div className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
             {gt("Standing instructions")}
           </div>
@@ -836,7 +839,7 @@ function BotSpacesAndPermissionsTab({
         </div>
 
         {spaceLocked ? (
-          <p className="rounded-lg bg-silan-mist px-3 py-2 text-xs text-muted-foreground">
+          <p data-silan-bot-mist="" className="rounded-lg px-3 py-2 text-xs text-muted-foreground">
             {gt(
               "This temporary Bot is locked to its bound space. Keep it as permanent to grant access to other spaces.",
             )}
@@ -1843,7 +1846,8 @@ export function SilanBotPage({
                   <div
                     role="status"
                     data-testid="bot-hold-banner"
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-silan-mist px-4 py-3"
+                    data-silan-bot-mist=""
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border px-4 py-3"
                   >
                     <div className="space-y-0.5">
                       <div className="text-xs font-medium text-foreground">

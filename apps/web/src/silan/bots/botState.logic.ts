@@ -5,12 +5,14 @@ import type {
   SilanBotDecision,
   SilanBotGroup,
   SilanBotGroupId,
+  SilanBotGroupMember,
   SilanBotId,
   SilanBotLiveActivity,
   SilanBotProjectRole,
   SilanBotRosterEntry,
   SilanBotThreadAssignment,
   SilanGetBotRosterResult,
+  SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
 import type { SilanSpaceId, SilanSpaceMountId } from "@t3tools/contracts/silan/domain";
 import type { SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
@@ -544,18 +546,100 @@ export interface ResolvedGroupBoundSpace {
 }
 
 export function resolveGroupBoundSpace(
-  group: Pick<SilanBotGroup, "spaceId" | "projectId">,
+  group: Pick<SilanBotGroup, "spaceId">,
   spaces: ReadonlyArray<SilanSpaceEntry>,
 ): ResolvedGroupBoundSpace | null {
-  const matched = group.spaceId
-    ? spaces.find((space) => space.id === group.spaceId)
-    : group.projectId
-      ? spaces.find((space) => space.mounts.some((mount) => mount.projectId === group.projectId))
-      : undefined;
+  if (!group.spaceId) return null;
+  const matched = spaces.find((space) => space.id === group.spaceId);
   if (!matched) return null;
   return {
     space: matched,
     primaryMount: pickPrimaryMount(matched.mounts),
+  };
+}
+
+export interface ConflictingGroupTemporaryBot {
+  readonly bot: SilanBotRosterEntry;
+  readonly lockedSpaceId: SilanSpaceId;
+}
+
+export type GroupSpaceSwitchPlan =
+  | { readonly kind: "noop" }
+  | {
+      readonly kind: "direct";
+      readonly nextSpaceId: SilanSpaceId | null;
+    }
+  | {
+      readonly kind: "conflict";
+      readonly nextSpaceId: SilanSpaceId | null;
+      readonly conflictingBots: ReadonlyArray<ConflictingGroupTemporaryBot>;
+      readonly canRemoveConflictingBots: boolean;
+      readonly remainingMembers: ReadonlyArray<SilanBotGroupMember>;
+      readonly replacementLead: SilanProjectLead | undefined;
+    };
+
+export function planGroupSpaceSwitch(input: {
+  readonly group: Pick<SilanBotGroup, "spaceId" | "lead" | "members">;
+  readonly botsById: ReadonlyMap<SilanBotId, SilanBotRosterEntry>;
+  readonly nextSpaceId: SilanSpaceId | null;
+}): GroupSpaceSwitchPlan {
+  const currentSpaceId = input.group.spaceId ?? null;
+  if (currentSpaceId === input.nextSpaceId) {
+    return { kind: "noop" };
+  }
+
+  const candidateIds: Array<SilanBotId> = [];
+  const seen = new Set<SilanBotId>();
+  for (const member of input.group.members) {
+    if (!seen.has(member.botId)) {
+      seen.add(member.botId);
+      candidateIds.push(member.botId);
+    }
+  }
+  if (input.group.lead.kind === "bot" && !seen.has(input.group.lead.botId)) {
+    seen.add(input.group.lead.botId);
+    candidateIds.push(input.group.lead.botId);
+  }
+
+  const conflictingBots: Array<ConflictingGroupTemporaryBot> = [];
+  for (const botId of candidateIds) {
+    const bot = input.botsById.get(botId);
+    if (
+      bot &&
+      bot.tenancy === "temporary" &&
+      bot.spaceId != null &&
+      bot.spaceId !== input.nextSpaceId
+    ) {
+      conflictingBots.push({
+        bot,
+        lockedSpaceId: bot.spaceId,
+      });
+    }
+  }
+
+  if (conflictingBots.length === 0) {
+    return {
+      kind: "direct",
+      nextSpaceId: input.nextSpaceId,
+    };
+  }
+
+  const conflictingSet = new Set(conflictingBots.map((entry) => entry.bot.id));
+  const remainingMembers = input.group.members.filter(
+    (member) => !conflictingSet.has(member.botId),
+  );
+  const replacementLead =
+    input.group.lead.kind === "bot" && conflictingSet.has(input.group.lead.botId)
+      ? ({ kind: "silan" } as const)
+      : undefined;
+
+  return {
+    kind: "conflict",
+    nextSpaceId: input.nextSpaceId,
+    conflictingBots,
+    canRemoveConflictingBots: remainingMembers.length >= 1,
+    remainingMembers,
+    replacementLead,
   };
 }
 
