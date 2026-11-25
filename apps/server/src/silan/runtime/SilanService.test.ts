@@ -2423,6 +2423,170 @@ it.effect("lets Silan rename a generated title and protects titles set by the ow
 );
 
 it.effect(
+  "auto-titles an untitled topic after the first reply without overwriting existing or custom titles",
+  () =>
+    Effect.gen(function* () {
+      const titleRequests: SilanModelRequest[] = [];
+      let titleInFlight: Deferred.Deferred<void> | undefined;
+      let finishTitle: Deferred.Deferred<void> | undefined;
+      let nextTitleReply = '{"title":"构建巡检 Bot","needsRefinement":false}';
+      const driver = makeSilanLayer((request) => {
+        if (!request.tools?.length) {
+          titleRequests.push(request);
+          const startedGate = titleInFlight;
+          const releaseGate = finishTitle;
+          const payload = nextTitleReply;
+          if (startedGate && releaseGate) {
+            return Stream.unwrap(
+              Deferred.succeed(startedGate, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseGate)),
+                Effect.as(reply(payload)),
+              ),
+            );
+          }
+          return reply(payload);
+        }
+        return reply("好的，我来起草构建巡检 Bot。");
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+
+        const created = yield* service.createConversation(owner, {
+          commandId: CommandId.make("auto-title-create"),
+          initialMessage: {
+            content: "请帮我起草一张 Silan Bot 提案，负责每天早上巡检构建失败。",
+            runRequest: {
+              materials: [],
+              model: "topic-fast-model",
+              reasoningEffort: "high",
+            },
+          },
+        });
+        assert.isNull(created.conversation.title);
+
+        const ready = yield* Deferred.make<void>();
+        const updates = yield* service.subscribe(owner, {}).pipe(
+          Stream.tap((event) =>
+            event.type === "snapshot" ? Deferred.succeed(ready, undefined) : Effect.void,
+          ),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(ready);
+
+        assert.isTrue(yield* runtime.executeOne("foreground"));
+        assert.isTrue(yield* runtime.executeOne("title"));
+
+        const titled = yield* service.getConversation(owner, {
+          conversationId: created.conversation.id,
+          includeRuns: true,
+        });
+        assert.equal(titled.conversation.title, "构建巡检 Bot");
+        assert.deepEqual(titled.runs?.[0]?.activity, [{ kind: "title", title: "构建巡检 Bot" }]);
+        const [, updatedEvent] = yield* Fiber.join(updates);
+        assert.include(updatedEvent, { type: "conversationUpdated" });
+        assert.equal(
+          updatedEvent?.type === "conversationUpdated" ? updatedEvent.conversation.title : null,
+          "构建巡检 Bot",
+        );
+        assert.lengthOf(titleRequests, 1);
+        assert.equal(titleRequests[0]?.selection.model, "topic-fast-model");
+        assert.equal(titleRequests[0]?.reasoningEffort, "minimal");
+        assert.include(titleRequests[0]?.messages[0]?.content ?? "", "Conversation:\nUSER:");
+
+        // Already-titled conversation does not trigger auto-title.
+        const preset = yield* service.createConversation(owner, {
+          commandId: CommandId.make("auto-title-preset"),
+          title: "已有标题",
+          initialMessage: { content: "你好", runRequest: { materials: [] } },
+        });
+        assert.isTrue(yield* runtime.executeOne("foreground"));
+        assert.isFalse(yield* runtime.executeOne("title"));
+        const presetObserved = yield* service.getConversation(owner, {
+          conversationId: preset.conversation.id,
+        });
+        assert.equal(presetObserved.conversation.title, "已有标题");
+        assert.lengthOf(titleRequests, 1);
+
+        // User manual rename racing with an in-flight auto-title is never overwritten.
+        titleInFlight = yield* Deferred.make<void>();
+        finishTitle = yield* Deferred.make<void>();
+        nextTitleReply = '{"title":"自动标题不应覆盖","needsRefinement":false}';
+        const raced = yield* service.createConversation(owner, {
+          commandId: CommandId.make("auto-title-race"),
+          initialMessage: { content: "帮我整理东京行程", runRequest: { materials: [] } },
+        });
+        assert.isTrue(yield* runtime.executeOne("foreground"));
+        const titleFiber = yield* runtime.executeOne("title").pipe(Effect.forkScoped);
+        yield* Deferred.await(titleInFlight);
+        yield* service.setConversationTitle(owner, {
+          commandId: CommandId.make("user-manual-rename-race"),
+          conversationId: raced.conversation.id,
+          expectedRevision: raced.conversation.revision,
+          title: "用户手动命名",
+        });
+        yield* Deferred.succeed(finishTitle, undefined);
+        assert.isTrue(yield* Fiber.join(titleFiber));
+        const racedObserved = yield* service.getConversation(owner, {
+          conversationId: raced.conversation.id,
+          includeRuns: true,
+        });
+        assert.equal(racedObserved.conversation.title, "用户手动命名");
+        assert.isUndefined(racedObserved.runs?.[0]?.activity);
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect("silently drops failed auto-title attempts without affecting the conversation", () =>
+  Effect.gen(function* () {
+    const driver = makeSilanLayer((request) =>
+      request.tools?.length
+        ? reply("First reply.")
+        : Stream.fail(new SilanModelError({ reason: "transportError" })),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      yield* registerOwner();
+      const created = yield* service.createConversation(owner, {
+        commandId: CommandId.make("auto-title-fail"),
+        initialMessage: { content: "帮我查个问题", runRequest: { materials: [] } },
+      });
+      assert.isTrue(yield* runtime.executeOne("foreground"));
+      assert.isTrue(yield* runtime.executeOne("title"));
+
+      const afterFirst = yield* service.getConversation(owner, {
+        conversationId: created.conversation.id,
+        includeRuns: true,
+      });
+      assert.isNull(afterFirst.conversation.title);
+      assert.equal(afterFirst.runs?.[0]?.status, "completed");
+      assert.equal(afterFirst.runs?.[0]?.text, "First reply.");
+      assert.isUndefined(afterFirst.runs?.[0]?.activity);
+
+      yield* service.appendUserMessage(owner, {
+        commandId: CommandId.make("auto-title-fail-followup"),
+        conversationId: created.conversation.id,
+        expectedRevision: afterFirst.conversation.revision,
+        content: "继续说说细节",
+        runRequest: { materials: [] },
+      });
+      assert.isTrue(yield* runtime.executeOne("foreground"));
+      assert.isFalse(yield* runtime.executeOne("title"));
+      const afterSecond = yield* service.getConversation(owner, {
+        conversationId: created.conversation.id,
+        includeRuns: true,
+      });
+      assert.isNull(afterSecond.conversation.title);
+      assert.equal(afterSecond.runs?.[1]?.status, "completed");
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+  }),
+);
+
+it.effect(
   "drains queued work on restart and continues interrupted work from the saved partial reply",
   () =>
     Effect.gen(function* () {

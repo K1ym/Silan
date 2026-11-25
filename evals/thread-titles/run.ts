@@ -5,7 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CodexSettings, ProviderInstanceId } from "@t3tools/contracts";
+import { CodexSettings, ProviderInstanceId, SilanModelProtocol } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Duration from "effect/Duration";
@@ -13,6 +13,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as CodexTextGeneration from "../../apps/server/src/textGeneration/CodexTextGeneration.ts";
+import * as SilanModelDriver from "../../apps/server/src/silan/model/SilanModelDriver.ts";
+import {
+  generateSilanThreadTitle,
+  resolveAutoTitleReasoningEffort,
+} from "../../apps/server/src/silan/runtime/SilanAutoTitle.ts";
 import { threadTitleEvaluationCases } from "./cases.ts";
 import {
   formatThreadTitleContext,
@@ -31,15 +36,40 @@ import * as ServerConfig from "../../apps/server/src/config.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
+    provider: { type: "string", default: "codex" },
+    protocol: { type: "string" },
     model: { type: "string" },
     case: { type: "string", multiple: true },
     out: { type: "string" },
     baseline: { type: "string" },
     initial: { type: "boolean", default: false },
+    "first-reply": { type: "boolean", default: false },
   },
 });
 if (!values.model || !values.out)
-  throw new Error("Use --model <configured-model> --out <directory>.");
+  throw new Error(
+    "Use --model <configured-model> --out <directory> [--provider codex|silan] [--protocol chatCompletions|responses] [--initial | --first-reply].",
+  );
+if (values.provider !== "codex" && values.provider !== "silan") {
+  throw new Error(`Unknown provider: ${values.provider}. Use codex or silan.`);
+}
+if (values.initial && values["first-reply"]) {
+  throw new Error("Pass at most one of --initial or --first-reply.");
+}
+const silanBaseUrl = process.env.SILAN_EVAL_BASE_URL;
+const silanApiKey = process.env.SILAN_EVAL_API_KEY;
+const silanProtocol = (values.protocol ??
+  process.env.SILAN_EVAL_PROTOCOL ??
+  "chatCompletions") as SilanModelProtocol;
+if (values.provider === "silan") {
+  if (!silanBaseUrl || silanApiKey === undefined || !Schema.is(SilanModelProtocol)(silanProtocol)) {
+    throw new Error(
+      "With --provider silan, set SILAN_EVAL_BASE_URL and SILAN_EVAL_API_KEY (empty string allowed) and optionally pass --protocol chatCompletions|responses.",
+    );
+  }
+}
+const provider = values.provider;
+const firstReply = values["first-reply"];
 for (const id of values.case ?? []) {
   if (!threadTitleEvaluationCases.some((fixture) => fixture.id === id)) {
     throw new Error(`Unknown case id: ${id}.`);
@@ -66,9 +96,30 @@ await Effect.runPromise(
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-title-evaluation-" });
-    const generation = yield* CodexTextGeneration.makeCodexTextGeneration(
-      yield* decodeSettings({}),
-    );
+    const codexGeneration =
+      provider === "codex"
+        ? yield* CodexTextGeneration.makeCodexTextGeneration(yield* decodeSettings({}))
+        : undefined;
+    const silanBinding =
+      provider === "silan"
+        ? yield* SilanModelDriver.SilanModelDriver.pipe(
+            Effect.flatMap((driver) => driver.binding),
+            Effect.provide(
+              SilanModelDriver.layer.pipe(
+                Layer.provide(
+                  ServerSettings.layerTest({
+                    silanModel: {
+                      protocol: silanProtocol,
+                      baseUrl: silanBaseUrl!,
+                      model,
+                      apiKey: silanApiKey!,
+                    },
+                  }),
+                ),
+              ),
+            ),
+          )
+        : undefined;
     const baseline = values.baseline
       ? yield* fs.readFileString(values.baseline).pipe(Effect.flatMap(decodeResults))
       : [];
@@ -99,16 +150,28 @@ await Effect.runPromise(
             `Linked context changed for ${fixture.id}. Record a new baseline before comparing titles.`,
           );
         }
-        const generated = yield* generation.generateThreadTitle({
+        const titleInput = {
           cwd,
           message,
           ...("projectTitle" in fixture ? { projectTitle: fixture.projectTitle } : {}),
           ...("instructions" in fixture ? { instructions: fixture.instructions } : {}),
-          previousTitle: values.initial ? undefined : fixture.previousTitle,
+          previousTitle: values.initial || firstReply ? undefined : fixture.previousTitle,
           attachments,
           linkedContext,
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model },
-        });
+          modelSelection: {
+            instanceId: ProviderInstanceId.make(provider === "silan" ? "silan-model" : "codex"),
+            model,
+          },
+        };
+        const generated =
+          provider === "silan"
+            ? yield* generateSilanThreadTitle({
+                binding: silanBinding!,
+                model,
+                reasoningEffort: resolveAutoTitleReasoningEffort(undefined),
+                input: titleInput,
+              })
+            : yield* codexGeneration!.generateThreadTitle(titleInput);
         return { generated, linkedContextDigest };
       }).pipe(Effect.timed);
       const oldTitle = previous?.title ?? fixture.previousTitle;

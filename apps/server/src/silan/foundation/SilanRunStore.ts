@@ -410,11 +410,13 @@ const make = Effect.gen(function* () {
     const entries = decodeStoredActivity(row.activityJson);
     const recovery = entries.find((entry) => entry.kind === "recovery");
     const modelEntry = entries.find((entry) => entry.kind === "model");
+    const effectiveModel = modelEntry?.model ?? modelEntry?.requestedModel;
     return {
       ...fields,
       truncated: row.truncated === 1,
       budgetLimited: row.budgetLimited === 1,
       ...(recovery ? { recovered: recovery.recovered } : {}),
+      ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
       ...(modelEntry?.requestedModel === undefined
         ? {}
         : { requestedModel: modelEntry.requestedModel }),
@@ -510,6 +512,26 @@ const make = Effect.gen(function* () {
     if (row) {
       // The appended entry is always the last client-visible one; internal
       // `usage`/`found`/`model` entries share the array but are never pushed or counted.
+      const index =
+        decodeStoredActivity(row.activityJson).filter((entry) => !isInternalStoredActivity(entry))
+          .length - 1;
+      yield* record(row, id, { type: "activityAppended", runId: id, index, activity });
+    }
+    return row !== undefined;
+  });
+
+  const recordCompletedActivity = Effect.fn("SilanRunStore.recordCompletedActivity")(function* (
+    id: SilanRunId,
+    activity: SilanRunActivity,
+  ) {
+    const [row] = yield* sql<RunRow>`
+      UPDATE silan_runs SET activity_json = ${appendActivity(activity)}
+      WHERE run_id = ${id} AND status = 'completed'
+      RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
+        conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
+        material_names_json AS materialNamesJson, activity_json AS activityJson
+    `;
+    if (row) {
       const index =
         decodeStoredActivity(row.activityJson).filter((entry) => !isInternalStoredActivity(entry))
           .length - 1;
@@ -1212,6 +1234,7 @@ const make = Effect.gen(function* () {
     requeue,
     append,
     recordActivity,
+    recordCompletedActivity,
     recordFoundMaterials,
     recordWorkProgress,
     recoveryForRun,

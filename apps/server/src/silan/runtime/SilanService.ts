@@ -68,7 +68,7 @@ import { SilanBotService } from "../execution/SilanBotService.ts";
 import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
-import type { CommandId, ProjectId } from "@t3tools/contracts";
+import { CommandId, type ProjectId } from "@t3tools/contracts";
 import { SilanWorkObjectId, type SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import {
   SilanNoteError,
@@ -453,6 +453,10 @@ export class SilanService extends Context.Service<
       run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
       input: Omit<SilanSetConversationTitleInput, "conversationId">,
     ) => Effect.Effect<SilanSetConversationTitleResult, SilanMutationError>;
+    readonly setAutoConversationTitle: (
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      title: string,
+    ) => Effect.Effect<SilanSetConversationTitleResult | undefined>;
     readonly listSpaces: (
       caller: SilanStore.SilanCaller,
       input: SilanListSpacesInput,
@@ -767,6 +771,68 @@ const make = Effect.gen(function* () {
       job,
     );
   });
+
+  const setAutoConversationTitle = Effect.fn("SilanService.setAutoConversationTitle")(
+    function* (
+      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
+      title: string,
+    ) {
+      const committed = yield* outbox
+        .transaction(
+          Effect.gen(function* () {
+            const owner = yield* control.authorizeRun(run);
+            const current = yield* store.readConversation(owner, run.conversationId);
+            if (current.title !== null || current.lifecycle !== "active") {
+              return undefined;
+            }
+            const written = yield* store.setConversationTitle(
+              owner,
+              {
+                commandId: CommandId.make(`silan:auto-title:${run.id}`),
+                conversationId: run.conversationId,
+                expectedRevision: current.revision,
+                title,
+              },
+              "silan",
+            );
+            const savedTitle = written.result.conversation.title;
+            let recordedActivity = false;
+            if (!written.replayed && savedTitle !== null) {
+              recordedActivity = yield* runs.recordCompletedActivity(run.id, {
+                kind: "title",
+                title: savedTitle,
+              });
+            }
+            return { ...written, recordedActivity };
+          }),
+        )
+        .pipe(
+          Effect.catchTags({
+            SilanAccessDeniedError: () => Effect.undefined,
+            SilanConversationNotFoundError: () => Effect.undefined,
+            SilanRevisionConflictError: () => Effect.undefined,
+            SilanCommandConflictError: () => Effect.undefined,
+            SilanValidationError: () => Effect.undefined,
+            SilanRunRequestError: () => Effect.undefined,
+            SqlError: Effect.die,
+          }),
+        );
+      if (!committed) return undefined;
+      if (!committed.replayed) {
+        if (committed.recordedActivity) yield* runs.publish(run.conversationId);
+        const { conversation } = committed.result;
+        yield* publishLiveEvent({
+          type: "conversationUpdated",
+          environmentId: conversation.environmentId,
+          ownerScope: conversation.ownerScope,
+          sequence: committed.sequence,
+          conversation,
+        });
+      }
+      return committed.result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
 
   const listUnderstanding = Effect.fn("SilanService.listUnderstanding")(function* (
     caller: SilanStore.SilanCaller,
@@ -1809,6 +1875,7 @@ const make = Effect.gen(function* () {
     setConversationTitle,
     setConversationSpace,
     setRunConversationTitle,
+    setAutoConversationTitle,
     listMemories,
     listSpaces,
     getSpace,

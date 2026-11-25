@@ -1,6 +1,7 @@
 import { CommandId, silanRunWallClockBudgetMs } from "@t3tools/contracts";
 import {
   isWellFormedUnicode,
+  SilanConversationTitle,
   type SilanConversationId,
   type SilanRunId,
   type SilanWorkObjectId,
@@ -24,6 +25,10 @@ import {
   SilanWorkError,
 } from "@t3tools/contracts/silan/work";
 import { SilanWorkActions } from "@t3tools/contracts/silan/delegation";
+import {
+  formatThreadTitleContext,
+  type ThreadTitleMessage,
+} from "@t3tools/provider-core/server/threadTitleContext";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
@@ -33,6 +38,7 @@ import * as Duration from "effect/Duration";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -87,6 +93,7 @@ import { SilanNotes } from "../workspace/SilanNotes.ts";
 import { SilanModelDriver, type SilanModelBinding } from "../model/SilanModelDriver.ts";
 import { SILAN_FIRST_OUTPUT_TIMEOUT_MS } from "../model/OpenAIStream.ts";
 import { SilanHooks } from "./SilanHooks.ts";
+import { generateSilanThreadTitle, resolveAutoTitleReasoningEffort } from "./SilanAutoTitle.ts";
 import * as SilanRunControl from "./SilanRunControl.ts";
 import * as SilanService from "./SilanService.ts";
 import {
@@ -178,7 +185,10 @@ const decodeMcpProposal = Schema.decodeUnknownOption(
   { onExcessProperty: "error" },
 );
 const MAX_MODEL_EVENTS = 16_384;
+const MAX_PENDING_TITLES = 256;
 const encoder = new TextEncoder();
+const isSilanConversationTitle = Schema.is(SilanConversationTitle);
+type SilanWorkChannel = SilanChannel | "title";
 type ToolResult = Extract<SilanModelMessage, { role: "tool" }>;
 type CompactedResult = {
   readonly id: string;
@@ -281,6 +291,8 @@ const make = Effect.gen(function* () {
     readonly outcome?: SilanRunOutcome;
   };
   const pending = new Map<string, PendingTerminal>();
+  const pendingTitles = new Map<SilanConversationId, SilanRunId>();
+  const titleReady = yield* Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown);
   // Summary jobs report into the executing run's accumulator; once it is gone
   // (the run settled or never started), they merge straight into the stored row.
   const usageByRun = new Map<SilanRunId, RunUsage>();
@@ -1830,6 +1842,7 @@ const make = Effect.gen(function* () {
   ) {
     const { job, run, text, status, failure, outcome } = terminal;
     const usage = usageByRun.get(run.id);
+    let enqueueTitle = false;
     yield* control.synchronizeText(
       Effect.gen(function* () {
         yield* outbox.transaction(
@@ -1857,6 +1870,9 @@ const make = Effect.gen(function* () {
               authorized ? failure : "accessChanged",
               authorized ? outcome : undefined,
             );
+            if (authorized && status === "completed") {
+              enqueueTitle = yield* store.shouldAutoTitle(run);
+            }
             yield* outbox.finish(job);
           }),
         );
@@ -1866,6 +1882,14 @@ const make = Effect.gen(function* () {
         control.closeText(text);
         pending.delete(job.lease);
         yield* runs.publish(run.conversationId);
+        if (enqueueTitle && !pendingTitles.has(run.conversationId)) {
+          if (pendingTitles.size >= MAX_PENDING_TITLES) {
+            const oldest = pendingTitles.keys().next().value;
+            if (oldest !== undefined) pendingTitles.delete(oldest);
+          }
+          pendingTitles.set(run.conversationId, run.id);
+          yield* Queue.offer(titleReady, undefined);
+        }
       }),
     );
     yield* hooks.emit({ phase: "runEnd", runId: run.id, status: terminal.status });
@@ -2031,19 +2055,114 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const executeOne = Effect.fn("SilanRuntime.executeOne")((channel: SilanChannel) =>
-    channel === "foreground" ? scheduler.withForeground(executeForeground) : executeSummary(),
+  const autoTitle = Effect.fn("SilanRuntime.autoTitle")(function* (runId: SilanRunId) {
+    const run = yield* runs.get(runId);
+    if (!run || run.status !== "completed") return;
+    const preparation = yield* outbox
+      .transaction(
+        Effect.gen(function* () {
+          const owner = yield* control.authorizeRun(run);
+          if (!(yield* store.shouldAutoTitle(run))) return undefined;
+          const conversation = yield* store.readConversation(owner, run.conversationId);
+          const runInput = yield* store.readRunInput(run, run.inputMessageId);
+          if (!runInput) return undefined;
+          const steeredRuns = yield* runs.steering(run.id, "completed");
+          const steeringInputs = [];
+          for (const item of steeredRuns) {
+            const steeredInput = yield* store.readRunInput(run, item.inputMessageId);
+            if (steeredInput) steeringInputs.push(steeredInput);
+          }
+          const spaceTitle = conversation.spaceId
+            ? yield* store.readSpaceTitle(owner, conversation.spaceId)
+            : undefined;
+          return { runInput, steeringInputs, spaceTitle };
+        }),
+      )
+      .pipe(
+        Effect.catchTags({
+          SilanAccessDeniedError: () => Effect.undefined,
+          SilanConversationNotFoundError: () => Effect.undefined,
+          SqlError: Effect.die,
+        }),
+      );
+    if (!preparation) return;
+    const messages: ThreadTitleMessage[] = [
+      {
+        role: "user",
+        text: preparation.runInput.input,
+        ...(preparation.runInput.attachments
+          ? { attachments: preparation.runInput.attachments }
+          : {}),
+      },
+      ...preparation.steeringInputs.map((item) => ({
+        role: "user" as const,
+        text: item.input,
+        ...(item.attachments ? { attachments: item.attachments } : {}),
+      })),
+      ...(run.text.trim() ? [{ role: "assistant" as const, text: run.text }] : []),
+    ];
+    const titleContext = formatThreadTitleContext(messages);
+    if (titleContext.message.length === 0 && titleContext.attachments.length === 0) return;
+    const binding = yield* model.binding;
+    const resolvedModel = run.model ?? run.requestedModel ?? binding.selection.model;
+    const generated = yield* generateSilanThreadTitle({
+      binding,
+      model: resolvedModel,
+      reasoningEffort: resolveAutoTitleReasoningEffort(run.requestedReasoningEffort),
+      input: {
+        cwd: "",
+        message: titleContext.message,
+        attachments: titleContext.attachments,
+        ...(preparation.spaceTitle === undefined ? {} : { projectTitle: preparation.spaceTitle }),
+        modelSelection: {
+          ...binding.selection,
+          model: resolvedModel,
+        },
+      },
+    });
+    const title = generated.title.trim();
+    if (!title || title === "New thread" || !isSilanConversationTitle(title)) return;
+    yield* service.setAutoConversationTitle(run, title);
+  });
+
+  const executeAutoTitle = Effect.fn("SilanRuntime.executeAutoTitle")(() =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const next = pendingTitles.entries().next().value;
+        if (!next) return false;
+        const [conversationId, runId] = next;
+        pendingTitles.delete(conversationId);
+        const exit = yield* restore(autoTitle(runId)).pipe(Effect.exit);
+        if (Exit.isFailure(exit)) {
+          if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt;
+          yield* Effect.logWarning("Silan auto-title job failed", {
+            runId,
+            conversationId,
+            cause: Cause.squash(exit.cause),
+          });
+        }
+        return true;
+      }),
+    ),
   );
 
-  const drain = Effect.fn("SilanRuntime.drain")(function* (channel: SilanChannel) {
+  const executeOne = Effect.fn("SilanRuntime.executeOne")((channel: SilanWorkChannel) =>
+    channel === "foreground"
+      ? scheduler.withForeground(executeForeground)
+      : channel === "summary"
+        ? executeSummary()
+        : executeAutoTitle(),
+  );
+
+  const drain = Effect.fn("SilanRuntime.drain")(function* (channel: SilanWorkChannel) {
     let pending = yield* executeOne(channel);
     while (pending) pending = yield* executeOne(channel);
   });
 
-  const workLoop = (channel: SilanChannel) =>
+  const workLoop = (channel: SilanWorkChannel) =>
     Effect.forever(
       drain(channel).pipe(
-        Effect.andThen(outbox.awaitWork(channel)),
+        Effect.andThen(channel === "title" ? Queue.take(titleReady) : outbox.awaitWork(channel)),
         Effect.catchCause(() =>
           Effect.logError("Silan outbox could not process pending work", { channel }).pipe(
             Effect.andThen(Effect.sleep("1 second")),
@@ -2052,13 +2171,13 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const work = Effect.fn("SilanRuntime.work")((channel: SilanChannel) =>
-    channel === "summary"
-      ? workLoop(channel)
-      : Effect.forEach(Array.from({ length: FOREGROUND_WORKERS }), () => workLoop(channel), {
+  const work = Effect.fn("SilanRuntime.work")((channel: SilanWorkChannel) =>
+    channel === "foreground"
+      ? Effect.forEach(Array.from({ length: FOREGROUND_WORKERS }), () => workLoop(channel), {
           concurrency: "unbounded",
           discard: true,
-        }),
+        })
+      : workLoop(channel),
   );
 
   return { executeOne, drain, recover, work };

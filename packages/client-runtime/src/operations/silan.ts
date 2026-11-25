@@ -147,9 +147,6 @@ export function makeSilanPendingMessage(input: {
     ...(input.runRequest ? { runRequest: input.runRequest } : {}),
     ...(isObjectRef(input.noteReference) ? { noteReference: input.noteReference } : {}),
   };
-  const rawTitle =
-    input.text.trim().split(/[\r\n]/u, 1)[0] || input.attachments?.[0]?.name?.trim() || "";
-  const title = Array.from(rawTitle).slice(0, 64).join("").trimEnd();
   return input.conversation === null
     ? {
         _tag: "Create",
@@ -157,7 +154,6 @@ export function makeSilanPendingMessage(input: {
           commandId,
           conversationId: SilanConversationId.make(input.commandId),
           ...(input.spaceId !== undefined ? { spaceId: input.spaceId } : {}),
-          ...(title ? { title } : {}),
           initialMessage: message,
         },
       }

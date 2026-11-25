@@ -381,7 +381,7 @@ function avoidRule(projectTitle: string | undefined, others: string): string {
 function lengthRule(hasInstructions: boolean): string {
   return hasInstructions
     ? "- Follow the user's title instructions at the end of this prompt. Where they conflict with these rules, including on length and format, they win."
-    : "- 3-8 words, fewer than 40 characters.";
+    : "- 3-8 words, fewer than 40 characters. Match the user's language (about 4-12 characters in Chinese).";
 }
 
 // Keep shared editorial rules in these two prompts in sync.
@@ -505,7 +505,16 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
   let prompt: string;
   if (input.previousTitle === undefined) {
     const message = limitTitleMessage(input.message, 8_000);
-    const label = input.forkSource === undefined ? "User message" : "User message after the fork";
+    const hasConversationTurns =
+      message.startsWith("USER:\n") ||
+      message.startsWith(`${EARLIER_CONTENT_TRUNCATION_MARKER}USER:\n`);
+    const label = hasConversationTurns
+      ? input.forkSource === undefined
+        ? "Conversation"
+        : "Conversation after the fork"
+      : input.forkSource === undefined
+        ? "User message"
+        : "User message after the fork";
     prompt = `${initialThreadTitlePrompt(input.projectTitle, hasInstructions)}${forkSourceSection(input.forkSource)}\n\n${label}:\n${message}${threadTitlePromptSuffix(input)}`;
   } else {
     const message = preserveMessageEnd(input.message);

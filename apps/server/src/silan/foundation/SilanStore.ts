@@ -493,6 +493,11 @@ export class SilanStore extends Context.Service<
       input: SilanSetConversationTitleInput,
       actor: "client" | "silan",
     ) => Effect.Effect<Committed<SilanSetConversationTitleResult>, SilanMutationError>;
+    readonly shouldAutoTitle: (scope: SilanRunScope) => Effect.Effect<boolean>;
+    readonly readSpaceTitle: (
+      owner: SilanOwner,
+      spaceId: SilanSpaceId,
+    ) => Effect.Effect<string | undefined>;
     readonly setConversationSpace: (
       owner: SilanOwner,
       input: SilanSetConversationSpaceInput,
@@ -1773,6 +1778,46 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: Effect.die }),
   );
 
+  const shouldAutoTitle = Effect.fn("SilanStore.shouldAutoTitle")(function* (scope: SilanRunScope) {
+    const [row] = yield* sql<{ readonly eligible: number }>`
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM silan_conversations
+          WHERE environment_id = ${scope.environmentId}
+            AND owner_scope = ${scope.ownerScope}
+            AND conversation_id = ${scope.conversationId}
+            AND lifecycle = 'active'
+            AND title IS NULL
+            AND custom_title = 0
+        )
+        AND (
+          SELECT count(*) FROM silan_runs
+          WHERE environment_id = ${scope.environmentId}
+            AND owner_scope = ${scope.ownerScope}
+            AND conversation_id = ${scope.conversationId}
+            AND status = 'completed'
+            AND steering_run_id IS NULL
+        ) = 1
+      ) AS eligible
+    `.pipe(Effect.orDie);
+    return row?.eligible === 1;
+  });
+
+  const readSpaceTitle = Effect.fn("SilanStore.readSpaceTitle")(function* (
+    owner: SilanOwner,
+    spaceId: SilanSpaceId,
+  ) {
+    const [row] = yield* sql<{ readonly title: string }>`
+      SELECT title FROM silan_spaces
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND space_id = ${spaceId}
+        AND status <> 'candidate'
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    return row?.title;
+  });
+
   const bindConversationSpaceInTx = Effect.fn("SilanStore.bindConversationSpaceInTx")(function* (
     owner: SilanOwner,
     conversationId: SilanConversationId,
@@ -2241,6 +2286,8 @@ const make = Effect.gen(function* () {
     appendUserMessage,
     stopRun,
     setConversationTitle,
+    shouldAutoTitle,
+    readSpaceTitle,
     setConversationSpace,
     bindConversationSpaceInTx,
     getConversation,

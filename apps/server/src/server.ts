@@ -1343,6 +1343,7 @@ const layerMakeServer = Layer.unwrap(
         const silan = yield* SilanRuntime;
         yield* awaitActivation.pipe(Effect.andThen(silan.work("foreground")), Effect.forkScoped);
         yield* awaitActivation.pipe(Effect.andThen(silan.work("summary")), Effect.forkScoped);
+        yield* awaitActivation.pipe(Effect.andThen(silan.work("title")), Effect.forkScoped);
       }),
     );
 

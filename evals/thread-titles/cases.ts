@@ -167,6 +167,63 @@ export const threadTitleEvaluationCases = [
     rubric:
       'Use the user\'s "Owner: what it does (model effort)" shape with all three parts, even past the default 8-word, 40-character limit. A bare short title fails.',
   },
+  {
+    id: "silan-bot-proposal-zh",
+    source:
+      "Silan topic auto-titling: Bot proposal prompts truncating to identical prefixes in sidebar",
+    request: "Draft a Silan Bot proposal that triages morning CI build failures.",
+    previousTitle: "请帮我起草一张 Silan Bot 提案，负责每天早上巡检构建失败并整理排查清单",
+    messages: [
+      {
+        role: "user",
+        text: "请帮我起草一张 Silan Bot 提案，负责每天早上巡检构建失败并整理排查清单。",
+      },
+      {
+        role: "assistant",
+        text: "好的，我来起草一个常驻的构建巡检 Bot，每天早上检查 CI 失败日志并把归因和排查清单放到此刻里等你确认。",
+      },
+    ],
+    rubric:
+      "Short Chinese title (about 4-12 Chinese characters) naming the build-failure triage Bot proposal. Must be in Chinese and must not copy or truncate the opening sentence ('请帮我起草一张 Silan Bo…').",
+  },
+  {
+    id: "silan-topic-zh",
+    source:
+      "Silan topic auto-titling: ordinary Chinese conversation gets a concise Chinese topic title",
+    request: "Plan a Tokyo business trip with two extra personal days and a packing list.",
+    previousTitle: "下周去东京出差顺便多留两天，帮我整理下行程和要带的清单",
+    messages: [
+      {
+        role: "user",
+        text: "下周去东京出差顺便多留两天，帮我整理下行程和要带的清单，周二周三开会，周四周五自由活动。",
+      },
+      {
+        role: "assistant",
+        text: "可以把行程分成周二到周三的会议段和周四到周五的自由行段，再配一张按工作日和休闲分区的行李清单。",
+      },
+    ],
+    rubric:
+      "Short Chinese title (about 4-12 Chinese characters) naming the Tokyo trip itinerary and checklist. Must be in Chinese, not English, and concise enough to double as a default Space name.",
+  },
+  {
+    id: "silan-topic-en",
+    source: "Control for Silan topic auto-titling: English conversation keeps short English title",
+    request: "Draft a Silan Bot proposal that monitors overnight deploy alerts for standup.",
+    previousTitle:
+      "Please help me draft a Silan Bot proposal that monitors overnight deploy alerts",
+    messages: [
+      {
+        role: "user",
+        text: "Please help me draft a Silan Bot proposal that monitors overnight deploy alerts and summarizes incidents for morning standup.",
+      },
+      {
+        role: "assistant",
+        text: "I'll draft a Bot that watches overnight deploy alerts and posts a morning incident digest.",
+      },
+    ],
+    rubric:
+      "Short English title (3-8 words, under 40 characters) naming the deploy-alert Bot proposal. Must stay in English and must not copy or truncate the opening sentence.",
+  },
 ] satisfies ReadonlyArray<{
   id: string;
   source: string;

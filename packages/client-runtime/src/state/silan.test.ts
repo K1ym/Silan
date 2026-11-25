@@ -420,7 +420,7 @@ it("attaches valid client timeZone to pending Silan messages and omits invalid v
   });
   expect(imageOnly?._tag).toBe("Create");
   if (imageOnly?._tag === "Create") {
-    expect(imageOnly.input.title).toBe("whiteboard.png");
+    expect(imageOnly.input.title).toBeUndefined();
     expect(imageOnly.input.initialMessage?.content).toBe("");
     expect(imageOnly.input.initialMessage?.attachments).toHaveLength(1);
   }
@@ -1126,7 +1126,9 @@ it("tracks spacesChanged sequence without resetting conversations and forwards s
     _tag: "Create",
     input: {
       spaceId,
-      title: "梳理第一版发布走查清单",
     },
   });
+  if (pending?._tag === "Create") {
+    expect(pending.input.title).toBeUndefined();
+  }
 });
