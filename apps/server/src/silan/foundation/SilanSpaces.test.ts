@@ -1986,3 +1986,364 @@ it.effect(
       ).toEqual([workGExpired]);
     }).pipe(Effect.provide(makeTestLayer())),
 );
+
+it.effect(
+  "updates Bot group spaceId with scope/candidate validation, temporary Bot guard, and non-retroactive Work routing",
+  () => {
+    let nextTool:
+      | { readonly name: string; readonly arguments: Record<string, unknown> }
+      | undefined;
+    const toolOutputs: Array<string> = [];
+
+    const scriptedModelLayer = Layer.succeed(SilanModelDriver, {
+      binding: Effect.succeed({
+        selection: { instanceId: "openai" as never, model: "gpt-test" },
+        stream: (request: SilanModelRequest) => {
+          const lastTool = [...request.messages].reverse().find((msg) => msg.role === "tool");
+          if (lastTool && lastTool.role === "tool") {
+            toolOutputs.push(lastTool.content);
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              { type: "textDelta", text: "Done." },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          }
+          if (nextTool) {
+            const call = nextTool;
+            nextTool = undefined;
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              {
+                type: "toolCallCompleted",
+                index: 0,
+                toolCallId: `call-grp-${toolOutputs.length}`,
+                toolName: call.name,
+                arguments: call.arguments as never,
+              },
+              { type: "completed", finishReason: "tool_calls" },
+            ]);
+          }
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            { type: "responseStarted", model: "gpt-test" },
+            { type: "textDelta", text: "OK" },
+            { type: "completed", finishReason: "stop" },
+          ]);
+        },
+      }),
+    });
+
+    const baseProposal = {
+      title: "群委派任务",
+      goal: "按群所属空间选择执行位置",
+      askUser: true,
+      approvalReason: "验证空间切换后的新任务路由",
+      categories: ["read", "write"],
+      budget: 1,
+      expiresInMinutes: 30,
+      acceptance: [
+        {
+          description: "文件存在",
+          check: { kind: "fileExists", path: "README.md" },
+        },
+      ],
+    };
+
+    return Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      const sql = yield* SqlClient.SqlClient;
+      yield* registerOwner;
+
+      const spaceA = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("grp-sp-a"),
+        change: { action: "create", title: "空间 A", goal: "前端空间" },
+      })).space;
+      const spaceB = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("grp-sp-b"),
+        change: { action: "create", title: "空间 B", goal: "后端空间" },
+      })).space;
+
+      const mountA = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("grp-mnt-a"),
+        change: {
+          action: "attachProject",
+          spaceId: spaceA.id,
+          projectId: ProjectId.make("proj-web"),
+        },
+      })).mount!;
+      const mountB = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("grp-mnt-b"),
+        change: {
+          action: "attachProject",
+          spaceId: spaceB.id,
+          projectId: ProjectId.make("proj-api"),
+        },
+      })).mount!;
+
+      // Unadopted candidate space in the same scope and an active space in another ownerScope.
+      const candidateSeedConv = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("grp-cand-conv"),
+        title: "候选空间来源对话",
+        initialMessage: { content: "帮我先记一个候选空间" },
+      });
+      assert.ok(candidateSeedConv.message);
+      const candidateSpace = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("grp-sp-cand"),
+        conversationId: candidateSeedConv.conversation.id,
+        change: {
+          action: "create",
+          title: "未采纳候选空间",
+          goal: "仅建议，尚未采纳",
+          origin: "silanInferred",
+          sourceMessageId: candidateSeedConv.message.id,
+        },
+      })).space;
+      expect(candidateSpace.status).toBe("candidate");
+
+      const foreignSpaceId = SilanSpaceId.make("space-foreign-owner");
+      const otherEnvSpaceId = SilanSpaceId.make("space-other-env");
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES (${environmentId}, 'personal:foreign', 'foreign', 0, 0, ${nowIso}, ${nowIso})
+      `;
+      yield* sql`
+        INSERT INTO silan_spaces (
+          environment_id, owner_scope, space_id, author_principal_id, revision,
+          title, goal, origin, status, adopted, created_at, updated_at
+        ) VALUES (
+          ${environmentId}, 'personal:foreign', ${foreignSpaceId}, 'foreign', 1,
+          '他人空间', '跨 ownerScope', 'userStated', 'active', 1, ${nowIso}, ${nowIso}
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES ('other-env', ${spaceA.ownerScope}, ${spaceA.authorPrincipalId}, 0, 0, ${nowIso}, ${nowIso})
+      `;
+      yield* sql`
+        INSERT INTO silan_spaces (
+          environment_id, owner_scope, space_id, author_principal_id, revision,
+          title, goal, origin, status, adopted, created_at, updated_at
+        ) VALUES (
+          'other-env', ${spaceA.ownerScope}, ${otherEnvSpaceId}, ${spaceA.authorPrincipalId}, 1,
+          '他机空间', '跨 environmentId', 'userStated', 'active', 1, ${nowIso}, ${nowIso}
+        )
+      `;
+
+      const permanentBot = (yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("grp-bot-perm"),
+        change: {
+          action: "create",
+          name: "常驻协作者",
+          summary: "可跨空间协作",
+          tenancy: "permanent",
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          spaceMemberships: [
+            { spaceId: spaceA.id, role: "member" },
+            { spaceId: spaceB.id, role: "member" },
+          ],
+        },
+      })).bot;
+      const tempBotA = (yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("grp-bot-temp-a"),
+        change: {
+          action: "create",
+          name: "空间 A 临时帮手",
+          summary: "锁定在空间 A",
+          tenancy: "temporary",
+          spaceId: spaceA.id,
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        },
+      })).bot;
+
+      const groupConv = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("grp-conv"),
+        spaceId: spaceA.id,
+        title: "群主对话",
+      });
+      let group = (yield* silan.mutateBotGroup(owner, {
+        commandId: CommandId.make("grp-create"),
+        change: {
+          action: "create",
+          title: "研发群",
+          goal: "一起交付功能",
+          spaceId: spaceA.id,
+          conversationId: groupConv.conversation.id,
+          lead: { kind: "silan" },
+          members: [
+            { botId: permanentBot.id, role: "helper" },
+            { botId: tempBotA.id, role: "reviewer" },
+          ],
+        },
+      })).group;
+      expect(group.spaceId).toBe(spaceA.id);
+
+      // 1. In-flight Work proposed while in Space A binds to spaceA + mountA.
+      nextTool = { name: "proposeWork", arguments: { ...baseProposal, title: "旧空间任务" } };
+      yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("grp-turn-a"),
+        conversationId: groupConv.conversation.id,
+        expectedRevision: groupConv.conversation.revision,
+        content: "在空间 A 派第一个任务",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      const worksInA = (yield* silan.listWork(owner, { conversationId: groupConv.conversation.id }))
+        .works;
+      expect(worksInA).toHaveLength(1);
+      const inFlightWork = worksInA[0]!;
+      expect(inFlightWork.spaceId).toBe(spaceA.id);
+      expect(inFlightWork.mountId).toBe(mountA.id);
+
+      // 2. Omitting spaceId preserves current spaceId.
+      group = (yield* silan.mutateBotGroup(owner, {
+        commandId: CommandId.make("grp-rename-only"),
+        change: {
+          action: "update",
+          groupId: group.id,
+          expectedRevision: group.revision,
+          title: "研发群（改名）",
+        },
+      })).group;
+      expect(group.title).toBe("研发群（改名）");
+      expect(group.spaceId).toBe(spaceA.id);
+
+      // 3. Reject candidate space, foreign ownerScope / environmentId space, and missing space.
+      for (const [cmd, badSpaceId] of [
+        ["grp-move-cand", candidateSpace.id],
+        ["grp-move-foreign", foreignSpaceId],
+        ["grp-move-other-env", otherEnvSpaceId],
+        ["grp-move-missing", SilanSpaceId.make("space-does-not-exist")],
+      ] as const) {
+        const err = yield* silan
+          .mutateBotGroup(owner, {
+            commandId: CommandId.make(cmd),
+            change: {
+              action: "update",
+              groupId: group.id,
+              expectedRevision: group.revision,
+              spaceId: badSpaceId,
+            },
+          })
+          .pipe(Effect.flip);
+        expect(err).toMatchObject({ _tag: "SilanBotError", reason: "spaceNotFound" });
+      }
+
+      // 4. Reject moving to Space B or standalone while a Space-A-locked temporary Bot remains in the group.
+      for (const [cmd, nextSpace] of [
+        ["grp-move-temp-b", spaceB.id],
+        ["grp-move-temp-null", null],
+      ] as const) {
+        const err = yield* silan
+          .mutateBotGroup(owner, {
+            commandId: CommandId.make(cmd),
+            change: {
+              action: "update",
+              groupId: group.id,
+              expectedRevision: group.revision,
+              spaceId: nextSpace,
+            },
+          })
+          .pipe(Effect.flip);
+        expect(err).toMatchObject({ _tag: "SilanBotError", reason: "crossSpaceForbidden" });
+      }
+
+      // 5. Removing the space-locked temporary Bot in the same update allows moving Space A -> Space B.
+      group = (yield* silan.mutateBotGroup(owner, {
+        commandId: CommandId.make("grp-move-to-b"),
+        change: {
+          action: "update",
+          groupId: group.id,
+          expectedRevision: group.revision,
+          spaceId: spaceB.id,
+          members: [{ botId: permanentBot.id, role: "helper" }],
+        },
+      })).group;
+      expect(group.spaceId).toBe(spaceB.id);
+      const [dbRowB] = yield* sql<{ readonly spaceId: string | null }>`
+        SELECT space_id AS spaceId FROM silan_bot_groups WHERE group_id = ${group.id}
+      `;
+      expect(dbRowB?.spaceId).toBe(spaceB.id);
+      const convAfterB = (yield* silan.getConversation(owner, {
+        conversationId: groupConv.conversation.id,
+      })).conversation;
+      expect(convAfterB.spaceId).toBe(spaceB.id);
+
+      // 6. Existing in-flight Work keeps Space A + mountA; subsequent Work routes to Space B + mountB.
+      nextTool = { name: "proposeWork", arguments: { ...baseProposal, title: "新空间任务" } };
+      const turnB = yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("grp-turn-b"),
+        conversationId: groupConv.conversation.id,
+        expectedRevision: convAfterB.revision,
+        content: "换到空间 B 后派新任务",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      const worksAfterB = (yield* silan.listWork(owner, {
+        conversationId: groupConv.conversation.id,
+      })).works;
+      const oldWorkAfterMove = worksAfterB.find((w) => w.id === inFlightWork.id)!;
+      const newWorkAfterMove = worksAfterB.find((w) => w.id !== inFlightWork.id)!;
+      expect(oldWorkAfterMove.spaceId).toBe(spaceA.id);
+      expect(oldWorkAfterMove.mountId).toBe(mountA.id);
+      expect(newWorkAfterMove.spaceId).toBe(spaceB.id);
+      expect(newWorkAfterMove.mountId).toBe(mountB.id);
+
+      // Old space's mount is rejected after move.
+      nextTool = {
+        name: "proposeWork",
+        arguments: { ...baseProposal, title: "误用旧挂载", mountId: mountA.id },
+      };
+      yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("grp-turn-b-old-mount"),
+        conversationId: groupConv.conversation.id,
+        expectedRevision: turnB.conversation.revision,
+        content: "试图继续使用旧空间挂载",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      expect(JSON.parse(toolOutputs.at(-1) ?? "{}")).toMatchObject({
+        error: "crossSpaceForbidden",
+      });
+
+      // 7. Passing spaceId: null moves the group out to standalone without touching existing Work.
+      group = (yield* silan.mutateBotGroup(owner, {
+        commandId: CommandId.make("grp-move-standalone"),
+        change: {
+          action: "update",
+          groupId: group.id,
+          expectedRevision: group.revision,
+          spaceId: null,
+        },
+      })).group;
+      expect(group.spaceId).toBeNull();
+      const [dbRowNull] = yield* sql<{ readonly spaceId: string | null }>`
+        SELECT space_id AS spaceId FROM silan_bot_groups WHERE group_id = ${group.id}
+      `;
+      expect(dbRowNull?.spaceId).toBeNull();
+      const convAfterNull = (yield* silan.getConversation(owner, {
+        conversationId: groupConv.conversation.id,
+      })).conversation;
+      expect(convAfterNull.spaceId).toBeNull();
+      const worksAfterNull = (yield* silan.listWork(owner, {
+        conversationId: groupConv.conversation.id,
+      })).works;
+      expect(worksAfterNull.find((w) => w.id === inFlightWork.id)).toMatchObject({
+        spaceId: spaceA.id,
+        mountId: mountA.id,
+      });
+      expect(worksAfterNull.find((w) => w.id === newWorkAfterMove.id)).toMatchObject({
+        spaceId: spaceB.id,
+        mountId: mountB.id,
+      });
+    }).pipe(
+      Effect.provide(
+        makeTestLayer(
+          makeStatefulProjectServiceLayer([
+            { id: "proj-web", title: "Web App", workspaceRoot: "/workspace/web" },
+            { id: "proj-api", title: "API Server", workspaceRoot: "/workspace/api" },
+          ]),
+          scriptedModelLayer,
+        ),
+      ),
+    );
+  },
+);

@@ -500,7 +500,7 @@ export class SilanStore extends Context.Service<
     readonly bindConversationSpaceInTx: (
       owner: SilanOwner,
       conversationId: SilanConversationId,
-      spaceId: SilanSpaceId,
+      spaceId: SilanSpaceId | null,
       now: string,
     ) => Effect.Effect<SilanConversation | undefined, SqlError.SqlError>;
     readonly getConversation: (
@@ -1776,7 +1776,7 @@ const make = Effect.gen(function* () {
   const bindConversationSpaceInTx = Effect.fn("SilanStore.bindConversationSpaceInTx")(function* (
     owner: SilanOwner,
     conversationId: SilanConversationId,
-    spaceId: SilanSpaceId,
+    spaceId: SilanSpaceId | null,
     now: string,
   ) {
     const [row] = yield* sql<{ readonly provenanceJson: string | null }>`

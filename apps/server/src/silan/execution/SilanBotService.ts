@@ -61,6 +61,7 @@ import {
   type SilanStopBotInput,
 } from "@t3tools/contracts/silan/bots";
 import {
+  type SilanConversation,
   type SilanConversationId,
   SilanRevision,
   type SilanRunId,
@@ -126,7 +127,7 @@ import { SilanWorkerScheduler } from "./SilanWorkerScheduler.ts";
 type Authorize = Effect.Effect<SilanOwner, SilanAccessDeniedError>;
 export type SilanBotPublishEvent = Extract<
   SilanStreamEvent,
-  { readonly type: "botsChanged" | "botActivityChanged" }
+  { readonly type: "botsChanged" | "botActivityChanged" | "conversationUpdated" }
 >;
 export type PublishBotEvent = (event: SilanBotPublishEvent) => Effect.Effect<void>;
 
@@ -435,6 +436,7 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${owner.environmentId}
         AND owner_scope = ${owner.ownerScope}
         AND space_id = ${spaceId}
+        AND status <> 'candidate'
       LIMIT 1
     `;
     if (!row) return yield* fail("spaceNotFound");
@@ -1874,8 +1876,13 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: sqlFailed }),
   );
 
+  const isCrossSpaceTemporaryBot = (bot: SilanBot, targetSpaceId: SilanSpaceId | null): boolean =>
+    bot.tenancy === "temporary" && bot.spaceId != null && bot.spaceId !== targetSpaceId;
+
   const mutateGroup = Effect.fn("SilanBotService.mutateGroup")(
     function* (authorize: Authorize, input: SilanMutateBotGroupInput, notify: PublishBotEvent) {
+      let syncedConversation: SilanConversation | undefined;
+      let syncedConversationSequence: number | undefined;
       const committed = yield* store.commitBotCommand({
         authorize,
         operation: "mutateBotGroup",
@@ -1896,16 +1903,18 @@ const make = Effect.gen(function* () {
             for (const member of change.members) {
               const found = botsMap.get(member.botId);
               if (!found) return yield* fail("notFound");
-              if (
-                found.tenancy === "temporary" &&
-                found.spaceId != null &&
-                found.spaceId !== targetSpaceId
-              ) {
+              if (isCrossSpaceTemporaryBot(found, targetSpaceId)) {
                 return yield* fail("crossSpaceForbidden");
               }
             }
             const lead = change.lead ?? { kind: "silan" as const };
-            if (lead.kind === "bot" && !botsMap.has(lead.botId)) return yield* fail("notFound");
+            if (lead.kind === "bot") {
+              const foundLead = botsMap.get(lead.botId);
+              if (!foundLead) return yield* fail("notFound");
+              if (isCrossSpaceTemporaryBot(foundLead, targetSpaceId)) {
+                return yield* fail("crossSpaceForbidden");
+              }
+            }
             const id =
               change.groupId ??
               SilanBotGroupId.make(
@@ -1970,6 +1979,11 @@ const make = Effect.gen(function* () {
             return { group };
           }
 
+          const nextSpaceId =
+            change.spaceId !== undefined ? change.spaceId : (current.spaceId ?? null);
+          if (change.spaceId !== undefined && change.spaceId !== null) {
+            yield* requireSpaceExists(owner, change.spaceId);
+          }
           if (change.members) {
             for (const member of change.members) {
               if (!botsMap.has(member.botId)) return yield* fail("notFound");
@@ -1978,33 +1992,86 @@ const make = Effect.gen(function* () {
           if (change.lead?.kind === "bot" && !botsMap.has(change.lead.botId)) {
             return yield* fail("notFound");
           }
+          const nextMembers = change.members ?? current.members;
+          const nextLead = change.lead ?? current.lead;
+          for (const member of nextMembers) {
+            const found = botsMap.get(member.botId);
+            if (found && isCrossSpaceTemporaryBot(found, nextSpaceId)) {
+              return yield* fail("crossSpaceForbidden");
+            }
+          }
+          if (nextLead.kind === "bot") {
+            const foundLead = botsMap.get(nextLead.botId);
+            if (foundLead && isCrossSpaceTemporaryBot(foundLead, nextSpaceId)) {
+              return yield* fail("crossSpaceForbidden");
+            }
+          }
           const group: SilanBotGroup = {
             ...current,
             revision: nextRevision(current.revision),
             title: change.title ?? current.title,
             goal: change.goal !== undefined ? change.goal : current.goal,
-            lead: change.lead ?? current.lead,
-            members: change.members ?? current.members,
+            spaceId: nextSpaceId,
+            lead: nextLead,
+            members: nextMembers,
             updatedAt: now,
           };
           yield* sql`
               UPDATE silan_bot_groups
-              SET revision = ${group.revision}, group_json = ${encodeGroup(group)},
-                updated_at = ${now}
+              SET revision = ${group.revision}, space_id = ${nextSpaceId},
+                group_json = ${encodeGroup(group)}, updated_at = ${now}
               WHERE environment_id = ${owner.environmentId}
                 AND owner_scope = ${owner.ownerScope}
                 AND group_id = ${group.id}
             `;
+          if (current.conversationId !== null && change.spaceId !== undefined) {
+            const previousConv = yield* store
+              .readConversation(owner, current.conversationId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const updatedConv = yield* store.bindConversationSpaceInTx(
+              owner,
+              current.conversationId,
+              nextSpaceId,
+              now,
+            );
+            if (
+              updatedConv !== undefined &&
+              previousConv !== undefined &&
+              (previousConv.spaceId ?? null) !== nextSpaceId
+            ) {
+              syncedConversation = updatedConv;
+              syncedConversationSequence = yield* store.nextScopeEventSequence(owner, now);
+            }
+          }
           return { group };
         }),
       });
       if (!committed.replayed) {
-        yield* notify({
-          type: "botsChanged",
-          environmentId: committed.result.receipt.environmentId,
-          ownerScope: committed.result.receipt.targetScope,
-          sequence: committed.sequence,
-        });
+        const pending: Array<SilanBotPublishEvent> = [
+          {
+            type: "botsChanged",
+            environmentId: committed.result.receipt.environmentId,
+            ownerScope: committed.result.receipt.targetScope,
+            sequence: committed.sequence,
+          },
+        ];
+        if (
+          syncedConversation !== undefined &&
+          syncedConversationSequence !== undefined &&
+          syncedConversationSequence > 0
+        ) {
+          pending.push({
+            type: "conversationUpdated",
+            environmentId: syncedConversation.environmentId,
+            ownerScope: syncedConversation.ownerScope,
+            sequence: syncedConversationSequence,
+            conversation: syncedConversation,
+          });
+        }
+        pending.sort((left, right) => left.sequence - right.sequence);
+        for (const event of pending) {
+          yield* notify(event);
+        }
       }
       return committed.result;
     },
