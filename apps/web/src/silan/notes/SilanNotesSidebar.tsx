@@ -627,11 +627,8 @@ export function SilanNotesSidebar() {
       className="relative flex min-h-0 flex-1 flex-col bg-silan-mist"
     >
       {/* Header aligned to 20px left axis with sunken top breathing room */}
-      <div className="flex shrink-0 items-center justify-between pt-6 pr-3.5 pb-2.5 pl-5 xl:pt-7.5">
-        <span
-          data-silan-display=""
-          className="text-xl leading-6.5 font-medium tracking-tight text-foreground"
-        >
+      <div className="flex shrink-0 items-center justify-between pt-7.5 pr-4 pb-3 pl-5 2xl:pt-8.5">
+        <span data-silan-notes-hd-title="" className="text-foreground">
           {gt("Notes")}
         </span>
         <Menu>
@@ -690,7 +687,7 @@ export function SilanNotesSidebar() {
       {/* Combined search + quick-create box */}
       <div
         data-silan-notes-search=""
-        className="mx-3.5 mb-2.5 flex h-8.5 shrink-0 items-center gap-2 rounded-lg bg-background px-2.5 text-xs"
+        className="mx-3.5 mb-2.5 flex h-8.5 shrink-0 items-center gap-1.75 bg-background px-2.5"
       >
         <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
         <input
@@ -718,7 +715,7 @@ export function SilanNotesSidebar() {
               setQuery("");
             }
           }}
-          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-hidden placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 bg-transparent text-foreground outline-hidden placeholder:text-muted-foreground"
         />
         {query ? (
           <button

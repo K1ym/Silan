@@ -29,7 +29,7 @@ const rowHoverRevealClass =
   "inline-flex opacity-0 group-focus-within/nrow:opacity-100 group-hover/nrow:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100";
 
 const secHoverRevealClass =
-  "inline-flex opacity-0 group-focus-within/nsec:opacity-100 group-hover/nsec:opacity-100 has-data-popup-open:opacity-100";
+  "hidden group-focus-within/nsec:inline-flex group-hover/nsec:inline-flex has-data-popup-open:inline-flex";
 
 function focusInputOnMount(element: HTMLInputElement | null) {
   if (element) {
@@ -140,21 +140,21 @@ export function SilanNotesTree({
   const gt = useGT();
 
   return (
-    <div data-testid="silan-notes-tree" className="flex flex-col gap-1">
+    <div data-testid="silan-notes-tree" className="flex flex-col pt-0.5">
       {sections.map((section, sectionIdx) => {
         const isDropSpace =
           dropIndicator?.kind === "space" && dropIndicator.sectionId === section.id;
 
         return (
-          <div key={section.id} className={cn(sectionIdx > 0 && "mt-1.5")}>
+          <div key={section.id} className={cn("flex flex-col", sectionIdx > 0 && "mt-2")}>
             <div
               data-silan-notes-drop={isDropSpace ? "category" : undefined}
               onDragOver={(event) => onSectionDragOver(event, section)}
               onDragLeave={() => onSectionDragLeave(section)}
               onDrop={(event) => onSectionDrop(event, section)}
               className={cn(
-                "group/nsec sticky top-0 z-10 flex h-7 items-center bg-silan-mist pr-3 pl-5 text-xs text-muted-foreground",
-                isDropSpace && "mx-2 rounded-md pl-3",
+                "group/nsec sticky top-0 z-10 flex h-6.5 items-center bg-silan-mist pr-4.5 pl-7.5 text-xs text-muted-foreground",
+                isDropSpace && "mx-2.5 rounded-md pr-2 pl-5",
               )}
             >
               <button
@@ -165,7 +165,7 @@ export function SilanNotesTree({
               >
                 <span
                   aria-hidden="true"
-                  className="absolute left-1.75 grid size-3 place-items-center text-muted-foreground"
+                  className="absolute left-1.5 grid size-3.5 place-items-center text-muted-foreground"
                 >
                   {section.collapsed ? (
                     <ChevronRightIcon className="size-3" />
@@ -189,7 +189,8 @@ export function SilanNotesTree({
                 data-silan-mono=""
                 className={cn(
                   "ms-auto shrink-0 text-2xs font-normal text-muted-foreground tabular-nums",
-                  canWrite && "group-hover/nsec:hidden group-focus-within/nsec:hidden",
+                  canWrite &&
+                    "group-hover/nsec:hidden group-focus-within/nsec:hidden has-data-popup-open:hidden",
                 )}
               >
                 {section.totalNoteCount}
@@ -221,37 +222,57 @@ export function SilanNotesTree({
                     dropIndicator?.kind === "row" && dropIndicator.targetId === row.id
                       ? dropIndicator.zone
                       : null;
-                  // 8px outer margin + 12px base padding = exact 20px title axis!
-                  const padLeftPx = 12 + row.depth * 16;
-                  const chevronLeftPx = -1 + row.depth * 16;
+                  // Out-hung chevron sits outside the highlight box; root & section labels share the 30px axis.
+                  const rowMarginStartPx =
+                    row.depth === 0
+                      ? 22
+                      : row.hasChildren
+                        ? 42 + (row.depth - 1) * 16
+                        : 38 + (row.depth - 1) * 16;
+                  const rowPadStartPx = row.depth > 0 && row.hasChildren ? 6 : 8;
+                  const chevronStartPx = row.depth === 0 ? 6 : 28 + (row.depth - 1) * 16;
 
                   if (isRenaming) {
                     return (
-                      <div
-                        key={row.id}
-                        data-silan-notes-rename=""
-                        style={{ paddingInlineStart: `${padLeftPx}px` }}
-                        className="mx-2 my-px flex h-7.5 items-center rounded-lg bg-background pr-2"
-                      >
-                        <input
-                          ref={focusInputOnMount}
-                          type="text"
-                          value={renameDraft}
-                          aria-label={gt("Note title")}
-                          onChange={(event) => onRenameDraftChange(event.target.value)}
-                          onBlur={() => onCommitRename(row.id)}
-                          onKeyDown={(event) => {
-                            if (isImeComposing(event)) return;
-                            if (event.key === "Enter") {
-                              event.preventDefault();
-                              onCommitRename(row.id);
-                            } else if (event.key === "Escape") {
-                              event.preventDefault();
-                              onCancelRename();
-                            }
+                      <div key={row.id} className="relative py-px">
+                        {Array.from({ length: row.depth }, (_, step) => 35 + step * 16).map(
+                          (offsetPx) => (
+                            <span
+                              key={offsetPx}
+                              aria-hidden="true"
+                              style={{ insetInlineStart: `${offsetPx}px` }}
+                              className="pointer-events-none absolute inset-y-0 w-px bg-border"
+                            />
+                          ),
+                        )}
+                        <div
+                          data-silan-notes-rename=""
+                          style={{
+                            marginInlineStart: `${rowMarginStartPx}px`,
+                            paddingInlineStart: `${rowPadStartPx}px`,
                           }}
-                          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-hidden"
-                        />
+                          className="mr-2.5 flex h-8 items-center rounded-lg bg-background pr-2"
+                        >
+                          <input
+                            ref={focusInputOnMount}
+                            type="text"
+                            value={renameDraft}
+                            aria-label={gt("Note title")}
+                            onChange={(event) => onRenameDraftChange(event.target.value)}
+                            onBlur={() => onCommitRename(row.id)}
+                            onKeyDown={(event) => {
+                              if (isImeComposing(event)) return;
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                onCommitRename(row.id);
+                              } else if (event.key === "Escape") {
+                                event.preventDefault();
+                                onCancelRename();
+                              }
+                            }}
+                            className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-hidden"
+                          />
+                        </div>
                       </div>
                     );
                   }
@@ -259,13 +280,54 @@ export function SilanNotesTree({
                   const subpageCandidates = rootTargetPages.filter((item) => item.id !== row.id);
 
                   return (
-                    <div key={row.id} className="relative">
+                    <div key={row.id} className="group/nrow relative py-px">
                       {rowDrop === "before" ? (
                         <div
                           data-silan-notes-insert-line=""
-                          style={{ marginInlineStart: `${20 + row.depth * 16}px` }}
-                          className="mr-3"
+                          style={{ marginInlineStart: `${30 + row.depth * 16}px` }}
+                          className="mr-2.5"
                         />
+                      ) : null}
+
+                      {/* 3px cobalt bar flush on the sidebar's left edge */}
+                      {isActive ? <span aria-hidden="true" data-silan-note-active-bar="" /> : null}
+
+                      {/* Continuous 1px vertical hierarchy guide lines outside subpage highlight cards */}
+                      {Array.from({ length: row.depth }, (_, step) => 35 + step * 16).map(
+                        (offsetPx) => (
+                          <span
+                            key={offsetPx}
+                            aria-hidden="true"
+                            style={{ insetInlineStart: `${offsetPx}px` }}
+                            className="pointer-events-none absolute inset-y-0 w-px bg-border"
+                          />
+                        ),
+                      )}
+
+                      {/* Out-hung expand/collapse chevron strictly outside [data-silan-note-row] */}
+                      {row.hasChildren ? (
+                        <button
+                          type="button"
+                          aria-label={
+                            row.collapsed ? gt("Expand subpages") : gt("Collapse subpages")
+                          }
+                          aria-expanded={!row.collapsed}
+                          style={{ insetInlineStart: `${chevronStartPx}px` }}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onTogglePageCollapsed(row.id);
+                          }}
+                          className={cn(
+                            "absolute top-1/2 z-10 grid size-3.5 -translate-y-1/2 cursor-pointer place-items-center rounded-xs text-muted-foreground hover:text-foreground",
+                            row.depth > 0 && "bg-silan-mist",
+                          )}
+                        >
+                          {row.collapsed ? (
+                            <ChevronRightIcon className="size-3" />
+                          ) : (
+                            <ChevronDownIcon className="size-3" />
+                          )}
+                        </button>
                       ) : null}
 
                       <div
@@ -279,9 +341,12 @@ export function SilanNotesTree({
                         onDragEnd={onDragEndRow}
                         onDragOver={(event) => onRowDragOver(event, row)}
                         onDrop={(event) => onRowDrop(event, row, section)}
-                        style={{ paddingInlineStart: `${padLeftPx}px` }}
+                        style={{
+                          marginInlineStart: `${rowMarginStartPx}px`,
+                          paddingInlineStart: `${rowPadStartPx}px`,
+                        }}
                         className={cn(
-                          "group/nrow relative mx-2 flex h-8 items-center rounded-lg pr-2 text-sm",
+                          "relative mr-2.5 flex h-8 items-center rounded-lg pr-2",
                           row.depth > 0 && !isActive && !isMultiSelected
                             ? "text-muted-foreground"
                             : "text-foreground",
@@ -289,41 +354,6 @@ export function SilanNotesTree({
                           draggedId === row.id && "opacity-35",
                         )}
                       >
-                        {/* Tree hierarchy vertical guide lines (1px per ancestor depth) */}
-                        {Array.from({ length: row.depth }, (_, step) => 15 + step * 16).map(
-                          (offsetPx) => (
-                            <span
-                              key={offsetPx}
-                              aria-hidden="true"
-                              style={{ insetInlineStart: `${offsetPx}px` }}
-                              className="pointer-events-none absolute top-0 bottom-0 w-px bg-border"
-                            />
-                          ),
-                        )}
-
-                        {/* Out-hung expand/collapse chevron */}
-                        {row.hasChildren ? (
-                          <button
-                            type="button"
-                            aria-label={
-                              row.collapsed ? gt("Expand subpages") : gt("Collapse subpages")
-                            }
-                            aria-expanded={!row.collapsed}
-                            style={{ insetInlineStart: `${chevronLeftPx}px` }}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onTogglePageCollapsed(row.id);
-                            }}
-                            className="absolute z-10 grid size-3.5 cursor-pointer place-items-center rounded-xs text-muted-foreground hover:text-foreground"
-                          >
-                            {row.collapsed ? (
-                              <ChevronRightIcon className="size-3" />
-                            ) : (
-                              <ChevronDownIcon className="size-3" />
-                            )}
-                          </button>
-                        ) : null}
-
                         <button
                           type="button"
                           aria-current={isActive ? "page" : undefined}
@@ -486,8 +516,8 @@ export function SilanNotesTree({
                       {rowDrop === "after" ? (
                         <div
                           data-silan-notes-insert-line=""
-                          style={{ marginInlineStart: `${20 + row.depth * 16}px` }}
-                          className="mr-3"
+                          style={{ marginInlineStart: `${30 + row.depth * 16}px` }}
+                          className="mr-2.5"
                         />
                       ) : null}
                     </div>

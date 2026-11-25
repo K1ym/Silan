@@ -396,8 +396,20 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await expect.element(sidebar.getByText("Migration check")).toBeVisible();
     await expect.element(sidebar.getByText("Other (quick notes)")).toBeVisible();
 
-    // Fold subpages on `Migration check` and verify out-hung count badge appears.
-    await userEvent.click(sidebar.getByRole("button", { name: "Collapse subpages" }));
+    // Fold subpages on `Migration check` and verify out-hung chevron sits strictly outside the active highlight card.
+    const collapseButton = sidebar.getByRole("button", { name: "Collapse subpages" });
+    const activeRowBox = screen.container.querySelector<HTMLElement>(
+      '[data-silan-note-row="note-main"]',
+    )!;
+    expect(collapseButton.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+      activeRowBox.getBoundingClientRect().left,
+    );
+    const spaceChip = screen.container.querySelector<HTMLElement>(
+      '[data-silan-notes-fchip="space"]',
+    )!;
+    expect(spaceChip.getBoundingClientRect().width).toBeLessThanOrEqual(80.5);
+
+    await userEvent.click(collapseButton);
     await expect.element(sidebar.getByText("11/21 Sync")).not.toBeInTheDocument();
     await userEvent.click(sidebar.getByRole("button", { name: "Expand subpages" }));
     await expect.element(sidebar.getByText("11/21 Sync")).toBeVisible();
