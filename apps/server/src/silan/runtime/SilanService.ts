@@ -1160,11 +1160,14 @@ const make = Effect.gen(function* () {
       conversationId,
     };
     let after = input.afterSequence;
+    let transientVersion = control.transientCursor();
     const read = Effect.fnUntraced(function* (first: boolean) {
       if (!first && !subscription.durable && after !== undefined) {
         const text = control.liveText(conversationId, after);
         after = text.at(-1)?.sequence ?? after;
-        return text;
+        const transient = control.liveTransient(conversationId, transientVersion, after);
+        transientVersion = transient.version;
+        return [...text, ...transient.events];
       }
       subscription.durable = false;
       return yield* NodeSqliteClient.readOnly(
@@ -1198,7 +1201,18 @@ const make = Effect.gen(function* () {
               sequence: reset ? sequence : (previous ?? sequence),
               reset,
             };
-            return reset ? [marker] : first ? [marker, ...events] : events;
+            if (reset) {
+              transientVersion = control.transientCursor();
+              return [marker];
+            }
+            if (first) {
+              const snapshot = control.liveTransientSnapshot(conversationId, sequence);
+              transientVersion = snapshot.version;
+              return [marker, ...events, ...snapshot.events];
+            }
+            const transient = control.liveTransient(conversationId, transientVersion, sequence);
+            transientVersion = transient.version;
+            return [...events, ...transient.events];
           }),
         ),
       ).pipe(Effect.catchTags({ SqlError: Effect.die }));
@@ -1278,12 +1292,14 @@ const make = Effect.gen(function* () {
       write: (
         authorize: ReturnType<typeof authorizeNoteRun>,
       ) => Effect.Effect<SilanStore.Committed<SilanMutateNotesResult>, SilanNoteMutationError>,
+      title?: string,
     ) =>
       commitRunContextChange(job, run, write, ({ changes }) => ({
         kind: "note",
         tool,
         objectId: changes[0]!.objectId,
         revision: changes[0]!.revision,
+        ...(title === undefined ? {} : { title }),
       })).pipe(
         Effect.catchTags({
           SqlError: () => Effect.fail(new SilanNoteError({ objectId, reason: "saveFailed" })),
@@ -1632,20 +1648,26 @@ const make = Effect.gen(function* () {
     createRunNote: Effect.fn("SilanService.createRunNote")(function* (job, run, input) {
       const hash = yield* digest.digestHex(Digest.sha256, encoder.encode(input.commandId));
       const objectId = SilanWorkObjectId.make(`note_${hash}`);
-      return yield* commitRunNote(job, run, "createNote", objectId, (authorize) =>
-        Effect.gen(function* () {
-          const owner = yield* authorize;
-          const conversation = yield* store
-            .readConversation(owner, run.conversationId)
-            .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
-          const spaceId =
-            input.spaceId !== undefined ? input.spaceId : (conversation.spaceId ?? null);
-          return yield* notes.createPage(
-            Effect.succeed(owner),
-            { ...input, objectId, spaceId },
-            "silan",
-          );
-        }),
+      return yield* commitRunNote(
+        job,
+        run,
+        "createNote",
+        objectId,
+        (authorize) =>
+          Effect.gen(function* () {
+            const owner = yield* authorize;
+            const conversation = yield* store
+              .readConversation(owner, run.conversationId)
+              .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+            const spaceId =
+              input.spaceId !== undefined ? input.spaceId : (conversation.spaceId ?? null);
+            return yield* notes.createPage(
+              Effect.succeed(owner),
+              { ...input, objectId, spaceId },
+              "silan",
+            );
+          }),
+        input.title,
       );
     }),
     appendRunNote: Effect.fn("SilanService.appendRunNote")((job, run, input, namedPage) =>

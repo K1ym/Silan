@@ -859,4 +859,155 @@ it("exposes the shared run retryability rule for the retry affordance", () => {
       ],
     }),
   ).toBe(false);
+  expect(
+    silanRunRetryable({
+      ...failedRun,
+      activity: [
+        { kind: "reasoning", round: 1, text: "Checked the plan.", durationMs: 250 },
+        { kind: "tool", tool: "checkWork", target: "Draft report", durationMs: 12 },
+      ],
+    }),
+  ).toBe(true);
+  expect(
+    silanRunRetryable({
+      ...failedRun,
+      activity: [
+        {
+          kind: "tool",
+          tool: "proposeWork",
+          target: "Draft report",
+          durationMs: 15,
+          mutating: true,
+        },
+      ],
+    }),
+  ).toBe(false);
+});
+
+it("tracks transient live reasoning and active tools without advancing afterSequence", () => {
+  const conversationId = SilanConversationId.make("live-disclosure");
+  const runId = SilanRunId.make("run-live");
+  const inputMessageId = SilanMessageId.make("msg-live");
+  const run = {
+    id: runId,
+    inputMessageId,
+    status: "running" as const,
+    failure: null,
+    materialNames: [],
+    sequence: 2,
+    text: "",
+  };
+  let state = mergeSilanRunsPage(emptySilanRuns, { runSequence: 2, runs: [run] }, 0, true);
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 2,
+      type: "reasoningDelta",
+      runId,
+      round: 1,
+      text: "Checking ",
+    },
+    environmentId,
+    conversationId,
+  );
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 2,
+      type: "reasoningDelta",
+      runId,
+      round: 1,
+      text: "notes.",
+    },
+    environmentId,
+    conversationId,
+  );
+  expect(state.afterSequence).toBe(2);
+  expect(state.liveReasoning.get(runId)).toEqual({ round: 1, text: "Checking notes." });
+
+  // Persisted reasoning clears liveReasoning and advances sequence.
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 3,
+      type: "activityAppended",
+      runId,
+      index: 0,
+      activity: { kind: "reasoning", round: 1, text: "Checking notes.", durationMs: 120 },
+    },
+    environmentId,
+    conversationId,
+  );
+  expect(state.afterSequence).toBe(3);
+  expect(state.liveReasoning.has(runId)).toBe(false);
+  expect(state.runs.get(inputMessageId)?.activity).toEqual([
+    { kind: "reasoning", round: 1, text: "Checking notes.", durationMs: 120 },
+  ]);
+
+  // toolStarted rides sequence 3 without advancing afterSequence and clears on tool completion.
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 3,
+      type: "toolStarted",
+      runId,
+      toolCallId: "call-1",
+      tool: "findNotes",
+      target: "Roadmap",
+    },
+    environmentId,
+    conversationId,
+  );
+  expect(state.afterSequence).toBe(3);
+  expect(state.activeTools.get(runId)).toEqual([
+    { toolCallId: "call-1", tool: "findNotes", target: "Roadmap" },
+  ]);
+
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 4,
+      type: "activityAppended",
+      runId,
+      index: 1,
+      activity: { kind: "tool", tool: "findNotes", target: "Roadmap", durationMs: 35 },
+    },
+    environmentId,
+    conversationId,
+  );
+  expect(state.afterSequence).toBe(4);
+  expect(state.activeTools.has(runId)).toBe(false);
+
+  // Stale transient events behind afterSequence are ignored.
+  const stale = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 2,
+      type: "reasoningDelta",
+      runId,
+      round: 1,
+      text: "stale",
+    },
+    environmentId,
+    conversationId,
+  );
+  expect(stale).toBe(state);
 });

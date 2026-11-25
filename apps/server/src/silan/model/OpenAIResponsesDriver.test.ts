@@ -86,7 +86,7 @@ it.effect("streams text and counts reasoning tokens inside total output usage", 
         store: false,
         include: ["reasoning.encrypted_content"],
         max_output_tokens: 3072,
-        reasoning: { effort: "low" },
+        reasoning: { effort: "low", summary: "auto" },
         tools: [{ type: "function", ...tools[0], strict: false }],
       });
       return reply(
@@ -130,7 +130,7 @@ it.effect("sends a per-request reasoning effort ahead of the configured effort",
     const binding = yield* bind({ reasoningEffort: "low" });
     const upstream: typeof fetch = async (url, init) => {
       const payload = JSON.parse(String(init?.body));
-      expect(payload.reasoning).toEqual({ effort: "minimal" });
+      expect(payload.reasoning).toEqual({ effort: "minimal", summary: "auto" });
       return reply(created + text("ok") + completed())(url, init);
     };
     const events = yield* binding
@@ -321,7 +321,7 @@ it.effect("correlates interleaved calls and replays reasoning and call outputs i
         Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
           const payload = JSON.parse(String(init?.body));
           expect(payload).not.toHaveProperty("previous_response_id");
-          expect(payload).not.toHaveProperty("reasoning");
+          expect(payload.reasoning).toEqual({ summary: "auto" });
           expect(payload.input).toEqual([
             messages[2],
             { role: "assistant", content: "Looking up both." },
@@ -559,3 +559,80 @@ it.effect("aborts Responses mid-stream and cancels the HTTP body", () => {
     expect(events.map(({ type }) => type)).toEqual(["responseStarted", "textDelta"]);
   });
 });
+
+it.effect("streams reasoning summaries and deltas without ever exposing encrypted_content", () =>
+  Effect.gen(function* () {
+    const binding = yield* bind({ reasoningEffort: "medium" });
+    const encrypted = {
+      id: "rs-secret",
+      type: "reasoning",
+      encrypted_content: "TOP_SECRET_CIPHERTEXT",
+      summary: [{ type: "summary_text", text: "First step\n\nSecond step" }],
+    } as const;
+    const fallbackOnly = {
+      id: "rs-fallback",
+      type: "reasoning",
+      encrypted_content: "ANOTHER_SECRET",
+      summary: [{ type: "summary_text", text: "Summary from done item" }],
+    } as const;
+    const fixture =
+      created +
+      frame("response.reasoning_summary_text.delta", { output_index: 0, delta: "First " }) +
+      frame("response.reasoning_summary_text.delta", { output_index: 0, delta: "step" }) +
+      frame("response.reasoning_summary_part.added", { output_index: 0, summary_index: 1 }) +
+      frame("response.reasoning_summary_text.delta", { output_index: 0, delta: "Second step" }) +
+      itemEvent("done", 0, encrypted) +
+      itemEvent("done", 1, fallbackOnly) +
+      text("Done.") +
+      completed([encrypted, fallbackOnly]);
+    const events = yield* binding
+      .stream({ selection: binding.selection, messages })
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, reply(fixture)));
+    const reasoningDeltas = events.flatMap((event) =>
+      event.type === "reasoningDelta" ? [event.text] : [],
+    );
+    expect(reasoningDeltas).toEqual([
+      "First ",
+      "step",
+      "\n\nSecond step",
+      "\n\nSummary from done item",
+    ]);
+    expect(reasoningDeltas.join("")).not.toContain("TOP_SECRET_CIPHERTEXT");
+    expect(reasoningDeltas.join("")).not.toContain("ANOTHER_SECRET");
+  }),
+);
+
+it.effect("falls back without reasoning.summary on HTTP 400 and caches the endpoint", () =>
+  Effect.gen(function* () {
+    const binding = yield* bind({
+      baseUrl: "https://no-summary.test/v1/",
+      reasoningEffort: "low",
+    });
+    const bodies: Array<Record<string, unknown>> = [];
+    const upstream: typeof fetch = async (url, init) => {
+      const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(payload);
+      const reasoning = payload.reasoning as Record<string, unknown> | undefined;
+      if (reasoning?.summary !== undefined) {
+        return Response.json(
+          { error: { message: "Unsupported parameter: reasoning.summary" } },
+          { status: 400 },
+        );
+      }
+      return reply(created + text("ok") + completed())(url, init);
+    };
+    const first = yield* binding
+      .stream({ selection: binding.selection, messages })
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(first.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+    const second = yield* binding
+      .stream({ selection: binding.selection, messages })
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(second.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+    expect(bodies.map((body) => body.reasoning)).toEqual([
+      { effort: "low", summary: "auto" },
+      { effort: "low" },
+      { effort: "low" },
+    ]);
+  }),
+);

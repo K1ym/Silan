@@ -28,7 +28,123 @@ import {
 const MAX_FRAME_BYTES = 32_768;
 const MAX_ARGUMENT_BYTES = 2_048;
 const MAX_TOOL_CALLS = 4;
+const THOUGHT_TAG_PAIRS = [
+  { open: "<thought>", close: "</thought>" },
+  { open: "<think>", close: "</think>" },
+] as const;
 const utf8 = new TextEncoder();
+
+function isGoogleGeminiEndpoint(baseUrl: string): boolean {
+  try {
+    const { hostname, pathname } = new URL(baseUrl);
+    return (
+      hostname === "generativelanguage.googleapis.com" ||
+      (hostname.endsWith(".googleapis.com") && pathname.includes("/openai"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isGeminiModel(model: string): boolean {
+  return /(?:^|[/:-])gemini(?:$|[/:-]|\d)/i.test(model);
+}
+
+function geminiThinkingLevel(effort: SilanReasoningEffort | undefined): string | undefined {
+  if (effort === undefined || effort === "none") return undefined;
+  return effort === "xhigh" ? "high" : effort;
+}
+
+function suffixTagPrefixLength(text: string, tag: string): number {
+  const max = Math.min(text.length, tag.length - 1);
+  for (let len = max; len > 0; len -= 1) {
+    if (text.endsWith(tag.slice(0, len))) return len;
+  }
+  return 0;
+}
+
+/**
+ * Splits a leading `<thought>...</thought>` (Google's Gemini OpenAI compat) or
+ * `<think>...</think>` block inside `delta.content` into `reasoningDelta` vs
+ * `textDelta`. Once ordinary content begins, tags inside the body pass through untouched.
+ */
+function createThoughtTagSplitter() {
+  let mode: "initial" | "inThought" | "body" = "initial";
+  let closeTag = "</thought>";
+  let pending = "";
+
+  const push = (chunk: string, events: SilanModelStreamEvent[]) => {
+    if (!chunk) return;
+    if (mode === "body") {
+      events.push({ type: "textDelta", text: chunk });
+      return;
+    }
+    pending += chunk;
+    while (pending.length > 0) {
+      if (mode === "initial") {
+        const trimmed = pending.trimStart();
+        if (trimmed.length === 0) {
+          if (pending.length >= 16) {
+            events.push({ type: "textDelta", text: pending });
+            pending = "";
+            mode = "body";
+          }
+          return;
+        }
+        const matched = THOUGHT_TAG_PAIRS.find((pair) => trimmed.startsWith(pair.open));
+        if (matched) {
+          mode = "inThought";
+          closeTag = matched.close;
+          pending = trimmed.slice(matched.open.length);
+          continue;
+        }
+        if (THOUGHT_TAG_PAIRS.some((pair) => pair.open.startsWith(trimmed))) {
+          return;
+        }
+        mode = "body";
+        events.push({ type: "textDelta", text: pending });
+        pending = "";
+        return;
+      }
+      if (mode === "inThought") {
+        const closeIndex = pending.indexOf(closeTag);
+        if (closeIndex !== -1) {
+          const thought = pending.slice(0, closeIndex);
+          if (thought) events.push({ type: "reasoningDelta", text: thought });
+          const after = pending.slice(closeIndex + closeTag.length).replace(/^\r?\n/, "");
+          pending = "";
+          mode = "body";
+          if (after) events.push({ type: "textDelta", text: after });
+          return;
+        }
+        const keep = suffixTagPrefixLength(pending, closeTag);
+        const safe = pending.slice(0, pending.length - keep);
+        if (safe) events.push({ type: "reasoningDelta", text: safe });
+        pending = pending.slice(pending.length - keep);
+        return;
+      }
+    }
+  };
+
+  const enterBody = (events: SilanModelStreamEvent[]) => {
+    if (mode === "initial" && pending.length > 0) {
+      events.push({ type: "textDelta", text: pending });
+      pending = "";
+    }
+    if (mode !== "inThought") mode = "body";
+  };
+
+  const flush = (events: SilanModelStreamEvent[]) => {
+    if (!pending) return;
+    events.push({
+      type: mode === "inThought" ? "reasoningDelta" : "textDelta",
+      text: pending,
+    });
+    pending = "";
+  };
+
+  return { push, enterBody, flush };
+}
 
 const ToolCallDelta = Schema.Struct({
   index: NonNegativeInt,
@@ -53,6 +169,8 @@ const ChatChunk = Schema.fromJsonString(
         delta: Schema.optionalKey(
           Schema.Struct({
             content: Schema.optionalKey(Schema.NullOr(Schema.String)),
+            reasoning_content: Schema.optionalKey(Schema.NullOr(Schema.String)),
+            reasoning: Schema.optionalKey(Schema.NullOr(Schema.String)),
             tool_calls: Schema.optionalKey(Schema.Array(ToolCallDelta)),
           }),
         ),
@@ -109,6 +227,7 @@ const readEvents = (
   let usage: SilanModelTokenUsage | undefined;
   const calls = new Map<number, PendingToolCall>();
   const callIds = new Set<string>();
+  const thoughts = createThoughtTagSplitter();
 
   // Frame decoding shares the request's tracing boundary.
   const readFrame = Effect.fnUntraced(function* (frame: Sse.Event) {
@@ -157,6 +276,8 @@ const readEvents = (
       if (
         choice.finish_reason != null ||
         choice.delta?.content ||
+        choice.delta?.reasoning_content ||
+        choice.delta?.reasoning ||
         choice.delta?.tool_calls?.length
       ) {
         return yield* new SilanModelError({ reason: "protocolError" });
@@ -165,8 +286,14 @@ const readEvents = (
     }
     finishReason = choice.finish_reason ?? undefined;
 
+    const reasoning = choice.delta?.reasoning_content || choice.delta?.reasoning || undefined;
+    if (reasoning) {
+      thoughts.enterBody(events);
+      events.push({ type: "reasoningDelta", text: reasoning });
+    }
     const text = choice.delta?.content;
-    if (text) events.push({ type: "textDelta", text });
+    if (text) thoughts.push(text, events);
+    if (finishReason !== undefined) thoughts.flush(events);
     for (const delta of choice.delta?.tool_calls ?? []) {
       const { index } = delta;
       const id = delta.id?.trim() || undefined;
@@ -214,6 +341,7 @@ const readEvents = (
   const finish = Effect.gen(function* () {
     // A JSON object prefix can still be followed by more bytes before the stream terminates.
     const events: SilanModelStreamEvent[] = [];
+    thoughts.flush(events);
     for (const [index, call] of finishReason === "length"
       ? []
       : [...calls].sort(([a], [b]) => a - b)) {
@@ -272,6 +400,17 @@ const toChatMessage = (message: SilanModelMessage) => {
   }
 };
 
+const geminiThoughtsUnsupported = new Set<string>();
+const MAX_UNSUPPORTED_CACHE = 64;
+
+function rememberUnsupported(cache: Set<string>, key: string) {
+  if (cache.size >= MAX_UNSUPPORTED_CACHE) {
+    const oldest = cache.values().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.add(key);
+}
+
 export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
   connection: {
     readonly baseUrl: string;
@@ -283,28 +422,62 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
   signal?: AbortSignal,
 ) {
   const effort = input.reasoningEffort ?? connection.reasoningEffort;
-  const request = HttpClientRequest.post(
-    `${connection.baseUrl.replace(/\/+$/, "")}/chat/completions`,
-  ).pipe(
-    HttpClientRequest.bodyJsonUnsafe({
-      model: input.selection.model,
-      messages: input.messages.map(toChatMessage),
-      stream: true,
-      stream_options: { include_usage: true },
-      ...(input.tools?.length
-        ? { tools: input.tools.map((tool) => ({ type: "function", function: tool })) }
-        : {}),
-      ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
-      ...(input.maxTokens === undefined ? {} : { max_tokens: input.maxTokens }),
-      ...(effort === undefined ? {} : { reasoning_effort: effort }),
-    }),
-  );
+  const endpointUrl = `${connection.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+  const timeoutMs =
+    input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
+  const cacheKey = `${connection.baseUrl}\0${input.selection.model}`;
+  const isGoogleEndpoint = isGoogleGeminiEndpoint(connection.baseUrl);
+  const geminiThinkingMode: "googleExtraBody" | "topLevelThinkingConfig" | "standard" =
+    effort === "none" || geminiThoughtsUnsupported.has(cacheKey)
+      ? "standard"
+      : isGoogleEndpoint
+        ? "googleExtraBody"
+        : isGeminiModel(input.selection.model)
+          ? "topLevelThinkingConfig"
+          : "standard";
+  const thinkingLevel = geminiThinkingLevel(effort);
 
-  const { response, firstOutput } = yield* openModelStream(
-    request,
+  const makeRequest = (mode: typeof geminiThinkingMode) => {
+    const thinkingConfig = {
+      include_thoughts: true,
+      ...(thinkingLevel === undefined ? {} : { thinking_level: thinkingLevel }),
+    };
+    return HttpClientRequest.post(endpointUrl).pipe(
+      HttpClientRequest.bodyJsonUnsafe({
+        model: input.selection.model,
+        messages: input.messages.map(toChatMessage),
+        stream: true,
+        stream_options: { include_usage: true },
+        ...(input.tools?.length
+          ? { tools: input.tools.map((tool) => ({ type: "function", function: tool })) }
+          : {}),
+        ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
+        ...(input.maxTokens === undefined ? {} : { max_tokens: input.maxTokens }),
+        ...(mode === "googleExtraBody"
+          ? { extra_body: { google: { thinking_config: thinkingConfig } } }
+          : mode === "topLevelThinkingConfig"
+            ? { thinking_config: thinkingConfig }
+            : effort === undefined
+              ? {}
+              : { reasoning_effort: effort }),
+      }),
+    );
+  };
+
+  const opened = yield* openModelStream(
+    makeRequest(geminiThinkingMode),
     connection.apiKey,
     signal,
-    input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS,
+    timeoutMs,
+  ).pipe(
+    Effect.catchIf(
+      (error) =>
+        geminiThinkingMode !== "standard" && (error.status === 400 || error.status === 422),
+      () => {
+        rememberUnsupported(geminiThoughtsUnsupported, cacheKey);
+        return openModelStream(makeRequest("standard"), connection.apiKey, signal, timeoutMs);
+      },
+    ),
   );
-  return readEvents(response, input.selection.model, connection.apiKey, firstOutput);
+  return readEvents(opened.response, input.selection.model, connection.apiKey, opened.firstOutput);
 });

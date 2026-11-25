@@ -66,6 +66,7 @@ import {
   type SilanMemoryChange,
   type SilanMemoryMutationError,
   type SilanMutationError,
+  type SilanRunEvent,
   type SilanUnderstandingMutationError,
 } from "@t3tools/contracts/silan/protocol";
 import { versionOfParts } from "@t3tools/notes/platform/history-record";
@@ -160,6 +161,7 @@ import * as Silan from "../layer.ts";
 import * as SilanService from "./SilanService.ts";
 import { SilanRunControl } from "./SilanRunControl.ts";
 import { SilanHooks } from "./SilanHooks.ts";
+import { SilanNotes } from "../workspace/SilanNotes.ts";
 
 const isConversationsInput = Schema.is(SilanListConversationsInput);
 const isMessagesInput = Schema.is(SilanListMessagesInput);
@@ -892,6 +894,7 @@ it.effect(
           kind: "inspection",
           name: "registrations.csv",
           range: { start: 0, end: 26 },
+          durationMs: 0,
         });
 
         // An id findConversations returned on an earlier run is not a grant for this run.
@@ -2082,11 +2085,11 @@ it.effect(
         assert.equal(final.runSequence, 11);
         assert.equal(rounds, 4);
         assert.deepEqual(final.runs?.[0]?.activity?.slice(-5), [
-          { kind: "inspection", name: "plan.md", range: { start: 0, end: 5 } },
-          { kind: "tool", tool: "unknown", error: "unknownTool" },
-          { kind: "tool", tool: "inspectMaterial", error: "invalidArguments" },
-          { kind: "tool", tool: "inspectMaterial", error: "materialNotFound" },
-          { kind: "inspection", name: "plan.md", range: { start: 5, end: 29 } },
+          { kind: "inspection", name: "plan.md", range: { start: 0, end: 5 }, durationMs: 0 },
+          { kind: "tool", tool: "unknown", error: "unknownTool", durationMs: 0 },
+          { kind: "tool", tool: "inspectMaterial", error: "invalidArguments", durationMs: 0 },
+          { kind: "tool", tool: "inspectMaterial", error: "materialNotFound", durationMs: 0 },
+          { kind: "inspection", name: "plan.md", range: { start: 5, end: 29 }, durationMs: 0 },
         ]);
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
     }),
@@ -2349,7 +2352,12 @@ it.effect("lets Silan rename a generated title and protects titles set by the ow
       assert.equal(observed.runs?.[0]?.status, "completed");
       assert.deepEqual(observed.runs?.[0]?.activity, [
         { kind: "title", title: "Renamed by Silan" },
-        { kind: "tool", tool: "setConversationTitle", error: "SilanRevisionConflictError" },
+        {
+          kind: "tool",
+          tool: "setConversationTitle",
+          error: "SilanRevisionConflictError",
+          durationMs: 0,
+        },
       ]);
       const [first, second] = requests;
       assert.ok(first && second);
@@ -4774,7 +4782,7 @@ it.effect.each(["timeout", "stop"] as const)("interrupts in-flight reads on %s",
         assert.equal(requests, 2);
         assert.include(runs?.[0], { status: "completed", text: "The read timed out." });
         assert.deepEqual(runs?.[0]?.activity, [
-          { kind: "tool", tool: "findNotes", error: "toolTimeout" },
+          { kind: "tool", tool: "findNotes", error: "toolTimeout", durationMs: 30_000 },
         ]);
       }
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
@@ -5014,7 +5022,9 @@ it.effect("lets Silan recheck status and counts only identical writes in the cur
       runs?.[0]?.activity?.filter(
         (entry) => entry.kind === "tool" && entry.error === "repeatedToolCall",
       ),
-    ).toEqual([{ kind: "tool", tool: "setConversationTitle", error: "repeatedToolCall" }]);
+    ).toEqual([
+      { kind: "tool", tool: "setConversationTitle", error: "repeatedToolCall", durationMs: 0 },
+    ]);
     const current = yield* service.getConversation(owner, { conversationId: conversation.id });
     const next = yield* service.appendUserMessage(owner, {
       ...generatingInput,
@@ -8740,7 +8750,7 @@ it.effect(
       assert.includeDeepMembers(
         [...(runs?.[0]?.activity ?? [])],
         [
-          { kind: "subtask", status: "completed" },
+          { kind: "subtask", status: "completed", target: "Summarize the excerpt", durationMs: 0 },
           { kind: "budget", limit: "cost" },
         ],
       );
@@ -9358,6 +9368,25 @@ it.effect("runs a self-approved MCP write once and rejects repeats and altered a
       assert.equal(work.approval?.by, "silan");
       assert.equal(work.approval?.decision, "selfApproved");
       assert.equal(work.approval?.reason, "The user asked for this exact write.");
+      const { runs } = yield* silan.getConversation(owner, {
+        conversationId: conversation.id,
+        includeRuns: true,
+      });
+      expect(runs?.[0]?.activity).toContainEqual(
+        expect.objectContaining({
+          kind: "tool",
+          tool: "proposeMcpWrite",
+          target: "Fixture/update",
+          mutating: true,
+        }),
+      );
+      expect(runs?.[0]?.activity).toContainEqual(
+        expect.objectContaining({
+          kind: "tool",
+          tool: alias,
+          mutating: true,
+        }),
+      );
     }).pipe(
       Effect.provide(
         driver.pipe(
@@ -9373,5 +9402,279 @@ it.effect("runs a self-approved MCP write once and rejects repeats and altered a
         ),
       ),
     );
+  }),
+);
+
+it.effect(
+  "streams throttled reasoningDelta and toolStarted transiently, persists bounded per-round reasoning, and blocks retry after mutating tools",
+  () =>
+    Effect.gen(function* () {
+      const thoughtReady = yield* Deferred.make<void>();
+      const releaseThought = yield* Deferred.make<void>();
+      const toolEntered = yield* Deferred.make<void>();
+      const releaseTool = yield* Deferred.make<void>();
+      let roundIndex = 0;
+      const driver = makeSilanLayer(() => {
+        roundIndex += 1;
+        if (roundIndex === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            { type: "reasoningDelta", text: "First " },
+            { type: "reasoningDelta", text: "thought." },
+          ]).pipe(
+            Stream.concat(
+              Stream.fromEffect(
+                Deferred.succeed(thoughtReady, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseThought)),
+                  Effect.as<SilanModelStreamEvent>({
+                    type: "toolCallCompleted",
+                    index: 0,
+                    toolCallId: "call-find",
+                    toolName: "findNotes",
+                    arguments: { query: "Roadmap" },
+                  }),
+                ),
+              ),
+            ),
+            Stream.concat(
+              Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "completed", finishReason: "tool_calls" },
+              ]),
+            ),
+          );
+        }
+        if (roundIndex === 2) {
+          // Oversized reasoning triggers per-round 16 KiB cap.
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            { type: "reasoningDelta", text: "a".repeat(20_000) },
+            { type: "textDelta", text: "Final answer." },
+            { type: "completed", finishReason: "stop" },
+          ]);
+        }
+        return reply("Unused");
+      });
+
+      yield* Effect.gen(function* () {
+        yield* registerOwner();
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const notes = yield* SilanNotes;
+        const origFindPages = notes.findPages;
+        (notes as { findPages: typeof origFindPages }).findPages = (authorize, input) =>
+          Deferred.succeed(toolEntered, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseTool)),
+            Effect.andThen(origFindPages(authorize, input)),
+          );
+        const created = yield* service.createConversation(owner, {
+          ...createInput,
+          initialMessage: { content: "Find the roadmap.", runRequest: { materials: [] } },
+        });
+        const observed: SilanRunEvent[] = [];
+        const sawReasoningDelta = yield* Deferred.make<void>();
+        const sawToolStarted = yield* Deferred.make<void>();
+        const sawCompleted = yield* Deferred.make<void>();
+        const subscriber = yield* service
+          .subscribeRuns(owner, { conversationId: created.conversation.id, afterSequence: 0 })
+          .pipe(
+            Stream.runForEach((event) =>
+              Effect.gen(function* () {
+                observed.push(event);
+                if (event.type === "reasoningDelta") {
+                  yield* Deferred.succeed(sawReasoningDelta, undefined);
+                }
+                if (event.type === "toolStarted") {
+                  yield* Deferred.succeed(sawToolStarted, undefined);
+                }
+                if (event.type === "runUpdated" && event.run.status === "completed") {
+                  yield* Deferred.succeed(sawCompleted, undefined);
+                }
+              }),
+            ),
+            Effect.forkChild,
+          );
+        const worker = yield* Effect.forkChild(runtime.executeOne("foreground"));
+        yield* Deferred.await(thoughtReady);
+        yield* TestClock.adjust("75 millis");
+        yield* Deferred.await(sawReasoningDelta);
+        yield* Deferred.succeed(releaseThought, undefined);
+        yield* Deferred.await(toolEntered);
+        yield* Deferred.await(sawToolStarted);
+        yield* TestClock.adjust("40 millis");
+        yield* Deferred.succeed(releaseTool, undefined);
+        yield* Fiber.join(worker);
+        yield* Deferred.await(sawCompleted);
+        yield* Fiber.interrupt(subscriber);
+
+        const reasoningDeltas = observed.filter((event) => event.type === "reasoningDelta");
+        expect(reasoningDeltas).toContainEqual(
+          expect.objectContaining({
+            type: "reasoningDelta",
+            round: 1,
+            text: "First thought.",
+          }),
+        );
+        const toolStarts = observed.filter((event) => event.type === "toolStarted");
+        expect(toolStarts).toContainEqual(
+          expect.objectContaining({
+            type: "toolStarted",
+            toolCallId: "call-find",
+            tool: "findNotes",
+            target: "Roadmap",
+          }),
+        );
+        // Transient events never create sequence gaps for durable events.
+        const durableSeqs = observed
+          .filter(
+            (event) =>
+              event.type !== "snapshot" &&
+              event.type !== "reasoningDelta" &&
+              event.type !== "toolStarted",
+          )
+          .map((event) => event.sequence);
+        for (let i = 1; i < durableSeqs.length; i += 1) {
+          expect(durableSeqs[i]).toBeGreaterThan(durableSeqs[i - 1]!);
+        }
+
+        const detail = yield* service.getConversation(owner, {
+          conversationId: created.conversation.id,
+          includeRuns: true,
+        });
+        const activity = detail.runs?.[0]?.activity ?? [];
+        const round1Reasoning = activity.find(
+          (entry) => entry.kind === "reasoning" && entry.round === 1,
+        );
+        expect(round1Reasoning).toMatchObject({
+          kind: "reasoning",
+          round: 1,
+          text: "First thought.",
+        });
+        expect(round1Reasoning?.kind === "reasoning" && round1Reasoning.truncated).toBeUndefined();
+        const findNotesActivity = activity.find(
+          (entry) => entry.kind === "tool" && entry.tool === "findNotes",
+        );
+        expect(findNotesActivity).toEqual({
+          kind: "tool",
+          tool: "findNotes",
+          target: "Roadmap",
+          durationMs: 40,
+        });
+        const round2Reasoning = activity.find(
+          (entry) => entry.kind === "reasoning" && entry.round === 2,
+        );
+        expect(round2Reasoning).toMatchObject({
+          kind: "reasoning",
+          round: 2,
+          truncated: true,
+        });
+        if (round2Reasoning?.kind === "reasoning") {
+          expect(round2Reasoning.text.length).toBe(16_384);
+        }
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect("requeue allows persisted reasoning runs but rejects mutating tool runs", () =>
+  Effect.gen(function* () {
+    let rounds = 0;
+    const driver = makeSilanLayer((request) => {
+      rounds += 1;
+      if (rounds === 1) {
+        return Stream.fromIterable<SilanModelStreamEvent>([
+          started,
+          { type: "reasoningDelta", text: "Planning the check." },
+          {
+            type: "toolCallCompleted",
+            index: 0,
+            toolCallId: "check-1",
+            toolName: "checkWork",
+            arguments: {},
+          },
+          { type: "completed", finishReason: "tool_calls" },
+        ]);
+      }
+      if (rounds === 2) {
+        return Stream.fail(new SilanModelError({ reason: "modelTimeout" }));
+      }
+      if (rounds === 3) {
+        const last = request.messages.at(-1)?.content ?? "";
+        if (last.includes("Propose")) {
+          return toolReply("proposeWork", {
+            title: "Build report",
+            goal: "Create report.txt",
+            askUser: true,
+            approvalReason: "Needs approval",
+            categories: ["read", "write"],
+            budget: 1,
+            expiresInMinutes: 10,
+            acceptance: [
+              { description: "report exists", check: { kind: "fileExists", path: "report.txt" } },
+            ],
+          });
+        }
+        return reply("Retried cleanly.");
+      }
+      return Stream.fail(new SilanModelError({ reason: "modelTimeout" }));
+    });
+    yield* Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      const runs = yield* SilanRunStore;
+      // Run 1: reasoning + read-only checkWork then modelTimeout -> retryable!
+      const c1 = yield* service.createConversation(owner, {
+        ...createInput,
+        initialMessage: { content: "Check status", runRequest: { materials: [] } },
+      });
+      yield* runtime.drain("foreground");
+      const d1 = yield* service.getConversation(owner, {
+        conversationId: c1.conversation.id,
+        includeRuns: true,
+      });
+      const r1 = d1.runs?.[0];
+      assert.ok(r1);
+      expect(r1.status).toBe("failed");
+      expect(isSilanRunRetryable(r1)).toBe(true);
+      const requeued1 = yield* runs.requeue(
+        {
+          environmentId: c1.conversation.environmentId,
+          ownerScope: c1.conversation.ownerScope,
+          conversationId: c1.conversation.id,
+        },
+        r1.id,
+        owner.sessionId,
+        0,
+      );
+      expect(requeued1).toBeDefined();
+
+      // Run 2: mutating proposeWork then modelTimeout -> NOT retryable!
+      rounds = 2;
+      const c2 = yield* service.createConversation(owner, {
+        ...createInput,
+        conversationId: SilanConversationId.make("conv-mutating-work"),
+        commandId: CommandId.make("create-mutating-work"),
+        initialMessage: { content: "Propose build report", runRequest: { materials: [] } },
+      });
+      yield* runtime.drain("foreground");
+      const d2 = yield* service.getConversation(owner, {
+        conversationId: c2.conversation.id,
+        includeRuns: true,
+      });
+      const r2 = d2.runs?.[0];
+      assert.ok(r2);
+      expect(r2.status).toBe("failed");
+      expect(isSilanRunRetryable(r2)).toBe(false);
+      const requeued2 = yield* runs.requeue(
+        {
+          environmentId: c2.conversation.environmentId,
+          ownerScope: c2.conversation.ownerScope,
+          conversationId: c2.conversation.id,
+        },
+        r2.id,
+        owner.sessionId,
+        0,
+      );
+      expect(requeued2).toBeUndefined();
+    }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   }),
 );

@@ -522,7 +522,12 @@ export function projectSilanTurnTrace(input: {
 
   const hasStructuredOutcomeKind = new Set<SilanRunActivity["kind"]>();
   for (const entry of activity) {
-    if (entry.kind !== "tool" && entry.kind !== "inspection" && entry.kind !== "recovery") {
+    if (
+      entry.kind !== "tool" &&
+      entry.kind !== "inspection" &&
+      entry.kind !== "recovery" &&
+      entry.kind !== "reasoning"
+    ) {
       hasStructuredOutcomeKind.add(entry.kind);
     }
   }
@@ -547,6 +552,9 @@ export function projectSilanTurnTrace(input: {
   for (let index = 0; index < activity.length; index += 1) {
     const entry = activity[index]!;
     switch (entry.kind) {
+      case "reasoning": {
+        break;
+      }
       case "recovery": {
         recovered = entry.recovered;
         break;

@@ -1266,12 +1266,22 @@ it.effect(
         });
         const turn2Run = detail.runs?.find((r) => r.id === secondTurn.runId);
         expect(turn2Run?.text).toBe("已提交新协作人建议，并把任务指派给项目主程。");
-        expect(turn2Run?.activity).toContainEqual({
-          kind: "bot",
-          action: "propose",
-          botId: proposedBot!.id,
-          name: "多语言翻译审校",
-        });
+        expect(turn2Run?.activity).toContainEqual(
+          expect.objectContaining({
+            kind: "bot",
+            action: "propose",
+            botId: proposedBot!.id,
+            name: "多语言翻译审校",
+          }),
+        );
+        expect(turn2Run?.activity).toContainEqual(
+          expect.objectContaining({
+            kind: "tool",
+            tool: "proposeWork",
+            target: "补充运行时单测",
+            mutating: true,
+          }),
+        );
         // Runs that proposed a Bot are side-effecting and never auto-retryable on failure.
         expect(
           isSilanRunRetryable({

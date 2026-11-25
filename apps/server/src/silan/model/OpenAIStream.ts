@@ -235,6 +235,7 @@ export const readSse = (
 
 const isOutput = (event: SilanModelStreamEvent) =>
   event.type === "textDelta" ||
+  event.type === "reasoningDelta" ||
   event.type === "toolCallDelta" ||
   event.type === "toolCallCompleted";
 

@@ -382,6 +382,7 @@ const make = Effect.gen(function* () {
             AND NOT EXISTS (
               SELECT 1 FROM json_each(activity_json)
               WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...SILAN_RETRY_SAFE_ACTIVITY_KINDS, "usage", "found"])}
+                OR (json_extract(value, '$.kind') = 'tool' AND json_extract(value, '$.mutating') = 1)
             )
           )
         )

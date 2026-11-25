@@ -756,3 +756,158 @@ it.effect.each([
     expect(error).toMatchObject({ reason: "unconfigured" });
   }),
 );
+
+it.effect(
+  "parses delta.reasoning_content and delta.reasoning without leaking thought_signature",
+  () =>
+    Effect.gen(function* () {
+      const upstream = reply(
+        chunk({ reasoning_content: "Step 1. " }) +
+          chunk({ reasoning: "Step 2." }) +
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "call-1",
+                type: "function",
+                function: { name: "findNotes", arguments: "{}" },
+                extra_content: { google: { thought_signature: "SECRET_SIG==" } },
+              },
+            ],
+          }) +
+          chunk({}, "tool_calls") +
+          done,
+      );
+      const service = yield* driver();
+      const events = yield* service
+        .stream(request)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      const reasoning = events.flatMap((event) =>
+        event.type === "reasoningDelta" ? [event.text] : [],
+      );
+      expect(reasoning).toEqual(["Step 1. ", "Step 2."]);
+      expect(reasoning.join("")).not.toContain("SECRET_SIG");
+    }),
+);
+
+it.effect(
+  "splits leading <thought> and <think> tags across chunks while preserving literal body tags",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* driver();
+      const splitThought = reply(
+        chunk({ content: "<thou" }) +
+          chunk({ content: "ght>Plan " }) +
+          chunk({ content: "it</thou" }) +
+          chunk({ content: "ght>\nAnswer with <thought>literal</thought>." }) +
+          chunk({}, "stop") +
+          done,
+      );
+      const events = yield* service
+        .stream(request)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, splitThought));
+      expect(events.filter((e) => e.type === "reasoningDelta" || e.type === "textDelta")).toEqual([
+        { type: "reasoningDelta", text: "Plan " },
+        { type: "reasoningDelta", text: "it" },
+        { type: "textDelta", text: "Answer with <thought>literal</thought>." },
+      ]);
+
+      const splitThink = reply(
+        chunk({ content: "<think>Check" }) +
+          chunk({ content: "</think>\nOK" }) +
+          chunk({}, "stop") +
+          done,
+      );
+      const thinkEvents = yield* service
+        .stream(request)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, splitThink));
+      expect(
+        thinkEvents.filter((e) => e.type === "reasoningDelta" || e.type === "textDelta"),
+      ).toEqual([
+        { type: "reasoningDelta", text: "Check" },
+        { type: "textDelta", text: "OK" },
+      ]);
+    }),
+);
+
+it.effect(
+  "requests thinking_config for Gemini models and falls back to reasoning_effort on HTTP 400",
+  () =>
+    Effect.gen(function* () {
+      const bindSilan = (baseUrl: string, model: string) =>
+        SilanModelDriver.SilanModelDriver.pipe(
+          Effect.flatMap((service) => service.binding),
+          Effect.provide(
+            SilanModelDriver.layer.pipe(
+              Layer.provide(
+                ServerSettings.layerTest({
+                  silanModel: {
+                    protocol: "chatCompletions",
+                    baseUrl,
+                    model,
+                    apiKey: "fixture-key",
+                    reasoningEffort: "low",
+                  },
+                }),
+              ),
+              Layer.provide([NodeServices.layer, NodeCrypto.layer]),
+            ),
+          ),
+        );
+
+      // Official Google Gemini OpenAI-compat uses extra_body.google.thinking_config.
+      const googleBodies: Array<Record<string, unknown>> = [];
+      const googleBinding = yield* bindSilan(
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "gemini-4-hydrogen",
+      );
+      yield* googleBinding
+        .stream({ selection: googleBinding.selection, messages: request.messages })
+        .pipe(
+          Stream.runCollect,
+          Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+            googleBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+            return reply(chunk({ content: "<thought>hi</thought>ok" }) + chunk({}, "stop") + done)(
+              url,
+              init,
+            );
+          }),
+        );
+      expect(googleBodies[0]?.extra_body).toEqual({
+        google: { thinking_config: { include_thoughts: true, thinking_level: "low" } },
+      });
+      expect(googleBodies[0]).not.toHaveProperty("reasoning_effort");
+
+      // Third-party Gemini gateway uses top-level thinking_config without conflicting reasoning_effort,
+      // and falls back cleanly on HTTP 400 if the gateway rejects thinking_config.
+      const proxyBodies: Array<Record<string, unknown>> = [];
+      const proxyBinding = yield* bindSilan("https://strict-proxy.test/v1/", "gemini-4-hydrogen");
+      const upstream: typeof fetch = async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        proxyBodies.push(body);
+        if ("thinking_config" in body) {
+          return Response.json(
+            { error: { message: "Unknown field: thinking_config" } },
+            { status: 400 },
+          );
+        }
+        return reply(chunk({ content: "ok" }) + chunk({}, "stop") + done)(url, init);
+      };
+      const first = yield* proxyBinding
+        .stream({ selection: proxyBinding.selection, messages: request.messages })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(first.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      const second = yield* proxyBinding
+        .stream({ selection: proxyBinding.selection, messages: request.messages })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(second.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      expect(proxyBodies[0]).toMatchObject({
+        thinking_config: { include_thoughts: true, thinking_level: "low" },
+      });
+      expect(proxyBodies[0]).not.toHaveProperty("reasoning_effort");
+      expect(proxyBodies[1]).toMatchObject({ reasoning_effort: "low" });
+      expect(proxyBodies[1]).not.toHaveProperty("thinking_config");
+      expect(proxyBodies[2]).toMatchObject({ reasoning_effort: "low" });
+      expect(proxyBodies[2]).not.toHaveProperty("thinking_config");
+    }),
+);

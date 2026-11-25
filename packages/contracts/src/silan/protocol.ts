@@ -271,10 +271,15 @@ export const SilanRunUsage = Schema.Struct({
 });
 export type SilanRunUsage = typeof SilanRunUsage.Type;
 
+export const SILAN_REASONING_MAX_BYTES_PER_ROUND = 16_384;
+export const SILAN_REASONING_MAX_BYTES_PER_RUN = 49_152;
+
 export const SilanRunActivity = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("subtask"),
     status: Schema.Literals(["completed", "failed"]),
+    target: Schema.optionalKey(Schema.String),
+    durationMs: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({ kind: Schema.Literal("plan"), steps: SilanRunPlan }),
   Schema.Struct({ kind: Schema.Literal("recovery"), recovered: SilanRunRecovery }),
@@ -321,22 +326,36 @@ export const SilanRunActivity = Schema.Union([
     kind: Schema.Literal("inspection"),
     name: Schema.String,
     range: Schema.optionalKey(Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt })),
+    durationMs: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("note"),
     tool: Schema.Literals(["createNote", "appendToNote"]),
     objectId: SilanWorkObjectId,
     revision: SilanRevision,
+    title: Schema.optionalKey(Schema.String),
+    durationMs: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("bot"),
     action: Schema.Literal("propose"),
     botId: SilanBotId,
     name: Schema.String,
+    durationMs: Schema.optionalKey(NonNegativeInt),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("reasoning"),
+    round: PositiveInt,
+    text: Schema.String,
+    truncated: Schema.optionalKey(Schema.Literal(true)),
+    durationMs: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("tool"),
     tool: Schema.String,
+    target: Schema.optionalKey(Schema.String),
+    durationMs: Schema.optionalKey(NonNegativeInt),
+    mutating: Schema.optionalKey(Schema.Literal(true)),
     error: Schema.optionalKey(Schema.String),
   }),
 ]);
@@ -379,6 +398,7 @@ export const SILAN_RETRY_SAFE_ACTIVITY_KINDS = [
   "plan",
   "budget",
   "subtask",
+  "reasoning",
 ] as const satisfies ReadonlyArray<SilanRunActivity["kind"]>;
 
 /**
@@ -390,8 +410,10 @@ export function isSilanRunRetryable(run: SilanRunSummary): boolean {
   if (run.status !== "failed" || run.failure === null) return false;
   return (
     (SILAN_RETRYABLE_FAILURES as ReadonlyArray<string>).includes(run.failure) &&
-    (run.activity ?? []).every((entry) =>
-      (SILAN_RETRY_SAFE_ACTIVITY_KINDS as ReadonlyArray<string>).includes(entry.kind),
+    (run.activity ?? []).every(
+      (entry) =>
+        (SILAN_RETRY_SAFE_ACTIVITY_KINDS as ReadonlyArray<string>).includes(entry.kind) &&
+        !(entry.kind === "tool" && entry.mutating === true),
     )
   );
 }
@@ -433,6 +455,21 @@ const silanRunEventMembers = [
     fromSequence: Schema.optionalKey(NonNegativeInt),
     runId: SilanRunId,
     text: Schema.String,
+  }),
+  Schema.Struct({
+    ...runPosition,
+    type: Schema.Literal("reasoningDelta"),
+    runId: SilanRunId,
+    round: PositiveInt,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    ...runPosition,
+    type: Schema.Literal("toolStarted"),
+    runId: SilanRunId,
+    toolCallId: Schema.String,
+    tool: Schema.String,
+    target: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     ...runPosition,
@@ -1249,6 +1286,10 @@ export const SilanModelStreamEvent = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("textDelta"),
+    text: Schema.NonEmptyString,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("reasoningDelta"),
     text: Schema.NonEmptyString,
   }),
   Schema.Struct({

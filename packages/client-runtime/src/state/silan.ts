@@ -293,11 +293,24 @@ interface RunText {
   readonly sequence: number;
 }
 
+export interface SilanLiveReasoning {
+  readonly round: number;
+  readonly text: string;
+}
+
+export interface SilanActiveTool {
+  readonly toolCallId: string;
+  readonly tool: string;
+  readonly target?: string;
+}
+
 export interface SilanRunsState {
   readonly generation: number;
   readonly afterSequence: number | undefined;
   readonly runs: ReadonlyMap<SilanMessageId, SilanRunSummary>;
   readonly text: ReadonlyMap<SilanRunId, RunText>;
+  readonly liveReasoning: ReadonlyMap<SilanRunId, SilanLiveReasoning>;
+  readonly activeTools: ReadonlyMap<SilanRunId, ReadonlyArray<SilanActiveTool>>;
   readonly workProgress: ReadonlyMap<
     SilanWorkId,
     { readonly attempt: number; readonly progress: SilanWorkProgress }
@@ -312,6 +325,8 @@ export const emptySilanRuns: SilanRunsState = {
   afterSequence: undefined,
   runs: new Map(),
   text: new Map(),
+  liveReasoning: new Map(),
+  activeTools: new Map(),
   workProgress: new Map(),
   workProgressRefetch: 0,
 };
@@ -415,11 +430,48 @@ export function applySilanRunEvent(
     afterSequence: undefined,
     generation: state.generation + 1,
     needsPageReset: backward ? "backward" : "gap",
+    liveReasoning: new Map(),
+    activeTools: new Map(),
     // Stream-fed progress entries can no longer be trusted; listWork re-bases them.
     workProgress: new Map(),
     workProgressRefetch: state.workProgressRefetch + 1,
   };
   if (event.type === "snapshot") return event.reset ? reset : state;
+  // Transient live disclosure events ride the current sequence and never advance `afterSequence`.
+  if (event.type === "reasoningDelta") {
+    if (backward || event.text.length === 0) return state;
+    const existing = state.liveReasoning.get(event.runId);
+    const nextReasoning: SilanLiveReasoning = {
+      round: event.round,
+      text: existing?.round === event.round ? existing.text + event.text : event.text,
+    };
+    const activeTools = state.activeTools.has(event.runId)
+      ? (() => {
+          const copy = new Map(state.activeTools);
+          copy.delete(event.runId);
+          return copy;
+        })()
+      : state.activeTools;
+    return {
+      ...state,
+      activeTools,
+      liveReasoning: new Map(state.liveReasoning).set(event.runId, nextReasoning),
+    };
+  }
+  if (event.type === "toolStarted") {
+    if (backward) return state;
+    const existing = state.activeTools.get(event.runId) ?? [];
+    if (existing.some((item) => item.toolCallId === event.toolCallId)) return state;
+    const entry: SilanActiveTool = {
+      toolCallId: event.toolCallId,
+      tool: event.tool,
+      ...(event.target === undefined ? {} : { target: event.target }),
+    };
+    return {
+      ...state,
+      activeTools: new Map(state.activeTools).set(event.runId, [...existing, entry]),
+    };
+  }
   if (event.sequence <= after) return state;
   const first =
     event.type === "textDelta" ? (event.fromSequence ?? event.sequence) : event.sequence;
@@ -486,8 +538,24 @@ export function applySilanRunEvent(
   if (previous && previous.sequence >= event.sequence) return next;
   if (event.type === "textDelta") {
     if (!previous || previous.sequence >= first) return reset;
+    const liveReasoning = state.liveReasoning.has(id)
+      ? (() => {
+          const copy = new Map(state.liveReasoning);
+          copy.delete(id);
+          return copy;
+        })()
+      : state.liveReasoning;
+    const activeTools = state.activeTools.has(id)
+      ? (() => {
+          const copy = new Map(state.activeTools);
+          copy.delete(id);
+          return copy;
+        })()
+      : state.activeTools;
     return {
       ...next,
+      liveReasoning,
+      activeTools,
       text: new Map(state.text).set(id, {
         text: previous.text + event.text,
         sequence: event.sequence,
@@ -504,8 +572,26 @@ export function applySilanRunEvent(
       // The entry must be the next client-visible index; anything else means a
       // gap, a duplicate, or a replaced entry — take the gap path and refetch.
       if (event.index !== entries.length) return reset;
+      const liveReasoning =
+        activity.kind === "reasoning" && state.liveReasoning.has(id)
+          ? (() => {
+              const copy = new Map(state.liveReasoning);
+              copy.delete(id);
+              return copy;
+            })()
+          : state.liveReasoning;
+      const activeTools =
+        activity.kind !== "reasoning" && state.activeTools.has(id)
+          ? (() => {
+              const copy = new Map(state.activeTools);
+              copy.delete(id);
+              return copy;
+            })()
+          : state.activeTools;
       return {
         ...next,
+        liveReasoning,
+        activeTools,
         runs: new Map(state.runs).set(messageId, {
           ...run,
           activity: [...entries, activity],
@@ -527,8 +613,27 @@ export function applySilanRunEvent(
     return reset;
   }
 
+  const terminal = event.run.status !== "queued" && event.run.status !== "running";
+  const liveReasoning =
+    terminal && state.liveReasoning.has(id)
+      ? (() => {
+          const copy = new Map(state.liveReasoning);
+          copy.delete(id);
+          return copy;
+        })()
+      : state.liveReasoning;
+  const activeTools =
+    terminal && state.activeTools.has(id)
+      ? (() => {
+          const copy = new Map(state.activeTools);
+          copy.delete(id);
+          return copy;
+        })()
+      : state.activeTools;
   return {
     ...next,
+    liveReasoning,
+    activeTools,
     runs: new Map(state.runs).set(event.run.inputMessageId, event.run),
     text: new Map(state.text).set(id, { text: previous?.text ?? "", sequence: event.sequence }),
   };

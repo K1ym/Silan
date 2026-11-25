@@ -90,8 +90,31 @@ const decodeCall = Schema.decodeUnknownResult(
   }),
 );
 const decodeReasoning = Schema.decodeUnknownResult(SilanModelReasoningItem);
+const decodeReasoningSummary = Schema.decodeUnknownResult(
+  Schema.Struct({
+    type: Schema.Literal("reasoning"),
+    summary: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          type: Schema.String,
+          text: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    ),
+  }),
+);
 const decodeArguments = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.JsonObject));
 const isIndex = Schema.is(NonNegativeInt);
+const summaryUnsupported = new Set<string>();
+const MAX_UNSUPPORTED_CACHE = 64;
+
+function rememberSummaryUnsupported(key: string) {
+  if (summaryUnsupported.size >= MAX_UNSUPPORTED_CACHE) {
+    const oldest = summaryUnsupported.values().next().value;
+    if (oldest !== undefined) summaryUnsupported.delete(oldest);
+  }
+  summaryUnsupported.add(key);
+}
 
 interface PendingCall {
   readonly id: string;
@@ -125,8 +148,11 @@ function readEvents(
 ) {
   let started = false;
   let completed = false;
+  let emittedReasoning = false;
+  let pendingSummaryBreak = false;
   const calls = new Map<number, PendingCall>();
   const reasoning = new Map<number, SilanModelReasoningItem>();
+  const streamedReasoningIndexes = new Set<number>();
   const invalid = new SilanModelError({ reason: "protocolError" });
 
   // Item and frame decoding share the request's tracing boundary.
@@ -173,6 +199,23 @@ function readEvents(
     if (type.success.type === "reasoning" && !added) {
       const decoded = decodeReasoning({ index, item });
       if (Result.isSuccess(decoded)) reasoning.set(index, decoded.success);
+      if (!streamedReasoningIndexes.has(index)) {
+        const summaryItem = decodeReasoningSummary(item);
+        if (Result.isSuccess(summaryItem) && summaryItem.success.summary) {
+          const text = summaryItem.success.summary
+            .flatMap((part) => (part.type === "summary_text" && part.text ? [part.text] : []))
+            .join("\n\n");
+          if (text) {
+            streamedReasoningIndexes.add(index);
+            events.push({
+              type: "reasoningDelta",
+              text: emittedReasoning ? `\n\n${text}` : text,
+            });
+            emittedReasoning = true;
+            pendingSummaryBreak = false;
+          }
+        }
+      }
       return;
     }
     if (type.success.type !== "function_call") return;
@@ -235,6 +278,22 @@ function readEvents(
         if (typeof event.delta !== "string") return yield* invalid;
         start();
         if (event.delta !== "") events.push({ type: "textDelta", text: event.delta });
+        break;
+      case "response.reasoning_summary_part.added":
+        start();
+        if (emittedReasoning) pendingSummaryBreak = true;
+        break;
+      case "response.reasoning_summary_text.delta":
+      case "response.reasoning_text.delta":
+        if (typeof event.delta !== "string") return yield* invalid;
+        start();
+        if (isIndex(event.output_index)) streamedReasoningIndexes.add(event.output_index);
+        if (event.delta !== "") {
+          const text = pendingSummaryBreak ? `\n\n${event.delta}` : event.delta;
+          pendingSummaryBreak = false;
+          emittedReasoning = true;
+          events.push({ type: "reasoningDelta", text });
+        }
         break;
       case "response.output_item.added":
       case "response.output_item.done":
@@ -393,31 +452,49 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
   signal?: AbortSignal,
 ) {
   const effort = input.reasoningEffort ?? connection.reasoningEffort;
-  const request = HttpClientRequest.post(
-    `${connection.baseUrl.replace(/\/+$/, "")}/responses`,
-  ).pipe(
-    HttpClientRequest.bodyJsonUnsafe({
-      model: input.selection.model,
-      ...toInput(input.messages),
-      stream: true,
-      store: false,
-      include: ["reasoning.encrypted_content"],
-      ...(input.tools?.length
-        ? { tools: input.tools.map((tool) => ({ type: "function", ...tool, strict: false })) }
-        : {}),
-      ...(input.maxTokens === undefined ? {} : { max_output_tokens: input.maxTokens }),
-      ...(effort === undefined
-        ? {}
+  const endpointUrl = `${connection.baseUrl.replace(/\/+$/, "")}/responses`;
+  const timeoutMs =
+    input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
+  const cacheKey = `${connection.baseUrl}\0${input.selection.model}`;
+  const wantSummary = effort !== "none" && !summaryUnsupported.has(cacheKey);
+
+  const makeRequest = (includeSummary: boolean) => {
+    const reasoning =
+      effort === undefined && !includeSummary
+        ? undefined
         : {
-            reasoning: { effort },
-          }),
-    }),
-  );
-  const { response, firstOutput } = yield* openModelStream(
-    request,
+            ...(effort === undefined ? {} : { effort }),
+            ...(includeSummary ? { summary: "auto" as const } : {}),
+          };
+    return HttpClientRequest.post(endpointUrl).pipe(
+      HttpClientRequest.bodyJsonUnsafe({
+        model: input.selection.model,
+        ...toInput(input.messages),
+        stream: true,
+        store: false,
+        include: ["reasoning.encrypted_content"],
+        ...(input.tools?.length
+          ? { tools: input.tools.map((tool) => ({ type: "function", ...tool, strict: false })) }
+          : {}),
+        ...(input.maxTokens === undefined ? {} : { max_output_tokens: input.maxTokens }),
+        ...(reasoning === undefined ? {} : { reasoning }),
+      }),
+    );
+  };
+
+  const opened = yield* openModelStream(
+    makeRequest(wantSummary),
     connection.apiKey,
     signal,
-    input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS,
+    timeoutMs,
+  ).pipe(
+    Effect.catchIf(
+      (error) => wantSummary && (error.status === 400 || error.status === 422),
+      () => {
+        rememberSummaryUnsupported(cacheKey);
+        return openModelStream(makeRequest(false), connection.apiKey, signal, timeoutMs);
+      },
+    ),
   );
-  return readEvents(response, input.selection.model, firstOutput);
+  return readEvents(opened.response, input.selection.model, opened.firstOutput);
 });

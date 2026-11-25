@@ -5,15 +5,18 @@ import {
   type SilanRunId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
-import type {
-  SilanModelMessage,
-  SilanModelRequest,
-  SilanModelReasoningItem,
-  SilanModelToolCall,
-  SilanModelTokenUsage,
-  SilanRunBudget,
-  SilanRunFailure,
-  SilanRunUsage,
+import {
+  SILAN_REASONING_MAX_BYTES_PER_ROUND,
+  SILAN_REASONING_MAX_BYTES_PER_RUN,
+  type SilanModelMessage,
+  type SilanModelRequest,
+  type SilanModelReasoningItem,
+  type SilanModelToolCall,
+  type SilanModelTokenUsage,
+  type SilanRunActivity,
+  type SilanRunBudget,
+  type SilanRunFailure,
+  type SilanRunUsage,
 } from "@t3tools/contracts/silan/protocol";
 import {
   SILAN_WORK_MAX_APPROVAL_REASON_LENGTH,
@@ -50,6 +53,7 @@ import {
   SUMMARY_OUTPUT_TOKENS,
   SUMMARY_SOURCE_LIMIT,
   UNCOMPACTED_TURN_LIMIT,
+  utf8Prefix,
 } from "../context/SilanContext.ts";
 import { SilanPrompts } from "../context/SilanPrompts.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
@@ -87,6 +91,7 @@ import {
   isWriteSilanTool,
   materialMetadata,
   proposeMcpWriteTool,
+  summarizeSilanToolTarget,
   toolResult,
   writeCallFingerprint,
   writeCallTarget,
@@ -209,6 +214,33 @@ type RunExchange =
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
 
+function isPrivateToolCall(call: SilanModelToolCall) {
+  return (
+    (call.toolName === "changeUnderstanding" &&
+      (call.arguments.origin === "silanInferred" || call.arguments.origin === "thirdPartyClaim")) ||
+    (call.toolName === "changeMatter" &&
+      call.arguments.action === "create" &&
+      call.arguments.origin === "silanInferred") ||
+    (call.toolName === "changeMemory" && call.arguments.origin === "silanInferred")
+  );
+}
+
+function attachActivityDuration(
+  activity: SilanRunActivity | undefined,
+  durationMs: number,
+): SilanRunActivity | undefined {
+  if (!activity) return undefined;
+  switch (activity.kind) {
+    case "tool":
+    case "inspection":
+    case "subtask":
+    case "bot":
+      return { ...activity, durationMs };
+    default:
+      return activity;
+  }
+}
+
 const make = Effect.gen(function* () {
   const outbox = yield* SilanOutbox;
   const prompts = yield* SilanPrompts;
@@ -292,6 +324,7 @@ const make = Effect.gen(function* () {
     onText: (delta: string) => Effect.Effect<void, SilanRunFailure>,
     onToolCall: Effect.Effect<void, SilanRunFailure> = Effect.void,
     onStarted: Effect.Effect<void, SilanRunFailure | SqlError.SqlError> = Effect.void,
+    onReasoning: (delta: string) => Effect.Effect<void, SilanRunFailure> = () => Effect.void,
   ) {
     const requestedAt = yield* Clock.currentTimeMillis;
     let eventCount = 0;
@@ -341,6 +374,11 @@ const make = Effect.gen(function* () {
             case "responseStarted":
               started = true;
               yield* onStarted;
+              break;
+            case "reasoningDelta":
+              if (!isWellFormedUnicode(event.text))
+                return yield* Effect.fail("invalidResponse" as const);
+              yield* onReasoning(event.text);
               break;
             case "textDelta":
               if (!isWellFormedUnicode(event.text))
@@ -524,6 +562,7 @@ const make = Effect.gen(function* () {
     let visibleText = initial.text;
     let partialReply = visibleText;
     let outputBytes = bytes(initial.text);
+    let totalReasoningBytes = 0;
     let budgetLimit: SilanRunBudget | undefined;
     let usedTokens = 0;
     let usedCostUsd = 0;
@@ -555,6 +594,7 @@ const make = Effect.gen(function* () {
       const decoded = decodeSubtask(call.arguments);
       if (decoded._tag === "None") return toolResult(call, { error: "invalidArguments" });
       const { task, materials } = decoded.value;
+      const target = summarizeSilanToolTarget(task);
       const evidence = new Map<number, string>();
       const messages: SilanModelMessage[] = [
         subtaskPrompt,
@@ -600,7 +640,11 @@ const make = Effect.gen(function* () {
                 summary: result.text,
                 evidence: Array.from(evidence, ([index, excerpt]) => ({ index, excerpt })),
               },
-              { kind: "subtask", status: "completed" },
+              {
+                kind: "subtask",
+                status: "completed",
+                ...(target === undefined ? {} : { target }),
+              },
             );
           }
           break;
@@ -629,7 +673,15 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      return toolResult(call, { status: "failed" }, { kind: "subtask", status: "failed" });
+      return toolResult(
+        call,
+        { status: "failed" },
+        {
+          kind: "subtask",
+          status: "failed",
+          ...(target === undefined ? {} : { target }),
+        },
+      );
     });
 
     const resetToolContext = () => {
@@ -859,6 +911,72 @@ const make = Effect.gen(function* () {
               outputBudget,
               workTokenBudget - usedTokens - Math.ceil(context.estimatedInput),
             );
+      let roundReasoning = "";
+      let roundReasoningBytes = 0;
+      let roundReasoningTruncated = false;
+      let roundReasoningStartedAt: number | undefined;
+      let roundReasoningFlushed = false;
+      const pushReasoning = Effect.fnUntraced(function* (delta: string) {
+        if (!delta) return;
+        if (roundReasoningStartedAt === undefined) {
+          roundReasoningStartedAt = yield* Clock.currentTimeMillis;
+        }
+        const remainingRound = SILAN_REASONING_MAX_BYTES_PER_ROUND - roundReasoningBytes;
+        const remainingRun = SILAN_REASONING_MAX_BYTES_PER_RUN - totalReasoningBytes;
+        const allowed = Math.min(remainingRound, remainingRun);
+        if (allowed <= 0) {
+          roundReasoningTruncated = true;
+          return;
+        }
+        const deltaBytes = bytes(delta);
+        const clipped = deltaBytes > allowed ? utf8Prefix(delta, allowed) : delta;
+        if (deltaBytes > allowed) {
+          roundReasoningTruncated = true;
+        }
+        if (!clipped) return;
+        const clippedBytes = bytes(clipped);
+        roundReasoning += clipped;
+        roundReasoningBytes += clippedBytes;
+        totalReasoningBytes += clippedBytes;
+        yield* control.pushReasoning(text, iteration + 1, clipped, clippedBytes);
+      });
+      const flushRoundReasoning = Effect.fn("SilanRuntime.flushRoundReasoning")(function* () {
+        if (roundReasoningFlushed) return;
+        roundReasoningFlushed = true;
+        const durationMs =
+          roundReasoningStartedAt === undefined
+            ? undefined
+            : Math.max(0, (yield* Clock.currentTimeMillis) - roundReasoningStartedAt);
+        if (!roundReasoning.trim()) {
+          yield* control.clearLiveReasoning(text);
+          return;
+        }
+        const activity: SilanRunActivity = {
+          kind: "reasoning",
+          round: iteration + 1,
+          text: roundReasoning,
+          ...(roundReasoningTruncated ? { truncated: true as const } : {}),
+          ...(durationMs === undefined ? {} : { durationMs }),
+        };
+        yield* control.flushText(text).pipe(Effect.ignore);
+        yield* control
+          .synchronizeText(
+            Effect.uninterruptible(
+              Effect.gen(function* () {
+                const recorded = yield* outbox.transaction(
+                  Effect.gen(function* () {
+                    const wrote = yield* runs.recordActivity(run.id, job.lease, activity);
+                    if (wrote) text.sequence = yield* runs.position(run);
+                    return wrote;
+                  }),
+                );
+                control.clearLiveReasoningUnsafe(text);
+                if (recorded) yield* runs.publish(run.conversationId);
+              }),
+            ),
+          )
+          .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      });
       const answer = yield* Effect.gen(function* () {
         if (!finalizing && timeRemaining <= 0) return yield* Effect.fail("wallClock" as const);
         if (!context) return yield* Effect.fail("context" as const);
@@ -882,12 +1000,13 @@ const make = Effect.gen(function* () {
               signal,
               (delta) =>
                 Effect.gen(function* () {
+                  yield* flushRoundReasoning();
                   if (usage.firstTextAt === undefined) {
                     usage.firstTextAt = yield* Clock.currentTimeMillis;
                   }
                   yield* pushText(delta, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2);
                 }),
-              control.flushText(text),
+              flushRoundReasoning().pipe(Effect.andThen(control.flushText(text))),
               selected.length === 0
                 ? Effect.void
                 : consumeSteering(job, run, text, selected).pipe(
@@ -903,6 +1022,7 @@ const make = Effect.gen(function* () {
                       }),
                     ),
                   ),
+              pushReasoning,
             ),
           ),
           Effect.timeoutOrElse({
@@ -918,6 +1038,7 @@ const make = Effect.gen(function* () {
           }),
         );
       }).pipe(Effect.result);
+      yield* flushRoundReasoning();
       const finishTurn = hooks.emit({ phase: "turnEnd", runId: initial.id, turn: iteration + 1 });
       if (finalizing || Result.isFailure(answer) || !answer.success.calls.length) yield* finishTurn;
       if (finalizing) {
@@ -1029,6 +1150,64 @@ const make = Effect.gen(function* () {
           );
         }
         yield* hooks.emit({ phase: "preTool", runId: run.id, tool: call.toolName });
+        const toolStartedAt = yield* Clock.currentTimeMillis;
+        const externalTarget = summarizeSilanToolTarget(external?.label);
+        const toolStartTarget = (() => {
+          if (
+            call.toolName === "changeUnderstanding" ||
+            call.toolName === "changeMatter" ||
+            call.toolName === "changeMemory"
+          ) {
+            return undefined;
+          }
+          if (call.toolName === "inspectMaterial") {
+            const materialId = call.arguments.materialId;
+            if (typeof materialId !== "string") return undefined;
+            const found =
+              contextBasis.materials.find((item) => item.materialId === materialId) ??
+              steered
+                .flatMap(({ materials }) => materials)
+                .find((item) => item.materialId === materialId);
+            return summarizeSilanToolTarget(found?.name);
+          }
+          if (call.toolName === "findNotes" || call.toolName === "findConversations") {
+            return summarizeSilanToolTarget(call.arguments.query);
+          }
+          if (
+            call.toolName === "createNote" ||
+            call.toolName === "proposeWork" ||
+            call.toolName === "setConversationTitle"
+          ) {
+            return summarizeSilanToolTarget(call.arguments.title);
+          }
+          if (call.toolName === "proposeBot") {
+            return summarizeSilanToolTarget(call.arguments.name);
+          }
+          if (call.toolName === "readWorkFile") {
+            return summarizeSilanToolTarget(call.arguments.path);
+          }
+          if (call.toolName === "recallToolResult") {
+            return summarizeSilanToolTarget(call.arguments.id);
+          }
+          if (call.toolName === "delegateSubtask") {
+            return summarizeSilanToolTarget(call.arguments.task);
+          }
+          if (call.toolName === "proposeMcpWrite") {
+            return typeof call.arguments.server === "string" &&
+              typeof call.arguments.tool === "string"
+              ? summarizeSilanToolTarget(`${call.arguments.server}/${call.arguments.tool}`)
+              : undefined;
+          }
+          return externalTarget;
+        })();
+        const announceTool = !isPrivateToolCall(call);
+        if (announceTool) {
+          yield* control.emitToolStarted(text, {
+            toolCallId: call.toolCallId,
+            tool: call.toolName,
+            ...(toolStartTarget === undefined ? {} : { target: toolStartTarget }),
+          });
+        }
         let dispatched = false;
         let externalCommitted = false;
         const beforeWrite = control.startAction(job, run, commandId).pipe(
@@ -1046,11 +1225,20 @@ const make = Effect.gen(function* () {
               if (Result.isFailure(result) || result.success.isError) {
                 return dispatched
                   ? silanRecoveredTool(call, "unknown")
-                  : toolResult(call, { error: "mcpUnavailable" });
+                  : toolResult(call, { error: "mcpUnavailable" }, undefined, false, externalTarget);
               }
               externalCommitted = true;
               const { content, structuredContent } = result.success;
-              return toolResult(call, { result: { content, structuredContent } });
+              return toolResult(
+                call,
+                { result: { content, structuredContent } },
+                {
+                  kind: "tool",
+                  tool: call.toolName,
+                  ...(externalTarget === undefined ? {} : { target: externalTarget }),
+                  ...(writeExternal ? { mutating: true as const } : {}),
+                },
+              );
             }),
             Effect.onInterrupt(() =>
               writeExternal && state === "pending"
@@ -1063,15 +1251,25 @@ const make = Effect.gen(function* () {
         const proposeExternal = Effect.gen(function* () {
           const args = decodeMcpProposal(call.arguments);
           if (args._tag === "None") return toolResult(call, { error: "invalidArguments" });
+          const target = summarizeSilanToolTarget(`${args.value.server}/${args.value.tool}`);
           const result = yield* service
             .proposeRunMcpWrite(job, run, commandId, args.value)
             .pipe(Effect.result);
           return Result.isSuccess(result)
-            ? toolResult(call, {
-                workId: result.success.work.id,
-                status: result.success.work.status,
-              })
-            : toolResult(call, { error: "mcpUnavailable" });
+            ? toolResult(
+                call,
+                {
+                  workId: result.success.work.id,
+                  status: result.success.work.status,
+                },
+                {
+                  kind: "tool",
+                  tool: "proposeMcpWrite",
+                  ...(target === undefined ? {} : { target }),
+                  mutating: true,
+                },
+              )
+            : toolResult(call, { error: "mcpUnavailable" }, undefined, false, target);
         });
         const nativeExecution = executeSilanTool(call, {
           repeated,
@@ -1244,10 +1442,20 @@ const make = Effect.gen(function* () {
               ),
           }),
         );
-        const outcome =
+        const rawOutcome = yield* (
           state === "committed" || state === "unknown"
-            ? silanRecoveredTool(call, state)
-            : yield* execution;
+            ? Effect.succeed(silanRecoveredTool(call, state))
+            : execution
+        ).pipe(
+          Effect.ensuring(
+            announceTool ? control.clearToolStarted(text, call.toolCallId) : Effect.void,
+          ),
+        );
+        const toolDurationMs = Math.max(0, (yield* Clock.currentTimeMillis) - toolStartedAt);
+        const outcome = {
+          ...rawOutcome,
+          activity: attachActivityDuration(rawOutcome.activity, toolDurationMs),
+        };
         if (state === "pending") {
           if (writeExternal) {
             yield* outbox.settleExternalAction(
@@ -1330,9 +1538,20 @@ const make = Effect.gen(function* () {
             replayToolMetadata = false;
           }
           if (activity) {
-            yield* outbox
-              .transaction(runs.recordActivity(run.id, job.lease, activity))
-              .pipe(Effect.andThen(runs.publish(run.conversationId)), Effect.uninterruptible);
+            yield* control.synchronizeText(
+              Effect.uninterruptible(
+                Effect.gen(function* () {
+                  const recorded = yield* outbox.transaction(
+                    Effect.gen(function* () {
+                      const wrote = yield* runs.recordActivity(run.id, job.lease, activity);
+                      if (wrote) text.sequence = yield* runs.position(run);
+                      return wrote;
+                    }),
+                  );
+                  if (recorded) yield* runs.publish(run.conversationId);
+                }),
+              ),
+            );
           }
           if (nextEpoch !== run.epoch) {
             epoch = nextEpoch;

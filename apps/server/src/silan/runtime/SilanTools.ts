@@ -1168,11 +1168,20 @@ function privateUnderstandingCall(call: SilanModelToolCall) {
   );
 }
 
+export function summarizeSilanToolTarget(value: unknown, maxChars = 120): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.replace(/\s+/gu, " ").trim();
+  if (!normalized) return undefined;
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
 export function toolResult(
   call: SilanModelToolCall,
   body: Record<string, unknown>,
   activity?: SilanRunActivity,
   redactCall = false,
+  target?: string,
 ) {
   let error = typeof body.error === "string" ? body.error : undefined;
   let content = encodeToolResult(body);
@@ -1189,7 +1198,14 @@ export function toolResult(
     redactCall,
     resultTokens,
     response: { role: "tool" as const, toolCallId: call.toolCallId, content },
-    activity: error ? { kind: "tool" as const, tool: call.toolName, error } : activity,
+    activity: error
+      ? {
+          kind: "tool" as const,
+          tool: call.toolName,
+          ...(target === undefined ? {} : { target }),
+          error,
+        }
+      : activity,
   };
 }
 
@@ -1304,7 +1320,8 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     body: Record<string, unknown>,
     activity?: SilanRunActivity,
     redactCall = false,
-  ) => toolResult(call, body, activity, redactCall);
+    target?: string,
+  ) => toolResult(call, body, activity, redactCall, target);
   const privateUnderstanding = privateUnderstandingCall(call);
   const privateMatter = privateMatterCall(call);
   if (actions.repeated) {
@@ -1328,24 +1345,33 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     if (Result.isFailure(result)) return respond({ error: "invalidArguments" });
     const { id, offset = 0 } = result.success;
     const cached = actions.recallToolResult(id);
-    if (cached === undefined) return respond({ error: "toolResultNotFound" });
+    if (cached === undefined) return respond({ error: "toolResultNotFound" }, undefined, false, id);
     if (cached === "inContext") {
-      return respond({
-        id,
-        status: "inContext",
-        message: "This result is still in context; read it there.",
-      });
+      return respond(
+        {
+          id,
+          status: "inContext",
+          message: "This result is still in context; read it there.",
+        },
+        { kind: "tool", tool: "recallToolResult", target: id },
+      );
     }
     if (cached === "alreadyRecalled") {
-      return respond({
-        id,
-        status: "alreadyRecalled",
-        message: "This result was already recalled in this run and is still in context.",
-      });
+      return respond(
+        {
+          id,
+          status: "alreadyRecalled",
+          message: "This result was already recalled in this run and is still in context.",
+        },
+        { kind: "tool", tool: "recallToolResult", target: id },
+      );
     }
     const page = resultPage(cached.content, offset, RECALL_PAGE_BYTES);
-    if (page === undefined) return respond({ error: "invalidOffset" });
-    return respond({ id, offset, text: page.text, nextOffset: page.nextOffset });
+    if (page === undefined) return respond({ error: "invalidOffset" }, undefined, false, id);
+    return respond(
+      { id, offset, text: page.text, nextOffset: page.nextOffset },
+      { kind: "tool", tool: "recallToolResult", target: id },
+    );
   }
   if (call.toolName === "proposeWork") {
     const input = decodeWorkProposal(call.arguments);
@@ -1356,41 +1382,61 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           "acceptance is required; each item needs a description and a check object ({kind, path} plus columns, min/max or text).",
       });
     }
+    const proposalTarget = summarizeSilanToolTarget(input.success.title);
     const result = yield* Effect.result(actions.proposeWork(input.success));
     if (Result.isFailure(result)) {
       const error = result.failure;
       if (error._tag === "SilanWorkError" && error.reason === "invalidScope") {
-        return respond({
-          error: error.reason,
-          message:
-            "Acceptance criteria need the read category alongside write, and matterId must name an active matter. Fix the proposal and resend it.",
-        });
+        return respond(
+          {
+            error: error.reason,
+            message:
+              "Acceptance criteria need the read category alongside write, and matterId must name an active matter. Fix the proposal and resend it.",
+          },
+          undefined,
+          false,
+          proposalTarget,
+        );
       }
-      return respond({ error: error._tag === "SilanWorkError" ? error.reason : error._tag });
+      return respond(
+        { error: error._tag === "SilanWorkError" ? error.reason : error._tag },
+        undefined,
+        false,
+        proposalTarget,
+      );
     }
-    const { id, status, expiresAt, approval, botId, projectId } = result.success.work;
-    return respond({
-      workId: id,
-      status,
-      expiresAt,
-      ...(botId ? { botId } : {}),
-      ...(projectId ? { projectId } : {}),
-      ...(approval
-        ? {
-            approval: {
-              by: approval.by,
-              decision: approval.decision,
-              ...(approval.pendingReasons ? { pendingReasons: approval.pendingReasons } : {}),
-              ...(approval.matchedAskRule ? { matchedRule: approval.matchedAskRule } : {}),
-              ...(approval.clamped ? { clamped: approval.clamped } : {}),
-            },
-          }
-        : {}),
-      message:
-        status === "approved"
-          ? "You approved this Work yourself. Call startWork to begin it."
-          : "This Work waits for the user's approval. Explain why and do not start it.",
-    });
+    const { id, status, title, expiresAt, approval, botId, projectId } = result.success.work;
+    const workTarget = summarizeSilanToolTarget(title);
+    return respond(
+      {
+        workId: id,
+        status,
+        expiresAt,
+        ...(botId ? { botId } : {}),
+        ...(projectId ? { projectId } : {}),
+        ...(approval
+          ? {
+              approval: {
+                by: approval.by,
+                decision: approval.decision,
+                ...(approval.pendingReasons ? { pendingReasons: approval.pendingReasons } : {}),
+                ...(approval.matchedAskRule ? { matchedRule: approval.matchedAskRule } : {}),
+                ...(approval.clamped ? { clamped: approval.clamped } : {}),
+              },
+            }
+          : {}),
+        message:
+          status === "approved"
+            ? "You approved this Work yourself. Call startWork to begin it."
+            : "This Work waits for the user's approval. Explain why and do not start it.",
+      },
+      {
+        kind: "tool",
+        tool: "proposeWork",
+        ...(workTarget === undefined ? {} : { target: workTarget }),
+        mutating: true,
+      },
+    );
   }
   if (call.toolName === "proposeBot") {
     const input = decodeProposeBot(call.arguments);
@@ -1484,15 +1530,29 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     }
     const summary = call.toolName === "checkWork" && call.arguments.workId === undefined;
     const works = result.success.map((work) => workToolView(work, summary));
-    return respond({
-      works,
-      ...(call.toolName === "startWork" && works[0]?.status === "proposed"
-        ? {
-            message:
-              "A configured askBefore rule matched, so this Work now waits for the user's approval. Tell them which rule matched and do not retry startWork until it is approved.",
-          }
-        : {}),
-    });
+    const workTarget =
+      call.toolName === "checkWork"
+        ? works.length === 1
+          ? summarizeSilanToolTarget(works[0]?.title)
+          : undefined
+        : summarizeSilanToolTarget(works[0]?.title);
+    return respond(
+      {
+        works,
+        ...(call.toolName === "startWork" && works[0]?.status === "proposed"
+          ? {
+              message:
+                "A configured askBefore rule matched, so this Work now waits for the user's approval. Tell them which rule matched and do not retry startWork until it is approved.",
+            }
+          : {}),
+      },
+      {
+        kind: "tool",
+        tool: call.toolName,
+        ...(workTarget === undefined ? {} : { target: workTarget }),
+        ...(call.toolName === "checkWork" ? {} : { mutating: true as const }),
+      },
+    );
   }
   if (call.toolName === "verifyWork" || call.toolName === "recordJudgement") {
     const verification =
@@ -1534,17 +1594,36 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       }
       return respond({ error: error._tag === "SilanWorkError" ? error.reason : error._tag });
     }
-    return respond(workToolView(result.success.work));
+    const workTarget = summarizeSilanToolTarget(result.success.work.title);
+    return respond(workToolView(result.success.work), {
+      kind: "tool",
+      tool: call.toolName,
+      ...(workTarget === undefined ? {} : { target: workTarget }),
+      mutating: true,
+    });
   }
   if (call.toolName === "readWorkFile") {
     const input = decodeReadWorkFile(call.arguments);
     if (Result.isFailure(input)) return respond({ error: "invalidArguments" });
+    const fileTarget = summarizeSilanToolTarget(input.success.path);
     const result = yield* Effect.result(actions.readWorkFile(input.success));
     if (Result.isFailure(result)) {
       const error = result.failure;
-      return respond({ error: error._tag === "SilanWorkError" ? error.reason : error._tag });
+      return respond(
+        { error: error._tag === "SilanWorkError" ? error.reason : error._tag },
+        undefined,
+        false,
+        fileTarget,
+      );
     }
-    return respond({ ...result.success });
+    return respond(
+      { ...result.success },
+      {
+        kind: "tool",
+        tool: "readWorkFile",
+        ...(fileTarget === undefined ? {} : { target: fileTarget }),
+      },
+    );
   }
   if (call.toolName === "findNotes" || call.toolName === "readNote") {
     const operation: Result.Result<
@@ -1554,10 +1633,19 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       ? Result.map(decodeFindNotes(call.arguments), actions.notes.findNotes)
       : Result.map(decodeReadNote(call.arguments), actions.notes.readNote);
     if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
+    const queryTarget =
+      call.toolName === "findNotes" ? summarizeSilanToolTarget(call.arguments.query) : undefined;
     const result = yield* Effect.result(operation.success);
-    return Result.isFailure(result)
-      ? respond(noteError(result.failure))
-      : respond(result.success, { kind: "tool", tool: call.toolName });
+    if (Result.isFailure(result)) {
+      return respond(noteError(result.failure), undefined, false, queryTarget);
+    }
+    const noteTarget =
+      call.toolName === "readNote" ? summarizeSilanToolTarget(result.success.title) : queryTarget;
+    return respond(result.success, {
+      kind: "tool",
+      tool: call.toolName,
+      ...(noteTarget === undefined ? {} : { target: noteTarget }),
+    });
   }
   if (call.toolName === "createNote" || call.toolName === "appendToNote") {
     const operation =
@@ -1735,10 +1823,12 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         conversationId: SilanConversationId.make(parsed.success.c),
       };
     }
+    const queryTarget = summarizeSilanToolTarget(input.query);
     const result = yield* Effect.result(
       actions.findConversations({ ...input, ...(cursor === undefined ? {} : { cursor }) }),
     );
-    if (Result.isFailure(result)) return respond({ error: result.failure._tag });
+    if (Result.isFailure(result))
+      return respond({ error: result.failure._tag }, undefined, false, queryTarget);
     return respond(
       {
         conversations: result.success.conversations.map(
@@ -1771,7 +1861,11 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
                 c: result.success.nextCursor.conversationId,
               }),
       },
-      { kind: "tool", tool: call.toolName },
+      {
+        kind: "tool",
+        tool: call.toolName,
+        ...(queryTarget === undefined ? {} : { target: queryTarget }),
+      },
     );
   }
   if (call.toolName === "listMatters") {

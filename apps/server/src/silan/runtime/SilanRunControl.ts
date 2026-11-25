@@ -23,9 +23,21 @@ import * as SilanStore from "../foundation/SilanStore.ts";
 
 const FLUSH_MILLIS = 75;
 const FLUSH_BYTES = 4_096;
+const REASONING_FLUSH_MILLIS = 75;
+const REASONING_FLUSH_BYTES = 2_048;
+const TRANSIENT_RING_LIMIT = 128;
 
 type TextDelta = Extract<SilanRunEvent, { type: "textDelta" }>;
+type ReasoningDelta = Extract<SilanRunEvent, { type: "reasoningDelta" }>;
+type ToolStarted = Extract<SilanRunEvent, { type: "toolStarted" }>;
+type TransientEvent = ReasoningDelta | ToolStarted;
 type Run = SilanActionGate.SilanRunAuthority & { readonly id: SilanRunId };
+
+interface ActiveTool {
+  readonly toolCallId: string;
+  readonly tool: string;
+  readonly target?: string;
+}
 
 interface RunText {
   readonly job: SilanOutbox.SilanJob;
@@ -35,6 +47,13 @@ interface RunText {
   sequence: number;
   pendingBytes: number;
   deadline: number;
+  reasoningRound: number | undefined;
+  reasoningPending: string;
+  reasoningPendingBytes: number;
+  reasoningDeadline: number;
+  reasoningPublished: string;
+  readonly activeTools: Map<string, ActiveTool>;
+  readonly transientEvents: Array<{ readonly version: number; readonly event: TransientEvent }>;
 }
 
 const make = Effect.gen(function* () {
@@ -47,6 +66,7 @@ const make = Effect.gen(function* () {
   const active = new Map<SilanRunId, Set<AbortController>>();
   const textByConversation = new Map<SilanConversationId, RunText>();
   const textGate = yield* Semaphore.make(1);
+  let nextTransientVersion = 0;
 
   const signal = Effect.fn("SilanRunControl.signal")(function* (runId: SilanRunId) {
     const controller = yield* Effect.acquireRelease(
@@ -163,7 +183,22 @@ const make = Effect.gen(function* () {
     sequence: number,
   ) {
     const ready = yield* Queue.sliding<void>(1);
-    const text: RunText = { job, run, ready, deltas: [], sequence, pendingBytes: 0, deadline: 0 };
+    const text: RunText = {
+      job,
+      run,
+      ready,
+      deltas: [],
+      sequence,
+      pendingBytes: 0,
+      deadline: 0,
+      reasoningRound: undefined,
+      reasoningPending: "",
+      reasoningPendingBytes: 0,
+      reasoningDeadline: 0,
+      reasoningPublished: "",
+      activeTools: new Map(),
+      transientEvents: [],
+    };
     textByConversation.set(run.conversationId, text);
     return text;
   });
@@ -173,12 +208,127 @@ const make = Effect.gen(function* () {
     text.pendingBytes = 0;
   }
 
+  function clearLiveReasoningUnsafe(text: RunText) {
+    text.reasoningRound = undefined;
+    text.reasoningPending = "";
+    text.reasoningPendingBytes = 0;
+    text.reasoningDeadline = 0;
+    text.reasoningPublished = "";
+    for (let index = text.transientEvents.length - 1; index >= 0; index -= 1) {
+      if (text.transientEvents[index]!.event.type === "reasoningDelta") {
+        text.transientEvents.splice(index, 1);
+      }
+    }
+  }
+
   function closeText(text: RunText) {
     if (textByConversation.get(text.run.conversationId) === text) {
       clearText(text);
+      clearLiveReasoningUnsafe(text);
+      text.activeTools.clear();
+      text.transientEvents.length = 0;
       textByConversation.delete(text.run.conversationId);
     }
   }
+
+  function appendTransient(text: RunText, event: TransientEvent) {
+    nextTransientVersion += 1;
+    text.transientEvents.push({ version: nextTransientVersion, event });
+    if (text.transientEvents.length > TRANSIENT_RING_LIMIT) {
+      text.transientEvents.shift();
+    }
+    runs.notifyText(text.run.conversationId);
+  }
+
+  function publishPendingReasoning(text: RunText) {
+    if (!text.reasoningPending || text.reasoningRound === undefined) return;
+    const chunk = text.reasoningPending;
+    const round = text.reasoningRound;
+    text.reasoningPending = "";
+    text.reasoningPendingBytes = 0;
+    text.reasoningDeadline = 0;
+    text.reasoningPublished += chunk;
+    const { environmentId, ownerScope, conversationId, id } = text.run;
+    appendTransient(text, {
+      environmentId,
+      ownerScope,
+      conversationId,
+      runId: id,
+      type: "reasoningDelta",
+      sequence: text.sequence,
+      round,
+      text: chunk,
+    });
+  }
+
+  const pushReasoning = Effect.fnUntraced(
+    function* (text: RunText, round: number, delta: string, byteLength: number) {
+      if (!delta) return;
+      if (textByConversation.get(text.run.conversationId) !== text) {
+        return yield* Effect.fail("accessChanged" as const);
+      }
+      if (text.reasoningRound !== round) {
+        clearLiveReasoningUnsafe(text);
+        text.reasoningRound = round;
+      }
+      if (text.reasoningPendingBytes === 0) {
+        text.reasoningDeadline = (yield* Clock.currentTimeMillis) + REASONING_FLUSH_MILLIS;
+        Queue.offerUnsafe(text.ready, undefined);
+      }
+      text.reasoningPending += delta;
+      text.reasoningPendingBytes += byteLength;
+      if (text.reasoningPendingBytes >= REASONING_FLUSH_BYTES) {
+        publishPendingReasoning(text);
+      }
+    },
+    (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const clearLiveReasoning = Effect.fn("SilanRunControl.clearLiveReasoning")(
+    (text: RunText) =>
+      Effect.sync(() => {
+        clearLiveReasoningUnsafe(text);
+      }),
+    (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const emitToolStarted = Effect.fn("SilanRunControl.emitToolStarted")(
+    function* (text: RunText, tool: ActiveTool) {
+      if (textByConversation.get(text.run.conversationId) !== text) return;
+      if (!text.deltas.length) {
+        const position = yield* runs.position(text.run).pipe(Effect.orDie);
+        if (position > text.sequence) text.sequence = position;
+      }
+      text.activeTools.set(tool.toolCallId, tool);
+      const { environmentId, ownerScope, conversationId, id } = text.run;
+      appendTransient(text, {
+        environmentId,
+        ownerScope,
+        conversationId,
+        runId: id,
+        type: "toolStarted",
+        sequence: text.sequence,
+        toolCallId: tool.toolCallId,
+        tool: tool.tool,
+        ...(tool.target === undefined ? {} : { target: tool.target }),
+      });
+    },
+    (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const clearToolStarted = Effect.fn("SilanRunControl.clearToolStarted")(
+    (text: RunText, toolCallId: string) =>
+      Effect.sync(() => {
+        text.activeTools.delete(toolCallId);
+        for (let index = text.transientEvents.length - 1; index >= 0; index -= 1) {
+          const event = text.transientEvents[index]!.event;
+          if (event.type === "toolStarted" && event.toolCallId === toolCallId) {
+            text.transientEvents.splice(index, 1);
+          }
+        }
+      }),
+    (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
+  );
 
   const writeText = Effect.fn("SilanRunControl.writeText")(function* (text: RunText) {
     if (!text.deltas.length) return true;
@@ -245,13 +395,26 @@ const make = Effect.gen(function* () {
     return yield* Effect.forever(
       Effect.gen(function* () {
         yield* Queue.take(text.ready);
-        while (text.deltas.length) {
+        while (text.deltas.length || text.reasoningPendingBytes > 0) {
           const now = yield* Clock.currentTimeMillis;
-          const deadline = text.deadline;
-          if (deadline > now) yield* Effect.sleep(deadline - now);
+          const textDeadline = text.deltas.length ? text.deadline : Number.POSITIVE_INFINITY;
+          const reasoningDeadline =
+            text.reasoningPendingBytes > 0 ? text.reasoningDeadline : Number.POSITIVE_INFINITY;
+          const nextDeadline = Math.min(textDeadline, reasoningDeadline);
+          if (!Number.isFinite(nextDeadline)) break;
+          if (nextDeadline > now) yield* Effect.sleep(nextDeadline - now);
           yield* textGate.withPermit(
             Effect.uninterruptible(
-              Effect.suspend(() => (text.deadline === deadline ? flushLocked(text) : Effect.void)),
+              Effect.gen(function* () {
+                if (textByConversation.get(text.run.conversationId) !== text) return;
+                const current = yield* Clock.currentTimeMillis;
+                if (text.reasoningPendingBytes > 0 && text.reasoningDeadline <= current) {
+                  publishPendingReasoning(text);
+                }
+                if (text.deltas.length && text.deadline <= current) {
+                  yield* flushLocked(text);
+                }
+              }),
             ),
           );
         }
@@ -263,6 +426,62 @@ const make = Effect.gen(function* () {
     const deltas = textByConversation.get(conversationId)?.deltas;
     if (!deltas?.length) return [];
     return deltas.slice(Math.max(0, after - deltas[0]!.sequence + 1));
+  }
+
+  function transientCursor() {
+    return nextTransientVersion;
+  }
+
+  function liveTransient(
+    conversationId: SilanConversationId,
+    afterVersion: number,
+    minSequence: number,
+  ): { readonly version: number; readonly events: ReadonlyArray<TransientEvent> } {
+    const text = textByConversation.get(conversationId);
+    if (!text?.transientEvents.length) return { version: nextTransientVersion, events: [] };
+    const events: TransientEvent[] = [];
+    for (const entry of text.transientEvents) {
+      if (entry.version > afterVersion && entry.event.sequence >= minSequence) {
+        events.push(entry.event);
+      }
+    }
+    return { version: nextTransientVersion, events };
+  }
+
+  function liveTransientSnapshot(
+    conversationId: SilanConversationId,
+    sequence: number,
+  ): { readonly version: number; readonly events: ReadonlyArray<TransientEvent> } {
+    const text = textByConversation.get(conversationId);
+    if (!text) return { version: nextTransientVersion, events: [] };
+    const { environmentId, ownerScope, id } = text.run;
+    const events: TransientEvent[] = [];
+    if (text.reasoningRound !== undefined && text.reasoningPublished.length > 0) {
+      events.push({
+        environmentId,
+        ownerScope,
+        conversationId,
+        runId: id,
+        type: "reasoningDelta",
+        sequence,
+        round: text.reasoningRound,
+        text: text.reasoningPublished,
+      });
+    }
+    for (const tool of text.activeTools.values()) {
+      events.push({
+        environmentId,
+        ownerScope,
+        conversationId,
+        runId: id,
+        type: "toolStarted",
+        sequence,
+        toolCallId: tool.toolCallId,
+        tool: tool.tool,
+        ...(tool.target === undefined ? {} : { target: tool.target }),
+      });
+    }
+    return { version: nextTransientVersion, events };
   }
 
   function livePosition(conversationId: SilanConversationId, durablePosition: number) {
@@ -367,9 +586,17 @@ const make = Effect.gen(function* () {
     synchronizeAppend,
     openText,
     pushText,
+    pushReasoning,
+    clearLiveReasoning,
+    clearLiveReasoningUnsafe,
+    emitToolStarted,
+    clearToolStarted,
     flushText,
     flushOnTimer,
     liveText,
+    transientCursor,
+    liveTransient,
+    liveTransientSnapshot,
     livePosition,
     overlayText,
     writeText,
