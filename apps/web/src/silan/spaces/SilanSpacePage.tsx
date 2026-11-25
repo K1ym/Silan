@@ -912,7 +912,7 @@ export function SilanSpacePage({
               render={
                 <button
                   type="button"
-                  className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full bg-silan-mist px-2.5 text-xs text-foreground hover:bg-silan-row"
+                  className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-silan-mist px-2.5 text-xs whitespace-nowrap text-foreground hover:bg-silan-row max-sm:hidden"
                 />
               }
             >
@@ -939,7 +939,12 @@ export function SilanSpacePage({
         </div>
 
         <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1.5">
-          <Button size="xs" variant="ghost" onClick={() => setMountDialogOpen(true)}>
+          <Button
+            size="xs"
+            variant="ghost"
+            className="max-sm:hidden"
+            onClick={() => setMountDialogOpen(true)}
+          >
             <FolderGit2Icon className="size-3.5" />
             <span>
               {resolvedMounts.length > 0
@@ -988,59 +993,81 @@ export function SilanSpacePage({
       </WorkspacePageHeader>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto w-full max-w-180 space-y-6 px-6 pt-7 pb-10">
-          <header className="flex items-start gap-3.5">
-            <SilanSpaceSeal space={space} state={spaceRingState} size="lg" />
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h2 data-silan-display="" className="text-xl font-medium text-foreground">
-                  {space.title}
-                </h2>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-silan-mist px-2.5 py-0.5 text-xs text-muted-foreground">
-                  <span
-                    aria-hidden="true"
-                    className={cn("size-1.5 rounded-full", statusDotClass[space.status])}
-                  />
-                  <span>{statusLabels[space.status]}</span>
-                </span>
-              </div>
+        <div className="mx-auto w-full max-w-180 space-y-5 px-4 pt-4 pb-6 sm:space-y-6 sm:px-6 sm:pt-7 sm:pb-10">
+          <header className="flex flex-col items-start gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+            <div className="flex w-full min-w-0 flex-1 items-start gap-3">
+              <SilanSpaceSeal space={space} state={spaceRingState} size="lg" />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 data-silan-display="" className="text-xl font-medium text-foreground">
+                    {space.title}
+                  </h2>
+                </div>
 
-              {editingGoal ? (
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void updateSpaceMeta(space.id, { goal: goalDraft });
-                    setEditingGoal(false);
-                  }}
-                  className="flex items-center gap-2 pt-0.5"
-                >
-                  <Input
-                    autoFocus
-                    size="sm"
-                    maxLength={240}
-                    value={goalDraft}
-                    onChange={(event) => setGoalDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") setEditingGoal(false);
+                {editingGoal ? (
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void updateSpaceMeta(space.id, { goal: goalDraft });
+                      setEditingGoal(false);
                     }}
-                    placeholder={gt("Write a one-line goal for this space…")}
-                  />
-                  <Button type="submit" size="xs">
-                    <T>Save</T>
-                  </Button>
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGoalDraft(space.goal);
-                    setEditingGoal(true);
-                  }}
-                  className="block cursor-pointer text-start text-sm text-muted-foreground hover:text-foreground"
-                >
-                  {space.goal || gt("Add a one-line goal for this space…")}
-                </button>
-              )}
+                    className="flex items-center gap-2 pt-0.5"
+                  >
+                    <Input
+                      autoFocus
+                      size="sm"
+                      maxLength={240}
+                      value={goalDraft}
+                      onChange={(event) => setGoalDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") setEditingGoal(false);
+                      }}
+                      placeholder={gt("Write a one-line goal for this space…")}
+                    />
+                    <Button type="submit" size="xs">
+                      <T>Save</T>
+                    </Button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGoalDraft(space.goal);
+                      setEditingGoal(true);
+                    }}
+                    className="block cursor-pointer text-start text-sm text-muted-foreground hover:text-foreground"
+                  >
+                    {space.goal || gt("Add a one-line goal for this space…")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div
+              role="group"
+              aria-label={gt("Space status")}
+              data-silan-space-status-pills=""
+              className="inline-flex shrink-0 flex-wrap items-center gap-0.5 rounded-full bg-silan-mist p-0.5 text-xs"
+            >
+              {(["active", "paused", "completed", "abandoned"] as const).map((st) => {
+                const selected = space.status === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => void setSpaceStatus(space.id, st)}
+                    className={cn(
+                      "cursor-pointer rounded-full px-2.5 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      selected
+                        ? "bg-background font-medium text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {statusLabels[st]}
+                  </button>
+                );
+              })}
             </div>
           </header>
 
@@ -1185,7 +1212,8 @@ export function SilanSpacePage({
 
           <nav
             aria-label={gt("Space sections")}
-            className="flex items-center gap-5 border-b border-border/75 text-xs"
+            data-silan-space-tabs=""
+            className="flex items-center gap-4 overflow-x-auto border-b border-border/75 text-xs whitespace-nowrap sm:gap-5"
           >
             {tabs.map((tabItem) => {
               const selected = activeTab === tabItem.id;
@@ -1195,7 +1223,7 @@ export function SilanSpacePage({
                   type="button"
                   onClick={() => setActiveTab(tabItem.id)}
                   className={cn(
-                    "-mb-px cursor-pointer border-b-2 pb-2.5 font-medium transition-colors",
+                    "-mb-px shrink-0 cursor-pointer border-b-2 pb-2.5 font-medium transition-colors",
                     selected
                       ? "border-primary text-foreground"
                       : "border-transparent text-muted-foreground hover:text-foreground",
@@ -1229,7 +1257,7 @@ export function SilanSpacePage({
 
       <div
         data-silan-space-composer-bar=""
-        className="shrink-0 bg-background px-6 pt-2 pb-4 sm:pb-5"
+        className="shrink-0 bg-background px-3 pt-1.5 pb-3 sm:px-6 sm:pt-2 sm:pb-5"
       >
         <SilanComposer
           environmentId={environmentId}
@@ -1276,7 +1304,7 @@ export function SilanSpacePage({
                   }
                 >
                   <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
-                  <span className="max-w-28 truncate">
+                  <span className="max-w-14 truncate sm:max-w-28">
                     {effectiveMount?.title ?? gt("Choose mount")}
                   </span>
                   <ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />

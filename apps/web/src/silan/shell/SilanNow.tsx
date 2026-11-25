@@ -538,6 +538,7 @@ export function SilanNow({
   };
 
   const lookLabel = gt("Look", { $context: "silan now jump action" });
+  const compactDrawer = isMobile && surface === "sidebar";
 
   if (nowState.kind === "idle") {
     if (!onSilanRoute) {
@@ -549,12 +550,15 @@ export function SilanNow({
         >
           <div
             data-silan-now-card="paper"
-            className="relative z-10 flex flex-col justify-center gap-1 overflow-hidden rounded-xl py-3 ps-3.5"
+            className={cn(
+              "relative z-10 flex flex-col justify-center overflow-hidden",
+              compactDrawer ? "gap-0.5 py-2 ps-3" : "gap-1 py-3 ps-3.5",
+            )}
           >
             <div className="text-xs leading-4 text-muted-foreground">
               {gt("Now · Topic in progress", { $context: "silan now away eyebrow" })}
             </div>
-            {rememberedTopicTitle ? (
+            {rememberedTopicTitle && !compactDrawer ? (
               <div className="truncate text-sm leading-5 font-medium text-foreground">
                 {rememberedTopicTitle}
               </div>
@@ -585,7 +589,10 @@ export function SilanNow({
           type="button"
           data-silan-now-card="paper"
           onClick={handleIdleClick}
-          className="relative z-10 flex w-full cursor-pointer flex-col justify-center gap-1 overflow-hidden rounded-xl py-3 ps-3.5 text-start outline-none hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className={cn(
+            "relative z-10 flex w-full cursor-pointer flex-col justify-center overflow-hidden text-start outline-none hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            compactDrawer ? "gap-0.5 py-2 ps-3" : "gap-1 py-3 ps-3.5",
+          )}
         >
           <span className="flex items-center gap-1.5 text-xs leading-4 text-muted-foreground">
             <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
@@ -618,7 +625,10 @@ export function SilanNow({
       >
         <div
           data-silan-now-card="paper"
-          className="relative z-10 flex flex-col gap-1 overflow-hidden rounded-xl py-3 ps-3"
+          className={cn(
+            "relative z-10 flex flex-col gap-1 overflow-hidden",
+            compactDrawer ? "py-2 ps-3" : "py-3 ps-3",
+          )}
         >
           <div className="text-sm leading-5 font-medium text-foreground wrap-anywhere">
             {gt("Can't reach {machine}", {
@@ -664,7 +674,10 @@ export function SilanNow({
       >
         <div
           data-silan-now-card="paper"
-          className="relative z-10 flex flex-col gap-1 overflow-hidden rounded-xl py-3 ps-3"
+          className={cn(
+            "relative z-10 flex flex-col gap-1 overflow-hidden",
+            compactDrawer ? "py-2 ps-3" : "py-3 ps-3",
+          )}
         >
           <div className="text-sm leading-5 font-medium text-foreground wrap-anywhere">
             {item.title}
@@ -725,7 +738,10 @@ export function SilanNow({
       >
         <div
           data-silan-now-card="cobalt"
-          className="relative z-10 flex flex-col gap-1 overflow-hidden rounded-xl py-3 ps-3"
+          className={cn(
+            "relative z-10 flex flex-col gap-1 overflow-hidden",
+            compactDrawer ? "py-2.5 ps-3" : "py-3 ps-3",
+          )}
         >
           <div className="flex items-start gap-2 min-w-0">
             {item.avatar ? (
@@ -829,7 +845,10 @@ export function SilanNow({
       >
         <div
           data-silan-now-card="cobalt"
-          className="relative z-10 flex flex-col gap-1 overflow-hidden rounded-xl py-3 ps-3"
+          className={cn(
+            "relative z-10 flex flex-col gap-1 overflow-hidden",
+            compactDrawer ? "py-2.5 ps-3" : "py-3 ps-3",
+          )}
         >
           <div className="flex items-start gap-2 min-w-0">
             {item.avatar ? (
@@ -908,7 +927,10 @@ export function SilanNow({
     >
       <div
         data-silan-now-card="cobalt"
-        className="relative z-10 flex flex-col gap-1 overflow-hidden rounded-xl py-3 ps-3"
+        className={cn(
+          "relative z-10 flex flex-col gap-1 overflow-hidden",
+          compactDrawer ? "py-2.5 ps-3" : "py-3 ps-3",
+        )}
       >
         <div className="flex items-center gap-2 min-w-0">
           <SilanCompanionAvatar avatar={item.avatar} state="work" surface="cobalt" />

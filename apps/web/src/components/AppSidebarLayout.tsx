@@ -121,6 +121,9 @@ export interface AppSidebarShell {
   readonly label: string;
   readonly rail: ReactNode;
   readonly sidebar: ReactNode;
+  readonly triggerBadge?: ReactNode;
+  readonly mobileMediaQuery?: string;
+  readonly resolveDefaultWidth?: (viewportWidth: number) => number;
   readonly defaultWidth: number;
   readonly widthStorageKey: string;
 }
@@ -334,9 +337,11 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
 function SidebarControl({
   showSidebar,
   hasRail,
+  triggerBadge,
 }: {
   readonly showSidebar: boolean;
   readonly hasRail: boolean;
+  readonly triggerBadge?: ReactNode;
 }) {
   const gt = useGT();
   const router = useRouter();
@@ -421,6 +426,7 @@ function SidebarControl({
             render={
               <SidebarTrigger
                 variant={isSidebarVisible && stageBackdropVariant ? "media-navigation" : "ghost"}
+                badge={triggerBadge}
                 className={cn(
                   "pointer-events-auto",
                   isSidebarVisible && stageBackdropVariant && "relative top-auto translate-y-0",
@@ -463,19 +469,31 @@ export function AppSidebarLayout({
   const panelAnimationsSuppressed = usePanelNavigationSuppression(pathname);
   const routePanelAnimationsActive = panelAnimationsActive && !panelAnimationsSuppressed;
   const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
-  const [sidebarWidth, setSidebarWidth] = useState(() => readInitialThreadSidebarWidth(shell));
   const widthStorageKey = shell?.widthStorageKey ?? THREAD_SIDEBAR_WIDTH_STORAGE_KEY;
+  const [hasCustomSidebarWidth, setHasCustomSidebarWidth] = useState(() => {
+    try {
+      return getLocalStorageItem(widthStorageKey, Schema.Finite) !== null;
+    } catch {
+      return false;
+    }
+  });
+  const [sidebarWidth, setSidebarWidth] = useState(() => readInitialThreadSidebarWidth(shell));
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   const [brandWidth, setBrandWidth] = useState(0);
   const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth);
   const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth, sidebarMinimumWidth);
+  const effectiveDesiredWidth =
+    !hasCustomSidebarWidth && shell?.resolveDefaultWidth !== undefined
+      ? shell.resolveDefaultWidth(viewportWidth)
+      : sidebarWidth;
   const resetSidebarWidth = () => {
     try {
       removeLocalStorageItem(widthStorageKey);
     } catch (error) {
       console.error("Could not clear persisted thread sidebar width.", error);
     }
+    setHasCustomSidebarWidth(false);
     setSidebarWidth(resolveInitialSidebarWidth(null, shell));
   };
   const isWindowFullscreen = useSyncExternalStore(
@@ -488,7 +506,7 @@ export function AppSidebarLayout({
       : {}
   ) as CSSProperties;
   const sidebarProviderStyle = {
-    "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+    "--sidebar-width": `${clampThreadSidebarWidth(effectiveDesiredWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
@@ -498,9 +516,10 @@ export function AppSidebarLayout({
       <SidebarProvider
         className={cn(
           "h-dvh! min-h-0!",
-          // The rail holds the toggle, so collapsed headers need no room for a floating one.
-          shell && "md:[--workspace-titlebar-content-left:var(--workspace-gutter-start)]!",
+          // On >= 960px, tokens.css sets --workspace-titlebar-content-left to --workspace-gutter-start.
+          !shell && "md:[--workspace-titlebar-content-left:var(--workspace-gutter-start)]!",
         )}
+        mobileMediaQuery={shell?.mobileMediaQuery}
         data-silan-nested-shell={shell && showSidebar ? "" : undefined}
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         storageKey="chat_thread_sidebar_open"
@@ -517,6 +536,7 @@ export function AppSidebarLayout({
               side="left"
               collapsible="offcanvas"
               data-app-sidebar=""
+              data-silan-sidebar={shell ? "" : undefined}
               {...sidebarArea}
               role="navigation"
               aria-label={sidebarLabel}
@@ -527,7 +547,10 @@ export function AppSidebarLayout({
                   nextWidth <= currentWidth ||
                   wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
                 storageKey: widthStorageKey,
-                onResize: setSidebarWidth,
+                onResize: (width) => {
+                  setHasCustomSidebarWidth(true);
+                  setSidebarWidth(width);
+                },
               }}
               // The rail sits on the outer tray; the fixed sidebar starts right past its width.
               className={shell ? "md:left-(--silan-rail-width)" : undefined}
@@ -540,7 +563,11 @@ export function AppSidebarLayout({
         ) : null}
         {children}
         <BackgroundThreadAnnouncer />
-        <SidebarControl showSidebar={showSidebar} hasRail={shell !== undefined} />
+        <SidebarControl
+          showSidebar={showSidebar}
+          hasRail={shell !== undefined}
+          triggerBadge={shell?.triggerBadge}
+        />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

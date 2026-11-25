@@ -199,7 +199,7 @@ export function SilanSpaceMountDialog({
                   setErrorMessage(null);
                 }}
                 className={cn(
-                  "-mb-px cursor-pointer border-b-2 pb-2 font-medium transition-colors",
+                  "-mb-px cursor-pointer rounded-sm border-b-2 pb-2 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   activeTab === "existing"
                     ? "border-primary text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
@@ -214,7 +214,7 @@ export function SilanSpaceMountDialog({
                   setErrorMessage(null);
                 }}
                 className={cn(
-                  "-mb-px cursor-pointer border-b-2 pb-2 font-medium transition-colors",
+                  "-mb-px cursor-pointer rounded-sm border-b-2 pb-2 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   activeTab === "create"
                     ? "border-primary text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",

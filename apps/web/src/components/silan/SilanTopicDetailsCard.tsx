@@ -56,6 +56,7 @@ import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
 import { ThreadDetailsContext } from "../chat/ThreadDetailsUsage";
 import GitActionsControl from "../GitActionsControl";
+import { resolveChangesTotals } from "../GitActionsControl.logic";
 import { Button } from "../ui/button";
 import {
   Menu,
@@ -232,6 +233,8 @@ export function SilanTopicDetailsCard({
   const [understandingDraft, setUnderstandingDraft] = useState("");
   const [savingUnderstanding, setSavingUnderstanding] = useState(false);
   const [understandingError, setUnderstandingError] = useState<string | null>(null);
+  const [gitActionsOpen, setGitActionsOpen] = useState(false);
+  const gitChanges = resolveChangesTotals(gitStatusQuery.data);
 
   const latestActiveMessageId =
     messages.findLast((message) => message.lifecycle === "active")?.id ?? null;
@@ -535,11 +538,18 @@ export function SilanTopicDetailsCard({
                   )}
 
                   {mountDisplayTitle || branchName ? (
-                    <div className="flex min-h-7 items-center gap-2 px-2.5 text-xs text-muted-foreground">
+                    <button
+                      type="button"
+                      aria-expanded={gitCwd ? gitActionsOpen : undefined}
+                      onClick={() => {
+                        if (gitCwd) setGitActionsOpen((prev) => !prev);
+                      }}
+                      className="flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-start text-xs text-muted-foreground hover:bg-silan-row hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    >
                       <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
                       <Tooltip>
                         <TooltipTrigger
-                          render={<span data-silan-mono="" className="min-w-0 truncate" />}
+                          render={<span data-silan-mono="" className="min-w-0 flex-1 truncate" />}
                         >
                           {mountDisplayTitle && branchName
                             ? `${mountDisplayTitle} · ${branchName}`
@@ -551,28 +561,38 @@ export function SilanTopicDetailsCard({
                             : (branchName ?? mountDisplayTitle)}
                         </TooltipPopup>
                       </Tooltip>
+                      {gitChanges && (gitChanges.insertions > 0 || gitChanges.deletions > 0) ? (
+                        <span
+                          data-silan-mono=""
+                          className="ms-auto inline-flex shrink-0 items-center gap-1 text-2xs tabular-nums"
+                        >
+                          <span className="text-silan-ok">{`+${gitChanges.insertions}`}</span>
+                          <span className="text-silan-danger">{`-${gitChanges.deletions}`}</span>
+                        </span>
+                      ) : null}
+                    </button>
+                  ) : null}
+
+                  {gitActionsOpen && gitCwd ? (
+                    <div className="mt-0.5 flex flex-col gap-0.5">
+                      <OpenInPicker
+                        environmentId={environmentId}
+                        keybindings={keybindings}
+                        availableEditors={availableEditors}
+                        openInCwd={gitCwd}
+                        enableShortcut={false}
+                        displayMode="panel"
+                      />
+                      {isGitRepo ? (
+                        <GitActionsControl
+                          gitCwd={gitCwd}
+                          activeThreadRef={gitThreadRef}
+                          showActions
+                          showChanges
+                          onOpenChanges={handleOpenGitChanges}
+                        />
+                      ) : null}
                     </div>
-                  ) : null}
-
-                  {gitCwd ? (
-                    <OpenInPicker
-                      environmentId={environmentId}
-                      keybindings={keybindings}
-                      availableEditors={availableEditors}
-                      openInCwd={gitCwd}
-                      enableShortcut={false}
-                      displayMode="panel"
-                    />
-                  ) : null}
-
-                  {gitCwd && isGitRepo ? (
-                    <GitActionsControl
-                      gitCwd={gitCwd}
-                      activeThreadRef={gitThreadRef}
-                      showActions
-                      showChanges
-                      onOpenChanges={handleOpenGitChanges}
-                    />
                   ) : null}
                 </div>
               </ThreadDetailsSection>

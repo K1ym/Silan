@@ -109,8 +109,8 @@ function useMobileSidebarSheetMounted() {
 // The `max-md` breakpoint, also read when a shortcut fires.
 const SIDEBAR_MOBILE_QUERY = "(max-width: 767px)";
 
-function isMobileViewport(): boolean {
-  return typeof window !== "undefined" && window.matchMedia(SIDEBAR_MOBILE_QUERY).matches;
+function isMobileViewport(query: string = SIDEBAR_MOBILE_QUERY): boolean {
+  return typeof window !== "undefined" && window.matchMedia(query).matches;
 }
 
 function readStoredSidebarOpen(storageKey: string | undefined): boolean | null {
@@ -142,7 +142,11 @@ interface SidebarOpenState {
 }
 
 /** Per-provider open state, kept outside React so shortcuts can toggle it at event time. */
-function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undefined) {
+function createSidebarOpenStore(
+  defaultOpen: boolean,
+  storageKey: string | undefined,
+  mobileQuery: string = SIDEBAR_MOBILE_QUERY,
+) {
   let state: SidebarOpenState = {
     open: readStoredSidebarOpen(storageKey) ?? defaultOpen,
     openMobile: false,
@@ -159,7 +163,7 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
       moveFocusOutOfCollapsingSidebar();
     }
     if (open !== state.open) {
-      if (!isMobileViewport()) announceSidebarVisibility(open);
+      if (!isMobileViewport(mobileQuery)) announceSidebarVisibility(open);
       publish({ ...state, open });
     }
     if (storageKey) writeLocalStorageValue(storageKey, open, defaultOpen, Schema.Boolean);
@@ -177,7 +181,8 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
     getSnapshot: () => state,
     setOpen,
     setOpenMobile,
-    toggle: () => (isMobileViewport() ? setOpenMobile(!state.openMobile) : setOpen(!state.open)),
+    toggle: () =>
+      isMobileViewport(mobileQuery) ? setOpenMobile(!state.openMobile) : setOpen(!state.open),
     onCollapse: (listener: () => void) => {
       collapseListeners.add(listener);
       return () => {
@@ -190,6 +195,7 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
 function SidebarProvider({
   defaultOpen = true,
   storageKey,
+  mobileMediaQuery = SIDEBAR_MOBILE_QUERY,
   className,
   style,
   children,
@@ -197,9 +203,12 @@ function SidebarProvider({
 }: React.ComponentProps<"div"> & {
   defaultOpen?: boolean;
   storageKey?: string;
+  mobileMediaQuery?: string | undefined;
 }) {
-  const isMobile = useMediaQuery(SIDEBAR_MOBILE_QUERY);
-  const [store] = React.useState(() => createSidebarOpenStore(defaultOpen, storageKey));
+  const isMobile = useMediaQuery(mobileMediaQuery);
+  const [store] = React.useState(() =>
+    createSidebarOpenStore(defaultOpen, storageKey, mobileMediaQuery),
+  );
   const { open, openMobile } = React.useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
@@ -337,6 +346,9 @@ function Sidebar({
           <SheetPopup
             keepMounted
             {...(panelAnimationsActive ? {} : { transitionDurationMs: 0 })}
+            {...("data-silan-sidebar" in props
+              ? { "data-silan-sidebar": props["data-silan-sidebar" as keyof typeof props] }
+              : {})}
             className={cn(
               "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground",
               className,
@@ -426,14 +438,21 @@ function Sidebar({
   );
 }
 
-function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<typeof Button>) {
+function SidebarTrigger({
+  className,
+  onClick,
+  badge,
+  ...props
+}: React.ComponentProps<typeof Button> & {
+  badge?: React.ReactNode;
+}) {
   const { toggleSidebar } = useSidebar();
   const isOpen = useSidebarVisibility();
 
   return (
     <Button
       className={cn(
-        "size-[var(--workspace-titlebar-control-size)]! [-webkit-app-region:no-drag]",
+        "relative size-[var(--workspace-titlebar-control-size)]! [-webkit-app-region:no-drag]",
         className,
       )}
       data-sidebar="trigger"
@@ -448,6 +467,7 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       {...props}
     >
       {isOpen ? <PanelLeftCloseIcon className="size-4" /> : <PanelLeftIcon className="size-4" />}
+      {badge}
       <span className="sr-only">
         <T>Toggle Sidebar</T>
       </span>

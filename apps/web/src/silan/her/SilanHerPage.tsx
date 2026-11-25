@@ -34,7 +34,7 @@ import { formatShortSilanMonthDay } from "../../components/silan/SilanConversati
 import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
-import { SidebarInset, SidebarTrigger } from "../../components/ui/sidebar";
+import { SidebarInset } from "../../components/ui/sidebar";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
@@ -583,28 +583,29 @@ function SilanHerConnectedView({
         />
       ) : null}
 
-      {/* 390px Narrow Top Header */}
-      <header className="flex h-11.5 shrink-0 items-center justify-between gap-2 border-b border-border px-3 md:hidden">
-        <div className="flex min-w-0 items-center gap-2">
-          <SidebarTrigger className="-ms-1 size-7" />
-          <h1 className="truncate text-sm font-medium text-foreground">
-            <T context="silan her page title">What she remembers</T>
-          </h1>
-        </div>
+      {/* < 960px Narrow Top Header (shares SidebarControl [◧] slot via WorkspacePageHeader) */}
+      <WorkspacePageHeader
+        electron={isElectron}
+        data-silan-her-narrow-header=""
+        className="justify-between border-b border-border"
+      >
+        <h1 className="truncate text-sm font-medium text-foreground">
+          <T context="silan her page title">What she remembers</T>
+        </h1>
         <span data-silan-mono="" className="shrink-0 text-2xs text-muted-foreground">
           {gt("{remembered} remembered · {waiting} to review", {
             remembered: view.stats.rememberedCount,
             waiting: view.stats.waitingCount,
           })}
         </span>
-      </header>
+      </WorkspacePageHeader>
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex min-h-full flex-col">
           {/* Desktop Editorial Letterhead Hero */}
           <section
             data-silan-her-hero=""
-            className="relative hidden shrink-0 overflow-hidden px-8 pt-8.5 pb-5.5 md:block lg:px-14"
+            className="relative shrink-0 overflow-hidden px-8 pt-8.5 pb-5.5 lg:px-14"
           >
             <SilanHerCornerFlower empty={view.isEmptyAll} />
             <div

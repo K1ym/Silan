@@ -41,7 +41,15 @@ const SilanMobileDrawerAccountBar = lazy(() =>
 );
 
 const SILAN_SIDEBAR_WIDTH = 284;
+const SILAN_MOBILE_MEDIA_QUERY = "(max-width: 959px)";
 const SILAN_SIDEBAR_WIDTH_STORAGE_KEY = "silan_sidebar_width";
+
+function resolveSilanSidebarDefaultWidth(viewportWidth: number): number {
+  if (viewportWidth < 1200) return 256;
+  if (viewportWidth >= 2300) return 340;
+  if (viewportWidth >= 1800) return 312;
+  return SILAN_SIDEBAR_WIDTH;
+}
 
 const COLLAPSED_STATUS_ICON: Record<SilanHeaderFlowerKind, string> = {
   idle: silanIdleIcon,
@@ -53,7 +61,7 @@ const COLLAPSED_STATUS_ICON: Record<SilanHeaderFlowerKind, string> = {
 };
 
 const railItemClass =
-  "relative grid size-9.5 shrink-0 place-items-center rounded-xl text-muted-foreground outline-hidden hover:bg-silan-rail-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-rail-on aria-[current=page]:text-foreground data-active:bg-silan-rail-on data-active:text-foreground";
+  "relative grid shrink-0 place-items-center rounded-lg text-muted-foreground outline-hidden hover:bg-silan-rail-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-rail-on aria-[current=page]:text-foreground data-active:bg-silan-rail-on data-active:text-foreground";
 
 function RailTooltip({ label, children }: { label: string; children: ReactElement }) {
   return (
@@ -213,10 +221,12 @@ function SilanRail() {
               <RailTooltip key={bot.id} label={label}>
                 <button
                   type="button"
+                  data-silan-rail-btn=""
                   data-silan-rail-bot={bot.id}
+                  data-active={isSelected ? "" : undefined}
                   aria-label={label}
                   aria-current={current(isSelected)}
-                  className="relative grid h-9 w-10 shrink-0 cursor-pointer place-items-center rounded-lg outline-hidden hover:bg-silan-rail-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-rail-on"
+                  className={railItemClass}
                   onClick={() => {
                     handleRailNavigate();
                     navigateToSilanCompanion(
@@ -226,7 +236,7 @@ function SilanRail() {
                     );
                   }}
                 >
-                  <SilanCompanionAvatar avatar={bot.avatar} diameterPx={26} state={bot.ringState} />
+                  <SilanCompanionAvatar avatar={bot.avatar} diameterPx={24} state={bot.ringState} />
                 </button>
               </RailTooltip>
             );
@@ -237,6 +247,7 @@ function SilanRail() {
       <RailTooltip label={toggleLabel}>
         <button
           type="button"
+          data-silan-rail-btn=""
           aria-label={gt("Toggle main sidebar")}
           aria-expanded={!collapsed}
           className={railItemClass}
@@ -262,6 +273,76 @@ function SilanRail() {
   );
 }
 
+/** 6px ochre dot on the narrow (< 960px) [◧] topbar trigger when any item needs attention. */
+function SilanNarrowTriggerDot() {
+  const { waitingCount, headerState } = useSilanShellEnvironmentState();
+  if (waitingCount <= 0 && headerState.kind !== "wait" && headerState.kind !== "err") {
+    return null;
+  }
+  return <span data-silan-trigger-dot="" aria-hidden="true" />;
+}
+
+/** 44px horizontal bottom bar inside the < 960px drawer: [对话 | 笔记] switcher + [⚙] Settings. */
+function SilanDrawerBottomBar() {
+  const gt = useGT();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const { setOpenMobile } = useSidebar();
+  const { onSilanRoute, explicitEnvironmentId, environmentId, activeConversationId } =
+    useSilanShellEnvironmentState();
+
+  const chatActive = isSilanWorkspaceRailActive(pathname);
+  const notesActive = isNotesPath(pathname);
+  const settingsActive = isSettingsPath(pathname);
+
+  const handleNavigate = () => {
+    if (onSilanRoute || pathname === "/notes") {
+      rememberSilanRouteSelection({
+        explicitEnvironmentId,
+        resolvedEnvironmentId: environmentId,
+        conversationId: activeConversationId,
+      });
+    }
+    setOpenMobile(false);
+  };
+
+  return (
+    <div data-silan-drawer-foot="">
+      <div data-silan-drawer-seg="" role="navigation" aria-label={gt("Primary views")}>
+        <Link
+          to="/"
+          data-silan-drawer-seg-btn=""
+          data-active={chatActive ? "" : undefined}
+          aria-current={chatActive ? "page" : undefined}
+          onClick={handleNavigate}
+        >
+          <MessageCircleIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.6} />
+          <span>{gt("Chat", { $context: "silan drawer bottom nav" })}</span>
+        </Link>
+        <Link
+          to="/notes"
+          data-silan-drawer-seg-btn=""
+          data-active={notesActive ? "" : undefined}
+          aria-current={notesActive ? "page" : undefined}
+          onClick={handleNavigate}
+        >
+          <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.6} />
+          <span>{gt("Notes")}</span>
+        </Link>
+      </div>
+      <Link
+        to="/settings"
+        data-silan-drawer-icon-btn=""
+        data-active={settingsActive ? "" : undefined}
+        aria-label={gt("Settings")}
+        aria-current={settingsActive ? "page" : undefined}
+        onClick={handleNavigate}
+      >
+        <SettingsIcon aria-hidden="true" className="size-4" strokeWidth={1.6} />
+      </Link>
+    </div>
+  );
+}
+
 /** The panel beside the rail: Notes on `/notes`, Settings nav on `/settings/*`, her letterhead + Now + lists elsewhere. */
 function SilanSidebarPanel({
   machineSlot,
@@ -270,38 +351,44 @@ function SilanSidebarPanel({
   readonly machineSlot?: ReactNode;
   readonly mobileDrawerFooter?: ReactNode;
 } = {}) {
-  // On phones the sheet carries the rail; on wider screens it stays outside the panel.
   const { isMobile, setOpenMobile } = useSidebar();
   const pathname = useLocation({ select: (location) => location.pathname });
   const isNotesRoute = pathname === "/notes";
   const isSettingsRoute = isSettingsPath(pathname);
   return (
-    <div className="flex h-full min-h-0">
-      {isMobile ? <SilanRail /> : null}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-(--silan-side-panel) md:bg-transparent">
-        {isNotesRoute ? (
+    <div className="flex h-full min-h-0 flex-col bg-(--silan-side-panel) md:bg-transparent">
+      {isNotesRoute ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
           <SilanNotesSidebar />
-        ) : isSettingsRoute ? (
+        </div>
+      ) : isSettingsRoute ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
           <SettingsSidebarNav pathname={pathname} />
-        ) : (
-          <>
-            <SilanSidebarHeader {...(machineSlot !== undefined ? { machineSlot } : {})} />
-            <div className="shrink-0 px-3.5 pt-1">
-              <SilanNow />
-            </div>
-            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-4">
-              <SilanSidebarList />
-            </div>
-            {isMobile
-              ? (mobileDrawerFooter ?? (
-                  <Suspense fallback={null}>
-                    <SilanMobileDrawerAccountBar onNavigateSettings={() => setOpenMobile(false)} />
-                  </Suspense>
-                ))
-              : null}
-          </>
-        )}
-      </div>
+        </div>
+      ) : (
+        <>
+          <SilanSidebarHeader {...(machineSlot !== undefined ? { machineSlot } : {})} />
+          <div className={cn("shrink-0", isMobile ? "px-3 pt-0.5" : "px-3.5 pt-1")}>
+            <SilanNow />
+          </div>
+          <div
+            className={cn(
+              "min-h-0 flex-1 overflow-x-hidden overflow-y-auto",
+              isMobile ? "px-2.5 pt-2.5 pb-2.5" : "px-3.5 pt-4 pb-4",
+            )}
+          >
+            <SilanSidebarList />
+          </div>
+          {isMobile
+            ? (mobileDrawerFooter ?? (
+                <Suspense fallback={null}>
+                  <SilanMobileDrawerAccountBar onNavigateSettings={() => setOpenMobile(false)} />
+                </Suspense>
+              ))
+            : null}
+        </>
+      )}
+      {isMobile ? <SilanDrawerBottomBar /> : null}
     </div>
   );
 }
@@ -315,6 +402,9 @@ export const silanAppShell: AppSidebarShell = {
   label: "Silan",
   rail: <SilanDesktopRail />,
   sidebar: <SilanSidebarPanel />,
+  triggerBadge: <SilanNarrowTriggerDot />,
+  mobileMediaQuery: SILAN_MOBILE_MEDIA_QUERY,
+  resolveDefaultWidth: resolveSilanSidebarDefaultWidth,
   defaultWidth: SILAN_SIDEBAR_WIDTH,
   widthStorageKey: SILAN_SIDEBAR_WIDTH_STORAGE_KEY,
 };

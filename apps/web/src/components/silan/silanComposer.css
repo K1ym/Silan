@@ -271,15 +271,64 @@
   bottom: calc(100% + 8px);
   inset-inline-end: 0;
   z-index: 40;
-  min-width: 264px;
-  max-width: min(320px, calc(100vw - 2rem));
-  border-radius: 15px;
+  min-width: 248px;
+  max-width: min(320px, calc(100vw - 24px));
+  border-radius: var(--silan-popover-radius, 15px);
   background: var(--background);
   box-shadow: var(--silan-pill-float-shadow);
   padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+@media (max-width: 639px) {
+  [data-silan-composer][data-pill-layout="idle"] {
+    min-height: 50px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  [data-silan-composer][data-pill-layout="expanded"] {
+    border-radius: 22px;
+    padding: 12px 12px 10px 14px;
+    row-gap: 9px;
+    column-gap: 6px;
+  }
+
+  [data-silan-composer][data-pill-layout="idle"] [data-silan-composer-input] {
+    font-size: 14px;
+  }
+
+  [data-silan-composer][data-pill-layout="expanded"] [data-silan-composer-input] {
+    font-size: 14.5px;
+  }
+
+  [data-silan-composer][data-pill-layout="idle"] [data-silan-pill-trailing] {
+    gap: 5px;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  [data-silan-pill-ic],
+  [data-silan-pill-send] {
+    width: 32px;
+    height: 32px;
+  }
+
+  [data-silan-pill-chip] {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 12px;
+    gap: 4px;
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  [data-silan-pill-chip][data-variant="model"] > span:first-child {
+    max-width: 84px;
+  }
 }
 
 [data-silan-pop-hd] {

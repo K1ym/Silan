@@ -1983,8 +1983,8 @@ function NewTopicStartersAndRecent({
   const recentNote = notes[0] ?? null;
 
   return (
-    <div data-silan-nt-below="" className="mt-4 space-y-4">
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+    <div data-silan-nt-below="" className="mt-4 space-y-3 sm:space-y-4">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:gap-2.5">
         <button
           type="button"
           onClick={() =>
@@ -1994,7 +1994,7 @@ function NewTopicStartersAndRecent({
               }),
             )
           }
-          className="flex cursor-pointer flex-col gap-1 rounded-xl border border-border/75 bg-background px-3.5 py-3 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="flex cursor-pointer flex-col gap-0.5 rounded-xl border border-border/75 bg-background px-3 py-2.5 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-1 sm:px-3.5 sm:py-3"
         >
           <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
             <ListChecksIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
@@ -2002,7 +2002,7 @@ function NewTopicStartersAndRecent({
               <T>Sort out an ongoing effort</T>
             </span>
           </span>
-          <span className="text-xs leading-relaxed text-muted-foreground">
+          <span className="line-clamp-1 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none">
             <T>Unpack blockers and next steps, and open a space if it fits</T>
           </span>
         </button>
@@ -2016,7 +2016,7 @@ function NewTopicStartersAndRecent({
               }),
             )
           }
-          className="flex cursor-pointer flex-col gap-1 rounded-xl border border-border/75 bg-background px-3.5 py-3 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="flex cursor-pointer flex-col gap-0.5 rounded-xl border border-border/75 bg-background px-3 py-2.5 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-1 sm:px-3.5 sm:py-3"
         >
           <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
             <BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
@@ -2024,7 +2024,7 @@ function NewTopicStartersAndRecent({
               <T>Remember my habits</T>
             </span>
           </span>
-          <span className="text-xs leading-relaxed text-muted-foreground">
+          <span className="line-clamp-1 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none">
             <T>Agree on reply detail, working style, and what to ask you first</T>
           </span>
         </button>
@@ -2038,7 +2038,7 @@ function NewTopicStartersAndRecent({
               }),
             )
           }
-          className="flex cursor-pointer flex-col gap-1 rounded-xl border border-border/75 bg-background px-3.5 py-3 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="flex cursor-pointer flex-col gap-0.5 rounded-xl border border-border/75 bg-background px-3 py-2.5 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-1 sm:px-3.5 sm:py-3"
         >
           <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
             <BotIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
@@ -2046,7 +2046,7 @@ function NewTopicStartersAndRecent({
               <T>Draft a helper Bot</T>
             </span>
           </span>
-          <span className="text-xs leading-relaxed text-muted-foreground">
+          <span className="line-clamp-1 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none">
             <T>Tell me what it should handle, and I’ll set up its role and bounds</T>
           </span>
         </button>

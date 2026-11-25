@@ -34,6 +34,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../com
 import { useSidebar } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn, randomUUID } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
@@ -263,6 +264,8 @@ export function SilanSidebarList() {
   const navigate = useNavigate();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
+  const isUltraNarrow = useMediaQuery("(max-width: 639px)");
+  const [mobileBotsExpanded, setMobileBotsExpanded] = useState(false);
   const {
     now,
     pathname,
@@ -942,9 +945,16 @@ export function SilanSidebarList() {
         type="button"
         aria-current={isSelected ? "page" : undefined}
         onClick={() => goToBot(bot.id)}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className={cn(
+          "flex min-w-0 flex-1 cursor-pointer items-center rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          isMobile ? "gap-2.5 py-1" : "gap-3 py-1.5",
+        )}
       >
-        <SilanCompanionAvatar avatar={bot.avatar} diameterPx={28} state={bot.ringState} />
+        <SilanCompanionAvatar
+          avatar={bot.avatar}
+          diameterPx={isMobile ? 22 : 28}
+          state={bot.ringState}
+        />
         <span className="flex min-w-0 flex-1 flex-col justify-center">
           <span
             className={cn(
@@ -984,8 +994,8 @@ export function SilanSidebarList() {
         data-selected={isSelected ? "" : undefined}
         data-now-linked={isNowLinked ? "" : undefined}
         className={cn(
-          "group/row relative flex items-center gap-1 rounded-lg px-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
-          twoLine ? "min-h-13.5" : "min-h-(--silan-row-h)",
+          "group/row relative flex items-center gap-1 px-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
+          twoLine && !isMobile ? "min-h-13.5" : "min-h-(--silan-row-h)",
         )}
       >
         {!twoLine && bot.summary ? (
@@ -1023,7 +1033,7 @@ export function SilanSidebarList() {
         data-silan-row=""
         data-silan-group-row={group.id}
         data-selected={isSelected ? "" : undefined}
-        className="group/row relative flex min-h-14 items-center gap-1 rounded-lg px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
+        className="group/row relative flex min-h-14 items-center gap-1 px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
       >
         <button
           type="button"
@@ -1201,8 +1211,22 @@ export function SilanSidebarList() {
   );
 
   const visibleSpaceRows = [...activeSpaces, ...settledSpaces];
-  const shownOtherTopics = showAllOtherTopics ? otherTopics : otherTopics.slice(0, 6);
+  const defaultTopicLimit = isMobile ? 2 : 6;
+  const shownOtherTopics = showAllOtherTopics
+    ? otherTopics
+    : otherTopics.slice(0, defaultTopicLimit);
   const hasHelpingOut = botSections.helpingOut !== null;
+  const allSidebarBots = [
+    ...(botSections.helpingOut?.items.flatMap((it) =>
+      it.kind === "temporaryBot" ? [it.bot] : [],
+    ) ?? []),
+    ...botSections.categories.flatMap((c) => c.bots),
+  ];
+  const waitingBotCount = allSidebarBots.filter(
+    (b) => b.ringState === "wait" || b.ringState === "err",
+  ).length;
+  const showCompactMobileBotsBar =
+    isUltraNarrow && !mobileBotsExpanded && !searchOpen && allSidebarBots.length > 0;
 
   return (
     <div data-silan-sidebar-list="" className={cn("flex flex-col", offline && "opacity-45")}>
@@ -1260,11 +1284,13 @@ export function SilanSidebarList() {
                 onClick={() => goToSpace(space.id)}
                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
               >
-                <span className="relative inline-block size-6 shrink-0">
+                <span
+                  className={cn("relative inline-block shrink-0", isMobile ? "size-5" : "size-6")}
+                >
                   <SilanSpaceSeal
                     space={space}
                     state={space.ringState}
-                    size="md"
+                    size={isMobile ? "sm" : "md"}
                     dimmed={space.status === "completed" || space.status === "abandoned"}
                   />
                   {space.leadBot ? (
@@ -1303,7 +1329,7 @@ export function SilanSidebarList() {
                 <div
                   data-silan-row=""
                   data-selected={isSelected ? "" : undefined}
-                  className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 rounded-lg ps-1.5 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
+                  className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 ps-1.5 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
                 >
                   {space.activeChildren.length > 0 ? (
                     <button
@@ -1420,7 +1446,12 @@ export function SilanSidebarList() {
 
       {/* 2. Other Topics Section */}
       <section aria-label={gt("Other topics")} data-silan-sidebar-other-topics="">
-        <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+        <div
+          className={cn(
+            "flex items-center px-2 pb-1 text-xs leading-4 text-muted-foreground",
+            isMobile ? "pt-2.5" : "pt-4",
+          )}
+        >
           <button
             type="button"
             aria-expanded={!otherTopicsCollapsed}
@@ -1428,8 +1459,8 @@ export function SilanSidebarList() {
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded py-0.5 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span>{gt("Other topics")}</span>
-            {otherTopicsCollapsed && otherTopics.length > 0 ? (
-              <span className="tabular-nums text-muted-foreground">{otherTopics.length}</span>
+            {(isMobile || otherTopicsCollapsed) && otherTopics.length > 0 ? (
+              <span className="tabular-nums text-muted-foreground">· {otherTopics.length}</span>
             ) : null}
           </button>
           <IconBtnTooltip label={gt("New topic")}>
@@ -1463,7 +1494,10 @@ export function SilanSidebarList() {
                     data-silan-row=""
                     data-silan-loose-topic={topic.id}
                     data-selected={isSelectedTopic ? "" : undefined}
-                    className="group/row relative flex min-h-8.5 items-center gap-1 rounded-lg px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
+                    className={cn(
+                      "group/row relative flex items-center gap-1 px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
+                      isMobile ? "min-h-7.5" : "min-h-8.5",
+                    )}
                   >
                     <button
                       type="button"
@@ -1537,7 +1571,7 @@ export function SilanSidebarList() {
                 );
               })}
 
-              {otherTopics.length > 6 ? (
+              {otherTopics.length > defaultTopicLimit ? (
                 <button
                   type="button"
                   onClick={() => setShowAllOtherTopics((prev) => !prev)}
@@ -1576,7 +1610,54 @@ export function SilanSidebarList() {
       ) : null}
 
       {/* 3. Bots & Groups Sections */}
-      {!botSections.hasAnyRosterItems && !botRosterLoading ? (
+      {showCompactMobileBotsBar ? (
+        <section aria-label={gt("Bots")}>
+          <div className="flex items-center px-2 pt-2.5 pb-1 text-xs leading-4 text-muted-foreground">
+            <button
+              type="button"
+              aria-expanded={false}
+              onClick={() => setMobileBotsExpanded(true)}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded py-0.5 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              <span>{gt("Bots")}</span>
+            </button>
+            {renderBotActionsControl()}
+          </div>
+          <button
+            type="button"
+            data-silan-bots-compact-bar=""
+            onClick={() => setMobileBotsExpanded(true)}
+            className="flex min-h-8.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-start text-xs outline-none hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            <span className="inline-flex items-center">
+              {allSidebarBots.slice(0, 3).map((bot, idx) => (
+                <span
+                  key={bot.id}
+                  data-silan-cutout=""
+                  className={cn("inline-flex rounded-full", idx > 0 && "-ms-1.5")}
+                >
+                  <SilanCompanionAvatar avatar={bot.avatar} diameterPx={19} state={bot.ringState} />
+                </span>
+              ))}
+            </span>
+            <span className="truncate text-muted-foreground">
+              {gt("{count, plural, one {# Bot} other {# Bots}}", {
+                count: allSidebarBots.length,
+              })}
+            </span>
+            {waitingBotCount > 0 ? (
+              <span className="shrink-0 font-medium text-silan-ochre-foreground">
+                {gt("· {count} waiting", { count: waitingBotCount })}
+              </span>
+            ) : null}
+            <ChevronRightIcon
+              aria-hidden="true"
+              className="ms-auto size-3.5 shrink-0 text-muted-foreground"
+              strokeWidth={1.6}
+            />
+          </button>
+        </section>
+      ) : !botSections.hasAnyRosterItems && !botRosterLoading ? (
         <section aria-label={gt("Bots")}>
           <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
             <span>{gt("Bots")}</span>

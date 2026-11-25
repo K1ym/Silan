@@ -12,7 +12,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
-import { BookIcon, InboxIcon, SquarePenIcon } from "lucide-react";
+import { BookIcon, InboxIcon, SquarePenIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -360,6 +360,7 @@ export function SilanSidebarHeader({
   const needsYouLabel = gt("Needs you", { $context: "silan sidebar header button" });
   const remembersLabel = gt("Remembers", { $context: "silan sidebar header button" });
   const newTopicLabel = gt("New topic");
+  const closeSidebarLabel = gt("Close sidebar");
   const panelReady = environmentId !== null && selection.status === "ready";
 
   // Mod+Shift+I toggles the "Needs you" (/inbox) page (copy.md §7).
@@ -379,12 +380,126 @@ export function SilanSidebarHeader({
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
+  const machineMenuNode =
+    machineSlot !== undefined ? (
+      machineSlot
+    ) : showEnvironmentSwitcher ? (
+      <SilanMachineMenu
+        environments={environments}
+        environmentId={environmentId}
+        selectedEnvironment={selectedEnvironment}
+        attentionByEnvironment={attentionByEnvironment}
+        otherMachineNeedsAttention={otherMachineNeedsAttention}
+        isMobile={isMobile}
+        onSwitchEnvironment={switchEnvironment}
+        onConnectOtherDevices={() => {
+          closeMobile();
+          void navigate({ to: "/settings/connections" });
+        }}
+        onManageDevicesAndAccount={() => {
+          closeMobile();
+          void navigate({ to: "/settings/connections" });
+        }}
+      />
+    ) : null;
+
+  if (isMobile) {
+    return (
+      <header
+        data-silan-header=""
+        data-drawer="true"
+        data-selected={onSilanRoute ? "" : undefined}
+        className={cn("relative shrink-0 px-4 pt-3.5 pb-2.5", isElectron && "drag-region")}
+      >
+        <svg
+          key={`flower-${fadeState.signature}`}
+          data-silan-header-flower=""
+          data-flower-state={headerState.kind}
+          data-silan-header-fade={fadeState.faded ? "" : undefined}
+          role="img"
+          aria-label={flowerStatusLabels[headerState.kind]}
+          viewBox="-1 -1 2 2"
+          className="pointer-events-none absolute overflow-visible"
+        >
+          {headerState.flower.layers.map(renderFlowerLayer)}
+        </svg>
+
+        <div className="relative z-10 flex min-w-0 items-center gap-1.5">
+          <span
+            data-silan-wordmark=""
+            className="text-2xl leading-7 font-normal tracking-tight text-foreground"
+          >
+            {"Silan"}
+          </span>
+          {machineMenuNode}
+          <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-0.5">
+            <HeaderIconTooltip label={needsYouLabel}>
+              <Button
+                size="icon-xs"
+                variant={pathname === "/inbox" ? "secondary" : "ghost-muted"}
+                aria-label={needsYouLabel}
+                aria-current={pathname === "/inbox" ? "page" : undefined}
+                disabled={!panelReady || !canViewInbox}
+                onClick={openInboxPage}
+              >
+                <InboxIcon strokeWidth={1.5} />
+              </Button>
+            </HeaderIconTooltip>
+            <HeaderIconTooltip label={remembersLabel}>
+              <Button
+                size="icon-xs"
+                variant={pathname === "/her" ? "secondary" : "ghost-muted"}
+                aria-label={remembersLabel}
+                aria-current={pathname === "/her" ? "page" : undefined}
+                disabled={!panelReady || !canViewMemory}
+                onClick={openRemembersPage}
+              >
+                <BookIcon strokeWidth={1.5} />
+              </Button>
+            </HeaderIconTooltip>
+            <HeaderIconTooltip label={newTopicLabel}>
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={newTopicLabel}
+                onClick={startNewTopic}
+              >
+                <SquarePenIcon strokeWidth={1.5} />
+              </Button>
+            </HeaderIconTooltip>
+            <HeaderIconTooltip label={closeSidebarLabel}>
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={closeSidebarLabel}
+                onClick={() => setOpenMobile(false)}
+              >
+                <XIcon strokeWidth={1.6} />
+              </Button>
+            </HeaderIconTooltip>
+          </div>
+        </div>
+
+        <p
+          key={`sentence-${fadeState.signature}`}
+          data-silan-header-sentence=""
+          data-silan-header-fade={fadeState.faded ? "" : undefined}
+          className="relative z-10 mt-1 truncate text-xs leading-4.5 text-muted-foreground"
+        >
+          <span>{dayLine}</span>
+          <span aria-hidden="true">{" · "}</span>
+          <span>{sentenceText}</span>
+        </p>
+      </header>
+    );
+  }
+
   return (
     <header
       data-silan-header=""
       data-selected={onSilanRoute ? "" : undefined}
       className={cn(
-        "relative shrink-0 px-5.5 pt-(--silan-hdr-pt) pb-3.5",
+        "relative shrink-0 px-(--silan-hdr-px) pt-(--silan-hdr-pt) pb-3",
         isElectron && "drag-region",
       )}
     >
@@ -408,27 +523,7 @@ export function SilanSidebarHeader({
         >
           {"Silan"}
         </span>
-        {machineSlot !== undefined ? (
-          machineSlot
-        ) : showEnvironmentSwitcher ? (
-          <SilanMachineMenu
-            environments={environments}
-            environmentId={environmentId}
-            selectedEnvironment={selectedEnvironment}
-            attentionByEnvironment={attentionByEnvironment}
-            otherMachineNeedsAttention={otherMachineNeedsAttention}
-            isMobile={isMobile}
-            onSwitchEnvironment={switchEnvironment}
-            onConnectOtherDevices={() => {
-              closeMobile();
-              void navigate({ to: "/settings/connections" });
-            }}
-            onManageDevicesAndAccount={() => {
-              closeMobile();
-              void navigate({ to: "/settings/connections" });
-            }}
-          />
-        ) : null}
+        {machineMenuNode}
       </div>
 
       <p className="relative z-10 mt-2 text-xs leading-4 text-muted-foreground">{dayLine}</p>

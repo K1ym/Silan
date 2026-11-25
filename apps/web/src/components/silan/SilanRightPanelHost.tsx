@@ -14,7 +14,7 @@ import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { ArrowUpRightIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronLeftIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { isElectron } from "../../env";
@@ -92,6 +92,7 @@ export function SilanRightPanelHost({
   const messages = useMessages();
   const navigate = useNavigate();
   const sidePeek = useMediaQuery(SILAN_RIGHT_PANEL_SIDE_PEEK_MEDIA_QUERY);
+  const isUltraNarrow = useMediaQuery("(max-width: 639px)");
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const availableEditors = serverConfig?.availableEditors ?? [];
@@ -428,7 +429,7 @@ export function SilanRightPanelHost({
     widthStorageKey,
     defaultWidth: SILAN_RIGHT_PANEL_DEFAULT_WIDTH,
     inlineSize,
-    layoutControls,
+    layoutControls: sidePeek && isUltraNarrow ? null : layoutControls,
     surfaces: panelState.surfaces,
     environmentId,
     activeSurfaceId: activeSurface?.id ?? null,
@@ -493,9 +494,29 @@ export function SilanRightPanelHost({
               <T>Workspace panel</T>
             </SheetTitle>
           </SheetHeader>
-          <RightPanelTabs {...sharedTabsProps} mode="sheet">
-            {surfaceContent}
-          </RightPanelTabs>
+          {isUltraNarrow ? (
+            <div data-silan-peek-mobile-bar="">
+              <button type="button" data-silan-peek-back="" onClick={handleClosePanel}>
+                <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.7} />
+                <span>{gt("Back to chat")}</span>
+              </button>
+              {canOpenFullPage ? (
+                <button type="button" data-silan-peek-open-full="" onClick={handleOpenFullPage}>
+                  <span>
+                    {activeSurface?.kind === "silan-note"
+                      ? gt("Open in Notes")
+                      : gt("Open full page")}
+                  </span>
+                  <ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <RightPanelTabs {...sharedTabsProps} mode="sheet">
+              {surfaceContent}
+            </RightPanelTabs>
+          </div>
         </SheetPopup>
       </Sheet>
     );
