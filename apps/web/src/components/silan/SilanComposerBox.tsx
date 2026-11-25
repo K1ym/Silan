@@ -12,6 +12,7 @@ import "./silanComposer.css";
 export const SILAN_COMPOSER_TEXTAREA_CLASS =
   "block w-full resize-none bg-transparent text-foreground placeholder:text-muted-foreground outline-none wrap-anywhere disabled:cursor-not-allowed disabled:opacity-60";
 
+/** @public */
 export function SilanProjectPickerChip({
   projects,
   selectedProject,

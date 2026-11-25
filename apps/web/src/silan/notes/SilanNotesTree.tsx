@@ -148,12 +148,13 @@ export function SilanNotesTree({
         return (
           <div key={section.id} className={cn("flex flex-col", sectionIdx > 0 && "mt-2")}>
             <div
+              data-silan-notes-sec-hd=""
               data-silan-notes-drop={isDropSpace ? "category" : undefined}
               onDragOver={(event) => onSectionDragOver(event, section)}
               onDragLeave={() => onSectionDragLeave(section)}
               onDrop={(event) => onSectionDrop(event, section)}
               className={cn(
-                "group/nsec sticky top-0 z-10 flex h-6.5 items-center bg-silan-mist pr-4.5 pl-7.5 text-xs text-muted-foreground",
+                "group/nsec sticky top-0 z-10 flex h-6.5 items-center bg-silan-mist pr-4.5 pl-7.5 text-xs",
                 isDropSpace && "mx-2.5 rounded-md pr-2 pl-5",
               )}
             >
@@ -161,11 +162,11 @@ export function SilanNotesTree({
                 type="button"
                 aria-expanded={!section.collapsed}
                 onClick={() => onToggleSectionCollapsed(section.id)}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-start outline-hidden focus-visible:text-foreground"
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-start text-current outline-hidden hover:text-foreground focus-visible:text-foreground"
               >
                 <span
                   aria-hidden="true"
-                  className="absolute left-1.5 grid size-3.5 place-items-center text-muted-foreground"
+                  className="absolute left-1.5 grid size-3.5 place-items-center text-current"
                 >
                   {section.collapsed ? (
                     <ChevronRightIcon className="size-3" />
@@ -188,7 +189,7 @@ export function SilanNotesTree({
               <span
                 data-silan-mono=""
                 className={cn(
-                  "ms-auto shrink-0 text-2xs font-normal text-muted-foreground tabular-nums",
+                  "ms-auto shrink-0 text-2xs font-normal text-current tabular-nums",
                   canWrite &&
                     "group-hover/nsec:hidden group-focus-within/nsec:hidden has-data-popup-open:hidden",
                 )}

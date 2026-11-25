@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import {
   SilanBotDecisionId,
   SilanBotGroupId,
@@ -7,15 +7,25 @@ import {
   type SilanBotThreadAssignment,
   type SilanGetBotRosterResult,
 } from "@t3tools/contracts/silan/bots";
-import { SilanRevision, SilanScopeId } from "@t3tools/contracts/silan/domain";
-import { RuntimeRequestId } from "@t3tools/contracts";
+import {
+  SilanConversationTitle,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceMountId,
+} from "@t3tools/contracts/silan/domain";
+import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   INITIAL_BOT_STREAM_OVERLAY,
   applyBotStreamOverlayToRoster,
   deriveBotAvatarRingState,
+  isTemporaryBotSpaceLocked,
   reduceBotStreamOverlay,
+  resolveBotJoinedSpaces,
+  resolveBotLaunchTarget,
   stripBotGuidancePrefix,
   summarizeGroupActiveWork,
   validateBotDetailSearch,
@@ -222,5 +232,154 @@ describe("botState.logic", () => {
       ),
     ).toBe("核查 118_SilanBots 迁移向下兼容");
     expect(stripBotGuidancePrefix("普通用户跟进补充说明")).toBe("普通用户跟进补充说明");
+  });
+
+  it("resolves Space memberships (mounted + 0-mount research spaces), launch targets, and temporary space lock", () => {
+    const spaceMountedId = SilanSpaceId.make("space-silan");
+    const spaceResearchId = SilanSpaceId.make("space-research");
+    const mountId = SilanSpaceMountId.make("mount-eremion");
+    const now = "2026-11-25T00:00:00.000Z";
+
+    const spaces: ReadonlyArray<SilanSpaceEntry> = [
+      {
+        id: spaceMountedId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        authorPrincipalId: SilanPrincipalId.make("owner"),
+        revision: SilanRevision.make(1),
+        title: SilanConversationTitle.make("Silan 1 公开发布"),
+        goal: SilanSpaceGoal.make("Ship Silan 1"),
+        progressSummary: null,
+        blocker: null,
+        nextStep: null,
+        origin: "userStated",
+        status: "active",
+        adopted: true,
+        originConversationId: null,
+        source: null,
+        createdAt: now,
+        updatedAt: now,
+        mounts: [
+          {
+            id: mountId,
+            environmentId: ENV_ID,
+            ownerScope: SCOPE_ID,
+            spaceId: spaceMountedId,
+            revision: SilanRevision.make(1),
+            kind: "project",
+            projectId: PROJECT_ID,
+            label: null,
+            isDefault: true,
+            sortOrder: 0,
+            repoTitle: "eremion",
+            workspaceRoot: "/workspace/eremion",
+            status: "ready",
+            missing: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      },
+      {
+        id: spaceResearchId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        authorPrincipalId: SilanPrincipalId.make("owner"),
+        revision: SilanRevision.make(1),
+        title: SilanConversationTitle.make("AI 硬件周报与竞品研究"),
+        goal: SilanSpaceGoal.make("Weekly hardware teardown"),
+        progressSummary: null,
+        blocker: null,
+        nextStep: null,
+        origin: "userStated",
+        status: "active",
+        adopted: true,
+        originConversationId: null,
+        source: null,
+        createdAt: now,
+        updatedAt: now,
+        mounts: [],
+      },
+    ];
+
+    const bot = makeBot(BOT_A, "工程师", {
+      spaceMemberships: [
+        {
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          spaceId: spaceResearchId,
+          botId: BOT_A,
+          revision: SilanRevision.make(1),
+          role: "member",
+          access: "workspaceWrite",
+          whoCanAssign: "silanOnly",
+          maxHelpers: 0,
+          allowedActions: [],
+          grantedBy: "user",
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          spaceId: spaceMountedId,
+          botId: BOT_A,
+          revision: SilanRevision.make(1),
+          role: "reviewer",
+          access: "readOnly",
+          whoCanAssign: "spaceLead",
+          maxHelpers: 0,
+          allowedActions: [],
+          grantedBy: "user",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const joined = resolveBotJoinedSpaces(bot, spaces);
+    expect(joined).toHaveLength(2);
+    expect(joined[0]).toMatchObject({
+      spaceId: spaceResearchId,
+      monogram: "A",
+      isPureResearch: true,
+      primaryMountTitle: null,
+      role: "member",
+      whoCanAssign: "silanOnly",
+    });
+    expect(joined[1]).toMatchObject({
+      spaceId: spaceMountedId,
+      monogram: "S",
+      isPureResearch: false,
+      primaryMountTitle: "eremion",
+      role: "reviewer",
+      access: "readOnly",
+      whoCanAssign: "spaceLead",
+    });
+
+    // Launch target skips 0-mount research space by default and picks the mounted joined space,
+    // while explicitly selecting the 0-mount space reports `pureResearchOnly`.
+    expect(resolveBotLaunchTarget({ bot, spaces })).toEqual({
+      kind: "spaceMount",
+      spaceId: spaceMountedId,
+      mountId,
+      projectId: PROJECT_ID,
+      spaceTitle: "Silan 1 公开发布",
+      mountTitle: "eremion",
+      alreadyMember: true,
+    });
+    expect(resolveBotLaunchTarget({ bot, spaces, preferredSpaceId: spaceResearchId })).toEqual({
+      kind: "pureResearchOnly",
+      spaceId: spaceResearchId,
+      spaceTitle: "AI 硬件周报与竞品研究",
+    });
+
+    const tempBound = makeBot(BOT_B, "临时帮手", {
+      tenancy: "temporary",
+      spaceId: spaceResearchId,
+      spaceMemberships: [joined[0]! as never],
+    });
+    expect(isTemporaryBotSpaceLocked(tempBound)).toBe(true);
+    expect(isTemporaryBotSpaceLocked(bot)).toBe(false);
   });
 });

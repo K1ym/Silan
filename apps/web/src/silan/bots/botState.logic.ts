@@ -1,16 +1,22 @@
-import { EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import type {
+  SilanBotAccessLevel,
   SilanBotActivityState,
   SilanBotDecision,
   SilanBotGroupId,
   SilanBotId,
   SilanBotLiveActivity,
+  SilanBotProjectRole,
   SilanBotRosterEntry,
   SilanBotThreadAssignment,
   SilanGetBotRosterResult,
 } from "@t3tools/contracts/silan/bots";
+import type { SilanSpaceId, SilanSpaceMountId } from "@t3tools/contracts/silan/domain";
 import type { SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
+import type { SilanSpaceEntry, SilanSpaceMount } from "@t3tools/contracts/silan/spaces";
 import * as Schema from "effect/Schema";
+
+import { getSilanSpaceMonogram } from "../spaces/silanSpacesQuery";
 
 const isEnvironmentId = Schema.is(EnvironmentId);
 
@@ -310,4 +316,223 @@ export function stripBotGuidancePrefix(text: string): string {
   }
   const extracted = trimmed.slice(markerIndex + TASK_MESSAGE_MARKER.length).trim();
   return extracted.length > 0 ? extracted : text;
+}
+
+export interface ResolvedBotJoinedSpace {
+  readonly spaceId: SilanSpaceId;
+  readonly title: string;
+  readonly monogram: string;
+  readonly role: SilanBotProjectRole;
+  readonly access: SilanBotAccessLevel;
+  readonly whoCanAssign: "silanOnly" | "spaceLead";
+  readonly maxHelpers: number;
+  readonly isPureResearch: boolean;
+  readonly mounts: ReadonlyArray<SilanSpaceMount>;
+  readonly primaryMountTitle: string | null;
+}
+
+function pickPrimaryMount(mounts: ReadonlyArray<SilanSpaceMount>): SilanSpaceMount | null {
+  if (mounts.length === 0) return null;
+  const ready = mounts.filter((mount) => mount.status === "ready" && !mount.missing);
+  return (
+    ready.find((mount) => mount.isDefault) ??
+    ready[0] ??
+    mounts.find((mount) => mount.isDefault) ??
+    mounts[0] ??
+    null
+  );
+}
+
+function formatMountShortLabel(mount: SilanSpaceMount): string {
+  if (mount.label && mount.label.trim().length > 0) return mount.label.trim();
+  if (mount.repoTitle && mount.repoTitle.trim().length > 0) return mount.repoTitle.trim();
+  if (mount.workspaceRoot) {
+    const base = mount.workspaceRoot.replace(/\/+$/u, "").split("/").at(-1);
+    if (base) return base;
+  }
+  return mount.projectId;
+}
+
+export function isTemporaryBotSpaceLocked(
+  bot: Pick<SilanBotRosterEntry, "tenancy" | "spaceId">,
+): boolean {
+  return bot.tenancy === "temporary" && bot.spaceId !== undefined && bot.spaceId !== null;
+}
+
+export function resolveBotJoinedSpaces(
+  bot: Pick<SilanBotRosterEntry, "tenancy" | "spaceId" | "spaceMemberships" | "memberships">,
+  spaces: ReadonlyArray<SilanSpaceEntry>,
+): ReadonlyArray<ResolvedBotJoinedSpace> {
+  const spacesById = new Map(spaces.map((space) => [space.id, space] as const));
+  const explicit = bot.spaceMemberships ?? [];
+  const result: Array<ResolvedBotJoinedSpace> = [];
+  const seenSpaceIds = new Set<SilanSpaceId>();
+
+  for (const membership of explicit) {
+    if (seenSpaceIds.has(membership.spaceId)) continue;
+    seenSpaceIds.add(membership.spaceId);
+    const space = spacesById.get(membership.spaceId);
+    const mounts = space?.mounts ?? [];
+    const primaryMount = pickPrimaryMount(mounts);
+    const title = space?.title ?? membership.spaceId;
+    result.push({
+      spaceId: membership.spaceId,
+      title,
+      monogram: getSilanSpaceMonogram(title),
+      role: membership.role,
+      access: membership.role === "reviewer" ? "readOnly" : membership.access,
+      whoCanAssign:
+        membership.whoCanAssign === "spaceLead" || membership.whoCanAssign === "projectLead"
+          ? "spaceLead"
+          : "silanOnly",
+      maxHelpers: membership.maxHelpers,
+      isPureResearch: mounts.length === 0,
+      mounts,
+      primaryMountTitle: primaryMount ? formatMountShortLabel(primaryMount) : null,
+    });
+  }
+
+  // Fallback for bots created before Space Slice B whose memberships only reference projectIds.
+  if (result.length === 0 && bot.memberships.length > 0) {
+    for (const projMembership of bot.memberships) {
+      const matchedSpace = spaces.find((space) =>
+        space.mounts.some((mount) => mount.projectId === projMembership.projectId),
+      );
+      if (!matchedSpace || seenSpaceIds.has(matchedSpace.id)) continue;
+      seenSpaceIds.add(matchedSpace.id);
+      const primaryMount = pickPrimaryMount(matchedSpace.mounts);
+      result.push({
+        spaceId: matchedSpace.id,
+        title: matchedSpace.title,
+        monogram: getSilanSpaceMonogram(matchedSpace.title),
+        role: projMembership.role,
+        access: projMembership.role === "reviewer" ? "readOnly" : projMembership.access,
+        whoCanAssign:
+          projMembership.whoCanAssign === "spaceLead" ||
+          projMembership.whoCanAssign === "projectLead"
+            ? "spaceLead"
+            : "silanOnly",
+        maxHelpers: projMembership.maxHelpers,
+        isPureResearch: matchedSpace.mounts.length === 0,
+        mounts: matchedSpace.mounts,
+        primaryMountTitle: primaryMount ? formatMountShortLabel(primaryMount) : null,
+      });
+    }
+  }
+
+  return result;
+}
+
+export type ResolvedBotLaunchTarget =
+  | {
+      readonly kind: "spaceMount";
+      readonly spaceId: SilanSpaceId;
+      readonly mountId: SilanSpaceMountId;
+      readonly projectId: ProjectId;
+      readonly spaceTitle: string;
+      readonly mountTitle: string;
+      readonly alreadyMember: boolean;
+    }
+  | {
+      readonly kind: "pureResearchOnly";
+      readonly spaceId: SilanSpaceId;
+      readonly spaceTitle: string;
+    }
+  | {
+      readonly kind: "legacyProject";
+      readonly projectId: ProjectId;
+    }
+  | {
+      readonly kind: "none";
+    };
+
+export function resolveBotLaunchTarget(input: {
+  readonly bot: Pick<
+    SilanBotRosterEntry,
+    "tenancy" | "spaceId" | "spaceMemberships" | "memberships"
+  >;
+  readonly spaces: ReadonlyArray<SilanSpaceEntry>;
+  readonly preferredSpaceId?: SilanSpaceId | null;
+  readonly fallbackProjectId?: ProjectId | null;
+}): ResolvedBotLaunchTarget {
+  const joined = resolveBotJoinedSpaces(input.bot, input.spaces);
+  const joinedIds = new Set(joined.map((item) => item.spaceId));
+
+  const trySpace = (
+    space: Pick<ResolvedBotJoinedSpace, "spaceId" | "title" | "mounts">,
+    alreadyMember: boolean,
+  ): Extract<ResolvedBotLaunchTarget, { kind: "spaceMount" }> | null => {
+    const readyMounts = space.mounts.filter((m) => m.status === "ready" && !m.missing);
+    const chosen = readyMounts.find((m) => m.isDefault) ?? readyMounts[0];
+    if (!chosen) return null;
+    return {
+      kind: "spaceMount",
+      spaceId: space.spaceId,
+      mountId: chosen.id,
+      projectId: chosen.projectId,
+      spaceTitle: space.title,
+      mountTitle: formatMountShortLabel(chosen),
+      alreadyMember,
+    };
+  };
+
+  if (input.preferredSpaceId) {
+    const preferredJoined = joined.find((s) => s.spaceId === input.preferredSpaceId);
+    if (preferredJoined) {
+      const mounted = trySpace(preferredJoined, true);
+      if (mounted) return mounted;
+      return {
+        kind: "pureResearchOnly",
+        spaceId: preferredJoined.spaceId,
+        spaceTitle: preferredJoined.title,
+      };
+    }
+    const preferredSpace = input.spaces.find((s) => s.id === input.preferredSpaceId);
+    if (preferredSpace && !isTemporaryBotSpaceLocked(input.bot)) {
+      const mounted = trySpace(
+        {
+          spaceId: preferredSpace.id,
+          title: preferredSpace.title,
+          mounts: preferredSpace.mounts,
+        },
+        joinedIds.has(preferredSpace.id),
+      );
+      if (mounted) return mounted;
+      return {
+        kind: "pureResearchOnly",
+        spaceId: preferredSpace.id,
+        spaceTitle: preferredSpace.title,
+      };
+    }
+  }
+
+  for (const item of joined) {
+    const mounted = trySpace(item, true);
+    if (mounted) return mounted;
+  }
+
+  if (joined.length > 0) {
+    return {
+      kind: "pureResearchOnly",
+      spaceId: joined[0]!.spaceId,
+      spaceTitle: joined[0]!.title,
+    };
+  }
+
+  if (!isTemporaryBotSpaceLocked(input.bot)) {
+    for (const space of input.spaces) {
+      const mounted = trySpace(
+        { spaceId: space.id, title: space.title, mounts: space.mounts },
+        false,
+      );
+      if (mounted) return mounted;
+    }
+  }
+
+  const firstLegacyProject = input.bot.memberships[0]?.projectId ?? input.fallbackProjectId ?? null;
+  if (firstLegacyProject) {
+    return { kind: "legacyProject", projectId: firstLegacyProject };
+  }
+
+  return { kind: "none" };
 }

@@ -13,6 +13,7 @@ import {
   type SilanBotThreadRole,
   type SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
+import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -87,10 +88,11 @@ import {
   type BotGroupSearch,
 } from "./botState.logic";
 import { SilanBotAvatar, SilanGroupAvatar, SilanMonogramAvatar } from "./SilanBotAvatar";
+import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
 
 const SILAN_LEAD_VALUE = "__silan_lead__";
 const TARGET_ALL_SENTINEL = "__all_group__";
-const NO_PROJECT_SENTINEL = "__no_project__";
+const NO_SPACE_SENTINEL = "__no_space__";
 
 const emptySilanStateAtom = Atom.make(null);
 
@@ -100,7 +102,7 @@ function isThreadShellRunning(status: string): boolean {
   );
 }
 
-export function formatGroupMemberRoleBadge(
+function formatGroupMemberRoleBadge(
   role: SilanBotThreadRole | "helper" | "reviewer",
   gt: (text: string) => string,
 ): { readonly label: string; readonly className: string } {
@@ -134,6 +136,7 @@ export function CreateGroupDialog({
   environmentId,
   bots,
   initialMemberBotId,
+  initialSpaceId,
   initialProjectId,
 }: {
   readonly open: boolean;
@@ -141,22 +144,27 @@ export function CreateGroupDialog({
   readonly environmentId: EnvironmentId;
   readonly bots: ReadonlyArray<SilanBotRosterEntry>;
   readonly initialMemberBotId?: string;
+  readonly initialSpaceId?: SilanSpaceId | null;
   readonly initialProjectId?: ProjectId | null;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const allProjects = useProjects();
-  const envProjects = allProjects.filter((project) => project.environmentId === environmentId);
+  const spacesQuery = useSilanSpaces(environmentId);
+  const spaces = spacesQuery.spaces;
 
   const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
   const createSilanConversation = useAtomCommand(silan.createConversation, {
     reportFailure: false,
   });
 
+  const matchedSpaceFromProject = initialProjectId
+    ? spaces.find((space) => space.mounts.some((m) => m.projectId === initialProjectId))?.id
+    : undefined;
+
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
-  const [projectSelection, setProjectSelection] = useState<string>(
-    initialProjectId ?? envProjects[0]?.id ?? NO_PROJECT_SENTINEL,
+  const [spaceSelection, setSpaceSelection] = useState<string>(
+    initialSpaceId ?? matchedSpaceFromProject ?? spaces[0]?.id ?? NO_SPACE_SENTINEL,
   );
   const [leadSelection, setLeadSelection] = useState<string>(SILAN_LEAD_VALUE);
   const [members, setMembers] = useState<ReadonlyArray<DraftGroupMemberRow>>(() => {
@@ -167,6 +175,17 @@ export function CreateGroupDialog({
   });
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const effectiveSpaceSelection =
+    spaceSelection !== NO_SPACE_SENTINEL && spaces.some((s) => s.id === spaceSelection)
+      ? spaceSelection
+      : initialSpaceId && spaces.some((s) => s.id === initialSpaceId)
+        ? initialSpaceId
+        : matchedSpaceFromProject
+          ? matchedSpaceFromProject
+          : spaceSelection === NO_SPACE_SENTINEL && spaces.length === 0
+            ? NO_SPACE_SENTINEL
+            : spaceSelection;
 
   const handleAddMember = () => {
     const used = new Set(members.map((item) => item.botId));
@@ -237,6 +256,16 @@ export function CreateGroupDialog({
       }
     }
 
+    const selectedSpace =
+      effectiveSpaceSelection === NO_SPACE_SENTINEL
+        ? null
+        : (spaces.find((s) => s.id === effectiveSpaceSelection) ?? null);
+    const defaultMount =
+      selectedSpace?.mounts.find((m) => m.status === "ready" && !m.missing && m.isDefault) ??
+      selectedSpace?.mounts.find((m) => m.status === "ready" && !m.missing) ??
+      selectedSpace?.mounts[0] ??
+      null;
+
     const groupId = SilanBotGroupId.make(randomUUID());
     const result = await mutateBotGroup({
       environmentId,
@@ -247,8 +276,8 @@ export function CreateGroupDialog({
           groupId,
           title: derivedTitle,
           goal: goal.trim(),
-          projectId:
-            projectSelection === NO_PROJECT_SENTINEL ? null : (projectSelection as ProjectId),
+          spaceId: selectedSpace ? selectedSpace.id : null,
+          projectId: defaultMount ? defaultMount.projectId : (initialProjectId ?? null),
           ...(conversationId ? { conversationId } : {}),
           lead,
           members: finalMembers,
@@ -275,14 +304,14 @@ export function CreateGroupDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup data-silan-dialog-popup="" className="max-w-[520px]">
+      <DialogPopup data-silan-dialog-popup="" className="max-w-130">
         <DialogHeader>
           <DialogTitle>
             <span data-silan-display="">{gt("Start a Group")}</span>
           </DialogTitle>
           <DialogDescription>
             {gt(
-              "One lead stays accountable while selected Bots help or review inside the same project context.",
+              "One lead stays accountable while selected Bots help or review inside the same space.",
             )}
           </DialogDescription>
         </DialogHeader>
@@ -314,26 +343,35 @@ export function CreateGroupDialog({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("Bound project")}</span>
+                <span>{gt("Bound space")}</span>
                 <Select
-                  value={projectSelection}
+                  value={effectiveSpaceSelection}
                   onValueChange={(next) => {
-                    if (next) setProjectSelection(next);
+                    if (next) setSpaceSelection(next);
                   }}
                 >
-                  <SelectTrigger aria-label={gt("Bound project")}>
+                  <SelectTrigger aria-label={gt("Bound space")}>
                     <SelectValue>
-                      {projectSelection === NO_PROJECT_SENTINEL
-                        ? gt("No bound project")
-                        : (envProjects.find((p) => p.id === projectSelection)?.title ??
-                          projectSelection)}
+                      {effectiveSpaceSelection === NO_SPACE_SENTINEL
+                        ? gt("No bound space")
+                        : (spaces.find((s) => s.id === effectiveSpaceSelection)?.title ??
+                          gt("No bound space"))}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    <SelectItem value={NO_PROJECT_SENTINEL}>{gt("No bound project")}</SelectItem>
-                    {envProjects.map((project) => (
-                      <SelectItem key={project.id} value={project.id}>
-                        {project.title}
+                    <SelectItem value={NO_SPACE_SENTINEL}>{gt("No bound space")}</SelectItem>
+                    {spaces.map((space) => (
+                      <SelectItem key={space.id} value={space.id}>
+                        <span className="inline-flex items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            data-silan-project-tile=""
+                            className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
+                          >
+                            {getSilanSpaceMonogram(space.title)}
+                          </span>
+                          <span className="truncate">{space.title}</span>
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectPopup>
@@ -623,7 +661,7 @@ export function DissolveGroupDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup className="max-w-[440px]" data-testid="dissolve-group-dialog">
+      <DialogPopup className="max-w-110" data-testid="dissolve-group-dialog">
         <DialogHeader>
           <DialogTitle>
             <span data-silan-display="">{gt('Dissolve "{title}"?', { title: group.title })}</span>

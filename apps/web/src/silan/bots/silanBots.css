@@ -29,6 +29,7 @@
 [data-silan-mono] {
   font-family: var(--font-silan-mono);
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 [data-silan-bot-avatar] {
@@ -105,4 +106,200 @@
 
 [data-silan-compact-select] [data-slot="select-trigger"] {
   min-width: 0;
+}
+
+/* Bot profile nested paper layout, joined spaces strip & permissions (ui-bot-nested.html). */
+[data-silan-bot-lane] {
+  width: 100%;
+  max-width: 820px;
+  margin-inline: auto;
+  padding-inline: 36px;
+}
+
+@media (max-width: 1535px) {
+  [data-silan-bot-lane] {
+    max-width: 740px;
+    padding-inline: 32px;
+  }
+}
+
+@media (max-width: 640px) {
+  [data-silan-bot-lane] {
+    padding-inline: 16px;
+  }
+}
+
+[data-silan-bot-name] {
+  font-family: var(--font-silan-display);
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+@media (max-width: 1535px) {
+  [data-silan-bot-name] {
+    font-size: 24px;
+  }
+}
+
+[data-silan-bot-src-pill] {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  padding-inline: 8px;
+  border-radius: 6px;
+  background: var(--color-silan-mist);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+
+[data-silan-bot-joined-strip] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--color-silan-mist);
+}
+
+[data-silan-bot-space-chip] {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px 0 6px;
+  border-radius: 7px;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: 12px;
+  color: var(--foreground);
+  transition: background-color 120ms ease-out;
+}
+
+button[data-silan-bot-space-chip]:hover {
+  background: var(--color-silan-row);
+}
+
+[data-silan-bot-space-chip] [data-role] {
+  font-size: 11px;
+  color: var(--silan-neutral-500);
+}
+
+[data-silan-bot-space-chip="ro"] [data-role] {
+  color: var(--color-silan-ochre-foreground);
+}
+
+[data-silan-bot-tab] {
+  position: relative;
+  padding: 10px 2px 11px;
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease-out;
+}
+
+[data-silan-bot-tab]:hover {
+  color: var(--foreground);
+}
+
+[data-silan-bot-tab][data-active="true"] {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+[data-silan-bot-tab][data-active="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--primary);
+}
+
+[data-silan-bot-guard-note] {
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: var(--color-silan-mist);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+[data-silan-bot-perm-card] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: var(--color-silan-mist);
+}
+
+[data-silan-bot-mount-pill] {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+[data-silan-bot-ro-select] [data-slot="select-trigger"] {
+  background: var(--color-silan-ochre-surface);
+  color: var(--color-silan-ochre-foreground);
+  border-color: color-mix(in srgb, var(--color-silan-ochre) 42%, transparent);
+}
+
+[data-silan-bot-hold-group] {
+  border-radius: 12px;
+  background: var(--color-silan-mist);
+  padding: 2px 15px;
+}
+
+[data-silan-bot-work-row] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--color-silan-mist);
+}
+
+[data-silan-bot-work-row="done"] {
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+[data-silan-bot-role-tag] {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+[data-silan-bot-role-tag="lead"] {
+  background: var(--color-silan-accent-surface);
+  color: var(--primary);
+  box-shadow: none;
+}
+
+[data-silan-bot-role-tag="ro"] {
+  background: var(--color-silan-ochre-surface);
+  color: var(--color-silan-ochre-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-silan-ochre) 34%, transparent);
 }

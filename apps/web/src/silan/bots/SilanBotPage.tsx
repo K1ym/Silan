@@ -5,23 +5,28 @@ import type {
   SilanBotAssignAuthority,
   SilanBotDecision,
   SilanBotHold,
+  SilanBotMembershipPatch,
   SilanBotProjectRole,
   SilanBotRosterEntry,
   SilanBotRunner,
+  SilanBotSpaceMembershipPatch,
   SilanBotThreadAssignment,
 } from "@t3tools/contracts/silan/bots";
+import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import {
   SilanNoteBlockId,
   type SilanNoteBlock,
   type SilanNoteBlockData,
 } from "@t3tools/contracts/silan/notes";
 import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
+import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { BLOCK_ORDER_STEP, createBlock } from "@t3tools/notes/core/block-tree";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
+  CheckIcon,
   EllipsisIcon,
   GitBranchIcon,
   NotebookPenIcon,
@@ -36,7 +41,7 @@ import {
 import { useRef, useState } from "react";
 
 import ChatMarkdown from "../../components/ChatMarkdown";
-import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
+import { SilanComposerBox } from "../../components/silan/SilanComposerBox";
 import { Button } from "../../components/ui/button";
 import {
   Dialog,
@@ -60,6 +65,7 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { SidebarInset } from "../../components/ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { cn, newMessageId, randomUUID } from "../../lib/utils";
@@ -73,11 +79,14 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
+import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
   CreateBotDialog,
   KeepTemporaryBotDialog,
   formatBotActivityShort,
   formatBotRoleLabel,
+  formatBotShortRoleBadge,
   formatBotSourceBadge,
 } from "./BotFlows";
 import {
@@ -88,13 +97,16 @@ import {
 } from "./botOperations";
 import {
   deriveBotAvatarRingState,
+  isTemporaryBotSpaceLocked,
+  resolveBotJoinedSpaces,
+  resolveBotLaunchTarget,
   stripBotGuidancePrefix,
   type BotDetailSearch,
   type BotDetailTab,
+  type ResolvedBotJoinedSpace,
 } from "./botState.logic";
-import { SilanComposerBox, SilanProjectPickerChip } from "../../components/silan/SilanComposerBox";
-import { BotRunnerSelect, SilanBotAvatar, SilanCornerCalmFlower } from "./SilanBotAvatar";
-import { CreateGroupDialog, formatGroupMemberRoleBadge } from "./SilanGroupPage";
+import { BotRunnerSelect, SilanBotAvatar } from "./SilanBotAvatar";
+import { CreateGroupDialog } from "./SilanGroupPage";
 
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
 const NEW_THREAD_SENTINEL = "__new_bot_thread__";
@@ -136,6 +148,65 @@ function formatHoldHeadline(
     case "boundaryViolation":
       return gt("Stopped at a permission boundary: waiting for your review");
   }
+}
+
+function formatSpaceBoundarySubtitle(
+  space: ResolvedBotJoinedSpace,
+  gt: (text: string, vars?: Record<string, unknown>) => string,
+): string {
+  if (space.access === "readOnly" || space.role === "reviewer") {
+    return gt(
+      "Read-only isolation: the kernel blocks file edits and mutating commands; outputs review findings only",
+    );
+  }
+  if (space.isPureResearch) {
+    return gt(
+      "Reads and writes notes and joins topic discussions in this space, with no code repository bound",
+    );
+  }
+  if (space.role === "lead") {
+    return gt(
+      "Coordinates work in this space inside an isolated worktree · up to {count} helpers",
+      { count: space.maxHelpers },
+    );
+  }
+  return gt(
+    "Reads, writes, and runs tests in an isolated worktree · up to {count} helpers · merging to main stays with Silan",
+    { count: space.maxHelpers },
+  );
+}
+
+function resolveAssignmentSpaceAndMount(
+  assignment: SilanBotThreadAssignment,
+  spaces: ReadonlyArray<SilanSpaceEntry>,
+  projectNamesById: ReadonlyMap<ProjectId, string>,
+): {
+  readonly spaceTitle: string | null;
+  readonly mountLabel: string | null;
+} {
+  const bySpace = assignment.spaceId ? spaces.find((s) => s.id === assignment.spaceId) : undefined;
+  const matchedSpace =
+    bySpace ?? spaces.find((s) => s.mounts.some((m) => m.projectId === assignment.projectId));
+  const matchedMount =
+    matchedSpace?.mounts.find(
+      (m) =>
+        (assignment.mountId !== undefined && m.id === assignment.mountId) ||
+        m.projectId === assignment.projectId,
+    ) ?? null;
+
+  const mountLabel =
+    matchedMount?.label?.trim() ||
+    matchedMount?.repoTitle?.trim() ||
+    (matchedMount?.workspaceRoot
+      ? matchedMount.workspaceRoot.replace(/\/+$/u, "").split("/").at(-1)
+      : undefined) ||
+    projectNamesById.get(assignment.projectId) ||
+    null;
+
+  return {
+    spaceTitle: matchedSpace?.title ?? null,
+    mountLabel,
+  };
 }
 
 function BotDecisionStepUpCard({
@@ -219,12 +290,16 @@ function BotDirectThreadMessages({
   environmentId,
   threadId,
   bot,
+  spaceTitle,
+  mountLabel,
   branch,
   cwd,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly bot: SilanBotRosterEntry;
+  readonly spaceTitle: string | null;
+  readonly mountLabel: string | null;
   readonly branch: string | null;
   readonly cwd: string | undefined;
 }) {
@@ -234,41 +309,20 @@ function BotDirectThreadMessages({
   const threadParams = buildThreadRouteParams(threadRef);
 
   return (
-    <div className="flex flex-col gap-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-secondary/25 px-3 py-2 text-xs text-muted-foreground">
-        <div className="flex items-center gap-2">
-          {branch ? (
-            <span data-silan-mono="" className="inline-flex items-center gap-1 text-foreground/85">
-              <GitBranchIcon className="size-3.5" />
-              {branch}
-            </span>
-          ) : (
-            <span>{gt("Direct task thread")}</span>
-          )}
-        </div>
-        <Link
-          to="/$environmentId/$threadId"
-          params={threadParams}
-          className="inline-flex items-center gap-1 text-primary hover:underline"
-        >
-          {gt("Open full thread view")}
-          <ArrowUpRightIcon className="size-3" />
-        </Link>
-      </div>
-
+    <div className="flex flex-col gap-4">
       {turnItems.length === 0 ? (
         <p className="py-6 text-center text-xs text-muted-foreground">
           {gt("Waiting for first turn output…")}
         </p>
       ) : (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-5">
           {turnItems.map((projected) => {
             const item = projected.item;
             if (item.type === "user_message") {
               return (
                 <div
                   key={item.id}
-                  className="ml-auto max-w-[82%] rounded-2xl bg-accent/12 px-4 py-2.5 text-sm text-foreground"
+                  className="ml-auto max-w-135 rounded-2xl rounded-br-xs bg-silan-mist px-4 py-2.5 text-sm leading-relaxed text-foreground"
                 >
                   <p className="whitespace-pre-wrap">{stripBotGuidancePrefix(item.text)}</p>
                 </div>
@@ -276,18 +330,15 @@ function BotDirectThreadMessages({
             }
             if (item.type === "assistant_message") {
               return (
-                <div key={item.id} className="flex items-start gap-3">
+                <div key={item.id} className="flex max-w-170 items-start gap-3">
                   <SilanBotAvatar
                     seed={bot.avatar.seed}
                     state={deriveBotAvatarRingState(bot)}
-                    size={28}
+                    size={30}
                     alt={bot.name}
                   />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <span data-silan-display="" className="text-xs font-medium text-foreground">
-                      {bot.name}
-                    </span>
-                    <div className="text-sm text-foreground">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="text-sm leading-relaxed text-foreground">
                       <ChatMarkdown text={item.text} cwd={cwd} />
                     </div>
                   </div>
@@ -296,12 +347,37 @@ function BotDirectThreadMessages({
             }
             if (item.type === "checkpoint" && item.files.length > 0) {
               return (
-                <div
-                  key={item.id}
-                  data-silan-mono=""
-                  className="rounded-lg border border-border/70 bg-secondary/30 px-3 py-2 text-xs text-muted-foreground"
-                >
-                  {gt("Checkpoint · {count} file(s) changed", { count: item.files.length })}
+                <div key={item.id} className="flex flex-wrap items-center gap-2 ps-10">
+                  {item.files.slice(0, 4).map((file) => {
+                    const shortPath = file.path.split("/").at(-1) ?? file.path;
+                    return (
+                      <span
+                        key={file.path}
+                        data-silan-fchip=""
+                        className="inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground"
+                      >
+                        <CheckIcon className="size-3 text-silan-ok" />
+                        <span data-silan-mono="" className="text-foreground">
+                          {shortPath}
+                        </span>
+                        {file.additions > 0 ? (
+                          <span data-silan-mono="" className="text-silan-ok">
+                            +{file.additions}
+                          </span>
+                        ) : null}
+                        {file.deletions > 0 ? (
+                          <span data-silan-mono="" className="text-destructive">
+                            −{file.deletions}
+                          </span>
+                        ) : null}
+                      </span>
+                    );
+                  })}
+                  {item.files.length > 4 ? (
+                    <span data-silan-mono="" className="text-xs text-muted-foreground">
+                      +{item.files.length - 4}
+                    </span>
+                  ) : null}
                 </div>
               );
             }
@@ -309,6 +385,33 @@ function BotDirectThreadMessages({
           })}
         </div>
       )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 ps-10 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {spaceTitle ? <span>{spaceTitle}</span> : null}
+          {mountLabel ? (
+            <span data-silan-mono="">
+              {spaceTitle ? "· " : ""}
+              {gt("Mount {repo}", { repo: mountLabel })}
+            </span>
+          ) : null}
+          {branch ? (
+            <span data-silan-mono="" className="inline-flex items-center gap-1">
+              <span>·</span>
+              <GitBranchIcon className="size-3" />
+              {branch}
+            </span>
+          ) : null}
+        </div>
+        <Link
+          to="/$environmentId/$threadId"
+          params={threadParams}
+          className="inline-flex items-center gap-1 text-primary hover:underline"
+        >
+          {gt("Open thread")}
+          <ArrowUpRightIcon className="size-3" />
+        </Link>
+      </div>
     </div>
   );
 }
@@ -449,28 +552,20 @@ function BotSkillsAndNotesTab({
   };
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-card p-4">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
-            <NotebookPenIcon className="size-4 text-primary" />
-            <h3 data-silan-display="" className="text-sm font-medium text-foreground">
-              {noteQuery.data?.page.title ||
-                gt("{name} · Skills & field notes", { name: bot.name })}
-            </h3>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {gt(
-              "A live Silan Note read before every task. Your entries stay plain; Bot self-notes carry a gray rule and Silan's additions carry an ochre rule.",
-            )}
-          </p>
-        </div>
-
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>
+          {gt("A real Silan Note embedded here · you, Silan, and this Bot can all append lessons")}
+        </span>
         {bot.skillNoteId ? (
-          <Button size="xs" variant="outline" onClick={handleOpenInNotes}>
+          <button
+            type="button"
+            onClick={handleOpenInNotes}
+            className="inline-flex cursor-pointer items-center gap-1 font-medium text-primary hover:underline"
+          >
             {gt("Open in Notes")}
             <ArrowUpRightIcon className="size-3.5" />
-          </Button>
+          </button>
         ) : (
           <Button
             size="xs"
@@ -485,7 +580,7 @@ function BotSkillsAndNotesTab({
       </div>
 
       {bot.instructions.trim().length > 0 ? (
-        <div className="rounded-xl border border-border/70 bg-secondary/20 p-4">
+        <div className="rounded-xl bg-silan-mist p-4">
           <div className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
             {gt("Standing instructions")}
           </div>
@@ -502,7 +597,7 @@ function BotSkillsAndNotesTab({
           )}
         </div>
       ) : (
-        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-background p-5">
           {blocks.map((block) => {
             const text = extractBlockPlainText(block.data);
             if (!text && block.data.kind !== "divider") return null;
@@ -526,20 +621,22 @@ function BotSkillsAndNotesTab({
                 data-silan-note-origin={
                   isBotAuthored ? "bot" : isSilanAuthored ? "silan" : undefined
                 }
-                className="py-0.5 text-sm text-foreground"
+                className="py-0.5 text-sm leading-relaxed text-foreground"
               >
                 <p
                   data-silan-display={isHeading ? "" : undefined}
-                  className={cn(isHeading ? "font-medium" : "")}
+                  className={cn(isHeading ? "text-base font-medium" : "")}
                 >
-                  {block.data.kind === "bullet" ? `• ${text}` : text}
+                  {block.data.kind === "bullet" ? `· ${text}` : text}
                 </p>
                 {isBotAuthored ? (
                   <p className="mt-0.5 text-2xs text-muted-foreground">
-                    {gt("{bot} added from its own run", { bot: authorBotName })}
+                    {gt("{bot} added from its own run · gray rule", { bot: authorBotName })}
                   </p>
                 ) : isSilanAuthored ? (
-                  <p className="mt-0.5 text-2xs text-warning-foreground">{gt("Added by Silan")}</p>
+                  <p className="mt-0.5 text-2xs text-warning-foreground">
+                    {gt("Added by Silan · ochre rule")}
+                  </p>
                 ) : null}
               </div>
             );
@@ -579,32 +676,33 @@ function BotSkillsAndNotesTab({
   );
 }
 
-function BotAccessAndHoldsTab({
+function BotSpacesAndPermissionsTab({
   environmentId,
   bot,
+  spaces,
+  joinedSpaces,
   providerEntries,
   onUpdateRunner,
   onResumeBot,
   onPauseBot,
+  onOpenKeepDialog,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot: SilanBotRosterEntry;
+  readonly spaces: ReadonlyArray<SilanSpaceEntry>;
+  readonly joinedSpaces: ReadonlyArray<ResolvedBotJoinedSpace>;
   readonly providerEntries: ReturnType<typeof deriveProviderInstanceEntries>;
   readonly onUpdateRunner: (runner: SilanBotRunner) => Promise<void>;
   readonly onResumeBot: () => Promise<void>;
   readonly onPauseBot: () => Promise<void>;
+  readonly onOpenKeepDialog: () => void;
 }) {
   const gt = useGT();
-  const allProjects = useProjects();
-  const envProjects = allProjects.filter((p) => p.environmentId === environmentId);
-
-  const setProjectGovernance = useAtomCommand(silanBots.setProjectGovernance, {
+  const setSpaceGovernance = useAtomCommand(silanBots.setSpaceGovernance, {
     reportFailure: false,
   });
   const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
 
-  const [joinProjectId, setJoinProjectId] = useState<string>("");
-  const [joinRole, setJoinRole] = useState<SilanBotProjectRole>("member");
   const [dailyLimitDraft, setDailyLimitDraft] = useState<string>(
     bot.budgetPolicy.dailyCostUsdLimit !== undefined
       ? String(bot.budgetPolicy.dailyCostUsdLimit)
@@ -612,21 +710,21 @@ function BotAccessAndHoldsTab({
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const unjoinedProjects = envProjects.filter(
-    (project) => !bot.memberships.some((m) => m.projectId === project.id),
-  );
+  const spaceLocked = isTemporaryBotSpaceLocked(bot);
+  const joinedIds = new Set(joinedSpaces.map((s) => s.spaceId));
+  const unjoinedSpaces = spaces.filter((space) => !joinedIds.has(space.id));
 
-  const handleUpsertMembership = async (
-    projectId: ProjectId,
+  const handleUpsertSpaceMembership = async (
+    spaceId: SilanSpaceId,
     role: SilanBotProjectRole,
     whoCanAssign?: SilanBotAssignAuthority,
   ) => {
     setErrorMessage(null);
-    const res = await setProjectGovernance({
+    const res = await setSpaceGovernance({
       environmentId,
       input: {
         commandId: SilanCommandId.make(randomUUID()),
-        projectId,
+        spaceId,
         memberships: [
           {
             operation: "upsert",
@@ -642,13 +740,13 @@ function BotAccessAndHoldsTab({
     if (err !== null) setErrorMessage(err);
   };
 
-  const handleRemoveMembership = async (projectId: ProjectId) => {
+  const handleRemoveSpaceMembership = async (spaceId: SilanSpaceId) => {
     setErrorMessage(null);
-    const res = await setProjectGovernance({
+    const res = await setSpaceGovernance({
       environmentId,
       input: {
         commandId: SilanCommandId.make(randomUUID()),
-        projectId,
+        spaceId,
         memberships: [
           {
             operation: "remove",
@@ -688,287 +786,314 @@ function BotAccessAndHoldsTab({
   };
 
   return (
-    <div className="flex flex-col gap-6">
-      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
-        <div>
-          <h3 data-silan-display="" className="text-sm font-medium text-foreground">
-            {gt("Project memberships & delegation bounds")}
-          </h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+    <div className="flex flex-col gap-6" data-testid="bot-spaces-permissions-tab">
+      <section className="flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-3">
+          <h3 className="text-sm font-medium text-foreground">
             {gt(
-              "A Bot can only touch projects listed here. Reviewers are strictly read-only, and helpers never exceed the parent task's permission ceiling.",
+              "Joined spaces (permission boundaries enforced by the kernel, never by prompt goodwill)",
             )}
-          </p>
+          </h3>
+          {spaceLocked ? (
+            <button
+              type="button"
+              onClick={onOpenKeepDialog}
+              className="cursor-pointer text-xs font-medium text-primary hover:underline"
+            >
+              {gt("Keep as permanent to join more spaces…")}
+            </button>
+          ) : unjoinedSpaces.length > 0 ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    className="cursor-pointer text-xs font-medium text-primary hover:underline"
+                  />
+                }
+              >
+                {gt("+ Join space…")}
+              </MenuTrigger>
+              <MenuPopup align="end">
+                {unjoinedSpaces.map((space) => (
+                  <MenuItem
+                    key={space.id}
+                    onClick={() => void handleUpsertSpaceMembership(space.id, "member")}
+                  >
+                    <span
+                      aria-hidden="true"
+                      data-silan-project-tile=""
+                      className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
+                    >
+                      {getSilanSpaceMonogram(space.title)}
+                    </span>
+                    <span className="truncate">{space.title}</span>
+                    {space.mounts.length === 0 ? (
+                      <span className="ms-auto text-2xs text-muted-foreground">
+                        {gt("0 mounts · Research")}
+                      </span>
+                    ) : null}
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          ) : null}
         </div>
 
-        {bot.memberships.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
-            {gt("Not assigned to any project yet.")}
+        {spaceLocked ? (
+          <p className="rounded-lg bg-silan-mist px-3 py-2 text-xs text-muted-foreground">
+            {gt(
+              "This temporary Bot is locked to its bound space. Keep it as permanent to grant access to other spaces.",
+            )}
+          </p>
+        ) : null}
+
+        {joinedSpaces.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-border px-4 py-4 text-xs text-muted-foreground">
+            {spaces.length === 0
+              ? gt("No spaces created yet. Create a space with Silan first.")
+              : gt("Not assigned to any space yet. Click “+ Join space…” above to grant access.")}
           </p>
         ) : (
-          <div className="flex flex-col gap-2.5">
-            {bot.memberships.map((membership) => {
-              const project = envProjects.find((p) => p.id === membership.projectId);
+          <div className="flex flex-col gap-2">
+            {joinedSpaces.map((space) => {
+              const isLockedBoundSpace = spaceLocked && bot.spaceId === space.spaceId;
               return (
                 <div
-                  key={membership.projectId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-background p-3"
+                  key={space.spaceId}
+                  data-silan-bot-perm-card=""
+                  data-testid={`bot-space-perm-card-${space.spaceId}`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-foreground">
-                        {project?.title ?? membership.projectId}
-                      </span>
-                      <span
-                        data-silan-mono=""
-                        className="rounded bg-secondary px-1.5 py-0.5 text-2xs text-muted-foreground"
-                      >
-                        {membership.access === "readOnly" ? gt("read-only") : gt("worktree-write")}
-                      </span>
+                  <span
+                    aria-hidden="true"
+                    data-silan-project-tile=""
+                    className="inline-grid size-8 shrink-0 place-items-center rounded-lg text-xs font-medium text-foreground"
+                  >
+                    {space.monogram}
+                  </span>
+
+                  <div className="min-w-48 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-foreground">{space.title}</span>
+                      {space.isPureResearch ? (
+                        <span data-silan-bot-mount-pill="">
+                          {gt("0 mounts · Pure research space")}
+                        </span>
+                      ) : (
+                        <span data-silan-bot-mount-pill="" data-silan-mono="">
+                          {space.mounts.length > 1
+                            ? gt("Mount {repo} +{extra}", {
+                                repo: space.primaryMountTitle ?? "",
+                                extra: space.mounts.length - 1,
+                              })
+                            : gt("Mount {repo}", { repo: space.primaryMountTitle ?? "" })}
+                        </span>
+                      )}
                     </div>
+                    <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
+                      {formatSpaceBoundarySubtitle(space, gt)}
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <Select
-                      value={membership.role}
-                      onValueChange={(nextRole) => {
-                        if (
-                          nextRole === "lead" ||
-                          nextRole === "member" ||
-                          nextRole === "reviewer"
-                        ) {
-                          void handleUpsertMembership(
-                            membership.projectId,
-                            nextRole,
-                            membership.whoCanAssign,
-                          );
-                        }
-                      }}
+                    <div
+                      className="w-46"
+                      data-silan-bot-ro-select={space.role === "reviewer" ? "" : undefined}
                     >
-                      <SelectTrigger size="sm" className="w-44">
-                        <SelectValue>{formatBotRoleLabel(membership.role, gt)}</SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup>
-                        <SelectItem value="lead">{gt("Lead")}</SelectItem>
-                        <SelectItem value="member">{gt("Member (isolated worktree)")}</SelectItem>
-                        <SelectItem value="reviewer">{gt("Reviewer (read-only)")}</SelectItem>
-                      </SelectPopup>
-                    </Select>
+                      <Select
+                        value={space.role}
+                        onValueChange={(nextRole) => {
+                          if (
+                            nextRole === "lead" ||
+                            nextRole === "member" ||
+                            nextRole === "reviewer"
+                          ) {
+                            void handleUpsertSpaceMembership(
+                              space.spaceId,
+                              nextRole,
+                              space.whoCanAssign,
+                            );
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          aria-label={gt("Role in {space}", { space: space.title })}
+                        >
+                          <SelectValue>
+                            {formatBotRoleLabel(space.role, gt, space.isPureResearch)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="lead">{gt("Lead")}</SelectItem>
+                          <SelectItem value="member">
+                            {space.isPureResearch
+                              ? gt("Member (notes & topics)")
+                              : gt("Member (isolated worktree)")}
+                          </SelectItem>
+                          <SelectItem value="reviewer">
+                            {gt("Reviewer (strictly read-only)")}
+                          </SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </div>
 
-                    <Select
-                      value={membership.whoCanAssign}
-                      onValueChange={(nextAuth) => {
-                        if (nextAuth === "silanOnly" || nextAuth === "projectLead") {
-                          void handleUpsertMembership(
-                            membership.projectId,
-                            membership.role,
-                            nextAuth,
-                          );
-                        }
-                      }}
-                    >
-                      <SelectTrigger size="sm" className="w-44">
-                        <SelectValue>
-                          {membership.whoCanAssign === "projectLead"
-                            ? gt("Project lead may assign")
-                            : gt("You & Silan only")}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup>
-                        <SelectItem value="silanOnly">{gt("You & Silan only")}</SelectItem>
-                        <SelectItem value="projectLead">{gt("Project lead may assign")}</SelectItem>
-                      </SelectPopup>
-                    </Select>
+                    <div className="w-42">
+                      <Select
+                        value={space.whoCanAssign}
+                        onValueChange={(nextAuth) => {
+                          if (nextAuth === "silanOnly" || nextAuth === "spaceLead") {
+                            void handleUpsertSpaceMembership(space.spaceId, space.role, nextAuth);
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          aria-label={gt("Who may assign in {space}", { space: space.title })}
+                        >
+                          <SelectValue>
+                            {space.whoCanAssign === "spaceLead"
+                              ? gt("Space lead may assign")
+                              : gt("You & Silan may assign")}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="silanOnly">{gt("You & Silan may assign")}</SelectItem>
+                          <SelectItem value="spaceLead">{gt("Space lead may assign")}</SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </div>
 
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => void handleRemoveMembership(membership.projectId)}
-                    >
-                      {gt("Remove")}
-                    </Button>
+                    {!isLockedBoundSpace ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt("Remove from {space}", { space: space.title })}
+                              onClick={() => void handleRemoveSpaceMembership(space.spaceId)}
+                            />
+                          }
+                        >
+                          <Trash2Icon className="size-3.5 text-muted-foreground" />
+                        </TooltipTrigger>
+                        <TooltipPopup side="top">
+                          {gt("Remove from {space}", { space: space.title })}
+                        </TooltipPopup>
+                      </Tooltip>
+                    ) : null}
                   </div>
                 </div>
               );
             })}
           </div>
         )}
-
-        {unjoinedProjects.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-            <div className="min-w-44 flex-1">
-              <Select value={joinProjectId} onValueChange={(val) => setJoinProjectId(val ?? "")}>
-                <SelectTrigger size="sm" aria-label={gt("Add project access")}>
-                  <SelectValue>
-                    {joinProjectId
-                      ? (unjoinedProjects.find((p) => p.id === joinProjectId)?.title ??
-                        joinProjectId)
-                      : gt("+ Add project access…")}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {unjoinedProjects.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.title}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-            <Select
-              value={joinRole}
-              onValueChange={(val) => {
-                if (val === "lead" || val === "member" || val === "reviewer") {
-                  setJoinRole(val);
-                }
-              }}
-            >
-              <SelectTrigger size="sm" className="w-44">
-                <SelectValue>{formatBotRoleLabel(joinRole, gt)}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="lead">{gt("Lead")}</SelectItem>
-                <SelectItem value="member">{gt("Member (isolated worktree)")}</SelectItem>
-                <SelectItem value="reviewer">{gt("Reviewer (read-only)")}</SelectItem>
-              </SelectPopup>
-            </Select>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!joinProjectId}
-              onClick={() => {
-                if (!joinProjectId) return;
-                const pid = joinProjectId as ProjectId;
-                setJoinProjectId("");
-                void handleUpsertMembership(pid, joinRole);
-              }}
-            >
-              {gt("Grant access")}
-            </Button>
-          </div>
-        ) : null}
       </section>
 
-      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <h3 data-silan-display="" className="text-sm font-medium text-foreground">
-              {gt("Runner & model")}
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              {gt(
-                "Switching provider or model preserves this Bot's identity, skill note, and project roles.",
-              )}
-            </p>
-          </div>
-          <BotRunnerSelect
-            value={bot.defaultRunner}
-            entries={providerEntries}
-            ariaLabel={gt("Default provider & model")}
-            onChange={(nextRunner) => {
-              void onUpdateRunner(nextRunner);
-            }}
-          />
-        </div>
-      </section>
-
-      <section className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">
+      <section className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 data-silan-display="" className="text-sm font-medium text-foreground">
-              {gt("Auto-holds & safety brakes")}
-            </h3>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {gt(
-                "When a limit trips, the Bot stops taking new tasks until you review and resume it.",
-              )}
-            </p>
-          </div>
+          <h3 className="text-sm font-medium text-foreground">
+            {gt("Runner decoupling & auto-holds")}
+          </h3>
           {bot.holds.length > 0 || bot.lifecycle === "paused" ? (
             <Button size="xs" variant="outline" onClick={() => void onResumeBot()}>
               <PlayIcon className="size-3.5" />
               {gt("Resume Bot")}
             </Button>
           ) : (
-            <Button size="xs" variant="outline" onClick={() => void onPauseBot()}>
+            <Button size="xs" variant="ghost" onClick={() => void onPauseBot()}>
               <PauseIcon className="size-3.5" />
               {gt("Pause incoming tasks")}
             </Button>
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex items-center justify-between rounded-lg border border-border/70 p-3">
-            <div>
-              <div className="text-xs font-medium text-foreground">
-                {gt("Consecutive failure brake")}
+        <div data-silan-bot-hold-group="">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium text-foreground">
+                {gt("Default runner & model")}
               </div>
-              <div className="text-2xs text-muted-foreground">
-                {gt("Pause after repeated failed runs")}
-              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {gt("Switch anytime; its identity, joined spaces, and skill note all stay intact.")}
+              </p>
             </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="icon-xs"
-                variant="outline"
-                disabled={bot.budgetPolicy.maxConsecutiveFailures <= 1}
-                aria-label={gt("Decrease failure limit")}
-                onClick={() =>
-                  void handleSaveBudget(
-                    bot.budgetPolicy.maxConsecutiveFailures - 1,
-                    bot.budgetPolicy.dailyCostUsdLimit,
-                  )
-                }
-              >
-                -
-              </Button>
-              <span data-silan-mono="" className="w-7 text-center text-xs">
-                {bot.budgetPolicy.maxConsecutiveFailures}
-              </span>
-              <Button
-                size="icon-xs"
-                variant="outline"
-                disabled={bot.budgetPolicy.maxConsecutiveFailures >= 10}
-                aria-label={gt("Increase failure limit")}
-                onClick={() =>
-                  void handleSaveBudget(
-                    bot.budgetPolicy.maxConsecutiveFailures + 1,
-                    bot.budgetPolicy.dailyCostUsdLimit,
-                  )
-                }
-              >
-                +
-              </Button>
-            </div>
+            <BotRunnerSelect
+              value={bot.defaultRunner}
+              entries={providerEntries}
+              ariaLabel={gt("Default provider & model")}
+              onChange={(nextRunner) => {
+                void onUpdateRunner(nextRunner);
+              }}
+            />
           </div>
 
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 p-3">
-            <div>
-              <div className="text-xs font-medium text-foreground">
-                {gt("Daily spend cap (USD)")}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium text-foreground">
+                {gt("Auto-pause on consecutive failures or boundary trips")}
               </div>
-              <div className="text-2xs text-muted-foreground">
-                {gt("Leave blank for no daily cap")}
-              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {gt(
+                  "Moves this Bot to Paused and alerts you in the sidebar so stuck loops never burn quota.",
+                )}
+              </p>
             </div>
-            <div className="flex w-28 items-center gap-1.5">
-              <Input
-                size="sm"
-                type="number"
-                min="1"
-                step="1"
-                value={dailyLimitDraft}
-                aria-label={gt("Daily spend cap (USD)")}
-                placeholder={gt("None")}
-                onChange={(event) => setDailyLimitDraft(event.target.value)}
-                onBlur={() => {
-                  const trimmed = dailyLimitDraft.trim();
-                  const parsed = trimmed.length === 0 ? undefined : Number(trimmed);
-                  if (parsed === undefined || (Number.isFinite(parsed) && parsed > 0)) {
-                    void handleSaveBudget(bot.budgetPolicy.maxConsecutiveFailures, parsed);
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex h-7 items-center gap-1 rounded-lg bg-background px-2 text-xs ring-1 ring-border ring-inset">
+                <button
+                  type="button"
+                  disabled={bot.budgetPolicy.maxConsecutiveFailures <= 1}
+                  aria-label={gt("Decrease failure limit")}
+                  onClick={() =>
+                    void handleSaveBudget(
+                      bot.budgetPolicy.maxConsecutiveFailures - 1,
+                      bot.budgetPolicy.dailyCostUsdLimit,
+                    )
                   }
-                }}
-              />
+                  className="cursor-pointer px-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
+                >
+                  −
+                </button>
+                <span data-silan-mono="" className="px-1 text-foreground">
+                  {gt("{count} failures", { count: bot.budgetPolicy.maxConsecutiveFailures })}
+                </span>
+                <button
+                  type="button"
+                  disabled={bot.budgetPolicy.maxConsecutiveFailures >= 10}
+                  aria-label={gt("Increase failure limit")}
+                  onClick={() =>
+                    void handleSaveBudget(
+                      bot.budgetPolicy.maxConsecutiveFailures + 1,
+                      bot.budgetPolicy.dailyCostUsdLimit,
+                    )
+                  }
+                  className="cursor-pointer px-1 text-muted-foreground hover:text-foreground disabled:opacity-40"
+                >
+                  +
+                </button>
+              </div>
+
+              <div className="flex w-32 items-center">
+                <Input
+                  size="sm"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={dailyLimitDraft}
+                  aria-label={gt("Daily spend cap (USD)")}
+                  placeholder={gt("No USD/day cap")}
+                  onChange={(event) => setDailyLimitDraft(event.target.value)}
+                  onBlur={() => {
+                    const trimmed = dailyLimitDraft.trim();
+                    const parsed = trimmed.length === 0 ? undefined : Number(trimmed);
+                    if (parsed === undefined || (Number.isFinite(parsed) && parsed > 0)) {
+                      void handleSaveBudget(bot.budgetPolicy.maxConsecutiveFailures, parsed);
+                    }
+                  }}
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -995,6 +1120,8 @@ export function SilanBotPage({
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
   const workspace = useSilanBotWorkspace(environmentId);
+  const spacesQuery = useSilanSpaces(environmentId);
+  const spaces = spacesQuery.spaces;
   const rawProviders = useAtomValue(
     environmentId === null ? emptyProvidersAtom : providersIgnoringCheckedAtAtom(environmentId),
   );
@@ -1003,6 +1130,9 @@ export function SilanBotPage({
   const threadShells = useThreadShells(environmentId !== null);
 
   const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
+  const setSpaceGovernance = useAtomCommand(silanBots.setSpaceGovernance, {
+    reportFailure: false,
+  });
   const launchBotThread = useAtomCommand(silanBots.launchBotThread, { reportFailure: false });
   const stopBot = useAtomCommand(silanBots.stopBot, { reportFailure: false });
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
@@ -1011,7 +1141,7 @@ export function SilanBotPage({
 
   const activeTab: BotDetailTab = search.tab ?? "chat";
   const [selectedThreadKey, setSelectedThreadKey] = useState<string>("");
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
+  const [preferredSpaceId, setPreferredSpaceId] = useState<SilanSpaceId | null>(null);
   const [composerText, setComposerText] = useState<string>("");
   const [sending, setSending] = useState<boolean>(false);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -1036,7 +1166,7 @@ export function SilanBotPage({
           <EmptyHeader>
             <EmptyTitle>
               {selection.status === "select-environment"
-                ? gt("Choose an environment for Silan.")
+                ? gt("Choose a connected computer for Silan.")
                 : gt("Connecting to Silan…")}
             </EmptyTitle>
           </EmptyHeader>
@@ -1095,6 +1225,19 @@ export function SilanBotPage({
   const envProjects = allProjects.filter((p) => p.environmentId === environmentId);
   const projectNamesById = new Map(envProjects.map((p) => [p.id, p.title] as const));
 
+  const joinedSpaces = resolveBotJoinedSpaces(bot, spaces);
+  const joinedSpaceIds = new Set(joinedSpaces.map((s) => s.spaceId));
+  const unjoinedSpaces = spaces.filter((s) => !joinedSpaceIds.has(s.id));
+  const spaceLocked = isTemporaryBotSpaceLocked(bot);
+  const mountedJoinedSpaces = joinedSpaces.filter((s) => !s.isPureResearch);
+
+  const launchTarget = resolveBotLaunchTarget({
+    bot,
+    spaces,
+    preferredSpaceId,
+    fallbackProjectId: envProjects[0]?.id ?? null,
+  });
+
   const shellsByThreadId = new Map<ThreadId, (typeof threadShells)[number]>();
   for (const shell of threadShells) {
     if (shell.environmentId === environmentId) {
@@ -1138,9 +1281,6 @@ export function SilanBotPage({
       ? null
       : (directAssignments.find((a) => a.threadId === effectiveThreadKey) ?? null);
 
-  const defaultProjectId = bot.memberships[0]?.projectId ?? envProjects[0]?.id ?? "";
-  const effectiveProjectId = selectedProjectId || defaultProjectId;
-
   const setTab = (nextTab: BotDetailTab) => {
     void navigate({
       to: "/bots/$botId",
@@ -1148,6 +1288,27 @@ export function SilanBotPage({
       search: { environmentId, tab: nextTab },
       replace: true,
     });
+  };
+
+  const handleQuickJoinSpace = async (spaceId: SilanSpaceId) => {
+    setPageError(null);
+    const res = await setSpaceGovernance({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        spaceId,
+        memberships: [
+          {
+            operation: "upsert",
+            botId: bot.id,
+            role: "member",
+            access: "workspaceWrite",
+          },
+        ],
+      },
+    });
+    const err = extractBotCommandErrorMessage(res, gt);
+    if (err !== null) setPageError(err);
   };
 
   const handleUpdateRunner = async (nextRunner: SilanBotRunner) => {
@@ -1218,6 +1379,22 @@ export function SilanBotPage({
 
   const handleAcceptProposal = async () => {
     setPageError(null);
+    const spacePatches: ReadonlyArray<SilanBotSpaceMembershipPatch> = (
+      bot.proposal?.suggestedSpaceMemberships ?? []
+    ).map((m) => ({
+      spaceId: m.spaceId,
+      role: m.role,
+      access: m.access,
+      maxHelpers: m.maxHelpers,
+    }));
+    const legacyPatches: ReadonlyArray<SilanBotMembershipPatch> = (
+      bot.proposal?.suggestedMemberships ?? []
+    ).map((m) => ({
+      projectId: m.projectId,
+      role: m.role,
+      access: m.access,
+      maxHelpers: m.maxHelpers,
+    }));
     const res = await mutateBot({
       environmentId,
       input: {
@@ -1226,12 +1403,10 @@ export function SilanBotPage({
           action: "acceptProposal",
           botId: bot.id,
           expectedRevision: bot.revision,
-          memberships: (bot.proposal?.suggestedMemberships ?? []).map((m) => ({
-            projectId: m.projectId,
-            role: m.role,
-            access: m.access,
-            maxHelpers: m.maxHelpers,
-          })),
+          ...(spacePatches.length > 0 ? { spaceMemberships: spacePatches } : {}),
+          ...(spacePatches.length === 0 && legacyPatches.length > 0
+            ? { memberships: legacyPatches }
+            : {}),
         },
       },
     });
@@ -1336,24 +1511,47 @@ export function SilanBotPage({
       return;
     }
 
-    if (!effectiveProjectId) {
+    if (launchTarget.kind === "pureResearchOnly") {
       setSending(false);
-      setPageError(gt("Create or select a project before assigning a task to this Bot."));
+      setPageError(
+        gt(
+          '"{space}" is a pure research space with no mounted repository. Mount a repository or join a code space to launch a direct task thread.',
+          { space: launchTarget.spaceTitle },
+        ),
+      );
       return;
     }
 
-    const targetPid = effectiveProjectId as ProjectId;
-    const existingMembership = bot.memberships.find((m) => m.projectId === targetPid);
+    if (launchTarget.kind === "none") {
+      setSending(false);
+      setPageError(
+        gt("Join a space with a mounted repository before assigning a direct code task."),
+      );
+      return;
+    }
+
     const res = await launchBotThread({
       environmentId,
-      input: {
-        commandId: SilanCommandId.make(randomUUID()),
-        botId: bot.id,
-        projectId: targetPid,
-        title: trimmed.slice(0, 72),
-        initialMessage: trimmed,
-        ...(existingMembership ? {} : { autoJoinRole: "member" }),
-      },
+      input:
+        launchTarget.kind === "spaceMount"
+          ? {
+              commandId: SilanCommandId.make(randomUUID()),
+              botId: bot.id,
+              spaceId: launchTarget.spaceId,
+              mountId: launchTarget.mountId,
+              projectId: launchTarget.projectId,
+              title: trimmed.slice(0, 72),
+              initialMessage: trimmed,
+              ...(launchTarget.alreadyMember ? {} : { autoJoinRole: "member" }),
+            }
+          : {
+              commandId: SilanCommandId.make(randomUUID()),
+              botId: bot.id,
+              projectId: launchTarget.projectId,
+              title: trimmed.slice(0, 72),
+              initialMessage: trimmed,
+              autoJoinRole: "member",
+            },
     });
     setSending(false);
     const err = extractBotCommandErrorMessage(res, gt);
@@ -1368,74 +1566,121 @@ export function SilanBotPage({
   };
 
   const categoryName = categories.find((c) => c.id === bot.categoryId)?.name ?? null;
+  const sourceBadge = formatBotSourceBadge(bot, gt);
+  const combinedSourcePill = categoryName ? `${sourceBadge} · ${categoryName}` : sourceBadge;
   const reportsToLabel =
     bot.reportsTo.kind === "silan" ? "Silan" : (botsById.get(bot.reportsTo.botId)?.name ?? "Silan");
   const isPausedOrHeld = bot.holds.length > 0 || bot.lifecycle === "paused";
   const isActivelyRunning = bot.activity.state === "thinking" || bot.activity.state === "working";
+  const tasksBadgeCount =
+    activeAssignments.length > 0 ? activeAssignments.length : botAssignments.length;
+
+  const renderMoreMenu = () => (
+    <Menu>
+      <MenuTrigger
+        render={<Button size="icon-sm" variant="ghost-muted" aria-label={gt("More Bot actions")} />}
+      >
+        <EllipsisIcon className="size-4" />
+      </MenuTrigger>
+      <MenuPopup align="end">
+        {isPausedOrHeld ? (
+          <MenuItem onClick={() => void handleResumeBot()}>
+            <PlayIcon className="size-4" />
+            {gt("Resume incoming tasks")}
+          </MenuItem>
+        ) : (
+          <MenuItem onClick={() => void handlePauseBot()}>
+            <PauseIcon className="size-4" />
+            {gt("Pause incoming tasks")}
+          </MenuItem>
+        )}
+        {bot.tenancy === "temporary" ? (
+          <MenuItem onClick={() => setKeepDialogOpen(true)}>
+            <PlusIcon className="size-4" />
+            {gt("Keep as permanent…")}
+          </MenuItem>
+        ) : null}
+        <MenuItem
+          onClick={() => {
+            setRenameDraft(bot.name);
+            setRenameSummaryDraft(bot.summary);
+            setRenameDialogOpen(true);
+          }}
+        >
+          <NotebookPenIcon className="size-4" />
+          {gt("Rename…")}
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem variant="destructive" onClick={() => setRemoveDialogOpen(true)}>
+          <Trash2Icon className="size-4" />
+          {gt("Remove Bot…")}
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+
+  const activeDirectSpaceMeta = activeDirectAssignment
+    ? resolveAssignmentSpaceAndMount(activeDirectAssignment, spaces, projectNamesById)
+    : null;
 
   return (
-    <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+    <SidebarInset
+      role="main"
+      data-testid="silan-bot-profile-page"
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      {/* Clean Topbar: Bot / {name} + overflow menu, zero folder/project capsules */}
       <WorkspacePageHeader electron={isElectron}>
         <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
             <Link
               to="/bots"
               search={{ environmentId }}
               className="hover:text-foreground hover:underline"
             >
-              {gt("Bots")}
+              {gt("Bot")}
             </Link>
-            <span>/</span>
-            <span data-silan-display="" className="truncate text-sm font-medium text-foreground">
-              {bot.name}
-            </span>
+            <span className="opacity-60">/</span>
+            <span className="truncate font-medium text-foreground">{bot.name}</span>
           </div>
+          {bot.lifecycle !== "proposed" ? renderMoreMenu() : null}
         </div>
       </WorkspacePageHeader>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <ScrollArea className="min-h-0 flex-1">
-          <div className="px-4 py-7">
-            <div className="relative mx-auto flex w-full max-w-180 flex-col gap-6">
-              <SilanCornerCalmFlower />
-
-              {/* Bot Header */}
-              <header className="flex flex-col gap-4 border-b border-border/70 pb-5">
+          <div className="relative flex flex-col pt-3 pb-6">
+            {/* Masthead + Joined Spaces Summary Strip */}
+            <div data-silan-bot-lane="">
+              <header className="flex flex-col gap-3.5 pb-4.5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="flex min-w-0 flex-1 items-start gap-4">
                     <SilanBotAvatar
                       seed={bot.avatar.seed}
                       state={deriveBotAvatarRingState(bot)}
-                      size={58}
+                      size={64}
                       alt={bot.name}
                     />
                     <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h1 data-silan-display="" className="text-xl font-medium text-foreground">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <h1 data-silan-bot-name="" className="text-foreground">
                           {bot.name}
                         </h1>
-                        <span className="rounded-md bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
-                          {formatBotSourceBadge(bot, gt)}
-                        </span>
-                        {categoryName ? (
-                          <span className="rounded-md border border-border/80 px-2 py-0.5 text-xs text-muted-foreground">
-                            {categoryName}
-                          </span>
-                        ) : null}
+                        <span data-silan-bot-src-pill="">{combinedSourcePill}</span>
                         {bot.tenancy === "temporary" && bot.lifecycle !== "proposed" ? (
                           <button
                             type="button"
                             onClick={() => setKeepDialogOpen(true)}
-                            className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary outline-none hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                            className="cursor-pointer rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary outline-none hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                           >
                             {gt("Keep as permanent…")}
                           </button>
                         ) : null}
                       </div>
 
-                      <p className="text-sm text-foreground/90">{bot.summary}</p>
+                      <p className="text-sm leading-relaxed text-muted-foreground">{bot.summary}</p>
 
-                      <div className="flex flex-wrap items-center gap-2.5 pt-1 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-xs text-muted-foreground">
                         <BotRunnerSelect
                           value={bot.defaultRunner}
                           entries={providerEntries}
@@ -1444,17 +1689,22 @@ export function SilanBotPage({
                             void handleUpdateRunner(nextRunner);
                           }}
                         />
-                        <span>·</span>
                         <span>{gt("Reports to {lead}", { lead: reportsToLabel })}</span>
                         <span>·</span>
-                        <span className="text-foreground/85">
+                        <span
+                          className={cn(
+                            isActivelyRunning || bot.activity.state === "needsYou"
+                              ? "font-medium text-primary"
+                              : "text-muted-foreground",
+                          )}
+                        >
                           {formatBotActivityShort(bot, gt)}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Header CTA cluster */}
+                  {/* Right CTA cluster matching ui-bot-nested.html */}
                   <div className="flex shrink-0 items-center gap-2">
                     {bot.lifecycle === "proposed" ? (
                       <>
@@ -1494,14 +1744,6 @@ export function SilanBotPage({
                         ) : null}
                         <Button
                           size="sm"
-                          variant="outline"
-                          onClick={() => setGroupDialogOpen(true)}
-                        >
-                          <UsersIcon className="size-3.5" />
-                          {gt("Add to Group")}
-                        </Button>
-                        <Button
-                          size="sm"
                           variant="default"
                           onClick={() => {
                             setSelectedThreadKey(NEW_THREAD_SENTINEL);
@@ -1513,60 +1755,110 @@ export function SilanBotPage({
                         >
                           {gt("Assign a task")}
                         </Button>
-
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label={gt("More Bot actions")}
-                              />
-                            }
-                          >
-                            <EllipsisIcon className="size-4" />
-                          </MenuTrigger>
-                          <MenuPopup align="end">
-                            {isPausedOrHeld ? (
-                              <MenuItem onClick={() => void handleResumeBot()}>
-                                <PlayIcon className="size-4" />
-                                {gt("Resume incoming tasks")}
-                              </MenuItem>
-                            ) : (
-                              <MenuItem onClick={() => void handlePauseBot()}>
-                                <PauseIcon className="size-4" />
-                                {gt("Pause incoming tasks")}
-                              </MenuItem>
-                            )}
-                            {bot.tenancy === "temporary" ? (
-                              <MenuItem onClick={() => setKeepDialogOpen(true)}>
-                                <PlusIcon className="size-4" />
-                                {gt("Keep as permanent…")}
-                              </MenuItem>
-                            ) : null}
-                            <MenuItem
-                              onClick={() => {
-                                setRenameDraft(bot.name);
-                                setRenameSummaryDraft(bot.summary);
-                                setRenameDialogOpen(true);
-                              }}
-                            >
-                              <NotebookPenIcon className="size-4" />
-                              {gt("Rename…")}
-                            </MenuItem>
-                            <MenuSeparator />
-                            <MenuItem
-                              variant="destructive"
-                              onClick={() => setRemoveDialogOpen(true)}
-                            >
-                              <Trash2Icon className="size-4" />
-                              {gt("Remove Bot…")}
-                            </MenuItem>
-                          </MenuPopup>
-                        </Menu>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setGroupDialogOpen(true)}
+                        >
+                          <UsersIcon className="size-3.5" />
+                          {gt("Add to Group")}
+                        </Button>
+                        {renderMoreMenu()}
                       </>
                     )}
                   </div>
+                </div>
+
+                {/* Joined Spaces Summary Strip in Masthead */}
+                <div data-silan-bot-joined-strip="" data-testid="bot-joined-spaces-strip">
+                  <span className="me-0.5 text-xs whitespace-nowrap text-muted-foreground">
+                    {gt("Joined spaces · {count}", { count: joinedSpaces.length })}
+                  </span>
+
+                  {joinedSpaces.length === 0 ? (
+                    <span className="text-xs text-muted-foreground">
+                      {gt("Not in any space yet")}
+                    </span>
+                  ) : (
+                    joinedSpaces.map((space) => (
+                      <button
+                        key={space.spaceId}
+                        type="button"
+                        data-silan-bot-space-chip={space.access === "readOnly" ? "ro" : ""}
+                        onClick={() => setTab("access")}
+                        className="cursor-pointer outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      >
+                        <span
+                          aria-hidden="true"
+                          data-silan-project-tile=""
+                          className="inline-grid size-4.5 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
+                        >
+                          {space.monogram}
+                        </span>
+                        <span className="max-w-44 truncate">{space.title}</span>
+                        <span data-role="">
+                          {formatBotShortRoleBadge(space.role, space.access, gt)}
+                        </span>
+                      </button>
+                    ))
+                  )}
+
+                  {spaceLocked ? (
+                    <button
+                      type="button"
+                      onClick={() => setKeepDialogOpen(true)}
+                      className="ms-auto cursor-pointer text-xs font-medium text-primary hover:underline"
+                    >
+                      {gt("Locked to space · Keep as permanent")}
+                    </button>
+                  ) : unjoinedSpaces.length > 0 ? (
+                    <Menu>
+                      <MenuTrigger
+                        render={
+                          <button
+                            type="button"
+                            className="ms-auto cursor-pointer text-xs font-medium text-primary hover:underline"
+                          />
+                        }
+                      >
+                        {gt("+ Join space")}
+                      </MenuTrigger>
+                      <MenuPopup align="end">
+                        {unjoinedSpaces.map((space) => (
+                          <MenuItem
+                            key={space.id}
+                            onClick={() => void handleQuickJoinSpace(space.id)}
+                          >
+                            <span
+                              aria-hidden="true"
+                              data-silan-project-tile=""
+                              className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
+                            >
+                              {getSilanSpaceMonogram(space.title)}
+                            </span>
+                            <span className="truncate">{space.title}</span>
+                            {space.mounts.length === 0 ? (
+                              <span className="ms-auto text-2xs text-muted-foreground">
+                                {gt("0 mounts")}
+                              </span>
+                            ) : null}
+                          </MenuItem>
+                        ))}
+                        <MenuSeparator />
+                        <MenuItem onClick={() => setTab("access")}>
+                          {gt("Manage spaces & permissions…")}
+                        </MenuItem>
+                      </MenuPopup>
+                    </Menu>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setTab("access")}
+                      className="ms-auto cursor-pointer text-xs font-medium text-primary hover:underline"
+                    >
+                      {gt("Spaces & permissions")}
+                    </button>
+                  )}
                 </div>
 
                 {/* Active Hold Banner */}
@@ -1574,7 +1866,7 @@ export function SilanBotPage({
                   <div
                     role="status"
                     data-testid="bot-hold-banner"
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/40 px-4 py-3"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-silan-mist px-4 py-3"
                   >
                     <div className="space-y-0.5">
                       <div className="text-xs font-medium text-foreground">
@@ -1634,11 +1926,16 @@ export function SilanBotPage({
                     {pageError}
                   </p>
                 ) : null}
+              </header>
+            </div>
 
-                {/* 4 Underline Tabs */}
+            {/* 4 Underline Tabs Bar (full-width hairline, aligned inside lane) */}
+            <div className="border-b border-border">
+              <div data-silan-bot-lane="">
                 <nav
+                  role="tablist"
                   aria-label={gt("Bot sections")}
-                  className="-mb-5 flex items-center gap-5 border-t border-border/50 pt-2"
+                  className="flex items-center gap-6 overflow-x-auto"
                 >
                   {(
                     [
@@ -1646,12 +1943,12 @@ export function SilanBotPage({
                       {
                         id: "tasks",
                         label:
-                          activeAssignments.length > 0
-                            ? gt("Active tasks · {count}", { count: activeAssignments.length })
-                            : gt("Active tasks"),
+                          tasksBadgeCount > 0
+                            ? gt("Tasks · {count}", { count: tasksBadgeCount })
+                            : gt("Tasks", { $context: "silan bot tab label" }),
                       },
                       { id: "skills", label: gt("Skills & notes") },
-                      { id: "access", label: gt("Access & holds") },
+                      { id: "access", label: gt("Spaces & permissions") },
                     ] as const
                   ).map((tab) => {
                     const selected = activeTab === tab.id;
@@ -1661,63 +1958,94 @@ export function SilanBotPage({
                         type="button"
                         role="tab"
                         aria-selected={selected}
+                        data-silan-bot-tab=""
+                        data-active={selected ? "true" : undefined}
                         onClick={() => setTab(tab.id)}
-                        className={cn(
-                          "border-b-2 py-2.5 text-xs font-medium transition-colors",
-                          selected
-                            ? "border-primary text-foreground"
-                            : "border-transparent text-muted-foreground hover:text-foreground",
-                        )}
                       >
                         {tab.label}
                       </button>
                     );
                   })}
                 </nav>
-              </header>
+              </div>
+            </div>
 
-              {/* Tab Content */}
+            {/* Tab Pane */}
+            <div data-silan-bot-lane="" className="pt-5">
               {activeTab === "chat" ? (
-                <div className="flex flex-col gap-4">
-                  <div className="rounded-lg border border-border/70 bg-secondary/25 px-3.5 py-2.5 text-xs text-muted-foreground">
+                <div className="flex flex-col gap-5">
+                  <div data-silan-bot-guard-note="">
                     {gt(
-                      "Direct messages here stay visible to Silan as well; sensitive or out-of-bounds actions still pass through delegation rules.",
+                      "Direct messages here stay visible to Silan as well; sensitive or cross-space actions still pass through each joined space's permission boundary and escalate to Silan or you.",
                     )}
                   </div>
 
-                  {directAssignments.length > 0 ? (
+                  {directAssignments.length > 1 ||
+                  (directAssignments.length > 0 && effectiveThreadKey === NEW_THREAD_SENTINEL) ||
+                  (!activeDirectAssignment && mountedJoinedSpaces.length > 1) ? (
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-56">
-                        <Select
-                          value={effectiveThreadKey}
-                          onValueChange={(nextKey) => {
-                            if (nextKey) setSelectedThreadKey(nextKey);
-                          }}
-                        >
-                          <SelectTrigger size="sm" aria-label={gt("Select Bot thread")}>
-                            <SelectValue>
-                              {effectiveThreadKey === NEW_THREAD_SENTINEL
-                                ? gt("+ Start a new task thread")
-                                : (shellsByThreadId.get(effectiveThreadKey as ThreadId)?.title ??
-                                  activeDirectAssignment?.headline ??
-                                  effectiveThreadKey)}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            <SelectItem value={NEW_THREAD_SENTINEL}>
-                              {gt("+ Start a new task thread")}
-                            </SelectItem>
-                            {directAssignments.map((assignment) => {
-                              const shell = shellsByThreadId.get(assignment.threadId);
-                              return (
-                                <SelectItem key={assignment.threadId} value={assignment.threadId}>
-                                  {shell?.title ?? assignment.headline ?? assignment.threadId}
+                      {directAssignments.length > 1 ||
+                      (directAssignments.length > 0 &&
+                        effectiveThreadKey === NEW_THREAD_SENTINEL) ? (
+                        <div className="min-w-56">
+                          <Select
+                            value={effectiveThreadKey}
+                            onValueChange={(nextKey) => {
+                              if (nextKey) setSelectedThreadKey(nextKey);
+                            }}
+                          >
+                            <SelectTrigger size="sm" aria-label={gt("Select Bot thread")}>
+                              <SelectValue>
+                                {effectiveThreadKey === NEW_THREAD_SENTINEL
+                                  ? gt("+ Start a new task")
+                                  : (shellsByThreadId.get(effectiveThreadKey as ThreadId)?.title ??
+                                    activeDirectAssignment?.headline ??
+                                    effectiveThreadKey)}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              <SelectItem value={NEW_THREAD_SENTINEL}>
+                                {gt("+ Start a new task")}
+                              </SelectItem>
+                              {directAssignments.map((assignment) => {
+                                const shell = shellsByThreadId.get(assignment.threadId);
+                                return (
+                                  <SelectItem key={assignment.threadId} value={assignment.threadId}>
+                                    {shell?.title ?? assignment.headline ?? assignment.threadId}
+                                  </SelectItem>
+                                );
+                              })}
+                            </SelectPopup>
+                          </Select>
+                        </div>
+                      ) : null}
+
+                      {!activeDirectAssignment &&
+                      mountedJoinedSpaces.length > 1 &&
+                      launchTarget.kind === "spaceMount" ? (
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                          <span>{gt("Target space")}</span>
+                          <Select
+                            value={launchTarget.spaceId}
+                            onValueChange={(nextSpaceId) => {
+                              if (nextSpaceId) {
+                                setPreferredSpaceId(nextSpaceId as SilanSpaceId);
+                              }
+                            }}
+                          >
+                            <SelectTrigger size="sm" aria-label={gt("Target space")}>
+                              <SelectValue>{launchTarget.spaceTitle}</SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              {mountedJoinedSpaces.map((sp) => (
+                                <SelectItem key={sp.spaceId} value={sp.spaceId}>
+                                  {sp.title}
                                 </SelectItem>
-                              );
-                            })}
-                          </SelectPopup>
-                        </Select>
-                      </div>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
 
@@ -1726,24 +2054,39 @@ export function SilanBotPage({
                       environmentId={environmentId}
                       threadId={activeDirectAssignment.threadId}
                       bot={bot}
+                      spaceTitle={activeDirectSpaceMeta?.spaceTitle ?? null}
+                      mountLabel={activeDirectSpaceMeta?.mountLabel ?? null}
                       branch={shellsByThreadId.get(activeDirectAssignment.threadId)?.branch ?? null}
                       cwd={
                         envProjects.find((p) => p.id === activeDirectAssignment.projectId)
                           ?.workspaceRoot
                       }
                     />
+                  ) : launchTarget.kind === "pureResearchOnly" ? (
+                    <div className="rounded-xl border border-dashed border-border p-7 text-center text-sm text-muted-foreground">
+                      {gt(
+                        '"{space}" is a pure research space (0 mounted repositories). {name} can co-edit notes and join topic discussions there; join a mounted space to spin up an isolated worktree task.',
+                        { space: launchTarget.spaceTitle, name: bot.name },
+                      )}
+                    </div>
                   ) : (
                     <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-                      {gt("Send a message below to spin up an isolated worktree task for {name}.", {
-                        name: bot.name,
-                      })}
+                      {launchTarget.kind === "spaceMount"
+                        ? gt(
+                            'Send a message below to spin up an isolated worktree task for {name} in "{space}".',
+                            { name: bot.name, space: launchTarget.spaceTitle },
+                          )
+                        : gt(
+                            "Send a message below to spin up an isolated worktree task for {name}.",
+                            { name: bot.name },
+                          )}
                     </div>
                   )}
                 </div>
               ) : activeTab === "tasks" ? (
-                <div className="flex flex-col gap-6">
-                  <section className="flex flex-col gap-2.5">
-                    <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                <div className="flex flex-col gap-5">
+                  <section className="flex flex-col gap-2">
+                    <h2 className="text-xs text-muted-foreground">
                       {gt("Running now · {count}", { count: activeAssignments.length })}
                     </h2>
                     {activeAssignments.length === 0 ? (
@@ -1753,43 +2096,61 @@ export function SilanBotPage({
                     ) : (
                       activeAssignments.map((assignment) => {
                         const shell = shellsByThreadId.get(assignment.threadId);
-                        const badge = formatGroupMemberRoleBadge(assignment.roleInTask, gt);
                         const group = assignment.groupId
                           ? groupsById.get(assignment.groupId)
                           : undefined;
+                        const meta = resolveAssignmentSpaceAndMount(
+                          assignment,
+                          spaces,
+                          projectNamesById,
+                        );
+                        const roleAttr =
+                          assignment.roleInTask === "lead"
+                            ? "lead"
+                            : assignment.roleInTask === "reviewer"
+                              ? "ro"
+                              : "";
+                        const roleText =
+                          assignment.roleInTask === "lead"
+                            ? gt("Lead")
+                            : assignment.roleInTask === "reviewer"
+                              ? gt("Review")
+                              : gt("Helping");
                         return (
-                          <div
-                            key={assignment.threadId}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5"
-                          >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span
-                                  className={cn("rounded px-1.5 py-0.5 text-2xs", badge.className)}
-                                >
-                                  {badge.label}
-                                </span>
-                                <span className="truncate text-sm font-medium text-foreground">
-                                  {shell?.title ?? assignment.headline ?? assignment.threadId}
-                                </span>
+                          <div key={assignment.threadId} data-silan-bot-work-row="">
+                            <span data-silan-bot-role-tag={roleAttr}>{roleText}</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm font-medium text-foreground">
+                                {shell?.title ?? assignment.headline ?? assignment.threadId}
                               </div>
-                              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                <span>
-                                  {projectNamesById.get(assignment.projectId) ??
-                                    assignment.projectId}
-                                </span>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                {meta.spaceTitle ? <span>{meta.spaceTitle}</span> : null}
+                                {meta.mountLabel ? (
+                                  <>
+                                    {meta.spaceTitle ? <span>·</span> : null}
+                                    <span>
+                                      {gt("Mount")}{" "}
+                                      <span data-silan-mono="">{meta.mountLabel}</span>
+                                    </span>
+                                  </>
+                                ) : null}
                                 {shell?.branch ? (
-                                  <span data-silan-mono="">· {shell.branch}</span>
+                                  <>
+                                    <span>·</span>
+                                    <span>
+                                      worktree <span data-silan-mono="">{shell.branch}</span>
+                                    </span>
+                                  </>
                                 ) : null}
                               </div>
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-3">
                               {group ? (
                                 <Link
                                   to="/groups/$groupId"
                                   params={{ groupId: group.id }}
                                   search={{ environmentId }}
-                                  className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                                  className="text-xs font-medium text-primary hover:underline"
                                 >
                                   {gt("Open Group")}
                                 </Link>
@@ -1799,7 +2160,7 @@ export function SilanBotPage({
                                 params={buildThreadRouteParams(
                                   scopeThreadRef(environmentId, assignment.threadId),
                                 )}
-                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                               >
                                 {gt("Open thread")}
                                 <ArrowUpRightIcon className="size-3" />
@@ -1811,8 +2172,8 @@ export function SilanBotPage({
                     )}
                   </section>
 
-                  <section className="flex flex-col gap-2.5">
-                    <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <section className="flex flex-col gap-2">
+                    <h2 className="text-xs text-muted-foreground">
                       {gt("Recently finished · {count}", { count: recentAssignments.length })}
                     </h2>
                     {recentAssignments.length === 0 ? (
@@ -1822,37 +2183,55 @@ export function SilanBotPage({
                     ) : (
                       recentAssignments.map((assignment) => {
                         const shell = shellsByThreadId.get(assignment.threadId);
-                        const badge = formatGroupMemberRoleBadge(assignment.roleInTask, gt);
                         const group = assignment.groupId
                           ? groupsById.get(assignment.groupId)
                           : undefined;
+                        const meta = resolveAssignmentSpaceAndMount(
+                          assignment,
+                          spaces,
+                          projectNamesById,
+                        );
+                        const roleAttr =
+                          assignment.roleInTask === "lead"
+                            ? "lead"
+                            : assignment.roleInTask === "reviewer"
+                              ? "ro"
+                              : "";
+                        const roleText =
+                          assignment.roleInTask === "lead"
+                            ? gt("Lead")
+                            : assignment.roleInTask === "reviewer"
+                              ? gt("Review")
+                              : gt("Helping");
                         return (
-                          <div
-                            key={assignment.threadId}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/75 bg-card/70 p-3.5"
-                          >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span
-                                  className={cn("rounded px-1.5 py-0.5 text-2xs", badge.className)}
-                                >
-                                  {badge.label}
-                                </span>
-                                <span className="truncate text-sm text-foreground">
-                                  {shell?.title ?? assignment.headline ?? assignment.threadId}
-                                </span>
+                          <div key={assignment.threadId} data-silan-bot-work-row="done">
+                            <span data-silan-bot-role-tag={roleAttr}>{roleText}</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm font-medium text-foreground">
+                                {shell?.title ?? assignment.headline ?? assignment.threadId}
                               </div>
-                              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                <span>
-                                  {projectNamesById.get(assignment.projectId) ??
-                                    assignment.projectId}
-                                </span>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                {meta.spaceTitle ? <span>{meta.spaceTitle}</span> : null}
+                                {meta.mountLabel ? (
+                                  <>
+                                    {meta.spaceTitle ? <span>·</span> : null}
+                                    <span>
+                                      {gt("Mount")}{" "}
+                                      <span data-silan-mono="">{meta.mountLabel}</span>
+                                    </span>
+                                  </>
+                                ) : null}
                                 {shell?.branch ? (
-                                  <span data-silan-mono="">· {shell.branch}</span>
+                                  <>
+                                    <span>·</span>
+                                    <span>
+                                      worktree <span data-silan-mono="">{shell.branch}</span>
+                                    </span>
+                                  </>
                                 ) : null}
                               </div>
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-3">
                               {group ? (
                                 <Link
                                   to="/groups/$groupId"
@@ -1883,23 +2262,26 @@ export function SilanBotPage({
               ) : activeTab === "skills" ? (
                 <BotSkillsAndNotesTab environmentId={environmentId} bot={bot} botsById={botsById} />
               ) : (
-                <BotAccessAndHoldsTab
+                <BotSpacesAndPermissionsTab
                   environmentId={environmentId}
                   bot={bot}
+                  spaces={spaces}
+                  joinedSpaces={joinedSpaces}
                   providerEntries={providerEntries}
                   onUpdateRunner={handleUpdateRunner}
                   onResumeBot={handleResumeBot}
                   onPauseBot={handlePauseBot}
+                  onOpenKeepDialog={() => setKeepDialogOpen(true)}
                 />
               )}
             </div>
           </div>
         </ScrollArea>
 
-        {/* Direct 1:1 Composer on Chat Tab */}
+        {/* Direct 1:1 Pill Composer on Chat Tab (zero directory/project capsule per ui-bot-nested.html) */}
         {activeTab === "chat" && bot.lifecycle !== "proposed" ? (
-          <div className="shrink-0 bg-background px-4 pb-4 sm:pb-6">
-            <div className="mx-auto w-full max-w-180">
+          <div className="shrink-0 bg-background pb-4 sm:pb-6">
+            <div data-silan-bot-lane="">
               <SilanComposerBox
                 textareaRef={composerRef}
                 disabled={isPausedOrHeld}
@@ -1911,24 +2293,16 @@ export function SilanBotPage({
                 placeholder={
                   isPausedOrHeld
                     ? gt("Resume this Bot before assigning new tasks…")
-                    : gt("Tell {name} what to work on…", { name: bot.name })
+                    : gt("Speak directly to {name}, or @ mention spaces and notes…", {
+                        name: bot.name,
+                      })
                 }
-                ariaLabel={gt("Tell {name} what to work on…", { name: bot.name })}
+                ariaLabel={gt("Speak directly to {name}, or @ mention spaces and notes…", {
+                  name: bot.name,
+                })}
                 submitLabel={gt("Send to Bot")}
                 busy={sending}
                 sendDisabled={sending || isPausedOrHeld || composerText.trim().length === 0}
-                footerStartSlot={
-                  !activeDirectAssignment && envProjects.length > 0 ? (
-                    <SilanProjectPickerChip
-                      projects={envProjects}
-                      selectedProject={envProjects.find((p) => p.id === effectiveProjectId) ?? null}
-                      allowClear={false}
-                      onSelectProject={(projectId) => {
-                        if (projectId) setSelectedProjectId(projectId);
-                      }}
-                    />
-                  ) : undefined
-                }
               />
             </div>
           </div>
@@ -1943,7 +2317,7 @@ export function SilanBotPage({
           environmentId={environmentId}
           bots={(roster?.bots ?? []).filter((candidate) => candidate.lifecycle === "active")}
           initialMemberBotId={bot.id}
-          initialProjectId={bot.memberships[0]?.projectId ?? null}
+          initialSpaceId={joinedSpaces[0]?.spaceId ?? null}
         />
       ) : null}
 
@@ -1969,7 +2343,7 @@ export function SilanBotPage({
       ) : null}
 
       <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
-        <DialogPopup className="max-w-[440px]">
+        <DialogPopup className="max-w-110">
           <DialogHeader>
             <DialogTitle>
               <span data-silan-display="">{gt("Rename Bot")}</span>
@@ -2014,7 +2388,7 @@ export function SilanBotPage({
       </Dialog>
 
       <Dialog open={removeDialogOpen} onOpenChange={setRemoveDialogOpen}>
-        <DialogPopup className="max-w-[440px]">
+        <DialogPopup className="max-w-110">
           <DialogHeader>
             <DialogTitle>
               <span data-silan-display="">{gt('Remove "{name}"?', { name: bot.name })}</span>

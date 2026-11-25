@@ -1145,6 +1145,10 @@ button[data-silan-fchip]:hover,
   letter-spacing: -0.015em;
 }
 
+[data-silan-notes-sec-hd] {
+  color: var(--silan-neutral-500);
+}
+
 [data-silan-notes-search] {
   border-radius: 9px;
   font-size: 13px;

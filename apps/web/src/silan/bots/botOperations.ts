@@ -162,6 +162,19 @@ const setProjectGovernance = createEnvironmentRpcCommand(connectionAtomRuntime, 
     }),
 });
 
+const setSpaceGovernance = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-set-space-governance",
+  tag: WS_METHODS.silanSetSpaceGovernance,
+  onSuccess: ({ environmentId }, registry) =>
+    Effect.sync(() => {
+      bumpRosterRevision(
+        environmentId,
+        (atom, val) => registry.set(atom, val),
+        (atom) => registry.get(atom),
+      );
+    }),
+});
+
 const mutateBotGroup = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "silan-mutate-bot-group",
   tag: WS_METHODS.silanMutateBotGroup,
@@ -240,6 +253,7 @@ export const silanBots = {
   mutateBot,
   mutateBotCategory,
   setProjectGovernance,
+  setSpaceGovernance,
   mutateBotGroup,
   launchBotThread,
   stopBot,
@@ -310,13 +324,26 @@ export function extractBotCommandErrorMessage(
         case "botPaused":
           return gt("This Bot is paused by a hold. Resume it before assigning work.");
         case "notProjectMember":
-          return gt("Add this Bot to the target project before assigning work there.");
+        case "notSpaceMember":
+          return gt("Add this Bot to the target space before assigning work there.");
+        case "crossSpaceForbidden":
+          return gt(
+            "This temporary Bot is locked to its own space. Keep it as permanent before joining another space.",
+          );
+        case "mountRequired":
+          return gt(
+            "This space has no mounted repository yet. Mount a repository first to run code tasks.",
+          );
+        case "ambiguousMount":
+          return gt("Select which mounted repository in this space should run the task.");
+        case "mountMissing":
+          return gt("The mounted repository for this space could not be found on this computer.");
         case "roleForbidden":
-          return gt("This Bot's role in the project does not allow that action.");
+          return gt("This Bot's role in the space does not allow that action.");
         case "delegationDepthExceeded":
           return gt("Helper delegation reached the maximum depth limit.");
         case "helperLimitExceeded":
-          return gt("This Bot reached its helper limit in this project.");
+          return gt("This Bot reached its helper limit in this space.");
         case "invalidOrgChain":
           return gt("The reporting chain would create a cycle.");
         case "providerUnavailable":
@@ -331,7 +358,7 @@ export function extractBotCommandErrorMessage(
       return gt("This record was updated elsewhere. Refresh and try again.");
     }
     if (failure._tag === "SilanAccessDeniedError") {
-      return gt("Only the environment owner can manage Silan Bots.");
+      return gt("Only the owner of this computer can manage Silan Bots.");
     }
   }
   if (failure instanceof Error && failure.message.trim().length > 0) {

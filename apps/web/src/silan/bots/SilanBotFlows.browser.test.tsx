@@ -6,22 +6,108 @@ import {
   SilanBotId,
   type SilanBotGroup,
   type SilanBotRosterEntry,
+  type SilanGetBotRosterResult,
 } from "@t3tools/contracts/silan/bots";
-import { SilanRevision, SilanScopeId } from "@t3tools/contracts/silan/domain";
-import { AsyncResult } from "effect/reactivity";
+import {
+  SilanConversationTitle,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceMountId,
+} from "@t3tools/contracts/silan/domain";
+import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { SidebarProvider } from "../../components/ui/sidebar";
 import { render } from "../../../test/render";
 import { CreateBotDialog } from "./BotFlows";
 import { silanBots } from "./botOperations";
 import { buildRunnerOptions } from "./SilanBotAvatar";
+import { SilanBotPage } from "./SilanBotPage";
 import { DissolveGroupDialog } from "./SilanGroupPage";
+
+const ENV_ID = EnvironmentId.make("env-local");
+const SCOPE_ID = SilanScopeId.make("owner");
+const OWNER_ID = SilanPrincipalId.make("owner");
+const BOT_A = SilanBotId.make("bot-a");
+const GROUP_ID = SilanBotGroupId.make("grp-1");
+const SPACE_SILAN = SilanSpaceId.make("space-silan");
+const SPACE_RESEARCH = SilanSpaceId.make("space-research");
+const MOUNT_EREMION = SilanSpaceMountId.make("mount-eremion");
+const PROJ_EREMION = ProjectId.make("proj-1");
+const NOW = "2026-11-25T00:00:00.000Z";
+
+const SAMPLE_SPACES: ReadonlyArray<SilanSpaceEntry> = [
+  {
+    id: SPACE_SILAN,
+    environmentId: ENV_ID,
+    ownerScope: SCOPE_ID,
+    authorPrincipalId: OWNER_ID,
+    revision: SilanRevision.make(1),
+    title: SilanConversationTitle.make("Silan 1 Release"),
+    goal: SilanSpaceGoal.make("Ship Silan 1"),
+    progressSummary: null,
+    blocker: null,
+    nextStep: null,
+    origin: "userStated",
+    status: "active",
+    adopted: true,
+    originConversationId: null,
+    source: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    mounts: [
+      {
+        id: MOUNT_EREMION,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        spaceId: SPACE_SILAN,
+        revision: SilanRevision.make(1),
+        kind: "project",
+        projectId: PROJ_EREMION,
+        label: null,
+        isDefault: true,
+        sortOrder: 0,
+        repoTitle: "eremion",
+        workspaceRoot: "/workspace/eremion",
+        status: "ready",
+        missing: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+    ],
+  },
+  {
+    id: SPACE_RESEARCH,
+    environmentId: ENV_ID,
+    ownerScope: SCOPE_ID,
+    authorPrincipalId: OWNER_ID,
+    revision: SilanRevision.make(1),
+    title: SilanConversationTitle.make("AI Hardware Weekly"),
+    goal: SilanSpaceGoal.make("Weekly hardware notes"),
+    progressSummary: null,
+    blocker: null,
+    nextStep: null,
+    origin: "userStated",
+    status: "active",
+    adopted: true,
+    originConversationId: null,
+    source: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    mounts: [],
+  },
+];
 
 const mockState = vi.hoisted(() => ({
   calls: [] as Array<{ readonly label: string; readonly value: unknown }>,
+  roster: null as SilanGetBotRosterResult | null,
   reset() {
     mockState.calls = [];
+    mockState.roster = null;
   },
 }));
 
@@ -29,22 +115,86 @@ vi.mock("../../components/ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
 
+vi.mock("../shell/silanShellState", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../shell/silanShellState")>();
+  return {
+    ...actual,
+    silanEnvironmentSelectionAtom: () =>
+      Atom.make({ status: "ready" as const, environmentId: ENV_ID }),
+  };
+});
+
+vi.mock("../../state/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/server")>();
+  return {
+    ...actual,
+    providersIgnoringCheckedAtAtom: () =>
+      Atom.make([
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          isDefault: true,
+          auth: { status: "authenticated" },
+          models: [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true, isCustom: false }],
+        },
+      ] as never),
+  };
+});
+
 vi.mock("../../state/entities", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../state/entities")>();
   return {
     ...actual,
     useProjects: () => [
       {
-        id: "proj-1" as never,
-        environmentId: "env-local" as never,
-        title: "Silan Desktop",
-        workspaceRoot: "/workspace/silan",
+        id: PROJ_EREMION,
+        environmentId: ENV_ID,
+        title: "eremion",
+        workspaceRoot: "/workspace/eremion",
         defaultModelSelection: null,
         scripts: [],
-        createdAt: "2026-11-24T00:00:00.000Z",
-        updatedAt: "2026-11-24T00:00:00.000Z",
+        createdAt: NOW,
+        updatedAt: NOW,
       },
     ],
+    useThreadShells: () => [],
+  };
+});
+
+vi.mock("../spaces/silanSpacesQuery", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../spaces/silanSpacesQuery")>();
+  return {
+    ...actual,
+    useSilanSpaces: () => ({
+      spaces: SAMPLE_SPACES,
+      spacesById: new Map(SAMPLE_SPACES.map((entry) => [entry.id, entry])),
+      isPending: false,
+      error: null,
+      refresh: () => undefined,
+    }),
+  };
+});
+
+vi.mock("./botOperations", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./botOperations")>();
+  return {
+    ...actual,
+    useSilanBotWorkspace: () => ({
+      roster: mockState.roster,
+      isPending: false,
+      error: null,
+      refresh: () => undefined,
+    }),
+    useBotSkillNote: () => ({
+      data: null,
+      isPending: false,
+      error: null,
+      refresh: () => undefined,
+    }),
   };
 });
 
@@ -56,6 +206,7 @@ vi.mock("../../state/use-atom-command", () => ({
         return AsyncResult.success({
           bot: { id: "bot-created" },
           memberships: [],
+          spaceMemberships: [],
           receipt: {},
         });
       }
@@ -72,15 +223,16 @@ vi.mock("../../state/use-atom-command", () => ({
           receipt: {},
         });
       }
+      if (command.label === silanBots.setSpaceGovernance.label) {
+        return AsyncResult.success({
+          governance: {},
+          receipt: {},
+        });
+      }
       return AsyncResult.success({});
     };
   },
 }));
-
-const ENV_ID = EnvironmentId.make("env-local");
-const SCOPE_ID = SilanScopeId.make("owner");
-const BOT_A = SilanBotId.make("bot-a");
-const GROUP_ID = SilanBotGroupId.make("grp-1");
 
 async function setup() {
   mockState.reset();
@@ -95,13 +247,14 @@ function makeGroup(): SilanBotGroup {
     revision: SilanRevision.make(2),
     title: "Release Gate",
     goal: "Verify migration 118 before cutover",
-    projectId: ProjectId.make("proj-1"),
+    spaceId: SPACE_SILAN,
+    projectId: PROJ_EREMION,
     conversationId: null,
     lead: { kind: "silan" },
     members: [{ botId: BOT_A, role: "helper" }],
     lifecycle: "active",
-    createdAt: "2026-11-24T00:00:00.000Z" as never,
-    updatedAt: "2026-11-24T00:00:00.000Z" as never,
+    createdAt: NOW as never,
+    updatedAt: NOW as never,
   };
 }
 
@@ -121,7 +274,7 @@ const SAMPLE_PROVIDER_ENTRIES = [
 ];
 
 describe("SilanBotFlows browser interactions", () => {
-  it("validates required fields, shuffles composer portrait, and submits CreateBotDialog", async () => {
+  it("validates required fields, adds a 0-mount research space, and submits spaceMemberships in CreateBotDialog", async () => {
     await setup();
     const onCreated = vi.fn();
 
@@ -148,6 +301,11 @@ describe("SilanBotFlows browser interactions", () => {
       page.getByPlaceholder("What this Bot owns and checks first"),
       "Audits SQLite migrations and rollback safety",
     );
+
+    // Add second space (`AI Hardware Weekly`, 0-mount pure research space) and verify context-aware role label.
+    await userEvent.click(page.getByRole("button", { name: "+ Join space" }));
+    await expect.element(page.getByText("Member (notes & topics)")).toBeVisible();
+
     await userEvent.click(createButton);
 
     await vi.waitFor(() => {
@@ -155,6 +313,143 @@ describe("SilanBotFlows browser interactions", () => {
     });
     const mutateCall = mockState.calls.find((c) => c.label === silanBots.mutateBot.label);
     expect(mutateCall).toBeDefined();
+    expect(mutateCall?.value).toMatchObject({
+      environmentId: ENV_ID,
+      input: {
+        change: {
+          action: "create",
+          name: "Schema Guard",
+          spaceMemberships: [
+            { spaceId: SPACE_SILAN, role: "member", access: "workspaceWrite" },
+            { spaceId: SPACE_RESEARCH, role: "member", access: "workspaceWrite" },
+          ],
+        },
+      },
+    });
+  });
+
+  it("renders Bot profile joined-spaces strip, pill composer without directory chip, and mutates space permissions", async () => {
+    await setup();
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Owns migrations and Effect service boundaries.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3, dailyCostUsdLimit: 25 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "working", headline: "Updating migration 120" },
+          memberships: [],
+          spaceMemberships: [
+            {
+              environmentId: ENV_ID,
+              ownerScope: SCOPE_ID,
+              spaceId: SPACE_SILAN,
+              botId: BOT_A,
+              revision: SilanRevision.make(1),
+              role: "reviewer",
+              access: "readOnly",
+              whoCanAssign: "silanOnly",
+              maxHelpers: 0,
+              allowedActions: [],
+              grantedBy: "user",
+              createdAt: NOW as never,
+              updatedAt: NOW as never,
+            },
+            {
+              environmentId: ENV_ID,
+              ownerScope: SCOPE_ID,
+              spaceId: SPACE_RESEARCH,
+              botId: BOT_A,
+              revision: SilanRevision.make(1),
+              role: "member",
+              access: "workspaceWrite",
+              whoCanAssign: "spaceLead",
+              maxHelpers: 2,
+              allowedActions: [],
+              grantedBy: "user",
+              createdAt: NOW as never,
+              updatedAt: NOW as never,
+            },
+          ],
+        },
+      ],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID, tab: "chat" }} />
+      </SidebarProvider>,
+      { router: "/bots/bot-a" },
+    );
+
+    const strip = screen.getByTestId("bot-joined-spaces-strip");
+    await expect.element(strip.getByText("Joined spaces · 2")).toBeVisible();
+    await expect.element(strip.getByText("Read-only")).toBeVisible();
+    // Composer has no project/directory picker capsule.
+    expect(screen.container.querySelector('[aria-label^="Choose project"]')).toBeNull();
+
+    // Render `Spaces & permissions` tab (`tab: "access"`) and update whoCanAssign via `silan.setSpaceGovernance`.
+    await screen.rerender(
+      <SidebarProvider>
+        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID, tab: "access" }} />
+      </SidebarProvider>,
+    );
+    const permTab = screen.getByTestId("bot-spaces-permissions-tab");
+    await expect.element(permTab.getByText("0 mounts · Pure research space")).toBeVisible();
+    await expect.element(permTab.getByText("Member (notes & topics)")).toBeVisible();
+    await expect.element(permTab.getByText("Reviewer (strictly read-only)")).toBeVisible();
+
+    await userEvent.click(
+      permTab.getByRole("combobox", { name: "Who may assign in Silan 1 Release" }),
+    );
+    await userEvent.click(page.getByRole("option", { name: "Space lead may assign" }));
+
+    await vi.waitFor(() => {
+      const govCall = mockState.calls.find((c) => c.label === silanBots.setSpaceGovernance.label);
+      expect(govCall?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          spaceId: SPACE_SILAN,
+          memberships: [
+            {
+              operation: "upsert",
+              botId: BOT_A,
+              role: "reviewer",
+              access: "readOnly",
+              whoCanAssign: "spaceLead",
+            },
+          ],
+        },
+      });
+    });
   });
 
   it("enforces stop-before-dissolve when a Group still has active Bot tasks", async () => {
