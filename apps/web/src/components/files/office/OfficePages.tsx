@@ -26,6 +26,8 @@ export function OfficePages(props: {
   pages: readonly PageSize[];
   paint: PaintPage;
   kind: "slide" | "page";
+  initialPage?: number | null | undefined;
+  revealRequestId?: number | undefined;
   overlay?: (index: number) => ReactNode;
   footer?: (index: number) => ReactNode;
   scrollRef?: RefObject<((index: number, y?: number) => void) | null>;
@@ -36,7 +38,12 @@ export function OfficePages(props: {
   const rows = useRef(new Map<number, HTMLDivElement>());
   const [width, setWidth] = useState(0);
   const [settledWidth, setSettledWidth] = useState(0);
-  const [mounted, setMounted] = useState(6);
+  const requiredMounted = props.initialPage && props.initialPage > 0 ? props.initialPage + 2 : 6;
+  const [mounted, setMounted] = useState(() => Math.max(6, requiredMounted));
+  if (mounted < requiredMounted && mounted < props.pages.length) {
+    setMounted(Math.min(props.pages.length, requiredMounted));
+  }
+  const appliedRevealKey = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Observe the scroll container width and debounce raster resizing, releasing the observer and timer on unmount.
   useEffect(() => {
     const root = scroller.current;
@@ -73,6 +80,25 @@ export function OfficePages(props: {
       },
     [props.pages, width],
   );
+  const pageCount = props.pages.length;
+  const initialPage = props.initialPage;
+  const revealRequestId = props.revealRequestId;
+  const onPageChange = props.onPageChange;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to an explicitly requested slide or document page once layout width and page row are ready.
+  useEffect(() => {
+    if (width <= 0 || pageCount === 0 || !initialPage || initialPage <= 0) {
+      return;
+    }
+    const targetIndex = Math.min(pageCount - 1, initialPage - 1);
+    if (targetIndex >= mounted) return;
+    const key = `${revealRequestId ?? 0}:${targetIndex}`;
+    if (appliedRevealKey.current === key) return;
+    const row = rows.current.get(targetIndex);
+    if (!row) return;
+    appliedRevealKey.current = key;
+    scroller.current?.scrollTo({ top: Math.max(0, row.offsetTop - 24) });
+    onPageChange?.(targetIndex);
+  }, [width, mounted, pageCount, initialPage, revealRequestId, onPageChange]);
   return (
     <div
       ref={scroller}

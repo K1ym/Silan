@@ -1,5 +1,5 @@
 import { SILAN_FLOWER_PATH } from "@t3tools/client-runtime/state/silan";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation,
@@ -11,6 +11,7 @@ import type {
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
   AlertCircleIcon,
@@ -24,6 +25,7 @@ import {
   FileCodeIcon,
   FileTextIcon,
   FolderKanbanIcon,
+  GlobeIcon,
   SearchIcon,
   WrenchIcon,
 } from "lucide-react";
@@ -32,9 +34,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { setSilanActivePanel } from "../../silan/shell/silanShellState";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
+import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { useProjects } from "../../state/entities";
+import type { ChatFileAttachment } from "../../types";
 import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { SilanCitationEntity } from "./SilanEntityChip";
@@ -51,9 +54,11 @@ import {
 } from "./SilanTurnTrace.logic";
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+const PAGINATED_DOC_EXT_RE = /\.(?:pdf|docx?|pptx?|xlsx?|odt|odp|ods|epub)$/iu;
 
 export function SilanTurnTrace({
   hostRef,
+  explicitEnvironmentId,
   run,
   hasVisibleText,
   bufferDraining,
@@ -69,12 +74,15 @@ export function SilanTurnTrace({
   bots,
   anchoredWorks,
   conversationTitles,
+  spacesById,
+  fileAttachments,
   canPauseMemory,
   canPauseUnderstanding,
   onOpenNotes,
   onOpenWorkInPanel,
   onOpenEntity,
   onSkipEntityThisTime,
+  onPauseEntity,
   onSelectTopic,
   reasoningText,
   liveReasoningRound,
@@ -83,6 +91,7 @@ export function SilanTurnTrace({
   liveTools,
 }: {
   readonly hostRef: ScopedThreadRef;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly run: SilanRunSummary;
   readonly hasVisibleText: boolean;
   readonly bufferDraining: boolean;
@@ -104,12 +113,15 @@ export function SilanTurnTrace({
   }>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
+  readonly spacesById?: ReadonlyMap<string, { readonly title: string }> | undefined;
+  readonly fileAttachments?: ReadonlyArray<ChatFileAttachment> | undefined;
   readonly canPauseMemory: boolean;
   readonly canPauseUnderstanding: boolean;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork) => void;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
   readonly onSkipEntityThisTime: (entity: SilanCitationEntity) => void;
+  readonly onPauseEntity?: ((entity: SilanCitationEntity) => void) | undefined;
   readonly onSelectTopic?: ((conversationId: SilanConversationId) => void) | undefined;
   readonly reasoningText?: string | undefined;
   readonly liveReasoningRound?: number | undefined;
@@ -118,11 +130,19 @@ export function SilanTurnTrace({
   readonly liveTools?: ReadonlyArray<SilanLiveToolInput> | undefined;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY);
   const allProjects = useProjects();
   const hasWorkspaceProject = allProjects.some(
     (project) => project.environmentId === hostRef.environmentId,
   );
+
+  const findMatchingAttachment = (rawPath: string): ChatFileAttachment | undefined => {
+    if (!fileAttachments || fileAttachments.length === 0) return undefined;
+    const trimmed = rawPath.trim();
+    const base = trimmed.split(/[\\/]/u).pop() ?? trimmed;
+    return fileAttachments.find((att) => att.name === trimmed || att.name === base);
+  };
 
   const [trackedReasoningRound, setTrackedReasoningRound] = useState<number | undefined>(
     liveReasoningRound,
@@ -164,6 +184,7 @@ export function SilanTurnTrace({
     bots,
     ...(anchoredWorks === undefined ? {} : { anchoredWorks }),
     conversationTitles,
+    ...(spacesById === undefined ? {} : { spacesById }),
     canPauseMemory,
     canPauseUnderstanding,
     ...(reasoningText === undefined ? {} : { reasoningText }),
@@ -379,6 +400,8 @@ export function SilanTurnTrace({
         return gt("Completed subtask");
       case "failedSubtask":
         return gt("Subtask failed");
+      case "updatedSpace":
+        return gt("Updated space");
       case "updatedMatter":
         return gt("Updated progress");
       case "renamedTopic":
@@ -417,7 +440,9 @@ export function SilanTurnTrace({
     if (metrics.updatedUnderstanding) {
       clauses.push(gt("Updated understanding"));
     }
-    if (metrics.updatedMatter) {
+    if (metrics.updatedSpace) {
+      clauses.push(gt("Updated space"));
+    } else if (metrics.updatedMatter) {
       clauses.push(gt("Updated progress"));
     }
     if (metrics.draftedBotName) {
@@ -577,7 +602,13 @@ export function SilanTurnTrace({
               data-silan-trace-pill=""
               data-pill-kind="memory"
               onClick={() =>
-                setSilanActivePanel(pill.kind === "memory" ? "memory" : "understanding")
+                void navigate({
+                  to: "/her",
+                  search: {
+                    tab: "about",
+                    ...(explicitEnvironmentId ? { environmentId: explicitEnvironmentId } : {}),
+                  },
+                })
               }
             >
               <BookOpenIcon aria-hidden="true" className="size-3 shrink-0" />
@@ -587,16 +618,21 @@ export function SilanTurnTrace({
           );
         }
 
+        const originShortLabel =
+          source.origin === "userStated" ? gt("You said") : gt("She noticed");
+        const spaceScope = source.spaceScope;
         const headerTitle =
-          source.origin === "userStated"
-            ? gt("What you said on {date}", {
-                date: source.dateLabel,
-                $context: "silan entity hover card header",
-              })
-            : gt("She noticed on {date}", {
-                date: source.dateLabel,
-                $context: "silan entity hover card header",
-              });
+          spaceScope !== undefined
+            ? `${spaceScope.kind === "global" ? gt("Global", { $context: "silan her space scope" }) : spaceScope.title} · ${originShortLabel}`
+            : source.origin === "userStated"
+              ? gt("What you said on {date}", {
+                  date: source.dateLabel,
+                  $context: "silan entity hover card header",
+                })
+              : gt("She noticed on {date}", {
+                  date: source.dateLabel,
+                  $context: "silan entity hover card header",
+                });
 
         const citationEntity: SilanCitationEntity =
           source.kind === "memory"
@@ -610,6 +646,7 @@ export function SilanTurnTrace({
                 dateLabel: source.dateLabel,
                 quote: source.quote,
                 ...(source.fromTopicTitle ? { fromTopicTitle: source.fromTopicTitle } : {}),
+                ...(spaceScope ? { spaceScope } : {}),
                 canPause: source.canPause,
               }
             : {
@@ -622,6 +659,7 @@ export function SilanTurnTrace({
                 dateLabel: source.dateLabel,
                 quote: source.quote,
                 ...(source.fromTopicTitle ? { fromTopicTitle: source.fromTopicTitle } : {}),
+                ...(spaceScope ? { spaceScope } : {}),
                 canPause: source.canPause,
               };
 
@@ -641,10 +679,19 @@ export function SilanTurnTrace({
               align="start"
               sideOffset={6}
               padding="none"
-              className="w-72 overflow-hidden"
+              className="w-76 overflow-hidden"
             >
-              <div className="flex min-h-8 items-center gap-1.5 border-b border-border/70 px-3 py-1 text-xs font-medium text-foreground">
-                <BookOpenIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
+              <div className="flex min-h-8 items-center gap-1.5 border-b border-border/70 bg-silan-mist/65 px-3 py-1 text-xs font-medium text-foreground">
+                {spaceScope?.kind === "space" ? (
+                  <SilanSpaceSeal
+                    space={{ id: spaceScope.spaceId, title: spaceScope.title }}
+                    size="xs"
+                  />
+                ) : spaceScope?.kind === "global" ? (
+                  <GlobeIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+                ) : (
+                  <BookOpenIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
+                )}
                 <span className="min-w-0 truncate">{headerTitle}</span>
                 <span className="ms-auto shrink-0 text-xs">
                   <InlineButton tone="default" onClick={() => onOpenEntity(citationEntity)}>
@@ -657,24 +704,39 @@ export function SilanTurnTrace({
                 <blockquote className="border-s-2 border-silan-ochre ps-2 text-foreground wrap-anywhere">
                   {source.quote}
                 </blockquote>
-                {source.fromTopicTitle || source.canPause ? (
+                {source.fromTopicTitle || spaceScope !== undefined || source.canPause ? (
                   <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span className="min-w-0 truncate">
                       {source.fromTopicTitle
-                        ? gt("From “{topic}”", {
-                            topic: source.fromTopicTitle,
-                            $context: "silan entity hover card source topic",
-                          })
-                        : null}
+                        ? spaceScope !== undefined
+                          ? `${gt("From “{topic}”", {
+                              topic: source.fromTopicTitle,
+                              $context: "silan entity hover card source topic",
+                            })} · ${source.dateLabel}`
+                          : gt("From “{topic}”", {
+                              topic: source.fromTopicTitle,
+                              $context: "silan entity hover card source topic",
+                            })
+                        : spaceScope !== undefined
+                          ? source.dateLabel
+                          : null}
                     </span>
                     {source.canPause ? (
-                      <span className="shrink-0 text-xs">
+                      <span className="inline-flex shrink-0 items-center gap-2.5 text-xs">
                         <InlineButton
                           tone="muted"
                           onClick={() => onSkipEntityThisTime(citationEntity)}
                         >
                           {gt("Don't use this time")}
                         </InlineButton>
+                        {onPauseEntity ? (
+                          <InlineButton
+                            tone="default"
+                            onClick={() => onPauseEntity(citationEntity)}
+                          >
+                            {gt("Pause this")}
+                          </InlineButton>
+                        ) : null}
                       </span>
                     ) : null}
                   </div>
@@ -685,9 +747,12 @@ export function SilanTurnTrace({
         );
       }
       case "file": {
-        const canOpenInFilePanel = hasWorkspaceProject && !pill.isMaterialAttachment;
+        const matchedAttachment = findMatchingAttachment(pill.path);
+        const canOpenInFilePanel =
+          matchedAttachment !== undefined || (hasWorkspaceProject && !pill.isMaterialAttachment);
         const inlineDrawerKey = `file-inline:${itemKey}`;
         const isOpen = openInlineKeys.has(inlineDrawerKey);
+        const FileIcon = PAGINATED_DOC_EXT_RE.test(pill.path) ? FileTextIcon : FileCodeIcon;
         return (
           <button
             type="button"
@@ -696,14 +761,20 @@ export function SilanTurnTrace({
             data-silan-mono=""
             aria-expanded={canOpenInFilePanel ? undefined : isOpen}
             onClick={() => {
+              if (matchedAttachment) {
+                useRightPanelStore
+                  .getState()
+                  .openAttachment(hostRef, matchedAttachment, pill.page ?? pill.line);
+                return;
+              }
               if (canOpenInFilePanel) {
-                useRightPanelStore.getState().openFile(hostRef, pill.path, pill.line);
+                useRightPanelStore.getState().openFile(hostRef, pill.path, pill.line ?? pill.page);
                 return;
               }
               toggleInlineDrawer(inlineDrawerKey);
             }}
           >
-            <FileCodeIcon aria-hidden="true" className="size-3 shrink-0" />
+            <FileIcon aria-hidden="true" className="size-3 shrink-0" />
             <span className="max-w-72 truncate">{pill.label}</span>
             {canOpenInFilePanel ? (
               <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
@@ -765,13 +836,53 @@ export function SilanTurnTrace({
           </button>
         );
       }
+      case "space": {
+        return (
+          <button
+            type="button"
+            data-silan-trace-pill=""
+            data-pill-kind="space"
+            onClick={() => {
+              if (pill.spaceId) {
+                void navigate({
+                  to: "/spaces/$spaceId",
+                  params: { spaceId: pill.spaceId },
+                  ...(explicitEnvironmentId
+                    ? { search: { environmentId: explicitEnvironmentId } }
+                    : {}),
+                });
+                return;
+              }
+              void navigate({
+                to: "/her",
+                search: {
+                  tab: "matters",
+                  ...(explicitEnvironmentId ? { environmentId: explicitEnvironmentId } : {}),
+                },
+              });
+            }}
+          >
+            <SilanSpaceSeal space={{ id: pill.spaceId, title: pill.label }} size="2xs" />
+            <span className="max-w-52 truncate">{pill.label}</span>
+            <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+          </button>
+        );
+      }
       case "matter": {
         return (
           <button
             type="button"
             data-silan-trace-pill=""
             data-pill-kind="matter"
-            onClick={() => setSilanActivePanel("matters")}
+            onClick={() =>
+              void navigate({
+                to: "/her",
+                search: {
+                  tab: "matters",
+                  ...(explicitEnvironmentId ? { environmentId: explicitEnvironmentId } : {}),
+                },
+              })
+            }
           >
             <FolderKanbanIcon aria-hidden="true" className="size-3 shrink-0" />
             <span className="max-w-52 truncate">{pill.label}</span>
@@ -827,7 +938,9 @@ export function SilanTurnTrace({
     if (!pill) return null;
 
     if (pill.kind === "file") {
-      const canOpenInFilePanel = hasWorkspaceProject && !pill.isMaterialAttachment;
+      const matchedAttachment = findMatchingAttachment(pill.path);
+      const canOpenInFilePanel =
+        matchedAttachment !== undefined || (hasWorkspaceProject && !pill.isMaterialAttachment);
       const inlineDrawerKey = `file-inline:${item.key}`;
       if (canOpenInFilePanel || !openInlineKeys.has(inlineDrawerKey)) return null;
       return (

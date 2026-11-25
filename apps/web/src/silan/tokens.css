@@ -1001,7 +1001,12 @@ button[data-silan-fchip]:hover,
   background: var(--primary);
 }
 
-/* Selected Space / Topic / Bot / Group row in the sidebar: 3px cobalt bar on the panel edge, no fill. */
+/* Selected Space / Topic / Bot / Group row in the sidebar: full-row subtle fill + 3px cobalt bar on the panel edge. */
+[data-silan-row][data-selected],
+[data-silan-row][data-selected]:hover {
+  background: var(--color-silan-row-on);
+}
+
 [data-silan-row][data-selected]::before {
   content: "";
   position: absolute;
@@ -1145,6 +1150,11 @@ button[data-silan-fchip]:hover,
 
 [data-silan-row]:hover [data-silan-cutout] {
   box-shadow: 0 0 0 2px var(--color-silan-row);
+}
+
+[data-silan-row][data-selected] [data-silan-cutout],
+[data-silan-row][data-selected]:hover [data-silan-cutout] {
+  box-shadow: 0 0 0 2px var(--color-silan-row-on);
 }
 
 /* Simplified Silan mark ("S", no flower) used exclusively inside group avatars. */

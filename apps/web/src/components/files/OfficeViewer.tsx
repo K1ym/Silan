@@ -58,6 +58,8 @@ export default function OfficeViewer(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly initialPage?: number | null | undefined;
+  readonly revealRequestId?: number | undefined;
 }) {
   if (props.kind === "docx" || props.kind === "xlsx" || props.kind === "pptx")
     return (
@@ -73,6 +75,8 @@ function ExtendedOfficeViewer(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly initialPage?: number | null | undefined;
+  readonly revealRequestId?: number | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -90,7 +94,16 @@ function ExtendedOfficeViewer(props: {
   const [workbook, setWorkbook] = useState<Workbook | null>(null);
   const [count, setCount] = useState(0);
   const [fileSize, setFileSize] = useState(props.sizeBytes);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(() =>
+    props.initialPage && props.initialPage > 0 ? props.initialPage - 1 : 0,
+  );
+  const [appliedRevealId, setAppliedRevealId] = useState(props.revealRequestId ?? 0);
+  if ((props.revealRequestId ?? 0) !== appliedRevealId) {
+    setAppliedRevealId(props.revealRequestId ?? 0);
+    if (props.initialPage && props.initialPage > 0) {
+      setPage(count > 0 ? Math.min(count - 1, props.initialPage - 1) : props.initialPage - 1);
+    }
+  }
   const workerRef = useRef<Worker | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the Office fetch, preparation worker, and timeout for this source and release them on cleanup.
@@ -126,6 +139,7 @@ function ExtendedOfficeViewer(props: {
         if (timerRef.current) clearTimeout(timerRef.current);
         setDocument(result);
         setCount(result.pages.length > 1 ? result.pages.length : 0);
+        setPage((prev) => Math.min(Math.max(0, result.pages.length - 1), Math.max(0, prev)));
       } else if (result.type === "notebook") {
         if (timerRef.current) clearTimeout(timerRef.current);
         setNotebook(result);
@@ -133,6 +147,7 @@ function ExtendedOfficeViewer(props: {
         if (timerRef.current) clearTimeout(timerRef.current);
         setWorkbook(result);
         setCount(result.sheets.length);
+        setPage((prev) => Math.min(Math.max(0, result.sheets.length - 1), Math.max(0, prev)));
       } else if (result.type === "sheet-page") {
         const key = `${result.sheet}:${result.index}`;
         pendingPages.current.delete(key);

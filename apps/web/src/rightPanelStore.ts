@@ -256,7 +256,11 @@ interface RightPanelStoreState {
     folderTrail: string,
     keepSource?: boolean,
   ) => void;
-  openAttachment: (ref: ScopedThreadRef, attachment: ChatFileAttachment) => void;
+  openAttachment: (
+    ref: ScopedThreadRef,
+    attachment: ChatFileAttachment,
+    revealPage?: number,
+  ) => void;
   openPullRequest: (
     ref: ScopedThreadRef,
     target: {
@@ -412,12 +416,16 @@ const fileSurface = (
   revealRequestId,
 });
 
-const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface => ({
+const attachmentSurface = (
+  attachment: ChatFileAttachment,
+  revealLine: number | null = null,
+  revealRequestId = 0,
+): RightPanelSurface => ({
   id: `attachment:${attachment.id}`,
   kind: "file",
   relativePath: attachment.name,
-  revealLine: null,
-  revealRequestId: 0,
+  revealLine,
+  revealRequestId,
   attachment,
 });
 
@@ -1224,16 +1232,43 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return { ...current, isOpen: true, activeSurfaceId: target.id, surfaces };
           }),
         ),
-      openAttachment: (ref, attachment) =>
+      openAttachment: (ref, attachment, revealPage) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
             const withoutStandaloneExplorer = current.surfaces.filter(
               (surface) => surface.kind !== "files",
             );
-            return upsertSurface(
-              { ...current, surfaces: withoutStandaloneExplorer },
-              attachmentSurface(attachment),
+            const surfaceId = `attachment:${attachment.id}` as const;
+            const existing = withoutStandaloneExplorer.find(
+              (surface): surface is Extract<RightPanelSurface, { kind: "file" }> =>
+                surface.id === surfaceId && surface.kind === "file",
             );
+            const normalizedPage = normalizeRevealLine(revealPage);
+            if (normalizedPage === null) {
+              return upsertSurface(
+                { ...current, surfaces: withoutStandaloneExplorer },
+                attachmentSurface(
+                  attachment,
+                  existing?.revealLine ?? null,
+                  existing?.revealRequestId ?? 0,
+                ),
+              );
+            }
+            const surface = attachmentSurface(
+              attachment,
+              normalizedPage,
+              (existing?.revealRequestId ?? 0) + 1,
+            );
+            return {
+              ...current,
+              isOpen: true,
+              activeSurfaceId: surface.id,
+              surfaces: existing
+                ? withoutStandaloneExplorer.map((entry) =>
+                    entry.id === surface.id ? surface : entry,
+                  )
+                : [...withoutStandaloneExplorer, surface],
+            };
           }),
         ),
       openTerminal: (ref, terminalId) =>

@@ -1,5 +1,10 @@
 import type { SilanObjectRef } from "@t3tools/contracts/silan/domain";
-import { CommandId, type ChatAttachment, type EnvironmentId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type ChatAttachment,
+  type ChatFileAttachment,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   makeSilanPendingMessage,
@@ -1711,6 +1716,22 @@ export function SilanTimeline({
             {messages.map((message, index) => {
               const anchoredWorks = partitionedWorks.byMessageId.get(message.id);
               const isLatest = index === messages.length - 1;
+              const seenAttachmentIds = new Set<string>();
+              const availableFileAttachments: ChatFileAttachment[] = [];
+              for (const candidateMsg of [message, ...messages.slice(0, index).toReversed()]) {
+                for (const att of candidateMsg.attachments ?? []) {
+                  if (att.type === "file" && !seenAttachmentIds.has(att.id)) {
+                    seenAttachmentIds.add(att.id);
+                    availableFileAttachments.push({
+                      type: "file",
+                      id: att.id,
+                      name: att.name,
+                      mimeType: att.mimeType,
+                      sizeBytes: att.sizeBytes,
+                    });
+                  }
+                }
+              }
               return (
                 <div key={message.id} className="flex flex-col gap-6">
                   {startsNewDay(messages[index - 1]?.createdAt, message.createdAt) ? (
@@ -1759,6 +1780,7 @@ export function SilanTimeline({
                       anchoredWorks={anchoredWorks}
                       conversationTitles={conversationTitles}
                       spacesById={spacesById}
+                      fileAttachments={availableFileAttachments}
                       activeNoteReference={noteReference}
                       canPauseMemory={canMutateMemory}
                       canPauseUnderstanding={canMutateUnderstanding}
@@ -2380,6 +2402,7 @@ function SilanResponse({
   anchoredWorks,
   conversationTitles,
   spacesById,
+  fileAttachments,
   activeNoteReference,
   canPauseMemory,
   canPauseUnderstanding,
@@ -2417,6 +2440,7 @@ function SilanResponse({
   readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
   readonly spacesById: ReadonlyMap<SilanSpaceId, { readonly title: string }>;
+  readonly fileAttachments?: ReadonlyArray<ChatFileAttachment> | undefined;
   readonly activeNoteReference: SilanObjectRef | null;
   readonly canPauseMemory: boolean;
   readonly canPauseUnderstanding: boolean;
@@ -2532,6 +2556,7 @@ function SilanResponse({
       ) : null}
       <SilanTurnTrace
         hostRef={hostRef}
+        explicitEnvironmentId={explicitEnvironmentId}
         run={run}
         hasVisibleText={displayedText.length > 0}
         bufferDraining={isDraining}
@@ -2547,12 +2572,15 @@ function SilanResponse({
         bots={bots}
         anchoredWorks={anchoredWorks}
         conversationTitles={conversationTitles}
+        spacesById={spacesById}
+        fileAttachments={fileAttachments}
         canPauseMemory={canPauseMemory}
         canPauseUnderstanding={canPauseUnderstanding}
         onOpenNotes={onOpenNotes}
         onOpenWorkInPanel={(work) => onOpenWorkInPanel(work)}
         onOpenEntity={onOpenEntity}
         onSkipEntityThisTime={onSkipEntityThisTime}
+        onPauseEntity={onPauseEntity}
         reasoningText={liveReasoning?.text}
         liveReasoningRound={liveReasoning?.round}
         liveTools={liveTools}

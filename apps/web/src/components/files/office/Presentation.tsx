@@ -16,13 +16,17 @@ import { m } from "~/i18n/messages";
 type Opened = { slides: readonly SlideSummary[]; paint: PaintPage };
 export default function Presentation(props: {
   bytes: ArrayBuffer;
+  initialPage?: number | null | undefined;
+  revealRequestId?: number | undefined;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
 }) {
   const { onError, bytes: source, onDetails } = props;
   const gt = useGT();
   const [opened, setOpened] = useState<Opened>();
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(() =>
+    props.initialPage && props.initialPage > 0 ? props.initialPage - 1 : 0,
+  );
   const [failed, setFailed] = useState<Record<number, boolean>>({});
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open and paint slides through a worker whose requests and lifetime belong to this presentation.
@@ -82,6 +86,7 @@ export default function Presentation(props: {
         if (slides.length === 0 || slides.length > 500)
           throw new Error(m(msg("Preview limited to presentations with 1 to 500 slides.")));
         setOpened({ slides, paint });
+        setPage((prev) => Math.min(slides.length - 1, Math.max(0, prev)));
         onDetails(
           m(
             msg("{count, plural, one {{count} slide} other {{count} slides}}", {
@@ -129,6 +134,8 @@ export default function Presentation(props: {
         pages={opened.slides}
         paint={opened.paint}
         kind="slide"
+        initialPage={props.initialPage}
+        revealRequestId={props.revealRequestId}
         scrollRef={scroll}
         onPageChange={setPage}
         onError={onError}

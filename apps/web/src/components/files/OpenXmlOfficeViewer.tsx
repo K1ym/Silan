@@ -43,6 +43,8 @@ export default function OfficeViewer(props: {
   readonly name: string;
   readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
   readonly sizeBytes?: number;
+  readonly initialPage?: number | null | undefined;
+  readonly revealRequestId?: number | undefined;
 }) {
   const gt = useGT();
   const [error, setError] = useState<string | null>(null);
@@ -142,7 +144,13 @@ export default function OfficeViewer(props: {
             onError={fail}
           />
         ) : (
-          <Viewer bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
+          <Viewer
+            bytes={prepared.bytes}
+            initialPage={props.initialPage}
+            revealRequestId={props.revealRequestId}
+            onDetails={setDetails}
+            onError={fail}
+          />
         )}
       </Suspense>
     </div>

@@ -110,6 +110,8 @@ export function AttachmentFilePreview(props: {
       };
   htmlRender?: boolean;
   threadRef?: ScopedThreadRef;
+  revealPage?: number | null | undefined;
+  revealRequestId?: number | undefined;
   origin?: string;
   onRemove?: () => void;
   onClose?: () => void;
@@ -344,6 +346,8 @@ export function AttachmentFilePreview(props: {
         name={props.name}
         kind={officeKind}
         sizeBytes={props.sizeBytes}
+        initialPage={props.revealPage ?? null}
+        revealRequestId={props.revealRequestId}
       />
     </Suspense>
   ) : kind === "pdf" || kind === "html" ? (
@@ -353,6 +357,8 @@ export function AttachmentFilePreview(props: {
       pdf={kind === "pdf"}
       htmlRender={props.htmlRender === true}
       threadRef={props.threadRef}
+      revealPage={kind === "pdf" ? (props.revealPage ?? null) : null}
+      revealRequestId={kind === "pdf" ? props.revealRequestId : undefined}
       // Each mount signs or creates a new URL, so the URL cannot identify the file across visits.
       // A draft keeps its Blob key after upload, so finishing the upload does not reload the PDF.
       documentKey={

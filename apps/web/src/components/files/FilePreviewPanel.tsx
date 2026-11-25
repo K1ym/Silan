@@ -1663,6 +1663,8 @@ export default function FilePreviewPanel({
               asset={{ environmentId, attachmentId: attachment.id }}
               htmlRender={attachment.htmlRender === true}
               threadRef={threadRef}
+              revealPage={revealLine}
+              revealRequestId={revealRequestId}
             />
           ) : relativePath && isVideo && absolutePath ? (
             <WorkspaceVideoPreview

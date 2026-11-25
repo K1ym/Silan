@@ -16,7 +16,6 @@ import silanErrorIcon from "../../../../../assets/silan/status/silan-error.svg?u
 import silanIdleIcon from "../../../../../assets/silan/status/silan-idle.svg?url";
 import silanWaitingIcon from "../../../../../assets/silan/status/silan-waiting.svg?url";
 import silanWorkingIcon from "../../../../../assets/silan/status/silan-working.svg?url";
-import { isSilanEntryPath } from "../../components/silan/SilanConversation.logic";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
 import { useSidebar } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
@@ -54,7 +53,7 @@ const COLLAPSED_STATUS_ICON: Record<SilanHeaderFlowerKind, string> = {
 };
 
 const railItemClass =
-  "relative grid size-9.5 shrink-0 place-items-center rounded-xl text-muted-foreground outline-hidden hover:bg-silan-rail-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-rail-on aria-[current=page]:text-foreground";
+  "relative grid size-9.5 shrink-0 place-items-center rounded-xl text-muted-foreground outline-hidden hover:bg-silan-rail-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=page]:bg-silan-rail-on aria-[current=page]:text-foreground data-active:bg-silan-rail-on data-active:text-foreground";
 
 function RailTooltip({ label, children }: { label: string; children: ReactElement }) {
   return (
@@ -65,6 +64,13 @@ function RailTooltip({ label, children }: { label: string; children: ReactElemen
   );
 }
 
+function isNotesPath(pathname: string) {
+  return pathname === "/notes" || pathname.startsWith("/notes/");
+}
+
+function isSilanWorkspaceRailActive(pathname: string) {
+  return !isNotesPath(pathname) && !isSettingsPath(pathname);
+}
 /** The icon rail: Silan and Notes on top; collapsing the panel and Settings at the bottom. */
 function SilanRail() {
   const gt = useGT();
@@ -117,6 +123,9 @@ function SilanRail() {
   };
   const silanLabel = "Silan";
   const current = (active: boolean) => (active ? ("page" as const) : undefined);
+  const chatRailActive = isSilanWorkspaceRailActive(pathname);
+  const notesRailActive = isNotesPath(pathname);
+  const settingsRailActive = isSettingsPath(pathname);
 
   return (
     <nav
@@ -135,8 +144,10 @@ function SilanRail() {
               render={
                 <button
                   type="button"
+                  data-silan-rail-btn=""
+                  data-active={chatRailActive ? "" : undefined}
                   aria-label={silanLabel}
-                  aria-current={current(isSilanEntryPath(pathname))}
+                  aria-current={current(chatRailActive)}
                   className={railItemClass}
                 />
               }
@@ -164,8 +175,10 @@ function SilanRail() {
         <RailTooltip label={silanLabel}>
           <Link
             to="/"
+            data-silan-rail-btn=""
+            data-active={chatRailActive ? "" : undefined}
             aria-label={silanLabel}
-            aria-current={current(isSilanEntryPath(pathname))}
+            aria-current={current(chatRailActive)}
             className={railItemClass}
             onClick={handleRailNavigate}
           >
@@ -177,8 +190,10 @@ function SilanRail() {
       <RailTooltip label={gt("Notes")}>
         <Link
           to="/notes"
+          data-silan-rail-btn=""
+          data-active={notesRailActive ? "" : undefined}
           aria-label={gt("Notes")}
-          aria-current={current(pathname === "/notes")}
+          aria-current={current(notesRailActive)}
           className={railItemClass}
           onClick={handleRailNavigate}
         >
@@ -233,8 +248,10 @@ function SilanRail() {
       <RailTooltip label={gt("Settings")}>
         <Link
           to="/settings"
+          data-silan-rail-btn=""
+          data-active={settingsRailActive ? "" : undefined}
           aria-label={gt("Settings")}
-          aria-current={current(isSettingsPath(pathname))}
+          aria-current={current(settingsRailActive)}
           className={railItemClass}
           onClick={handleRailNavigate}
         >

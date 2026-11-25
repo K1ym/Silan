@@ -984,7 +984,7 @@ export function SilanSidebarList() {
         data-selected={isSelected ? "" : undefined}
         data-now-linked={isNowLinked ? "" : undefined}
         className={cn(
-          "group/row relative flex items-center gap-1 rounded-lg px-2.5 hover:bg-silan-row",
+          "group/row relative flex items-center gap-1 rounded-lg px-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
           twoLine ? "min-h-13.5" : "min-h-(--silan-row-h)",
         )}
       >
@@ -1023,7 +1023,7 @@ export function SilanSidebarList() {
         data-silan-row=""
         data-silan-group-row={group.id}
         data-selected={isSelected ? "" : undefined}
-        className="group/row relative flex min-h-14 items-center gap-1 rounded-lg px-3 hover:bg-silan-row"
+        className="group/row relative flex min-h-14 items-center gap-1 rounded-lg px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
       >
         <button
           type="button"
@@ -1303,7 +1303,7 @@ export function SilanSidebarList() {
                 <div
                   data-silan-row=""
                   data-selected={isSelected ? "" : undefined}
-                  className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 rounded-lg ps-1.5 pe-2.5 hover:bg-silan-row"
+                  className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 rounded-lg ps-1.5 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
                 >
                   {space.activeChildren.length > 0 ? (
                     <button
@@ -1463,7 +1463,7 @@ export function SilanSidebarList() {
                     data-silan-row=""
                     data-silan-loose-topic={topic.id}
                     data-selected={isSelectedTopic ? "" : undefined}
-                    className="group/row relative flex min-h-8.5 items-center gap-1 rounded-lg px-3 hover:bg-silan-row"
+                    className="group/row relative flex min-h-8.5 items-center gap-1 rounded-lg px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
                   >
                     <button
                       type="button"

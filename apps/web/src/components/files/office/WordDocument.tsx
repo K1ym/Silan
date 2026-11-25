@@ -25,6 +25,8 @@ type Opened = {
 
 export default function WordDocument(props: {
   bytes: ArrayBuffer;
+  initialPage?: number | null | undefined;
+  revealRequestId?: number | undefined;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
 }) {
@@ -133,6 +135,8 @@ export default function WordDocument(props: {
       pages={opened.pages}
       paint={opened.paint}
       kind="page"
+      initialPage={props.initialPage}
+      revealRequestId={props.revealRequestId}
       scrollRef={scroll}
       onError={onError}
       overlay={(index) => (

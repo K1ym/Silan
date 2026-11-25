@@ -10,6 +10,8 @@ export function OfficeFilePreview(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly initialPage?: number | null | undefined;
+  readonly revealRequestId?: number | undefined;
 }) {
   return (
     <Suspense fallback={<FileSurfaceLoading />}>

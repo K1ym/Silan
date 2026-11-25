@@ -962,6 +962,38 @@ describe("rightPanelStore", () => {
         },
       ],
     });
+
+    const reportPdf = {
+      type: "file" as const,
+      id: "att-pdf-1",
+      name: "report.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 2048,
+    };
+    useRightPanelStore.getState().openAttachment(refA, reportPdf, 4);
+    useRightPanelStore.getState().openAttachment(refA, reportPdf, 9);
+
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "attachment:att-pdf-1",
+      surfaces: [
+        {
+          id: "file:src/index.ts",
+          kind: "file",
+          relativePath: "src/index.ts",
+          revealLine: null,
+          revealRequestId: 3,
+        },
+        {
+          id: "attachment:att-pdf-1",
+          kind: "file",
+          relativePath: "report.pdf",
+          revealLine: 9,
+          revealRequestId: 2,
+          attachment: reportPdf,
+        },
+      ],
+    });
   });
 
   it("removes persisted file surfaces when their workspace no longer exists", () => {

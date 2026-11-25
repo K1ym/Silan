@@ -74,11 +74,16 @@ export type SilanTraceVerbKind =
   | "recordedJudgement"
   | "completedSubtask"
   | "failedSubtask"
+  | "updatedSpace"
   | "updatedMatter"
   | "renamedTopic"
   | "callingTool"
   | "calledTool"
   | "failedTool";
+
+export type SilanTraceSpaceScope =
+  | { readonly kind: "global" }
+  | { readonly kind: "space"; readonly spaceId?: string | undefined; readonly title: string };
 
 export interface SilanTraceMemorySource {
   readonly kind: "memory";
@@ -89,6 +94,7 @@ export interface SilanTraceMemorySource {
   readonly dateLabel: string;
   readonly quote: string;
   readonly fromTopicTitle?: string;
+  readonly spaceScope?: SilanTraceSpaceScope;
   readonly canPause: boolean;
 }
 
@@ -101,6 +107,7 @@ export interface SilanTraceUnderstandingSource {
   readonly dateLabel: string;
   readonly quote: string;
   readonly fromTopicTitle?: string;
+  readonly spaceScope?: SilanTraceSpaceScope;
   readonly canPause: boolean;
 }
 
@@ -125,6 +132,7 @@ export type SilanTracePillTarget =
       readonly path: string;
       readonly label: string;
       readonly line?: number;
+      readonly page?: number;
       readonly byteRange?: { readonly start: number; readonly end: number };
       readonly isMaterialAttachment: boolean;
     }
@@ -136,6 +144,11 @@ export type SilanTracePillTarget =
       readonly avatarSeed?: string;
       readonly summary?: string;
       readonly runnerInstanceId?: string;
+    }
+  | {
+      readonly kind: "space";
+      readonly label: string;
+      readonly spaceId?: string;
     }
   | {
       readonly kind: "matter";
@@ -188,6 +201,7 @@ export interface SilanTraceSummaryMetrics {
   readonly wroteNote: boolean;
   readonly savedMemory: boolean;
   readonly updatedUnderstanding: boolean;
+  readonly updatedSpace: boolean;
   readonly updatedMatter: boolean;
   readonly draftedBotName: string | null;
   readonly dispatchedTask: boolean;
@@ -305,26 +319,66 @@ function formatDurationSeconds(ms: number | undefined): string | null {
   return seconds < 10 ? seconds.toFixed(1) : String(Math.round(seconds));
 }
 
+const PAGINATED_DOC_EXT_RE = /\.(?:pdf|docx?|pptx?|xlsx?|odt|odp|ods|epub)$/iu;
+
 function parseFileTarget(rawName: string): {
   readonly cleanPath: string;
   readonly line?: number;
   readonly lineSuffix?: string;
+  readonly page?: number;
+  readonly pageSuffix?: string;
 } {
   const trimmed = rawName.trim();
-  const lineMatch = /^(.*?)(?::L?(\d+)(?:-L?(\d+))?|\s*·\s*L(\d+)(?:[–-](\d+))?)$/u.exec(trimmed);
+
+  const cnPageMatch =
+    /^(.*?)(?::|\s*·\s*|\s*[（(]|\s+)第\s*(\d+)(?:\s*[–-]\s*(\d+))?\s*页[)）]?$/u.exec(trimmed);
+  if (cnPageMatch) {
+    const cleanPath = (cnPageMatch[1] ?? trimmed).trim();
+    const startPage = Number.parseInt(cnPageMatch[2] ?? "", 10);
+    const endPage = cnPageMatch[3];
+    if (!Number.isNaN(startPage) && startPage > 0) {
+      const pageSuffix = endPage ? `第 ${startPage}–${endPage} 页` : `第 ${startPage} 页`;
+      return { cleanPath, page: startPage, pageSuffix };
+    }
+  }
+
+  const enPageMatch =
+    /^(.*?)(?:#page=(\d+)|(?::|\s*·\s*|\s*\()(?:pp?\.?\s*|pages?\s+)(\d+)(?:\s*[–-]\s*(?:p\.?\s*)?(\d+))?\)?)$/iu.exec(
+      trimmed,
+    );
+  if (enPageMatch) {
+    const cleanPath = (enPageMatch[1] ?? trimmed).trim();
+    const startPage = Number.parseInt(enPageMatch[2] ?? enPageMatch[3] ?? "", 10);
+    const endPage = enPageMatch[4];
+    if (!Number.isNaN(startPage) && startPage > 0) {
+      const pageSuffix = endPage ? `p.${startPage}–${endPage}` : `p.${startPage}`;
+      return { cleanPath, page: startPage, pageSuffix };
+    }
+  }
+
+  const lineMatch = /^(.*?)(?::(L?)(\d+)(?:-L?(\d+))?|\s*·\s*(L)(\d+)(?:[–-](\d+))?)$/u.exec(
+    trimmed,
+  );
   if (!lineMatch) return { cleanPath: trimmed };
   const cleanPath = (lineMatch[1] ?? trimmed).trim();
-  const startLine = Number.parseInt(lineMatch[2] ?? lineMatch[4] ?? "", 10);
-  const endLine = lineMatch[3] ?? lineMatch[5];
-  if (Number.isNaN(startLine) || startLine <= 0) return { cleanPath };
-  const lineSuffix = endLine ? `L${startLine}–${endLine}` : `L${startLine}`;
-  return { cleanPath, line: startLine, lineSuffix };
+  const explicitLineMarker = Boolean(lineMatch[2] || lineMatch[5]);
+  const startNum = Number.parseInt(lineMatch[3] ?? lineMatch[6] ?? "", 10);
+  const endNum = lineMatch[4] ?? lineMatch[7];
+  if (Number.isNaN(startNum) || startNum <= 0) return { cleanPath };
+  if (!explicitLineMarker && PAGINATED_DOC_EXT_RE.test(cleanPath)) {
+    const pageSuffix = endNum ? `p.${startNum}–${endNum}` : `p.${startNum}`;
+    return { cleanPath, page: startNum, pageSuffix };
+  }
+  const lineSuffix = endNum ? `L${startNum}–${endNum}` : `L${startNum}`;
+  return { cleanPath, line: startNum, lineSuffix };
 }
 
 const MUTATION_TOOL_DUPLICATES: ReadonlySet<string> = new Set([
   "changeMemory",
   "changeUnderstanding",
   "proposeWorkingRule",
+  "changeSpace",
+  "proposeSpace",
   "changeMatter",
   "createNote",
   "appendToNote",
@@ -412,8 +466,36 @@ export function projectSilanTurnTrace(input: {
   readonly nextMessageCreatedAt?: string;
   readonly combinedText?: string;
   readonly notes?: ReadonlyArray<Pick<SilanNotePage, "id" | "title">>;
-  readonly memories?: ReadonlyArray<SilanMemory>;
-  readonly understandings?: ReadonlyArray<SilanUnderstanding>;
+  readonly memories?: ReadonlyArray<
+    Pick<
+      SilanMemory,
+      | "id"
+      | "revision"
+      | "text"
+      | "kind"
+      | "origin"
+      | "status"
+      | "conversationId"
+      | "reference"
+      | "createdAt"
+      | "updatedAt"
+    >
+  >;
+  readonly understandings?: ReadonlyArray<
+    Pick<
+      SilanUnderstanding,
+      | "id"
+      | "revision"
+      | "text"
+      | "scope"
+      | "origin"
+      | "status"
+      | "conversationId"
+      | "spaceId"
+      | "createdAt"
+      | "updatedAt"
+    >
+  >;
   readonly bots?: ReadonlyArray<{
     readonly id: SilanBotId;
     readonly name: string;
@@ -423,6 +505,7 @@ export function projectSilanTurnTrace(input: {
   }>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork>;
   readonly conversationTitles?: ReadonlyMap<SilanConversationId, string>;
+  readonly spacesById?: ReadonlyMap<string, { readonly title: string }>;
   readonly canPauseMemory?: boolean;
   readonly canPauseUnderstanding?: boolean;
   readonly reasoningText?: string;
@@ -519,6 +602,7 @@ export function projectSilanTurnTrace(input: {
   let wroteNote = false;
   let savedMemory = false;
   let updatedUnderstanding = false;
+  let updatedSpace = false;
   let updatedMatter = false;
   let draftedBotName: string | null = null;
   let dispatchedTask = false;
@@ -532,6 +616,15 @@ export function projectSilanTurnTrace(input: {
       updatedAt >= input.messageCreatedAt &&
       (input.nextMessageCreatedAt === undefined || updatedAt <= input.nextMessageCreatedAt)
     );
+  };
+
+  const resolveSpaceIdByTitle = (rawTitle: string): string | undefined => {
+    const clean = rawTitle.trim();
+    if (!clean || !input.spacesById) return undefined;
+    for (const [id, space] of input.spacesById) {
+      if (space.title.trim() === clean) return id;
+    }
+    return undefined;
   };
 
   const findRelevantMemory = (): SilanTraceMemorySource | undefined => {
@@ -549,6 +642,10 @@ export function projectSilanTurnTrace(input: {
     const fromTopicTitle = candidate.conversationId
       ? input.conversationTitles?.get(candidate.conversationId)
       : undefined;
+    const spaceId = candidate.reference?.kind === "space" ? candidate.reference.id : null;
+    const spaceTitle = spaceId ? input.spacesById?.get(spaceId)?.title : undefined;
+    const spaceScope: SilanTraceSpaceScope =
+      spaceId && spaceTitle ? { kind: "space", spaceId, title: spaceTitle } : { kind: "global" };
     return {
       kind: "memory",
       memoryId: candidate.id,
@@ -558,6 +655,7 @@ export function projectSilanTurnTrace(input: {
       dateLabel,
       quote: candidate.text,
       ...(fromTopicTitle ? { fromTopicTitle } : {}),
+      spaceScope,
       canPause: Boolean(input.canPauseMemory),
     };
   };
@@ -575,6 +673,10 @@ export function projectSilanTurnTrace(input: {
     const fromTopicTitle = candidate.conversationId
       ? input.conversationTitles?.get(candidate.conversationId)
       : undefined;
+    const spaceId = candidate.spaceId ?? null;
+    const spaceTitle = spaceId ? input.spacesById?.get(spaceId)?.title : undefined;
+    const spaceScope: SilanTraceSpaceScope =
+      spaceId && spaceTitle ? { kind: "space", spaceId, title: spaceTitle } : { kind: "global" };
     return {
       kind: "understanding",
       understandingId: candidate.id,
@@ -584,6 +686,7 @@ export function projectSilanTurnTrace(input: {
       dateLabel,
       quote: candidate.text,
       ...(fromTopicTitle ? { fromTopicTitle } : {}),
+      spaceScope,
       canPause: Boolean(input.canPauseUnderstanding),
     };
   };
@@ -624,14 +727,14 @@ export function projectSilanTurnTrace(input: {
     if (tool === "readWorkFile" || tool === "inspectMaterial") {
       if (!target) return undefined;
       const parsed = parseFileTarget(target);
-      const label = parsed.lineSuffix
-        ? `${parsed.cleanPath} · ${parsed.lineSuffix}`
-        : parsed.cleanPath;
+      const suffix = parsed.pageSuffix ?? parsed.lineSuffix;
+      const label = suffix ? `${parsed.cleanPath} · ${suffix}` : parsed.cleanPath;
       return {
         kind: "file",
         path: parsed.cleanPath,
         label,
         ...(parsed.line !== undefined ? { line: parsed.line } : {}),
+        ...(parsed.page !== undefined ? { page: parsed.page } : {}),
         isMaterialAttachment:
           tool === "inspectMaterial" ||
           materialSet.has(target) ||
@@ -805,8 +908,9 @@ export function projectSilanTurnTrace(input: {
           const hasBytes =
             rangeStart !== undefined && rangeEnd !== undefined && rangeEnd > rangeStart;
           const byteRange = hasBytes ? { start: rangeStart, end: rangeEnd } : undefined;
-          const suffix = parsed.lineSuffix
-            ? ` · ${parsed.lineSuffix}`
+          const locSuffix = parsed.pageSuffix ?? parsed.lineSuffix;
+          const suffix = locSuffix
+            ? ` · ${locSuffix}`
             : byteRange
               ? ` · ${byteRange.start}–${byteRange.end} B`
               : "";
@@ -829,6 +933,7 @@ export function projectSilanTurnTrace(input: {
               path: parsed.cleanPath,
               label: `${parsed.cleanPath}${suffix}`,
               ...(parsed.line !== undefined ? { line: parsed.line } : {}),
+              ...(parsed.page !== undefined ? { page: parsed.page } : {}),
               ...(byteRange ? { byteRange } : {}),
               isMaterialAttachment:
                 materialSet.has(entry.name) || materialSet.has(parsed.cleanPath),
@@ -856,16 +961,21 @@ export function projectSilanTurnTrace(input: {
               existing.minStart !== undefined &&
               existing.maxEnd !== undefined &&
               existing.maxEnd > existing.minStart;
-            const suffix = parsed.lineSuffix
-              ? ` · ${parsed.lineSuffix}`
-              : hasMergedBytes
-                ? ` · ${existing.minStart}–${existing.maxEnd} B`
-                : "";
+            const locSuffix = parsed.pageSuffix ?? parsed.lineSuffix;
+            const suffix = locSuffix
+              ? ` · ${locSuffix}`
+              : prev.pill.page !== undefined || prev.pill.line !== undefined
+                ? prev.pill.label.slice(parsed.cleanPath.length)
+                : hasMergedBytes
+                  ? ` · ${existing.minStart}–${existing.maxEnd} B`
+                  : "";
             items[existing.index] = {
               ...prev,
               pill: {
                 ...prev.pill,
                 label: `${parsed.cleanPath}${suffix}`,
+                ...(parsed.page !== undefined ? { page: parsed.page } : {}),
+                ...(parsed.line !== undefined ? { line: parsed.line } : {}),
                 ...(hasMergedBytes
                   ? { byteRange: { start: existing.minStart!, end: existing.maxEnd! } }
                   : {}),
@@ -941,19 +1051,50 @@ export function projectSilanTurnTrace(input: {
         });
         break;
       }
-      case "space":
-      case "matter": {
-        updatedMatter = true;
+      case "space": {
+        updatedSpace = true;
+        const matchedSpaceId = resolveSpaceIdByTitle(entry.title);
         items.push({
           kind: "step",
-          key: `${entry.kind}-${index}`,
+          key: `space-${index}`,
           status: "done",
-          verb: "updatedMatter",
+          verb: "updatedSpace",
           pill: {
-            kind: "matter",
+            kind: "space",
             label: entry.title,
+            ...(matchedSpaceId ? { spaceId: matchedSpaceId } : {}),
           },
         });
+        break;
+      }
+      case "matter": {
+        const matchedSpaceId = resolveSpaceIdByTitle(entry.title);
+        if (matchedSpaceId) {
+          updatedSpace = true;
+          items.push({
+            kind: "step",
+            key: `matter-${index}`,
+            status: "done",
+            verb: "updatedSpace",
+            pill: {
+              kind: "space",
+              label: entry.title,
+              spaceId: matchedSpaceId,
+            },
+          });
+        } else {
+          updatedMatter = true;
+          items.push({
+            kind: "step",
+            key: `matter-${index}`,
+            status: "done",
+            verb: "updatedMatter",
+            pill: {
+              kind: "matter",
+              label: entry.title,
+            },
+          });
+        }
         break;
       }
       case "bot": {
@@ -1184,6 +1325,7 @@ export function projectSilanTurnTrace(input: {
       wroteNote,
       savedMemory,
       updatedUnderstanding,
+      updatedSpace,
       updatedMatter,
       draftedBotName,
       dispatchedTask,

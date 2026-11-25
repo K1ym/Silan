@@ -160,6 +160,8 @@ export default function PdfViewer(props: {
   title: string;
   positionKey?: string;
   initialView?: PdfViewState;
+  revealPage?: number | null | undefined;
+  revealRequestId?: number | undefined;
   onViewChange?: (view: PdfViewState) => void;
   actions?: ReactNode;
 }) {
@@ -167,8 +169,15 @@ export default function PdfViewer(props: {
   const [savedPosition] = useState(() =>
     props.positionKey === undefined ? undefined : positions.get(props.positionKey),
   );
-  const [initialView] = useState<PdfViewState>(
-    () => savedPosition ?? props.initialView ?? { page: 0, offset: 0, zoom: null, left: 0 },
+  const [initialView] = useState<PdfViewState>(() =>
+    props.revealPage && props.revealPage > 0
+      ? {
+          page: props.revealPage - 1,
+          offset: 0,
+          zoom: savedPosition?.zoom ?? props.initialView?.zoom ?? null,
+          left: 0,
+        }
+      : (savedPosition ?? props.initialView ?? { page: 0, offset: 0, zoom: null, left: 0 }),
   );
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -291,10 +300,20 @@ export default function PdfViewer(props: {
     setScrollTop(node.scrollTop);
     saveView(node);
   });
+  const lastRevealId = useRef(props.revealRequestId ?? 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore the saved PDF scroll position after the loaded document's page layout commits.
   useLayoutEffect(() => {
     if (pdf) restoreView();
   }, [pdf]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Jump to an explicitly requested PDF page when a new reveal request arrives on an already-mounted viewer.
+  useLayoutEffect(() => {
+    const requestId = props.revealRequestId ?? 0;
+    if (!pdf || requestId === lastRevealId.current) return;
+    lastRevealId.current = requestId;
+    if (props.revealPage && props.revealPage > 0) {
+      jumpToPage(Math.min(pdf.numPages - 1, props.revealPage - 1));
+    }
+  }, [pdf, props.revealPage, props.revealRequestId]);
   const showPage = (index: number) => {
     scroll.current?.scrollTo({ top: pdfPageScrollTop(offsets, index) });
   };

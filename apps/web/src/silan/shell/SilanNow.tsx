@@ -13,9 +13,11 @@ import {
 } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import type { SilanDelegationAskRule } from "@t3tools/contracts/silan/delegation";
+import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
+import { CornerDownLeftIcon } from "lucide-react";
 import { useState } from "react";
 
 import { InlineButton } from "../../components/ui/button";
@@ -23,10 +25,12 @@ import { useSidebar } from "../../components/ui/sidebar";
 import { environmentCatalog } from "../../connection/catalog";
 import { cn, randomUUID } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
+import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SilanCompanionAvatar } from "../silanAvatars";
 import { useSilanSpacesState } from "../spaces/silanSpacesState";
+import { parseActiveSilanSpaceId } from "./silanCompanionNavigation";
 import {
   dismissSilanNowDoneItem,
   focusSilanComposer,
@@ -40,8 +44,9 @@ import { recordSilanExpandToThread } from "./silanThreadReturn";
 const noPermissionAtom = Atom.make(false);
 const emptyConvStateAtom = Atom.make<{
   readonly conversations: ReadonlyArray<{
-    readonly id: string;
+    readonly id: SilanConversationId;
     readonly title: string | null;
+    readonly spaceId?: string | null | undefined;
   }>;
 }>({ conversations: [] });
 
@@ -292,17 +297,42 @@ export function SilanNow({
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const { environments } = useEnvironments();
-  const { onSilanRoute, explicitEnvironmentId, environmentId, activeConversationId, nowState } =
-    useSilanShellEnvironmentState();
+  const {
+    pathname,
+    onSilanRoute,
+    explicitEnvironmentId,
+    environmentId,
+    activeConversationId,
+    selection,
+    nowState,
+  } = useSilanShellEnvironmentState();
   const { spaces } = useSilanSpacesState(environmentId);
+  const envReady = environmentId !== null && selection.status === "ready";
+  useEnvironmentQuery(
+    envReady && typeof silan.listAtom === "function" ? silan.listAtom(environmentId) : null,
+  );
   const rememberedConvId = useSilanRememberedConversationId(environmentId ?? ("" as EnvironmentId));
   const convState = useAtomValue(
     environmentId === null ? emptyConvStateAtom : silan.stateAtom(environmentId),
   );
-  const targetTopicId =
+  const activeSpaceId = parseActiveSilanSpaceId(pathname);
+  const preferredTopicId =
     activeConversationId ?? (environmentId !== null ? rememberedConvId : undefined);
-  const rememberedTopicTitle = targetTopicId
-    ? (convState.conversations.find((c) => c.id === targetTopicId)?.title ?? null)
+  const targetTopic =
+    (preferredTopicId
+      ? convState.conversations.find((c) => c.id === preferredTopicId)
+      : undefined) ??
+    (activeSpaceId
+      ? convState.conversations.find((c) => c.spaceId === activeSpaceId)
+      : undefined) ??
+    convState.conversations[0];
+  const awayTopicRawTitle = targetTopic
+    ? (targetTopic.title ?? "").trim() || gt("Untitled topic")
+    : null;
+  const rememberedTopicTitle = awayTopicRawTitle
+    ? awayTopicRawTitle.startsWith("《") && awayTopicRawTitle.endsWith("》")
+      ? awayTopicRawTitle
+      : `《${awayTopicRawTitle}》`
     : null;
   const activeSpaceCount = spaces.filter((s) => s.status === "active").length;
 
@@ -400,11 +430,12 @@ export function SilanNow({
       focusSilanComposer();
       return;
     }
+    const returnConvId = activeConversationId ?? targetTopic?.id;
     void navigate({
       to: "/silan",
       search: {
         ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
-        ...(activeConversationId === undefined ? {} : { conversationId: activeConversationId }),
+        ...(returnConvId === undefined ? {} : { conversationId: returnConvId }),
       },
     }).then(() => {
       focusSilanComposer();
@@ -520,9 +551,8 @@ export function SilanNow({
             data-silan-now-card="paper"
             className="relative z-10 flex flex-col justify-center gap-1 overflow-hidden rounded-xl py-3 ps-3.5"
           >
-            <div className="flex items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
-              <span>{gt("Now · Active topic", { $context: "silan now away eyebrow" })}</span>
+            <div className="text-xs leading-4 text-muted-foreground">
+              {gt("Now · Topic in progress", { $context: "silan now away eyebrow" })}
             </div>
             {rememberedTopicTitle ? (
               <div className="truncate text-sm leading-5 font-medium text-foreground">
@@ -531,7 +561,12 @@ export function SilanNow({
             ) : null}
             <div className="text-xs leading-4">
               <InlineButton tone="default" onClick={handleIdleClick}>
-                {gt("Back to chat with her ↵", { $context: "silan now back to chat" })}
+                <CornerDownLeftIcon
+                  aria-hidden="true"
+                  className="size-3 shrink-0"
+                  strokeWidth={1.6}
+                />
+                <span>{gt("Back to chat with her", { $context: "silan now back to chat" })}</span>
               </InlineButton>
             </div>
             <NowCornerFlower kind="idle" />

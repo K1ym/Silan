@@ -85,9 +85,24 @@ function PdfDocument(props: {
   src: string;
   title: string;
   documentKey: string;
+  revealPage?: number | null | undefined;
+  revealRequestId?: number | undefined;
   actions?: ReactNode;
 }) {
-  const [view, setView] = useState<PdfViewState>({ page: 0, offset: 0, zoom: null, left: 0 });
+  const initialPage = props.revealPage && props.revealPage > 0 ? props.revealPage - 1 : 0;
+  const [view, setView] = useState<PdfViewState>({
+    page: initialPage,
+    offset: 0,
+    zoom: null,
+    left: 0,
+  });
+  const [appliedRevealId, setAppliedRevealId] = useState(props.revealRequestId ?? 0);
+  if ((props.revealRequestId ?? 0) !== appliedRevealId) {
+    setAppliedRevealId(props.revealRequestId ?? 0);
+    if (props.revealPage && props.revealPage > 0) {
+      setView((prev) => ({ ...prev, page: props.revealPage! - 1, offset: 0 }));
+    }
+  }
   return (
     <PdfDocumentRevision
       key={props.documentKey}
@@ -95,6 +110,8 @@ function PdfDocument(props: {
       title={props.title}
       positionKey={props.documentKey}
       initialView={view}
+      revealPage={props.revealPage}
+      revealRequestId={props.revealRequestId}
       onViewChange={setView}
       actions={props.actions}
     />
@@ -107,6 +124,8 @@ function PdfDocumentRevision(props: {
   title: string;
   positionKey: string;
   initialView: PdfViewState;
+  revealPage?: number | null | undefined;
+  revealRequestId?: number | undefined;
   onViewChange: (view: PdfViewState) => void;
   actions?: ReactNode;
 }) {
@@ -118,10 +137,16 @@ function PdfDocumentRevision(props: {
     navigator.pdfViewerEnabled &&
     !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
     !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const pageFragment = props.revealPage && props.revealPage > 0 ? `page=${props.revealPage}&` : "";
   return native ? (
     // oxlint-disable-next-line react/iframe-missing-sandbox -- Chromium's PDF plugin requires an unsandboxed frame; src is an exact-file asset grant.
     <iframe
-      src={`${src.split("#", 1)[0]}#navpanes=0&view=FitH`}
+      key={
+        props.revealPage && props.revealPage > 0
+          ? `reveal:${props.revealRequestId ?? 0}:${props.revealPage}`
+          : "default"
+      }
+      src={`${src.split("#", 1)[0]}#${pageFragment}navpanes=0&view=FitH`}
       title={props.title}
       className="block h-full min-h-0 w-full flex-1 border-0 bg-white"
     />
@@ -132,6 +157,8 @@ function PdfDocumentRevision(props: {
         title={props.title}
         positionKey={props.positionKey}
         initialView={props.initialView}
+        revealPage={props.revealPage}
+        revealRequestId={props.revealRequestId}
         onViewChange={props.onViewChange}
         actions={props.actions}
       />
@@ -153,6 +180,9 @@ export function BrowserDocumentFrame(props: {
   readonly documentKey?: string | undefined;
   /** Resource identity without its revision, so PDF reloads can retain the reading position. */
   readonly documentId?: string | undefined;
+  /** 1-based PDF page to reveal when opened from a citation/trace capsule. */
+  readonly revealPage?: number | null | undefined;
+  readonly revealRequestId?: number | undefined;
   /** Toolbar actions for the in-app PDF viewer; Chromium's own viewer brings its own. */
   readonly pdfActions?: ReactNode;
 }) {
@@ -163,6 +193,8 @@ export function BrowserDocumentFrame(props: {
       documentKey={key}
       src={props.src}
       title={props.title}
+      revealPage={props.revealPage}
+      revealRequestId={props.revealRequestId}
       actions={props.pdfActions}
     />
   ) : props.htmlRender ? (

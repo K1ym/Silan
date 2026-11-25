@@ -1,7 +1,11 @@
 import { SilanBotId } from "@t3tools/contracts/silan/bots";
 import {
   SilanConversationId,
+  SilanMemoryId,
+  SilanRevision,
   SilanRunId,
+  SilanSpaceId,
+  SilanUnderstandingId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import { describe, expect, it } from "vite-plus/test";
@@ -398,5 +402,173 @@ describe("SilanTurnTrace.logic", () => {
         label: "《发布前走查清单》",
       },
     });
+  });
+
+  it("projects spaceScope on memory/understanding sources, maps space activity to space pills, and parses paginated document pages", () => {
+    const convId = SilanConversationId.make("conv-trace-details");
+    const spaceId = SilanSpaceId.make("space-release");
+    const memId = SilanMemoryId.make("mem-1");
+    const undId = SilanUnderstandingId.make("und-1");
+
+    const trace = projectSilanTurnTrace({
+      conversationId: convId,
+      messageCreatedAt: "2026-11-25T10:00:00.000Z",
+      hasVisibleText: true,
+      bufferDraining: false,
+      canPauseMemory: true,
+      canPauseUnderstanding: true,
+      spacesById: new Map([[spaceId, { title: "Silan 1 公开发布" }]]),
+      conversationTitles: new Map([[convId, "生产发布复盘"]]),
+      memories: [
+        {
+          id: memId,
+          revision: SilanRevision.make(1),
+          text: "线上表结构迁移必须先核对 down 回滚脚本。",
+          kind: "practical",
+          origin: "userStated",
+          status: "active",
+          conversationId: convId,
+          reference: { kind: "space", id: spaceId, revision: SilanRevision.make(1) },
+          createdAt: "2026-11-18T09:00:00.000Z",
+          updatedAt: "2026-11-25T10:00:02.000Z",
+        },
+      ],
+      understandings: [
+        {
+          id: undId,
+          revision: SilanRevision.make(1),
+          text: "偏好简短直接的检查结论。",
+          scope: "owner",
+          origin: "silanInferred",
+          status: "active",
+          conversationId: convId,
+          createdAt: "2026-11-20T09:00:00.000Z",
+          updatedAt: "2026-11-25T10:00:03.000Z",
+        },
+      ],
+      run: {
+        status: "completed",
+        failure: null,
+        materialNames: ["发布核查方案.pdf", "architecture-review.pptx"],
+        activity: [
+          { kind: "memory", action: "record", memoryKind: "practical" },
+          { kind: "understanding", action: "record" },
+          {
+            kind: "space",
+            action: "revise",
+            title: "Silan 1 公开发布",
+            status: "active",
+          },
+          {
+            kind: "inspection",
+            name: "发布核查方案.pdf · 第 4 页",
+            range: { start: 1024, end: 4096 },
+          },
+          {
+            kind: "tool",
+            tool: "inspectMaterial",
+            target: "architecture-review.pptx:p3-5",
+          },
+        ],
+      },
+    });
+
+    expect(trace.metrics.updatedSpace).toBe(true);
+    expect(trace.metrics.updatedMatter).toBe(false);
+
+    expect(trace.items[0]).toMatchObject({
+      kind: "step",
+      verb: "savedMemory",
+      pill: {
+        kind: "memory",
+        source: {
+          memoryId: memId,
+          fromTopicTitle: "生产发布复盘",
+          spaceScope: { kind: "space", spaceId, title: "Silan 1 公开发布" },
+          canPause: true,
+        },
+      },
+    });
+
+    expect(trace.items[1]).toMatchObject({
+      kind: "step",
+      verb: "recordedUnderstanding",
+      pill: {
+        kind: "understanding",
+        source: {
+          understandingId: undId,
+          spaceScope: { kind: "global" },
+          canPause: true,
+        },
+      },
+    });
+
+    expect(trace.items[2]).toEqual({
+      kind: "step",
+      key: "space-2",
+      status: "done",
+      verb: "updatedSpace",
+      pill: {
+        kind: "space",
+        label: "Silan 1 公开发布",
+        spaceId,
+      },
+    });
+
+    expect(trace.items[3]).toMatchObject({
+      kind: "step",
+      verb: "readFile",
+      pill: {
+        kind: "file",
+        path: "发布核查方案.pdf",
+        page: 4,
+        label: "发布核查方案.pdf · 第 4 页",
+        isMaterialAttachment: true,
+      },
+    });
+
+    // `inspectMaterial` tool entry is deduplicated when structured `inspection` entries exist;
+    // verify standalone `inspectMaterial` tool target page parsing directly as well:
+    const toolOnlyTrace = projectSilanTurnTrace({
+      hasVisibleText: true,
+      bufferDraining: false,
+      run: {
+        status: "completed",
+        failure: null,
+        materialNames: [],
+        activity: [
+          { kind: "tool", tool: "inspectMaterial", target: "architecture-review.pptx:p3-5" },
+          { kind: "tool", tool: "readWorkFile", target: "docs/spec.pdf#page=7" },
+        ],
+      },
+    });
+    expect(toolOnlyTrace.items).toEqual([
+      {
+        kind: "step",
+        key: "tool-0-inspectMaterial",
+        status: "done",
+        verb: "readFile",
+        pill: {
+          kind: "file",
+          path: "architecture-review.pptx",
+          page: 3,
+          label: "architecture-review.pptx · p.3–5",
+          isMaterialAttachment: true,
+        },
+      },
+      {
+        kind: "step",
+        key: "tool-1-readWorkFile",
+        status: "done",
+        verb: "readFile",
+        pill: {
+          kind: "file",
+          path: "docs/spec.pdf",
+          page: 7,
+          label: "docs/spec.pdf · p.7",
+          isMaterialAttachment: false,
+        },
+      },
+    ]);
   });
 });
