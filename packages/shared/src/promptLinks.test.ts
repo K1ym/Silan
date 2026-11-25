@@ -100,7 +100,7 @@ describe("link round trips", () => {
       provider: "claudeAgent",
       model: "opus",
     });
-    expect(link.startsWith("silan://new?")).toBe(true);
+    expect(link.startsWith("https://app.silan.io/new?")).toBe(true);
     const path = promptLinkAppPath(link);
     expect(path).toBe(`/new${new URL(link).search}`);
     const parsed = parseNewThreadLink(new URL(link).search);

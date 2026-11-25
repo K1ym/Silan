@@ -719,7 +719,7 @@ it.live("an app approval code approves only an app sign-in, at its own level", (
 );
 
 it.effect(
-  "sends an app sign-in on the linked tunnel to a configured hosted app, and keeps local approval when unconfigured",
+  "sends an app sign-in on the linked tunnel to the default or configured hosted app, and keeps local approval elsewhere",
   () =>
     Effect.gen(function* () {
       const handoff = (
@@ -751,8 +751,14 @@ it.effect(
           options?.hostedAppUrl ? { T3CODE_HOSTED_APP_URL: options.hostedAppUrl } : {},
         );
 
-      const unconfigured = yield* handoff("box.example.ts.net");
-      expect(unconfigured.location).toBe(`/connect-agent?${unconfigured.query}`);
+      const defaultHosted = yield* handoff("box.example.ts.net");
+      const defaultHostedUrl = new URL(defaultHosted.location);
+      expect(`${defaultHostedUrl.origin}${defaultHostedUrl.pathname}`).toBe(
+        "https://app.silan.io/approve-agent",
+      );
+      expect(defaultHostedUrl.searchParams.get("environment")).toEqual(expect.any(String));
+      defaultHostedUrl.searchParams.delete("environment");
+      expect(defaultHostedUrl.searchParams.toString()).toBe(defaultHosted.query);
 
       const onTunnel = yield* handoff("box.example.ts.net", {
         hostedAppUrl: "https://hosted.silan.example",
@@ -847,7 +853,7 @@ it.live("one-click approves only access the browser session holds the scopes for
       );
       expect(new URL(readOnly.redirectTo!).searchParams.get("code")).toEqual(expect.any(String));
 
-      // The hosted app approves with the owner's T3 Connect session, which sends no cookie.
+      // The hosted app approves with the owner's Silan Connect session, which sends no cookie.
       const connect = `Bearer ${(yield* auth.issueSession({ scopes: [...AuthStandardClientScopes] })).token}`;
       const connectDetails = yield* details(connect);
       expect(connectDetails.oneClickAccess).toContain("full-access");

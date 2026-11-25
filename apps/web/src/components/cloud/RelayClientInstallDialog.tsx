@@ -73,9 +73,9 @@ export function RelayClientInstallDialog() {
           </DialogTitle>
           <DialogDescription>
             {isInstalling
-              ? gt("Silan is preparing this environment for secure access through T3 Connect.")
+              ? gt("Silan is preparing this environment for secure access through Silan Connect.")
               : gt(
-                  "Silan needs the relay client to make this environment available through T3 Connect.",
+                  "Silan needs the relay client to make this environment available through Silan Connect.",
                 )}
           </DialogDescription>
         </DialogHeader>

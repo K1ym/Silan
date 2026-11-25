@@ -1,4 +1,7 @@
-import { RelayAuthInvalidError } from "@t3tools/contracts/relay";
+import {
+  RelayAuthInvalidError,
+  RelayEnvironmentLinkLimitExceededError,
+} from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
@@ -9,6 +12,17 @@ import {
 } from "./errorPresentation.ts";
 
 describe("relayProtectedErrorMessage", () => {
+  it("presents managed tunnel cap errors without T3 Chat plan upsells", () => {
+    const error = new RelayEnvironmentLinkLimitExceededError({
+      code: "environment_link_limit_exceeded",
+      maxTunnels: 2,
+      traceId: "trace-cap",
+    });
+
+    expect(relayProtectedErrorMessage(error)).toBe(
+      "Relay refused the link: this account already has its maximum of 2 managed tunnels. Unlink an environment to free one up.",
+    );
+  });
   it("presents clock skew as one possible cause when the relay omits the reason", () => {
     const error = new RelayAuthInvalidError({
       code: "auth_invalid",
