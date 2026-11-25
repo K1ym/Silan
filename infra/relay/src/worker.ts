@@ -43,6 +43,7 @@ import * as EnvironmentLinks from "./environments/EnvironmentLinks.ts";
 import * as ManagedEndpointAllocations from "./environments/ManagedEndpointAllocations.ts";
 import * as LiveActivities from "./agentActivity/LiveActivities.ts";
 import * as RelayDb from "./db.ts";
+import { apnsEnabledConfig } from "./dbConfig.ts";
 import {
   RelayApnsDeliveryDeadLetterQueue,
   RelayApnsDeliveryQueue,
@@ -141,7 +142,7 @@ export const layer = Api.make(
     const randomApnsDeliveryJobSigningSecret = yield* ApnsDeliveryJobSigningSecret;
     const observability = yield* RelayObservability;
 
-    const apnsEnabled = yield* Config.Boolean("APNS_ENABLED").pipe(Config.withDefault(true));
+    const apnsEnabled = yield* apnsEnabledConfig;
     const apnsCredentials = apnsEnabled
       ? {
           environment: yield* Config.schema(RelayConfiguration.ApnsEnvironment, "APNS_ENVIRONMENT"),
@@ -216,14 +217,20 @@ export const layer = Api.make(
         period: MobileTelemetry.MOBILE_TELEMETRY_RATE_LIMIT.periodSeconds,
       },
     });
-    const mobileSourceMaps = yield* Cloudflare.R2.ReadBucket(observability.mobileSourceMaps);
-    const mobileTelemetryToken = yield* observability.mobileTelemetryIngestToken.token;
-    const mobileTracesUrl = yield* observability.traces.otelTracesEndpoint;
-    const mobileTracesDataset = yield* observability.traces.name;
-    const mobileLogsUrl = yield* observability.mobileLogs.otelLogsEndpoint;
-    const mobileLogsDataset = yield* observability.mobileLogs.name;
-    const mobileMetricsUrl = yield* observability.mobileMetrics.otelMetricsEndpoint;
-    const mobileMetricsDataset = yield* observability.mobileMetrics.name;
+    const mobileSourceMaps = Option.isSome(observability.mobileSourceMaps)
+      ? Option.some(yield* Cloudflare.R2.ReadBucket(observability.mobileSourceMaps.value))
+      : Option.none();
+    const axiomTelemetry = Option.isSome(observability.axiom)
+      ? Option.some({
+          mobileTelemetryToken: yield* observability.axiom.value.mobileTelemetryIngestToken.token,
+          mobileTracesUrl: yield* observability.axiom.value.traces.otelTracesEndpoint,
+          mobileTracesDataset: yield* observability.axiom.value.traces.name,
+          mobileLogsUrl: yield* observability.axiom.value.mobileLogs.otelLogsEndpoint,
+          mobileLogsDataset: yield* observability.axiom.value.mobileLogs.name,
+          mobileMetricsUrl: yield* observability.axiom.value.mobileMetrics.otelMetricsEndpoint,
+          mobileMetricsDataset: yield* observability.axiom.value.mobileMetrics.name,
+        })
+      : Option.none();
 
     const alchemyRuntimeContext: Alchemy.BaseRuntimeContext = yield* Cloudflare.Worker;
 
@@ -374,55 +381,73 @@ export const layer = Api.make(
     });
 
     // `fetch` rebuilds its layers per request; the source map cache must outlive one.
+    const sourceMapObjects: MobileTelemetry.SourceMapObjects["Service"] = Option.isSome(
+      mobileSourceMaps,
+    )
+      ? {
+          get: (key) =>
+            mobileSourceMaps.value.get(key).pipe(
+              Effect.map((object) =>
+                object === null
+                  ? undefined
+                  : {
+                      size: object.size,
+                      text: object.text().pipe(
+                        Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                        Effect.mapError(
+                          (cause) => new MobileTelemetry.SourceMapObjectError({ key, cause }),
+                        ),
+                      ),
+                    },
+              ),
+              Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+              Effect.mapError((cause) => new MobileTelemetry.SourceMapObjectError({ key, cause })),
+            ),
+        }
+      : {
+          get: () => Effect.undefined,
+        };
     const mobileSourceMapLookups = yield* MobileTelemetry.SourceMaps.pipe(
       Effect.provide(MobileTelemetry.layerSourceMaps),
-      Effect.provideService(MobileTelemetry.SourceMapObjects, {
-        get: (key) =>
-          mobileSourceMaps.get(key).pipe(
-            Effect.map((object) =>
-              object === null
-                ? undefined
-                : {
-                    size: object.size,
-                    text: object.text().pipe(
-                      Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
-                      Effect.mapError(
-                        (cause) => new MobileTelemetry.SourceMapObjectError({ key, cause }),
-                      ),
-                    ),
-                  },
-            ),
-            Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
-            Effect.mapError((cause) => new MobileTelemetry.SourceMapObjectError({ key, cause })),
-          ),
-      }),
+      Effect.provideService(MobileTelemetry.SourceMapObjects, sourceMapObjects),
     );
-    const layerMobileTelemetry = MobileTelemetry.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.effect(
-            MobileTelemetry.MobileTelemetrySettings,
-            Effect.gen(function* () {
-              return MobileTelemetry.MobileTelemetrySettings.of({
-                axiomToken: yield* mobileTelemetryToken,
-                destinations: {
-                  traces: { url: yield* mobileTracesUrl, dataset: yield* mobileTracesDataset },
-                  logs: { url: yield* mobileLogsUrl, dataset: yield* mobileLogsDataset },
-                  metrics: { url: yield* mobileMetricsUrl, dataset: yield* mobileMetricsDataset },
-                },
-              });
-            }),
-          ),
-          Layer.succeed(MobileTelemetry.MobileTelemetryRateLimiter, {
-            allow: allowWith(
-              mobileTelemetryRateLimit,
-              "relay.mobile_telemetry.rate_limiter_failed_open",
+    const layerMobileTelemetry = Option.isSome(axiomTelemetry)
+      ? MobileTelemetry.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.effect(
+                MobileTelemetry.MobileTelemetrySettings,
+                Effect.gen(function* () {
+                  return MobileTelemetry.MobileTelemetrySettings.of({
+                    axiomToken: yield* axiomTelemetry.value.mobileTelemetryToken,
+                    destinations: {
+                      traces: {
+                        url: yield* axiomTelemetry.value.mobileTracesUrl,
+                        dataset: yield* axiomTelemetry.value.mobileTracesDataset,
+                      },
+                      logs: {
+                        url: yield* axiomTelemetry.value.mobileLogsUrl,
+                        dataset: yield* axiomTelemetry.value.mobileLogsDataset,
+                      },
+                      metrics: {
+                        url: yield* axiomTelemetry.value.mobileMetricsUrl,
+                        dataset: yield* axiomTelemetry.value.mobileMetricsDataset,
+                      },
+                    },
+                  });
+                }),
+              ),
+              Layer.succeed(MobileTelemetry.MobileTelemetryRateLimiter, {
+                allow: allowWith(
+                  mobileTelemetryRateLimit,
+                  "relay.mobile_telemetry.rate_limiter_failed_open",
+                ),
+              }),
+              Layer.succeed(MobileTelemetry.SourceMaps, mobileSourceMapLookups),
             ),
-          }),
-          Layer.succeed(MobileTelemetry.SourceMaps, mobileSourceMapLookups),
-        ),
-      ),
-    );
+          ),
+        )
+      : MobileTelemetry.layerDisabled;
 
     const layerApp = Layer.mergeAll(
       layerRelayApi,
@@ -567,11 +592,13 @@ export const layer = Api.make(
         Layer.provideMerge(
           Layer.unwrap(
             Effect.map(RelayObservability, (observability) =>
-              Axiom.Telemetry({
-                serviceName: "t3code-relay",
-                token: observability.workerIngestToken,
-                traces: observability.traces,
-              }),
+              Option.isSome(observability.axiom)
+                ? Axiom.Telemetry({
+                    serviceName: "t3code-relay",
+                    token: observability.axiom.value.workerIngestToken,
+                    traces: observability.axiom.value.traces,
+                  })
+                : Layer.empty,
             ),
           ),
         ),

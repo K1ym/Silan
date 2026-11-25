@@ -8,8 +8,9 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
-import { relayDatabaseMode } from "./dbConfig.ts";
+import { databaseOriginConfig, relayDatabaseMode } from "./dbConfig.ts";
 
 export class RelayDb extends Context.Service<
   RelayDb,
@@ -35,13 +36,15 @@ export class RelayTransactions extends Context.Service<
   );
 }
 
+const RelaySchema = Drizzle.Schema("RelaySchema", {
+  schema: "./src/persistence/schema.ts",
+  out: "./migrations/postgres",
+  dialect: "postgres",
+});
+
 export const PlanetscaleDatabase = Effect.gen(function* () {
   const { stage } = yield* Alchemy.Stack;
-  const schema = yield* Drizzle.Schema("RelaySchema", {
-    schema: "./src/persistence/schema.ts",
-    out: "./migrations/postgres",
-    dialect: "postgres",
-  });
+  const schema = yield* RelaySchema;
 
   const mode = relayDatabaseMode(stage);
   const database =
@@ -73,13 +76,40 @@ export const PlanetscaleDatabase = Effect.gen(function* () {
   return { branch, database, runtimeRole };
 });
 
-export const RelayHyperdrive = Effect.gen(function* () {
-  const { runtimeRole } = yield* PlanetscaleDatabase;
-  return yield* Cloudflare.Hyperdrive.Connection("RelayHyperdrive", {
+export const RelayDatabaseBackend = Effect.gen(function* () {
+  const databaseOrigin = yield* databaseOriginConfig;
+  if (Option.isSome(databaseOrigin)) {
+    yield* RelaySchema;
+    const origin = databaseOrigin.value;
+    const hyperdrive = yield* Cloudflare.Hyperdrive.Connection("RelayHyperdrive", {
+      origin,
+      caching: {
+        disabled: true,
+      },
+      originConnectionLimit: 20,
+    });
+    return {
+      mode: "database-url" as const,
+      databaseName: origin.database,
+      databaseBranchName: "direct",
+      hyperdrive,
+    };
+  }
+
+  const { branch, database, runtimeRole } = yield* PlanetscaleDatabase;
+  const hyperdrive = yield* Cloudflare.Hyperdrive.Connection("RelayHyperdrive", {
     origin: runtimeRole.origin,
     caching: {
       disabled: true,
     },
     originConnectionLimit: 40,
   });
+  return {
+    mode: "planetscale" as const,
+    databaseName: database.name,
+    databaseBranchName: branch?.name ?? "main",
+    hyperdrive,
+  };
 });
+
+export const RelayHyperdrive = Effect.map(RelayDatabaseBackend, ({ hyperdrive }) => hyperdrive);

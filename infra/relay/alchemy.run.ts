@@ -6,6 +6,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Drizzle from "@alchemy.run/drizzle";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Planetscale from "@alchemy.run/planetscale";
 
 import { PublishClientConfig, tokenDigest } from "./src/clientConfig.ts";
@@ -30,8 +31,7 @@ export default Alchemy.Stack(
   },
   Effect.gen(function* () {
     const { stage } = yield* Alchemy.Stack;
-    const db = yield* RelayDb.PlanetscaleDatabase;
-    const hyperdrive = yield* RelayDb.RelayHyperdrive;
+    const db = yield* RelayDb.RelayDatabaseBackend;
     const managedEndpointZone = yield* ManagedEndpointZone.pipe(Effect.orDie);
     const relayApiZone = yield* RelayApiZone.pipe(Effect.orDie);
     const observability = yield* RelayObservability;
@@ -45,39 +45,54 @@ export default Alchemy.Stack(
         workerName: api.workerName,
       });
     }
-    yield* PublishClientConfig({
-      url: api.url,
-      mobileTracingUrl: observability.traces.otelTracesEndpoint,
-      mobileTracingDataset: observability.traces.name,
-      mobileTracingToken: observability.mobileIngestToken.token,
-      clientTracingUrl: observability.traces.otelTracesEndpoint,
-      clientTracingDataset: observability.traces.name,
-      clientTracingToken: observability.clientIngestToken.token,
-      tokenDigest: Output.map(
-        Output.all(observability.mobileIngestToken.token, observability.clientIngestToken.token),
-        tokenDigest,
-      ),
-    });
+    const axiomOutputs = Option.isSome(observability.axiom)
+      ? {
+          mobileTracingUrl: observability.axiom.value.traces.otelTracesEndpoint,
+          mobileTracingDataset: observability.axiom.value.traces.name,
+          mobileTracingToken: observability.axiom.value.mobileIngestToken.token,
+          clientTracingUrl: observability.axiom.value.traces.otelTracesEndpoint,
+          clientTracingDataset: observability.axiom.value.traces.name,
+          clientTracingToken: observability.axiom.value.clientIngestToken.token,
+        }
+      : undefined;
+    yield* PublishClientConfig(
+      axiomOutputs
+        ? {
+            url: api.url,
+            ...axiomOutputs,
+            tokenDigest: Output.map(
+              Output.all(axiomOutputs.mobileTracingToken, axiomOutputs.clientTracingToken),
+              tokenDigest,
+            ),
+          }
+        : {
+            url: api.url,
+            tokenDigest: "",
+          },
+    );
 
     return {
-      databaseName: db.database.name,
-      databaseBranchName: db.branch?.name ?? "main",
-      hyperdriveName: hyperdrive.name,
+      databaseMode: db.mode,
+      databaseName: db.databaseName,
+      databaseBranchName: db.databaseBranchName,
+      hyperdriveName: db.hyperdrive.name,
       workerName: api.workerName,
       url: api.url,
       relayApiZoneId: relayApiZone.zoneId,
       managedEndpointZoneId: managedEndpointZone.zoneId,
-      mobileTracingUrl: observability.traces.otelTracesEndpoint,
-      mobileTracingDataset: observability.traces.name,
-      mobileTracingToken: observability.mobileIngestToken.token,
-      clientTracingUrl: observability.traces.otelTracesEndpoint,
-      clientTracingDataset: observability.traces.name,
-      clientTracingToken: observability.clientIngestToken.token,
-      mobileLogsDataset: observability.mobileLogs.name,
-      mobileMetricsDataset: observability.mobileMetrics.name,
-      mobileSourceMapsBucket: observability.mobileSourceMaps.bucketName,
-      // The MOBILE_SOURCEMAPS_R2 secret for GitHub Actions and EAS Build.
-      mobileSourceMapsUploadCredentials,
+      ...(axiomOutputs && Option.isSome(observability.axiom)
+        ? {
+            ...axiomOutputs,
+            mobileLogsDataset: observability.axiom.value.mobileLogs.name,
+            mobileMetricsDataset: observability.axiom.value.mobileMetrics.name,
+          }
+        : {}),
+      ...(Option.isSome(observability.mobileSourceMaps)
+        ? { mobileSourceMapsBucket: observability.mobileSourceMaps.value.bucketName }
+        : {}),
+      ...(Option.isSome(mobileSourceMapsUploadCredentials)
+        ? { mobileSourceMapsUploadCredentials: mobileSourceMapsUploadCredentials.value }
+        : {}),
     };
   }).pipe(Effect.provide(RelayWorker.layer)),
 );

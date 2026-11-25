@@ -13,6 +13,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 
+import { axiomEnabledConfig, mobileSourceMapsEnabledConfig } from "./dbConfig.ts";
 import { relayResourceNameForStage } from "./deploymentConfig.ts";
 import { MobileMonitoring } from "./mobileTelemetry/monitoring.ts";
 import { RelayMonitoring } from "./monitoring.ts";
@@ -28,12 +29,12 @@ const relayRecentSpansQuery = (dataset: string) =>
     `| limit 200`,
   ].join("\n");
 
-export const RelayObservability = Effect.gen(function* () {
+const AxiomObservability = Effect.gen(function* () {
   const { stage } = yield* Alchemy.Stack;
   const traces = yield* Axiom.Dataset("RelayTracesDataset", {
     name: relayResourceNameForStage("t3-code-relay-traces", stage),
     kind: "otel:traces:v1",
-    description: "T3 Code relay Worker HTTP request spans.",
+    description: "Silan relay Worker HTTP request spans.",
     retentionDays: 30,
     useRetentionPeriod: true,
   });
@@ -48,7 +49,7 @@ export const RelayObservability = Effect.gen(function* () {
 
   const mobileIngestToken = yield* Axiom.ApiToken("RelayMobileAxiomIngestToken", {
     name: relayResourceNameForStage("t3-code-mobile-otel-ingest", stage),
-    description: "Owned by Alchemy. Scoped OTLP ingest token for T3 Code mobile spans.",
+    description: "Owned by Alchemy. Scoped OTLP ingest token for mobile spans.",
     datasetCapabilities: Output.map(traces.name, (dataset) => ({
       [dataset]: { ingest: ["create" as const] },
     })),
@@ -66,14 +67,14 @@ export const RelayObservability = Effect.gen(function* () {
   const mobileLogs = yield* Axiom.Dataset("MobileLogsDataset", {
     name: relayResourceNameForStage("t3-code-mobile-logs", stage),
     kind: "otel:logs:v1",
-    description: "T3 Code mobile app errors, crashes, and log events from expo-observe.",
+    description: "Mobile app errors, crashes, and log events from expo-observe.",
     retentionDays: 30,
     useRetentionPeriod: true,
   });
   const mobileMetrics = yield* Axiom.Dataset("MobileMetricsDataset", {
     name: relayResourceNameForStage("t3-code-mobile-metrics", stage),
     kind: "otel:metrics:v1",
-    description: "T3 Code mobile app startup and update metrics from expo-observe.",
+    description: "Mobile app startup and update metrics from expo-observe.",
     retentionDays: 30,
     useRetentionPeriod: true,
   });
@@ -85,12 +86,6 @@ export const RelayObservability = Effect.gen(function* () {
       (datasets) =>
         Object.fromEntries(datasets.map((dataset) => [dataset, { ingest: ["create" as const] }])),
     ),
-  });
-
-  const mobileSourceMaps = yield* Cloudflare.R2.Bucket("MobileSourceMapsBucket", {
-    name: mobileSourceMapsBucketName(stage),
-    // R2 refuses to delete a non-empty bucket, which would half tear down every non-prod stage.
-    forceDestroy: stage !== "prod",
   });
 
   yield* Axiom.View("RelayRecentSpansView", {
@@ -111,6 +106,27 @@ export const RelayObservability = Effect.gen(function* () {
     mobileLogs,
     mobileMetrics,
     mobileTelemetryIngestToken,
+  } as const;
+});
+
+export const RelayObservability = Effect.gen(function* () {
+  const { stage } = yield* Alchemy.Stack;
+  const axiomEnabled = yield* axiomEnabledConfig;
+  const mobileSourceMapsEnabled = yield* mobileSourceMapsEnabledConfig;
+
+  const axiom = axiomEnabled ? Option.some(yield* AxiomObservability) : Option.none();
+  const mobileSourceMaps = mobileSourceMapsEnabled
+    ? Option.some(
+        yield* Cloudflare.R2.Bucket("MobileSourceMapsBucket", {
+          name: mobileSourceMapsBucketName(stage),
+          // R2 refuses to delete a non-empty bucket, which would half tear down every non-prod stage.
+          forceDestroy: stage !== "prod",
+        }),
+      )
+    : Option.none();
+
+  return {
+    axiom,
     mobileSourceMaps,
   } as const;
 });
@@ -123,6 +139,9 @@ const mobileSourceMapsBucketName = (stage: string) =>
  * R2's S3 access key id is the API token's id and the secret the SHA-256 of its value.
  */
 export const MobileSourceMapsUploadCredentials = Effect.gen(function* () {
+  if (!(yield* mobileSourceMapsEnabledConfig)) {
+    return Option.none();
+  }
   const { stage } = yield* Alchemy.Stack;
   const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
   const bucketName = mobileSourceMapsBucketName(stage);
@@ -136,16 +155,18 @@ export const MobileSourceMapsUploadCredentials = Effect.gen(function* () {
       },
     ],
   });
-  return Output.map(Output.all(token.tokenId, token.value), ([tokenId, value]) =>
-    Redacted.make(
-      JSON.stringify({
-        endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-        bucketName,
-        accessKeyId: tokenId,
-        secretAccessKey: NodeCrypto.createHash("sha256")
-          .update(Redacted.value(value))
-          .digest("hex"),
-      }),
+  return Option.some(
+    Output.map(Output.all(token.tokenId, token.value), ([tokenId, value]) =>
+      Redacted.make(
+        JSON.stringify({
+          endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+          bucketName,
+          accessKeyId: tokenId,
+          secretAccessKey: NodeCrypto.createHash("sha256")
+            .update(Redacted.value(value))
+            .digest("hex"),
+        }),
+      ),
     ),
   );
 });

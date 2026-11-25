@@ -103,6 +103,13 @@ describe("PublishClientConfig", () => {
       expect(third).toContain("T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN=client-v2\n");
       expect(third).not.toContain("client-v1");
       expect(third).toContain("KEEP=yes\n");
+
+      yield* stack
+        .deploy(PublishClientConfig({ url: "https://relay.silan.io", tokenDigest: "" }))
+        .pipe(configured);
+      const fourth = yield* fs.readFileString(target);
+      expect(fourth).toContain("T3CODE_RELAY_URL=https://relay.silan.io\n");
+      expect(fourth).toContain("KEEP=yes\n");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
