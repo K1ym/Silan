@@ -56,25 +56,19 @@
 
 ## 3. 已确认原型界面文案（中英对照）
 
-### 3.1 第一次打开（Onboarding v5，`ui-onboard.html`）
+### 3.1 第一次打开（Onboarding v6，`ui-onboard.html`）
 
-| 位置             | 中文                                                           | English                                                                                   |
-| ---------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| 封面动作         | 开始 · 连到已有的机器                                          | Get started · Connect to an existing machine                                              |
-| 书脊汇总标题     | 对话模型 · 已就绪的 Provider                                   | Chat model · Ready providers                                                              |
-| 书脊底部说明     | 密钥和登录状态只留在你这台机器上，进去后随时能在设置里改。     | Keys and sign-ins stay on this machine. You can change them anytime in Settings.          |
-| 书脊返回         | ← 返回                                                         | ← Back                                                                                    |
-| 配置页主标题     | 模型与 Provider                                                | Model & providers                                                                         |
-| Silan 专属卡副标 | 跟她对话用的模型                                               | The model you talk to her with                                                            |
-| Silan 连通状态   | 已连通 · {t} 秒 / 测试中… / 连不上 · 检查地址或密钥            | Connected · {t}s / Testing… / Couldn't connect · Check URL or key                         |
-| Silan 字段与动作 | 自定义 · 地址 · 模型 · 密钥 · 测一次                           | Custom · Base URL · Model · API key · Test                                                |
-| Provider 区标题  | 常用 Provider · 用来写代码和跑任务 · + 更多 Provider…          | Common providers · For coding and background tasks · + More providers…                    |
-| Provider 格状态  | 已登录 / 未登录 · 去登录 / 未安装                              | Signed in / Not signed in · Sign in / Not installed                                       |
-| 完成进入         | 完成                                                           | Done                                                                                      |
-| 首屏侧栏空提示   | 还没有添加目录 · 还没有别的 Bot                                | No folders added yet · No other bots yet                                                  |
-| 首屏对话问候     | 想聊点什么，或者先交给我一个目录？                             | What's on your mind, or hand me a folder first?                                           |
-| 首屏输入与芯片   | 说点什么… · 选择目录…                                          | Say something… · Choose folder…                                                           |
-| 首屏三条起手式   | 先带我看一个代码库 · 记住一条我的习惯 · 建一个专门跑测试的 Bot | Walk me through a codebase · Remember how I like to work · Create a bot for running tests |
+| 位置               | 中文                                                                                                                        | English                                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| 封面动作与语言     | 中文 / EN · 开始 · 连到你的其他电脑 · 不登录也能在这台电脑直接用                                                            | 中文 / EN · Get started · Connect your other computers · Works locally without signing in                                         |
+| 书脊汇总标题       | 她的模型 · 其他电脑（可选）· 语言 · 密钥和对话只留在你这台电脑上，不登录也能完整使用，进去后随时能在设置里改。 · ← 返回封面 | Her model · Other computers (optional) · Language · Keys and chats stay on this computer. Change anytime in Settings. · ← Back    |
+| 配置页主标题       | 准备她的模型 · 挑一家常用接口拉取模型并设好默认；如果暂时没密钥，也可以先进去随便逛逛。                                     | Set up her model · Pick a provider to fetch models and choose a default — or jump in and configure later.                         |
+| 模型拉取与默认     | 拉取模型列表 · 测试连通 · 已连通 · {t}s · 在 {n} 个模型里筛选… · 全部导入 · 默认模型 / 设为默认 · + 手填模型名              | Fetch models · Test connection · Connected · {t}s · Filter {n} models… · Import all · Default / Set as default · + Enter manually |
+| 可选跨设备与工具   | 连到你的其他电脑（可选）· 登录或配对… / 写代码和跑任务的工具（可选）· 展开 6 个工具                                         | Connect your other computers (optional) · Sign in or pair… / Coding & task tools (optional) · Show 6 tools                        |
+| 未配模型不卡死双路 | 先随便聊聊 · 去配置模型 · 进入对话                                                                                          | Explore first · Configure model · Start chatting                                                                                  |
+| 未配模型承接条     | 还没有配她的模型，可以先看看界面、建空间或写笔记；开始对话前配好就行。· 未配模型 · 去配置                                   | No model set up yet — feel free to explore, start a space, or take notes first. · No model · Set up                               |
+| 首屏侧栏空提示     | 还没有空间。聊到需要持续推进的事，我可以随时替你开一个。 · 还没有别的 Bot，需要时让我拟一个就行。                           | No spaces yet. Whenever something ongoing comes up, I can start one for you. · No other bots yet.                                 |
+| 首屏三条起手式     | 帮我理一件正在做的事 · 记下我的习惯 · 拟一个帮手 Bot                                                                        | Sort out something I'm working on · Remember my habits · Draft a helper bot                                                       |
 
 ### 3.2 对话流与右侧栏（`ui-chat5.html`、`ui-right-panel.html`）
 
