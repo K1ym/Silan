@@ -25,6 +25,7 @@ import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-reques
 import { Route as ChatNotesRouteImport } from './routes/_chat.notes'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
+import { Route as ChatHerRouteImport } from './routes/_chat.her'
 import { Route as ChatBotsIndexRouteImport } from './routes/_chat.bots.index'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
@@ -140,6 +141,11 @@ const ChatNewRoute = ChatNewRouteImport.update({
 const ChatIssuesRoute = ChatIssuesRouteImport.update({
   id: '/issues',
   path: '/issues',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatHerRoute = ChatHerRouteImport.update({
+  id: '/her',
+  path: '/her',
   getParentRoute: () => ChatRoute,
 } as any)
 const ChatBotsIndexRoute = ChatBotsIndexRouteImport.update({
@@ -342,6 +348,7 @@ export interface FileRoutesByFullPath {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/her': typeof ChatHerRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
   '/notes': typeof ChatNotesRoute
@@ -395,6 +402,7 @@ export interface FileRoutesByTo {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/her': typeof ChatHerRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
   '/notes': typeof ChatNotesRoute
@@ -451,6 +459,7 @@ export interface FileRoutesById {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/_chat/her': typeof ChatHerRoute
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/new': typeof ChatNewRoute
   '/_chat/notes': typeof ChatNotesRoute
@@ -508,6 +517,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/her'
     | '/issues'
     | '/new'
     | '/notes'
@@ -561,6 +571,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/her'
     | '/issues'
     | '/new'
     | '/notes'
@@ -616,6 +627,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/_chat/her'
     | '/_chat/issues'
     | '/_chat/new'
     | '/_chat/notes'
@@ -788,6 +800,13 @@ declare module '@tanstack/react-router' {
       path: '/issues'
       fullPath: '/issues'
       preLoaderRoute: typeof ChatIssuesRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/her': {
+      id: '/_chat/her'
+      path: '/her'
+      fullPath: '/her'
+      preLoaderRoute: typeof ChatHerRouteImport
       parentRoute: typeof ChatRoute
     }
     '/_chat/bots/': {
@@ -1125,6 +1144,7 @@ const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
 )
 
 interface ChatRouteChildren {
+  ChatHerRoute: typeof ChatHerRoute
   ChatIssuesRoute: typeof ChatIssuesRoute
   ChatNewRoute: typeof ChatNewRoute
   ChatNotesRoute: typeof ChatNotesRoute
@@ -1141,6 +1161,7 @@ interface ChatRouteChildren {
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
+  ChatHerRoute: ChatHerRoute,
   ChatIssuesRoute: ChatIssuesRoute,
   ChatNewRoute: ChatNewRoute,
   ChatNotesRoute: ChatNotesRoute,

@@ -265,7 +265,7 @@ export function SilanSidebarHeader() {
     if (isMobile) setOpenMobile(false);
   };
 
-  const openHeaderPanel = (panel: Extract<SilanPanel, "matters" | "memory">) => {
+  const openHeaderPanel = (panel: Extract<SilanPanel, "matters">) => {
     closeMobile();
     if (onSilanRoute) {
       toggleSilanActivePanel(panel);
@@ -278,6 +278,32 @@ export function SilanSidebarHeader() {
         ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
         ...(activeConversationId === undefined ? {} : { conversationId: activeConversationId }),
       },
+    });
+  };
+
+  const openRemembersPage = () => {
+    closeMobile();
+    setSilanActivePanel(null);
+    if (pathname === "/her") {
+      void navigate({
+        to: "/silan",
+        search: {
+          ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
+          ...(activeConversationId === undefined ? {} : { conversationId: activeConversationId }),
+        },
+      });
+      return;
+    }
+    if (onSilanRoute || pathname === "/notes") {
+      rememberSilanRouteSelection({
+        explicitEnvironmentId,
+        resolvedEnvironmentId: environmentId,
+        conversationId: activeConversationId,
+      });
+    }
+    void navigate({
+      to: "/her",
+      search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
     });
   };
 
@@ -303,7 +329,7 @@ export function SilanSidebarHeader() {
       resolvedEnvironmentId: nextEnvironmentId,
       conversationId: undefined,
     });
-    const destination = pathname === "/notes" ? "/notes" : "/silan";
+    const destination = pathname === "/notes" ? "/notes" : pathname === "/her" ? "/her" : "/silan";
     void navigate({
       to: destination,
       search: { environmentId: nextEnvironmentId },
@@ -394,11 +420,11 @@ export function SilanSidebarHeader() {
         <HeaderIconTooltip label={remembersLabel}>
           <Button
             size="icon-sm"
-            variant="ghost-muted"
+            variant={pathname === "/her" ? "secondary" : "ghost-muted"}
             aria-label={remembersLabel}
-            aria-expanded={onSilanRoute && activePanel === "memory"}
+            aria-current={pathname === "/her" ? "page" : undefined}
             disabled={!panelReady || !canViewMemory}
-            onClick={() => openHeaderPanel("memory")}
+            onClick={openRemembersPage}
           >
             <BookIcon strokeWidth={1.5} />
           </Button>

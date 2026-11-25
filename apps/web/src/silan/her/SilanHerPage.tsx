@@ -1,0 +1,1526 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  resolveSilanDayPeriod,
+  SILAN_FLOWER_PATH,
+  type SilanDayPeriod,
+} from "@t3tools/client-runtime/state/silan";
+import { CommandId, type EnvironmentId } from "@t3tools/contracts";
+import {
+  workingRuleParts,
+  type SilanConversationId,
+  type SilanMatter,
+  type SilanSpaceId,
+} from "@t3tools/contracts/silan/domain";
+import type {
+  SilanMemoryChange,
+  SilanUnderstandingChange,
+} from "@t3tools/contracts/silan/protocol";
+import type { SilanWork } from "@t3tools/contracts/silan/work";
+import { useNavigate } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
+import { T, useGT } from "gt-react";
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  GlobeIcon,
+  PauseIcon,
+  PencilIcon,
+  PlusIcon,
+  SearchIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { formatShortSilanMonthDay } from "../../components/silan/SilanConversation.logic";
+import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
+import { ScrollArea } from "../../components/ui/scroll-area";
+import { SidebarInset, SidebarTrigger } from "../../components/ui/sidebar";
+import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
+import { isElectron } from "../../env";
+import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
+import { useEnvironmentQuery } from "../../state/query";
+import { silan } from "../../state/silan";
+import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  rememberSilanRouteSelection,
+  silanEnvironmentSelectionAtom,
+} from "../shell/silanShellState";
+import { SilanEmptyIllustration } from "../silanEmptyIllustration";
+import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
+import {
+  filterSilanHerWorks,
+  parseSilanHerSpaceFilter,
+  projectSilanHerAboutView,
+  resolveSilanWorkTimestamp,
+  type SilanHerAboutItem,
+  type SilanHerSearch,
+  type SilanHerTab,
+} from "./silanHer.logic";
+import { silanOwnerUnderstandingQueryAtom, silanOwnerWorkQueryAtom } from "./silanHerQueries";
+import "./silanHer.css";
+
+const noCapability = Atom.make(false);
+
+function SilanHerCornerFlower({ empty }: { readonly empty: boolean }) {
+  return (
+    <svg
+      viewBox="-1 -1 2 2"
+      aria-hidden="true"
+      data-silan-her-flower=""
+      className={cn(
+        "pointer-events-none absolute overflow-visible select-none",
+        empty ? "-right-27.5 -bottom-27.5 size-55" : "-right-30 -bottom-30 size-60",
+      )}
+    >
+      <path d={SILAN_FLOWER_PATH} fill="currentColor" />
+      <path
+        d={SILAN_FLOWER_PATH}
+        fill="none"
+        stroke="var(--color-silan-ochre)"
+        strokeWidth={0.012}
+        opacity={0.72}
+        transform="translate(-0.035 -0.035)"
+      />
+    </svg>
+  );
+}
+
+function ScopeBadge({
+  spaceTitle,
+  globalLabel,
+}: {
+  readonly spaceTitle: string | null;
+  readonly globalLabel: string;
+}) {
+  if (!spaceTitle) {
+    return (
+      <span data-silan-her-scope-badge="global">
+        <GlobeIcon className="size-3 shrink-0" aria-hidden="true" />
+        <span>{globalLabel}</span>
+      </span>
+    );
+  }
+  return (
+    <span data-silan-her-scope-badge="">
+      <span data-silan-her-space-tile="" aria-hidden="true">
+        {getSilanSpaceMonogram(spaceTitle)}
+      </span>
+      <span className="max-w-36 truncate">{spaceTitle}</span>
+    </span>
+  );
+}
+
+export function SilanHerPage({ search }: { readonly search: SilanHerSearch }) {
+  const gt = useGT();
+  const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
+  const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
+  const memorySupported = useAtomValue(
+    environmentId === null ? noCapability : silan.memoryCapability(environmentId),
+  );
+  const available = selection.status === "ready" || selection.status === "offline";
+  const unavailableMessage =
+    selection.status === "select-environment"
+      ? gt("Choose a computer for Silan.")
+      : selection.status === "loading" || environmentId === null
+        ? gt("Connecting to Silan…")
+        : !available || !memorySupported
+          ? gt("Memories are not available on this computer.")
+          : null;
+
+  return (
+    <SidebarInset
+      role="main"
+      aria-label={gt("What she remembers", { $context: "silan her page main label" })}
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      {unavailableMessage === null && environmentId !== null ? (
+        <SilanHerConnectedView
+          key={environmentId}
+          environmentId={environmentId}
+          explicitEnvironmentId={search.environmentId}
+          search={search}
+        />
+      ) : (
+        <>
+          <WorkspacePageHeader electron={isElectron}>
+            <h1 className="min-w-0 truncate text-sm font-medium">
+              <T context="silan her page title">What she remembers</T>
+            </h1>
+          </WorkspacePageHeader>
+          <div className="flex flex-1 items-center justify-center overflow-auto scrollbar-gutter-both">
+            <SilanPaper width="note" className="flex flex-col items-center gap-4 text-center">
+              <SilanEmptyIllustration
+                id={selection.status === "offline" ? "offline" : "no-memories"}
+                maxWidthPx={180}
+              />
+              <SilanPaperCallout className="justify-center text-center text-muted-foreground">
+                {unavailableMessage}
+              </SilanPaperCallout>
+            </SilanPaper>
+          </div>
+        </>
+      )}
+    </SidebarInset>
+  );
+}
+
+function SilanHerConnectedView({
+  environmentId,
+  explicitEnvironmentId,
+  search,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId: EnvironmentId | undefined;
+  readonly search: SilanHerSearch;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+
+  const understandingSupported = useAtomValue(silan.understandingCapability(environmentId));
+  const mattersSupported = useAtomValue(silan.mattersCapability(environmentId));
+  const workSupported = useAtomValue(silan.workCapability(environmentId));
+  const canMutateMemory = useAtomValue(silan.mutateMemory.permissionAtom(environmentId));
+  const canMutateUnderstanding = useAtomValue(
+    silan.mutateUnderstanding.permissionAtom(environmentId),
+  );
+  const canMutateMatter = useAtomValue(silan.mutateMatter.permissionAtom(environmentId));
+  const canRevokeWork = useAtomValue(silan.revokeWork.permissionAtom(environmentId));
+
+  // Mount conversation list so topic titles resolve and live stream updates flow.
+  useEnvironmentQuery(silan.listAtom(environmentId));
+  const silanEnvState = useAtomValue(silan.stateAtom(environmentId));
+
+  const memoriesQuery = useEnvironmentQuery(silan.memoryAtom(environmentId, null));
+  const understandingsQuery = useEnvironmentQuery(
+    understandingSupported
+      ? silanOwnerUnderstandingQueryAtom({ environmentId, input: { environmentId } })
+      : null,
+  );
+  const mattersQuery = useEnvironmentQuery(
+    mattersSupported ? silan.mattersAtom(environmentId, null) : null,
+  );
+  const worksQuery = useEnvironmentQuery(
+    workSupported ? silanOwnerWorkQueryAtom({ environmentId, input: { environmentId } }) : null,
+  );
+  const { spaces, spacesById } = useSilanSpaces(environmentId);
+
+  const mutateMemory = useAtomCommand(silan.mutateMemory, { reportFailure: false });
+  const mutateUnderstanding = useAtomCommand(silan.mutateUnderstanding, { reportFailure: false });
+  const mutateMatter = useAtomCommand(silan.mutateMatter, { reportFailure: false });
+  const revokeWork = useAtomCommand(silan.revokeWork, { reportFailure: false });
+
+  const activeTab: SilanHerTab = search.tab ?? "about";
+  const activeSpaceRaw = search.space ?? "all";
+  const spaceFilter = parseSilanHerSpaceFilter(activeSpaceRaw);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState("");
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const focusedRowRef = useRef<HTMLDivElement | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls focused row into view when arriving from a chat citation link
+  useEffect(() => {
+    if (!search.focus) return;
+    focusedRowRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [search.focus]);
+
+  const conversationTitles = new Map<SilanConversationId, string>();
+  for (const conv of silanEnvState.conversations) {
+    if (conv.title) {
+      conversationTitles.set(conv.id, conv.title);
+    }
+  }
+
+  const memories = memoriesQuery.data?.entries ?? [];
+  const understandings = understandingsQuery.data?.entries ?? [];
+  const matters = mattersQuery.data?.entries ?? [];
+  const works = worksQuery.data?.works ?? [];
+
+  const view = projectSilanHerAboutView({
+    memories,
+    understandings,
+    matters,
+    works,
+    spaces,
+    conversationTitles,
+    spaceFilter,
+    searchQuery,
+    focus: search.focus,
+  });
+
+  const updateUrlSearch = (patch: Partial<SilanHerSearch>) => {
+    const nextTab = patch.tab ?? search.tab;
+    const nextSpace = patch.space ?? search.space;
+    const nextFocus = "focus" in patch ? patch.focus : search.focus;
+    void navigate({
+      to: "/her",
+      replace: true,
+      search: {
+        ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
+        ...(nextTab && nextTab !== "about" ? { tab: nextTab } : {}),
+        ...(nextSpace && nextSpace !== "all" ? { space: nextSpace } : {}),
+        ...(nextFocus ? { focus: nextFocus } : {}),
+      },
+    });
+  };
+
+  const formatRuleLabel = (item: Extract<SilanHerAboutItem, { itemKind: "understanding" }>) => {
+    if (!item.ruleKey || !item.ruleValue) return item.text;
+    const parts = workingRuleParts(item.ruleKey);
+    const artifacts = {
+      reply: gt("Reply"),
+      document: gt("Document"),
+      statusDraft: gt("Status draft"),
+      code: gt("Code"),
+    };
+    const dimensions = { format: gt("Format"), length: gt("Length"), language: gt("Language") };
+    const values = {
+      bullets: gt("Bullets"),
+      paragraphs: gt("Paragraphs"),
+      table: gt("Table"),
+      brief: gt("Brief"),
+      standard: gt("Standard"),
+      detailed: gt("Detailed"),
+      zh: gt("Chinese"),
+      en: gt("English"),
+      match: gt("Match the conversation"),
+    };
+    return `${artifacts[parts.artifact]} · ${dimensions[parts.dimension]} · ${values[item.ruleValue]}`;
+  };
+
+  const runMemoryAction = async (key: string, change: SilanMemoryChange) => {
+    if (!canMutateMemory || busyKey !== null) return false;
+    setBusyKey(key);
+    setActionError(null);
+    const res = await mutateMemory({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        change,
+      },
+    });
+    setBusyKey(null);
+    if (res._tag === "Failure") {
+      setActionError(gt("Could not update memory."));
+      memoriesQuery.refresh();
+      return false;
+    }
+    memoriesQuery.refresh();
+    return true;
+  };
+
+  const runUnderstandingAction = async (
+    key: string,
+    change: SilanUnderstandingChange,
+    conversationId?: SilanConversationId,
+  ) => {
+    if (!canMutateUnderstanding || busyKey !== null) return false;
+    setBusyKey(key);
+    setActionError(null);
+    const res = await mutateUnderstanding({
+      environmentId,
+      input: {
+        ...(conversationId === undefined ? {} : { conversationId }),
+        commandId: CommandId.make(randomUUID()),
+        change,
+      },
+    });
+    setBusyKey(null);
+    if (res._tag === "Failure") {
+      setActionError(gt("Could not update understanding."));
+      understandingsQuery.refresh();
+      return false;
+    }
+    understandingsQuery.refresh();
+    return true;
+  };
+
+  const handleQuickRecord = async () => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed || !canMutateMemory || busyKey !== null) return;
+    const targetSpaceId: SilanSpaceId | null =
+      spaceFilter.kind === "space" ? spaceFilter.spaceId : null;
+    const ok = await runMemoryAction("quick-record", {
+      action: "record",
+      text: trimmed,
+      kind: "practical",
+      origin: "userStated",
+      ...(targetSpaceId ? { spaceId: targetSpaceId } : {}),
+    });
+    if (ok) {
+      setSearchQuery("");
+      if (activeTab !== "about") {
+        updateUrlSearch({ tab: "about" });
+      }
+    }
+  };
+
+  const handleConfirmCandidate = async (item: SilanHerAboutItem) => {
+    if (item.itemKind === "memory") {
+      await runMemoryAction(item.key, {
+        action: "confirm",
+        memoryId: item.memoryId,
+        expectedRevision: item.revision,
+      });
+      return;
+    }
+    await runUnderstandingAction(item.key, {
+      action: "revise",
+      confirm: true,
+      understandingId: item.understandingId,
+      expectedRevision: item.revision,
+    });
+  };
+
+  const handleDismissCandidate = async (item: SilanHerAboutItem) => {
+    if (item.itemKind === "memory") {
+      await runMemoryAction(item.key, {
+        action: "forget",
+        memoryId: item.memoryId,
+        expectedRevision: item.revision,
+      });
+      return;
+    }
+    await runUnderstandingAction(item.key, {
+      action: "retract",
+      understandingId: item.understandingId,
+      expectedRevision: item.revision,
+    });
+  };
+
+  const handleBlockCandidateCategory = async (item: SilanHerAboutItem) => {
+    if (item.itemKind === "memory") {
+      await handleDismissCandidate(item);
+      return;
+    }
+    await runUnderstandingAction(item.key, {
+      action: "block",
+      understandingId: item.understandingId,
+      expectedRevision: item.revision,
+    });
+  };
+
+  const handlePauseOrResume = async (item: SilanHerAboutItem, nextAction: "pause" | "resume") => {
+    if (item.itemKind === "memory") {
+      await runMemoryAction(item.key, {
+        action: nextAction,
+        memoryId: item.memoryId,
+        expectedRevision: item.revision,
+      });
+      return;
+    }
+    await runUnderstandingAction(item.key, {
+      action: nextAction,
+      understandingId: item.understandingId,
+      expectedRevision: item.revision,
+    });
+  };
+
+  const handleDeleteItem = async (item: SilanHerAboutItem) => {
+    if (item.itemKind === "memory") {
+      await runMemoryAction(item.key, {
+        action: "forget",
+        memoryId: item.memoryId,
+        expectedRevision: item.revision,
+      });
+      return;
+    }
+    await runUnderstandingAction(item.key, {
+      action: "retract",
+      understandingId: item.understandingId,
+      expectedRevision: item.revision,
+    });
+  };
+
+  const handleMoveSpace = async (item: SilanHerAboutItem, nextSpaceId: SilanSpaceId | null) => {
+    if (item.spaceId === nextSpaceId) return;
+    if (item.itemKind === "memory") {
+      await runMemoryAction(item.key, {
+        action: "revise",
+        memoryId: item.memoryId,
+        expectedRevision: item.revision,
+        text: item.text,
+        kind: item.memoryKind,
+        spaceId: nextSpaceId,
+      });
+      return;
+    }
+    await runUnderstandingAction(item.key, {
+      action: "setSpace",
+      understandingId: item.understandingId,
+      expectedRevision: item.revision,
+      spaceId: nextSpaceId,
+    });
+  };
+
+  const handleSaveInlineRevision = async (item: SilanHerAboutItem) => {
+    const trimmed = editingText.trim();
+    if (!trimmed) return;
+    if (trimmed === item.text) {
+      setEditingKey(null);
+      return;
+    }
+    if (item.itemKind === "memory") {
+      const ok = await runMemoryAction(item.key, {
+        action: "revise",
+        memoryId: item.memoryId,
+        expectedRevision: item.revision,
+        text: trimmed,
+        kind: item.memoryKind,
+      });
+      if (ok) setEditingKey(null);
+      return;
+    }
+    const ok = await runUnderstandingAction(
+      item.key,
+      {
+        action: "revise",
+        understandingId: item.understandingId,
+        expectedRevision: item.revision,
+        text: trimmed,
+        scope: item.scope,
+        origin: "userStated",
+        sourceMessageId: item.sourceMessageId,
+      },
+      item.conversationId,
+    );
+    if (ok) setEditingKey(null);
+  };
+
+  const [now] = useState(() => new Date());
+  const period = resolveSilanDayPeriod(now);
+  const periodLabels: Record<SilanDayPeriod, string> = {
+    morning: gt("morning", { $context: "silan header time of day" }),
+    afternoon: gt("afternoon", { $context: "silan header time of day" }),
+    evening: gt("evening", { $context: "silan header time of day" }),
+    lateNight: gt("late night", { $context: "silan header time of day" }),
+  };
+  const dateStamp = `${String(now.getMonth() + 1).padStart(2, "0")}·${String(now.getDate()).padStart(2, "0")} · ${periodLabels[period]}`;
+  const globalLabel = gt("Global", { $context: "silan her space scope" });
+
+  const starterExamples = [
+    {
+      text: gt("Keep weekly reports to bullet points, at most 5 items"),
+      hint: gt("Saved as a global habit"),
+    },
+    {
+      text: gt("Always check the rollback script before altering tables in this space"),
+      hint: gt("Applies only inside its space"),
+    },
+    {
+      text: gt("Hold non-urgent updates after 11 PM"),
+      hint: gt("Saved as a global quiet-hours preference"),
+    },
+  ];
+
+  const openTopic = (conversationId: SilanConversationId) => {
+    rememberSilanRouteSelection({
+      explicitEnvironmentId,
+      resolvedEnvironmentId: environmentId,
+      conversationId,
+    });
+    void navigate({
+      to: "/silan",
+      search: {
+        ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
+        conversationId,
+      },
+    });
+  };
+
+  const renderSearchBox = (mobile: boolean) => (
+    <form
+      className={cn(
+        " flex h-8 items-center gap-1.5 rounded-lg bg-silan-mist px-2.5 ring-1 ring-inset ring-border focus-within:ring-primary",
+        mobile ? "w-full" : "ms-auto w-64",
+      )}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void handleQuickRecord();
+      }}
+    >
+      <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <input
+        type="search"
+        value={searchQuery}
+        onChange={(event) => setSearchQuery(event.target.value)}
+        placeholder={
+          view.isEmptyAll
+            ? gt("Search memories, or jot one down directly…")
+            : gt("Search memories, or write one for her to keep…")
+        }
+        aria-label={gt("Search memories, or write one for her to keep…")}
+        className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+      />
+      {searchQuery.trim().length > 0 && canMutateMemory ? (
+        <button
+          type="submit"
+          disabled={busyKey !== null}
+          className="inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-0.5 rounded-md bg-silan-action px-2 text-2xs font-medium text-silan-action-foreground transition-colors hover:bg-silan-action-hover disabled:opacity-50"
+        >
+          <PlusIcon className="size-3" aria-hidden="true" />
+          <span>
+            <T context="silan her quick add">Keep</T>
+          </span>
+        </button>
+      ) : null}
+    </form>
+  );
+
+  return (
+    <div data-silan-her-page="" className="flex h-full min-h-0 flex-col overflow-hidden">
+      {isElectron ? (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "drag-region shrink-0",
+            isMacPlatform(navigator.platform) ? "h-7 md:h-4" : "h-3",
+          )}
+        />
+      ) : null}
+
+      {/* 390px Narrow Top Header */}
+      <header className="flex h-11.5 shrink-0 items-center justify-between gap-2 border-b border-border px-3 md:hidden">
+        <div className="flex min-w-0 items-center gap-2">
+          <SidebarTrigger className="-ms-1 size-7" />
+          <h1 className="truncate text-sm font-medium text-foreground">
+            <T context="silan her page title">What she remembers</T>
+          </h1>
+        </div>
+        <span data-silan-mono="" className="shrink-0 text-2xs text-muted-foreground">
+          {gt("{remembered} remembered · {waiting} to review", {
+            remembered: view.stats.rememberedCount,
+            waiting: view.stats.waitingCount,
+          })}
+        </span>
+      </header>
+
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="flex min-h-full flex-col">
+          {/* Desktop Editorial Letterhead Hero */}
+          <section
+            data-silan-her-hero=""
+            className="relative hidden shrink-0 overflow-hidden px-8 pt-8.5 pb-5.5 md:block lg:px-14"
+          >
+            <SilanHerCornerFlower empty={view.isEmptyAll} />
+            <div
+              data-silan-mono=""
+              className="relative z-10 text-xs tracking-widest text-muted-foreground uppercase"
+            >
+              <T>SILAN · WHAT SHE REMEMBERS</T>
+            </div>
+            <h1
+              data-silan-display=""
+              className="relative z-10 mt-2 text-2xl leading-8 font-medium tracking-tight text-foreground sm:text-3xl"
+            >
+              {view.isEmptyAll ? <T>We just met</T> : <T>You, through her eyes</T>}
+            </h1>
+
+            {view.isEmptyAll ? (
+              <p className="relative z-10 mt-2.5 max-w-150 text-sm leading-7 text-muted-foreground">
+                <T>Nothing written down yet.</T>
+                <br />
+                <T>
+                  What you tell me, what I notice, and what you ask me to keep will be organized
+                  here by space or globally.
+                </T>
+                <span className="mt-1 block text-xs leading-5 text-muted-foreground/85">
+                  <T>
+                    Every entry shows where it came from, and you can revise, pause, or delete it
+                    anytime.
+                  </T>
+                </span>
+              </p>
+            ) : (
+              <>
+                <p className="relative z-10 mt-2.5 max-w-160 text-sm leading-7 text-foreground">
+                  {view.heroLeadTexts.length >= 2 ? (
+                    <>
+                      {view.heroLeadTexts[0]}
+                      <br />
+                      {view.heroLeadTexts[1]}
+                    </>
+                  ) : view.heroLeadTexts.length === 1 ? (
+                    view.heroLeadTexts[0]
+                  ) : (
+                    <T>
+                      Keeping track of your spaces, ongoing matters, and the small calls you let me
+                      handle.
+                    </T>
+                  )}
+                  <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                    <T>
+                      Gathered across your spaces and globally. Revise, pause, or delete anything
+                      that feels off, and the very next reply will follow it.
+                    </T>
+                  </span>
+                </p>
+                <div className="relative z-10 mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                  <span aria-hidden="true" className="h-px w-5 bg-muted-foreground/60" />
+                  <strong data-silan-display="" className="text-sm font-medium text-foreground">
+                    {"Silan"}
+                  </strong>
+                  <span data-silan-mono="">{dateStamp}</span>
+                </div>
+              </>
+            )}
+
+            <div className="relative z-10 mt-4.5 flex items-baseline gap-10">
+              <div>
+                <b data-silan-her-stat-value="" className="block text-foreground">
+                  {view.stats.rememberedCount}
+                </b>
+                <span className="text-xs text-muted-foreground">
+                  <T context="silan her hero stat">Remembered</T>
+                </span>
+              </div>
+              <div>
+                <b data-silan-her-stat-value="" className="block text-foreground">
+                  {view.stats.noticedCount}
+                </b>
+                <span className="text-xs text-muted-foreground">
+                  <T context="silan her hero stat">Noticed</T>
+                </span>
+              </div>
+              <div>
+                <b
+                  data-silan-her-stat-value=""
+                  className={cn(
+                    "block",
+                    view.stats.waitingCount > 0 ? "text-silan-ochre-foreground" : "text-foreground",
+                  )}
+                >
+                  {view.stats.waitingCount}
+                </b>
+                <span className="text-xs text-muted-foreground">
+                  <T context="silan her hero stat">For your review</T>
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Tabs + Desktop Search */}
+          <div className="flex shrink-0 items-center gap-5 overflow-x-auto border-b border-border px-3.5 md:gap-6 md:px-8 lg:px-14">
+            <button
+              type="button"
+              data-silan-her-tab=""
+              data-active={activeTab === "about" ? "" : undefined}
+              onClick={() => updateUrlSearch({ tab: "about" })}
+            >
+              <T context="silan her tab">About you</T>
+            </button>
+            <button
+              type="button"
+              data-silan-her-tab=""
+              data-active={activeTab === "matters" ? "" : undefined}
+              onClick={() => updateUrlSearch({ tab: "matters" })}
+            >
+              <T context="silan her tab">Ongoing</T>
+            </button>
+            <button
+              type="button"
+              data-silan-her-tab=""
+              data-active={activeTab === "decided" ? "" : undefined}
+              onClick={() => updateUrlSearch({ tab: "decided" })}
+            >
+              <T context="silan her tab">Calls made</T>
+            </button>
+            <button
+              type="button"
+              data-silan-her-tab=""
+              data-active={activeTab === "done" ? "" : undefined}
+              onClick={() => updateUrlSearch({ tab: "done" })}
+            >
+              <T context="silan her tab">Done</T>
+            </button>
+
+            <div className="ms-auto hidden py-1.5 md:block">{renderSearchBox(false)}</div>
+          </div>
+
+          {/* Body */}
+          <div className="flex flex-1 flex-col gap-4 px-3.5 py-4 md:gap-4.5 md:px-8 md:pt-4.5 md:pb-7 lg:px-14">
+            <div className="md:hidden">{renderSearchBox(true)}</div>
+
+            {actionError ? (
+              <SilanPaperCallout tone="danger" role="alert">
+                {actionError}
+              </SilanPaperCallout>
+            ) : null}
+
+            {activeTab === "about" && view.isEmptyAll && !searchQuery.trim() ? (
+              <div className="flex flex-col gap-3">
+                <p className="text-xs text-muted-foreground">
+                  <T>You can tell me directly in chat, or click one to keep right now:</T>
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                  {starterExamples.map((example) => (
+                    <button
+                      key={example.text}
+                      type="button"
+                      disabled={!canMutateMemory || busyKey !== null}
+                      onClick={() => {
+                        setSearchQuery(example.text);
+                      }}
+                      className="flex cursor-pointer flex-col items-start gap-1 rounded-xl bg-silan-mist px-4 py-3.5 text-start transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default"
+                    >
+                      <span className="text-sm leading-5 text-foreground">
+                        {`“${example.text}”`}
+                      </span>
+                      <span className="text-xs text-muted-foreground">{example.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Space Filter Pills */}
+                {activeTab !== "matters" ? (
+                  <div
+                    role="group"
+                    aria-label={gt("Filter by space")}
+                    className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap"
+                  >
+                    {view.spaceChips.map((chip) => {
+                      const isActive =
+                        (chip.id === "all" && spaceFilter.kind === "all") ||
+                        (chip.id === "global" && spaceFilter.kind === "global") ||
+                        (spaceFilter.kind === "space" && spaceFilter.spaceId === chip.spaceId);
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          data-silan-her-space-chip=""
+                          data-active={isActive ? "" : undefined}
+                          onClick={() => updateUrlSearch({ space: chip.filterValue })}
+                        >
+                          {chip.id === "all" ? (
+                            <span>
+                              {gt("All · {count}", {
+                                count: chip.count,
+                                $context: "silan her space filter",
+                              })}
+                            </span>
+                          ) : chip.id === "global" ? (
+                            <>
+                              <GlobeIcon className="size-3 shrink-0" aria-hidden="true" />
+                              <span>
+                                {gt("Global · {count}", {
+                                  count: chip.count,
+                                  $context: "silan her space filter",
+                                })}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span data-silan-her-space-tile="" aria-hidden="true">
+                                {getSilanSpaceMonogram(chip.title ?? "")}
+                              </span>
+                              <span className="max-w-44 truncate">{chip.title}</span>
+                              <span className="opacity-75">{`· ${chip.count}`}</span>
+                            </>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                {activeTab === "about" ? (
+                  <>
+                    {/* Candidate Cards: Waiting for Your Review */}
+                    {view.waitingItems.length > 0 ? (
+                      <section className="space-y-2">
+                        <h2 className="text-xs font-medium text-silan-ochre-foreground">
+                          <T>Waiting for your review (she won't use these until you confirm)</T>
+                        </h2>
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {view.waitingItems.map((item) => {
+                            const canAct =
+                              item.itemKind === "memory" ? canMutateMemory : canMutateUnderstanding;
+                            const isBusy = busyKey === item.key;
+                            const displayText =
+                              item.itemKind === "understanding" ? formatRuleLabel(item) : item.text;
+                            return (
+                              <div
+                                key={item.key}
+                                data-silan-her-wait-card=""
+                                className="flex flex-col gap-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <ScopeBadge
+                                    spaceTitle={item.spaceTitle}
+                                    globalLabel={globalLabel}
+                                  />
+                                  <span className="text-2xs text-muted-foreground">
+                                    {item.origin === "thirdPartyClaim" ? (
+                                      <T>Involves others · Needs confirmation</T>
+                                    ) : (
+                                      <T>Noticed by Silan</T>
+                                    )}
+                                  </span>
+                                </div>
+                                <p className="text-sm leading-5.5 text-foreground">
+                                  {`“${displayText}”`}
+                                </p>
+                                {canAct ? (
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || busyKey !== null}
+                                      onClick={() => void handleConfirmCandidate(item)}
+                                      className="inline-flex h-7 cursor-pointer items-center justify-center rounded-md bg-silan-action px-2.75 text-xs font-medium text-silan-action-foreground transition-colors hover:bg-silan-action-hover disabled:opacity-50"
+                                    >
+                                      <T>Yes, keep it</T>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || busyKey !== null}
+                                      onClick={() => void handleDismissCandidate(item)}
+                                      className="inline-flex h-7 cursor-pointer items-center justify-center rounded-md bg-silan-row px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-silan-row-on disabled:opacity-50"
+                                    >
+                                      <T>Not quite</T>
+                                    </button>
+                                    {item.canBlockCategory ? (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy || busyKey !== null}
+                                        onClick={() => void handleBlockCandidateCategory(item)}
+                                        className="ms-auto cursor-pointer text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+                                      >
+                                        <T>Stop guessing this kind</T>
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    ) : null}
+
+                    {/* Active & Paused Memory / Understanding Rows */}
+                    {view.listItems.length > 0 ? (
+                      <div data-silan-her-list="" className="flex flex-col gap-1.5">
+                        {view.listItems.map((item) => {
+                          const isEditing = editingKey === item.key;
+                          const isPaused = item.status === "paused";
+                          const canAct =
+                            item.itemKind === "memory" ? canMutateMemory : canMutateUnderstanding;
+                          const isBusy = busyKey === item.key;
+                          const displayText =
+                            item.itemKind === "understanding" ? formatRuleLabel(item) : item.text;
+                          const dateLabel = formatShortSilanMonthDay(item.createdAt);
+                          const originLabel =
+                            item.origin === "userStated" ||
+                            (item.itemKind === "understanding" && item.confirmed)
+                              ? gt("You said")
+                              : gt("She noticed");
+
+                          if (isEditing) {
+                            return (
+                              <div
+                                key={item.key}
+                                ref={item.isFocused ? focusedRowRef : undefined}
+                                data-silan-her-row="hit"
+                                className="flex flex-col gap-2"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-xs font-medium text-foreground">
+                                    <T>Revise entry</T>
+                                  </span>
+                                  <ScopeBadge
+                                    spaceTitle={item.spaceTitle}
+                                    globalLabel={globalLabel}
+                                  />
+                                </div>
+                                <div data-silan-her-edit-box="" className="px-2.5 py-2">
+                                  <textarea
+                                    rows={2}
+                                    value={editingText}
+                                    maxLength={400}
+                                    autoFocus
+                                    onChange={(event) => setEditingText(event.target.value)}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Escape") {
+                                        event.preventDefault();
+                                        setEditingKey(null);
+                                      } else if (
+                                        event.key === "Enter" &&
+                                        (event.metaKey || event.ctrlKey)
+                                      ) {
+                                        event.preventDefault();
+                                        void handleSaveInlineRevision(item);
+                                      }
+                                    }}
+                                    aria-label={gt("Memory text")}
+                                    className="w-full resize-none bg-transparent text-xs leading-5 text-foreground focus:outline-none sm:text-sm"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="text-muted-foreground">
+                                    <T>Saved as your own words and used from the next reply</T>
+                                  </span>
+                                  <div className="ms-auto flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => setEditingKey(null)}
+                                      className="inline-flex h-6.5 cursor-pointer items-center justify-center rounded-md bg-silan-row px-2.5 text-xs font-medium text-foreground hover:bg-silan-row-on disabled:opacity-50"
+                                    >
+                                      <T>Cancel</T>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || !editingText.trim()}
+                                      onClick={() => void handleSaveInlineRevision(item)}
+                                      className="inline-flex h-6.5 cursor-pointer items-center justify-center rounded-md bg-silan-action px-2.75 text-xs font-medium text-silan-action-foreground hover:bg-silan-action-hover disabled:opacity-50"
+                                    >
+                                      <T>Save revision</T>
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (isPaused) {
+                            return (
+                              <div
+                                key={item.key}
+                                ref={item.isFocused ? focusedRowRef : undefined}
+                                data-silan-her-row="paused"
+                                className="flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                  <span className="text-sm text-muted-foreground line-through">
+                                    {displayText}
+                                  </span>
+                                  <span className="rounded-full bg-silan-row px-2 py-0.5 text-2xs text-muted-foreground">
+                                    <T>Paused · Not active</T>
+                                  </span>
+                                </div>
+                                <div className="ms-auto flex flex-wrap items-center gap-2.5 text-xs">
+                                  <ScopeBadge
+                                    spaceTitle={item.spaceTitle}
+                                    globalLabel={globalLabel}
+                                  />
+                                  {canAct ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy || busyKey !== null}
+                                        onClick={() => void handlePauseOrResume(item, "resume")}
+                                        className="cursor-pointer font-medium text-primary hover:underline disabled:opacity-50"
+                                      >
+                                        <T>Resume</T>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy || busyKey !== null}
+                                        onClick={() => void handleDeleteItem(item)}
+                                        className="cursor-pointer text-destructive-foreground hover:underline disabled:opacity-50"
+                                      >
+                                        <T>Delete</T>
+                                      </button>
+                                    </>
+                                  ) : null}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          const showQuote =
+                            item.quote !== null && (item.isFocused || item.quote !== displayText);
+
+                          return (
+                            <div
+                              key={item.key}
+                              ref={item.isFocused ? focusedRowRef : undefined}
+                              data-silan-her-row={item.isFocused ? "hit" : ""}
+                              className="flex flex-col gap-1.75"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                  <span
+                                    className={cn(
+                                      "text-sm leading-5.5 text-foreground",
+                                      item.isFocused && "font-medium",
+                                    )}
+                                  >
+                                    {displayText}
+                                  </span>
+                                  {item.isFocused ? (
+                                    <span className="rounded-full bg-background px-2 py-0.5 text-2xs font-medium text-silan-ochre-foreground">
+                                      <T>From chat citation</T>
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <ScopeBadge
+                                  spaceTitle={item.spaceTitle}
+                                  globalLabel={globalLabel}
+                                />
+                              </div>
+
+                              {showQuote ? (
+                                <blockquote
+                                  data-silan-her-quote=""
+                                  className="text-xs leading-5 text-foreground"
+                                >
+                                  {`“${item.quote}”`}
+                                </blockquote>
+                              ) : null}
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-muted-foreground">
+                                  {item.fromTopicTitle && item.conversationId ? (
+                                    <>
+                                      {`${originLabel} · ${dateLabel} · `}
+                                      <button
+                                        type="button"
+                                        onClick={() => openTopic(item.conversationId!)}
+                                        className="inline cursor-pointer text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                                      >
+                                        {gt("From “{topic}”", {
+                                          topic: item.fromTopicTitle,
+                                          $context: "silan entity hover card source topic",
+                                        })}
+                                      </button>
+                                    </>
+                                  ) : (
+                                    `${originLabel} · ${dateLabel}`
+                                  )}
+                                </span>
+
+                                {canAct ? (
+                                  <div className="ms-auto flex flex-wrap items-center gap-3.5 text-xs">
+                                    {item.canInlineEdit ? (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy || busyKey !== null}
+                                        onClick={() => {
+                                          setEditingKey(item.key);
+                                          setEditingText(item.text);
+                                        }}
+                                        className="inline-flex cursor-pointer items-center gap-1 font-medium text-primary hover:underline disabled:opacity-50"
+                                      >
+                                        <PencilIcon className="size-3" aria-hidden="true" />
+                                        <span>
+                                          <T context="silan her row action">Revise</T>
+                                        </span>
+                                      </button>
+                                    ) : null}
+
+                                    <Menu>
+                                      <MenuTrigger
+                                        render={
+                                          <button
+                                            type="button"
+                                            disabled={isBusy || busyKey !== null}
+                                            className="cursor-pointer text-muted-foreground hover:text-foreground disabled:opacity-50"
+                                          />
+                                        }
+                                      >
+                                        <T>Move space…</T>
+                                      </MenuTrigger>
+                                      <MenuPopup align="end">
+                                        <MenuItem onClick={() => void handleMoveSpace(item, null)}>
+                                          <GlobeIcon className="size-3.5 text-muted-foreground" />
+                                          <span className="flex-1">{globalLabel}</span>
+                                          {item.spaceId === null ? (
+                                            <CheckIcon className="size-3.5 text-primary" />
+                                          ) : null}
+                                        </MenuItem>
+                                        {spaces.map((space) => (
+                                          <MenuItem
+                                            key={space.id}
+                                            onClick={() => void handleMoveSpace(item, space.id)}
+                                          >
+                                            <span data-silan-her-space-tile="" aria-hidden="true">
+                                              {getSilanSpaceMonogram(space.title)}
+                                            </span>
+                                            <span className="max-w-44 flex-1 truncate">
+                                              {space.title}
+                                            </span>
+                                            {item.spaceId === space.id ? (
+                                              <CheckIcon className="size-3.5 text-primary" />
+                                            ) : null}
+                                          </MenuItem>
+                                        ))}
+                                      </MenuPopup>
+                                    </Menu>
+
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || busyKey !== null}
+                                      onClick={() => void handlePauseOrResume(item, "pause")}
+                                      className="inline-flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground disabled:opacity-50"
+                                    >
+                                      <PauseIcon className="size-3" aria-hidden="true" />
+                                      <span>
+                                        <T context="silan her row action">Pause</T>
+                                      </span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || busyKey !== null}
+                                      onClick={() => void handleDeleteItem(item)}
+                                      className="cursor-pointer text-destructive-foreground hover:underline disabled:opacity-50"
+                                    >
+                                      <T>Delete</T>
+                                    </button>
+                                  </div>
+                                ) : null}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : view.waitingItems.length === 0 ? (
+                      <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
+                        <SilanEmptyIllustration id="no-memories" maxWidthPx={156} />
+                        <p>
+                          <T>No matching memories in this view.</T>
+                        </p>
+                      </div>
+                    ) : null}
+                  </>
+                ) : activeTab === "matters" ? (
+                  <SilanHerMattersSection
+                    matters={matters}
+                    searchQuery={searchQuery}
+                    canMutate={canMutateMatter}
+                    busyKey={busyKey}
+                    onMutate={async (matter, action) => {
+                      if (!canMutateMatter || busyKey !== null) return;
+                      const key = `matter:${matter.id}`;
+                      setBusyKey(key);
+                      setActionError(null);
+                      const res = await mutateMatter({
+                        environmentId,
+                        input: {
+                          commandId: CommandId.make(randomUUID()),
+                          change: {
+                            action,
+                            matterId: matter.id,
+                            expectedRevision: matter.revision,
+                          },
+                        },
+                      });
+                      setBusyKey(null);
+                      if (res._tag === "Failure") {
+                        setActionError(gt("Could not save the matter."));
+                      }
+                      mattersQuery.refresh();
+                    }}
+                  />
+                ) : (
+                  <SilanHerWorksSection
+                    works={filterSilanHerWorks({
+                      works,
+                      tab: activeTab,
+                      spaceFilter,
+                      searchQuery,
+                    })}
+                    tab={activeTab}
+                    spacesById={spacesById}
+                    conversationTitles={conversationTitles}
+                    globalLabel={globalLabel}
+                    canRevoke={canRevokeWork}
+                    busyKey={busyKey}
+                    onOpenTopic={openTopic}
+                    onRevoke={async (work) => {
+                      if (!canRevokeWork || busyKey !== null) return;
+                      const key = `work:${work.id}`;
+                      setBusyKey(key);
+                      setActionError(null);
+                      const res = await revokeWork({
+                        environmentId,
+                        input: {
+                          conversationId: work.conversationId,
+                          workId: work.id,
+                          expectedRevision: work.revision,
+                          commandId: CommandId.make(randomUUID()),
+                        },
+                      });
+                      setBusyKey(null);
+                      if (res._tag === "Failure") {
+                        setActionError(gt("Could not undo this decision."));
+                      }
+                      worksQuery.refresh();
+                    }}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </ScrollArea>
+    </div>
+  );
+}
+
+function SilanHerMattersSection({
+  matters,
+  searchQuery,
+  canMutate,
+  busyKey,
+  onMutate,
+}: {
+  readonly matters: ReadonlyArray<SilanMatter>;
+  readonly searchQuery: string;
+  readonly canMutate: boolean;
+  readonly busyKey: string | null;
+  readonly onMutate: (
+    matter: SilanMatter,
+    action: "confirm" | "pause" | "complete" | "abandon" | "reopen",
+  ) => Promise<void>;
+}) {
+  const gt = useGT();
+  const q = searchQuery.trim().toLowerCase();
+  const visible = matters.filter((matter) => {
+    if (matter.status === "abandoned") return false;
+    if (!q) return true;
+    return (
+      matter.title.toLowerCase().includes(q) ||
+      matter.summary.toLowerCase().includes(q) ||
+      (matter.openQuestion?.toLowerCase().includes(q) ?? false)
+    );
+  });
+
+  if (visible.length === 0) {
+    return (
+      <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
+        <SilanEmptyIllustration id="inbox-clear" maxWidthPx={156} />
+        <p>
+          <T>No ongoing matters yet.</T>
+        </p>
+      </div>
+    );
+  }
+
+  const statusLabels: Record<SilanMatter["status"], string> = {
+    active: gt("Active"),
+    candidate: gt("For your review", { $context: "silan her hero stat" }),
+    paused: gt("Paused"),
+    completed: gt("Completed"),
+    abandoned: gt("Abandoned"),
+  };
+
+  return (
+    <div data-silan-her-list="" className="flex flex-col gap-1.5">
+      {visible.map((matter) => {
+        const key = `matter:${matter.id}`;
+        const isPaused = matter.status === "paused";
+        const isCandidate = matter.status === "candidate";
+        return (
+          <div
+            key={matter.id}
+            data-silan-her-row={isCandidate ? "hit" : isPaused ? "paused" : ""}
+            className="flex flex-col gap-1.75"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                className={cn(
+                  "text-sm font-medium text-foreground",
+                  isPaused && "text-muted-foreground line-through",
+                )}
+              >
+                {matter.title}
+              </span>
+              <span className="rounded-full bg-silan-row px-2 py-0.5 text-2xs text-muted-foreground">
+                {statusLabels[matter.status]}
+              </span>
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">{matter.summary}</p>
+            {matter.openQuestion ? (
+              <blockquote data-silan-her-quote="" className="text-xs leading-5 text-foreground">
+                {matter.openQuestion}
+              </blockquote>
+            ) : null}
+            {canMutate ? (
+              <div className="flex flex-wrap items-center justify-end gap-3 text-xs">
+                {isCandidate ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyKey !== null}
+                      onClick={() => void onMutate(matter, "confirm")}
+                      className="inline-flex h-6.5 cursor-pointer items-center justify-center rounded-md bg-silan-action px-2.5 text-xs font-medium text-silan-action-foreground hover:bg-silan-action-hover disabled:opacity-50"
+                    >
+                      <T>Yes, keep it</T>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKey !== null}
+                      onClick={() => void onMutate(matter, "abandon")}
+                      className="cursor-pointer text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    >
+                      <T>Not quite</T>
+                    </button>
+                  </>
+                ) : isPaused || matter.status === "completed" ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyKey === key || busyKey !== null}
+                      onClick={() => void onMutate(matter, "reopen")}
+                      className="cursor-pointer font-medium text-primary hover:underline disabled:opacity-50"
+                    >
+                      <T>Resume</T>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKey === key || busyKey !== null}
+                      onClick={() => void onMutate(matter, "abandon")}
+                      className="cursor-pointer text-destructive-foreground hover:underline disabled:opacity-50"
+                    >
+                      <T>Delete</T>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyKey === key || busyKey !== null}
+                      onClick={() => void onMutate(matter, "complete")}
+                      className="cursor-pointer font-medium text-primary hover:underline disabled:opacity-50"
+                    >
+                      <T>Mark done</T>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKey === key || busyKey !== null}
+                      onClick={() => void onMutate(matter, "pause")}
+                      className="cursor-pointer text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    >
+                      <T context="silan her row action">Pause</T>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKey === key || busyKey !== null}
+                      onClick={() => void onMutate(matter, "abandon")}
+                      className="cursor-pointer text-destructive-foreground hover:underline disabled:opacity-50"
+                    >
+                      <T>Delete</T>
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function SilanHerWorksSection({
+  works,
+  tab,
+  spacesById,
+  conversationTitles,
+  globalLabel,
+  canRevoke,
+  busyKey,
+  onOpenTopic,
+  onRevoke,
+}: {
+  readonly works: ReadonlyArray<SilanWork>;
+  readonly tab: "decided" | "done";
+  readonly spacesById: ReadonlyMap<SilanSpaceId, { readonly title: string }>;
+  readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
+  readonly globalLabel: string;
+  readonly canRevoke: boolean;
+  readonly busyKey: string | null;
+  readonly onOpenTopic: (conversationId: SilanConversationId) => void;
+  readonly onRevoke: (work: SilanWork) => Promise<void>;
+}) {
+  const gt = useGT();
+  if (works.length === 0) {
+    return (
+      <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
+        <SilanEmptyIllustration id="inbox-clear" maxWidthPx={156} />
+        <p>
+          {tab === "decided" ? (
+            <T>No autonomous calls recorded yet.</T>
+          ) : (
+            <T>Nothing completed yet.</T>
+          )}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div data-silan-her-list="" className="flex flex-col gap-1.5">
+      {works.map((work) => {
+        const spaceTitle = work.spaceId ? (spacesById.get(work.spaceId)?.title ?? null) : null;
+        const topicTitle = conversationTitles.get(work.conversationId) ?? null;
+        const dateLabel = formatShortSilanMonthDay(resolveSilanWorkTimestamp(work));
+        const canUndo =
+          tab === "decided" &&
+          canRevoke &&
+          work.status === "approved" &&
+          work.delegation === undefined;
+        const detailText =
+          tab === "decided"
+            ? (work.approval?.reason ?? work.goal)
+            : work.delegation?.result?.finalMessage?.trim() || work.goal;
+
+        return (
+          <div key={work.id} data-silan-her-row="" className="flex flex-col gap-1.75">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-medium text-foreground">{work.title}</span>
+              <ScopeBadge spaceTitle={spaceTitle} globalLabel={globalLabel} />
+            </div>
+            {detailText ? (
+              <blockquote
+                data-silan-her-quote=""
+                className="line-clamp-2 text-xs leading-5 text-foreground"
+              >
+                {detailText}
+              </blockquote>
+            ) : null}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                {topicTitle
+                  ? `${dateLabel} · ${gt("From “{topic}”", {
+                      topic: topicTitle,
+                      $context: "silan entity hover card source topic",
+                    })}`
+                  : dateLabel}
+              </span>
+              <div className="ms-auto flex items-center gap-3">
+                {canUndo ? (
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={() => void onRevoke(work)}
+                    className="cursor-pointer text-muted-foreground hover:text-foreground disabled:opacity-50"
+                  >
+                    <T>Undo</T>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => onOpenTopic(work.conversationId)}
+                  className="inline-flex cursor-pointer items-center gap-0.5 font-medium text-primary hover:underline"
+                >
+                  <span>
+                    <T>Open topic</T>
+                  </span>
+                  <ArrowUpRightIcon className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

@@ -30,6 +30,7 @@ import type {
   SilanMemory,
   SilanMessageId,
   SilanRunId,
+  SilanSpaceId,
   SilanUnderstanding,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
@@ -100,6 +101,7 @@ import {
   silanConversationScrollKey,
 } from "../../silan/shell/silanThreadReturn";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
+import { useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { useProjects } from "../../state/entities";
 import { attachmentEnvironment } from "../../state/attachments";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
@@ -125,6 +127,7 @@ import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
+import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { MattersPanel } from "./MattersPanel";
@@ -170,7 +173,11 @@ import {
   type SilanRunFailureDescription,
   type SilanSearch,
 } from "./SilanConversation.logic";
-import { SilanEntityChip, type SilanCitationEntity } from "./SilanEntityChip";
+import {
+  SilanEntityChip,
+  type SilanCitationEntity,
+  type SilanCitationSpaceScope,
+} from "./SilanEntityChip";
 import { SILAN_PINNED_TOPICS_STORAGE_KEY, togglePinnedTopicId } from "./SilanRightPanel.logic";
 import { SilanRightPanelHost } from "./SilanRightPanelHost";
 import { SilanTopicDetailsCard, type TopicBotSummary } from "./SilanTopicDetailsCard";
@@ -1272,7 +1279,7 @@ export function SilanTimeline({
   explicitEnvironmentId,
   conversationId,
   hostRef,
-  detailsCardMode,
+  detailsCardMode: _detailsCardMode,
   conversation,
   conversations,
   messages,
@@ -1296,7 +1303,7 @@ export function SilanTimeline({
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | null;
   readonly hostRef: ReturnType<typeof silanTopicPanelRef>;
-  readonly detailsCardMode: "inline" | "popover";
+  readonly detailsCardMode?: "inline" | "popover" | undefined;
   readonly conversation: Conversation | null;
   readonly conversations: ReadonlyArray<Conversation>;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
@@ -1348,6 +1355,7 @@ export function SilanTimeline({
   );
   const understandings =
     understandingQuery.data?.entries.map((entry) => entry.understanding) ?? emptyUnderstandings;
+  const { spacesById } = useSilanSpaces(environmentId);
   const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
   const bots = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value.bots : [];
 
@@ -1475,22 +1483,23 @@ export function SilanTimeline({
   }
 
   const handleOpenEntity = (entity: SilanCitationEntity) => {
-    if (entity.kind === "memory") {
-      setSilanActivePanel("memory");
-      return;
-    }
-    if (entity.kind === "understanding") {
-      const store = useRightPanelStore.getState();
-      const currentlyOpen = selectThreadPanelOpen(
-        store.threadPanelVisibilityByThreadKey,
-        hostRef,
-        detailsCardMode,
-      );
-      if (!currentlyOpen) {
-        store.setThreadPanelOpen(hostRef, detailsCardMode, true);
-      } else {
-        setSilanActivePanel("understanding");
-      }
+    if (entity.kind === "memory" || entity.kind === "understanding") {
+      rememberSilanRouteSelection({
+        explicitEnvironmentId,
+        resolvedEnvironmentId: environmentId,
+        conversationId: conversationId ?? undefined,
+      });
+      const focus =
+        entity.kind === "memory"
+          ? `memory:${entity.memoryId}`
+          : `understanding:${entity.understandingId}`;
+      void router.navigate({
+        to: "/her",
+        search: {
+          ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
+          focus,
+        },
+      });
       return;
     }
     if (entity.kind === "note") {
@@ -1505,17 +1514,11 @@ export function SilanTimeline({
     navigateToSilanCompanion(router, { kind: "bot", botId: entity.botId }, explicitEnvironmentId);
   };
 
-  const handleSkipEntityThisTime = async (entity: SilanCitationEntity) => {
-    if (entity.kind === "note") {
-      useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { reference: null });
-      return;
-    }
-    if (!conversationId) return;
+  const handlePauseEntity = async (entity: SilanCitationEntity) => {
     if (entity.kind === "memory" && canMutateMemory) {
       await mutateMemory({
         environmentId,
         input: {
-          conversationId,
           commandId: CommandId.make(randomUUID()),
           change: {
             action: "pause",
@@ -1524,20 +1527,32 @@ export function SilanTimeline({
           },
         },
       });
-    } else if (entity.kind === "understanding" && canMutateUnderstanding) {
+      return;
+    }
+    if (entity.kind === "understanding" && canMutateUnderstanding) {
       await mutateUnderstanding({
         environmentId,
         input: {
-          conversationId,
           commandId: CommandId.make(randomUUID()),
           change: {
-            action: "retract",
+            action: "pause",
             understandingId: entity.understandingId,
             expectedRevision: entity.revision,
           },
         },
       });
     }
+  };
+
+  const handleSkipEntityThisTime = async (entity: SilanCitationEntity) => {
+    if (entity.kind === "note") {
+      useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { reference: null });
+      return;
+    }
+    toastManager.add({
+      type: "info",
+      title: gt("Skipped for your next message"),
+    });
   };
 
   const handleRetryFailedWork = (work: SilanWork) => {
@@ -1718,6 +1733,7 @@ export function SilanTimeline({
                       bots={bots}
                       anchoredWorks={anchoredWorks}
                       conversationTitles={conversationTitles}
+                      spacesById={spacesById}
                       activeNoteReference={noteReference}
                       canPauseMemory={canMutateMemory}
                       canPauseUnderstanding={canMutateUnderstanding}
@@ -1725,6 +1741,7 @@ export function SilanTimeline({
                       onOpenWorkInPanel={onOpenWorkInPanel}
                       onOpenEntity={handleOpenEntity}
                       onSkipEntityThisTime={(entity) => void handleSkipEntityThisTime(entity)}
+                      onPauseEntity={(entity) => void handlePauseEntity(entity)}
                       isLatest={isLatest}
                       nextMessageCreatedAt={messages[index + 1]?.createdAt}
                       busy={runBusy || recoveringRunId !== null}
@@ -1908,6 +1925,7 @@ function resolveTurnCitations(input: {
   }>;
   readonly turnWorks?: ReadonlyArray<Pick<SilanWork, "botId">> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
+  readonly spacesById: ReadonlyMap<SilanSpaceId, { readonly title: string }>;
   readonly activeNoteReference: SilanObjectRef | null;
   readonly isLatest: boolean;
   readonly nextMessageCreatedAt?: string | undefined;
@@ -2053,6 +2071,14 @@ function resolveTurnCitations(input: {
     const fromTopicTitle = memory.conversationId
       ? input.conversationTitles.get(memory.conversationId)
       : undefined;
+    const spaceId = memory.reference?.kind === "space" ? memory.reference.id : null;
+    const spaceTitle = spaceId ? input.spacesById.get(spaceId)?.title : undefined;
+    const spaceScope: SilanCitationSpaceScope =
+      spaceId === null
+        ? { kind: "global" }
+        : spaceTitle
+          ? { kind: "space", title: spaceTitle }
+          : { kind: "global" };
     entities.push({
       kind: "memory",
       key,
@@ -2063,6 +2089,7 @@ function resolveTurnCitations(input: {
       dateLabel,
       quote: memory.text,
       ...(fromTopicTitle ? { fromTopicTitle } : {}),
+      spaceScope,
       canPause: input.canPauseMemory,
     });
   }
@@ -2085,6 +2112,14 @@ function resolveTurnCitations(input: {
       seen.add(key);
       const dateLabel = formatShortSilanMonthDay(item.createdAt);
       const fromTopicTitle = input.conversationTitles.get(item.conversationId);
+      const spaceId = item.spaceId ?? null;
+      const spaceTitle = spaceId ? input.spacesById.get(spaceId)?.title : undefined;
+      const spaceScope: SilanCitationSpaceScope =
+        spaceId === null
+          ? { kind: "global" }
+          : spaceTitle
+            ? { kind: "space", title: spaceTitle }
+            : { kind: "global" };
       entities.push({
         kind: "understanding",
         key,
@@ -2095,6 +2130,7 @@ function resolveTurnCitations(input: {
         dateLabel,
         quote: item.text,
         ...(fromTopicTitle ? { fromTopicTitle } : {}),
+        spaceScope,
         canPause: input.canPauseUnderstanding,
       });
     }
@@ -2116,6 +2152,7 @@ function SilanResponse({
   bots,
   anchoredWorks,
   conversationTitles,
+  spacesById,
   activeNoteReference,
   canPauseMemory,
   canPauseUnderstanding,
@@ -2123,6 +2160,7 @@ function SilanResponse({
   onOpenWorkInPanel,
   onOpenEntity,
   onSkipEntityThisTime,
+  onPauseEntity,
   isLatest,
   nextMessageCreatedAt,
   busy,
@@ -2151,6 +2189,7 @@ function SilanResponse({
   }>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
+  readonly spacesById: ReadonlyMap<SilanSpaceId, { readonly title: string }>;
   readonly activeNoteReference: SilanObjectRef | null;
   readonly canPauseMemory: boolean;
   readonly canPauseUnderstanding: boolean;
@@ -2158,6 +2197,7 @@ function SilanResponse({
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
   readonly onSkipEntityThisTime: (entity: SilanCitationEntity) => void;
+  readonly onPauseEntity: (entity: SilanCitationEntity) => void;
   readonly isLatest: boolean;
   readonly nextMessageCreatedAt?: string | undefined;
   readonly busy: boolean;
@@ -2231,6 +2271,7 @@ function SilanResponse({
     bots,
     turnWorks: anchoredWorks,
     conversationTitles,
+    spacesById,
     activeNoteReference,
     isLatest,
     nextMessageCreatedAt,
@@ -2314,6 +2355,7 @@ function SilanResponse({
                   entity={entity}
                   onOpenEntity={onOpenEntity}
                   onSkipThisTime={onSkipEntityThisTime}
+                  onPauseEntity={onPauseEntity}
                 />
               ))}
             </div>
