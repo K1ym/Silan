@@ -6,6 +6,7 @@ import {
   CommandId,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   type Project,
 } from "@t3tools/contracts";
 import {
@@ -882,5 +883,509 @@ it.effect(
         spaceB.id,
       );
     }).pipe(Effect.provide(makeTestLayer(undefined, scriptedModelLayer)));
+  },
+);
+
+it.effect(
+  "injects currentSpace and mounts into SilanContext and handles proposeWork 0 / 1 / multiple mount selection",
+  () => {
+    let nextTool:
+      | { readonly name: string; readonly arguments: Record<string, unknown> }
+      | undefined;
+    const toolOutputs: Array<string> = [];
+    const seenContexts: Array<Record<string, unknown>> = [];
+
+    const scriptedModelLayer = Layer.succeed(SilanModelDriver, {
+      binding: Effect.succeed({
+        selection: { instanceId: "openai" as never, model: "gpt-test" },
+        stream: (request: SilanModelRequest) => {
+          const dynamicMsg = request.messages.find(
+            (msg, index) => index > 0 && msg.role === "system",
+          );
+          if (dynamicMsg && typeof dynamicMsg.content === "string") {
+            try {
+              seenContexts.push(JSON.parse(dynamicMsg.content) as Record<string, unknown>);
+            } catch {
+              // ignore non-json system messages
+            }
+          }
+          const lastTool = [...request.messages].reverse().find((msg) => msg.role === "tool");
+          if (lastTool && lastTool.role === "tool") {
+            toolOutputs.push(lastTool.content);
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              { type: "textDelta", text: "Done." },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          }
+          if (nextTool) {
+            const call = nextTool;
+            nextTool = undefined;
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              {
+                type: "toolCallCompleted",
+                index: 0,
+                toolCallId: "call-work",
+                toolName: call.name,
+                arguments: call.arguments as never,
+              },
+              { type: "completed", finishReason: "tool_calls" },
+            ]);
+          }
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            { type: "responseStarted", model: "gpt-test" },
+            { type: "textDelta", text: "OK" },
+            { type: "completed", finishReason: "stop" },
+          ]);
+        },
+      }),
+    });
+
+    const baseProposal = {
+      title: "修复导出脚本",
+      goal: "检查并更新导出逻辑",
+      askUser: true,
+      approvalReason: "需要用户确认改动",
+      categories: ["read", "write"],
+      budget: 1,
+      expiresInMinutes: 30,
+      acceptance: [
+        {
+          description: "README 存在",
+          check: { kind: "fileExists", path: "README.md" },
+        },
+      ],
+    };
+
+    return Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      yield* registerOwner;
+
+      const space = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("sel-space-1"),
+        change: { action: "create", title: "空间选位", goal: "验证 0/1/多挂载选位" },
+      })).space;
+      const conv = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("sel-conv-1"),
+        spaceId: space.id,
+        title: "选位测试话题",
+      });
+
+      // Branch 1: 0 mounts -> structured mountRequired + mountableProjects; target="sandbox" still works.
+      nextTool = { name: "proposeWork", arguments: baseProposal };
+      const t1 = yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("sel-turn-0"),
+        conversationId: conv.conversation.id,
+        expectedRevision: conv.conversation.revision,
+        content: "帮我改一下导出脚本",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      expect(seenContexts.at(-1)?.currentSpace).toMatchObject({
+        spaceId: space.id,
+        title: "空间选位",
+        mounts: [],
+      });
+      const zeroRes = JSON.parse(toolOutputs.at(-1) ?? "{}") as {
+        error?: string;
+        spaceId?: string;
+        mountableProjects?: Array<{ projectId: string }>;
+      };
+      expect(zeroRes.error).toBe("mountRequired");
+      expect(zeroRes.spaceId).toBe(space.id);
+      expect(zeroRes.mountableProjects?.map((p) => p.projectId)).toEqual(["proj-web", "proj-api"]);
+
+      // Pure research / 0-mount Space can explicitly pass target: "sandbox".
+      nextTool = { name: "proposeWork", arguments: { ...baseProposal, target: "sandbox" } };
+      const t1b = yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("sel-turn-0-sandbox"),
+        conversationId: conv.conversation.id,
+        expectedRevision: t1.conversation.revision,
+        content: "在临时目录生成一份报告即可",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      const sandboxRes = JSON.parse(toolOutputs.at(-1) ?? "{}") as {
+        workId?: string;
+        spaceId?: string;
+        mountId?: string;
+        projectId?: string;
+      };
+      expect(sandboxRes.workId).toBeDefined();
+      expect(sandboxRes.spaceId).toBe(space.id);
+      expect(sandboxRes.mountId).toBeUndefined();
+      expect(sandboxRes.projectId).toBeUndefined();
+
+      // Branch 2: 1 mount -> auto-selected without passing mountId.
+      const mountWeb = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("sel-mount-web"),
+        change: {
+          action: "attachProject",
+          spaceId: space.id,
+          projectId: ProjectId.make("proj-web"),
+          label: "前端",
+        },
+      })).mount!;
+
+      nextTool = { name: "proposeWork", arguments: baseProposal };
+      const t2 = yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("sel-turn-1"),
+        conversationId: conv.conversation.id,
+        expectedRevision: t1b.conversation.revision,
+        content: "现在挂好了，开始提议吧",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      expect(seenContexts.at(-1)?.currentSpace).toMatchObject({
+        spaceId: space.id,
+        mounts: [
+          expect.objectContaining({
+            mountId: mountWeb.id,
+            projectId: "proj-web",
+            label: "前端",
+            status: "ready",
+          }),
+        ],
+      });
+      const oneRes = JSON.parse(toolOutputs.at(-1) ?? "{}") as {
+        workId?: string;
+        spaceId?: string;
+        mountId?: string;
+        projectId?: string;
+      };
+      expect(oneRes).toMatchObject({
+        spaceId: space.id,
+        mountId: mountWeb.id,
+        projectId: "proj-web",
+      });
+
+      // Branch 3: >=2 mounts -> omitted mountId returns ambiguousMount; explicit mountId succeeds.
+      const mountApi = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("sel-mount-api"),
+        change: {
+          action: "attachProject",
+          spaceId: space.id,
+          projectId: ProjectId.make("proj-api"),
+          label: "后端",
+        },
+      })).mount!;
+
+      nextTool = { name: "proposeWork", arguments: baseProposal };
+      const t3 = yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("sel-turn-multi-omit"),
+        conversationId: conv.conversation.id,
+        expectedRevision: t2.conversation.revision,
+        content: "帮我改下接口",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      const multiOmitRes = JSON.parse(toolOutputs.at(-1) ?? "{}") as {
+        error?: string;
+        mounts?: Array<{ mountId: string }>;
+      };
+      expect(multiOmitRes.error).toBe("ambiguousMount");
+      expect(new Set(multiOmitRes.mounts?.map((m) => m.mountId))).toEqual(
+        new Set([mountWeb.id, mountApi.id]),
+      );
+
+      nextTool = { name: "proposeWork", arguments: { ...baseProposal, mountId: mountApi.id } };
+      yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("sel-turn-multi-explicit"),
+        conversationId: conv.conversation.id,
+        expectedRevision: t3.conversation.revision,
+        content: "改后端那个仓库",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      const multiPickRes = JSON.parse(toolOutputs.at(-1) ?? "{}") as {
+        workId?: string;
+        spaceId?: string;
+        mountId?: string;
+        projectId?: string;
+      };
+      expect(multiPickRes).toMatchObject({
+        spaceId: space.id,
+        mountId: mountApi.id,
+        projectId: "proj-api",
+      });
+    }).pipe(
+      Effect.provide(
+        makeTestLayer(
+          makeStatefulProjectServiceLayer([
+            { id: "proj-web", title: "Web App", workspaceRoot: "/workspace/web" },
+            { id: "proj-api", title: "API Server", workspaceRoot: "/workspace/api" },
+          ]),
+          scriptedModelLayer,
+        ),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "governs permanent and space-scoped temporary Bots by spaceId and rejects cross-space mounts and Bots",
+  () => {
+    let nextTool:
+      | { readonly name: string; readonly arguments: Record<string, unknown> }
+      | undefined;
+    const toolOutputs: Array<string> = [];
+    const seenAvailableBots: Array<Array<{ botId: string }>> = [];
+
+    const scriptedModelLayer = Layer.succeed(SilanModelDriver, {
+      binding: Effect.succeed({
+        selection: { instanceId: "openai" as never, model: "gpt-test" },
+        stream: (request: SilanModelRequest) => {
+          const dynamicMsg = request.messages.find(
+            (msg, index) => index > 0 && msg.role === "system",
+          );
+          if (dynamicMsg && typeof dynamicMsg.content === "string") {
+            try {
+              const parsed = JSON.parse(dynamicMsg.content) as {
+                availableBots?: Array<{ botId: string }>;
+              };
+              seenAvailableBots.push(parsed.availableBots ?? []);
+            } catch {
+              // ignore
+            }
+          }
+          const lastTool = [...request.messages].reverse().find((msg) => msg.role === "tool");
+          if (lastTool && lastTool.role === "tool") {
+            toolOutputs.push(lastTool.content);
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              { type: "textDelta", text: "Done." },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          }
+          if (nextTool) {
+            const call = nextTool;
+            nextTool = undefined;
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              {
+                type: "toolCallCompleted",
+                index: 0,
+                toolCallId: "call-cross",
+                toolName: call.name,
+                arguments: call.arguments as never,
+              },
+              { type: "completed", finishReason: "tool_calls" },
+            ]);
+          }
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            { type: "responseStarted", model: "gpt-test" },
+            { type: "textDelta", text: "OK" },
+            { type: "completed", finishReason: "stop" },
+          ]);
+        },
+      }),
+    });
+
+    const baseProposal = {
+      title: "跨空间校验任务",
+      goal: "验证越权拦截",
+      askUser: true,
+      approvalReason: "校验",
+      categories: ["read", "write"],
+      budget: 1,
+      expiresInMinutes: 30,
+      acceptance: [
+        {
+          description: "文件存在",
+          check: { kind: "fileExists", path: "README.md" },
+        },
+      ],
+    };
+
+    return Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      yield* registerOwner;
+
+      const spaceA = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("xs-space-a"),
+        change: { action: "create", title: "空间 A", goal: "前端空间" },
+      })).space;
+      const spaceB = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("xs-space-b"),
+        change: { action: "create", title: "空间 B", goal: "后端空间" },
+      })).space;
+
+      const mountA = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("xs-mount-a"),
+        change: {
+          action: "attachProject",
+          spaceId: spaceA.id,
+          projectId: ProjectId.make("proj-web"),
+        },
+      })).mount!;
+      const mountB = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("xs-mount-b"),
+        change: {
+          action: "attachProject",
+          spaceId: spaceB.id,
+          projectId: ProjectId.make("proj-api"),
+        },
+      })).mount!;
+
+      // Permanent Bot joins Space A + Space B; Space governance creates Space-scoped rules note.
+      const permanentBot = yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("xs-bot-perm"),
+        change: {
+          action: "create",
+          name: "常驻研发",
+          summary: "负责多个空间的前后端研发",
+          tenancy: "permanent",
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          spaceMemberships: [{ spaceId: spaceA.id, role: "member" }],
+        },
+      });
+      expect(permanentBot.bot.spaceId).toBeNull();
+      expect(permanentBot.spaceMemberships?.map((m) => m.spaceId)).toEqual([spaceA.id]);
+
+      const govB = yield* silan.setSpaceGovernance(owner, {
+        commandId: CommandId.make("xs-gov-b"),
+        spaceId: spaceB.id,
+        lead: { kind: "bot", botId: permanentBot.bot.id },
+        ensureRulesNote: true,
+      });
+      expect(govB.governance.lead).toEqual({ kind: "bot", botId: permanentBot.bot.id });
+      assert.ok(govB.createdRulesNoteId);
+      const rulesNote = yield* silan.getNote(owner, { objectId: govB.createdRulesNoteId });
+      expect(rulesNote.page.spaceId).toBe(spaceB.id);
+
+      // Space-exclusive temporary Bot bound to Space B cannot be added to Space A.
+      const tempBotB = yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("xs-bot-temp-b"),
+        change: {
+          action: "create",
+          name: "空间 B 临时帮手",
+          summary: "只在空间 B 协助排查",
+          tenancy: "temporary",
+          spaceId: spaceB.id,
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        },
+      });
+      expect(tempBotB.bot.spaceId).toBe(spaceB.id);
+      expect(tempBotB.spaceMemberships?.map((m) => m.spaceId)).toEqual([spaceB.id]);
+
+      const illegalJoin = yield* silan
+        .setSpaceGovernance(owner, {
+          commandId: CommandId.make("xs-temp-join-a"),
+          spaceId: spaceA.id,
+          memberships: [{ operation: "upsert", botId: tempBotB.bot.id, role: "member" }],
+        })
+        .pipe(Effect.flip);
+      expect(illegalJoin).toMatchObject({ _tag: "SilanBotError", reason: "crossSpaceForbidden" });
+
+      const roster = yield* silan.getBotRoster(owner, {});
+      expect(
+        roster.bots
+          .find((b) => b.id === permanentBot.bot.id)
+          ?.spaceMemberships?.map((m) => m.spaceId),
+      ).toEqual([spaceA.id, spaceB.id].toSorted());
+      expect(roster.spaceGovernance?.map((g) => g.spaceId)).toEqual(
+        [spaceA.id, spaceB.id].toSorted(),
+      );
+
+      // Cross-space mount, unmounted project, and non-member temporary Bot are all rejected in Space A.
+      const convA = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("xs-conv-a"),
+        spaceId: spaceA.id,
+        title: "空间 A 越权验证",
+      });
+
+      nextTool = { name: "proposeWork", arguments: { ...baseProposal, mountId: mountB.id } };
+      const t1 = yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("xs-turn-mount-b"),
+        conversationId: convA.conversation.id,
+        expectedRevision: convA.conversation.revision,
+        content: "试图用空间 B 的挂载",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      expect(JSON.parse(toolOutputs.at(-1) ?? "{}")).toMatchObject({
+        error: "crossSpaceForbidden",
+      });
+      // Space B's temporary Bot is hidden from Space A's availableBots context.
+      expect(seenAvailableBots.at(-1)?.map((b) => b.botId)).toEqual([permanentBot.bot.id]);
+
+      nextTool = { name: "proposeWork", arguments: { ...baseProposal, projectId: "proj-api" } };
+      const t2 = yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("xs-turn-proj-b"),
+        conversationId: convA.conversation.id,
+        expectedRevision: t1.conversation.revision,
+        content: "试图绕过挂载直接传 proj-api",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      expect(JSON.parse(toolOutputs.at(-1) ?? "{}")).toMatchObject({
+        error: "crossSpaceForbidden",
+      });
+
+      nextTool = {
+        name: "proposeWork",
+        arguments: { ...baseProposal, botId: tempBotB.bot.id },
+      };
+      yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("xs-turn-bot-b"),
+        conversationId: convA.conversation.id,
+        expectedRevision: t2.conversation.revision,
+        content: "试图指派空间 B 的临时 Bot",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      expect(JSON.parse(toolOutputs.at(-1) ?? "{}")).toMatchObject({
+        error: "crossSpaceForbidden",
+      });
+
+      // Standalone conversation cannot reference Space A's mountId.
+      const convFree = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("xs-conv-free"),
+        title: "无空间零散话题",
+      });
+      nextTool = { name: "proposeWork", arguments: { ...baseProposal, mountId: mountA.id } };
+      yield* silan.appendUserMessage(owner, {
+        commandId: CommandId.make("xs-turn-free-mount-a"),
+        conversationId: convFree.conversation.id,
+        expectedRevision: convFree.conversation.revision,
+        content: "试图在零散话题里借用空间 A 挂载",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+      expect(JSON.parse(toolOutputs.at(-1) ?? "{}")).toMatchObject({
+        error: "crossSpaceForbidden",
+      });
+
+      // Keeping temporary Bot as permanent clears spaceId lock and lets it join Space A too.
+      const promoted = yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("xs-keep-temp-b"),
+        change: {
+          action: "keepTemporary",
+          botId: tempBotB.bot.id,
+          expectedRevision: tempBotB.bot.revision,
+        },
+      });
+      expect(promoted.bot.tenancy).toBe("permanent");
+      expect(promoted.bot.spaceId).toBeNull();
+      const joinedA = yield* silan.setSpaceGovernance(owner, {
+        commandId: CommandId.make("xs-promoted-join-a"),
+        spaceId: spaceA.id,
+        memberships: [{ operation: "upsert", botId: promoted.bot.id, role: "member" }],
+      });
+      expect(joinedA.governance.memberships.map((m) => m.botId)).toContain(promoted.bot.id);
+    }).pipe(
+      Effect.provide(
+        makeTestLayer(
+          makeStatefulProjectServiceLayer([
+            { id: "proj-web", title: "Web App", workspaceRoot: "/workspace/web" },
+            { id: "proj-api", title: "API Server", workspaceRoot: "/workspace/api" },
+          ]),
+          scriptedModelLayer,
+        ),
+      ),
+    );
   },
 );

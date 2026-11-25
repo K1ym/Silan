@@ -27,6 +27,8 @@ import {
   SilanRevision,
   SilanRunId,
   SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceMountId,
   SilanWorkObjectId,
   isWellFormedUnicode,
 } from "./domain.ts";
@@ -146,7 +148,7 @@ export type SilanBotProjectRole = typeof SilanBotProjectRole.Type;
 export const SilanBotAccessLevel = Schema.Literals(["readOnly", "workspaceWrite", "full"]);
 export type SilanBotAccessLevel = typeof SilanBotAccessLevel.Type;
 
-export const SilanBotAssignAuthority = Schema.Literals(["silanOnly", "projectLead"]);
+export const SilanBotAssignAuthority = Schema.Literals(["silanOnly", "projectLead", "spaceLead"]);
 export type SilanBotAssignAuthority = typeof SilanBotAssignAuthority.Type;
 
 export const SilanBotSuggestedMembership = Schema.Struct({
@@ -157,12 +159,23 @@ export const SilanBotSuggestedMembership = Schema.Struct({
 });
 export type SilanBotSuggestedMembership = typeof SilanBotSuggestedMembership.Type;
 
+export const SilanBotSuggestedSpaceMembership = Schema.Struct({
+  spaceId: SilanSpaceId,
+  role: SilanBotProjectRole,
+  access: SilanBotAccessLevel,
+  maxHelpers: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SILAN_BOT_MAX_HELPERS })),
+});
+export type SilanBotSuggestedSpaceMembership = typeof SilanBotSuggestedSpaceMembership.Type;
+
 export const SilanBotProposalMeta = Schema.Struct({
   rationale: boundedTrimmed(400),
   sourceConversationId: Schema.optionalKey(SilanConversationId),
   sourceRunId: Schema.optionalKey(SilanRunId),
   trialDays: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 }))),
   suggestedMemberships: Schema.Array(SilanBotSuggestedMembership).check(Schema.isMaxLength(16)),
+  suggestedSpaceMemberships: Schema.optionalKey(
+    Schema.Array(SilanBotSuggestedSpaceMembership).check(Schema.isMaxLength(16)),
+  ),
   decidedAt: Schema.optionalKey(IsoDateTime),
   decision: Schema.optionalKey(Schema.Literals(["accepted", "rejected"])),
 });
@@ -179,6 +192,8 @@ export const SilanBot = Schema.Struct({
   instructions: Schema.String.check(wellFormed, Schema.isMaxLength(8_000)),
   source: SilanBotSource,
   tenancy: SilanBotTenancy,
+  /** Bound Space for a Space-scoped temporary Bot; null for global permanent Bots. */
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   originText: Schema.NullOr(boundedTrimmed(160)),
   leaveAt: Schema.NullOr(IsoDateTime),
   lifecycle: SilanBotLifecycle,
@@ -230,6 +245,40 @@ export const SilanProjectGovernanceSummary = Schema.Struct({
 });
 export type SilanProjectGovernanceSummary = typeof SilanProjectGovernanceSummary.Type;
 
+export const SilanBotSpaceMembership = Schema.Struct({
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  spaceId: SilanSpaceId,
+  botId: SilanBotId,
+  revision: SilanRevision,
+  role: SilanBotProjectRole,
+  access: SilanBotAccessLevel,
+  whoCanAssign: SilanBotAssignAuthority,
+  maxHelpers: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SILAN_BOT_MAX_HELPERS })),
+  allowedActions: SilanWorkActions,
+  grantedBy: Schema.Literals(["user", "silan"]),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type SilanBotSpaceMembership = typeof SilanBotSpaceMembership.Type;
+
+export const SilanSpaceGovernance = Schema.Struct({
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  spaceId: SilanSpaceId,
+  revision: SilanRevision,
+  lead: SilanProjectLead,
+  rulesNoteId: Schema.NullOr(SilanWorkObjectId),
+  updatedAt: IsoDateTime,
+});
+export type SilanSpaceGovernance = typeof SilanSpaceGovernance.Type;
+
+export const SilanSpaceGovernanceSummary = Schema.Struct({
+  ...SilanSpaceGovernance.fields,
+  memberships: Schema.Array(SilanBotSpaceMembership),
+});
+export type SilanSpaceGovernanceSummary = typeof SilanSpaceGovernanceSummary.Type;
+
 export const SilanBotCategory = Schema.Struct({
   id: SilanBotCategoryId,
   environmentId: EnvironmentId,
@@ -256,6 +305,7 @@ export const SilanBotGroup = Schema.Struct({
   revision: SilanRevision,
   title: boundedTrimmed(160),
   goal: Schema.NullOr(boundedTrimmed(1_000)),
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   projectId: Schema.NullOr(ProjectId),
   conversationId: Schema.NullOr(SilanConversationId),
   lead: SilanProjectLead,
@@ -272,6 +322,8 @@ export type SilanBotThreadRole = typeof SilanBotThreadRole.Type;
 export const SilanBotThreadAssignment = Schema.Struct({
   threadId: ThreadId,
   botId: SilanBotId,
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  mountId: Schema.optionalKey(Schema.NullOr(SilanSpaceMountId)),
   projectId: ProjectId,
   roleInTask: SilanBotThreadRole,
   parentThreadId: Schema.NullOr(ThreadId),
@@ -290,6 +342,7 @@ export const SilanBotRosterEntry = Schema.Struct({
   ...SilanBot.fields,
   activity: SilanBotLiveActivity,
   memberships: Schema.Array(SilanBotProjectMembership),
+  spaceMemberships: Schema.optionalKey(Schema.Array(SilanBotSpaceMembership)),
 });
 export type SilanBotRosterEntry = typeof SilanBotRosterEntry.Type;
 
@@ -303,6 +356,7 @@ export const SilanGetBotRosterResult = Schema.Struct({
   categories: Schema.Array(SilanBotCategory),
   groups: Schema.Array(SilanBotGroup),
   projectGovernance: Schema.Array(SilanProjectGovernanceSummary),
+  spaceGovernance: Schema.optionalKey(Schema.Array(SilanSpaceGovernanceSummary)),
   threadAssignments: Schema.Array(SilanBotThreadAssignment),
   pendingDecisions: Schema.Array(SilanBotDecision),
   sequence: NonNegativeInt,
@@ -334,6 +388,18 @@ export const SilanBotMembershipPatch = Schema.Struct({
 });
 export type SilanBotMembershipPatch = typeof SilanBotMembershipPatch.Type;
 
+export const SilanBotSpaceMembershipPatch = Schema.Struct({
+  spaceId: SilanSpaceId,
+  role: SilanBotProjectRole,
+  access: Schema.optionalKey(SilanBotAccessLevel),
+  whoCanAssign: Schema.optionalKey(SilanBotAssignAuthority),
+  maxHelpers: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SILAN_BOT_MAX_HELPERS })),
+  ),
+  allowedActions: Schema.optionalKey(SilanWorkActions),
+});
+export type SilanBotSpaceMembershipPatch = typeof SilanBotSpaceMembershipPatch.Type;
+
 const botTarget = {
   botId: SilanBotId,
   expectedRevision: SilanRevision,
@@ -345,9 +411,13 @@ export const SilanBotChange = Schema.Union([
     botId: Schema.optionalKey(SilanBotId),
     ...botProfileInputFields,
     tenancy: Schema.optionalKey(SilanBotTenancy),
+    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
     originText: Schema.optionalKey(Schema.NullOr(boundedTrimmed(160))),
     memberships: Schema.optionalKey(
       Schema.Array(SilanBotMembershipPatch).check(Schema.isMaxLength(16)),
+    ),
+    spaceMemberships: Schema.optionalKey(
+      Schema.Array(SilanBotSpaceMembershipPatch).check(Schema.isMaxLength(16)),
     ),
   }),
   Schema.Struct({
@@ -355,6 +425,7 @@ export const SilanBotChange = Schema.Union([
     botId: Schema.optionalKey(SilanBotId),
     ...botProfileInputFields,
     tenancy: Schema.optionalKey(SilanBotTenancy),
+    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
     originText: Schema.optionalKey(Schema.NullOr(boundedTrimmed(160))),
     proposal: SilanBotProposalMeta,
   }),
@@ -366,9 +437,13 @@ export const SilanBotChange = Schema.Union([
     instructions: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(8_000))),
     defaultRunner: Schema.optionalKey(SilanBotRunner),
     tenancy: Schema.optionalKey(SilanBotTenancy),
+    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
     categoryId: Schema.optionalKey(Schema.NullOr(SilanBotCategoryId)),
     memberships: Schema.optionalKey(
       Schema.Array(SilanBotMembershipPatch).check(Schema.isMaxLength(16)),
+    ),
+    spaceMemberships: Schema.optionalKey(
+      Schema.Array(SilanBotSpaceMembershipPatch).check(Schema.isMaxLength(16)),
     ),
   }),
   Schema.Struct({
@@ -428,6 +503,7 @@ export type SilanMutateBotInput = typeof SilanMutateBotInput.Type;
 export const SilanMutateBotResult = Schema.Struct({
   bot: SilanBot,
   memberships: Schema.Array(SilanBotProjectMembership),
+  spaceMemberships: Schema.optionalKey(Schema.Array(SilanBotSpaceMembership)),
   createdSkillNoteId: Schema.optionalKey(SilanWorkObjectId),
   receipt: SilanReceipt,
 });
@@ -517,12 +593,33 @@ export const SilanSetProjectGovernanceResult = Schema.Struct({
 });
 export type SilanSetProjectGovernanceResult = typeof SilanSetProjectGovernanceResult.Type;
 
+export const SilanSetSpaceGovernanceInput = Schema.Struct({
+  commandId: SilanCommandId,
+  spaceId: SilanSpaceId,
+  expectedRevision: Schema.optionalKey(SilanRevision),
+  lead: Schema.optionalKey(SilanProjectLead),
+  rulesNoteId: Schema.optionalKey(Schema.NullOr(SilanWorkObjectId)),
+  ensureRulesNote: Schema.optionalKey(Schema.Boolean),
+  memberships: Schema.optionalKey(
+    Schema.Array(SilanProjectMembershipMutation).check(Schema.isMaxLength(32)),
+  ),
+});
+export type SilanSetSpaceGovernanceInput = typeof SilanSetSpaceGovernanceInput.Type;
+
+export const SilanSetSpaceGovernanceResult = Schema.Struct({
+  governance: SilanSpaceGovernanceSummary,
+  createdRulesNoteId: Schema.optionalKey(SilanWorkObjectId),
+  receipt: SilanReceipt,
+});
+export type SilanSetSpaceGovernanceResult = typeof SilanSetSpaceGovernanceResult.Type;
+
 export const SilanBotGroupChange = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("create"),
     groupId: Schema.optionalKey(SilanBotGroupId),
     title: boundedTrimmed(160),
     goal: Schema.optionalKey(Schema.NullOr(boundedTrimmed(1_000))),
+    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
     projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
     conversationId: Schema.optionalKey(Schema.NullOr(SilanConversationId)),
     lead: Schema.optionalKey(SilanProjectLead),
@@ -562,7 +659,9 @@ export type SilanMutateBotGroupResult = typeof SilanMutateBotGroupResult.Type;
 export const SilanLaunchBotThreadInput = Schema.Struct({
   commandId: SilanCommandId,
   botId: SilanBotId,
-  projectId: ProjectId,
+  spaceId: Schema.optionalKey(SilanSpaceId),
+  mountId: Schema.optionalKey(SilanSpaceMountId),
+  projectId: Schema.optionalKey(ProjectId),
   title: Schema.optionalKey(boundedTrimmed(256)),
   initialMessage: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(32_000))),
   roleInTask: Schema.optionalKey(SilanBotThreadRole),
@@ -635,12 +734,18 @@ export class SilanBotError extends Schema.TaggedError<SilanBotError>()("SilanBot
     "categoryNotFound",
     "groupNotFound",
     "projectNotFound",
+    "spaceNotFound",
     "decisionNotFound",
     "noteNotFound",
     "revisionConflict",
     "botNotActive",
     "botPaused",
     "notProjectMember",
+    "notSpaceMember",
+    "crossSpaceForbidden",
+    "mountRequired",
+    "ambiguousMount",
+    "mountMissing",
     "roleForbidden",
     "delegationDepthExceeded",
     "helperLimitExceeded",
@@ -660,8 +765,18 @@ export class SilanBotError extends Schema.TaggedError<SilanBotError>()("SilanBot
         return "This Bot is paused by a governance hold.";
       case "notProjectMember":
         return "This Bot does not hold membership in the target project.";
+      case "notSpaceMember":
+        return "This Bot does not hold membership in the target Space.";
+      case "crossSpaceForbidden":
+        return "This Bot or mount cannot be accessed across Spaces.";
+      case "mountRequired":
+        return "This Space has no mounted repository yet.";
+      case "ambiguousMount":
+        return "This Space has multiple mounted repositories; specify mountId.";
+      case "mountMissing":
+        return "The selected repository mount is missing.";
       case "roleForbidden":
-        return "This Bot's project role does not permit the requested action.";
+        return "This Bot's role does not permit the requested action.";
       case "delegationDepthExceeded":
         return "The delegation chain reached the maximum helper depth.";
       case "helperLimitExceeded":

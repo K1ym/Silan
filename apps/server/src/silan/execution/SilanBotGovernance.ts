@@ -217,7 +217,13 @@ export interface EvaluateBotLaunchInput {
     SilanBotId,
     Pick<SilanBot, "id" | "name" | "lifecycle" | "reportsTo">
   >;
-  readonly membership: SilanBotProjectMembership | undefined;
+  readonly membership:
+    | Pick<
+        SilanBotProjectMembership,
+        "role" | "access" | "whoCanAssign" | "maxHelpers" | "allowedActions"
+      >
+    | undefined;
+  readonly missingMembershipReason?: "notProjectMember" | "notSpaceMember" | undefined;
   readonly requestedRole?: SilanBotThreadRole | undefined;
   readonly caller: BotLaunchCaller;
   readonly driver: string;
@@ -254,7 +260,10 @@ export function evaluateBotLaunch(
     return { ok: false, error: new SilanBotError({ reason: "invalidOrgChain" }) };
   }
   if (!membership) {
-    return { ok: false, error: new SilanBotError({ reason: "notProjectMember" }) };
+    return {
+      ok: false,
+      error: new SilanBotError({ reason: input.missingMembershipReason ?? "notProjectMember" }),
+    };
   }
 
   const defaultTaskRole: SilanBotThreadRole =

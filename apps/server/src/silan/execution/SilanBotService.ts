@@ -27,6 +27,7 @@ import {
   SilanBotGroupId,
   SilanBotId,
   SilanBotProjectMembership,
+  SilanBotSpaceMembership,
   SilanBotThreadAssignment,
   SilanDecideBotRequestResult,
   SilanLaunchBotThreadResult,
@@ -34,6 +35,7 @@ import {
   SilanMutateBotGroupResult,
   SilanMutateBotResult,
   SilanSetProjectGovernanceResult,
+  SilanSetSpaceGovernanceResult,
   SilanStopBotResult,
   isSilanBotError,
   type SilanAppendBotSkillNoteInput,
@@ -42,6 +44,7 @@ import {
   type SilanBotMembershipPatch,
   type SilanBotProjectRole,
   type SilanBotRosterEntry,
+  type SilanBotSpaceMembershipPatch,
   type SilanBotTenancy,
   type SilanBotThreadRole,
   type SilanDecideBotRequestInput,
@@ -53,12 +56,16 @@ import {
   type SilanMutateBotInput,
   type SilanProjectGovernanceSummary,
   type SilanSetProjectGovernanceInput,
+  type SilanSetSpaceGovernanceInput,
+  type SilanSpaceGovernanceSummary,
   type SilanStopBotInput,
 } from "@t3tools/contracts/silan/bots";
 import {
   type SilanConversationId,
   SilanRevision,
   type SilanRunId,
+  type SilanSpaceId,
+  type SilanSpaceMountId,
   SilanWorkObjectId,
   type SilanScopeId,
 } from "@t3tools/contracts/silan/domain";
@@ -97,6 +104,7 @@ import {
   formatSilanLocalTimeOfDay,
   utf8Prefix,
 } from "../context/SilanContext.ts";
+import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
 import {
@@ -133,6 +141,10 @@ const membershipJson = Schema.fromJsonString(SilanBotProjectMembership);
 const encodeMembership = Schema.encodeSync(membershipJson);
 const decodeMembership = Schema.decodeSync(membershipJson);
 
+const spaceMembershipJson = Schema.fromJsonString(SilanBotSpaceMembership);
+const encodeSpaceMembership = Schema.encodeSync(spaceMembershipJson);
+const decodeSpaceMembership = Schema.decodeSync(spaceMembershipJson);
+
 const groupJson = Schema.fromJsonString(SilanBotGroup);
 const encodeGroup = Schema.encodeSync(groupJson);
 const decodeGroup = Schema.decodeSync(groupJson);
@@ -151,6 +163,7 @@ const decodeWork = Schema.decodeSync(workJson);
 const mutateBotReceiptCodec = Schema.fromJsonString(SilanMutateBotResult);
 const mutateCategoryReceiptCodec = Schema.fromJsonString(SilanMutateBotCategoryResult);
 const setProjectGovReceiptCodec = Schema.fromJsonString(SilanSetProjectGovernanceResult);
+const setSpaceGovReceiptCodec = Schema.fromJsonString(SilanSetSpaceGovernanceResult);
 const mutateGroupReceiptCodec = Schema.fromJsonString(SilanMutateBotGroupResult);
 const launchThreadReceiptCodec = Schema.fromJsonString(SilanLaunchBotThreadResult);
 const stopBotReceiptCodec = Schema.fromJsonString(SilanStopBotResult);
@@ -252,6 +265,7 @@ const make = Effect.gen(function* () {
   const lock = yield* KeyedLock.make<string>();
 
   const projects = Option.getOrUndefined(yield* Effect.serviceOption(ProjectService));
+  const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
   const launch = Option.getOrUndefined(yield* Effect.serviceOption(ThreadLaunchService));
   const orchestrator = Option.getOrUndefined(yield* Effect.serviceOption(OrchestratorV2));
   const registry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderAdapterRegistryV2));
@@ -310,17 +324,18 @@ const make = Effect.gen(function* () {
     const leaveAtMs = bot.leaveAt === null ? null : Date.parse(bot.leaveAt);
     yield* sql`
       INSERT INTO silan_bots (
-        environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, category_id,
+        environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, space_id, category_id,
         leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at
       ) VALUES (
         ${bot.environmentId}, ${bot.ownerScope}, ${bot.id}, ${bot.revision}, ${bot.lifecycle},
-        ${bot.tenancy}, ${bot.categoryId}, ${leaveAtMs}, ${bot.sortOrder}, ${consecutiveFailures},
+        ${bot.tenancy}, ${bot.spaceId ?? null}, ${bot.categoryId}, ${leaveAtMs}, ${bot.sortOrder}, ${consecutiveFailures},
         ${encodeBot(bot)}, ${bot.createdAt}, ${bot.updatedAt}
       )
       ON CONFLICT (environment_id, owner_scope, bot_id) DO UPDATE SET
         revision = excluded.revision,
         lifecycle = excluded.lifecycle,
         tenancy = excluded.tenancy,
+        space_id = excluded.space_id,
         category_id = excluded.category_id,
         leave_at_ms = excluded.leave_at_ms,
         sort_order = excluded.sort_order,
@@ -405,6 +420,93 @@ const make = Effect.gen(function* () {
         access = excluded.access,
         who_can_assign = excluded.who_can_assign,
         max_helpers = excluded.max_helpers,
+        membership_json = excluded.membership_json,
+        updated_at = excluded.updated_at
+    `;
+    return membership;
+  });
+
+  const requireSpaceExists = Effect.fn("SilanBotService.requireSpaceExists")(function* (
+    owner: SilanOwner,
+    spaceId: SilanSpaceId,
+  ) {
+    const [row] = yield* sql<{ readonly title: string }>`
+      SELECT title FROM silan_spaces
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND space_id = ${spaceId}
+      LIMIT 1
+    `;
+    if (!row) return yield* fail("spaceNotFound");
+    return row;
+  });
+
+  const readSpaceMembershipsForBot = Effect.fn("SilanBotService.readSpaceMembershipsForBot")(
+    function* (owner: SilanOwner, botId: SilanBotId) {
+      const rows = yield* sql<{ readonly json: string }>`
+        SELECT membership_json AS json FROM silan_space_bot_memberships
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND bot_id = ${botId}
+        ORDER BY space_id ASC
+      `;
+      return rows.map(({ json }) => decodeSpaceMembership(json));
+    },
+  );
+
+  const readSpaceMembership = Effect.fn("SilanBotService.readSpaceMembership")(function* (
+    owner: SilanOwner,
+    spaceId: SilanSpaceId,
+    botId: SilanBotId,
+  ) {
+    const [row] = yield* sql<{ readonly json: string }>`
+      SELECT membership_json AS json FROM silan_space_bot_memberships
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND space_id = ${spaceId}
+        AND bot_id = ${botId}
+    `;
+    return row ? decodeSpaceMembership(row.json) : undefined;
+  });
+
+  const upsertSpaceMembershipRow = Effect.fn("SilanBotService.upsertSpaceMembershipRow")(function* (
+    owner: SilanOwner,
+    spaceId: SilanSpaceId,
+    botId: SilanBotId,
+    patch: Omit<SilanBotSpaceMembershipPatch, "spaceId">,
+    grantedBy: "user" | "silan",
+    now: string,
+  ) {
+    const existing = yield* readSpaceMembership(owner, spaceId, botId);
+    const normalized = normalizeMembershipPatch({
+      ...patch,
+      ...(patch.whoCanAssign === undefined && patch.role !== "lead"
+        ? { whoCanAssign: "spaceLead" as const }
+        : {}),
+    });
+    const membership: SilanBotSpaceMembership = {
+      environmentId: owner.environmentId,
+      ownerScope: owner.ownerScope,
+      spaceId,
+      botId,
+      revision: existing ? nextRevision(existing.revision) : SilanRevision.make(1),
+      ...normalized,
+      grantedBy,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    yield* sql`
+      INSERT INTO silan_space_bot_memberships (
+        environment_id, owner_scope, space_id, bot_id, revision, role,
+        membership_json, created_at, updated_at
+      ) VALUES (
+        ${owner.environmentId}, ${owner.ownerScope}, ${spaceId}, ${botId},
+        ${membership.revision}, ${membership.role}, ${encodeSpaceMembership(membership)},
+        ${membership.createdAt}, ${membership.updatedAt}
+      )
+      ON CONFLICT (environment_id, owner_scope, space_id, bot_id) DO UPDATE SET
+        revision = excluded.revision,
+        role = excluded.role,
         membership_json = excluded.membership_json,
         updated_at = excluded.updated_at
     `;
@@ -562,12 +664,22 @@ const make = Effect.gen(function* () {
     commandSeed: string,
     title: string,
     initialMarkdown?: string,
+    spaceId?: SilanSpaceId | null,
   ) {
     const hash = yield* digest.digestHex(Digest.sha256, encoder.encode(commandSeed));
     const objectId = SilanWorkObjectId.make(`note_${hash.slice(0, 48)}`);
     const createCmd = CommandId.make(`silan-bot:note:create:${hash.slice(0, 32)}`);
     yield* notes
-      .createPage(Effect.succeed(owner), { commandId: createCmd, objectId, title }, "silan")
+      .createPage(
+        Effect.succeed(owner),
+        {
+          commandId: createCmd,
+          objectId,
+          title,
+          ...(spaceId === undefined ? {} : { spaceId }),
+        },
+        "silan",
+      )
       .pipe(Effect.mapError(() => fail("failed")));
     if (initialMarkdown && initialMarkdown.trim().length > 0) {
       const seedCmd = CommandId.make(`silan-bot:note:seed:${hash.slice(0, 32)}`);
@@ -621,6 +733,8 @@ const make = Effect.gen(function* () {
             groupRows,
             govRows,
             membershipRows,
+            spaceGovRows,
+            spaceMembershipRows,
             threadRows,
             decisionRows,
             works,
@@ -660,6 +774,25 @@ const make = Effect.gen(function* () {
             SELECT membership_json AS json FROM silan_bot_project_memberships
             WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
             ORDER BY project_id ASC, bot_id ASC
+          `,
+            sql<{
+              readonly spaceId: SilanSpaceId;
+              readonly revision: SilanRevision;
+              readonly leadKind: "silan" | "bot";
+              readonly leadBotId: SilanBotId | null;
+              readonly rulesNoteId: SilanWorkObjectId | null;
+              readonly updatedAt: string;
+            }>`
+            SELECT space_id AS spaceId, revision, lead_kind AS leadKind,
+              lead_bot_id AS leadBotId, rules_note_id AS rulesNoteId, updated_at AS updatedAt
+            FROM silan_space_governance
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+            ORDER BY space_id ASC
+          `,
+            sql<{ readonly json: string }>`
+            SELECT membership_json AS json FROM silan_space_bot_memberships
+            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+            ORDER BY space_id ASC, bot_id ASC
           `,
             sql<{ readonly status: ThreadStatus; readonly json: string }>`
             SELECT status, assignment_json AS json FROM silan_bot_threads
@@ -702,6 +835,20 @@ const make = Effect.gen(function* () {
             membershipsByProject.set(membership.projectId, projList);
           }
 
+          const spaceMemberships = spaceMembershipRows.map(({ json }) =>
+            decodeSpaceMembership(json),
+          );
+          const spaceMembershipsByBot = new Map<SilanBotId, SilanBotSpaceMembership[]>();
+          const spaceMembershipsBySpace = new Map<SilanSpaceId, SilanBotSpaceMembership[]>();
+          for (const membership of spaceMemberships) {
+            const botList = spaceMembershipsByBot.get(membership.botId) ?? [];
+            botList.push(membership);
+            spaceMembershipsByBot.set(membership.botId, botList);
+            const spaceList = spaceMembershipsBySpace.get(membership.spaceId) ?? [];
+            spaceList.push(membership);
+            spaceMembershipsBySpace.set(membership.spaceId, spaceList);
+          }
+
           const trackedThreads: TrackedBotThreadState[] = threadRows.map((row) => ({
             status: row.status,
             assignment: decodeAssignment(row.json),
@@ -718,6 +865,7 @@ const make = Effect.gen(function* () {
               projectTitles,
             }),
             memberships: membershipsByBot.get(bot.id) ?? [],
+            spaceMemberships: spaceMembershipsByBot.get(bot.id) ?? [],
           }));
 
           const govProjectIds = new Set<ProjectId>([
@@ -745,11 +893,37 @@ const make = Effect.gen(function* () {
               };
             });
 
+          const govSpaceIds = new Set<SilanSpaceId>([
+            ...spaceGovRows.map(({ spaceId }) => spaceId),
+            ...spaceMembershipsBySpace.keys(),
+          ]);
+          const govBySpace = new Map(spaceGovRows.map((row) => [row.spaceId, row]));
+          const spaceGovernance: SilanSpaceGovernanceSummary[] = Array.from(govSpaceIds)
+            .toSorted()
+            .map((spaceId) => {
+              const row = govBySpace.get(spaceId);
+              const lead =
+                row?.leadKind === "bot" && row.leadBotId !== null
+                  ? { kind: "bot" as const, botId: row.leadBotId }
+                  : { kind: "silan" as const };
+              return {
+                environmentId: owner.environmentId,
+                ownerScope: owner.ownerScope,
+                spaceId,
+                revision: row?.revision ?? SilanRevision.make(1),
+                lead,
+                rulesNoteId: row?.rulesNoteId ?? null,
+                updatedAt: row?.updatedAt ?? now,
+                memberships: spaceMembershipsBySpace.get(spaceId) ?? [],
+              };
+            });
+
           return {
             bots: rosterEntries,
             categories,
             groups: groupRows.map(({ json }) => decodeGroup(json)),
             projectGovernance,
+            spaceGovernance,
             threadAssignments: trackedThreads.map(({ assignment }) => assignment),
             pendingDecisions,
             sequence: seqRows[0]?.sequence ?? 0,
@@ -812,6 +986,14 @@ const make = Effect.gen(function* () {
               if (pinned === undefined) return yield* fail("noteNotFound");
             }
 
+            const tenancy = change.tenancy ?? "permanent";
+            const boundSpaceId = change.spaceId ?? null;
+            if (tenancy === "permanent" && boundSpaceId !== null) {
+              return yield* fail("invalidTransition");
+            }
+            if (boundSpaceId !== null) {
+              yield* requireSpaceExists(owner, boundSpaceId);
+            }
             const defaultSeed = pickDefaultBotAvatarSeed({
               name: change.name,
               summary: change.summary,
@@ -827,7 +1009,8 @@ const make = Effect.gen(function* () {
               summary: change.summary,
               instructions: change.instructions ?? "",
               source: change.action === "propose" ? "silanRecruited" : "ownerCreated",
-              tenancy: change.tenancy ?? "permanent",
+              tenancy,
+              spaceId: boundSpaceId,
               originText: change.originText ?? null,
               leaveAt: null,
               lifecycle: change.action === "propose" ? "proposed" : "active",
@@ -838,10 +1021,7 @@ const make = Effect.gen(function* () {
                 maxConsecutiveFailures: SILAN_BOT_DEFAULT_MAX_FAILURES,
               },
               skillNoteId,
-              categoryId:
-                (change.tenancy ?? "permanent") === "temporary"
-                  ? null
-                  : (change.categoryId ?? null),
+              categoryId: tenancy === "temporary" ? null : (change.categoryId ?? null),
               pinnedAt: null,
               sortOrder: Date.parse(now),
               proposal: change.action === "propose" ? change.proposal : null,
@@ -851,16 +1031,41 @@ const make = Effect.gen(function* () {
             yield* writeBotRow(bot, 0);
 
             const memberships: SilanBotProjectMembership[] = [];
-            if (change.action === "create" && change.memberships) {
-              for (const patch of change.memberships) {
+            const spaceMemberships: SilanBotSpaceMembership[] = [];
+            if (change.action === "create") {
+              for (const patch of change.memberships ?? []) {
                 memberships.push(
                   yield* upsertMembershipRow(owner, patch.projectId, bot.id, patch, "user", now),
+                );
+              }
+              const grantedSpaces = new Set<SilanSpaceId>();
+              for (const patch of change.spaceMemberships ?? []) {
+                if (boundSpaceId !== null && patch.spaceId !== boundSpaceId) {
+                  return yield* fail("crossSpaceForbidden");
+                }
+                yield* requireSpaceExists(owner, patch.spaceId);
+                spaceMemberships.push(
+                  yield* upsertSpaceMembershipRow(owner, patch.spaceId, bot.id, patch, "user", now),
+                );
+                grantedSpaces.add(patch.spaceId);
+              }
+              if (boundSpaceId !== null && !grantedSpaces.has(boundSpaceId)) {
+                spaceMemberships.push(
+                  yield* upsertSpaceMembershipRow(
+                    owner,
+                    boundSpaceId,
+                    bot.id,
+                    { role: "member" },
+                    "user",
+                    now,
+                  ),
                 );
               }
             }
             return {
               bot,
               memberships,
+              spaceMemberships,
               ...(createdSkillNoteId === undefined ? {} : { createdSkillNoteId }),
             };
           }
@@ -876,6 +1081,15 @@ const make = Effect.gen(function* () {
             case "acceptProposal": {
               if (current.lifecycle !== "proposed") return yield* fail("invalidTransition");
               const tenancy = change.tenancy ?? current.tenancy;
+              const boundSpaceId =
+                tenancy === "permanent"
+                  ? null
+                  : change.spaceId !== undefined
+                    ? change.spaceId
+                    : (current.spaceId ?? null);
+              if (boundSpaceId !== null) {
+                yield* requireSpaceExists(owner, boundSpaceId);
+              }
               const name = change.name ?? current.name;
               const summary = change.summary ?? current.summary;
               const instructions = change.instructions ?? current.instructions;
@@ -898,6 +1112,7 @@ const make = Effect.gen(function* () {
                 instructions,
                 defaultRunner: change.defaultRunner ?? current.defaultRunner,
                 tenancy,
+                spaceId: boundSpaceId,
                 categoryId:
                   tenancy === "temporary"
                     ? null
@@ -928,9 +1143,42 @@ const make = Effect.gen(function* () {
                   yield* upsertMembershipRow(owner, patch.projectId, bot.id, patch, "user", now),
                 );
               }
+              const spacePatches =
+                change.spaceMemberships ??
+                (current.proposal?.suggestedSpaceMemberships ?? []).map((suggested) => ({
+                  spaceId: suggested.spaceId,
+                  role: suggested.role,
+                  access: suggested.access,
+                  maxHelpers: suggested.maxHelpers,
+                }));
+              const spaceMemberships: SilanBotSpaceMembership[] = [];
+              const grantedSpaces = new Set<SilanSpaceId>();
+              for (const patch of spacePatches) {
+                if (boundSpaceId !== null && patch.spaceId !== boundSpaceId) {
+                  return yield* fail("crossSpaceForbidden");
+                }
+                yield* requireSpaceExists(owner, patch.spaceId);
+                spaceMemberships.push(
+                  yield* upsertSpaceMembershipRow(owner, patch.spaceId, bot.id, patch, "user", now),
+                );
+                grantedSpaces.add(patch.spaceId);
+              }
+              if (boundSpaceId !== null && !grantedSpaces.has(boundSpaceId)) {
+                spaceMemberships.push(
+                  yield* upsertSpaceMembershipRow(
+                    owner,
+                    boundSpaceId,
+                    bot.id,
+                    { role: "member" },
+                    "user",
+                    now,
+                  ),
+                );
+              }
               return {
                 bot,
                 memberships,
+                spaceMemberships,
                 ...(createdSkillNoteId === undefined ? {} : { createdSkillNoteId }),
               };
             }
@@ -947,7 +1195,11 @@ const make = Effect.gen(function* () {
                 updatedAt: now,
               };
               yield* writeBotRow(bot, consecutiveFailures);
-              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+              return {
+                bot,
+                memberships: yield* readMembershipsForBot(owner, bot.id),
+                spaceMemberships: yield* readSpaceMembershipsForBot(owner, bot.id),
+              };
             }
             case "update": {
               const reportsTo = change.reportsTo ?? current.reportsTo;
@@ -1000,6 +1252,7 @@ const make = Effect.gen(function* () {
               return {
                 bot,
                 memberships: yield* readMembershipsForBot(owner, bot.id),
+                spaceMemberships: yield* readSpaceMembershipsForBot(owner, bot.id),
                 ...(createdSkillNoteId === undefined ? {} : { createdSkillNoteId }),
               };
             }
@@ -1017,13 +1270,18 @@ const make = Effect.gen(function* () {
                 name: change.name ?? current.name,
                 summary: change.summary ?? current.summary,
                 tenancy: "permanent",
+                spaceId: null,
                 leaveAt: null,
                 categoryId:
                   change.categoryId !== undefined ? change.categoryId : current.categoryId,
                 updatedAt: now,
               };
               yield* writeBotRow(bot, consecutiveFailures);
-              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+              return {
+                bot,
+                memberships: yield* readMembershipsForBot(owner, bot.id),
+                spaceMemberships: yield* readSpaceMembershipsForBot(owner, bot.id),
+              };
             }
             case "pause": {
               if (current.lifecycle !== "active" && current.lifecycle !== "paused") {
@@ -1046,7 +1304,11 @@ const make = Effect.gen(function* () {
                 updatedAt: now,
               };
               yield* writeBotRow(bot, consecutiveFailures);
-              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+              return {
+                bot,
+                memberships: yield* readMembershipsForBot(owner, bot.id),
+                spaceMemberships: yield* readSpaceMembershipsForBot(owner, bot.id),
+              };
             }
             case "resume": {
               if (current.lifecycle !== "paused") return yield* fail("invalidTransition");
@@ -1058,7 +1320,11 @@ const make = Effect.gen(function* () {
                 updatedAt: now,
               };
               yield* writeBotRow(bot, 0);
-              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+              return {
+                bot,
+                memberships: yield* readMembershipsForBot(owner, bot.id),
+                spaceMemberships: yield* readSpaceMembershipsForBot(owner, bot.id),
+              };
             }
             case "archive": {
               const bot: SilanBot = {
@@ -1068,7 +1334,11 @@ const make = Effect.gen(function* () {
                 updatedAt: now,
               };
               yield* writeBotRow(bot, consecutiveFailures);
-              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+              return {
+                bot,
+                memberships: yield* readMembershipsForBot(owner, bot.id),
+                spaceMemberships: yield* readSpaceMembershipsForBot(owner, bot.id),
+              };
             }
             case "reorder": {
               if (change.categoryId !== null) {
@@ -1091,7 +1361,11 @@ const make = Effect.gen(function* () {
                 updatedAt: now,
               };
               yield* writeBotRow(bot, consecutiveFailures);
-              return { bot, memberships: yield* readMembershipsForBot(owner, bot.id) };
+              return {
+                bot,
+                memberships: yield* readMembershipsForBot(owner, bot.id),
+                spaceMemberships: yield* readSpaceMembershipsForBot(owner, bot.id),
+              };
             }
           }
         }),
@@ -1411,6 +1685,195 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ SqlError: sqlFailed }),
   );
 
+  const setSpaceGovernance = Effect.fn("SilanBotService.setSpaceGovernance")(
+    function* (authorize: Authorize, input: SilanSetSpaceGovernanceInput, notify: PublishBotEvent) {
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "setSpaceGovernance",
+        commandId: input.commandId,
+        fingerprint: [
+          input.spaceId,
+          input.expectedRevision ?? null,
+          stableStringify(input.lead ?? null),
+          input.rulesNoteId ?? null,
+          input.ensureRulesNote ?? false,
+          stableStringify(input.memberships ?? []),
+        ],
+        codec: setSpaceGovReceiptCodec,
+        revisionOf: ({ governance }) => governance.revision,
+        mutate: Effect.fn("SilanBotService.setSpaceGovernance.apply")(function* (owner, now) {
+          yield* ensureScopeState(owner, now);
+          const space = yield* requireSpaceExists(owner, input.spaceId);
+          const [existing] = yield* sql<{
+            readonly revision: SilanRevision;
+            readonly leadKind: "silan" | "bot";
+            readonly leadBotId: SilanBotId | null;
+            readonly rulesNoteId: SilanWorkObjectId | null;
+          }>`
+              SELECT revision, lead_kind AS leadKind, lead_bot_id AS leadBotId,
+                rules_note_id AS rulesNoteId
+              FROM silan_space_governance
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND space_id = ${input.spaceId}
+            `;
+          if (
+            input.expectedRevision !== undefined &&
+            existing !== undefined &&
+            existing.revision !== input.expectedRevision
+          ) {
+            return yield* fail("revisionConflict");
+          }
+          const nextLead =
+            input.lead ??
+            (existing?.leadKind === "bot" && existing.leadBotId !== null
+              ? { kind: "bot" as const, botId: existing.leadBotId }
+              : { kind: "silan" as const });
+
+          if (nextLead.kind === "bot") {
+            const leadRow = yield* readBotRow(owner, nextLead.botId);
+            if (!leadRow) return yield* fail("notFound");
+            if (leadRow.bot.lifecycle === "archived" || leadRow.bot.tenancy === "temporary") {
+              return yield* fail("roleForbidden");
+            }
+          }
+
+          let createdRulesNoteId: SilanWorkObjectId | undefined;
+          let rulesNoteId =
+            input.rulesNoteId !== undefined ? input.rulesNoteId : (existing?.rulesNoteId ?? null);
+          if (rulesNoteId !== null && input.rulesNoteId !== undefined) {
+            const pinned = yield* notes.pinReference(owner, {
+              kind: "note",
+              objectId: rulesNoteId,
+            });
+            if (pinned === undefined) return yield* fail("noteNotFound");
+          }
+          if (input.ensureRulesNote && rulesNoteId === null) {
+            createdRulesNoteId = yield* createLinkedNote(
+              owner,
+              `${input.commandId}:${input.spaceId}:rules`,
+              `${space.title} · 规则和记录`,
+              undefined,
+              input.spaceId,
+            );
+            rulesNoteId = createdRulesNoteId;
+          }
+
+          const revision = existing ? nextRevision(existing.revision) : SilanRevision.make(1);
+          yield* sql`
+              INSERT INTO silan_space_governance (
+                environment_id, owner_scope, space_id, revision, lead_kind, lead_bot_id,
+                rules_note_id, updated_at
+              ) VALUES (
+                ${owner.environmentId}, ${owner.ownerScope}, ${input.spaceId}, ${revision},
+                ${nextLead.kind}, ${nextLead.kind === "bot" ? nextLead.botId : null},
+                ${rulesNoteId}, ${now}
+              )
+              ON CONFLICT (environment_id, owner_scope, space_id) DO UPDATE SET
+                revision = excluded.revision,
+                lead_kind = excluded.lead_kind,
+                lead_bot_id = excluded.lead_bot_id,
+                rules_note_id = excluded.rules_note_id,
+                updated_at = excluded.updated_at
+            `;
+
+          for (const mutation of input.memberships ?? []) {
+            if (mutation.operation === "remove") {
+              yield* sql`
+                  DELETE FROM silan_space_bot_memberships
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND space_id = ${input.spaceId}
+                    AND bot_id = ${mutation.botId}
+                `;
+            } else {
+              const botRow = yield* readBotRow(owner, mutation.botId);
+              if (!botRow) return yield* fail("notFound");
+              if (
+                botRow.bot.tenancy === "temporary" &&
+                botRow.bot.spaceId !== undefined &&
+                botRow.bot.spaceId !== null &&
+                botRow.bot.spaceId !== input.spaceId
+              ) {
+                return yield* fail("crossSpaceForbidden");
+              }
+              yield* upsertSpaceMembershipRow(
+                owner,
+                input.spaceId,
+                mutation.botId,
+                mutation,
+                "user",
+                now,
+              );
+            }
+          }
+
+          if (nextLead.kind === "bot") {
+            const currentLeadMembership = yield* readSpaceMembership(
+              owner,
+              input.spaceId,
+              nextLead.botId,
+            );
+            if (!currentLeadMembership || currentLeadMembership.role !== "lead") {
+              yield* upsertSpaceMembershipRow(
+                owner,
+                input.spaceId,
+                nextLead.botId,
+                {
+                  role: "lead",
+                  ...(currentLeadMembership
+                    ? {
+                        access:
+                          currentLeadMembership.access === "readOnly"
+                            ? "workspaceWrite"
+                            : currentLeadMembership.access,
+                        maxHelpers: Math.max(currentLeadMembership.maxHelpers, 4),
+                        allowedActions: currentLeadMembership.allowedActions,
+                      }
+                    : {}),
+                },
+                "user",
+                now,
+              );
+            }
+          }
+
+          const memberRows = yield* sql<{ readonly json: string }>`
+              SELECT membership_json AS json FROM silan_space_bot_memberships
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND space_id = ${input.spaceId}
+              ORDER BY bot_id ASC
+            `;
+          const governance: SilanSpaceGovernanceSummary = {
+            environmentId: owner.environmentId,
+            ownerScope: owner.ownerScope,
+            spaceId: input.spaceId,
+            revision,
+            lead: nextLead,
+            rulesNoteId,
+            updatedAt: now,
+            memberships: memberRows.map(({ json }) => decodeSpaceMembership(json)),
+          };
+          return {
+            governance,
+            ...(createdRulesNoteId === undefined ? {} : { createdRulesNoteId }),
+          };
+        }),
+      });
+      if (!committed.replayed) {
+        yield* notify({
+          type: "botsChanged",
+          environmentId: committed.result.receipt.environmentId,
+          ownerScope: committed.result.receipt.targetScope,
+          sequence: committed.sequence,
+        });
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
   const mutateGroup = Effect.fn("SilanBotService.mutateGroup")(
     function* (authorize: Authorize, input: SilanMutateBotGroupInput, notify: PublishBotEvent) {
       const committed = yield* store.commitBotCommand({
@@ -1426,8 +1889,20 @@ const make = Effect.gen(function* () {
           const botsMap = yield* readBotsMap(owner);
 
           if (change.action === "create") {
+            const targetSpaceId = change.spaceId ?? null;
+            if (targetSpaceId !== null) {
+              yield* requireSpaceExists(owner, targetSpaceId);
+            }
             for (const member of change.members) {
-              if (!botsMap.has(member.botId)) return yield* fail("notFound");
+              const found = botsMap.get(member.botId);
+              if (!found) return yield* fail("notFound");
+              if (
+                found.tenancy === "temporary" &&
+                found.spaceId != null &&
+                found.spaceId !== targetSpaceId
+              ) {
+                return yield* fail("crossSpaceForbidden");
+              }
             }
             const lead = change.lead ?? { kind: "silan" as const };
             if (lead.kind === "bot" && !botsMap.has(lead.botId)) return yield* fail("notFound");
@@ -1443,6 +1918,7 @@ const make = Effect.gen(function* () {
               revision: SilanRevision.make(1),
               title: change.title,
               goal: change.goal ?? null,
+              spaceId: targetSpaceId,
               projectId: change.projectId ?? null,
               conversationId: change.conversationId ?? null,
               lead,
@@ -1453,11 +1929,11 @@ const make = Effect.gen(function* () {
             };
             yield* sql`
                 INSERT INTO silan_bot_groups (
-                  environment_id, owner_scope, group_id, revision, lifecycle, project_id,
+                  environment_id, owner_scope, group_id, revision, lifecycle, space_id, project_id,
                   conversation_id, group_json, created_at, updated_at
                 ) VALUES (
                   ${owner.environmentId}, ${owner.ownerScope}, ${group.id}, ${group.revision},
-                  ${group.lifecycle}, ${group.projectId}, ${group.conversationId},
+                  ${group.lifecycle}, ${targetSpaceId}, ${group.projectId}, ${group.conversationId},
                   ${encodeGroup(group)}, ${now}, ${now}
                 )
               `;
@@ -2050,6 +2526,9 @@ const make = Effect.gen(function* () {
       if (!projects || !launch) return yield* fail("providerUnavailable");
       type PreparedLaunch = {
         readonly bot: SilanBot;
+        readonly resolvedProjectId: ProjectId;
+        readonly resolvedSpaceId: SilanSpaceId | null;
+        readonly resolvedMountId: SilanSpaceMountId | null;
         readonly plan: ApprovedBotLaunchPlan;
         readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
         readonly guidanceText: string | undefined;
@@ -2067,11 +2546,60 @@ const make = Effect.gen(function* () {
         if (!botRow) return yield* fail("notFound");
         const { bot } = botRow;
 
+        const targetSpaceId = input.spaceId ?? null;
+        let resolvedProjectId: ProjectId;
+        let resolvedMountId: SilanSpaceMountId | null = null;
+
+        if (targetSpaceId !== null) {
+          yield* requireSpaceExists(owner, targetSpaceId).pipe(
+            Effect.catchTags({ SqlError: sqlFailed }),
+          );
+          if (
+            bot.tenancy === "temporary" &&
+            bot.spaceId !== undefined &&
+            bot.spaceId !== null &&
+            bot.spaceId !== targetSpaceId
+          ) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          if (!spaces) return yield* fail("failed");
+          const resolved = yield* spaces.resolveSpaceMount(owner, {
+            spaceId: targetSpaceId,
+            mountId: input.mountId,
+            projectId: input.projectId,
+          });
+          if (!resolved.ok) {
+            switch (resolved.reason) {
+              case "mountRequired":
+                return yield* fail("mountRequired");
+              case "ambiguousMount":
+                return yield* fail("ambiguousMount");
+              case "mountMissing":
+                return yield* fail("mountMissing");
+              case "crossSpaceForbidden":
+                return yield* fail("crossSpaceForbidden");
+              default:
+                return yield* fail("projectNotFound");
+            }
+          }
+          resolvedProjectId = resolved.mount.projectId;
+          resolvedMountId = resolved.mount.id;
+        } else {
+          if (input.mountId !== undefined) return yield* fail("crossSpaceForbidden");
+          if (bot.tenancy === "temporary" && bot.spaceId !== undefined && bot.spaceId !== null) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          if (input.projectId === undefined) return yield* fail("projectNotFound");
+          resolvedProjectId = input.projectId;
+        }
+
         const projectOption = yield* projects
-          .getById(input.projectId)
+          .getById(resolvedProjectId)
           .pipe(Effect.mapError(() => fail("projectNotFound")));
         const project = Option.getOrUndefined(projectOption);
-        if (!project) return yield* fail("projectNotFound");
+        if (!project || project.deletedAt !== null) {
+          return yield* fail(targetSpaceId !== null ? "mountMissing" : "projectNotFound");
+        }
 
         if (!registry && !providerRegistry) return yield* fail("providerUnavailable");
         let driver = String(bot.defaultRunner.instanceId);
@@ -2104,22 +2632,26 @@ const make = Effect.gen(function* () {
         const isGitRepository = repoRoot !== null;
 
         const botsMap = yield* readBotsMap(owner).pipe(Effect.catchTags({ SqlError: sqlFailed }));
-        let membership = yield* readMembership(owner, input.projectId, bot.id).pipe(
-          Effect.catchTags({ SqlError: sqlFailed }),
-        );
+        let membership:
+          | Pick<
+              SilanBotProjectMembership,
+              "role" | "access" | "whoCanAssign" | "maxHelpers" | "allowedActions"
+            >
+          | undefined =
+          targetSpaceId !== null
+            ? yield* readSpaceMembership(owner, targetSpaceId, bot.id).pipe(
+                Effect.catchTags({ SqlError: sqlFailed }),
+              )
+            : yield* readMembership(owner, resolvedProjectId, bot.id).pipe(
+                Effect.catchTags({ SqlError: sqlFailed }),
+              );
         if (!membership && input.autoJoinRole && input.parentThreadId === undefined) {
-          const preview = normalizeMembershipPatch({ role: input.autoJoinRole });
-          membership = {
-            environmentId: owner.environmentId,
-            ownerScope: owner.ownerScope,
-            projectId: input.projectId,
-            botId: bot.id,
-            revision: SilanRevision.make(1),
-            ...preview,
-            grantedBy: "user",
-            createdAt: bot.createdAt,
-            updatedAt: bot.updatedAt,
-          };
+          membership = normalizeMembershipPatch({
+            role: input.autoJoinRole,
+            ...(targetSpaceId !== null && input.autoJoinRole !== "lead"
+              ? { whoCanAssign: "spaceLead" as const }
+              : {}),
+          });
         }
 
         let caller: BotLaunchCaller = { kind: "owner" };
@@ -2132,10 +2664,20 @@ const make = Effect.gen(function* () {
           `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
           if (!parentRow) return yield* fail("notFound");
           const parent = decodeAssignment(parentRow.json);
-          const parentMembership = yield* readMembership(owner, input.projectId, parent.botId).pipe(
-            Effect.catchTags({ SqlError: sqlFailed }),
-          );
-          if (!parentMembership) return yield* fail("notProjectMember");
+          if (targetSpaceId !== null && (parent.spaceId ?? null) !== targetSpaceId) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          const parentMembership =
+            targetSpaceId !== null
+              ? yield* readSpaceMembership(owner, targetSpaceId, parent.botId).pipe(
+                  Effect.catchTags({ SqlError: sqlFailed }),
+                )
+              : yield* readMembership(owner, resolvedProjectId, parent.botId).pipe(
+                  Effect.catchTags({ SqlError: sqlFailed }),
+                );
+          if (!parentMembership) {
+            return yield* fail(targetSpaceId !== null ? "notSpaceMember" : "notProjectMember");
+          }
           const [helperCountRow] = yield* sql<{ readonly count: number }>`
             SELECT COUNT(*) AS count FROM silan_bot_threads
             WHERE environment_id = ${owner.environmentId}
@@ -2160,6 +2702,7 @@ const make = Effect.gen(function* () {
           bot,
           botsById: botsMap,
           membership,
+          missingMembershipReason: targetSpaceId !== null ? "notSpaceMember" : "notProjectMember",
           requestedRole: input.roleInTask,
           caller,
           driver,
@@ -2182,12 +2725,20 @@ const make = Effect.gen(function* () {
           };
         }
 
-        const [govRow] = yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
-          SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
-          WHERE environment_id = ${owner.environmentId}
-            AND owner_scope = ${owner.ownerScope}
-            AND project_id = ${input.projectId}
-        `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+        const [govRow] =
+          targetSpaceId !== null
+            ? yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+                SELECT rules_note_id AS rulesNoteId FROM silan_space_governance
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND space_id = ${targetSpaceId}
+              `.pipe(Effect.catchTags({ SqlError: sqlFailed }))
+            : yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+                SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND project_id = ${resolvedProjectId}
+              `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
 
         const [skillMd, rulesMd] = yield* Effect.all([
           exportBoundedNote(owner, bot.skillNoteId),
@@ -2208,6 +2759,9 @@ const make = Effect.gen(function* () {
         const threadTitle = input.title ?? `${bot.name} · ${project.title}`;
         return {
           bot,
+          resolvedProjectId,
+          resolvedSpaceId: targetSpaceId,
+          resolvedMountId,
           plan: verdict.plan,
           workspaceStrategy,
           guidanceText,
@@ -2223,7 +2777,9 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         fingerprint: [
           input.botId,
-          input.projectId,
+          input.spaceId ?? null,
+          input.mountId ?? null,
+          input.projectId ?? null,
           input.title ?? null,
           input.initialMessage ?? null,
           input.roleInTask ?? null,
@@ -2244,19 +2800,44 @@ const make = Effect.gen(function* () {
             launchInput = prepared;
             yield* ensureScopeState(owner, now);
 
-            const existingMembership = yield* readMembership(owner, input.projectId, input.botId);
-            if (!existingMembership) {
-              if (!input.autoJoinRole || input.parentThreadId !== undefined) {
-                return yield* fail("notProjectMember");
-              }
-              yield* upsertMembershipRow(
+            if (prepared.resolvedSpaceId !== null) {
+              const existingMembership = yield* readSpaceMembership(
                 owner,
-                input.projectId,
+                prepared.resolvedSpaceId,
                 input.botId,
-                { role: input.autoJoinRole },
-                "user",
-                now,
               );
+              if (!existingMembership) {
+                if (!input.autoJoinRole || input.parentThreadId !== undefined) {
+                  return yield* fail("notSpaceMember");
+                }
+                yield* upsertSpaceMembershipRow(
+                  owner,
+                  prepared.resolvedSpaceId,
+                  input.botId,
+                  { role: input.autoJoinRole },
+                  "user",
+                  now,
+                );
+              }
+            } else {
+              const existingMembership = yield* readMembership(
+                owner,
+                prepared.resolvedProjectId,
+                input.botId,
+              );
+              if (!existingMembership) {
+                if (!input.autoJoinRole || input.parentThreadId !== undefined) {
+                  return yield* fail("notProjectMember");
+                }
+                yield* upsertMembershipRow(
+                  owner,
+                  prepared.resolvedProjectId,
+                  input.botId,
+                  { role: input.autoJoinRole },
+                  "user",
+                  now,
+                );
+              }
             }
 
             const threadHash = yield* digest.digestHex(
@@ -2271,7 +2852,9 @@ const make = Effect.gen(function* () {
             const assignment: SilanBotThreadAssignment = {
               threadId,
               botId: input.botId,
-              projectId: input.projectId,
+              spaceId: prepared.resolvedSpaceId,
+              mountId: prepared.resolvedMountId,
+              projectId: prepared.resolvedProjectId,
               roleInTask: prepared.plan.roleInTask,
               parentThreadId: input.parentThreadId ?? null,
               delegationDepth: prepared.plan.delegationDepth,
@@ -2287,12 +2870,13 @@ const make = Effect.gen(function* () {
               prepared.guidanceText !== undefined ? "starting" : "completed";
             yield* sql`
               INSERT INTO silan_bot_threads (
-                environment_id, owner_scope, thread_id, bot_id, project_id, role_in_task,
+                environment_id, owner_scope, thread_id, bot_id, space_id, mount_id, project_id, role_in_task,
                 parent_thread_id, delegation_depth, effective_access, work_id, group_id,
                 conversation_id, status, provider_sequence, run_id, headline, assignment_json,
                 created_at, updated_at
               ) VALUES (
                 ${owner.environmentId}, ${owner.ownerScope}, ${threadId}, ${assignment.botId},
+                ${prepared.resolvedSpaceId}, ${prepared.resolvedMountId},
                 ${assignment.projectId}, ${assignment.roleInTask}, ${assignment.parentThreadId},
                 ${assignment.delegationDepth}, ${assignment.effectiveAccess}, NULL,
                 ${assignment.groupId}, ${assignment.conversationId}, ${initialStatus}, 0, NULL,
@@ -2317,7 +2901,7 @@ const make = Effect.gen(function* () {
           launch.launch({
             commandId: CommandId.make(`silan-bot:launch:${allocatedThreadId}`),
             threadId: allocatedThreadId,
-            projectId: input.projectId,
+            projectId: launchInput.resolvedProjectId,
             title: launchInput.threadTitle,
             modelSelection: {
               instanceId: launchInput.bot.defaultRunner.instanceId,
@@ -2645,6 +3229,7 @@ const make = Effect.gen(function* () {
     owner: SilanOwner,
     input: {
       readonly botId?: SilanBotId | undefined;
+      readonly spaceId?: SilanSpaceId | undefined;
       readonly projectId?: ProjectId | undefined;
       readonly categories: ReadonlyArray<"read" | "write">;
     },
@@ -2658,6 +3243,27 @@ const make = Effect.gen(function* () {
     const botsMap = yield* readBotsMap(owner);
     if (!evaluateOrgChain(bot, botsMap).healthy) return yield* fail("invalidOrgChain");
 
+    if (
+      bot.tenancy === "temporary" &&
+      bot.spaceId !== undefined &&
+      bot.spaceId !== null &&
+      bot.spaceId !== input.spaceId
+    ) {
+      return yield* fail("crossSpaceForbidden");
+    }
+
+    if (input.spaceId !== undefined) {
+      const spaceMembership = yield* readSpaceMembership(owner, input.spaceId, bot.id);
+      if (!spaceMembership) return yield* fail("notSpaceMember");
+      if (
+        (spaceMembership.role === "reviewer" || spaceMembership.access === "readOnly") &&
+        input.categories.includes("write")
+      ) {
+        return yield* fail("roleForbidden");
+      }
+      return { bot, membership: undefined, spaceMembership };
+    }
+
     if (input.projectId !== undefined) {
       const membership = yield* readMembership(owner, input.projectId, bot.id);
       if (!membership) return yield* fail("notProjectMember");
@@ -2667,15 +3273,16 @@ const make = Effect.gen(function* () {
       ) {
         return yield* fail("roleForbidden");
       }
-      return { bot, membership };
+      return { bot, membership, spaceMembership: undefined };
     }
-    return { bot, membership: undefined };
+    return { bot, membership: undefined, spaceMembership: undefined };
   });
 
   const prepareDelegatedWorkBot = Effect.fn("SilanBotService.prepareDelegatedWorkBot")(function* (
     owner: SilanOwner,
     input: {
       readonly botId: SilanBotId;
+      readonly spaceId?: SilanSpaceId | undefined;
       readonly projectId?: ProjectId | undefined;
       readonly driver: string;
       readonly isGitRepository: boolean;
@@ -2687,25 +3294,33 @@ const make = Effect.gen(function* () {
     const { bot } = botRow;
     const botsMap = yield* readBotsMap(owner);
 
-    let membership: SilanBotProjectMembership | undefined;
-    if (input.projectId !== undefined) {
+    if (
+      bot.tenancy === "temporary" &&
+      bot.spaceId !== undefined &&
+      bot.spaceId !== null &&
+      bot.spaceId !== input.spaceId
+    ) {
+      return yield* fail("crossSpaceForbidden");
+    }
+
+    let membership:
+      | Pick<
+          SilanBotProjectMembership,
+          "role" | "access" | "whoCanAssign" | "maxHelpers" | "allowedActions"
+        >
+      | undefined;
+    if (input.spaceId !== undefined) {
+      membership = yield* readSpaceMembership(owner, input.spaceId, bot.id);
+    } else if (input.projectId !== undefined) {
       membership = yield* readMembership(owner, input.projectId, bot.id);
     } else {
       // Sandbox-only Work without a repository runs with bounded workspace-write inside its temp dir.
       membership = {
-        environmentId: owner.environmentId,
-        ownerScope: owner.ownerScope,
-        projectId: "silan-work-sandbox" as ProjectId,
-        botId: bot.id,
-        revision: SilanRevision.make(1),
         role: "member",
         access: "workspaceWrite",
         whoCanAssign: "silanOnly",
         maxHelpers: 0,
         allowedActions: [],
-        grantedBy: "silan",
-        createdAt: bot.createdAt,
-        updatedAt: bot.updatedAt,
       };
     }
 
@@ -2713,6 +3328,7 @@ const make = Effect.gen(function* () {
       bot,
       botsById: botsMap,
       membership,
+      missingMembershipReason: input.spaceId !== undefined ? "notSpaceMember" : "notProjectMember",
       caller: { kind: "silan" },
       driver: input.driver,
       isGitRepository: input.isGitRepository,
@@ -2721,14 +3337,21 @@ const make = Effect.gen(function* () {
     if (!verdict.ok) return yield* verdict.error;
 
     const [govRow] =
-      input.projectId === undefined
-        ? [undefined]
-        : yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
-            SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
+      input.spaceId !== undefined
+        ? yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+            SELECT rules_note_id AS rulesNoteId FROM silan_space_governance
             WHERE environment_id = ${owner.environmentId}
               AND owner_scope = ${owner.ownerScope}
-              AND project_id = ${input.projectId}
-          `;
+              AND space_id = ${input.spaceId}
+          `
+        : input.projectId === undefined
+          ? [undefined]
+          : yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+              SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND project_id = ${input.projectId}
+            `;
 
     const [skillMd, rulesMd] = yield* Effect.all([
       exportBoundedNote(owner, bot.skillNoteId),
@@ -2753,6 +3376,8 @@ const make = Effect.gen(function* () {
       input: {
         readonly threadId: ThreadId;
         readonly botId: SilanBotId;
+        readonly spaceId?: SilanSpaceId | null | undefined;
+        readonly mountId?: SilanSpaceMountId | null | undefined;
         readonly projectId: ProjectId;
         readonly workId: SilanWorkId;
         readonly conversationId: SilanWork["conversationId"];
@@ -2765,6 +3390,8 @@ const make = Effect.gen(function* () {
       const assignment: SilanBotThreadAssignment = {
         threadId: input.threadId,
         botId: input.botId,
+        spaceId: input.spaceId ?? null,
+        mountId: input.mountId ?? null,
         projectId: input.projectId,
         roleInTask: input.roleInTask,
         parentThreadId: null,
@@ -2779,18 +3406,21 @@ const make = Effect.gen(function* () {
       };
       yield* sql`
         INSERT INTO silan_bot_threads (
-          environment_id, owner_scope, thread_id, bot_id, project_id, role_in_task,
+          environment_id, owner_scope, thread_id, bot_id, space_id, mount_id, project_id, role_in_task,
           parent_thread_id, delegation_depth, effective_access, work_id, group_id,
           conversation_id, status, provider_sequence, run_id, headline, assignment_json,
           created_at, updated_at
         ) VALUES (
           ${owner.environmentId}, ${owner.ownerScope}, ${input.threadId}, ${input.botId},
+          ${input.spaceId ?? null}, ${input.mountId ?? null},
           ${input.projectId}, ${input.roleInTask}, NULL, 0, ${input.effectiveAccess},
           ${input.workId}, NULL, ${input.conversationId}, 'starting', 0, NULL,
           ${assignment.headline}, ${encodeAssignment(assignment)}, ${input.now}, ${input.now}
         )
         ON CONFLICT (environment_id, owner_scope, thread_id) DO UPDATE SET
           status = 'starting',
+          space_id = excluded.space_id,
+          mount_id = excluded.mount_id,
           headline = excluded.headline,
           assignment_json = excluded.assignment_json,
           updated_at = excluded.updated_at
@@ -2820,7 +3450,7 @@ const make = Effect.gen(function* () {
   });
 
   const listActiveForContext = Effect.fn("SilanBotService.listActiveForContext")(
-    (owner: SilanOwner) =>
+    (owner: SilanOwner, currentSpaceId?: SilanSpaceId | null) =>
       store
         .readSnapshot(
           Effect.gen(function* () {
@@ -2832,12 +3462,19 @@ const make = Effect.gen(function* () {
             ORDER BY sort_order ASC
           `;
             if (activeRows.length === 0) return [] as ReadonlyArray<AvailableBotContext>;
-            const botsMap = yield* readBotsMap(owner);
-            const membershipRows = yield* sql<{ readonly json: string }>`
-            SELECT membership_json AS json FROM silan_bot_project_memberships
-            WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-            ORDER BY project_id ASC
-          `;
+            const [botsMap, membershipRows, spaceMembershipRows] = yield* Effect.all([
+              readBotsMap(owner),
+              sql<{ readonly json: string }>`
+                SELECT membership_json AS json FROM silan_bot_project_memberships
+                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                ORDER BY project_id ASC
+              `,
+              sql<{ readonly json: string }>`
+                SELECT membership_json AS json FROM silan_space_bot_memberships
+                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                ORDER BY space_id ASC
+              `,
+            ]);
             const membershipsByBot = new Map<SilanBotId, SilanBotProjectMembership[]>();
             for (const { json } of membershipRows) {
               const m = decodeMembership(json);
@@ -2845,15 +3482,39 @@ const make = Effect.gen(function* () {
               list.push(m);
               membershipsByBot.set(m.botId, list);
             }
+            const spaceMembershipsByBot = new Map<SilanBotId, SilanBotSpaceMembership[]>();
+            for (const { json } of spaceMembershipRows) {
+              const m = decodeSpaceMembership(json);
+              const list = spaceMembershipsByBot.get(m.botId) ?? [];
+              list.push(m);
+              spaceMembershipsByBot.set(m.botId, list);
+            }
             const result: AvailableBotContext[] = [];
             for (const { json } of activeRows) {
               const bot = decodeBot(json);
               if (bot.holds.length > 0 || !evaluateOrgChain(bot, botsMap).healthy) continue;
+              if (
+                bot.tenancy === "temporary" &&
+                bot.spaceId !== undefined &&
+                bot.spaceId !== null &&
+                bot.spaceId !== (currentSpaceId ?? null)
+              ) {
+                continue;
+              }
+              const spacesForBot = (spaceMembershipsByBot.get(bot.id) ?? []).map(
+                ({ spaceId, role, access }) => ({
+                  spaceId,
+                  role,
+                  access,
+                }),
+              );
               result.push({
                 botId: bot.id,
                 name: bot.name,
                 summary: utf8Prefix(bot.summary, 160),
                 tenancy: bot.tenancy,
+                ...(bot.spaceId ? { spaceId: bot.spaceId } : {}),
+                ...(spacesForBot.length > 0 ? { spaces: spacesForBot } : {}),
                 projects: (membershipsByBot.get(bot.id) ?? []).map(
                   ({ projectId, role, access }) => ({
                     projectId,
@@ -3289,6 +3950,7 @@ const make = Effect.gen(function* () {
       readonly commandId: CommandId;
       readonly conversationId: SilanConversationId;
       readonly runId: SilanRunId;
+      readonly spaceId?: SilanSpaceId | null | undefined;
       readonly name: string;
       readonly summary: string;
       readonly instructions?: string | undefined;
@@ -3297,6 +3959,12 @@ const make = Effect.gen(function* () {
       readonly suggestedProjects?:
         | ReadonlyArray<{
             readonly projectId: ProjectId;
+            readonly role: SilanBotProjectRole;
+          }>
+        | undefined;
+      readonly suggestedSpaces?:
+        | ReadonlyArray<{
+            readonly spaceId: SilanSpaceId;
             readonly role: SilanBotProjectRole;
           }>
         | undefined;
@@ -3310,6 +3978,22 @@ const make = Effect.gen(function* () {
       const validIds = new Set(snapshotProjects.map(({ id }) => id));
       for (const { projectId } of input.suggestedProjects) {
         if (!validIds.has(projectId)) return yield* fail("projectNotFound");
+      }
+    }
+    const boundSpaceId =
+      input.tenancy === "temporary" && input.spaceId !== undefined ? input.spaceId : null;
+    if (input.suggestedSpaces?.length || boundSpaceId !== null) {
+      const owner = yield* authorize;
+      if (boundSpaceId !== null) {
+        yield* requireSpaceExists(owner, boundSpaceId).pipe(
+          Effect.catchTags({ SqlError: sqlFailed }),
+        );
+      }
+      for (const { spaceId } of input.suggestedSpaces ?? []) {
+        if (boundSpaceId !== null && spaceId !== boundSpaceId) {
+          return yield* fail("crossSpaceForbidden");
+        }
+        yield* requireSpaceExists(owner, spaceId).pipe(Effect.catchTags({ SqlError: sqlFailed }));
       }
     }
     const delSettings = yield* delegationSettings();
@@ -3367,6 +4051,23 @@ const make = Effect.gen(function* () {
     }
 
     if (!defaultRunner) return yield* fail("providerUnavailable");
+    const suggestedSpaceMemberships = (input.suggestedSpaces ?? []).map(({ spaceId, role }) => ({
+      spaceId,
+      role,
+      access: role === "reviewer" ? ("readOnly" as const) : ("workspaceWrite" as const),
+      maxHelpers: role === "lead" ? 2 : 0,
+    }));
+    if (
+      boundSpaceId !== null &&
+      !suggestedSpaceMemberships.some((entry) => entry.spaceId === boundSpaceId)
+    ) {
+      suggestedSpaceMemberships.push({
+        spaceId: boundSpaceId,
+        role: "member",
+        access: "workspaceWrite",
+        maxHelpers: 0,
+      });
+    }
     return yield* mutateBot(
       authorize,
       {
@@ -3377,6 +4078,7 @@ const make = Effect.gen(function* () {
           summary: input.summary,
           ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
           tenancy: input.tenancy,
+          ...(boundSpaceId === null ? {} : { spaceId: boundSpaceId }),
           defaultRunner,
           proposal: {
             rationale: input.rationale,
@@ -3388,6 +4090,7 @@ const make = Effect.gen(function* () {
               access: role === "reviewer" ? ("readOnly" as const) : ("workspaceWrite" as const),
               maxHelpers: role === "lead" ? 2 : 0,
             })),
+            ...(suggestedSpaceMemberships.length > 0 ? { suggestedSpaceMemberships } : {}),
           },
         },
       },
@@ -3400,6 +4103,7 @@ const make = Effect.gen(function* () {
     mutateBot,
     mutateCategory,
     setProjectGovernance,
+    setSpaceGovernance,
     mutateGroup,
     launchBotThread,
     stopBot,

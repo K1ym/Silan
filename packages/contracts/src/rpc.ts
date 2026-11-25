@@ -17,6 +17,8 @@ import {
   SilanMutateBotResult,
   SilanSetProjectGovernanceInput,
   SilanSetProjectGovernanceResult,
+  SilanSetSpaceGovernanceInput,
+  SilanSetSpaceGovernanceResult,
   SilanStopBotInput,
   SilanStopBotResult,
 } from "./silan/bots.ts";
@@ -2610,6 +2612,12 @@ const WsSilanSetProjectGovernanceRpc = Rpc.make(WS_METHODS.silanSetProjectGovern
   error: SilanBotRpcError,
 });
 
+const WsSilanSetSpaceGovernanceRpc = Rpc.make(WS_METHODS.silanSetSpaceGovernance, {
+  payload: SilanSetSpaceGovernanceInput,
+  success: SilanSetSpaceGovernanceResult,
+  error: SilanBotRpcError,
+});
+
 const WsSilanMutateBotGroupRpc = Rpc.make(WS_METHODS.silanMutateBotGroup, {
   payload: SilanMutateBotGroupInput,
   success: SilanMutateBotGroupResult,
@@ -2679,6 +2687,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanMutateBotRpc,
   WsSilanMutateBotCategoryRpc,
   WsSilanSetProjectGovernanceRpc,
+  WsSilanSetSpaceGovernanceRpc,
   WsSilanMutateBotGroupRpc,
   WsSilanLaunchBotThreadRpc,
   WsSilanStopBotRpc,

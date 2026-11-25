@@ -775,7 +775,11 @@ const make = Effect.gen(function* () {
             contextBasis.checkpoint?.matters,
           );
           const [focusedMatter] = activeMatters;
-          const recallScope = focusedMatter ? { ...initial, matterId: focusedMatter.id } : initial;
+          const recallScope = {
+            ...initial,
+            ...(conversation.spaceId ? { spaceId: conversation.spaceId } : {}),
+            ...(focusedMatter ? { matterId: focusedMatter.id } : {}),
+          };
           return {
             contextBasis,
             conversation,
@@ -803,23 +807,27 @@ const make = Effect.gen(function* () {
       const run = { ...initial, epoch };
       exchangeEpoch = basis.epoch;
       const nowMs = yield* Clock.currentTimeMillis;
-      const [{ tools: externalTools, canProposeWrite }, availableBots, nowSurface] = finalizing
-        ? [{ tools: [], canProposeWrite: false }, [], undefined]
-        : yield* Effect.all([
-            service.runMcpTools(job, run),
-            service.listRunBots(job, run),
-            service.readRunNowSurface(job, run, {
-              nowMs,
-              ...(contextBasis.previousUserMessageAt === undefined
-                ? {}
-                : { previousUserMessageAt: contextBasis.previousUserMessageAt }),
-              ...(contextBasis.timeZone === undefined ? {} : { timeZone: contextBasis.timeZone }),
-            }),
-          ]).pipe(
-            Effect.catchTags({
-              SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
-            }),
-          );
+      const [{ tools: externalTools, canProposeWrite }, availableBots, nowSurface, currentSpace] =
+        finalizing
+          ? [{ tools: [], canProposeWrite: false }, [], undefined, undefined]
+          : yield* Effect.all([
+              service.runMcpTools(job, run),
+              service.listRunBots(job, run, conversation.spaceId ?? null),
+              service.readRunNowSurface(job, run, {
+                nowMs,
+                ...(contextBasis.previousUserMessageAt === undefined
+                  ? {}
+                  : { previousUserMessageAt: contextBasis.previousUserMessageAt }),
+                ...(contextBasis.timeZone === undefined ? {} : { timeZone: contextBasis.timeZone }),
+              }),
+              conversation.spaceId
+                ? service.getRunSpace(job, run, conversation.spaceId)
+                : Effect.undefined,
+            ]).pipe(
+              Effect.catchTags({
+                SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
+              }),
+            );
       const externalByName = new Map(externalTools.map((tool) => [tool.name, tool]));
       const availableTools = finalizing
         ? []
@@ -855,7 +863,9 @@ const make = Effect.gen(function* () {
             conversationId: conversation.id,
             title: conversation.title,
             revision: conversation.revision,
+            ...(conversation.spaceId ? { spaceId: conversation.spaceId } : {}),
           },
+          ...(currentSpace ? { currentSpace } : {}),
           system: {
             ...prompts.system,
             content: prompts.system.content + (finalizing ? FINAL_REPLY_INSTRUCTION : ""),
@@ -1303,6 +1313,8 @@ const make = Effect.gen(function* () {
             return content === undefined ? undefined : { content };
           },
           proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
+          currentSpace,
+          listMountableProjects: () => service.listRunMountableProjects(job, run),
           proposeBot: (input) => service.proposeRunBot(job, run, commandId, input),
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),

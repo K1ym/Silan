@@ -12,10 +12,12 @@ import {
 } from "@t3tools/contracts/silan/bots";
 import {
   SilanConversationId,
+  SilanSpaceId,
   isWellFormedUnicode,
   type SilanMessageId,
   type SilanUnderstanding,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanListMountableProjectsResult } from "@t3tools/contracts/silan/spaces";
 import {
   silanInferenceCategories,
   silanWorkingRuleKeys,
@@ -98,7 +100,12 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 
-import { bytes, estimateSilanToolResult, utf8Prefix } from "../context/SilanContext.ts";
+import {
+  bytes,
+  estimateSilanToolResult,
+  utf8Prefix,
+  type CurrentSpaceContext,
+} from "../context/SilanContext.ts";
 import type { SilanMaterial } from "../foundation/SilanRunStore.ts";
 import type {
   SilanConversationSearchCursor,
@@ -390,6 +397,9 @@ const toolInventory = [
         },
         includePinnedNote: { type: "boolean" },
         matterId: { type: "string" },
+        target: { enum: ["mountedRepo", "sandbox"] },
+        spaceId: idProperty,
+        mountId: idProperty,
         botId: {
           type: "string",
           description: "Active Bot ID from availableBots when delegating to a specific Bot.",
@@ -441,6 +451,19 @@ const toolInventory = [
               role: { enum: ["lead", "member", "reviewer"] },
             },
             required: ["projectId", "role"],
+            additionalProperties: false,
+          },
+        },
+        suggestedSpaces: {
+          type: "array",
+          maxItems: 8,
+          items: {
+            type: "object",
+            properties: {
+              spaceId: { type: "string" },
+              role: { enum: ["lead", "member", "reviewer"] },
+            },
+            required: ["spaceId", "role"],
             additionalProperties: false,
           },
         },
@@ -857,6 +880,14 @@ const ProposeBotArguments = Schema.Struct({
       }),
     ).check(Schema.isMaxLength(8)),
   ),
+  suggestedSpaces: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        spaceId: SilanSpaceId,
+        role: SilanBotProjectRole,
+      }),
+    ).check(Schema.isMaxLength(8)),
+  ),
 });
 const decodeProposeBot = Schema.decodeUnknownResult(ProposeBotArguments, {
   onExcessProperty: "error",
@@ -897,6 +928,8 @@ function workToolView(
     title,
     revision,
     botId,
+    spaceId,
+    mountId,
     projectId,
     delegation,
     acceptance,
@@ -912,6 +945,8 @@ function workToolView(
     title,
     revision,
     ...(botId ? { botId } : {}),
+    ...(spaceId ? { spaceId } : {}),
+    ...(mountId ? { mountId } : {}),
     ...(projectId ? { projectId } : {}),
     ...(approval
       ? {
@@ -1257,6 +1292,11 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     readonly proposeWork: (
       input: SilanWorkProposal,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly currentSpace?: CurrentSpaceContext | undefined;
+    readonly listMountableProjects?: () => Effect.Effect<
+      SilanListMountableProjectsResult,
+      SilanReadError
+    >;
     readonly proposeBot: (
       input: typeof ProposeBotArguments.Type,
     ) => Effect.Effect<SilanMutateBotResult, SilanBotRpcError>;
@@ -1386,6 +1426,72 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     const result = yield* Effect.result(actions.proposeWork(input.success));
     if (Result.isFailure(result)) {
       const error = result.failure;
+      if (error._tag === "SilanWorkError" && error.reason === "mountRequired") {
+        const mountables = actions.listMountableProjects
+          ? yield* actions.listMountableProjects().pipe(
+              Effect.map(({ projects }) => projects),
+              Effect.orElseSucceed(() => []),
+            )
+          : [];
+        return respond(
+          {
+            error: error.reason,
+            ...(actions.currentSpace ? { spaceId: actions.currentSpace.spaceId } : {}),
+            mountableProjects: mountables.map(({ projectId, title, workspaceRoot }) => ({
+              projectId,
+              title,
+              workspaceRoot,
+            })),
+            message:
+              "This Space has no mounted repository yet. Ask the user which directory or repository to mount before delegating code work, or pass target='sandbox' for an isolated scratch task.",
+          },
+          undefined,
+          false,
+          proposalTarget,
+        );
+      }
+      if (error._tag === "SilanWorkError" && error.reason === "ambiguousMount") {
+        return respond(
+          {
+            error: error.reason,
+            ...(actions.currentSpace
+              ? {
+                  spaceId: actions.currentSpace.spaceId,
+                  mounts: actions.currentSpace.mounts.filter((mount) => mount.status === "ready"),
+                }
+              : {}),
+            message:
+              "This Space has multiple mounted repositories. Specify mountId from the active Space's mounts (or ask the user which repository to target) and retry proposeWork.",
+          },
+          undefined,
+          false,
+          proposalTarget,
+        );
+      }
+      if (error._tag === "SilanWorkError" && error.reason === "mountMissing") {
+        return respond(
+          {
+            error: error.reason,
+            message:
+              "The selected mounted repository is missing or its underlying project was deleted. Ask the user to rebind or mount another directory.",
+          },
+          undefined,
+          false,
+          proposalTarget,
+        );
+      }
+      if (error._tag === "SilanWorkError" && error.reason === "crossSpaceForbidden") {
+        return respond(
+          {
+            error: error.reason,
+            message:
+              "The requested Space, mount, repository, or Bot is outside the active Space. Only use mounts and Bots belonging to the active Space.",
+          },
+          undefined,
+          false,
+          proposalTarget,
+        );
+      }
       if (error._tag === "SilanWorkError" && error.reason === "invalidScope") {
         return respond(
           {
@@ -1405,7 +1511,8 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         proposalTarget,
       );
     }
-    const { id, status, title, expiresAt, approval, botId, projectId } = result.success.work;
+    const { id, status, title, expiresAt, approval, botId, spaceId, mountId, projectId } =
+      result.success.work;
     const workTarget = summarizeSilanToolTarget(title);
     return respond(
       {
@@ -1413,6 +1520,8 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         status,
         expiresAt,
         ...(botId ? { botId } : {}),
+        ...(spaceId ? { spaceId } : {}),
+        ...(mountId ? { mountId } : {}),
         ...(projectId ? { projectId } : {}),
         ...(approval
           ? {

@@ -56,6 +56,7 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.silanMutateSpace, AuthOrchestrationOperateScope],
     [WS_METHODS.silanListMountableProjects, AuthOrchestrationReadScope],
     [WS_METHODS.silanMutateSpaceMount, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanSetSpaceGovernance, AuthOrchestrationOperateScope],
     [WS_METHODS.silanGetConversation, AuthOrchestrationReadScope],
     [WS_METHODS.silanListConversations, AuthOrchestrationReadScope],
     [WS_METHODS.silanListMessages, AuthOrchestrationReadScope],

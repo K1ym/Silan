@@ -27,6 +27,8 @@ import {
   SilanRevision,
   SilanRunId,
   SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceMountId,
   isWellFormedUnicode,
 } from "./domain.ts";
 import {
@@ -129,12 +131,16 @@ const acceptance = Schema.Array(
 ).check(Schema.isMinLength(1), Schema.isMaxLength(SILAN_WORK_MAX_CRITERIA));
 export type SilanWorkAcceptance = typeof acceptance.Type;
 
+const SilanWorkTarget = Schema.Literals(["mountedRepo", "sandbox"]);
+
 const proposalFields = {
   title: SilanConversationTitle,
   goal,
   categories,
   budget,
   botId: Schema.optionalKey(SilanBotId),
+  spaceId: Schema.optionalKey(SilanSpaceId),
+  mountId: Schema.optionalKey(SilanSpaceMountId),
   projectId: Schema.optionalKey(ProjectId),
   actions: Schema.optionalKey(SilanWorkActions),
   acceptance: Schema.optionalKey(acceptance),
@@ -143,6 +149,7 @@ const proposalFields = {
 
 export const SilanWorkProposal = Schema.Struct({
   ...proposalFields,
+  target: Schema.optionalKey(SilanWorkTarget),
   /**
    * Silan's verdict on whether the user must approve this Work. `true` keeps the
    * proposal pending for the user; `false` proceeds through the configured
@@ -193,6 +200,8 @@ export const SilanWorkParameters = Schema.Struct({
   goal,
   inputs: Schema.Array(input).check(Schema.isMaxLength(SILAN_WORK_MAX_INPUTS)),
   botId: proposalFields.botId,
+  spaceId: proposalFields.spaceId,
+  mountId: proposalFields.mountId,
   projectId: proposalFields.projectId,
   acceptance: proposalFields.acceptance,
   mcpOperation: proposalFields.mcpOperation,
@@ -207,6 +216,8 @@ export const SilanWorkResource = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("projectWorktree"),
     projectId: ProjectId,
+    spaceId: Schema.optionalKey(SilanSpaceId),
+    mountId: Schema.optionalKey(SilanSpaceMountId),
     directory: Schema.NonEmptyString,
     branch: Schema.NullOr(TrimmedNonEmptyString),
     baseCommit: TrimmedNonEmptyString,
@@ -516,6 +527,10 @@ export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanW
     "sandboxUnavailable",
     "providerUnavailable",
     "outOfScope",
+    "mountRequired",
+    "ambiguousMount",
+    "mountMissing",
+    "crossSpaceForbidden",
     "executorMismatch",
     "alreadyRunning",
     "notRunning",
@@ -529,6 +544,14 @@ export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanW
     switch (this.reason) {
       case "outOfScope":
         return "The configured delegation scope no longer permits this Work.";
+      case "mountRequired":
+        return "This Space has no mounted repository yet. Mount a repository before delegating repository work.";
+      case "ambiguousMount":
+        return "This Space has multiple mounted repositories; specify mountId to choose one.";
+      case "mountMissing":
+        return "The mounted repository is missing or its underlying project was deleted.";
+      case "crossSpaceForbidden":
+        return "The requested Space, mount, repository, or Bot is outside the active Space.";
       case "executorMismatch":
         return "This Work's approval is bound to a different executor.";
       default:

@@ -1,11 +1,13 @@
 import type { SilanMcpOperation } from "@t3tools/contracts/silan/mcp";
 import type { SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 import { stableStringify } from "@t3tools/shared/relaySigning";
-import type { CommandId } from "@t3tools/contracts";
+import type { CommandId, ProjectId } from "@t3tools/contracts";
 import {
   SilanRevision,
   type SilanPinnedNoteReference,
   type SilanRunId,
+  type SilanSpaceId,
+  type SilanSpaceMountId,
 } from "@t3tools/contracts/silan/domain";
 import {
   SILAN_MATERIAL_MAX_BYTES,
@@ -47,6 +49,7 @@ import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
 import { SilanBotService } from "./SilanBotService.ts";
 import { evaluateSelfApproval } from "./SilanDelegationScope.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
+import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
@@ -103,6 +106,8 @@ export function workParameters({
   goal,
   inputs,
   botId,
+  spaceId,
+  mountId,
   projectId,
   acceptance,
   mcpOperation,
@@ -112,6 +117,8 @@ export function workParameters({
     goal,
     inputs,
     ...(botId === undefined ? {} : { botId }),
+    ...(spaceId === undefined ? {} : { spaceId }),
+    ...(mountId === undefined ? {} : { mountId }),
     ...(projectId === undefined ? {} : { projectId }),
     ...(acceptance === undefined ? {} : { acceptance }),
     ...(mcpOperation === undefined ? {} : { mcpOperation }),
@@ -147,6 +154,7 @@ const make = Effect.gen(function* () {
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const registry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderAdapterRegistryV2));
   const bots = Option.getOrUndefined(yield* Effect.serviceOption(SilanBotService));
+  const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
   const projects = Option.getOrUndefined(yield* Effect.serviceOption(ProjectService));
   const gitVcs = Option.getOrUndefined(yield* Effect.serviceOption(GitVcsDriver));
   const issuedGrants = new WeakSet<SilanWorkGrant>();
@@ -224,6 +232,7 @@ const make = Effect.gen(function* () {
       yield* bots
         .validateWorkBotScope(owner, {
           botId: work.botId,
+          spaceId: work.spaceId,
           projectId: work.projectId,
           categories: work.categories,
         })
@@ -231,7 +240,9 @@ const make = Effect.gen(function* () {
           Effect.mapError((err) =>
             err.reason === "botPaused" || err.reason === "botNotActive"
               ? fail("denied")
-              : fail("outOfScope"),
+              : err.reason === "crossSpaceForbidden" || err.reason === "notSpaceMember"
+                ? fail("crossSpaceForbidden")
+                : fail("outOfScope"),
           ),
         );
     }
@@ -241,6 +252,22 @@ const make = Effect.gen(function* () {
     const root = yield* sandboxBase(true);
 
     if (work.resource.kind === "projectWorktree") {
+      if (work.spaceId !== undefined && work.mountId !== undefined && spaces) {
+        const resolvedMount = yield* spaces.resolveSpaceMount(owner, {
+          spaceId: work.spaceId,
+          mountId: work.mountId,
+          projectId: work.resource.projectId,
+        });
+        if (!resolvedMount.ok) {
+          return yield* fail(
+            resolvedMount.reason === "mountMissing"
+              ? "mountMissing"
+              : resolvedMount.reason === "crossSpaceForbidden"
+                ? "crossSpaceForbidden"
+                : "invalidScope",
+          );
+        }
+      }
       if (!projects || !gitVcs) return yield* sandboxError();
       const targetProjectId = work.resource.projectId;
       const projectOption = yield* projects
@@ -359,6 +386,8 @@ const make = Effect.gen(function* () {
           resource: {
             kind: "projectWorktree" as const,
             projectId: targetProjectId,
+            ...(work.spaceId === undefined ? {} : { spaceId: work.spaceId }),
+            ...(work.mountId === undefined ? {} : { mountId: work.mountId }),
             directory,
             branch,
             baseCommit,
@@ -480,6 +509,9 @@ const make = Effect.gen(function* () {
         decoded.categories.length !== 1 ||
         decoded.categories[0] !== "write" ||
         decoded.botId ||
+        decoded.spaceId ||
+        decoded.mountId ||
+        decoded.target ||
         decoded.projectId ||
         decoded.acceptance ||
         decoded.materialIds?.length ||
@@ -510,31 +542,101 @@ const make = Effect.gen(function* () {
         if (proposal.matterId && !(yield* matters.isActive(owner, proposal.matterId))) {
           return yield* fail("invalidScope");
         }
-        let targetWorkspaceRoot: string | undefined;
-        if (proposal.projectId !== undefined) {
-          if (!projects) return yield* sandboxError();
-          const projectOption = yield* projects
-            .getById(proposal.projectId)
-            .pipe(Effect.mapError(() => fail("invalidScope")));
-          const project = Option.getOrUndefined(projectOption);
-          if (!project) return yield* fail("invalidScope");
-          targetWorkspaceRoot = project.workspaceRoot;
+        const activeSpaceId = conversation.spaceId ?? null;
+        if (
+          proposal.spaceId !== undefined &&
+          (activeSpaceId === null || proposal.spaceId !== activeSpaceId)
+        ) {
+          return yield* fail("crossSpaceForbidden");
         }
+        if (
+          proposal.target === "sandbox" &&
+          (proposal.mountId !== undefined || proposal.projectId !== undefined)
+        ) {
+          return yield* fail("invalidScope");
+        }
+
+        let resolvedSpaceId: SilanSpaceId | undefined = activeSpaceId ?? undefined;
+        let resolvedMountId: SilanSpaceMountId | undefined;
+        let resolvedProjectId: ProjectId | undefined;
+        let targetWorkspaceRoot: string | undefined;
+
+        if (!proposal.mcpOperation) {
+          if (activeSpaceId !== null) {
+            if (proposal.target !== "sandbox") {
+              if (!spaces) return yield* sandboxError();
+              const resolved = yield* spaces.resolveSpaceMount(owner, {
+                spaceId: activeSpaceId,
+                mountId: proposal.mountId,
+                projectId: proposal.projectId,
+              });
+              if (!resolved.ok) {
+                switch (resolved.reason) {
+                  case "mountRequired":
+                    return yield* fail("mountRequired");
+                  case "ambiguousMount":
+                    return yield* fail("ambiguousMount");
+                  case "mountMissing":
+                    return yield* fail("mountMissing");
+                  case "crossSpaceForbidden":
+                    return yield* fail("crossSpaceForbidden");
+                  default:
+                    return yield* fail("invalidScope");
+                }
+              }
+              resolvedMountId = resolved.mount.id;
+              resolvedProjectId = resolved.mount.projectId;
+              targetWorkspaceRoot = resolved.mount.workspaceRoot ?? undefined;
+              if (targetWorkspaceRoot === undefined) {
+                if (!projects) return yield* sandboxError();
+                const projectOption = yield* projects
+                  .getById(resolvedProjectId)
+                  .pipe(Effect.mapError(() => fail("mountMissing")));
+                const project = Option.getOrUndefined(projectOption);
+                if (!project || project.deletedAt !== null) return yield* fail("mountMissing");
+                targetWorkspaceRoot = project.workspaceRoot;
+              }
+            }
+          } else {
+            if (proposal.mountId !== undefined) {
+              return yield* fail("crossSpaceForbidden");
+            }
+            if (proposal.target === "mountedRepo" && proposal.projectId === undefined) {
+              return yield* fail("mountRequired");
+            }
+            if (proposal.projectId !== undefined) {
+              if (!projects) return yield* sandboxError();
+              const projectOption = yield* projects
+                .getById(proposal.projectId)
+                .pipe(Effect.mapError(() => fail("invalidScope")));
+              const project = Option.getOrUndefined(projectOption);
+              if (!project || project.deletedAt !== null) return yield* fail("invalidScope");
+              resolvedProjectId = project.id;
+              targetWorkspaceRoot = project.workspaceRoot;
+            }
+          }
+        }
+
         if (proposal.botId !== undefined) {
           if (!bots) return yield* fail("invalidScope");
           yield* bots
             .validateWorkBotScope(owner, {
               botId: proposal.botId,
-              projectId: proposal.projectId,
+              spaceId: resolvedSpaceId,
+              projectId: resolvedProjectId,
               categories: proposal.categories,
             })
             .pipe(
               Effect.mapError((err) =>
-                err.reason === "notFound" || err.reason === "projectNotFound"
-                  ? fail("invalidScope")
-                  : err.reason === "botPaused" || err.reason === "botNotActive"
-                    ? fail("denied")
-                    : fail("outOfScope"),
+                err.reason === "crossSpaceForbidden" || err.reason === "notSpaceMember"
+                  ? fail("crossSpaceForbidden")
+                  : err.reason === "notFound" ||
+                      err.reason === "projectNotFound" ||
+                      err.reason === "spaceNotFound"
+                    ? fail("invalidScope")
+                    : err.reason === "botPaused" || err.reason === "botNotActive"
+                      ? fail("denied")
+                      : fail("outOfScope"),
               ),
             );
         }
@@ -554,7 +656,7 @@ const make = Effect.gen(function* () {
           sourceRun.conversationId !== source.conversationId
         )
           return yield* fail("denied");
-        const inputPrefix = proposal.projectId !== undefined ? ".t3-silan-inputs/inputs" : "inputs";
+        const inputPrefix = resolvedProjectId !== undefined ? ".t3-silan-inputs/inputs" : "inputs";
         const materialIds = proposal.materialIds ?? [];
         const materials =
           materialIds.length === 0
@@ -623,7 +725,9 @@ const make = Effect.gen(function* () {
           conversationId: conversation.id,
           ...(proposal.matterId === undefined ? {} : { matterId: proposal.matterId }),
           ...(proposal.botId === undefined ? {} : { botId: proposal.botId }),
-          ...(proposal.projectId === undefined ? {} : { projectId: proposal.projectId }),
+          ...(resolvedSpaceId === undefined ? {} : { spaceId: resolvedSpaceId }),
+          ...(resolvedMountId === undefined ? {} : { mountId: resolvedMountId }),
+          ...(resolvedProjectId === undefined ? {} : { projectId: resolvedProjectId }),
           title: proposal.title,
           goal: proposal.goal,
           categories: proposal.categories,
@@ -634,10 +738,12 @@ const make = Effect.gen(function* () {
           executor: { kind: proposal.mcpOperation ? "silanMcp" : "t3Provider" },
           ...(proposal.mcpOperation ? { mcpOperation: proposal.mcpOperation } : {}),
           resource:
-            proposal.projectId !== undefined
+            resolvedProjectId !== undefined
               ? {
                   kind: "projectWorktree",
-                  projectId: proposal.projectId,
+                  projectId: resolvedProjectId,
+                  ...(resolvedSpaceId === undefined ? {} : { spaceId: resolvedSpaceId }),
+                  ...(resolvedMountId === undefined ? {} : { mountId: resolvedMountId }),
                   directory: targetWorkspaceRoot ?? sandboxLocation,
                   branch: null,
                   baseCommit: "HEAD",
@@ -686,10 +792,10 @@ const make = Effect.gen(function* () {
           yield* sql`
             INSERT INTO silan_work
               (id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
-              expires_at_ms, status, work_json)
+              expires_at_ms, status, work_json, space_id, mount_id)
             VALUES (${pending.id}, ${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId},
               ${pending.conversationId}, ${source.id}, ${expiresAt}, ${pending.status},
-              ${encodeWork(pending)})
+              ${encodeWork(pending)}, ${pending.spaceId ?? null}, ${pending.mountId ?? null})
           `;
           return { work: pending };
         }
@@ -709,11 +815,11 @@ const make = Effect.gen(function* () {
         yield* sql`
           INSERT INTO silan_work
             (id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
-            expires_at_ms, status, work_json, approved_parameter_hash, sandbox_identity)
+            expires_at_ms, status, work_json, approved_parameter_hash, sandbox_identity, space_id, mount_id)
           VALUES (${approved.id}, ${owner.environmentId}, ${owner.ownerScope},
             ${owner.principalId}, ${approved.conversationId}, ${source.id}, ${expiresAt},
             ${approved.status}, ${encodeWork(approved)}, ${provisioned.approvedHash},
-            ${provisioned.rootIdentity})
+            ${provisioned.rootIdentity}, ${approved.spaceId ?? null}, ${approved.mountId ?? null})
         `;
         return { work: approved };
       }),

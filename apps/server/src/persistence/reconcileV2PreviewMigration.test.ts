@@ -105,6 +105,7 @@ describe("V2 preview upgrade", () => {
         [117, "SilanExtensions"],
         [118, "SilanBots"],
         [119, "SilanSpaces"],
+        [120, "SilanSpaceBots"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -264,6 +265,7 @@ describe("V2 preview upgrade", () => {
         [117, "SilanExtensions"],
         [118, "SilanBots"],
         [119, "SilanSpaces"],
+        [120, "SilanSpaceBots"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -372,7 +374,10 @@ it.effect(
       assert.deepEqual(yield* sql`SELECT scope_context_epoch FROM silan_scope_states`, [
         { scope_context_epoch: 4 },
       ]);
-      assert.deepEqual(yield* runMigrations(), [[119, "SilanSpaces"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [119, "SilanSpaces"],
+        [120, "SilanSpaceBots"],
+      ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
         [],

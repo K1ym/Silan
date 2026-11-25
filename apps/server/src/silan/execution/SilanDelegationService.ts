@@ -1267,6 +1267,7 @@ const make = Effect.gen(function* () {
               const preparedBot = yield* bots
                 .prepareDelegatedWorkBot(owner, {
                   botId: work.botId,
+                  spaceId: work.spaceId,
                   projectId: work.projectId,
                   driver: adapter.driver,
                   isGitRepository: work.resource.kind === "projectWorktree",
@@ -1276,7 +1277,9 @@ const make = Effect.gen(function* () {
                   Effect.mapError((err) =>
                     err.reason === "botPaused" || err.reason === "botNotActive"
                       ? fail("denied")
-                      : fail("outOfScope"),
+                      : err.reason === "crossSpaceForbidden" || err.reason === "notSpaceMember"
+                        ? fail("crossSpaceForbidden")
+                        : fail("outOfScope"),
                   ),
                 );
               launchRuntimeMode = preparedBot.plan.runtimeMode;
@@ -1384,6 +1387,8 @@ const make = Effect.gen(function* () {
               yield* bots.registerWorkThreadAssignment(owner, {
                 threadId: delegation.threadId,
                 botId: work.botId,
+                spaceId: work.spaceId ?? null,
+                mountId: work.mountId ?? null,
                 projectId: assignedProjectId,
                 workId: work.id,
                 conversationId: work.conversationId,

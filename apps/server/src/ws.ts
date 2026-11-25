@@ -2028,6 +2028,8 @@ export const layerWsRpc = (
           silan.mutateBotCategory(currentSession, input),
         [WS_METHODS.silanSetProjectGovernance]: (input) =>
           silan.setProjectGovernance(currentSession, input),
+        [WS_METHODS.silanSetSpaceGovernance]: (input) =>
+          silan.setSpaceGovernance(currentSession, input),
         [WS_METHODS.silanMutateBotGroup]: (input) => silan.mutateBotGroup(currentSession, input),
         [WS_METHODS.silanLaunchBotThread]: (input) => silan.launchBotThread(currentSession, input),
         [WS_METHODS.silanStopBot]: (input) => silan.stopBot(currentSession, input),

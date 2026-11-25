@@ -43,6 +43,8 @@ import type {
   SilanMutateBotResult,
   SilanSetProjectGovernanceInput,
   SilanSetProjectGovernanceResult,
+  SilanSetSpaceGovernanceInput,
+  SilanSetSpaceGovernanceResult,
   SilanStopBotInput,
   SilanStopBotResult,
 } from "@t3tools/contracts/silan/bots";
@@ -66,7 +68,7 @@ import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
 import type { CommandId, ProjectId } from "@t3tools/contracts";
-import { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import { SilanWorkObjectId, type SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import {
   SilanNoteError,
   type SilanCreateNoteBlockInput,
@@ -150,7 +152,11 @@ import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.
 import * as ServerConfig from "../../config.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
-import type { AvailableBotContext, SilanNowSurfaceContext } from "../context/SilanContext.ts";
+import type {
+  AvailableBotContext,
+  CurrentSpaceContext,
+  SilanNowSurfaceContext,
+} from "../context/SilanContext.ts";
 import { snapshotWorkspaceFile } from "./SilanTools.ts";
 import * as SilanActionGate from "../execution/SilanActionGate.ts";
 import * as SilanRunControl from "./SilanRunControl.ts";
@@ -228,6 +234,10 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanSetProjectGovernanceInput,
     ) => Effect.Effect<SilanSetProjectGovernanceResult, SilanBotRpcError>;
+    readonly setSpaceGovernance: (
+      caller: SilanStore.SilanCaller,
+      input: SilanSetSpaceGovernanceInput,
+    ) => Effect.Effect<SilanSetSpaceGovernanceResult, SilanBotRpcError>;
     readonly mutateBotGroup: (
       caller: SilanStore.SilanCaller,
       input: SilanMutateBotGroupInput,
@@ -291,6 +301,7 @@ export class SilanService extends Context.Service<
     readonly listRunBots: (
       job: SilanJob,
       run: NoteRun,
+      spaceId?: SilanSpaceId | null,
     ) => Effect.Effect<ReadonlyArray<AvailableBotContext>, SilanAccessDeniedError>;
     readonly readRunNowSurface: (
       job: SilanJob,
@@ -301,6 +312,15 @@ export class SilanService extends Context.Service<
         readonly timeZone?: string;
       },
     ) => Effect.Effect<SilanNowSurfaceContext | undefined, SilanAccessDeniedError>;
+    readonly getRunSpace: (
+      job: SilanJob,
+      run: NoteRun,
+      spaceId: SilanSpaceId,
+    ) => Effect.Effect<CurrentSpaceContext | undefined, SilanAccessDeniedError>;
+    readonly listRunMountableProjects: (
+      job: SilanJob,
+      run: NoteRun,
+    ) => Effect.Effect<SilanListMountableProjectsResult, SilanAccessDeniedError>;
     readonly proposeRunBot: (
       job: SilanJob,
       run: NoteRun,
@@ -314,6 +334,12 @@ export class SilanService extends Context.Service<
         readonly suggestedProjects?:
           | ReadonlyArray<{
               readonly projectId: ProjectId;
+              readonly role: SilanBotProjectRole;
+            }>
+          | undefined;
+        readonly suggestedSpaces?:
+          | ReadonlyArray<{
+              readonly spaceId: SilanSpaceId;
               readonly role: SilanBotProjectRole;
             }>
           | undefined;
@@ -1456,6 +1482,11 @@ const make = Effect.gen(function* () {
         bots.setProjectGovernance(actions.authorizeClient(caller), input, publishLiveEvent),
       (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
+    setSpaceGovernance: Effect.fn("SilanService.setSpaceGovernance")(
+      (caller, input) =>
+        bots.setSpaceGovernance(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
     mutateBotGroup: Effect.fn("SilanService.mutateBotGroup")(
       (caller, input) => bots.mutateGroup(actions.authorizeClient(caller), input, publishLiveEvent),
       (effect) => gate.withPermit(Effect.uninterruptible(effect)),
@@ -1607,8 +1638,40 @@ const make = Effect.gen(function* () {
           .pipe(Effect.flatMap(publishWork)),
       (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
-    listRunBots: Effect.fn("SilanService.listRunBots")((job, run) =>
-      authorizeNoteRun(job, run).pipe(Effect.flatMap(bots.listActiveForContext)),
+    listRunBots: Effect.fn("SilanService.listRunBots")((job, run, spaceId) =>
+      authorizeNoteRun(job, run).pipe(
+        Effect.flatMap((owner) => bots.listActiveForContext(owner, spaceId)),
+      ),
+    ),
+    getRunSpace: Effect.fn("SilanService.getRunSpace")(function* (job, run, spaceId) {
+      const owner = yield* authorizeNoteRun(job, run);
+      const found = yield* spaces.get(owner, { spaceId }).pipe(Effect.option);
+      if (Option.isNone(found)) return undefined;
+      const { space, mounts } = found.value;
+      return {
+        spaceId: space.id,
+        revision: space.revision,
+        title: space.title,
+        goal: space.goal,
+        status: space.status,
+        progressSummary: space.progressSummary,
+        blocker: space.blocker,
+        nextStep: space.nextStep,
+        mounts: mounts.map((mount) => ({
+          mountId: mount.id,
+          projectId: mount.projectId,
+          label: mount.label,
+          repoTitle: mount.repoTitle,
+          isDefault: mount.isDefault,
+          status: mount.status,
+        })),
+      } satisfies CurrentSpaceContext;
+    }),
+    listRunMountableProjects: Effect.fn("SilanService.listRunMountableProjects")(
+      function* (job, run) {
+        const owner = yield* authorizeNoteRun(job, run);
+        return yield* spaces.listMountableProjects(owner, {});
+      },
     ),
     readRunNowSurface: Effect.fn("SilanService.readRunNowSurface")((job, run, options) =>
       authorizeNoteRun(job, run).pipe(
@@ -1616,17 +1679,24 @@ const make = Effect.gen(function* () {
       ),
     ),
     proposeRunBot: Effect.fn("SilanService.proposeRunBot")(
-      (job, run, commandId, input) =>
-        bots.proposeFromRun(
-          authorizeNoteRun(job, run),
+      function* (job, run, commandId, input) {
+        const authorize = authorizeNoteRun(job, run);
+        const owner = yield* authorize;
+        const conversation = yield* store
+          .readConversation(owner, run.conversationId)
+          .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+        return yield* bots.proposeFromRun(
+          authorize,
           {
             ...input,
             commandId,
             conversationId: run.conversationId,
             runId: run.id,
+            spaceId: conversation.spaceId ?? null,
           },
           publishLiveEvent,
-        ),
+        );
+      },
       (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
     listNotes: notes.list,

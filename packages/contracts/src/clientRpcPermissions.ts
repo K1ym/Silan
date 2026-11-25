@@ -41,6 +41,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanMutateBot]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanMutateBotCategory]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanSetProjectGovernance]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanSetSpaceGovernance]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanMutateBotGroup]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanLaunchBotThread]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanStopBot]: AuthOrchestrationOperateScope,
@@ -167,6 +168,7 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanMutateBot ||
     method === WS_METHODS.silanMutateBotCategory ||
     method === WS_METHODS.silanSetProjectGovernance ||
+    method === WS_METHODS.silanSetSpaceGovernance ||
     method === WS_METHODS.silanMutateBotGroup ||
     method === WS_METHODS.silanLaunchBotThread ||
     method === WS_METHODS.silanStopBot ||

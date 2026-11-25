@@ -10,8 +10,13 @@ import type {
   SilanConversation,
   SilanMatter,
   SilanMemory,
+  SilanRevision,
+  SilanSpaceId,
+  SilanSpaceMountId,
+  SilanSpaceStatus,
   SilanUnderstanding,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanSpaceMountStatus } from "@t3tools/contracts/silan/spaces";
 import { SilanMessageId } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkingDefault } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkId } from "@t3tools/contracts/silan/work";
@@ -98,6 +103,28 @@ export type MaterialMetadata = Pick<
 
 type ConversationContext = Pick<SilanConversation, "title" | "revision"> & {
   readonly conversationId: SilanConversation["id"];
+  readonly spaceId?: SilanSpaceId | null | undefined;
+};
+
+type CurrentSpaceMountContext = {
+  readonly mountId: SilanSpaceMountId;
+  readonly projectId: ProjectId;
+  readonly label: string | null;
+  readonly repoTitle: string | null;
+  readonly isDefault: boolean;
+  readonly status: SilanSpaceMountStatus;
+};
+
+export type CurrentSpaceContext = {
+  readonly spaceId: SilanSpaceId;
+  readonly revision: SilanRevision;
+  readonly title: string;
+  readonly goal: string;
+  readonly status: SilanSpaceStatus;
+  readonly progressSummary: string | null;
+  readonly blocker: string | null;
+  readonly nextStep: string | null;
+  readonly mounts: ReadonlyArray<CurrentSpaceMountContext>;
 };
 
 export type SilanRecall = Pick<
@@ -132,6 +159,12 @@ export type AvailableBotContext = {
   readonly name: string;
   readonly summary: string;
   readonly tenancy: SilanBotTenancy;
+  readonly spaceId?: SilanSpaceId | null | undefined;
+  readonly spaces?: ReadonlyArray<{
+    readonly spaceId: SilanSpaceId;
+    readonly role: SilanBotProjectRole;
+    readonly access: SilanBotAccessLevel;
+  }>;
   readonly projects: ReadonlyArray<{
     readonly projectId: ProjectId;
     readonly role: SilanBotProjectRole;
@@ -230,6 +263,7 @@ export function formatSilanLocalTimeOfDay(
 
 function dynamicMessage(context: {
   readonly conversation: ConversationContext | undefined;
+  readonly currentSpace?: CurrentSpaceContext | undefined;
   readonly availableBots?: ReadonlyArray<AvailableBotContext> | undefined;
   readonly nowSurface?: SilanNowSurfaceContext | undefined;
   readonly externalMcp?:
@@ -286,6 +320,7 @@ export function compileSilanContext(options: {
   readonly inputMessageId?: string;
   readonly workingDefaults?: ReadonlyArray<SilanWorkingDefault>;
   readonly conversation?: ConversationContext;
+  readonly currentSpace?: CurrentSpaceContext;
   readonly materials: ReadonlyArray<MaterialMetadata>;
   readonly noteReference?: NoteReferenceContext;
   readonly steeringNotes?: ReadonlyArray<
@@ -321,6 +356,7 @@ export function compileSilanContext(options: {
   const dynamic = (recalled?: ReadonlyArray<SilanRecall>, memories?: ReadonlyArray<MemoryRecall>) =>
     dynamicMessage({
       conversation: options.conversation,
+      currentSpace: options.currentSpace,
       availableBots: options.availableBots?.length ? options.availableBots : undefined,
       nowSurface: options.nowSurface,
       externalMcp: options.externalMcpTools?.length
