@@ -425,6 +425,15 @@ export const SilanWorkApproval = Schema.Struct({
 });
 export type SilanWorkApproval = typeof SilanWorkApproval.Type;
 
+export const SilanWorkStatus = Schema.Literals([
+  "proposed",
+  "approved",
+  "revoked",
+  "expired",
+  "completed",
+]);
+export type SilanWorkStatus = typeof SilanWorkStatus.Type;
+
 export const SilanWork = Schema.Struct({
   id: SilanWorkId,
   conversationId: SilanConversationId,
@@ -437,7 +446,7 @@ export const SilanWork = Schema.Struct({
   executor,
   resource,
   expiresAt: IsoDateTime,
-  status: Schema.Literals(["proposed", "approved", "revoked", "expired", "completed"]),
+  status: SilanWorkStatus,
   revision: SilanRevision,
   revokedAt: Schema.optionalKey(IsoDateTime),
   approval: Schema.optionalKey(SilanWorkApproval),
@@ -458,12 +467,19 @@ export const SilanWorkGrant = Schema.Struct({
 });
 export type SilanWorkGrant = typeof SilanWorkGrant.Type;
 
-export const SilanListWorkInput = Schema.Struct({ conversationId: SilanConversationId });
+export const SilanListWorkInput = Schema.Struct({
+  conversationId: Schema.optionalKey(SilanConversationId),
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  statuses: Schema.optionalKey(
+    Schema.Array(SilanWorkStatus).check(Schema.isMaxLength(SilanWorkStatus.literals.length)),
+  ),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+});
 export type SilanListWorkInput = typeof SilanListWorkInput.Type;
 export const SilanListWorkResult = Schema.Struct({ works: Schema.Array(SilanWork) });
 
 export const SilanDecideWorkInput = Schema.Struct({
-  ...SilanListWorkInput.fields,
+  conversationId: SilanConversationId,
   workId: SilanWorkId,
   expectedRevision: SilanRevision,
   commandId: SilanCommandId,

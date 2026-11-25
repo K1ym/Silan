@@ -39,7 +39,11 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 import type { SilanBotAccessLevel, SilanBotThreadRole } from "@t3tools/contracts/silan/bots";
-import { SilanRevision, type SilanRunId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanRevision,
+  type SilanConversationId,
+  type SilanRunId,
+} from "@t3tools/contracts/silan/domain";
 import { silanWorkThreadId } from "@t3tools/provider-core/server/IdAllocator";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
@@ -253,7 +257,10 @@ const make = Effect.gen(function* () {
   );
 
   const check = Effect.fn("SilanDelegationService.check")(
-    function* (authorize: Authorize, input: SilanListWorkInput & { readonly workId: SilanWorkId }) {
+    function* (
+      authorize: Authorize,
+      input: { readonly conversationId: SilanConversationId; readonly workId: SilanWorkId },
+    ) {
       const { work } = yield* policy.get(authorize, input);
       const row = yield* latest(work.id);
       return row ? { ...work, delegation: row.delegation } : work;
@@ -1047,7 +1054,10 @@ const make = Effect.gen(function* () {
   });
 
   const readFile = Effect.fn("SilanDelegationService.readFile")(
-    function* (authorize: Authorize, input: SilanReadWorkFile & SilanListWorkInput) {
+    function* (
+      authorize: Authorize,
+      input: SilanReadWorkFile & { readonly conversationId: SilanConversationId },
+    ) {
       const { work, row, result } = yield* loadResult(authorize, input);
       const owner = yield* authorize;
       const directory = yield* policy.resultDirectory(owner, work.id, row.directory);

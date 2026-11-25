@@ -1041,7 +1041,7 @@ it.effect(
       const db = path.join(directory, "silan.sqlite");
       const fromDisk = () => silanLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 121);
+      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 122);
       const at99 = silanLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ silanToMigrationInclusive: 99 })).pipe(
@@ -1160,7 +1160,7 @@ it.effect(
         const service = yield* SilanService.SilanService;
         const memory = yield* SilanMemoryStore;
         const [entry] = (yield* service.listMemories(owner, {})).entries;
-        assert.ok(entry);
+        assert.ok(entry?.conversationId);
         assert.equal(entry.id, remembered.memoryId);
         const recalled = yield* memory.retrieve(
           {
@@ -1173,8 +1173,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedSilanMigrations(db)?.at(-1), {
-        id: 121,
-        name: "SilanMessageAttachments",
+        id: 122,
+        name: "SilanHerMemoryAndUnderstanding",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );

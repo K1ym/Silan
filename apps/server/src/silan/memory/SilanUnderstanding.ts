@@ -149,9 +149,28 @@ const make = Effect.gen(function* () {
     input: SilanListUnderstandingInput,
     modelOnly: boolean,
   ) {
-    yield* store.readConversation(owner, input.conversationId);
+    if (input.conversationId !== undefined) {
+      yield* store.readConversation(owner, input.conversationId);
+    }
     const now = DateTime.formatIso(yield* DateTime.now);
     const limit = modelOnly ? 3 : PAGE_SIZE;
+    const visibility =
+      modelOnly && input.conversationId !== undefined
+        ? understandingEligibility(
+            sql,
+            { ...owner, conversationId: input.conversationId },
+            now,
+            "list",
+          )
+        : input.conversationId !== undefined
+          ? visible(owner, input.conversationId)
+          : owned(owner);
+    const spaceFilter =
+      input.spaceId === undefined
+        ? sql``
+        : input.spaceId === null
+          ? sql`AND coalesce(u.space_id, u.matter_id) IS NULL`
+          : sql`AND coalesce(u.space_id, u.matter_id) = ${input.spaceId}`;
     const rows = yield* sql<Row>`
       SELECT ${columns}, ${
         modelOnly
@@ -172,16 +191,8 @@ const make = Effect.gen(function* () {
       )`
       } AS blocked
       FROM silan_understandings u
-      WHERE ${
-        modelOnly
-          ? understandingEligibility(
-              sql,
-              { ...owner, conversationId: input.conversationId },
-              now,
-              "list",
-            )
-          : visible(owner, input.conversationId)
-      }
+      WHERE ${visibility}
+        ${spaceFilter}
         ${input.before === undefined ? sql`` : sql`AND u.position < ${input.before}`}
       ORDER BY u.position DESC LIMIT ${limit + 1}
     `.pipe(Effect.orDie);
@@ -230,7 +241,7 @@ const make = Effect.gen(function* () {
 
   const listForRun = Effect.fn("SilanUnderstanding.listForRun")(function* (
     owner: SilanOwner,
-    input: SilanListUnderstandingInput,
+    input: { readonly conversationId: SilanConversationId; readonly before?: number },
   ) {
     const { page, nextCursor } = yield* listRows(owner, input, true);
     return { understandings: page.map(fromUnderstandingRow), nextCursor };
@@ -613,34 +624,41 @@ const make = Effect.gen(function* () {
   const mutate = Effect.fn("SilanUnderstanding.mutate")(
     (
       authorize: Effect.Effect<SilanOwner, SilanAccessDeniedError>,
-      { conversationId, change, commandId }: SilanMutateUnderstandingInput,
+      input: SilanMutateUnderstandingInput,
       actor: "client" | "silan",
       runInputId?: SilanMessageId,
     ) =>
       store.commitUnderstanding(
         authorize,
-        { conversationId, change, commandId },
+        input,
         actor,
         Effect.fn("SilanUnderstanding.applyChange")(function* (owner, now, eventSequence) {
-          const conversation = yield* store.readConversation(owner, conversationId);
-          if (conversation.lifecycle !== "active") {
-            return yield* new SilanValidationError({ reason: "conversationArchived" });
+          const { conversationId, change } = input;
+          if (conversationId !== undefined) {
+            const conversation = yield* store.readConversation(owner, conversationId);
+            if (conversation.lifecycle !== "active") {
+              return yield* new SilanValidationError({ reason: "conversationArchived" });
+            }
           }
-          const scope = { ...owner, conversationId };
           if (change.action === "proposeRule") {
-            if (actor !== "silan" || !runInputId)
+            if (actor !== "silan" || !runInputId || conversationId === undefined)
               return yield* new SilanUnderstandingError({ reason: "invalidChange" });
-            return yield* propose(owner, scope, change, now, runInputId);
+            return yield* propose(owner, { ...owner, conversationId }, change, now, runInputId);
+          }
+          if (actor === "silan" && conversationId === undefined) {
+            return yield* new SilanUnderstandingError({ reason: "invalidChange" });
           }
 
           let previous: Row | undefined;
           if ("understandingId" in change) {
+            const targetFilter =
+              actor === "silan" && conversationId !== undefined
+                ? understandingEligibility(sql, { ...owner, conversationId }, now, "list")
+                : conversationId !== undefined
+                  ? visible(owner, conversationId)
+                  : owned(owner);
             [previous] = yield* sql<Row>`
-              SELECT ${columns} FROM silan_understandings u WHERE ${
-                actor === "silan"
-                  ? understandingEligibility(sql, scope, now, "list")
-                  : visible(owner, conversationId)
-              }
+              SELECT ${columns} FROM silan_understandings u WHERE ${targetFilter}
                 AND u.understanding_id = ${change.understandingId}
             `.pipe(Effect.orDie);
             if (!previous) return yield* new SilanUnderstandingError({ reason: "notFound" });
@@ -709,6 +727,105 @@ const make = Effect.gen(function* () {
             };
           }
 
+          if (previous && (change.action === "pause" || change.action === "resume")) {
+            if (actor !== "client") {
+              return yield* new SilanUnderstandingError({ reason: "invalidChange" });
+            }
+            const expectedStatus = change.action === "pause" ? "active" : "paused";
+            if (previous.status !== expectedStatus) {
+              return yield* new SilanUnderstandingError({ reason: "invalidChange" });
+            }
+            if (change.action === "resume") {
+              if (previous.expiresAt !== null && previous.expiresAt <= now) {
+                return yield* new SilanUnderstandingError({ reason: "invalidChange" });
+              }
+              if (previous.policyKey) {
+                const policy = yield* suppression(
+                  owner,
+                  previous.conversationId,
+                  previous.policyKey,
+                  previous.scope === "owner",
+                );
+                if (policy.blocked) {
+                  return yield* new SilanUnderstandingError({ reason: "invalidChange" });
+                }
+              }
+            }
+            const revision = SilanRevision.make(previous.revision + 1);
+            const status = change.action === "pause" ? "paused" : "active";
+            yield* sql`
+              UPDATE silan_understandings
+              SET status = ${status}, revision = ${revision}, updated_at = ${now}
+              WHERE position = ${previous.position}
+            `.pipe(Effect.orDie);
+            const understanding = fromUnderstandingRow({
+              ...previous,
+              status,
+              revision,
+              updatedAt: now,
+            });
+            yield* index.remove(previous.position);
+            if (status === "active") {
+              yield* index.add(previous.position, understanding);
+            }
+            const scopeContextEpoch = yield* store.advanceEpoch(owner, now);
+            if (previous.policyKey) {
+              yield* invalidateInference(
+                owner,
+                previous.scope === "owner" ? "" : previous.conversationId,
+                scopeContextEpoch,
+              );
+            }
+            return { understanding, scopeContextEpoch };
+          }
+
+          if (previous && change.action === "setSpace") {
+            if (
+              actor !== "client" ||
+              (previous.status !== "active" && previous.status !== "paused")
+            ) {
+              return yield* new SilanUnderstandingError({ reason: "invalidChange" });
+            }
+            if (change.spaceId !== null) {
+              const [space] = yield* sql<{ readonly present: number }>`
+                SELECT 1 AS present FROM silan_spaces
+                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                  AND space_id = ${change.spaceId} AND status <> 'candidate'
+                LIMIT 1
+              `.pipe(Effect.orDie);
+              if (!space) return yield* new SilanValidationError({ reason: "spaceNotFound" });
+            }
+            const revision = SilanRevision.make(previous.revision + 1);
+            yield* sql`
+              UPDATE silan_understandings
+              SET space_id = ${change.spaceId}, matter_id = NULL, revision = ${revision}, updated_at = ${now}
+              WHERE position = ${previous.position}
+            `.pipe(Effect.orDie);
+            const understanding = fromUnderstandingRow({
+              ...previous,
+              spaceId: change.spaceId,
+              matterId: null,
+              revision,
+              updatedAt: now,
+            });
+            if (previous.status === "active") {
+              yield* index.remove(previous.position);
+              yield* index.add(previous.position, understanding);
+            }
+            const scopeContextEpoch =
+              previous.status === "active"
+                ? yield* store.advanceEpoch(owner, now)
+                : yield* store.readEpoch(owner);
+            if (previous.policyKey && previous.status === "active") {
+              yield* invalidateInference(
+                owner,
+                previous.scope === "owner" ? "" : previous.conversationId,
+                scopeContextEpoch,
+              );
+            }
+            return { understanding, scopeContextEpoch };
+          }
+
           const confirming = "confirm" in change;
           if (
             confirming &&
@@ -728,6 +845,12 @@ const make = Effect.gen(function* () {
           if (!confirming && (!("sourceMessageId" in change) || previous?.ruleValue)) {
             return yield* new SilanUnderstandingError({ reason: "invalidChange" });
           }
+          const targetConversationId =
+            confirming && previous ? previous.conversationId : conversationId;
+          if (targetConversationId === undefined) {
+            return yield* new SilanUnderstandingError({ reason: "sourceNotFound" });
+          }
+          const scope = { ...owner, conversationId: targetConversationId };
           const details = "sourceMessageId" in change ? change : previous;
           if (!details) return yield* new SilanUnderstandingError({ reason: "invalidChange" });
           const { origin, text } = details;
@@ -779,7 +902,7 @@ const make = Effect.gen(function* () {
           if (category && !confirming && draftSource) {
             const policy = yield* suppression(
               owner,
-              conversationId,
+              targetConversationId,
               `inference:${category}`,
               entryScope === "owner",
             );
@@ -788,7 +911,7 @@ const make = Effect.gen(function* () {
                 ? policy
                 : yield* suppression(
                     owner,
-                    conversationId,
+                    targetConversationId,
                     "inference:personal",
                     entryScope === "owner",
                   );
@@ -811,11 +934,11 @@ const make = Effect.gen(function* () {
               SELECT ${columns} FROM silan_understandings u
               JOIN silan_experiences e ON e.environment_id = u.environment_id AND e.owner_scope = u.owner_scope
                 AND e.experience_id = u.experience_id AND e.revision = u.experience_revision
-              WHERE ${owned(owner)} AND u.conversation_id = ${conversationId}
+              WHERE ${owned(owner)} AND u.conversation_id = ${targetConversationId}
                 AND u.inference_category = ${category}
                 AND u.status IN ('candidate', 'superseded', 'retracted')
                 AND u.confirmed = 0 AND u.origin <> 'userStated'
-                AND e.conversation_id = ${conversationId} AND e.message_id = ${change.sourceMessageId}
+                AND e.conversation_id = ${targetConversationId} AND e.message_id = ${change.sourceMessageId}
               ORDER BY (u.status = 'candidate') DESC, u.position LIMIT 1
             `.pipe(Effect.orDie);
             if (existing)
@@ -843,7 +966,7 @@ const make = Effect.gen(function* () {
           }
           if (status === "candidate" && change.action === "record" && !sensitiveRecord) {
             const [duplicate] = yield* sql<Row>`
-              SELECT ${columns} FROM silan_understandings u WHERE ${visible(owner, conversationId)}
+              SELECT ${columns} FROM silan_understandings u WHERE ${visible(owner, targetConversationId)}
                 AND u.scope = ${entryScope} AND u.text = ${text} AND u.status = 'candidate'
               ORDER BY u.position DESC LIMIT 1
             `.pipe(Effect.orDie);
@@ -858,7 +981,7 @@ const make = Effect.gen(function* () {
             id: SilanUnderstandingId.make(yield* random.uuidV4()),
             environmentId: owner.environmentId,
             ownerScope: owner.ownerScope,
-            conversationId: confirming && previous ? previous.conversationId : conversationId,
+            conversationId: targetConversationId,
             authorPrincipalId: actor === "silan" ? silanPrincipal : owner.principalId,
             revision: SilanRevision.make((previous?.revision ?? 0) + 1),
             text,

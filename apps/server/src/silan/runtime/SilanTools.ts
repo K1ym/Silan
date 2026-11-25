@@ -1327,7 +1327,10 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       SilanReadError
     >;
     readonly changeUnderstanding: (
-      change: SilanUnderstandingChange,
+      change: Exclude<
+        SilanUnderstandingChange,
+        { readonly action: "pause" | "resume" | "setSpace" }
+      >,
     ) => Effect.Effect<SilanMutateUnderstandingResult, SilanUnderstandingMutationError>;
     readonly findConversations: (
       input: typeof FindConversationsArguments.Type & {
@@ -1845,7 +1848,13 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     if ("confirm" in args) return invalid("confirm is only available in the Understanding panel.");
     if ("sourceMessageId" in args)
       return invalid("sourceMessageId is set automatically for this tool.");
-    if (args.action === "unblock" || args.action === "proposeRule")
+    if (
+      args.action === "unblock" ||
+      args.action === "proposeRule" ||
+      args.action === "pause" ||
+      args.action === "resume" ||
+      args.action === "setSpace"
+    )
       return invalid("action must be record, revise, retract or block.");
     const correction =
       args.action === "retract" || args.action === "block" ? args.action : undefined;
@@ -1875,6 +1884,10 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       }
       return respond({ error: "invalidArguments" }, undefined, privateUnderstanding);
     }
+    const change = decoded.success;
+    if (change.action === "pause" || change.action === "resume" || change.action === "setSpace") {
+      return invalid("action must be record, revise, retract or block.");
+    }
     if (args.origin === "userStated") {
       const directive =
         args.action === "revise" ? understandingDirective.revise : understandingDirective.record;
@@ -1890,7 +1903,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       )
         return invalid("text must use the user's exact wording from the current message.");
     }
-    const result = yield* Effect.result(actions.changeUnderstanding(decoded.success));
+    const result = yield* Effect.result(actions.changeUnderstanding(change));
     if (Result.isFailure(result)) {
       const { failure } = result;
       return respond(
@@ -2080,6 +2093,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       !actions.userEvidence.text.includes(quote) ||
       "sourceMessageId" in args ||
       "reference" in args ||
+      "spaceId" in args ||
       (args.action !== "record" && args.action !== "revise")
     ) {
       return respond({ error: "invalidArguments" });

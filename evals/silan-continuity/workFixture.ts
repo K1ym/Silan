@@ -153,7 +153,8 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
         list: Effect.fn("SilanContinuity.fixtureList")(function* (authorize, input) {
           if (startable) {
             const rows = yield* sql<{ readonly json: string }>`
-              SELECT work_json AS json FROM silan_work WHERE conversation_id = ${input.conversationId}
+              SELECT work_json AS json FROM silan_work
+              ${input.conversationId === undefined ? sql`` : sql`WHERE conversation_id = ${input.conversationId}`}
             `.pipe(Effect.mapError(sqlError));
             const works: SilanWork[] = [];
             for (const { json } of rows) {
@@ -162,6 +163,7 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
             }
             return { works };
           }
+          if (input.conversationId === undefined) return { works: [] };
           return { works: [initial(yield* authorize, input.conversationId)] };
         }),
         readFile: Effect.fn("SilanContinuity.fixtureReadFile")(function* (authorize, input) {

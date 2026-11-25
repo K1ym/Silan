@@ -116,6 +116,7 @@ import {
   type SilanRunEvent,
   type SilanRunActivity,
   type SilanMemoryChange,
+  type SilanUnderstandingChange,
   type SilanSubscribeRunsInput,
   type SilanAppendUserMessageInput,
   type SilanAppendUserMessageResult,
@@ -174,6 +175,13 @@ const REPLAY_BUFFER_CAPACITY = 256;
 type RunMemoryChange = Extract<SilanMemoryChange, { kind: string }>;
 type RunMemoryInput = Omit<SilanMutateMemoryInput, "conversationId" | "change"> & {
   readonly change: RunMemoryChange;
+};
+type RunUnderstandingChange = Exclude<
+  SilanUnderstandingChange,
+  { readonly action: "pause" | "resume" | "setSpace" }
+>;
+type RunUnderstandingInput = Omit<SilanMutateUnderstandingInput, "conversationId" | "change"> & {
+  readonly change: RunUnderstandingChange;
 };
 
 type NoteRun = SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] };
@@ -511,7 +519,7 @@ export class SilanService extends Context.Service<
     readonly mutateRunUnderstanding: (
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id" | "inputMessageId">,
-      input: Omit<SilanMutateUnderstandingInput, "conversationId">,
+      input: RunUnderstandingInput,
     ) => Effect.Effect<SilanMutateUnderstandingResult, SilanUnderstandingMutationError>;
     readonly mergeRunWorkingRule: (
       job: SilanJob,
@@ -1044,7 +1052,7 @@ const make = Effect.gen(function* () {
     (
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id" | "inputMessageId">,
-      input: Omit<SilanMutateUnderstandingInput, "conversationId">,
+      input: RunUnderstandingInput,
     ) =>
       commitRunContextChange(
         job,

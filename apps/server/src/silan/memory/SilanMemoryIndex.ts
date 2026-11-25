@@ -248,7 +248,7 @@ const make = Effect.gen(function* () {
           ),
           0
         ) DESC,
-        (fts.conversation_id = ${scope.conversationId}) DESC,
+        coalesce(fts.conversation_id = ${scope.conversationId}, 0) DESC,
         (fts.origin = 'userStated') DESC, fts.updated_at DESC, ranked.position DESC
       LIMIT 4
     `.pipe(Effect.orDie);

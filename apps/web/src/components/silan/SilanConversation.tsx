@@ -1984,7 +1984,9 @@ function resolveTurnCitations(input: {
     const key = `memory:${memory.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const fromTopicTitle = input.conversationTitles.get(memory.conversationId);
+    const fromTopicTitle = memory.conversationId
+      ? input.conversationTitles.get(memory.conversationId)
+      : undefined;
     entities.push({
       kind: "memory",
       key,

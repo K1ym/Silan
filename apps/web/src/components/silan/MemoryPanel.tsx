@@ -99,9 +99,12 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
       label: content.length > 90 ? content.slice(0, 90) + "…" : content,
     }));
 
-  async function submit(change: SilanMemoryChange, fallbackConversationId?: SilanConversationId) {
-    const targetConversationId = conversationId ?? fallbackConversationId;
-    if (!canEdit || submitting || !targetConversationId) return;
+  async function submit(
+    change: SilanMemoryChange,
+    fallbackConversationId?: SilanConversationId | null,
+  ) {
+    const targetConversationId = conversationId ?? fallbackConversationId ?? undefined;
+    if (!canEdit || submitting) return;
     const key = JSON.stringify(change);
     if (lastCommand.current?.change !== key) {
       lastCommand.current = { change: key, id: CommandId.make(randomUUID()) };
@@ -110,7 +113,11 @@ function MemoryEntries({ environmentId, conversationId, messages, canRecord }: M
     setFailed(false);
     const result = await mutate({
       environmentId,
-      input: { conversationId: targetConversationId, commandId: lastCommand.current.id, change },
+      input: {
+        ...(targetConversationId === undefined ? {} : { conversationId: targetConversationId }),
+        commandId: lastCommand.current.id,
+        change,
+      },
     });
     setSubmitting(false);
     if (result._tag === "Failure") {
@@ -452,12 +459,16 @@ function ForgetMemory({
               <ul className="max-h-40 space-y-1 overflow-y-auto wrap-anywhere text-xs text-muted-foreground">
                 {query.data.revisions.map(({ memoryId, conversationId, source, reference }) => (
                   <li key={memoryId} className="space-y-0.5">
-                    <div>
-                      <T>Conversation</T> · {conversationId}
-                    </div>
-                    <div>
-                      <T>Experience</T> · {source.experienceId} · v{source.experienceRevision}
-                    </div>
+                    {conversationId ? (
+                      <div>
+                        <T>Conversation</T> · {conversationId}
+                      </div>
+                    ) : null}
+                    {source ? (
+                      <div>
+                        <T>Experience</T> · {source.experienceId} · v{source.experienceRevision}
+                      </div>
+                    ) : null}
                     {reference ? (
                       <div>
                         {reference.kind === "matter" ? <T>Matter</T> : <T>Object</T>} ·{" "}

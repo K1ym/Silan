@@ -3,7 +3,10 @@ import {
   SilanMemoryId,
   SilanPrincipalId,
   SilanRevision,
+  type SilanConversationId,
   type SilanExperienceRef,
+  type SilanMemoryReference,
+  type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import {
   SilanMemoryError,
@@ -28,14 +31,15 @@ const decodeMemory = Schema.decodeUnknownSync(SilanMemory);
 const silanPrincipal = SilanPrincipalId.make("silan");
 const PAGE_SIZE = 20;
 
-type Row = Omit<SilanMemory, "source" | "reference"> &
-  SilanExperienceRef & {
-    readonly position: number;
-    readonly lineageId: SilanMemoryId;
-    readonly referenceKind: string | null;
-    readonly referenceId: string | null;
-    readonly referenceRevision: number | null;
-  };
+type Row = Omit<SilanMemory, "source" | "reference"> & {
+  readonly experienceId: SilanExperienceRef["experienceId"] | null;
+  readonly experienceRevision: SilanExperienceRef["experienceRevision"] | null;
+  readonly position: number;
+  readonly lineageId: SilanMemoryId;
+  readonly referenceKind: string | null;
+  readonly referenceId: string | null;
+  readonly referenceRevision: number | null;
+};
 
 function fromRow({
   experienceId,
@@ -47,7 +51,10 @@ function fromRow({
 }: Row): SilanMemory {
   return decodeMemory({
     ...row,
-    source: { experienceId, experienceRevision },
+    source:
+      experienceId === null || experienceRevision === null
+        ? null
+        : { experienceId, experienceRevision },
     reference:
       referenceKind === null
         ? null
@@ -162,8 +169,8 @@ const make = Effect.gen(function* () {
       ) VALUES (
         ${entry.environmentId}, ${entry.ownerScope}, ${entry.id}, ${lineageId},
         ${entry.conversationId}, ${entry.authorPrincipalId}, ${entry.revision}, ${entry.text},
-        ${entry.kind}, ${entry.origin}, ${entry.status}, ${entry.source.experienceId},
-        ${entry.source.experienceRevision}, ${entry.reference?.kind ?? null},
+        ${entry.kind}, ${entry.origin}, ${entry.status}, ${entry.source?.experienceId ?? null},
+        ${entry.source?.experienceRevision ?? null}, ${entry.reference?.kind ?? null},
         ${entry.reference?.id ?? null}, ${entry.reference?.revision ?? null}, ${entry.createdAt}, ${entry.updatedAt}
       ) RETURNING position
     `.pipe(Effect.orDie);
@@ -197,6 +204,44 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const resolveSpaceReference = Effect.fn("SilanMemory.resolveSpaceReference")(function* (
+    owner: SilanOwner,
+    spaceId: SilanSpaceId,
+  ) {
+    const [space] = yield* sql<{ readonly revision: number }>`
+      SELECT revision FROM silan_spaces
+      WHERE ${scoped(owner)} AND space_id = ${spaceId} AND status <> 'candidate'
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    if (!space) return yield* new SilanValidationError({ reason: "spaceNotFound" });
+    return {
+      kind: "space" as const,
+      id: spaceId,
+      revision: SilanRevision.make(space.revision),
+    };
+  });
+
+  const resolveNextReference = Effect.fn("SilanMemory.resolveNextReference")(function* (
+    owner: SilanOwner,
+    change: Extract<SilanMutateMemoryInput["change"], { action: "record" | "revise" }>,
+    previous: Row | undefined,
+  ): Effect.fn.Return<SilanMemoryReference | null, SilanMemoryError | SilanValidationError> {
+    if (change.reference !== undefined && change.spaceId !== undefined) {
+      return yield* new SilanMemoryError({ reason: "invalidChange" });
+    }
+    if (change.spaceId !== undefined) {
+      return change.spaceId === null ? null : yield* resolveSpaceReference(owner, change.spaceId);
+    }
+    if (change.reference !== undefined) {
+      if (change.reference === null) return null;
+      if (change.reference.kind === "space") {
+        yield* resolveSpaceReference(owner, change.reference.id);
+      }
+      return change.reference;
+    }
+    return previous ? fromRow(previous).reference : null;
+  });
+
   const mutate = Effect.fn("SilanMemory.mutate")(
     (
       authorize: Effect.Effect<SilanOwner, SilanAccessDeniedError>,
@@ -213,7 +258,10 @@ const make = Effect.gen(function* () {
           if (
             change.action === "revise" &&
             (previous?.status === "candidate" ||
-              (actor === "silan" && previous?.status !== "active"))
+              (actor === "silan" &&
+                (previous?.status !== "active" ||
+                  change.reference !== undefined ||
+                  change.spaceId !== undefined)))
           ) {
             return yield* new SilanMemoryError({ reason: "invalidChange" });
           }
@@ -221,9 +269,12 @@ const make = Effect.gen(function* () {
           const authorPrincipalId = actor === "silan" ? silanPrincipal : owner.principalId;
 
           if (change.action === "record" || change.action === "revise") {
-            let source: SilanExperienceRef;
-            let sourceConversationId: typeof conversationId;
+            let source: SilanExperienceRef | null;
+            let sourceConversationId: SilanConversationId | null;
             if (change.sourceMessageId !== undefined) {
+              if (conversationId === undefined) {
+                return yield* new SilanMemoryError({ reason: "sourceNotFound" });
+              }
               const conversation = yield* store.readConversation(owner, conversationId);
               if (conversation.lifecycle !== "active") {
                 return yield* new SilanValidationError({ reason: "conversationArchived" });
@@ -235,9 +286,23 @@ const make = Effect.gen(function* () {
             } else if (previous && actor === "client") {
               source = fromRow(previous).source;
               sourceConversationId = previous.conversationId;
+            } else if (
+              change.action === "record" &&
+              actor === "client" &&
+              change.origin === "userStated"
+            ) {
+              if (conversationId !== undefined) {
+                const conversation = yield* store.readConversation(owner, conversationId);
+                if (conversation.lifecycle !== "active") {
+                  return yield* new SilanValidationError({ reason: "conversationArchived" });
+                }
+              }
+              source = null;
+              sourceConversationId = conversationId ?? null;
             } else {
               return yield* new SilanMemoryError({ reason: "sourceNotFound" });
             }
+            const reference = yield* resolveNextReference(owner, change, previous);
             const origin = change.action === "record" ? change.origin : "userStated";
             const id = SilanMemoryId.make(yield* random.uuidV4());
             yield* insert(
@@ -258,11 +323,7 @@ const make = Effect.gen(function* () {
                       ? "active"
                       : "candidate",
                 source,
-                reference: previous
-                  ? fromRow(previous).reference
-                  : "reference" in change
-                    ? (change.reference ?? null)
-                    : null,
+                reference,
                 supersededBy: null,
                 createdAt: now,
                 updatedAt: now,

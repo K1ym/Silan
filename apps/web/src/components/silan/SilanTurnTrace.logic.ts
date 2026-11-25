@@ -546,7 +546,9 @@ export function projectSilanTurnTrace(input: {
       ) ?? memories.find((m) => m.status === "active");
     if (!candidate) return undefined;
     const dateLabel = formatShortSilanMonthDay(candidate.createdAt);
-    const fromTopicTitle = input.conversationTitles?.get(candidate.conversationId);
+    const fromTopicTitle = candidate.conversationId
+      ? input.conversationTitles?.get(candidate.conversationId)
+      : undefined;
     return {
       kind: "memory",
       memoryId: candidate.id,
@@ -570,7 +572,9 @@ export function projectSilanTurnTrace(input: {
       ) ?? understandings.find((u) => u.status === "active");
     if (!candidate) return undefined;
     const dateLabel = formatShortSilanMonthDay(candidate.createdAt);
-    const fromTopicTitle = input.conversationTitles?.get(candidate.conversationId);
+    const fromTopicTitle = candidate.conversationId
+      ? input.conversationTitles?.get(candidate.conversationId)
+      : undefined;
     return {
       kind: "understanding",
       understandingId: candidate.id,

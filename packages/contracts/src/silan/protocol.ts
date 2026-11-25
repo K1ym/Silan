@@ -724,11 +724,18 @@ export const SilanUnderstandingChange = Schema.Union([
     action: Schema.Literals(["retract", "block", "unblock"]),
     ...understandingTarget,
   }),
+  Schema.Struct({ action: Schema.Literal("pause"), ...understandingTarget }),
+  Schema.Struct({ action: Schema.Literal("resume"), ...understandingTarget }),
+  Schema.Struct({
+    action: Schema.Literal("setSpace"),
+    ...understandingTarget,
+    spaceId: Schema.NullOr(SilanSpaceId),
+  }),
 ]);
 export type SilanUnderstandingChange = typeof SilanUnderstandingChange.Type;
 
 export const SilanMutateUnderstandingInput = Schema.Struct({
-  conversationId: SilanConversationId,
+  conversationId: Schema.optionalKey(SilanConversationId),
   commandId: SilanCommandId,
   change: SilanUnderstandingChange,
 });
@@ -742,7 +749,8 @@ export const SilanMutateUnderstandingResult = Schema.Struct({
 export type SilanMutateUnderstandingResult = typeof SilanMutateUnderstandingResult.Type;
 
 export const SilanListUnderstandingInput = Schema.Struct({
-  conversationId: SilanConversationId,
+  conversationId: Schema.optionalKey(SilanConversationId),
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   before: Schema.optionalKey(PositiveInt),
 });
 export type SilanListUnderstandingInput = typeof SilanListUnderstandingInput.Type;
@@ -774,14 +782,17 @@ export const SilanMemoryChange = Schema.Union([
     action: Schema.Literal("record"),
     ...memoryDetails,
     origin: SilanMemoryOrigin,
-    sourceMessageId: SilanMessageId,
-    reference: Schema.optionalKey(SilanMemoryReference),
+    sourceMessageId: Schema.optionalKey(SilanMessageId),
+    reference: Schema.optionalKey(Schema.NullOr(SilanMemoryReference)),
+    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   }),
   Schema.Struct({
     action: Schema.Literal("revise"),
     ...memoryTarget,
     ...memoryDetails,
     sourceMessageId: Schema.optionalKey(SilanMessageId),
+    reference: Schema.optionalKey(Schema.NullOr(SilanMemoryReference)),
+    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   }),
   Schema.Struct({
     action: Schema.Literals(["confirm", "pause", "resume", "forget"]),
@@ -865,8 +876,8 @@ export const SilanInspectMemoryResult = Schema.Struct({
     Schema.Struct({
       memoryId: SilanMemoryId,
       revision: SilanRevision,
-      conversationId: SilanConversationId,
-      source: SilanExperienceRef,
+      conversationId: Schema.NullOr(SilanConversationId),
+      source: Schema.NullOr(SilanExperienceRef),
       reference: Schema.NullOr(SilanMemoryReference),
     }),
   ),
@@ -874,7 +885,7 @@ export const SilanInspectMemoryResult = Schema.Struct({
 export type SilanInspectMemoryResult = typeof SilanInspectMemoryResult.Type;
 
 export const SilanMutateMemoryInput = Schema.Struct({
-  conversationId: SilanConversationId,
+  conversationId: Schema.optionalKey(SilanConversationId),
   commandId: SilanCommandId,
   change: SilanMemoryChange,
 });

@@ -1316,6 +1316,7 @@ const make = Effect.gen(function* () {
       const owner = yield* authorize;
       const { change } = input;
       const reference = "reference" in change ? change.reference : undefined;
+      const spaceId = "spaceId" in change ? change.spaceId : undefined;
       return yield* withReceipt(
         owner,
         authorize,
@@ -1329,6 +1330,8 @@ const make = Effect.gen(function* () {
           "text" in change ? [change.text, change.kind, change.sourceMessageId] : null,
           "origin" in change ? change.origin : null,
           reference ? [reference.kind, reference.id, reference.revision] : null,
+          ...(reference === null ? [["clearReference"]] : []),
+          ...(spaceId !== undefined ? [["space", spaceId]] : []),
         ],
         Schema.fromJsonString(SilanMutateMemoryResult),
         (result) => result.revision,

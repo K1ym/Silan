@@ -4,6 +4,7 @@ import { stableStringify } from "@t3tools/shared/relaySigning";
 import type { CommandId, ProjectId } from "@t3tools/contracts";
 import {
   SilanRevision,
+  type SilanConversationId,
   type SilanPinnedNoteReference,
   type SilanRunId,
   type SilanSpaceId,
@@ -68,6 +69,7 @@ const listLimit = 32;
 const sandboxLocation = "silan/work";
 
 type Authorize = Effect.Effect<SilanOwner, SilanAccessDeniedError>;
+type ConversationWorkScope = { readonly conversationId: SilanConversationId };
 type WorkRow = {
   readonly json: string;
   readonly sourceRunId: SilanRunId;
@@ -468,24 +470,51 @@ const make = Effect.gen(function* () {
   });
 
   const list = Effect.fn("SilanWorkPolicy.list")(
-    function* (authorize: Authorize, { conversationId }: SilanListWorkInput) {
+    function* (
+      authorize: Authorize,
+      { conversationId, spaceId, statuses, limit }: SilanListWorkInput,
+    ) {
       const owner = yield* authorize;
-      yield* store.readConversation(owner, conversationId);
+      if (conversationId !== undefined) {
+        yield* store.readConversation(owner, conversationId);
+      }
       const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const effectiveStatus = sql`
+        CASE
+          WHEN status IN ('proposed', 'approved') AND expires_at_ms <= ${now} THEN 'expired'
+          ELSE status
+        END
+      `;
+      const spaceFilter =
+        spaceId === undefined
+          ? sql``
+          : spaceId === null
+            ? sql`AND space_id IS NULL`
+            : sql`AND space_id = ${spaceId}`;
+      const statusFilter =
+        statuses === undefined || statuses.length === 0
+          ? sql``
+          : sql`AND (${effectiveStatus}) IN ${sql.in(statuses)}`;
       const rows = yield* sql<{ readonly json: string }>`
-      SELECT work_json AS json FROM silan_work
-      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-        AND principal_id = ${owner.principalId} AND conversation_id = ${conversationId}
-      ORDER BY (status IN ('proposed', 'approved') AND expires_at_ms > ${now}) DESC, rowid DESC
-      LIMIT ${listLimit}
-    `;
+        SELECT work_json AS json FROM silan_work
+        WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+          AND principal_id = ${owner.principalId}
+          ${conversationId === undefined ? sql`` : sql`AND conversation_id = ${conversationId}`}
+          ${spaceFilter}
+          ${statusFilter}
+        ORDER BY (status IN ('proposed', 'approved') AND expires_at_ms > ${now}) DESC, rowid DESC
+        LIMIT ${limit ?? listLimit}
+      `;
       return { works: rows.map(({ json }) => visibleWork(decodeWork(json), now)) };
     },
     Effect.catchTags({ SqlError: sqlError }),
   );
 
   const get = Effect.fn("SilanWorkPolicy.get")(
-    function* (authorize: Authorize, input: SilanListWorkInput & { readonly workId: SilanWorkId }) {
+    function* (
+      authorize: Authorize,
+      input: ConversationWorkScope & { readonly workId: SilanWorkId },
+    ) {
       const owner = yield* authorize;
       const row = yield* readOwned(owner, input.workId);
       if (row.work.conversationId !== input.conversationId) return yield* fail("notFound");
@@ -496,7 +525,7 @@ const make = Effect.gen(function* () {
 
   const propose = Effect.fn("SilanWorkPolicy.propose")(function* (
     authorize: Authorize,
-    source: SilanListWorkInput & { readonly id: SilanRunId },
+    source: ConversationWorkScope & { readonly id: SilanRunId },
     commandId: CommandId,
     params: SilanWorkProposal,
     /** Configured server name and original tool name for `askBefore` mcp rules. */
@@ -1227,7 +1256,7 @@ const make = Effect.gen(function* () {
 
   const approvedMcp = Effect.fn("SilanWorkPolicy.approvedMcp")(function* (
     authorize: Authorize,
-    input: SilanListWorkInput,
+    input: ConversationWorkScope,
   ) {
     const owner = yield* authorize;
     const now = DateTime.toEpochMillis(yield* DateTime.now);
@@ -1247,7 +1276,7 @@ const make = Effect.gen(function* () {
 
   const claimMcp = Effect.fn("SilanWorkPolicy.claimMcp")(function* (
     authorize: Authorize,
-    input: SilanListWorkInput,
+    input: ConversationWorkScope,
     call: Pick<SilanModelToolCall, "toolName" | "arguments">,
   ) {
     const matches = ({ operation }: { operation: SilanMcpOperation }) =>

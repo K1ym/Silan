@@ -11,7 +11,10 @@ import {
 } from "@t3tools/contracts";
 import {
   SilanConversationId,
+  SilanPrincipalId,
   SilanRevision,
+  SilanRunId,
+  SilanScopeId,
   SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
@@ -20,10 +23,13 @@ import {
   type SilanModelRequest,
   type SilanModelStreamEvent,
 } from "@t3tools/contracts/silan/protocol";
+import { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
@@ -36,12 +42,16 @@ import {
   ProjectService,
 } from "../../project/ProjectService.ts";
 import * as Silan from "../layer.ts";
+import { SilanMemoryStore } from "../memory/SilanMemory.ts";
+import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
+import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
 import { SilanRuntime } from "../runtime/SilanRuntime.ts";
 import * as SilanService from "../runtime/SilanService.ts";
 import { SilanSpaces } from "./SilanSpaces.ts";
 
 const environmentId = EnvironmentId.make("silan-space-env");
+const encodeWorkJson = Schema.encodeSync(Schema.fromJsonString(SilanWork));
 const owner: AuthenticatedSession = {
   sessionId: AuthSessionId.make("space-owner-session"),
   subject: "one-time-token",
@@ -223,7 +233,7 @@ const makeTestLayer = (
     Layer.provideMerge(projectsLayer),
     Layer.provide(modelLayer),
     Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
-    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
   );
 
 it.effect(
@@ -1388,4 +1398,591 @@ it.effect(
       ),
     );
   },
+);
+
+it.effect(
+  "records owner-level userStated memories without a conversation and revises their space reference",
+  () =>
+    Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      const memory = yield* SilanMemoryStore;
+      const sql = yield* SqlClient.SqlClient;
+      yield* registerOwner;
+
+      const spaceA = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("her-mem-space-a"),
+        change: { action: "create", title: "空间 A", goal: "研发 A" },
+      })).space;
+      const spaceB = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("her-mem-space-b"),
+        change: { action: "create", title: "空间 B", goal: "研发 B" },
+      })).space;
+
+      const recordInput = {
+        commandId: CommandId.make("her-mem-record-1"),
+        change: {
+          action: "record" as const,
+          origin: "userStated" as const,
+          kind: "practical" as const,
+          text: "Weekly architecture notes always use concise bullet points",
+          spaceId: spaceA.id,
+        },
+      };
+      const recorded = yield* silan.mutateMemory(owner, recordInput);
+      assert.deepStrictEqual(yield* silan.mutateMemory(owner, recordInput), recorded);
+      const conflict = yield* silan
+        .mutateMemory(owner, {
+          ...recordInput,
+          change: { ...recordInput.change, spaceId: null },
+        })
+        .pipe(Effect.flip);
+      expect(conflict._tag).toBe("SilanCommandConflictError");
+
+      const inferredWithoutSource = yield* silan
+        .mutateMemory(owner, {
+          commandId: CommandId.make("her-mem-inferred-nosrc"),
+          change: {
+            action: "record",
+            origin: "silanInferred",
+            kind: "practical",
+            text: "Should require message evidence",
+          },
+        })
+        .pipe(Effect.flip);
+      expect(inferredWithoutSource).toMatchObject({
+        _tag: "SilanMemoryError",
+        reason: "sourceNotFound",
+      });
+
+      const listed = yield* silan.listMemories(owner, {});
+      expect(listed.entries).toHaveLength(1);
+      expect(listed.entries[0]).toMatchObject({
+        id: recorded.memoryId,
+        conversationId: null,
+        source: null,
+        origin: "userStated",
+        status: "active",
+        reference: { kind: "space", id: spaceA.id, revision: spaceA.revision },
+      });
+      const inspected = yield* silan.inspectMemory(owner, {
+        memoryId: recorded.memoryId,
+        expectedRevision: recorded.revision,
+      });
+      expect(inspected.revisions[0]).toMatchObject({
+        memoryId: recorded.memoryId,
+        conversationId: null,
+        source: null,
+        reference: { kind: "space", id: spaceA.id, revision: spaceA.revision },
+      });
+
+      const movedToB = yield* silan.mutateMemory(owner, {
+        commandId: CommandId.make("her-mem-move-b"),
+        change: {
+          action: "revise",
+          memoryId: recorded.memoryId,
+          expectedRevision: recorded.revision,
+          kind: "practical",
+          text: "Weekly architecture notes always use concise bullet points",
+          reference: { kind: "space", id: spaceB.id, revision: spaceB.revision },
+        },
+      });
+      const staleErr = yield* silan
+        .mutateMemory(owner, {
+          commandId: CommandId.make("her-mem-stale"),
+          change: {
+            action: "revise",
+            memoryId: recorded.memoryId,
+            expectedRevision: recorded.revision,
+            kind: "practical",
+            text: "Stale update",
+            reference: null,
+          },
+        })
+        .pipe(Effect.flip);
+      expect(staleErr).toMatchObject({ _tag: "SilanMemoryError", reason: "revisionConflict" });
+
+      const missingSpace = yield* silan
+        .mutateMemory(owner, {
+          commandId: CommandId.make("her-mem-bad-space"),
+          change: {
+            action: "revise",
+            memoryId: movedToB.memoryId,
+            expectedRevision: movedToB.revision,
+            kind: "practical",
+            text: "Bad space",
+            spaceId: SilanSpaceId.make("missing-space"),
+          },
+        })
+        .pipe(Effect.flip);
+      expect(missingSpace).toMatchObject({
+        _tag: "SilanValidationError",
+        reason: "spaceNotFound",
+      });
+
+      const movedGlobal = yield* silan.mutateMemory(owner, {
+        commandId: CommandId.make("her-mem-move-global"),
+        change: {
+          action: "revise",
+          memoryId: movedToB.memoryId,
+          expectedRevision: movedToB.revision,
+          kind: "practical",
+          text: "Weekly architecture notes always use concise bullet points",
+          reference: null,
+        },
+      });
+      const current = (yield* silan.listMemories(owner, {})).entries.find(
+        (entry) => entry.id === movedGlobal.memoryId,
+      );
+      expect(current?.reference).toBeNull();
+      expect(current?.conversationId).toBeNull();
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES (${environmentId}, 'personal:foreign', 'foreign', 0, 0, ${now}, ${now})
+      `;
+      yield* sql`
+        INSERT INTO silan_memories (
+          environment_id, owner_scope, memory_id, lineage_id, conversation_id, author_principal_id,
+          revision, text, kind, origin, status, experience_id, experience_revision, created_at, updated_at
+        ) VALUES (
+          ${environmentId}, 'personal:foreign', 'foreign-mem', 'foreign-mem', NULL, 'foreign',
+          1, 'Foreign bullet points', 'practical', 'userStated', 'active', NULL, NULL, ${now}, ${now}
+        )
+      `;
+      const recalled = yield* memory.retrieve(
+        {
+          environmentId,
+          ownerScope: SilanScopeId.make("personal:local-owner"),
+          conversationId: SilanConversationId.make("any-conv"),
+        },
+        "concise bullet points",
+      );
+      expect(recalled.map((entry) => entry.id)).toEqual([movedGlobal.memoryId]);
+      expect(
+        (yield* silan.listMemories(owner, {})).entries.some((e) => e.id === "foreign-mem"),
+      ).toBe(false);
+    }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect(
+  "lists understandings cross-conversation with spaceId filters and supports pause, resume, and setSpace without sourceMessageId",
+  () =>
+    Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      const understandingStore = yield* SilanUnderstandingStore;
+      const memoryIndex = yield* SilanMemoryIndex;
+      const sql = yield* SqlClient.SqlClient;
+      yield* registerOwner;
+
+      const spaceA = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("her-u-space-a"),
+        change: { action: "create", title: "空间 A", goal: "目标 A" },
+      })).space;
+      const spaceB = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("her-u-space-b"),
+        change: { action: "create", title: "空间 B", goal: "目标 B" },
+      })).space;
+
+      const convA = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("her-u-conv-a"),
+        spaceId: spaceA.id,
+        initialMessage: { content: "Remember I prefer concise architecture diagrams" },
+      });
+      const convB = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("her-u-conv-b"),
+        spaceId: spaceB.id,
+        initialMessage: { content: "I have been dealing with chronic migraine lately" },
+      });
+      assert.ok(convA.message && convB.message);
+
+      const activeA = (yield* silan.mutateUnderstanding(owner, {
+        conversationId: convA.conversation.id,
+        commandId: CommandId.make("her-u-rec-a"),
+        change: {
+          action: "record",
+          sourceMessageId: convA.message.id,
+          text: "Prefers concise architecture diagrams",
+          scope: "owner",
+          origin: "userStated",
+          spaceId: spaceA.id,
+        },
+      })).understanding;
+
+      const sensitiveCandidate = (yield* silan.mutateUnderstanding(owner, {
+        conversationId: convB.conversation.id,
+        commandId: CommandId.make("her-u-rec-sensitive"),
+        change: {
+          action: "record",
+          sourceMessageId: convB.message.id,
+          text: "Experiences chronic migraines",
+          scope: "conversation",
+          origin: "silanInferred",
+          inferenceCategory: "health",
+        },
+      })).understanding;
+      expect(sensitiveCandidate.status).toBe("candidate");
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES (${environmentId}, 'personal:foreign', 'foreign', 0, 0, ${now}, ${now})
+      `;
+      yield* sql`
+        INSERT INTO silan_conversations (
+          environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+          revision, message_count, created_sequence, created_at, updated_at
+        ) VALUES (${environmentId}, 'foreign-conv', 'personal:foreign', 'foreign', 'active', 1, 0, 1, ${now}, ${now})
+      `;
+      yield* sql`
+        INSERT INTO silan_experiences VALUES (
+          ${environmentId}, 'personal:foreign', 'foreign-exp', 1, 'foreign-conv', 'foreign-msg', 1, 'foreign', ${now}, ${now}, 'Secret'
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_understandings (
+          environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
+          revision, text, scope, origin, status, confirmed, experience_id, experience_revision, created_at, updated_at
+        ) VALUES (
+          ${environmentId}, 'personal:foreign', 'foreign-u', 'foreign-conv', 'foreign',
+          1, 'Foreign understanding', 'owner', 'userStated', 'active', 1, 'foreign-exp', 1, ${now}, ${now}
+        )
+      `;
+
+      const allListed = yield* silan.listUnderstanding(owner, {});
+      expect(new Set(allListed.entries.map((entry) => entry.understanding.id))).toEqual(
+        new Set([activeA.id, sensitiveCandidate.id]),
+      );
+      expect(
+        (yield* silan.listUnderstanding(owner, { spaceId: spaceA.id })).entries.map(
+          (entry) => entry.understanding.id,
+        ),
+      ).toEqual([activeA.id]);
+      expect(
+        (yield* silan.listUnderstanding(owner, { spaceId: null })).entries.map(
+          (entry) => entry.understanding.id,
+        ),
+      ).toEqual([sensitiveCandidate.id]);
+
+      const runScope = {
+        environmentId,
+        ownerScope: SilanScopeId.make("personal:local-owner"),
+        conversationId: convB.conversation.id,
+      };
+      const forRun = yield* understandingStore.listForRun(
+        {
+          environmentId,
+          principalId: SilanPrincipalId.make("local-owner"),
+          ownerScope: SilanScopeId.make("personal:local-owner"),
+        },
+        { conversationId: convB.conversation.id },
+      );
+      expect(forRun.understandings.map((u) => u.id)).toEqual([activeA.id]);
+      expect(
+        (yield* memoryIndex.retrieve(runScope, "concise architecture diagrams")).map((u) => u.id),
+      ).toEqual([activeA.id]);
+      expect((yield* memoryIndex.retrieve(runScope, "chronic migraines")).map((u) => u.id)).toEqual(
+        [],
+      );
+
+      // Pause excludes entry from recall; stale revision conflicts.
+      const paused = (yield* silan.mutateUnderstanding(owner, {
+        commandId: CommandId.make("her-u-pause"),
+        change: {
+          action: "pause",
+          understandingId: activeA.id,
+          expectedRevision: activeA.revision,
+        },
+      })).understanding;
+      expect(paused.status).toBe("paused");
+      expect(
+        (yield* memoryIndex.retrieve(runScope, "concise architecture diagrams")).map((u) => u.id),
+      ).toEqual([]);
+      expect((yield* memoryIndex.activeOwnerUnderstanding(runScope, 10)).map((u) => u.id)).toEqual(
+        [],
+      );
+
+      const staleResume = yield* silan
+        .mutateUnderstanding(owner, {
+          commandId: CommandId.make("her-u-stale"),
+          change: {
+            action: "resume",
+            understandingId: activeA.id,
+            expectedRevision: activeA.revision,
+          },
+        })
+        .pipe(Effect.flip);
+      expect(staleResume).toMatchObject({
+        _tag: "SilanUnderstandingError",
+        reason: "revisionConflict",
+      });
+
+      // setSpace works without sourceMessageId while preserving paused status and rejecting candidates.
+      const candidateMoveErr = yield* silan
+        .mutateUnderstanding(owner, {
+          commandId: CommandId.make("her-u-move-candidate"),
+          change: {
+            action: "setSpace",
+            understandingId: sensitiveCandidate.id,
+            expectedRevision: sensitiveCandidate.revision,
+            spaceId: spaceA.id,
+          },
+        })
+        .pipe(Effect.flip);
+      expect(candidateMoveErr).toMatchObject({
+        _tag: "SilanUnderstandingError",
+        reason: "invalidChange",
+      });
+
+      const movedPaused = (yield* silan.mutateUnderstanding(owner, {
+        commandId: CommandId.make("her-u-move-b"),
+        change: {
+          action: "setSpace",
+          understandingId: paused.id,
+          expectedRevision: paused.revision,
+          spaceId: spaceB.id,
+        },
+      })).understanding;
+      expect(movedPaused.spaceId).toBe(spaceB.id);
+      expect(movedPaused.status).toBe("paused");
+      expect(
+        (yield* memoryIndex.retrieve(runScope, "concise architecture diagrams")).map((u) => u.id),
+      ).toEqual([]);
+
+      const resumed = (yield* silan.mutateUnderstanding(owner, {
+        commandId: CommandId.make("her-u-resume"),
+        change: {
+          action: "resume",
+          understandingId: movedPaused.id,
+          expectedRevision: movedPaused.revision,
+        },
+      })).understanding;
+      expect(resumed.status).toBe("active");
+      expect(
+        (yield* memoryIndex.retrieve(runScope, "concise architecture diagrams")).map((u) => u.id),
+      ).toEqual([resumed.id]);
+
+      const movedGlobal = (yield* silan.mutateUnderstanding(owner, {
+        commandId: CommandId.make("her-u-move-global"),
+        change: {
+          action: "setSpace",
+          understandingId: resumed.id,
+          expectedRevision: resumed.revision,
+          spaceId: null,
+        },
+      })).understanding;
+      expect(movedGlobal.spaceId).toBeUndefined();
+      expect(
+        new Set(
+          (yield* silan.listUnderstanding(owner, { spaceId: null })).entries.map(
+            (entry) => entry.understanding.id,
+          ),
+        ),
+      ).toEqual(new Set([movedGlobal.id, sensitiveCandidate.id]));
+    }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect(
+  "lists work across conversations with spaceId, status (including expired), and owner-scope filters",
+  () =>
+    Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* registerOwner;
+
+      const spaceA = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("her-w-space-a"),
+        change: { action: "create", title: "空间 A", goal: "研发 A" },
+      })).space;
+      const spaceB = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("her-w-space-b"),
+        change: { action: "create", title: "空间 B", goal: "研发 B" },
+      })).space;
+
+      const convA = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("her-w-conv-a"),
+        spaceId: spaceA.id,
+        initialMessage: { content: "A work" },
+      });
+      const convB = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("her-w-conv-b"),
+        spaceId: spaceB.id,
+        initialMessage: { content: "B work" },
+      });
+      const convGlobal = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("her-w-conv-g"),
+        initialMessage: { content: "Global work" },
+      });
+      assert.ok(convA.message && convB.message && convGlobal.message);
+
+      const now = yield* DateTime.now;
+      const nowIso = DateTime.formatIso(now);
+      const futureIso = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+      const futureMs = DateTime.toEpochMillis(DateTime.add(now, { hours: 1 }));
+      const pastIso = DateTime.formatIso(DateTime.subtract(now, { hours: 1 }));
+      const pastMs = DateTime.toEpochMillis(DateTime.subtract(now, { hours: 1 }));
+
+      const seedRun = (
+        runId: string,
+        convId: SilanConversationId,
+        inputMessageId: string,
+        ownerScope = "personal:local-owner",
+      ) => sql`
+        INSERT INTO silan_runs (
+          run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
+          scope_context_epoch, materials_json, material_names_json, status, text, sequence, created_at
+        ) VALUES (
+          ${runId}, ${environmentId}, ${ownerScope}, ${convId}, ${inputMessageId}, 'session-1',
+          0, '[]', '[]', 'completed', '', 0, ${nowIso}
+        )
+      `;
+
+      const seedWork = (entry: {
+        readonly id: string;
+        readonly conversationId: SilanConversationId;
+        readonly runId: string;
+        readonly spaceId: SilanSpaceId | null;
+        readonly status: "proposed" | "approved" | "completed";
+        readonly expiresAt: string;
+        readonly expiresAtMs: number;
+        readonly ownerScope?: string;
+        readonly principalId?: string;
+      }) => {
+        const ownerScope = SilanScopeId.make(entry.ownerScope ?? "personal:local-owner");
+        const principalId = SilanPrincipalId.make(entry.principalId ?? "local-owner");
+        const work: SilanWork = {
+          id: SilanWorkId.make(entry.id),
+          conversationId: entry.conversationId,
+          environmentId,
+          principalId,
+          ownerScope,
+          ...(entry.spaceId === null ? {} : { spaceId: entry.spaceId }),
+          title: entry.id,
+          goal: `Goal for ${entry.id}`,
+          categories: ["read"],
+          budget: 1,
+          inputs: [],
+          executor: { kind: "t3Provider" },
+          resource: { kind: "sandboxDirectory", directory: "silan/work" },
+          expiresAt: entry.expiresAt,
+          status: entry.status,
+          revision: SilanRevision.make(1),
+        };
+        return sql`
+          INSERT INTO silan_work (
+            id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
+            expires_at_ms, status, work_json, space_id, mount_id
+          ) VALUES (
+            ${work.id}, ${environmentId}, ${ownerScope}, ${principalId}, ${work.conversationId},
+            ${SilanRunId.make(entry.runId)}, ${entry.expiresAtMs}, ${work.status},
+            ${encodeWorkJson(work)}, ${entry.spaceId}, NULL
+          )
+        `;
+      };
+
+      const workADone = "a1".repeat(16);
+      const workALive = "a2".repeat(16);
+      const workBApproved = "b1".repeat(16);
+      const workGExpired = "e1".repeat(16);
+      const workForeign = "f1".repeat(16);
+
+      yield* seedRun("run-a", convA.conversation.id, convA.message.id);
+      yield* seedRun("run-b", convB.conversation.id, convB.message.id);
+      yield* seedRun("run-g", convGlobal.conversation.id, convGlobal.message.id);
+      yield* seedWork({
+        id: workADone,
+        conversationId: convA.conversation.id,
+        runId: "run-a",
+        spaceId: spaceA.id,
+        status: "completed",
+        expiresAt: futureIso,
+        expiresAtMs: futureMs,
+      });
+      yield* seedWork({
+        id: workALive,
+        conversationId: convA.conversation.id,
+        runId: "run-a",
+        spaceId: spaceA.id,
+        status: "proposed",
+        expiresAt: futureIso,
+        expiresAtMs: futureMs,
+      });
+      yield* seedWork({
+        id: workBApproved,
+        conversationId: convB.conversation.id,
+        runId: "run-b",
+        spaceId: spaceB.id,
+        status: "approved",
+        expiresAt: futureIso,
+        expiresAtMs: futureMs,
+      });
+      yield* seedWork({
+        id: workGExpired,
+        conversationId: convGlobal.conversation.id,
+        runId: "run-g",
+        spaceId: null,
+        status: "proposed",
+        expiresAt: pastIso,
+        expiresAtMs: pastMs,
+      });
+
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES (${environmentId}, 'personal:foreign', 'foreign', 0, 0, ${nowIso}, ${nowIso})
+      `;
+      yield* sql`
+        INSERT INTO silan_conversations (
+          environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+          revision, message_count, created_sequence, created_at, updated_at
+        ) VALUES (${environmentId}, 'foreign-w-conv', 'personal:foreign', 'foreign', 'active', 1, 1, 1, ${nowIso}, ${nowIso})
+      `;
+      yield* sql`
+        INSERT INTO silan_conversation_messages (
+          environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+          kind, ordinal, sequence, content, lifecycle, revision, created_at, updated_at
+        ) VALUES (
+          ${environmentId}, 'personal:foreign', 'foreign-w-conv', 'foreign-msg-1', 'foreign',
+          'user', 1, 1, 'Foreign work', 'active', 1, ${nowIso}, ${nowIso}
+        )
+      `;
+      yield* seedRun(
+        "run-foreign",
+        SilanConversationId.make("foreign-w-conv"),
+        "foreign-msg-1",
+        "personal:foreign",
+      );
+      yield* seedWork({
+        id: workForeign,
+        conversationId: SilanConversationId.make("foreign-w-conv"),
+        runId: "run-foreign",
+        spaceId: null,
+        status: "completed",
+        expiresAt: futureIso,
+        expiresAtMs: futureMs,
+        ownerScope: "personal:foreign",
+        principalId: "foreign",
+      });
+
+      const all = yield* silan.listWork(owner, {});
+      expect(new Set(all.works.map((w) => w.id))).toEqual(
+        new Set([workADone, workALive, workBApproved, workGExpired]),
+      );
+      expect(
+        new Set((yield* silan.listWork(owner, { spaceId: spaceA.id })).works.map((w) => w.id)),
+      ).toEqual(new Set([workADone, workALive]));
+      expect(
+        (yield* silan.listWork(owner, { spaceId: null })).works.map((w) => [w.id, w.status]),
+      ).toEqual([[workGExpired, "expired"]]);
+      expect(
+        (yield* silan.listWork(owner, { statuses: ["completed"] })).works.map((w) => w.id),
+      ).toEqual([workADone]);
+      expect(
+        (yield* silan.listWork(owner, { spaceId: spaceB.id, statuses: ["approved"] })).works.map(
+          (w) => w.id,
+        ),
+      ).toEqual([workBApproved]);
+      expect(
+        (yield* silan.listWork(owner, { statuses: ["proposed"] })).works.map((w) => w.id),
+      ).toEqual([workALive]);
+      expect(
+        (yield* silan.listWork(owner, { statuses: ["expired"] })).works.map((w) => w.id),
+      ).toEqual([workGExpired]);
+    }).pipe(Effect.provide(makeTestLayer())),
 );
