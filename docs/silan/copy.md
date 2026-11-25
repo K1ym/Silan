@@ -13,40 +13,44 @@
 
 ## 2. 核心术语表（中英对照）
 
-| 中文                                                   | English                                                                 | 说明                                               |
-| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------- |
-| 暂且这么叫你                                           | For now, that's your name                                               | 标语；全称「Silan 暂且这么叫你」                   |
-| 话题 / 新话题                                          | Topic / New topic                                                       | 和她的一段对话（T3 的编码线程仍叫线程 Thread）     |
-| 此刻                                                   | Now                                                                     | 侧栏里随状态变化的那一块                           |
-| 要我的                                                 | Needs you                                                               | 头部第一个按钮和对应的页面                         |
-| 她记得                                                 | What she remembers                                                      | 她的页面；图标按钮提示文字用 `Remembers`           |
-| 关于你 / 你说过的 / 她看出来的                         | About you / You said / She noticed                                      | 跨话题记忆与会过期的推断                           |
-| 等你看 / 别再猜这类 / 不让她猜的                       | For you to check / Stop guessing this / Off limits                      | 敏感候选推断与类别阻断                             |
-| 她写给你的样子                                         | How she writes for you                                                  | 回复、文档、周报、代码说明的默认写法               |
-| 你让她记下的                                           | Kept for you                                                            | 纪念与见证                                         |
-| 长期的事 / 她留的线索 / 还没定                         | Ongoing / Leads / Still open                                            | `SilanMatter`、候选线索与 `openQuestion`           |
-| 替你定的                                               | Decided for you                                                         | 她自动代批的记录                                   |
-| 自主程度：多问我 / 照常 / 少问我                       | Autonomy: Ask me more / Usual / Ask me less                             |                                                    |
-| 做完的                                                 | Done                                                                    | 她页面上的分页                                     |
-| 一件事                                                 | A task                                                                  | `SilanWork`                                        |
-| 负责 / 帮忙 / 审查                                     | Lead / Helping / Reviewing                                              | 单件事或群里的分工（`SilanBotThreadRole`）         |
-| 主责 / 成员（独立 worktree）/ 审查（强制只读）         | Project lead / Member (isolated worktree) / Reviewer                    | 项目成员资格（`SilanBotProjectRole`）              |
-| 你与 Silan 可派 / 项目主责也可派                       | You and Silan / Project lead too                                        | 派活权限（`SilanBotAssignAuthority`）              |
-| 来帮忙的 / 常驻 Bot                                    | Helping out / Permanent bot                                             | 临时搭档段与常驻身份（`SilanBotTenancy`）          |
-| 你创建的 / Silan 生成                                  | Created by you / Drafted by Silan                                       | Bot 来源胶囊（`SilanBotSource`）                   |
-| 让 Silan 生成 Bot… / 自己创建 Bot…                     | Ask Silan to draft a bot… / Create a bot…                               | 双主路创建入口（已去掉跨人外部邀请链接）           |
-| 留下                                                   | Keep                                                                    | 把临时来帮忙的 Bot 转为常驻                        |
-| 拉群 / 这个群                                          | Start a group / This group                                              | 群创建入口与右侧群管理栏                           |
-| 执行者                                                 | Runner                                                                  | Codex、Claude Code、Cursor、OpenCode 等驱动实例    |
-| 手上的事 / 它的本事 / 权限与刹车                       | Active tasks / Skills & notes / Access & holds                          | Bot 页的三个功能分页（第一个分页为 `对话` `Chat`） |
-| 用到了                                                 | Used                                                                    | 回复内记忆/笔记引用的统称                          |
-| 这个话题 / 话题列表 / 右栏                             | This topic / Topics / Side panel                                        | 对话顶栏右上角三枚图标按钮                         |
-| 在右栏看改动 / 放大进线程 / 回到对话                   | View diff in panel / Expand to thread / Back to chat                    | 对话流与编码线程页之间的往返动作                   |
-| 现场                                                   | Workspace                                                               | 分支、改动、提交（Git 现场）                       |
-| 用量                                                   | Usage                                                                   |                                                    |
-| 撤回 / 已经做了，撤不回                                | Undo / Already done                                                     |                                                    |
-| 委派与权限 / 等第一句话                                | Delegation & access / Wait for first words                              | 设置页名称与首个输出超时（秒）                     |
-| 闲着 / 在想 / 在做 / 等你确认 / 做完了 / 没做成 / 暂停 | Idle / Thinking / Working / Needs your OK / Done / Didn't work / Paused | 全站统一状态词                                     |
+| 中文                                                   | English                                                                 | 说明                                                               |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| 暂且这么叫你                                           | For now, that's your name                                               | 标语；全称「Silan 暂且这么叫你」                                   |
+| 空间 / 开个空间 / 挂载                                 | Space / Start a space / Mounts                                          | W-07 新概念（取代前端对用户的「项目」说法，T3 项目退到底层作挂载） |
+| 空间状态：在做 / 暂停 / 做完 / 放下                    | Space status: Active / Paused / Done / Set aside                        | 空间页四态切换                                                     |
+| Silan 记得的进展：到哪了 / 卡在哪 / 下一步             | Silan's notes on progress: Where it stands / What's stuck / Next        | 空间页进展块（用户可随时「补充或纠正」）                           |
+| 其他话题                                               | Other topics                                                            | 侧栏里不属于任何空间的闲聊与临时话题                               |
+| 话题 / 新话题                                          | Topic / New topic                                                       | 和她的一段对话（T3 的编码线程仍叫线程 Thread）                     |
+| 此刻                                                   | Now                                                                     | 侧栏里随状态变化的那一块                                           |
+| 要我的                                                 | Needs you                                                               | 头部第一个按钮和对应的页面                                         |
+| 她记得                                                 | What she remembers                                                      | 她的页面；图标按钮提示文字用 `Remembers`                           |
+| 关于你 / 你说过的 / 她看出来的                         | About you / You said / She noticed                                      | 跨话题记忆与会过期的推断                                           |
+| 等你看 / 别再猜这类 / 不让她猜的                       | For you to check / Stop guessing this / Off limits                      | 敏感候选推断与类别阻断                                             |
+| 她写给你的样子                                         | How she writes for you                                                  | 回复、文档、周报、代码说明的默认写法                               |
+| 你让她记下的                                           | Kept for you                                                            | 纪念与见证                                                         |
+| 长期的事 / 她留的线索 / 还没定                         | Ongoing / Leads / Still open                                            | `SilanMatter`、候选线索与 `openQuestion`                           |
+| 替你定的                                               | Decided for you                                                         | 她自动代批的记录                                                   |
+| 自主程度：多问我 / 照常 / 少问我                       | Autonomy: Ask me more / Usual / Ask me less                             |                                                                    |
+| 做完的                                                 | Done                                                                    | 她页面上的分页                                                     |
+| 一件事                                                 | A task                                                                  | `SilanWork`                                                        |
+| 负责 / 帮忙 / 审查                                     | Lead / Helping / Reviewing                                              | 单件事或群里的分工（`SilanBotThreadRole`）                         |
+| 主责 / 成员（独立 worktree）/ 审查（强制只读）         | Project lead / Member (isolated worktree) / Reviewer                    | 项目成员资格（`SilanBotProjectRole`）                              |
+| 你与 Silan 可派 / 项目主责也可派                       | You and Silan / Project lead too                                        | 派活权限（`SilanBotAssignAuthority`）                              |
+| 来帮忙的 / 常驻 Bot                                    | Helping out / Permanent bot                                             | 临时搭档段与常驻身份（`SilanBotTenancy`）                          |
+| 你创建的 / Silan 生成                                  | Created by you / Drafted by Silan                                       | Bot 来源胶囊（`SilanBotSource`）                                   |
+| 让 Silan 生成 Bot… / 自己创建 Bot…                     | Ask Silan to draft a bot… / Create a bot…                               | 双主路创建入口（已去掉跨人外部邀请链接）                           |
+| 留下                                                   | Keep                                                                    | 把临时来帮忙的 Bot 转为常驻                                        |
+| 拉群 / 这个群                                          | Start a group / This group                                              | 群创建入口与右侧群管理栏                                           |
+| 执行者                                                 | Runner                                                                  | Codex、Claude Code、Cursor、OpenCode 等驱动实例                    |
+| 手上的事 / 它的本事 / 权限与刹车                       | Active tasks / Skills & notes / Access & holds                          | Bot 页的三个功能分页（第一个分页为 `对话` `Chat`）                 |
+| 用到了                                                 | Used                                                                    | 回复内记忆/笔记引用的统称                                          |
+| 这个话题 / 话题列表 / 右栏                             | This topic / Topics / Side panel                                        | 对话顶栏右上角三枚图标按钮                                         |
+| 在右栏看改动 / 放大进线程 / 回到对话                   | View diff in panel / Expand to thread / Back to chat                    | 对话流与编码线程页之间的往返动作                                   |
+| 现场                                                   | Workspace                                                               | 分支、改动、提交（Git 现场）                                       |
+| 用量                                                   | Usage                                                                   |                                                                    |
+| 撤回 / 已经做了，撤不回                                | Undo / Already done                                                     |                                                                    |
+| 委派与权限 / 等第一句话                                | Delegation & access / Wait for first words                              | 设置页名称与首个输出超时（秒）                                     |
+| 闲着 / 在想 / 在做 / 等你确认 / 做完了 / 没做成 / 暂停 | Idle / Thinking / Working / Needs your OK / Done / Didn't work / Paused | 全站统一状态词                                                     |
 
 ---
 
@@ -74,26 +78,29 @@
 
 ### 3.2 对话流与右侧栏（`ui-chat5.html`、`ui-right-panel.html`）
 
-| 位置                | 中文                                                                                                           | English                                                                                                                                             |
-| ------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 顶栏话题菜单        | 改名 · 置顶 / 取消置顶 · 换项目… · 拉人进来… · 归档 · 删除                                                     | Rename · Pin / Unpin · Change project… · Add to group… · Archive · Delete                                                                           |
-| 常态输入框占位      | 跟她说（敲 @ 引用人或笔记，敲 / 调快捷动作）…                                                                  | Talk to her (@ to mention, / for actions)…                                                                                                          |
-| 回复中插话（Steer） | 她在回复中，发出去会顺着听进去 · 停下                                                                          | She's replying — send to steer · Stop                                                                                                               |
-| `@` 浮层选单        | 引用对象 · ↑↓ 选择 · ⏎ 插入                                                                                    | Mention · ↑↓ Navigate · ⏎ Insert                                                                                                                    |
-| 上翻新消息浮条      | ↓ {n} 件等你确认 · {m} 条新进展                                                                                | ↓ {n} waiting on you · {m} new updates                                                                                                              |
-| 引用来源浮卡        | 你 {date} 说的话 · 来自《{topic}》 · 去「她记得」 · 这次不用                                                   | What you said on {date} · From "{topic}" · Open in Remembers · Don't use this time                                                                  |
-| 等你确认卡动作      | 看看这 {n} 个文件 / 看看文件对比 · 不要 Esc · 允许 ⏎                                                           | Inspect {n} files / View diff · Deny Esc · Allow ⏎                                                                                                  |
-| 没做成恢复卡动作    | 看日志 · 换 {runner} 重试 · 去重新登录 ↗                                                                       | View log · Retry with {runner} · Sign in again ↗                                                                                                    |
-| 右栏一件事子页      | 过程 · {n} 步 / 改动 · {n} 个文件 / 终端输出                                                                   | Steps · {n} / Changes · {n} files / Terminal                                                                                                        |
-| 右栏底部直聊占位    | 直接对{bot}补充一句（在当前 worktree 继续改）…                                                                 | Tell {bot} directly (continues in this worktree)…                                                                                                   |
-| 「这个话题」分组    | 她的理解（修改）· 用到的记忆与笔记（别再用 / 右栏打开）· Git 现场（编辑器打开 / 提交改动 / 建 PR）· 本话题用量 | Her understanding (Edit) · Memories & notes used (Stop using / Open in panel) · Workspace & Git (Open in editor / Commit / Create PR) · Topic usage |
-| 「话题列表」抽屉    | 搜标题或聊过的话… · 置顶 · 最近                                                                                | Search titles or messages… · Pinned · Recent                                                                                                        |
-| 空状态问候与承接台  | 新话题 · 想聊什么，或者先交给我一件事。 / 带我看一遍代码库 · 记下我的工作习惯 · 拟一个干活的 Bot / 接着上次：  | New topic · What's on your mind, or hand me a task first. / Walk me through a codebase · Remember how I work · Draft a helper bot / Pick up from:   |
-| 侧栏「此刻」空闲态  | 此刻 · 自主：照常 / 眼下没有急事 · {n} 个 Bot 待命（离开对话页时：此刻 · 正在聊的话题 / 回到和她的对话）       | Now · Autonomy: Usual / Nothing urgent · {n} bot(s) standing by (When away: Now · Current topic / Back to chat with her)                            |
-| 侧栏桌面更新横条    | Silan {version} 已就绪 · 重启更新                                                                              | Silan {version} is ready · Restart to update                                                                                                        |
-| 思考与工具披露栏    | 在想… · 正在回复 · 想了 {t} 秒 · 查了记忆 / 读了文件 / 读了笔记 / 调了工具 / 派了核查草案 / 拟了 Bot 草案      | Thinking… · Replying · Thought for {t}s · Checked memory / Read file / Read note / Called tool / Drafted check / Drafted bot                        |
-| 输入栏模型与思考档  | 她的对话模型 · 去设置增删模型列表… / 思考深度：跟随模型默认 · 不深想（最快）· 低 · 中 · 高                     | Her chat model · Manage models in Settings… / Thinking effort: Model default · None (fastest) · Low · Medium · High                                 |
-| 输入栏图片与附件    | 添加图片或文件 · 移除图片 / 移除文件 · 松手加入对话 / 当前选中的 {model} 不支持看图片 · 切到 {visionModel}     | Attach image or file · Remove image / Remove file · Drop to attach / {model} doesn't support images · Switch to {visionModel}                       |
+| 位置                | 中文                                                                                                            | English                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 顶栏话题菜单        | 改名 · 置顶 / 取消置顶 · 换项目… · 拉人进来… · 归档 · 删除                                                      | Rename · Pin / Unpin · Change project… · Add to group… · Archive · Delete                                                                           |
+| 常态输入框占位      | 跟她说（敲 @ 引用人或笔记，敲 / 调快捷动作）…                                                                   | Talk to her (@ to mention, / for actions)…                                                                                                          |
+| 回复中插话（Steer） | 她在回复中，发出去会顺着听进去 · 停下                                                                           | She's replying — send to steer · Stop                                                                                                               |
+| `@` 浮层选单        | 引用对象 · ↑↓ 选择 · ⏎ 插入                                                                                     | Mention · ↑↓ Navigate · ⏎ Insert                                                                                                                    |
+| 上翻新消息浮条      | ↓ {n} 件等你确认 · {m} 条新进展                                                                                 | ↓ {n} waiting on you · {m} new updates                                                                                                              |
+| 引用来源浮卡        | 你 {date} 说的话 · 来自《{topic}》 · 去「她记得」 · 这次不用                                                    | What you said on {date} · From "{topic}" · Open in Remembers · Don't use this time                                                                  |
+| 等你确认卡动作      | 看看这 {n} 个文件 / 看看文件对比 · 不要 Esc · 允许 ⏎                                                            | Inspect {n} files / View diff · Deny Esc · Allow ⏎                                                                                                  |
+| 没做成恢复卡动作    | 看日志 · 换 {runner} 重试 · 去重新登录 ↗                                                                        | View log · Retry with {runner} · Sign in again ↗                                                                                                    |
+| 右栏一件事子页      | 过程 · {n} 步 / 改动 · {n} 个文件 / 终端输出                                                                    | Steps · {n} / Changes · {n} files / Terminal                                                                                                        |
+| 右栏底部直聊占位    | 直接对{bot}补充一句（在当前 worktree 继续改）…                                                                  | Tell {bot} directly (continues in this worktree)…                                                                                                   |
+| 「这个话题」分组    | 她的理解（修改）· 用到的记忆与笔记（别再用 / 右栏打开）· Git 现场（编辑器打开 / 提交改动 / 建 PR）· 本话题用量  | Her understanding (Edit) · Memories & notes used (Stop using / Open in panel) · Workspace & Git (Open in editor / Commit / Create PR) · Topic usage |
+| 「话题列表」抽屉    | 搜标题或聊过的话… · 置顶 · 最近                                                                                 | Search titles or messages… · Pinned · Recent                                                                                                        |
+| 空状态问候与承接台  | 新话题 · 想聊什么，或者先交给我一件事。 / 带我看一遍代码库 · 记下我的工作习惯 · 拟一个干活的 Bot / 接着上次：   | New topic · What's on your mind, or hand me a task first. / Walk me through a codebase · Remember how I work · Draft a helper bot / Pick up from:   |
+| 侧栏「此刻」空闲态  | 此刻 · 自主：照常 / 眼下没有急事 · {n} 个空间在推进（离开对话页时：此刻 · 正在聊的话题 / 回到和她的对话）       | Now · Autonomy: Usual / Nothing urgent · {n} active space(s) (When away: Now · Current topic / Back to chat with her)                               |
+| 空间侧栏与空状态    | 空间 · + 开个空间 · 还没有空间 · 其他话题（去掉「还没有添加目录」）                                             | Spaces · + Start a space · No spaces yet · Other topics                                                                                             |
+| 「开个空间？」提案  | 开个空间？ · 收入当前话题 / 收入关联笔记 / 挂载仓库或目录（可先留空） · 先不用 Esc / 改一下再开… / 开这个空间 ⏎ | Start a space? · Move this topic in / Include linked note / Mount repo or folder (optional) · Not now Esc / Edit first… / Start space ⏎             |
+| 挂载流程与委派追问  | 挂载仓库或目录 · 从已有目录选 / 添加本机目录或克隆仓库 · 同时挂在「{space}」 · 移出挂载只解绑，不删磁盘文件     | Mount repo or folder · Choose existing folder / Add local folder or clone repo · Also in "{space}" · Unmounting keeps files on disk                 |
+| 侧栏桌面更新横条    | Silan {version} 已就绪 · 重启更新                                                                               | Silan {version} is ready · Restart to update                                                                                                        |
+| 思考与工具披露栏    | 在想… · 正在回复 · 想了 {t} 秒 · 查了记忆 / 读了文件 / 读了笔记 / 调了工具 / 派了核查草案 / 拟了 Bot 草案       | Thinking… · Replying · Thought for {t}s · Checked memory / Read file / Read note / Called tool / Drafted check / Drafted bot                        |
+| 输入栏模型与思考档  | 她的对话模型 · 去设置增删模型列表… / 思考深度：跟随模型默认 · 不深想（最快）· 低 · 中 · 高                      | Her chat model · Manage models in Settings… / Thinking effort: Model default · None (fastest) · Low · Medium · High                                 |
+| 输入栏图片与附件    | 添加图片或文件 · 移除图片 / 移除文件 · 松手加入对话 / 当前选中的 {model} 不支持看图片 · 切到 {visionModel}      | Attach image or file · Remove image / Remove file · Drop to attach / {model} doesn't support images · Switch to {visionModel}                       |
 
 ### 3.3 Bot 页与双路创建（`ui-bot.html`、`ui-bot-flows.html`）
 
