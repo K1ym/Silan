@@ -77,6 +77,7 @@ export function SilanTurnTrace({
   onSkipEntityThisTime,
   onSelectTopic,
   reasoningText,
+  liveReasoningRound,
   reasoningSegments,
   thinkingDurationMs,
   liveTools,
@@ -111,6 +112,7 @@ export function SilanTurnTrace({
   readonly onSkipEntityThisTime: (entity: SilanCitationEntity) => void;
   readonly onSelectTopic?: ((conversationId: SilanConversationId) => void) | undefined;
   readonly reasoningText?: string | undefined;
+  readonly liveReasoningRound?: number | undefined;
   readonly reasoningSegments?: ReadonlyArray<SilanReasoningSegmentInput> | undefined;
   readonly thinkingDurationMs?: number | undefined;
   readonly liveTools?: ReadonlyArray<SilanLiveToolInput> | undefined;
@@ -121,6 +123,31 @@ export function SilanTurnTrace({
   const hasWorkspaceProject = allProjects.some(
     (project) => project.environmentId === hostRef.environmentId,
   );
+
+  const [trackedReasoningRound, setTrackedReasoningRound] = useState<number | undefined>(
+    liveReasoningRound,
+  );
+  const [liveRoundTenths, setLiveRoundTenths] = useState(0);
+  if (trackedReasoningRound !== liveReasoningRound) {
+    setTrackedReasoningRound(liveReasoningRound);
+    if (liveRoundTenths !== 0) {
+      setLiveRoundTenths(0);
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures elapsed time for the active streaming reasoning round until the server persists round durationMs
+  useEffect(() => {
+    if (liveReasoningRound === undefined) {
+      return;
+    }
+    const startedAt = performance.now();
+    const timer = window.setInterval(() => {
+      setLiveRoundTenths(Math.max(1, Math.floor((performance.now() - startedAt) / 100)));
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [liveReasoningRound]);
+
+  const liveReasoningElapsedMs = liveReasoningRound !== undefined ? liveRoundTenths * 100 : 0;
 
   const trace = projectSilanTurnTrace({
     run,
@@ -140,12 +167,14 @@ export function SilanTurnTrace({
     canPauseMemory,
     canPauseUnderstanding,
     ...(reasoningText === undefined ? {} : { reasoningText }),
+    ...(liveReasoningRound === undefined ? {} : { liveReasoningRound }),
+    ...(liveReasoningElapsedMs > 0 ? { liveReasoningElapsedMs } : {}),
     ...(reasoningSegments === undefined ? {} : { reasoningSegments }),
     ...(thinkingDurationMs === undefined ? {} : { thinkingDurationMs }),
     ...(liveTools === undefined ? {} : { liveTools }),
   });
 
-  const [expanded, setExpanded] = useState(false);
+  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
   const [openInlineKeys, setOpenInlineKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const [wasLive, setWasLive] = useState(() => trace.stage !== "settled");
@@ -203,6 +232,14 @@ export function SilanTurnTrace({
     }, 100);
     return () => window.clearInterval(timer);
   }, [trace.stage]);
+
+  const autoExpanded =
+    trace.stage === "thinking" &&
+    trace.canExpand &&
+    ((liveTools?.length ?? 0) > 0 ||
+      trace.items.some((item) => item.kind === "step") ||
+      liveThinkingTenths >= 6);
+  const expanded = manualExpanded ?? autoExpanded;
 
   const primaryPathRef = useRef<SVGPathElement | null>(null);
   const ochrePathRef = useRef<SVGPathElement | null>(null);
@@ -298,6 +335,8 @@ export function SilanTurnTrace({
         return gt("Unblocked inference");
       case "readingNote":
         return gt("Reading note");
+      case "writingNote":
+        return gt("Writing note");
       case "readNote":
         return gt("Read note");
       case "createdNote":
@@ -307,7 +346,7 @@ export function SilanTurnTrace({
       case "readingFile":
         return gt("Reading file");
       case "readFile":
-        return gt("Read file");
+        return gt("Read file", { $context: "silan turn trace verb" });
       case "searchingNotes":
         return gt("Searching notes");
       case "searchedNotes":
@@ -665,7 +704,7 @@ export function SilanTurnTrace({
             }}
           >
             <FileCodeIcon aria-hidden="true" className="size-3 shrink-0" />
-            <span className="max-w-60 truncate">{pill.label}</span>
+            <span className="max-w-72 truncate">{pill.label}</span>
             {canOpenInFilePanel ? (
               <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
             ) : (
@@ -999,7 +1038,7 @@ export function SilanTurnTrace({
           type="button"
           data-silan-trace-trigger=""
           aria-expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={() => setManualExpanded(!expanded)}
         >
           {triggerInner}
         </button>

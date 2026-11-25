@@ -7,7 +7,9 @@ import {
   hasSilanErrorTag,
   isSilanAccessDenied,
   resolveSilanEnvironment,
+  type SilanActiveTool,
   type SilanCompanionAvatarInput,
+  type SilanLiveReasoning,
 } from "@t3tools/client-runtime/state/silan";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
@@ -2052,6 +2054,21 @@ function SilanResponse({
   const text = useAtomValue(
     run ? silan.runText(environmentId)(conversationId)(run.id) : emptyRunText,
   );
+  const liveReasoning = useAtomValue(
+    run ? silan.runLiveReasoning(environmentId)(conversationId)(run.id) : emptyLiveReasoning,
+  );
+  const activeTools = useAtomValue(
+    run ? silan.runActiveTools(environmentId)(conversationId)(run.id) : emptyActiveTools,
+  );
+  const liveTools =
+    activeTools.length > 0
+      ? activeTools.map((item) => ({
+          id: item.toolCallId,
+          tool: item.tool,
+          ...(item.target === undefined ? {} : { targetLabel: item.target }),
+          status: "running" as const,
+        }))
+      : undefined;
   const runActive = run?.status === "running";
   const { displayedText, isDraining } = useSilanStreamBuffer(text, runActive);
   const prevDisplayedRef = useRef<string | null>(null);
@@ -2145,6 +2162,9 @@ function SilanResponse({
         onOpenWorkInPanel={(work) => onOpenWorkInPanel(work)}
         onOpenEntity={onOpenEntity}
         onSkipEntityThisTime={onSkipEntityThisTime}
+        reasoningText={liveReasoning?.text}
+        liveReasoningRound={liveReasoning?.round}
+        liveTools={liveTools}
         onSelectTopic={(targetConversationId) => {
           rememberSilanRouteSelection({
             explicitEnvironmentId,
@@ -2208,6 +2228,8 @@ function SilanResponse({
 }
 
 const emptyRunText = Atom.make("");
+const emptyLiveReasoning = Atom.make<SilanLiveReasoning | undefined>(undefined);
+const emptyActiveTools = Atom.make<ReadonlyArray<SilanActiveTool>>([]);
 
 function SilanRunFailureNotice({
   failure,

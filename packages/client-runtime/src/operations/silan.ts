@@ -48,6 +48,7 @@ import {
   mergeSilanDetail,
   mergeSilanMessagePage,
   resolveSilanReadiness,
+  type SilanActiveTool,
   type SilanPendingMessage,
   type SilanState,
 } from "../state/silan.ts";
@@ -210,6 +211,36 @@ export function createSilanOperations<R, E>(
   const runText =
     (id: EnvironmentId) => (conversationId: SilanConversationId) => (runId: SilanRunId) =>
       runTextFamily(scopedItemKey(id, conversationId, runId));
+
+  const emptyActiveTools: ReadonlyArray<SilanActiveTool> = [];
+  const runLiveReasoningFamily = Atom.family((key: string) => {
+    const [id, conversationId, runId] = JSON.parse(key) as [
+      EnvironmentId,
+      SilanConversationId,
+      SilanRunId,
+    ];
+    return Atom.map(runsForFamily(conversationKey(id, conversationId)), (state) =>
+      state.liveReasoning.get(runId),
+    );
+  });
+  const runLiveReasoning =
+    (id: EnvironmentId) => (conversationId: SilanConversationId) => (runId: SilanRunId) =>
+      runLiveReasoningFamily(scopedItemKey(id, conversationId, runId));
+
+  const runActiveToolsFamily = Atom.family((key: string) => {
+    const [id, conversationId, runId] = JSON.parse(key) as [
+      EnvironmentId,
+      SilanConversationId,
+      SilanRunId,
+    ];
+    return Atom.map(
+      runsForFamily(conversationKey(id, conversationId)),
+      (state) => state.activeTools.get(runId) ?? emptyActiveTools,
+    );
+  });
+  const runActiveTools =
+    (id: EnvironmentId) => (conversationId: SilanConversationId) => (runId: SilanRunId) =>
+      runActiveToolsFamily(scopedItemKey(id, conversationId, runId));
 
   const activeRunFamily = Atom.family((key: string) =>
     Atom.map(runStructureFamily(key), silanRunForStop),
@@ -910,6 +941,8 @@ export function createSilanOperations<R, E>(
       runStructureFamily(conversationKey(id, conversationId)),
     runSummary,
     runText,
+    runLiveReasoning,
+    runActiveTools,
     conversationTitle,
     runStreamError,
     sessionAtom: sessions.sessionStateValueAtom,

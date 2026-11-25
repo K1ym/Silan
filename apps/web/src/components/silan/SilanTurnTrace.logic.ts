@@ -22,7 +22,9 @@ export type SilanFlowerStage = "thinking" | "streaming" | "settled";
 
 export interface SilanReasoningSegmentInput {
   readonly id?: string;
+  readonly round?: number;
   readonly text: string;
+  readonly truncated?: boolean;
   readonly durationMs?: number;
   readonly afterActivityIndex?: number;
 }
@@ -50,6 +52,7 @@ export type SilanTraceVerbKind =
   | "blockedInference"
   | "unblockedInference"
   | "readingNote"
+  | "writingNote"
   | "readNote"
   | "createdNote"
   | "updatedNote"
@@ -344,6 +347,10 @@ function mapToolNameToStep(tool: string): {
       };
     case "readNote":
       return { verb: "readNote", preSpeechVerb: "readingNote", bucket: "read" };
+    case "createNote":
+      return { verb: "createdNote", preSpeechVerb: "writingNote", bucket: "other" };
+    case "appendToNote":
+      return { verb: "updatedNote", preSpeechVerb: "writingNote", bucket: "other" };
     case "readWorkFile":
     case "inspectMaterial":
       return { verb: "readFile", preSpeechVerb: "readingFile", bucket: "read" };
@@ -356,6 +363,8 @@ function mapToolNameToStep(tool: string): {
     case "listMatters":
     case "recallToolResult":
       return { verb: "searchedRecords", preSpeechVerb: "searchingRecords", bucket: "search" };
+    case "proposeBot":
+      return { verb: "draftedBot", preSpeechVerb: "draftingBot", bucket: "dispatch" };
     case "proposeWork":
     case "startWork":
     case "delegateSubtask":
@@ -368,9 +377,26 @@ function mapToolNameToStep(tool: string): {
       return { verb: "verifiedTask", preSpeechVerb: "callingTool", bucket: "other" };
     case "recordJudgement":
       return { verb: "recordedJudgement", preSpeechVerb: "callingTool", bucket: "other" };
+    case "setConversationTitle":
+      return { verb: "renamedTopic", preSpeechVerb: "callingTool", bucket: "other" };
     default:
       return { verb: "calledTool", preSpeechVerb: "callingTool", bucket: "other" };
   }
+}
+
+function formatNoteTargetTitle(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return "";
+  return clean.startsWith("《") && clean.endsWith("》") ? clean : `《${clean}》`;
+}
+
+function formatReasoningThoughtText(raw: string, truncated?: boolean): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (truncated && !trimmed.endsWith("…")) {
+    return `${trimmed}…`;
+  }
+  return trimmed;
 }
 
 export function projectSilanTurnTrace(input: {
@@ -400,6 +426,8 @@ export function projectSilanTurnTrace(input: {
   readonly canPauseMemory?: boolean;
   readonly canPauseUnderstanding?: boolean;
   readonly reasoningText?: string;
+  readonly liveReasoningRound?: number;
+  readonly liveReasoningElapsedMs?: number;
   readonly reasoningSegments?: ReadonlyArray<SilanReasoningSegmentInput>;
   readonly thinkingDurationMs?: number;
   readonly liveTools?: ReadonlyArray<SilanLiveToolInput>;
@@ -419,18 +447,64 @@ export function projectSilanTurnTrace(input: {
   const materialSet = new Set(input.run.materialNames);
   const combinedText = input.combinedText ?? "";
 
+  const persistedReasoningEntries = activity.filter(
+    (entry): entry is Extract<SilanRunActivity, { kind: "reasoning" }> =>
+      entry.kind === "reasoning" && entry.text.trim().length > 0,
+  );
+  const persistedReasoningRounds = new Set(persistedReasoningEntries.map((entry) => entry.round));
+  const liveReasoningText = input.reasoningText
+    ? formatReasoningThoughtText(input.reasoningText)
+    : "";
+  const hasLiveUnpersistedReasoning =
+    liveReasoningText.length > 0 &&
+    (input.liveReasoningRound === undefined ||
+      !persistedReasoningRounds.has(input.liveReasoningRound));
+
   const hasPlan = activity.some((entry) => entry.kind === "plan" && entry.steps.length > 0);
   const explicitReasoningSegments =
-    input.reasoningSegments && input.reasoningSegments.length > 0
+    persistedReasoningEntries.length === 0 &&
+    input.reasoningSegments &&
+    input.reasoningSegments.length > 0
       ? input.reasoningSegments.filter((seg) => seg.text.trim().length > 0)
-      : input.reasoningText && input.reasoningText.trim().length > 0
-        ? [{ text: input.reasoningText.trim() }]
-        : [];
+      : [];
   const reasoningTokens = input.run.usage?.reasoningTokens ?? 0;
-  const hasThinking = explicitReasoningSegments.length > 0 || reasoningTokens > 0 || hasPlan;
+  const hasThinking =
+    persistedReasoningEntries.length > 0 ||
+    hasLiveUnpersistedReasoning ||
+    explicitReasoningSegments.length > 0 ||
+    reasoningTokens > 0 ||
+    hasPlan;
+
+  let persistedReasoningDurationMs = 0;
+  let hasPersistedReasoningDuration = false;
+  for (const entry of persistedReasoningEntries) {
+    if (entry.durationMs !== undefined && entry.durationMs > 0) {
+      persistedReasoningDurationMs += entry.durationMs;
+      hasPersistedReasoningDuration = true;
+    }
+  }
+  if (!hasPersistedReasoningDuration) {
+    for (const seg of explicitReasoningSegments) {
+      if (seg.durationMs !== undefined && seg.durationMs > 0) {
+        persistedReasoningDurationMs += seg.durationMs;
+        hasPersistedReasoningDuration = true;
+      }
+    }
+  }
+  const liveRoundMs =
+    hasLiveUnpersistedReasoning &&
+    input.liveReasoningElapsedMs !== undefined &&
+    input.liveReasoningElapsedMs > 0
+      ? input.liveReasoningElapsedMs
+      : 0;
+  const summedReasoningDurationMs =
+    hasPersistedReasoningDuration || liveRoundMs > 0
+      ? persistedReasoningDurationMs + liveRoundMs
+      : undefined;
 
   const rawThinkingMs =
     input.thinkingDurationMs ??
+    summedReasoningDurationMs ??
     (hasThinking
       ? (input.run.usage?.firstTokenMs ??
         (input.run.usage?.durationMs !== undefined && input.run.usage.durationMs > 0
@@ -510,14 +584,145 @@ export function projectSilanTurnTrace(input: {
     };
   };
 
-  const findReferencedNote = (): Pick<SilanNotePage, "id" | "title"> | undefined => {
+  const findReferencedNote = (
+    targetTitle?: string,
+  ): Pick<SilanNotePage, "id" | "title"> | undefined => {
+    if (targetTitle) {
+      const normalized = targetTitle.trim().replace(/^《|》$/gu, "");
+      const exact = notes.find((page) => page.title.trim() === normalized);
+      if (exact) return exact;
+    }
     for (const page of notes) {
       const clean = page.title.trim();
       if (clean && (combinedText.includes(`《${clean}》`) || combinedText.includes(`@${clean}`))) {
         return page;
       }
     }
-    return notes[0];
+    return targetTitle ? undefined : notes[0];
+  };
+
+  const buildToolPill = (
+    tool: string,
+    target: string | undefined,
+    drawerPrefix: string,
+    errorText?: string,
+  ): SilanTracePillTarget | undefined => {
+    if (errorText !== undefined) {
+      return {
+        kind: "inline",
+        drawerKey: drawerPrefix,
+        label: target ? `${tool} · ${target}` : tool,
+        detailKind: "error",
+        toolName: tool,
+        errorText,
+      };
+    }
+    if (tool === "readWorkFile" || tool === "inspectMaterial") {
+      if (!target) return undefined;
+      const parsed = parseFileTarget(target);
+      const label = parsed.lineSuffix
+        ? `${parsed.cleanPath} · ${parsed.lineSuffix}`
+        : parsed.cleanPath;
+      return {
+        kind: "file",
+        path: parsed.cleanPath,
+        label,
+        ...(parsed.line !== undefined ? { line: parsed.line } : {}),
+        isMaterialAttachment:
+          tool === "inspectMaterial" ||
+          materialSet.has(target) ||
+          materialSet.has(parsed.cleanPath),
+      };
+    }
+    if (tool === "readNote" || tool === "createNote" || tool === "appendToNote") {
+      const refNote = findReferencedNote(target);
+      const rawTitle = target?.trim() || refNote?.title.trim() || "";
+      if (!refNote && !rawTitle) return undefined;
+      return {
+        kind: "note",
+        ...(refNote ? { objectId: refNote.id } : {}),
+        label: formatNoteTargetTitle(rawTitle),
+      };
+    }
+    if (tool === "listUnderstanding") {
+      const source = findRelevantUnderstanding();
+      const memSource = !source ? findRelevantMemory() : undefined;
+      if (source) {
+        return { kind: "understanding", label: source.label, source };
+      }
+      if (memSource) {
+        return { kind: "memory", label: memSource.label, source: memSource };
+      }
+      return { kind: "understanding", label: target?.trim() ?? "" };
+    }
+    if (tool === "findNotes" || tool === "searchNotes") {
+      return {
+        kind: "inline",
+        drawerKey: drawerPrefix,
+        label: target?.trim() ?? "",
+        detailKind: "notes",
+        toolName: tool,
+      };
+    }
+    if (tool === "findConversations" || tool === "searchConversations") {
+      return {
+        kind: "inline",
+        drawerKey: drawerPrefix,
+        label: target?.trim() ?? "",
+        detailKind: "topics",
+        toolName: tool,
+      };
+    }
+    if (tool === "proposeBot") {
+      const bot = target ? bots.find((b) => b.name === target) : undefined;
+      if (!target && !bot) return undefined;
+      return {
+        kind: "bot",
+        label: bot?.name ?? target ?? "",
+        ...(bot
+          ? {
+              botId: bot.id,
+              avatarSeed: bot.avatar.seed,
+              summary: bot.summary,
+              runnerInstanceId: bot.defaultRunner.instanceId,
+            }
+          : {}),
+      };
+    }
+    if (tool === "proposeWork" || tool === "startWork" || tool === "delegateSubtask") {
+      const work =
+        (target ? anchoredWorks.find((w) => w.title === target) : undefined) ?? anchoredWorks[0];
+      const bot = work?.botId ? bots.find((b) => b.id === work.botId) : undefined;
+      if (work) {
+        return {
+          kind: "bot",
+          label: bot ? `${bot.name} · ${work.title}` : work.title,
+          workId: work.id,
+          ...(bot ? { botId: bot.id, avatarSeed: bot.avatar.seed } : {}),
+        };
+      }
+      if (target) {
+        return {
+          kind: "inline",
+          drawerKey: drawerPrefix,
+          label: target,
+          detailKind: "tool",
+          toolName: tool,
+        };
+      }
+      return undefined;
+    }
+    const mapped = mapToolNameToStep(tool);
+    if (target || mapped.verb === "calledTool") {
+      return {
+        kind: "inline",
+        drawerKey: drawerPrefix,
+        label: target ?? tool,
+        detailKind: "tool",
+        toolName: tool,
+      };
+    }
+    return undefined;
   };
 
   const hasStructuredOutcomeKind = new Set<SilanRunActivity["kind"]>();
@@ -537,22 +742,36 @@ export function projectSilanTurnTrace(input: {
     (seg) => seg.afterActivityIndex === undefined || seg.afterActivityIndex < 0,
   );
   for (let i = 0; i < leadingSegments.length; i += 1) {
-    items.push({
-      kind: "thought",
-      key: `thought-lead-${leadingSegments[i]!.id ?? i}`,
-      text: leadingSegments[i]!.text,
-    });
+    const text = formatReasoningThoughtText(
+      leadingSegments[i]!.text,
+      leadingSegments[i]!.truncated,
+    );
+    if (text) {
+      items.push({
+        kind: "thought",
+        key: `thought-lead-${leadingSegments[i]!.id ?? i}`,
+        text,
+      });
+    }
   }
 
   const inspectionItemIndexByPath = new Map<
     string,
-    { index: number; minStart?: number; maxEnd?: number }
+    { index: number; minStart?: number; maxEnd?: number; totalDurationMs: number }
   >();
 
   for (let index = 0; index < activity.length; index += 1) {
     const entry = activity[index]!;
     switch (entry.kind) {
       case "reasoning": {
+        const text = formatReasoningThoughtText(entry.text, entry.truncated);
+        if (text) {
+          items.push({
+            kind: "thought",
+            key: `thought-act-${index}-r${entry.round}`,
+            text,
+          });
+        }
         break;
       }
       case "recovery": {
@@ -576,6 +795,7 @@ export function projectSilanTurnTrace(input: {
         const existing = inspectionItemIndexByPath.get(parsed.cleanPath);
         const rangeStart = entry.range?.start;
         const rangeEnd = entry.range?.end;
+        const entryDurationMs = entry.durationMs ?? 0;
         if (!existing) {
           readCount += 1;
           const hasBytes =
@@ -590,7 +810,11 @@ export function projectSilanTurnTrace(input: {
           inspectionItemIndexByPath.set(parsed.cleanPath, {
             index: itemIdx,
             ...(byteRange ? { minStart: byteRange.start, maxEnd: byteRange.end } : {}),
+            totalDurationMs: entryDurationMs,
           });
+          const inspectDuration = formatDurationSeconds(
+            entryDurationMs > 0 ? entryDurationMs : undefined,
+          );
           items.push({
             kind: "step",
             key: `inspect-${index}-${parsed.cleanPath}`,
@@ -605,26 +829,44 @@ export function projectSilanTurnTrace(input: {
               isMaterialAttachment:
                 materialSet.has(entry.name) || materialSet.has(parsed.cleanPath),
             },
+            ...(inspectDuration !== null ? { durationSeconds: inspectDuration } : {}),
           });
-        } else if (rangeStart !== undefined && rangeEnd !== undefined && rangeEnd > rangeStart) {
-          const minStart =
-            existing.minStart === undefined ? rangeStart : Math.min(existing.minStart, rangeStart);
-          const maxEnd =
-            existing.maxEnd === undefined ? rangeEnd : Math.max(existing.maxEnd, rangeEnd);
-          existing.minStart = minStart;
-          existing.maxEnd = maxEnd;
+        } else {
+          existing.totalDurationMs += entryDurationMs;
+          const nextDuration = formatDurationSeconds(
+            existing.totalDurationMs > 0 ? existing.totalDurationMs : undefined,
+          );
+          if (rangeStart !== undefined && rangeEnd !== undefined && rangeEnd > rangeStart) {
+            const minStart =
+              existing.minStart === undefined
+                ? rangeStart
+                : Math.min(existing.minStart, rangeStart);
+            const maxEnd =
+              existing.maxEnd === undefined ? rangeEnd : Math.max(existing.maxEnd, rangeEnd);
+            existing.minStart = minStart;
+            existing.maxEnd = maxEnd;
+          }
           const prev = items[existing.index];
           if (prev?.kind === "step" && prev.pill?.kind === "file") {
+            const hasMergedBytes =
+              existing.minStart !== undefined &&
+              existing.maxEnd !== undefined &&
+              existing.maxEnd > existing.minStart;
             const suffix = parsed.lineSuffix
               ? ` · ${parsed.lineSuffix}`
-              : ` · ${minStart}–${maxEnd} B`;
+              : hasMergedBytes
+                ? ` · ${existing.minStart}–${existing.maxEnd} B`
+                : "";
             items[existing.index] = {
               ...prev,
               pill: {
                 ...prev.pill,
                 label: `${parsed.cleanPath}${suffix}`,
-                byteRange: { start: minStart, end: maxEnd },
+                ...(hasMergedBytes
+                  ? { byteRange: { start: existing.minStart!, end: existing.maxEnd! } }
+                  : {}),
               },
+              ...(nextDuration !== null ? { durationSeconds: nextDuration } : {}),
             };
           }
         }
@@ -633,7 +875,8 @@ export function projectSilanTurnTrace(input: {
       case "note": {
         wroteNote = true;
         const page = notes.find((n) => n.id === entry.objectId);
-        const title = page?.title.trim() || "";
+        const title = entry.title?.trim() || page?.title.trim() || "";
+        const noteDuration = formatDurationSeconds(entry.durationMs);
         items.push({
           kind: "step",
           key: `note-${index}-${entry.objectId}`,
@@ -642,8 +885,9 @@ export function projectSilanTurnTrace(input: {
           pill: {
             kind: "note",
             objectId: entry.objectId,
-            label: title ? `《${title}》` : "",
+            label: formatNoteTargetTitle(title),
           },
+          ...(noteDuration !== null ? { durationSeconds: noteDuration } : {}),
         });
         break;
       }
@@ -693,11 +937,12 @@ export function projectSilanTurnTrace(input: {
         });
         break;
       }
+      case "space":
       case "matter": {
         updatedMatter = true;
         items.push({
           kind: "step",
-          key: `matter-${index}`,
+          key: `${entry.kind}-${index}`,
           status: "done",
           verb: "updatedMatter",
           pill: {
@@ -710,6 +955,7 @@ export function projectSilanTurnTrace(input: {
       case "bot": {
         draftedBotName = entry.name;
         const bot = bots.find((b) => b.id === entry.botId);
+        const botDuration = formatDurationSeconds(entry.durationMs);
         items.push({
           kind: "step",
           key: `bot-${index}-${entry.botId}`,
@@ -725,6 +971,7 @@ export function projectSilanTurnTrace(input: {
               ? { runnerInstanceId: bot.defaultRunner.instanceId }
               : {}),
           },
+          ...(botDuration !== null ? { durationSeconds: botDuration } : {}),
         });
         break;
       }
@@ -732,21 +979,30 @@ export function projectSilanTurnTrace(input: {
         dispatchedTask = true;
         const work = anchoredWorks[0];
         const bot = work?.botId ? bots.find((b) => b.id === work.botId) : undefined;
+        const subtaskDuration = formatDurationSeconds(entry.durationMs);
+        const pill: SilanTracePillTarget | undefined = work
+          ? {
+              kind: "bot",
+              label: bot ? `${bot.name} · ${work.title}` : work.title,
+              workId: work.id,
+              ...(bot ? { botId: bot.id, avatarSeed: bot.avatar.seed } : {}),
+            }
+          : entry.target
+            ? {
+                kind: "inline",
+                drawerKey: `subtask-${index}`,
+                label: entry.target,
+                detailKind: entry.status === "failed" ? "error" : "tool",
+                toolName: "delegateSubtask",
+              }
+            : undefined;
         items.push({
           kind: "step",
           key: `subtask-${index}`,
           status: entry.status === "completed" ? "done" : "error",
           verb: entry.status === "completed" ? "completedSubtask" : "failedSubtask",
-          ...(work
-            ? {
-                pill: {
-                  kind: "bot" as const,
-                  label: bot ? `${bot.name} · ${work.title}` : work.title,
-                  workId: work.id,
-                  ...(bot ? { botId: bot.id, avatarSeed: bot.avatar.seed } : {}),
-                },
-              }
-            : {}),
+          ...(pill ? { pill } : {}),
+          ...(subtaskDuration !== null ? { durationSeconds: subtaskDuration } : {}),
         });
         break;
       }
@@ -767,21 +1023,17 @@ export function projectSilanTurnTrace(input: {
         break;
       }
       case "tool": {
+        const toolDuration = formatDurationSeconds(entry.durationMs);
         if (entry.error !== undefined) {
           failedToolCount += 1;
+          const errPill = buildToolPill(entry.tool, entry.target, `tool-err-${index}`, entry.error);
           items.push({
             kind: "step",
             key: `tool-err-${index}`,
             status: "error",
             verb: "failedTool",
-            pill: {
-              kind: "inline",
-              drawerKey: `tool-err-${index}`,
-              label: entry.tool,
-              detailKind: "error",
-              toolName: entry.tool,
-              errorText: entry.error,
-            },
+            ...(errPill ? { pill: errPill } : {}),
+            ...(toolDuration !== null ? { durationSeconds: toolDuration } : {}),
           });
           break;
         }
@@ -801,66 +1053,13 @@ export function projectSilanTurnTrace(input: {
         else if (mapped.bucket === "dispatch") dispatchedTask = true;
         else otherToolCount += 1;
 
-        let pill: SilanTracePillTarget | undefined;
-        if (entry.tool === "readNote") {
-          const refNote = findReferencedNote();
-          if (refNote) {
-            pill = {
-              kind: "note",
-              objectId: refNote.id,
-              label: refNote.title.trim() ? `《${refNote.title.trim()}》` : "",
-            };
-          }
-        } else if (entry.tool === "listUnderstanding") {
-          const source = findRelevantUnderstanding();
-          const memSource = !source ? findRelevantMemory() : undefined;
-          if (source) {
-            pill = { kind: "understanding", label: source.label, source };
-          } else if (memSource) {
-            pill = { kind: "memory", label: memSource.label, source: memSource };
-          } else {
-            pill = { kind: "understanding", label: "" };
-          }
-        } else if (entry.tool === "findNotes" || entry.tool === "searchNotes") {
-          pill = {
-            kind: "inline",
-            drawerKey: `find-notes-${index}`,
-            label: "",
-            detailKind: "notes",
-            toolName: entry.tool,
-          };
-        } else if (entry.tool === "findConversations" || entry.tool === "searchConversations") {
-          pill = {
-            kind: "inline",
-            drawerKey: `find-topics-${index}`,
-            label: "",
-            detailKind: "topics",
-            toolName: entry.tool,
-          };
-        } else if (
-          entry.tool === "proposeWork" ||
-          entry.tool === "startWork" ||
-          entry.tool === "delegateSubtask"
-        ) {
-          const work = anchoredWorks[0];
-          const bot = work?.botId ? bots.find((b) => b.id === work.botId) : undefined;
-          if (work) {
-            pill = {
-              kind: "bot",
-              label: bot ? `${bot.name} · ${work.title}` : work.title,
-              workId: work.id,
-              ...(bot ? { botId: bot.id, avatarSeed: bot.avatar.seed } : {}),
-            };
-          }
-        } else if (mapped.verb === "calledTool") {
-          pill = {
-            kind: "inline",
-            drawerKey: `tool-${index}`,
-            label: entry.tool,
-            detailKind: "tool",
-            toolName: entry.tool,
-          };
-        }
+        const drawerPrefix =
+          entry.tool === "findNotes" || entry.tool === "searchNotes"
+            ? `find-notes-${index}`
+            : entry.tool === "findConversations" || entry.tool === "searchConversations"
+              ? `find-topics-${index}`
+              : `tool-${index}`;
+        const pill = buildToolPill(entry.tool, entry.target, drawerPrefix);
 
         items.push({
           kind: "step",
@@ -868,6 +1067,7 @@ export function projectSilanTurnTrace(input: {
           status: "done",
           verb: mapped.verb,
           ...(pill ? { pill } : {}),
+          ...(toolDuration !== null ? { durationSeconds: toolDuration } : {}),
         });
         break;
       }
@@ -876,18 +1076,35 @@ export function projectSilanTurnTrace(input: {
     for (let s = 0; s < explicitReasoningSegments.length; s += 1) {
       const seg = explicitReasoningSegments[s]!;
       if (seg.afterActivityIndex === index) {
-        items.push({
-          kind: "thought",
-          key: `thought-after-${index}-${seg.id ?? s}`,
-          text: seg.text,
-        });
+        const text = formatReasoningThoughtText(seg.text, seg.truncated);
+        if (text) {
+          items.push({
+            kind: "thought",
+            key: `thought-after-${index}-${seg.id ?? s}`,
+            text,
+          });
+        }
       }
     }
+  }
+
+  if (hasLiveUnpersistedReasoning) {
+    items.push({
+      kind: "thought",
+      key: `thought-live-${input.liveReasoningRound ?? "current"}`,
+      text: liveReasoningText,
+    });
   }
 
   for (const live of input.liveTools ?? []) {
     const mapped = mapToolNameToStep(live.tool);
     const liveDuration = formatDurationSeconds(live.durationMs);
+    const pill = buildToolPill(
+      live.tool,
+      live.targetLabel,
+      `live-${live.id}`,
+      live.status === "error" ? (live.error ?? "error") : undefined,
+    );
     items.push({
       kind: "step",
       key: `live-${live.id}`,
@@ -898,18 +1115,7 @@ export function projectSilanTurnTrace(input: {
           : live.status === "error"
             ? "failedTool"
             : mapped.verb,
-      ...(live.targetLabel
-        ? {
-            pill: {
-              kind: "inline" as const,
-              drawerKey: `live-${live.id}`,
-              label: live.targetLabel,
-              detailKind: live.status === "error" ? ("error" as const) : ("tool" as const),
-              toolName: live.tool,
-              ...(live.error ? { errorText: live.error } : {}),
-            },
-          }
-        : {}),
+      ...(pill ? { pill } : {}),
       ...(liveDuration !== null ? { durationSeconds: liveDuration } : {}),
     });
   }
@@ -926,11 +1132,21 @@ export function projectSilanTurnTrace(input: {
     const runningLive = input.liveTools?.findLast((item) => item.status === "running");
     if (runningLive) {
       const mapped = mapToolNameToStep(runningLive.tool);
+      const formattedTarget =
+        (runningLive.tool === "readNote" ||
+          runningLive.tool === "createNote" ||
+          runningLive.tool === "appendToNote") &&
+        runningLive.targetLabel
+          ? formatNoteTargetTitle(runningLive.targetLabel)
+          : runningLive.targetLabel;
       return {
         kind: "verbTarget",
         verb: mapped.preSpeechVerb,
-        ...(runningLive.targetLabel ? { target: runningLive.targetLabel } : {}),
+        ...(formattedTarget ? { target: formattedTarget } : {}),
       };
+    }
+    if (hasLiveUnpersistedReasoning) {
+      return null;
     }
     for (let index = activity.length - 1; index >= 0; index -= 1) {
       const entry = activity[index]!;
@@ -938,24 +1154,6 @@ export function projectSilanTurnTrace(input: {
         const activeStep =
           entry.steps.find((step) => step.status === "in_progress") ?? entry.steps.at(-1);
         if (activeStep) return { kind: "step", text: activeStep.step };
-      } else if (entry.kind === "inspection") {
-        return {
-          kind: "verbTarget",
-          verb: "readingFile",
-          target: parseFileTarget(entry.name).cleanPath,
-        };
-      } else if (entry.kind === "note") {
-        const page = notes.find((n) => n.id === entry.objectId);
-        return {
-          kind: "verbTarget",
-          verb: "readingNote",
-          ...(page?.title.trim() ? { target: `《${page.title.trim()}》` } : {}),
-        };
-      } else if (entry.kind === "bot") {
-        return { kind: "verbTarget", verb: "draftingBot", target: entry.name };
-      } else if (entry.kind === "tool" && !entry.error) {
-        const mapped = mapToolNameToStep(entry.tool);
-        return { kind: "verbTarget", verb: mapped.preSpeechVerb };
       }
     }
     return null;
