@@ -30,7 +30,10 @@ import * as Option from "effect/Option";
 import { T, useGT, useMessages } from "gt-react";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 
-import { clearDismissedAutoConnectEnvironment } from "~/cloud/autoConnectEnvironments.logic";
+import {
+  clearDismissedAutoConnectEnvironment,
+  readDismissedAutoConnectIds,
+} from "~/cloud/autoConnectEnvironments.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { cn } from "~/lib/utils";
@@ -177,13 +180,13 @@ export function CloudEnvironmentConnectRows({
         type: "success",
         title: savedWithoutRelay.has(environment.environmentId)
           ? gt("Silan Connect route added")
-          : gt("Environment added"),
+          : gt("Device added"),
         description: savedWithoutRelay.has(environment.environmentId)
-          ? gt("{environment} falls back to Silan Connect when its other routes are unreachable.", {
-              environment: environment.label,
+          ? gt("{computer} falls back to Silan Connect when its other routes are unreachable.", {
+              computer: environment.label,
             })
-          : gt("Connecting to {environment} through Silan Connect.", {
-              environment: environment.label,
+          : gt("Connecting to {computer} through Silan Connect.", {
+              computer: environment.label,
             }),
       });
       return true;
@@ -192,13 +195,12 @@ export function CloudEnvironmentConnectRows({
       return false;
     }
     const cause = squashAtomCommandFailure(result);
-    const message =
-      thrownErrorMessage(cause, m) ?? gt("Could not connect the Silan Connect environment.");
+    const message = thrownErrorMessage(cause, m) ?? gt("Could not connect this device.");
     const traceId = findErrorTraceId(cause);
     console.error("[t3-connect] Could not connect environment", { message, traceId, cause });
     toastManager.add({
       type: "error",
-      title: gt("Could not connect environment"),
+      title: gt("Could not connect device"),
       description: message,
       data: traceId
         ? {
@@ -316,7 +318,7 @@ export function CloudEnvironmentConnectRows({
       return (
         <div className={ITEM_ROW_CLASSNAME}>
           <p className="text-sm font-medium text-destructive">
-            <T>Could not load Silan Connect environments</T>
+            <T>Could not load your devices</T>
           </p>
           <p className="mt-1 text-xs text-muted-foreground">{discoveryProblem}</p>
           <Button
@@ -333,8 +335,15 @@ export function CloudEnvironmentConnectRows({
     return empty;
   }
 
+  const activeAccountId = appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null;
+  const dismissedIds =
+    activeAccountId !== null
+      ? readDismissedAutoConnectIds(activeAccountId)
+      : new Set<EnvironmentId>();
+
   return visibleEnvironments.map(({ environment, availability, error, status }) => {
     const savedEnvironment = savedById.get(environment.environmentId);
+    const wasManuallyRemoved = !savedEnvironment && dismissedIds.has(environment.environmentId);
     const compatibilityError = discoveredCompatibilityError(status);
     const unsupported =
       compatibilityError !== null || savedEnvironment?.connection.phase === "unsupported";
@@ -378,24 +387,23 @@ export function CloudEnvironmentConnectRows({
           : availability === "checking"
             ? "bg-warning"
             : "bg-muted-foreground/35";
-    const notAdded = savedWithoutRelay.has(environment.environmentId)
-      ? gt("Saved without Silan Connect")
-      : gt("Not added");
-    const statusText =
-      unsupported && !savedEnvironment
-        ? `Silan Connect · ${notAdded} · ${gt("Client not supported")}`
+    const statusText = wasManuallyRemoved
+      ? gt("Removed. Won't re-add automatically.")
+      : unsupported && !savedEnvironment
+        ? gt("Update required to connect")
         : offlineReason !== null
           ? offlineReason
           : savedConnection
             ? savedConnection.statusText
-            : availability === "online"
-              ? `Silan Connect · ${notAdded} · ${gt("Relay online")}`
-              : availability === "offline"
-                ? `Silan Connect · ${notAdded} · ${gt("Relay offline")}`
-                : availability === "checking"
-                  ? `Silan Connect · ${notAdded} · ${gt("Checking relay status…")}`
-                  : (errorDisplayMessage(Option.getOrNull(error), m) ??
-                    `Silan Connect · ${notAdded} · ${gt("Relay status unavailable")}`);
+            : savedWithoutRelay.has(environment.environmentId)
+              ? gt("Found via your account")
+              : availability === "online"
+                ? gt("Online · Found via your account")
+                : availability === "offline"
+                  ? gt("Offline")
+                  : availability === "checking"
+                    ? gt("Checking availability…")
+                    : (errorDisplayMessage(Option.getOrNull(error), m) ?? gt("Status unavailable"));
     if (selection) {
       return (
         <label
@@ -472,13 +480,13 @@ export function CloudEnvironmentConnectRows({
                       : savedConnection
                         ? savedConnection.statusText
                         : availability === "online"
-                          ? gt("Relay online")
+                          ? gt("Online")
                           : availability === "offline"
-                            ? gt("Relay offline")
+                            ? gt("Offline")
                             : availability === "checking"
-                              ? gt("Checking relay status")
+                              ? gt("Checking availability…")
                               : (errorDisplayMessage(Option.getOrNull(error), m) ??
-                                gt("Relay status unavailable"))
+                                gt("Status unavailable"))
                 }
               />
               <EnvironmentMachineIcon
@@ -519,14 +527,17 @@ export function CloudEnvironmentConnectRows({
           ) : (
             <Button
               size="sm"
+              variant={wasManuallyRemoved ? "ghost" : "default"}
               disabled={connectingEnvironmentIds.size > 0}
               onClick={() => void connectEnvironment(environment)}
             >
               {connectingEnvironmentIds.has(environment.environmentId)
                 ? gt("Adding…")
-                : savedWithoutRelay.has(environment.environmentId)
-                  ? gt("Add route")
-                  : gt("Add", { $context: "verb, adds an environment" })}
+                : wasManuallyRemoved
+                  ? gt("Add back")
+                  : savedWithoutRelay.has(environment.environmentId)
+                    ? gt("Add route")
+                    : gt("Add", { $context: "verb, adds an environment" })}
             </Button>
           )}
         </div>

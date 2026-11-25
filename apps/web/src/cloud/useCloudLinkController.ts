@@ -24,6 +24,7 @@ import {
 } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { isCloudEnvironmentLinkError } from "./linkEnvironment";
+import { attachRelayClientInstallRetry } from "./relayClientInstallDialog";
 import { refreshManagedTunnelUsage } from "./managedRelayState";
 import {
   linkEnvironment as linkEnvironmentAtom,
@@ -204,6 +205,9 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
           );
           return false;
         }
+        attachRelayClientInstallRetry(() => {
+          void reconcileCloudState(desired);
+        });
         const linkResult = await linkEnvironment({
           target,
           clerkToken,

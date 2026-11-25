@@ -1,12 +1,25 @@
-import { UserButton, useAuth } from "@clerk/react";
-import { T, useMessages } from "gt-react";
-import { LogInIcon, RotateCwIcon } from "lucide-react";
+import { useAuth, useUser } from "@clerk/react";
+import { Link } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
+import {
+  AlertCircleIcon,
+  ChevronRightIcon,
+  EllipsisIcon,
+  SettingsIcon,
+  UserIcon,
+} from "lucide-react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
+import { useEnvironments } from "../../state/environments";
 import { retryClerkLoad, useClerkLoadFailed } from "./clerkLoadFailure";
-import { T3_CONNECT_ACCOUNT_PAGES } from "./T3ConnectAccountPages";
+import { useT3ConnectAccountPage } from "./T3ConnectAccountPages";
 import { useT3ConnectAuthPrompt } from "./useT3ConnectAuthPrompt";
+
+function userInitial(emailOrName: string | null): string {
+  if (!emailOrName) return "S";
+  const trimmed = emailOrName.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 1).toUpperCase() : "S";
+}
 
 export function T3ConnectSidebarSignIn() {
   if (!hasCloudPublicConfig()) return null;
@@ -20,67 +33,179 @@ export function T3ConnectSidebarAvatar() {
   return <ConfiguredT3ConnectSidebarAvatar />;
 }
 
+/** Compact bottom account strip for the <640px narrow navigation drawer. */
+export function SilanMobileDrawerAccountBar({
+  onNavigateSettings,
+}: {
+  readonly onNavigateSettings?: (() => void) | undefined;
+}) {
+  if (!hasCloudPublicConfig()) return null;
+  return <ConfiguredSilanMobileDrawerAccountBar onNavigateSettings={onNavigateSettings} />;
+}
+
+function ConfiguredSilanMobileDrawerAccountBar({
+  onNavigateSettings,
+}: {
+  readonly onNavigateSettings?: (() => void) | undefined;
+}) {
+  const gt = useGT();
+  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const { user } = useUser();
+  const loadFailed = useClerkLoadFailed();
+  const { openAuthPrompt } = useT3ConnectAuthPrompt();
+
+  if (!isLoaded && !loadFailed) return null;
+
+  const accountLabel =
+    user?.primaryEmailAddress?.emailAddress ?? user?.fullName ?? user?.username ?? null;
+
+  return (
+    <div
+      data-silan-drawer-account-bar=""
+      className="flex items-center justify-between gap-2 border-t border-silan-line px-3 py-2 text-xs"
+    >
+      {loadFailed ? (
+        <button
+          type="button"
+          onClick={retryClerkLoad}
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-error-foreground transition-colors hover:opacity-80"
+        >
+          <AlertCircleIcon aria-hidden className="size-3.5 shrink-0" />
+          <span className="truncate">
+            <T>Can't reach sign-in service</T>
+          </span>
+        </button>
+      ) : isSignedIn ? (
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <span className="relative inline-grid size-6 shrink-0 place-items-center rounded-full bg-silan-accent-surface text-2xs font-medium text-primary">
+            {user?.imageUrl ? (
+              <img src={user.imageUrl} alt="" className="size-full rounded-full object-cover" />
+            ) : (
+              userInitial(accountLabel)
+            )}
+            <span
+              aria-hidden
+              className="absolute -right-px -bottom-px size-2 rounded-full bg-silan-ok ring-2 ring-silan-mist"
+            />
+          </span>
+          <span className="truncate text-foreground">{accountLabel ?? gt("Account")}</span>
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={() => openAuthPrompt()}
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <UserIcon aria-hidden className="size-3.5 shrink-0" />
+          <span className="truncate">
+            <T>Sign in (use across devices)</T>
+          </span>
+        </button>
+      )}
+      <Link
+        to="/settings/connections"
+        aria-label={gt("Devices, remote access & account")}
+        onClick={onNavigateSettings}
+        className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground"
+      >
+        <SettingsIcon aria-hidden className="size-4" />
+      </Link>
+    </div>
+  );
+}
+
 function ConfiguredT3ConnectSidebarAvatar() {
-  const { isLoaded, isSignedIn } = useAuth();
-  const m = useMessages();
+  const gt = useGT();
+  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const { user } = useUser();
+  const { environments } = useEnvironments();
+  const accountPage = useT3ConnectAccountPage();
 
   if (!isLoaded || !isSignedIn) return null;
 
+  const accountLabel =
+    user?.primaryEmailAddress?.emailAddress ?? user?.fullName ?? user?.username ?? gt("Account");
+  const deviceCount = Math.max(environments.length, 1);
+
   return (
-    <UserButton
-      appearance={{
-        elements: {
-          avatarBox: "size-7",
-          // Clerk's unlayered trigger reset (padding, radius, background) beats layered utilities.
-          userButtonTrigger: "mb-1! rounded-lg! p-1! hover:bg-sidebar-row-hover!",
-        },
-      }}
-    >
-      {T3_CONNECT_ACCOUNT_PAGES.map((page) => (
-        <UserButton.UserProfilePage
-          key={page.url}
-          label={m(page.label)}
-          labelIcon={page.icon}
-          url={page.url}
-        >
-          {page.content}
-        </UserButton.UserProfilePage>
-      ))}
-    </UserButton>
+    <>
+      <button
+        type="button"
+        data-silan-settings-account-bar="signed-in"
+        onClick={() => accountPage.open?.("t3-connect")}
+        className="flex min-h-13 w-full cursor-pointer items-center gap-2.5 border-t border-silan-line px-3 py-2 text-left transition-colors hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <span className="relative inline-grid size-7 shrink-0 place-items-center rounded-full bg-silan-accent-surface text-xs font-medium text-primary">
+          {user?.imageUrl ? (
+            <img src={user.imageUrl} alt="" className="size-full rounded-full object-cover" />
+          ) : (
+            userInitial(accountLabel)
+          )}
+          <span
+            aria-hidden
+            className="absolute -right-px -bottom-px size-2 rounded-full bg-silan-ok ring-2 ring-silan-mist"
+          />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-medium text-foreground">{accountLabel}</span>
+          <span className="mt-0.5 flex items-center gap-1 text-2xs text-silan-ok-foreground">
+            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-silan-ok" />
+            <span className="truncate">
+              {gt("Online · {count} devices", {
+                count: deviceCount,
+                $context: "settings sidebar signed-in account status",
+              })}
+            </span>
+          </span>
+        </span>
+        <EllipsisIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      </button>
+      {accountPage.portals}
+    </>
   );
 }
 
 function ConfiguredT3ConnectSidebarSignIn() {
-  const { isLoaded, isSignedIn } = useAuth();
+  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
   const loadFailed = useClerkLoadFailed();
   const { openAuthPrompt } = useT3ConnectAuthPrompt();
 
   if (loadFailed) {
     return (
-      <SidebarMenu>
-        <SidebarMenuItem>
-          <SidebarMenuButton onClick={retryClerkLoad}>
-            <RotateCwIcon />
-            <span>
-              <T>Retry Silan Connect</T>
-            </span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      </SidebarMenu>
+      <button
+        type="button"
+        data-silan-settings-account-bar="error"
+        onClick={retryClerkLoad}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 border-t border-silan-line px-3.5 py-2.5 text-left text-xs text-error-foreground transition-colors hover:bg-error-surface/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <AlertCircleIcon aria-hidden className="size-3.5 shrink-0" />
+          <span className="truncate">
+            <T>Can't reach sign-in service</T>
+          </span>
+        </span>
+        <span className="shrink-0 font-medium text-primary">
+          <T>Retry</T>
+        </span>
+      </button>
     );
   }
   if (!isLoaded || isSignedIn) return null;
 
   return (
-    <SidebarMenu>
-      <SidebarMenuItem>
-        <SidebarMenuButton onClick={openAuthPrompt}>
-          <LogInIcon />
-          <span>
-            <T>Sign in to Silan Connect</T>
-          </span>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    </SidebarMenu>
+    <button
+      type="button"
+      data-silan-settings-account-bar="signed-out"
+      onClick={() => openAuthPrompt()}
+      className="flex w-full cursor-pointer items-center justify-between gap-2 border-t border-silan-line px-3.5 py-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    >
+      <span className="inline-flex min-w-0 items-center gap-2">
+        <UserIcon aria-hidden className="size-3.5 shrink-0" />
+        <span className="truncate">
+          <T>Sign in (use across devices)</T>
+        </span>
+      </span>
+      <ChevronRightIcon aria-hidden className="size-3 shrink-0" />
+    </button>
   );
 }

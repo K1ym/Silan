@@ -1,8 +1,15 @@
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   RelayClientInstallConfirmationConflictError,
+  attachRelayClientInstallRetry,
   beginRelayClientInstall,
+  completeRelayClientInstall,
+  completeRelayClientInstallDialogClose,
+  dismissRelayClientInstallDialog,
+  failRelayClientInstall,
+  hideRelayClientInstallInBackground,
+  readRelayClientInstallDialogState,
   reportRelayClientInstallProgress,
   resetRelayClientInstallDialogForTests,
 } from "./relayClientInstallDialog";
@@ -34,5 +41,39 @@ describe("relay client install dialog coordinator", () => {
     expect((error as Error).message).toBe(
       "Cannot start relay client installation 2026.11.0; installation 2026.10.0 has dialog status installing.",
     );
+  });
+
+  it("transitions through background hide, completion, failure with retry, and dismissal", () => {
+    const retry = vi.fn();
+    attachRelayClientInstallRetry(retry);
+    beginRelayClientInstall("2026.11.0", { machineLabel: "MacBook Pro" });
+    hideRelayClientInstallInBackground();
+    expect(readRelayClientInstallDialogState()).toMatchObject({
+      status: "installing",
+      hiddenInBackground: true,
+      machineLabel: "MacBook Pro",
+    });
+
+    completeRelayClientInstall();
+    expect(readRelayClientInstallDialogState()).toMatchObject({
+      status: "complete",
+      machineLabel: "MacBook Pro",
+    });
+
+    dismissRelayClientInstallDialog();
+    completeRelayClientInstallDialogClose();
+    expect(readRelayClientInstallDialogState()).toEqual({ status: "idle" });
+
+    beginRelayClientInstall("2026.11.0");
+    failRelayClientInstall("Network interrupted");
+    const failed = readRelayClientInstallDialogState();
+    expect(failed).toMatchObject({
+      status: "failed",
+      message: "Network interrupted",
+    });
+    if (failed.status === "failed") {
+      failed.retry?.();
+    }
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

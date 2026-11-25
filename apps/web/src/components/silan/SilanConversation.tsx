@@ -62,6 +62,7 @@ import {
 } from "react";
 import { useStore } from "zustand";
 
+import { environmentCatalog } from "../../connection/catalog";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -92,7 +93,7 @@ import {
 } from "../../silan/shell/silanThreadReturn";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { useProjects } from "../../state/entities";
-import { useEnvironments } from "../../state/environments";
+import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan, silanDrafts } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -104,6 +105,7 @@ import {
 } from "../chat/canvasStore";
 import { ChatCanvas } from "../chat/ChatCanvas";
 import ChatMarkdown from "../ChatMarkdown";
+import { DeviceOfflineCard } from "../cloud/SilanConnectErrorCard";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
@@ -176,14 +178,59 @@ const emptyMessages: ReadonlyArray<SilanConversationMessage> = [];
 const emptyNotes: ReadonlyArray<SilanNotePage> = [];
 const emptyMemories: ReadonlyArray<SilanMemory> = [];
 
-function SilanStatus({ status }: { readonly status: Exclude<Selection["status"], "ready"> }) {
+function SilanStatus({
+  status,
+  environmentId,
+  onSelectEnvironment,
+}: {
+  readonly status: Exclude<Selection["status"], "ready">;
+  readonly environmentId?: EnvironmentId | null;
+  readonly onSelectEnvironment?: (id: EnvironmentId) => void;
+}) {
   const gt = useGT();
+  const { environments } = useEnvironments();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const retryNow = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
+  const [reconnecting, setReconnecting] = useState(false);
+
+  if (status === "offline") {
+    const targetEnvironment =
+      environmentId != null
+        ? environments.find((env) => env.environmentId === environmentId)
+        : undefined;
+    const machineName = targetEnvironment?.label ?? gt("This computer");
+    const canBackToLocal =
+      primaryEnvironmentId !== null &&
+      environmentId != null &&
+      environmentId !== primaryEnvironmentId &&
+      onSelectEnvironment !== undefined;
+    return (
+      <div className="flex flex-1 items-center justify-center p-6">
+        <DeviceOfflineCard
+          className="w-full max-w-[360px]"
+          machineName={machineName}
+          reconnecting={reconnecting}
+          {...(canBackToLocal
+            ? { onBackToLocal: () => onSelectEnvironment(primaryEnvironmentId) }
+            : {})}
+          {...(environmentId != null
+            ? {
+                onReconnectNow: () => {
+                  setReconnecting(true);
+                  void retryNow(environmentId).finally(() => setReconnecting(false));
+                },
+              }
+            : {})}
+        />
+      </div>
+    );
+  }
+
   const message = {
     loading: gt("Connecting to Silan…"),
-    offline: gt("This environment is offline."),
-    unsupported: gt("This environment does not support Silan conversations."),
-    "access-denied": gt("Silan conversations are available to the environment owner."),
-    "select-environment": gt("Choose an environment for Silan."),
+    unsupported: gt("This computer does not support Silan conversations."),
+    "access-denied": gt("Silan conversations are available to the computer owner."),
+    "select-environment": gt("Choose a computer for Silan."),
   }[status];
   return (
     <Empty className="flex-1">
@@ -998,7 +1045,13 @@ function SilanEnvironmentView({
               {...(status === "offline" ? {} : workspaceAreaProps("home", 1, "Silan"))}
               className="flex min-h-0 flex-1 flex-col"
             >
-              <SilanStatus status={status} />
+              <SilanStatus
+                status={status}
+                environmentId={environmentId}
+                onSelectEnvironment={(nextId) => {
+                  void select(nextId);
+                }}
+              />
             </div>
           ) : newTopic ? null : (
             <SilanTimeline

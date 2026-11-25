@@ -2,15 +2,9 @@ import { useAuth } from "@clerk/react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { pipe } from "effect/Function";
-import {
-  ChevronsLeftRightEllipsisIcon,
-  LogInIcon,
-  PlusIcon,
-  RotateCwIcon,
-  TerminalIcon,
-} from "lucide-react";
+import { ChevronRightIcon, Link2Icon, MailIcon, PlusIcon, ShieldIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   type DesktopDiscoveredSshHost,
@@ -51,7 +45,6 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
-import { AnimatedHeight } from "../AnimatedHeight";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { environmentCatalog } from "~/connection/catalog";
 import {
@@ -68,6 +61,7 @@ import {
 import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
+import { SignInServiceUnreachableCard } from "../cloud/SilanConnectErrorCard";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
@@ -84,12 +78,32 @@ import {
 } from "./ConnectionsSettings.logic";
 
 const SSH_ENVIRONMENTS_ENABLED: boolean = false;
-const SSH_PROTOCOL_NAME = "SSH";
+const GITHUB_PROVIDER_NAME = "GitHub";
+const GOOGLE_PROVIDER_NAME = "Google";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
 const sshHostSuggestionValue = (target: DesktopDiscoveredSshHost) =>
   target.port === null ? target.alias : `[${target.alias}]:${target.port}`;
+
+function GitHubGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.46-.15.46-.33v-1.16c-1.88.41-2.28-.91-2.28-.91-.31-.78-.75-.99-.75-.99-.62-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.61 1.04 1.59.74 1.98.57.06-.44.24-.74.43-.91-1.5-.17-3.08-.75-3.08-3.34 0-.74.26-1.34.7-1.82-.07-.17-.3-.86.07-1.79 0 0 .57-.18 1.87.7a6.5 6.5 0 0 1 3.4 0c1.3-.88 1.87-.7 1.87-.7.37.93.14 1.62.07 1.79.44.48.7 1.08.7 1.82 0 2.6-1.58 3.17-3.09 3.33.24.21.46.63.46 1.26v1.87c0 .18.12.4.47.33A6.8 6.8 0 0 0 8 1.2Z" />
+    </svg>
+  );
+}
+
+function GoogleGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M14.5 8.15c0-.48-.04-.94-.12-1.38H8v2.62h3.65a3.12 3.12 0 0 1-1.35 2.05v1.7h2.19c1.28-1.18 2.01-2.92 2.01-4.99Z" />
+      <path d="M8 14.8c1.83 0 3.36-.6 4.49-1.66l-2.19-1.7c-.61.41-1.38.65-2.3.65-1.77 0-3.27-1.2-3.8-2.8H1.94v1.75A6.8 6.8 0 0 0 8 14.8Z" />
+      <path d="M4.2 9.29a4.08 4.08 0 0 1 0-2.58V4.96H1.94a6.8 6.8 0 0 0 0 6.08L4.2 9.29Z" />
+      <path d="M8 3.91c1 0 1.89.34 2.59 1.01l1.94-1.94A6.5 6.5 0 0 0 8 1.2 6.8 6.8 0 0 0 1.94 4.96L4.2 6.71c.53-1.6 2.03-2.8 3.8-2.8Z" />
+    </svg>
+  );
+}
 
 export function AddEnvironmentDialog({
   open,
@@ -97,6 +111,7 @@ export function AddEnvironmentDialog({
   error,
   savedEnvironments,
   showTrigger = true,
+  initialAdvancedOpen = false,
   onOpenChange,
   onErrorChange,
 }: {
@@ -105,6 +120,7 @@ export function AddEnvironmentDialog({
   readonly error: string | null;
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
   readonly showTrigger?: boolean;
+  readonly initialAdvancedOpen?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onErrorChange: (error: string | null) => void;
 }) {
@@ -119,6 +135,10 @@ export function AddEnvironmentDialog({
     reportFailure: false,
   });
   const relayDiscoveryState = useRelayEnvironmentDiscovery();
+  const showCloudPrimary = routeTarget === null && hasCloudPublicConfig();
+  const [advancedOpen, setAdvancedOpen] = useState(() => !showCloudPrimary || initialAdvancedOpen);
+  const hostInputRef = useRef<HTMLInputElement>(null);
+
   const savedDesktopSshEnvironmentKeys = (() => {
     const keys = new Set<string>();
     for (const environment of savedEnvironments) {
@@ -159,6 +179,16 @@ export function AddEnvironmentDialog({
   useEffect(() => {
     if (isSshDiscoveryActive) refreshDesktopSshHosts();
   }, [isSshDiscoveryActive, refreshDesktopSshHosts]);
+
+  // Sync disclosure default when opening in manual-first vs sign-in-first mode.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setAdvancedOpen(!showCloudPrimary || initialAdvancedOpen);
+    }
+  }
+
   const discoveredSshHosts = desktopSshHosts.data ?? EMPTY_DISCOVERED_SSH_HOSTS;
   const unsavedDiscoveredSshHosts = discoveredSshHosts.filter((target) => {
     const address = formatDesktopSshTarget(target);
@@ -186,6 +216,7 @@ export function AddEnvironmentDialog({
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
+      setAdvancedOpen(!showCloudPrimary);
     }
     onOpenChange(nextOpen);
   };
@@ -209,10 +240,10 @@ export function AddEnvironmentDialog({
     handleOpenChange(false);
     toastManager.add({
       type: "success",
-      title: routeTarget ? gt("Route added") : gt("Environment connected"),
+      title: routeTarget ? gt("Route added") : gt("Computer connected"),
       description: routeTarget
-        ? gt("{environment} can now be reached over SSH {host}.", {
-            environment: routeTarget.label,
+        ? gt("{computer} can now be reached over SSH {host}.", {
+            computer: routeTarget.label,
             host: target.alias,
           })
         : gt("{host} is ready over an SSH-managed tunnel.", { host: target.alias }),
@@ -250,12 +281,12 @@ export function AddEnvironmentDialog({
       const message =
         error instanceof Error
           ? (thrownErrorMessage(error, m) ?? error.message)
-          : gt("Failed to add backend.");
+          : gt("Could not connect this computer.");
       onErrorChange(message);
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not add backend"),
+          title: gt("Could not connect computer"),
           description: message,
         }),
       );
@@ -273,12 +304,12 @@ export function AddEnvironmentDialog({
         const message =
           error instanceof Error
             ? (thrownErrorMessage(error, m) ?? error.message)
-            : gt("Failed to add backend.");
+            : gt("Could not connect this computer.");
         onErrorChange(message);
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: gt("Could not add backend"),
+            title: gt("Could not connect computer"),
             description: message,
           }),
         );
@@ -293,14 +324,14 @@ export function AddEnvironmentDialog({
         ? {
             type: "success",
             title: gt("Route added"),
-            description: gt("{environment} now has another way to connect.", {
-              environment: routeTarget.label,
+            description: gt("{computer} now has another way to connect.", {
+              computer: routeTarget.label,
             }),
           }
         : {
             type: "success",
-            title: gt("Backend added"),
-            description: gt("The environment is saved and will reconnect on app startup."),
+            title: gt("Computer connected"),
+            description: gt("This computer is saved and will reconnect automatically."),
           },
     );
     setIsAddingSavedBackend(false);
@@ -389,90 +420,22 @@ export function AddEnvironmentDialog({
     }
     setSavedBackendHost(value);
   };
-  const renderConnectionModeCard = (input: {
-    readonly mode: "remote" | "ssh";
-    readonly title: string;
-    readonly description: string;
-    readonly icon?: ReactNode;
-  }) => {
-    const selected = savedBackendMode === input.mode;
-    return (
-      <button
-        type="button"
-        aria-pressed={selected}
-        className={cn(
-          "group flex min-h-24 items-start gap-3 rounded-lg border p-4 text-left",
-          selected ? "border-primary/50 bg-primary/5" : "border-border/60 hover:bg-muted/40",
-        )}
-        disabled={isAddingSavedBackend}
-        onClick={() => {
-          if (!selected) onErrorChange(null);
-          setSavedBackendMode(input.mode);
-        }}
-      >
-        {input.icon ? (
-          <span
-            className={cn(
-              "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border",
-              selected
-                ? "border-primary/30 bg-primary/10 text-primary"
-                : "border-border/70 bg-background text-muted-foreground group-hover:text-foreground",
-            )}
-          >
-            {input.icon}
-          </span>
-        ) : null}
-        <span className="min-w-0">
-          <span className="block text-sm font-medium text-foreground">{input.title}</span>
-          <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-            {input.description}
-          </span>
-        </span>
-      </button>
-    );
+
+  const handleRemoteFieldKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && savedBackendHost.trim().length > 0) {
+      event.preventDefault();
+      void handleAddSavedBackend();
+    }
   };
 
-  const renderRemoteFields = () => (
-    <div className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-        <label className="block">
-          <span className="mb-1.5 block text-xs font-medium text-foreground">
-            <T>Host</T>
-          </span>
-          <Input
-            value={savedBackendHost}
-            onChange={(event) => handleSavedBackendHostChange(event.target.value)}
-            placeholder="backend.example.com"
-            disabled={isAddingSavedBackend}
-            spellCheck={false}
-          />
-        </label>
-        <label className="block">
-          <span className="mb-1.5 block text-xs font-medium text-foreground">
-            <T>Pairing code</T>
-          </span>
-          <Input
-            value={savedBackendPairingCode}
-            onChange={(event) => setSavedBackendPairingCode(event.target.value)}
-            placeholder={gt("PAIRCODE")}
-            disabled={isAddingSavedBackend}
-            spellCheck={false}
-          />
-        </label>
-      </div>
-      <div>
-        <span className="mt-1 block text-2xs text-muted-foreground">
-          <T>Paste a full pairing URL here to fill both fields automatically.</T>
-        </span>
-      </div>
-    </div>
-  );
   const relayRouteOffer =
     routeTarget !== null &&
     !routeTarget.relayManaged &&
     relayDiscoveryState.environments.has(routeTarget.environmentId)
       ? relayDiscoveryState.environments.get(routeTarget.environmentId)!.environment
       : null;
+
   const addRelayRoute = async () => {
     if (relayRouteOffer === null || routeTarget === null) return;
     setIsAddingSavedBackend(true);
@@ -501,17 +464,18 @@ export function AddEnvironmentDialog({
       type: "success",
       title: gt("Route added"),
       description: gt(
-        "{environment} falls back to Silan Connect when its other routes are unreachable.",
-        { environment: routeTarget.label },
+        "{computer} falls back to Silan Connect when its other routes are unreachable.",
+        { computer: routeTarget.label },
       ),
     });
   };
+
   const renderRemoteModeBody = () => (
-    <div className="space-y-4">
+    <div className="space-y-2.5">
       {relayRouteOffer !== null ? (
-        <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-silan-mist px-3 py-2 ring-1 ring-inset ring-silan-line">
           <p className="text-xs text-muted-foreground">
-            <T>This machine is on your Silan Connect account. Use it as a fallback route.</T>
+            <T>This computer is on your Silan Connect account. Use it as a backup route.</T>
           </p>
           <Button
             size="xs"
@@ -523,23 +487,53 @@ export function AddEnvironmentDialog({
           </Button>
         </div>
       ) : null}
-      {renderRemoteFields()}
+      <p className="text-2xs text-muted-foreground">
+        <T>For office networks, self-hosted setups, or an existing pairing link:</T>
+      </p>
+      <div className="flex h-9 items-center gap-2 rounded-lg bg-background px-3 text-sm ring-1 ring-inset ring-input focus-within:ring-ring">
+        <Link2Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <Input
+          ref={hostInputRef}
+          unstyled
+          nativeInput
+          aria-label={gt("Computer address or pairing link")}
+          value={savedBackendHost}
+          onChange={(event) => handleSavedBackendHostChange(event.target.value)}
+          onKeyDown={handleRemoteFieldKeyDown}
+          placeholder={gt(
+            "Paste a pairing link or enter computer address (e.g. my-mac.example.com)",
+          )}
+          disabled={isAddingSavedBackend}
+          spellCheck={false}
+          className="min-w-0 flex-1"
+        />
+      </div>
+      <div className="grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <Input
+          aria-label={gt("6-digit pairing code")}
+          value={savedBackendPairingCode}
+          onChange={(event) => setSavedBackendPairingCode(event.target.value)}
+          onKeyDown={handleRemoteFieldKeyDown}
+          placeholder={gt("6-digit pairing code (auto-filled from link)")}
+          disabled={isAddingSavedBackend}
+          spellCheck={false}
+        />
+        <Button
+          variant="secondary"
+          disabled={isAddingSavedBackend}
+          onClick={() => void handleAddSavedBackend()}
+        >
+          {isAddingSavedBackend
+            ? gt("Connecting…")
+            : routeTarget
+              ? gt("Add route")
+              : gt("Connect this computer")}
+        </Button>
+      </div>
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
-      <Button
-        variant="outline"
-        className="w-full"
-        disabled={isAddingSavedBackend}
-        onClick={() => void handleAddSavedBackend()}
-      >
-        <PlusIcon className="size-3.5" />
-        {isAddingSavedBackend
-          ? gt("Adding…")
-          : routeTarget
-            ? gt("Add route")
-            : gt("Add environment")}
-      </Button>
     </div>
   );
+
   const renderSshFields = () => (
     <div className="space-y-4">
       <div className="space-y-3">
@@ -661,21 +655,26 @@ export function AddEnvironmentDialog({
           </Alert>
         ) : null}
         <Button
-          variant="outline"
+          variant="secondary"
           className="w-full"
           disabled={isAddingSavedBackend}
           onClick={() => void handleAddSavedBackend()}
         >
           <PlusIcon className="size-3.5" />
           {isAddingSavedBackend
-            ? gt("Adding…")
+            ? gt("Connecting…")
             : routeTarget
               ? gt("Add route")
-              : gt("Add environment")}
+              : gt("Connect this computer")}
         </Button>
       </div>
     </div>
   );
+
+  const expandManualPairing = () => {
+    setAdvancedOpen(true);
+    window.setTimeout(() => hostInputRef.current?.focus(), 0);
+  };
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -685,10 +684,10 @@ export function AddEnvironmentDialog({
             render={
               <DialogTrigger
                 render={
-                  <Button size="xs" variant="ghost-muted" aria-label={gt("Add environment")}>
+                  <Button size="xs" variant="ghost-muted" aria-label={gt("Connect computer")}>
                     <PlusIcon className="size-3" />
                     <span>
-                      <T>Add environment</T>
+                      <T>Connect computer</T>
                     </span>
                   </Button>
                 }
@@ -696,56 +695,76 @@ export function AddEnvironmentDialog({
             }
           />
           <TooltipPopup side="top">
-            <T>Add environment</T>
+            <T>Connect computer</T>
           </TooltipPopup>
         </Tooltip>
       ) : null}
-      <DialogPopup className="max-h-[80dvh] sm:max-w-3xl">
+      <DialogPopup className="max-h-[85dvh] sm:max-w-[492px]">
         <DialogHeader>
-          <DialogTitle>
+          <DialogTitle data-silan-settings-display="">
             {routeTarget
-              ? gt("Add a route to {environment}", { environment: routeTarget.label })
-              : gt("Add Environment")}
+              ? gt("Add a route to {computer}", { computer: routeTarget.label })
+              : gt("Connect your other computers")}
           </DialogTitle>
           <DialogDescription>
             {routeTarget
               ? gt(
-                  "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
+                  "Pair this computer again over another address, such as its Tailscale name. It joins the existing routes instead of adding a duplicate.",
                 )
-              : gt("Pair another environment to this client.")}
+              : gt(
+                  "Works locally without signing in. Signing in just lets your devices find each other automatically.",
+                )}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          <div className="space-y-4">
-            {routeTarget === null && hasCloudPublicConfig() ? (
-              <AddEnvironmentCloudSignInSection savedEnvironments={savedEnvironments} />
+          <div className="flex flex-col gap-3.5">
+            {showCloudPrimary ? (
+              <AddEnvironmentCloudSignInSection
+                savedEnvironments={savedEnvironments}
+                onUsePairingCode={expandManualPairing}
+              />
             ) : null}
-            <div
-              className={cn(
-                "grid gap-3",
-                SSH_ENVIRONMENTS_ENABLED && desktopBridge ? "sm:grid-cols-2" : undefined,
-              )}
-            >
-              {renderConnectionModeCard({
-                mode: "remote",
-                title: gt("Remote link"),
-                description: gt("Enter a backend host and pairing code."),
-                icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
-              })}
-              {SSH_ENVIRONMENTS_ENABLED && desktopBridge
-                ? renderConnectionModeCard({
-                    mode: "ssh",
-                    title: SSH_PROTOCOL_NAME,
-                    description: gt("Use local SSH config, agent, and tunnels for the backend."),
-                    icon: <TerminalIcon aria-hidden className="size-4" />,
-                  })
-                : null}
-            </div>
-            <AnimatedHeight>
-              {SSH_ENVIRONMENTS_ENABLED && savedBackendMode === "ssh"
-                ? renderSshFields()
-                : renderRemoteModeBody()}
-            </AnimatedHeight>
+
+            {showCloudPrimary ? (
+              <div
+                data-silan-advanced-pairing=""
+                className="overflow-hidden rounded-xl bg-background ring-1 ring-inset ring-silan-line"
+              >
+                <button
+                  type="button"
+                  aria-expanded={advancedOpen}
+                  onClick={() => setAdvancedOpen((current) => !current)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <Link2Icon aria-hidden className="size-3.5 shrink-0" />
+                    <span className="truncate">
+                      <T>Other ways to connect (pairing link, code, or custom domain)</T>
+                    </span>
+                  </span>
+                  <ChevronRightIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+                      advancedOpen && "rotate-90",
+                    )}
+                  />
+                </button>
+                {advancedOpen ? (
+                  <div className="border-t border-silan-line px-3.5 pt-3 pb-3.5">
+                    {SSH_ENVIRONMENTS_ENABLED && savedBackendMode === "ssh"
+                      ? renderSshFields()
+                      : renderRemoteModeBody()}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div>
+                {SSH_ENVIRONMENTS_ENABLED && savedBackendMode === "ssh"
+                  ? renderSshFields()
+                  : renderRemoteModeBody()}
+              </div>
+            )}
           </div>
         </DialogPanel>
       </DialogPopup>
@@ -755,57 +774,127 @@ export function AddEnvironmentDialog({
 
 function AddEnvironmentCloudSignInSection({
   savedEnvironments,
+  onUsePairingCode,
 }: {
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
+  readonly onUsePairingCode: () => void;
 }) {
   const gt = useGT();
   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
   const loadFailed = useClerkLoadFailed();
-  const { openAuthPrompt } = useT3ConnectAuthPrompt();
+  const { openAuthPrompt, openAuthPromptForEmail } = useT3ConnectAuthPrompt();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const [email, setEmail] = useState("");
+
+  if (loadFailed) {
+    return (
+      <SignInServiceUnreachableCard onUsePairingCode={onUsePairingCode} onRetry={retryClerkLoad} />
+    );
+  }
+
+  const handleEmailSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    openAuthPromptForEmail(email);
+  };
 
   return (
-    <div className="space-y-3 rounded-lg border border-border/70 bg-muted/25 p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-foreground">
-            <T>Sign in to automatically connect your other computers</T>
-          </p>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            <T>
-              Sign in to Silan Connect and compatible computers on your account will join
-              automatically.
-            </T>
-          </p>
-        </div>
-        {loadFailed ? (
-          <Button size="sm" variant="outline" onClick={retryClerkLoad}>
-            <RotateCwIcon className="size-3.5" />
-            <T>Retry sign-in</T>
-          </Button>
-        ) : !isSignedIn ? (
-          <Button size="sm" disabled={!isLoaded} onClick={openAuthPrompt}>
-            <LogInIcon className="size-3.5" />
-            <T>Sign in</T>
-          </Button>
-        ) : null}
+    <div className="flex flex-col gap-3 rounded-xl bg-silan-mist p-4 ring-1 ring-inset ring-silan-line">
+      <div>
+        <p className="text-sm font-medium text-foreground">
+          <T>Sign in to connect your other computers</T>
+        </p>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+          <T>
+            Computers signed into the same account show up automatically, without addresses or
+            pairing codes.
+          </T>
+        </p>
       </div>
+
       {isSignedIn ? (
-        <div className="overflow-hidden rounded-md border border-border/70 bg-background">
+        <div className="overflow-hidden rounded-xl bg-background ring-1 ring-inset ring-silan-line">
           <CloudEnvironmentConnectRows
             primaryEnvironmentId={primaryEnvironmentId}
             savedEnvironments={savedEnvironments}
             showSavedEnvironments
             empty={
-              <p className="px-3 py-3 text-xs text-muted-foreground">
-                {gt(
-                  "Signed in. Compatible computers linked to your account will appear and connect automatically.",
-                )}
+              <p className="px-3.5 py-3 text-xs text-muted-foreground">
+                {gt("Signed in. Computers on your account will appear and connect automatically.")}
               </p>
             }
           />
         </div>
-      ) : null}
+      ) : (
+        <>
+          <form
+            onSubmit={handleEmailSubmit}
+            className="grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"
+          >
+            <div className="flex h-9 items-center gap-2 rounded-lg bg-background px-3 text-sm ring-1 ring-inset ring-input focus-within:ring-ring">
+              <MailIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <Input
+                type="email"
+                unstyled
+                nativeInput
+                aria-label={gt("Email address")}
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder={gt("Enter email for a verification code")}
+                disabled={!isLoaded}
+                autoComplete="email"
+                className="min-w-0 flex-1"
+              />
+            </div>
+            <Button type="submit" disabled={!isLoaded} className="w-full sm:w-auto">
+              <T>Send code</T>
+            </Button>
+          </form>
+
+          <div className="flex items-center gap-2.5 text-2xs text-muted-foreground">
+            <span aria-hidden className="h-px flex-1 bg-silan-line" />
+            <span>
+              <T>or continue with</T>
+            </span>
+            <span aria-hidden className="h-px flex-1 bg-silan-line" />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!isLoaded}
+              onClick={() => openAuthPrompt()}
+              className="w-full"
+            >
+              <GitHubGlyph />
+              <span className="max-sm:hidden">
+                <T>Continue with GitHub</T>
+              </span>
+              <span className="sm:hidden">{GITHUB_PROVIDER_NAME}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!isLoaded}
+              onClick={() => openAuthPrompt()}
+              className="w-full"
+            >
+              <GoogleGlyph />
+              <span className="max-sm:hidden">
+                <T>Continue with Google</T>
+              </span>
+              <span className="sm:hidden">{GOOGLE_PROVIDER_NAME}</span>
+            </Button>
+          </div>
+        </>
+      )}
+
+      <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+        <ShieldIcon aria-hidden className="size-3.5 shrink-0" />
+        <span>
+          <T>Chats, notes, and files stay on each computer over an end-to-end encrypted link.</T>
+        </span>
+      </div>
     </div>
   );
 }

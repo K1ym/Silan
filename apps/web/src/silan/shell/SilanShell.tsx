@@ -6,7 +6,7 @@ import {
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { MessageCircleIcon, NotebookPenIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
-import { useState, type ReactElement } from "react";
+import { lazy, Suspense, useState, type ReactElement } from "react";
 
 import type { AppSidebarShell } from "../../components/AppSidebarLayout";
 import silanDoneIcon from "../../../../../assets/silan/status/silan-done.svg?url";
@@ -37,6 +37,12 @@ import { SilanNow } from "./SilanNow";
 import { SilanSidebarHeader } from "./SilanSidebarHeader";
 import { SilanSidebarList } from "./SilanSidebarList";
 import { rememberSilanRouteSelection, useSilanShellEnvironmentState } from "./silanShellState";
+
+const SilanMobileDrawerAccountBar = lazy(() =>
+  import("../../components/clerk/T3ConnectSidebarSignIn").then((module) => ({
+    default: module.SilanMobileDrawerAccountBar,
+  })),
+);
 
 const SILAN_SIDEBAR_WIDTH = 264;
 const SILAN_SIDEBAR_WIDTH_STORAGE_KEY = "silan_sidebar_width";
@@ -249,7 +255,7 @@ function SilanRail() {
 /** The panel beside the rail: Notes management on `/notes`, her letterhead + Now + lists elsewhere. */
 function SilanSidebarPanel() {
   // On phones the sheet carries the rail; on wider screens it stays outside the panel.
-  const { isMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const isNotesRoute = useLocation({ select: (location) => location.pathname === "/notes" });
   return (
     <div className="flex h-full min-h-0">
@@ -273,6 +279,11 @@ function SilanSidebarPanel() {
                 <SidebarUpdatePill />
               </SidebarMenu>
             </div>
+            {isMobile ? (
+              <Suspense fallback={null}>
+                <SilanMobileDrawerAccountBar onNavigateSettings={() => setOpenMobile(false)} />
+              </Suspense>
+            ) : null}
           </>
         )}
       </div>
@@ -286,7 +297,6 @@ function SilanDesktopRail() {
 }
 
 export const silanAppShell: AppSidebarShell = {
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
   label: "Silan",
   rail: <SilanDesktopRail />,
   sidebar: <SilanSidebarPanel />,

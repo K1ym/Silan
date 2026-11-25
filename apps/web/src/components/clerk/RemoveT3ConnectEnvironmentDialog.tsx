@@ -1,6 +1,6 @@
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { T, Var } from "gt-react";
 import { useState } from "react";
 
 import { useRelayEnvironmentDiscovery } from "../../state/environments";
@@ -13,8 +13,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
-import { Button, InlineButton } from "../ui/button";
-import { useT3ConnectAccountPage } from "./T3ConnectAccountPages";
+import { Button } from "../ui/button";
 
 export function RemoveT3ConnectEnvironmentDialog({
   environmentLabel,
@@ -27,8 +26,6 @@ export function RemoveT3ConnectEnvironmentDialog({
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }) {
-  const accountPage = useT3ConnectAccountPage();
-  const gt = useGT();
   const discovery = useRelayEnvironmentDiscovery();
   const registration = environmentId
     ? Discovery.relayEnvironmentRegistration(discovery, environmentId)
@@ -40,65 +37,38 @@ export function RemoveT3ConnectEnvironmentDialog({
   ) {
     setShown({ label: environmentLabel, registration });
   }
-  const openAccountPage = accountPage.open;
-  const accountPageLink = openAccountPage ? (
-    <InlineButton
-      onClick={() => {
-        onCancel();
-        openAccountPage();
-      }}
-    >
-      <T>Silan Connect settings</T>
-    </InlineButton>
-  ) : (
-    gt("Silan Connect settings")
-  );
 
   return (
-    <>
-      <AlertDialog
-        open={environmentLabel !== null}
-        onOpenChange={(open) => {
-          if (!open) onCancel();
-        }}
-      >
-        <AlertDialogPopup>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              <T>
-                Remove <Var>{shown.label}</Var> from this device?
-              </T>
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              <T>This forgets its pairing, credentials, and cached threads here.</T>
-            </AlertDialogDescription>
-            <AlertDialogDescription>
-              {shown.registration === "registered" ? (
-                <T>
-                  It stays on your Silan Connect account and keeps its host space. Deregister it in{" "}
-                  <Var>{accountPageLink}</Var> to free it.
-                </T>
-              ) : shown.registration === "unregistered" ? (
-                gt("It's no longer on your Silan Connect account.")
-              ) : (
-                <T>
-                  This doesn't change your Silan Connect account. To deregister it there, use{" "}
-                  <Var>{accountPageLink}</Var>.
-                </T>
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" />}>
-              <T>Cancel</T>
-            </AlertDialogClose>
-            <Button variant="destructive" onClick={onConfirm}>
-              <T>Remove from this device</T>
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
-      {accountPage.portals}
-    </>
+    <AlertDialog
+      open={environmentLabel !== null}
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+    >
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            <T>
+              Remove "<Var>{shown.label}</Var>"?
+            </T>
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            <T>
+              It will stay hidden on this computer and won't be added back automatically even when
+              it comes online again. Nothing on that computer is deleted, and you can add it back
+              anytime in Settings.
+            </T>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogClose render={<Button variant="secondary" />}>
+            <T>Cancel</T>
+          </AlertDialogClose>
+          <Button variant="destructive" onClick={onConfirm}>
+            <T>Remove device</T>
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
   );
 }

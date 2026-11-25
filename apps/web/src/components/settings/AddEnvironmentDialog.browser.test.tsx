@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
     AsyncResult.success(undefined),
   ),
   refresh: () => {},
+  hasCloudPublicConfig: false,
+  clerkLoadFailed: false,
+  openAuthPrompt: vi.fn(),
 }));
 
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
@@ -34,10 +37,29 @@ vi.mock(import("~/state/query"), async (original) => ({
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   useRelayEnvironmentDiscovery: (() => ({ environments: new Map() })) as never,
+  usePrimaryEnvironmentId: () => null,
 }));
 vi.mock(import("~/state/server"), async (original) => ({
   ...(await original()),
   primaryServerKeybindingsAtom: Atom.make([]) as never,
+}));
+vi.mock(import("~/cloud/publicConfig"), async (original) => ({
+  ...(await original()),
+  hasCloudPublicConfig: () => mocks.hasCloudPublicConfig,
+}));
+vi.mock(import("@clerk/react"), async (original) => ({
+  ...(await original()),
+  useAuth: (() => ({ isLoaded: true, isSignedIn: false })) as never,
+}));
+vi.mock(import("../clerk/clerkLoadFailure"), async (original) => ({
+  ...(await original()),
+  useClerkLoadFailed: () => mocks.clerkLoadFailed,
+}));
+vi.mock(import("../clerk/useT3ConnectAuthPrompt"), () => ({
+  useT3ConnectAuthPrompt: () => ({
+    openAuthPrompt: mocks.openAuthPrompt,
+    openAuthPromptForEmail: mocks.openAuthPrompt,
+  }),
 }));
 
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
@@ -59,33 +81,63 @@ function Owner() {
   );
 }
 
-function setup() {
+function setup(options?: { hasCloudPublicConfig?: boolean; clerkLoadFailed?: boolean }) {
   mocks.connectSshEnvironment.mockClear();
+  mocks.openAuthPrompt.mockClear();
+  mocks.hasCloudPublicConfig = options?.hasCloudPublicConfig ?? false;
+  mocks.clerkLoadFailed = options?.clerkLoadFailed ?? false;
   return stubGlobal("desktopBridge", {});
 }
 
-const remoteCard = () => page.getByRole("button", { name: /Remote link/ });
-const sshCard = () => page.getByRole("button", { name: /^SSH/ });
-
 describe("AddEnvironmentDialog", () => {
-  it("hides the SSH mode card in Silan 1 even with a desktop bridge and resets Remote link fields on dismiss", async () => {
-    using _bridge = setup();
+  it("hides SSH mode in Silan 1 and resets manual pairing fields on dismiss", async () => {
+    using _bridge = setup({ hasCloudPublicConfig: false });
     await using _screen = await render(<Owner />);
 
-    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
-    await expect.element(remoteCard()).toHaveAttribute("aria-pressed", "true");
-    await expect.element(sshCard()).not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("button", { name: "Connect computer" }));
+    await expect.element(page.getByText("Connect your other computers")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /^SSH/ })).not.toBeInTheDocument();
 
-    await userEvent.fill(page.getByPlaceholder("backend.example.com"), "devbox.example.com");
-    await userEvent.fill(page.getByPlaceholder("PAIRCODE"), "PAIRCODE");
+    const hostInput = page.getByLabelText("Computer address or pairing link");
+    const codeInput = page.getByLabelText("6-digit pairing code");
+    await userEvent.fill(hostInput, "devbox.example.com");
+    await userEvent.fill(codeInput, "PAIRCODE");
     await userEvent.keyboard("{Escape}");
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 
-    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
-    await expect.element(remoteCard()).toHaveAttribute("aria-pressed", "true");
-    await expect.element(sshCard()).not.toBeInTheDocument();
-    await expect.element(page.getByPlaceholder("backend.example.com")).toHaveValue("");
-    await expect.element(page.getByPlaceholder("PAIRCODE")).toHaveValue("");
+    await userEvent.click(page.getByRole("button", { name: "Connect computer" }));
+    await expect.element(page.getByLabelText("Computer address or pairing link")).toHaveValue("");
+    await expect.element(page.getByLabelText("6-digit pairing code")).toHaveValue("");
     expect(mocks.connectSshEnvironment).not.toHaveBeenCalled();
+  });
+
+  it("puts sign-in on the primary path and collapses manual pairing by default", async () => {
+    using _bridge = setup({ hasCloudPublicConfig: true });
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Connect computer" }));
+    await expect.element(page.getByText("Sign in to connect your other computers")).toBeVisible();
+    const disclosure = page.getByRole("button", {
+      name: /Other ways to connect/,
+    });
+    await expect.element(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expect
+      .element(page.getByLabelText("Computer address or pairing link"))
+      .not.toBeInTheDocument();
+
+    await userEvent.click(disclosure);
+    await expect.element(disclosure).toHaveAttribute("aria-expanded", "true");
+    await expect.element(page.getByLabelText("Computer address or pairing link")).toBeVisible();
+  });
+
+  it("shows the sign-in service unreachable card and expands manual pairing on fallback", async () => {
+    using _bridge = setup({ hasCloudPublicConfig: true, clerkLoadFailed: true });
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Connect computer" }));
+    await expect.element(page.getByText("Can't reach sign-in service")).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Use pairing code" }));
+    await expect.element(page.getByLabelText("Computer address or pairing link")).toBeVisible();
   });
 });

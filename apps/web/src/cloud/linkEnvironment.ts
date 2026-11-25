@@ -30,7 +30,8 @@ import { m } from "../i18n/messages";
 import { resolveCloudPublicConfig } from "./publicConfig";
 import {
   beginRelayClientInstall,
-  finishRelayClientInstall,
+  completeRelayClientInstall,
+  failRelayClientInstall,
   reportRelayClientInstallProgress,
 } from "./relayClientInstallDialog";
 
@@ -63,26 +64,31 @@ const ensureRelayClientAvailable = Effect.fn("linkEnvironment.ensureRelayClientA
     const status = yield* registry
       .run(environmentId, request(WS_METHODS.cloudGetRelayClientStatus, {}))
       .pipe(
-        Effect.mapError(relayClientRpcError(m(msg("Could not check relay client availability.")))),
+        Effect.mapError(
+          relayClientRpcError(m(msg("Could not check secure connection component availability."))),
+        ),
       );
     if (status.status === "available") return;
     if (status.status === "unsupported") {
       return yield* new CloudEnvironmentLinkError({
         message: m(
-          msg("Silan cannot install the relay client automatically on {platform}-{arch}.", {
-            platform: status.platform,
-            arch: status.arch,
-          }),
+          msg(
+            "Silan cannot install the secure connection component automatically on {platform}-{arch}.",
+            {
+              platform: status.platform,
+              arch: status.arch,
+            },
+          ),
         ),
       });
     }
 
     yield* Effect.try({
       try: () => beginRelayClientInstall(status.version),
-      catch: relayClientRpcError(m(msg("Could not start relay client installation."))),
+      catch: relayClientRpcError(m(msg("Could not start secure connection setup."))),
     });
 
-    const installed = yield* registry
+    const installEffect = registry
       .runStream(
         environmentId,
         runStream(WS_METHODS.cloudInstallRelayClient, {}).pipe(
@@ -91,28 +97,36 @@ const ensureRelayClientAvailable = Effect.fn("linkEnvironment.ensureRelayClientA
       )
       .pipe(
         Stream.runLast,
-        Effect.mapError(relayClientRpcError(m(msg("Could not install the relay client.")))),
-        Effect.ensuring(Effect.sync(finishRelayClientInstall)),
+        Effect.mapError(
+          relayClientRpcError(m(msg("Network interrupted while downloading the component."))),
+        ),
+        Effect.tapError((error) => Effect.sync(() => failRelayClientInstall(error.message))),
       );
+
+    const installed = yield* installEffect;
     if (Option.isNone(installed) || installed.value.type !== "complete") {
-      return yield* new CloudEnvironmentLinkError({
-        message: m(msg("The relay client install completed without a final status.")),
-      });
+      const message = m(msg("Secure connection setup did not complete."));
+      failRelayClientInstall(message);
+      return yield* new CloudEnvironmentLinkError({ message });
     }
     const installedStatus = installed.value.status;
     if (installedStatus.status !== "available") {
-      return yield* new CloudEnvironmentLinkError({
-        message:
-          installedStatus.status === "unsupported"
-            ? m(
-                msg("Silan cannot install the relay client automatically on {platform}-{arch}.", {
+      const message =
+        installedStatus.status === "unsupported"
+          ? m(
+              msg(
+                "Silan cannot install the secure connection component automatically on {platform}-{arch}.",
+                {
                   platform: installedStatus.platform,
                   arch: installedStatus.arch,
-                }),
-              )
-            : m(msg("The relay client is still unavailable after installation.")),
-      });
+                },
+              ),
+            )
+          : m(msg("The secure connection component is still unavailable after setup."));
+      failRelayClientInstall(message);
+      return yield* new CloudEnvironmentLinkError({ message });
     }
+    completeRelayClientInstall();
   },
 );
 

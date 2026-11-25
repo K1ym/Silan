@@ -12,17 +12,17 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
-import { BookIcon, ChevronDownIcon, InboxIcon, SquarePenIcon } from "lucide-react";
+import { BookIcon, InboxIcon, SquarePenIcon } from "lucide-react";
 import { useState, type ReactElement } from "react";
 
 import { Button } from "../../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { useSidebar } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
 import { silan } from "../../state/silan";
+import { SilanMachineMenu } from "./SilanMachineMenu";
 import {
   rememberSilanRouteSelection,
   setSilanActivePanel,
@@ -139,7 +139,6 @@ export function SilanSidebarHeader() {
   }
 
   const selectedEnvironment = environments.find((env) => env.environmentId === environmentId);
-  const selectedEnvironmentKnown = selectedEnvironment !== undefined;
   const showEnvironmentSwitcher = environments.length > 0;
   const machineLabel = selectedEnvironment?.label ?? gt("This machine");
 
@@ -338,7 +337,7 @@ export function SilanSidebarHeader() {
         {headerState.flower.layers.map(renderFlowerLayer)}
       </svg>
 
-      <div className="relative z-10 flex min-w-0 items-baseline gap-2 pr-10">
+      <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-2 pr-10">
         <span
           data-silan-wordmark=""
           className="text-3xl leading-8 font-normal tracking-tight text-foreground"
@@ -346,91 +345,23 @@ export function SilanSidebarHeader() {
           {"Silan"}
         </span>
         {showEnvironmentSwitcher ? (
-          <div className="[-webkit-app-region:no-drag] min-w-0">
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    size="xs"
-                    variant="ghost-muted"
-                    aria-label={gt("Switch machine", { $context: "silan machine switcher" })}
-                  />
-                }
-              >
-                <span className="max-w-24 truncate font-normal">
-                  {selectedEnvironmentKnown ? machineLabel : gt("Choose machine")}
-                </span>
-                {otherMachineNeedsAttention ? (
-                  <span
-                    aria-hidden
-                    data-silan-machine-attention=""
-                    className="size-1.5 shrink-0 rounded-full bg-silan-ochre"
-                  />
-                ) : null}
-                <ChevronDownIcon className="size-3 shrink-0" />
-              </MenuTrigger>
-              <MenuPopup align="start">
-                {environments.map((env) => {
-                  const attentionCount = attentionByEnvironment.get(env.environmentId) ?? 0;
-                  const isCurrent = env.environmentId === environmentId;
-                  const phase = env.connection.phase;
-                  const statusNote =
-                    !isCurrent && attentionCount > 0
-                      ? {
-                          text: gt("{count} waiting", {
-                            count: attentionCount,
-                            $context: "silan machine switcher attention count",
-                          }),
-                          ochre: true,
-                        }
-                      : phase === "connecting" || phase === "reconnecting"
-                        ? { text: gt("Connecting…"), ochre: false }
-                        : phase !== "connected"
-                          ? {
-                              text: gt("Offline", { $context: "silan status label" }),
-                              ochre: false,
-                            }
-                          : isCurrent
-                            ? {
-                                text: gt("Current", {
-                                  $context: "silan machine switcher current",
-                                }),
-                                ochre: false,
-                              }
-                            : null;
-                  return (
-                    <MenuItem
-                      key={env.environmentId}
-                      onClick={() => switchEnvironment(env.environmentId)}
-                    >
-                      <span className="truncate">{env.label}</span>
-                      {statusNote ? (
-                        <span
-                          className={cn(
-                            "ms-auto ps-3 text-xs",
-                            statusNote.ochre
-                              ? "text-silan-ochre-foreground"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          {statusNote.text}
-                        </span>
-                      ) : null}
-                    </MenuItem>
-                  );
-                })}
-                <MenuSeparator />
-                <MenuItem
-                  onClick={() => {
-                    closeMobile();
-                    void navigate({ to: "/settings/connections" });
-                  }}
-                >
-                  {gt("Connect other devices…", { $context: "silan machine switcher" })}
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
-          </div>
+          <SilanMachineMenu
+            environments={environments}
+            environmentId={environmentId}
+            selectedEnvironment={selectedEnvironment}
+            attentionByEnvironment={attentionByEnvironment}
+            otherMachineNeedsAttention={otherMachineNeedsAttention}
+            isMobile={isMobile}
+            onSwitchEnvironment={switchEnvironment}
+            onConnectOtherDevices={() => {
+              closeMobile();
+              void navigate({ to: "/settings/connections" });
+            }}
+            onManageDevicesAndAccount={() => {
+              closeMobile();
+              void navigate({ to: "/settings/connections" });
+            }}
+          />
         ) : null}
       </div>
 

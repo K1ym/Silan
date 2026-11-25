@@ -148,6 +148,7 @@ import {
   SavedBackendListRow,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
+import { SilanConnectSettingsBanner } from "./SilanConnectSettingsBanner";
 import {
   type ConnectDeviceRevokeRequest,
   RevokeConnectDeviceDialog,
@@ -355,6 +356,7 @@ function ConnectionsSettingsContent({
   >(null);
   const [isRevokingOtherDesktopClients, setIsRevokingOtherDesktopClients] = useState(false);
   const [addBackendDialogOpen, setAddBackendDialogOpen] = useState(false);
+  const [addBackendInitialAdvancedOpen, setAddBackendInitialAdvancedOpen] = useState(false);
   const [routeTarget, setRouteTarget] = useState<EnvironmentPresentation | null>(null);
   const [savedBackendError, setSavedBackendError] = useState<string | null>(null);
   const handleAddBackendDialogOpenChange = (open: boolean) => {
@@ -362,6 +364,7 @@ function ConnectionsSettingsContent({
     if (open) {
       setRouteTarget(null);
     } else {
+      setAddBackendInitialAdvancedOpen(false);
       setSavedBackendError(null);
     }
   };
@@ -1783,6 +1786,14 @@ function ConnectionsSettingsContent({
 
   return (
     <SettingsPageContainer>
+      <SilanConnectSettingsBanner
+        onOpenManualPairing={() => {
+          setRouteTarget(null);
+          setSavedBackendError(null);
+          setAddBackendInitialAdvancedOpen(true);
+          setAddBackendDialogOpen(true);
+        }}
+      />
       {desktopBridge ? (
         <SettingsSection id="this-app" title={gt("This app")}>
           <LocalEnvironmentSetting />
@@ -1790,7 +1801,7 @@ function ConnectionsSettingsContent({
       ) : null}
       <SettingsSection
         {...searchableSetting("remote-environments")}
-        title={gt("Environments")}
+        title={gt("Your devices")}
         headerAction={
           <div className="flex items-center gap-1">
             {savedServerUpdateTargets.length > 0 ? (
@@ -1798,6 +1809,7 @@ function ConnectionsSettingsContent({
             ) : null}
             <AddEnvironmentDialog
               open={addBackendDialogOpen}
+              initialAdvancedOpen={addBackendInitialAdvancedOpen}
               routeTarget={routeTarget}
               error={savedBackendError}
               savedEnvironments={savedEnvironments}

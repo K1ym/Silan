@@ -70,6 +70,7 @@ import {
   ServerUpdateProgress,
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
+import { SecureConnectionFailedCard } from "../cloud/SilanConnectErrorCard";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 
 type SavedBackendListRowProps = {
@@ -555,10 +556,12 @@ function T3ConnectTunnelUsage({ tunnelLimit }: { readonly tunnelLimit: number | 
 
 function ConfiguredCloudLinkRow({
   environmentId,
+  machineLabel,
   canManageRelay,
   connectDeviceApproval,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly machineLabel?: string | undefined;
   readonly canManageRelay: boolean;
   readonly connectDeviceApproval: ConnectDeviceApprovalControl | null;
 }) {
@@ -614,7 +617,7 @@ function ConfiguredCloudLinkRow({
   // a fresh sign-in offers both linking and publishing.
   const signedOut = isSignedIn === false;
   const signInButton = (
-    <Button size="sm" variant="outline" onClick={openAuthPrompt}>
+    <Button size="sm" variant="outline" onClick={() => openAuthPrompt()}>
       <T>Sign in</T>
     </Button>
   );
@@ -629,20 +632,10 @@ function ConfiguredCloudLinkRow({
   const reachability = managedTunnelActive ? cloudLinkState.data?.reachability : undefined;
   const reachabilityStatus =
     reachability?.status === "reachable" ? (
-      formatConnectReachable(reachability)
-    ) : reachability?.status === "unreachable" ? (
-      <span className="block text-destructive">
-        {[reachability.reason, reachability.hint, gt("Fix: {fix}", { fix: reachability.fix })]
-          .filter(Boolean)
-          .join(" ")}{" "}
-        <a
-          href={connectReachabilityHelpUrl(reachability.cause)}
-          target="_blank"
-          rel="noreferrer"
-          className="underline underline-offset-2"
-        >
-          <T>More info</T>
-        </a>
+      <span className="inline-flex items-center gap-1.5 text-silan-ok-foreground">
+        <span aria-hidden className="size-2 rounded-full bg-silan-ok" />
+        <span>{gt("Secure connection ready")}</span>
+        <span className="text-muted-foreground">· {formatConnectReachable(reachability)}</span>
       </span>
     ) : null;
 
@@ -654,15 +647,15 @@ function ConfiguredCloudLinkRow({
       toastManager.add({
         type: "success",
         title: enabled
-          ? gt("Silan Connect linked")
+          ? gt("Secure connection ready")
           : publishAgentActivity
-            ? gt("Silan Connect tunnel disabled")
-            : gt("Silan Connect unlinked"),
+            ? gt("Remote access paused")
+            : gt("Remote access turned off"),
         description: enabled
-          ? gt("This environment is available through Silan Connect.")
+          ? gt("This computer is now reachable from your other devices.")
           : publishAgentActivity
-            ? gt("The managed tunnel was removed. Agent activity publishing stays on.")
-            : gt("This environment is no longer available through Silan Connect."),
+            ? gt("Remote access was turned off on this computer.")
+            : gt("This computer is no longer reachable from your other devices."),
       });
     }
     setIsUpdating(false);
@@ -695,32 +688,36 @@ function ConfiguredCloudLinkRow({
     <>
       {showSwitch ? (
         <SettingsRow
-          title={setting("t3-connect").title}
+          title={
+            machineLabel
+              ? gt("Allow your other devices to reach this {name}", { name: machineLabel })
+              : setting("t3-connect").title
+          }
           description={
             connectDenial !== undefined && !managedTunnelActive
               ? connectDenial
               : signedOut
                 ? gt(
-                    "Sign in to make this environment available to your other devices through Silan Connect.",
+                    "Sign in so your other computers and devices can reach this computer over an end-to-end encrypted link.",
                   )
                 : linkRevoked
-                  ? gt(
-                      "This environment was removed from Silan Connect. Turn it on to link it again.",
-                    )
+                  ? gt("This computer was disconnected from your account. Turn it on to reconnect.")
                   : managedTunnelActive
                     ? reachability?.status === "unreachable"
-                      ? gt("Silan Connect is on, but other devices cannot reach this environment.")
+                      ? gt(
+                          "Remote access is on, but other devices cannot reach this computer right now.",
+                        )
                       : reachability?.status === "reachable"
                         ? gt(
-                            "This environment is available to your other devices through Silan Connect.",
+                            "This computer is online over an end-to-end encrypted link and ready to switch to from your other devices.",
                           )
-                        : gt("Silan Connect is on. Reachability has not been checked yet.")
+                        : gt("Checking remote access readiness…")
                     : managedTunnelOutOfSync
                       ? gt(
-                          "Silan Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn Silan Connect on to repair it.",
+                          "Remote access needs to be reconnected on this computer. Turn this switch on to repair it.",
                         )
                       : gt(
-                          "Make this environment available to your other devices through Silan Connect.",
+                          "When enabled, computers signed into the same account can access chats and files here; everything stays on this computer.",
                         )
           }
           status={operationError ?? cloudLinkState.error ?? reachabilityStatus}
@@ -738,6 +735,16 @@ function ConfiguredCloudLinkRow({
             )
           }
         >
+          {managedTunnelActive && reachability?.status === "unreachable" ? (
+            <div className="pb-3">
+              <SecureConnectionFailedCard
+                detail={[reachability.reason, reachability.hint].filter(Boolean).join(" ") || null}
+                troubleshootingUrl={connectReachabilityHelpUrl(reachability.cause)}
+                reconnecting={isUpdating}
+                onReconnect={() => void updateManagedTunnel(true)}
+              />
+            </div>
+          ) : null}
           {signedOut || connectDenial !== undefined ? null : (
             <T3ConnectTunnelUsage tunnelLimit={tunnelLimit} />
           )}
@@ -746,13 +753,13 @@ function ConfiguredCloudLinkRow({
         <SettingsRow
           title={setting("t3-connect").title}
           description={gt(
-            "This environment was removed from Silan Connect. Run `t3 connect link` on the host to link it again.",
+            "This computer was disconnected from your account. Turn remote access back on from that computer.",
           )}
         />
       ) : (
         <SettingsRow
           title={setting("t3-connect").title}
-          description={gt("Run `t3 connect link` on the host, then restart Silan there.")}
+          description={gt("Turn on remote access from that computer to reach it here.")}
         />
       )}
       {managedTunnelActive && !signedOut ? (
@@ -809,11 +816,13 @@ export interface ConnectDeviceApprovalControl {
 
 export function CloudLinkRow({
   environmentId,
+  machineLabel,
   canReadRelay,
   canManageRelay,
   connectDeviceApproval,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly machineLabel?: string | undefined;
   readonly canReadRelay: boolean;
   readonly canManageRelay: boolean;
   readonly connectDeviceApproval: ConnectDeviceApprovalControl | null;
@@ -825,7 +834,7 @@ export function CloudLinkRow({
       <SettingsRow
         title={gt("Silan Connect")}
         description={gt(
-          "To edit these settings, pair this connection with both View relay and Manage relay permissions.",
+          "This connection does not have permission to view or change remote access settings.",
         )}
       />
     );
@@ -833,6 +842,7 @@ export function CloudLinkRow({
   return (
     <ConfiguredCloudLinkRow
       environmentId={environmentId}
+      machineLabel={machineLabel}
       canManageRelay={canManageRelay}
       connectDeviceApproval={connectDeviceApproval}
     />
@@ -848,14 +858,14 @@ function EmptyRemoteEnvironments({ cloudEnabled = true }: { readonly cloudEnable
       </EmptyMedia>
       <EmptyHeader>
         <EmptyTitle>
-          <T>No saved remote environments</T>
+          <T>No other computers connected</T>
         </EmptyTitle>
         <EmptyDescription>
           {cloudEnabled
             ? gt(
-                "Click “Add environment” to pair another environment, or connect one from Silan Connect.",
+                "Sign in on another computer to find it automatically, or click “Connect computer” to pair manually.",
               )
-            : gt("Click “Add environment” to pair another environment.")}
+            : gt("Click “Connect computer” to pair another computer.")}
         </EmptyDescription>
       </EmptyHeader>
     </Empty>

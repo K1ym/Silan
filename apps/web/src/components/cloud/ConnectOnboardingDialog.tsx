@@ -221,8 +221,8 @@ function ConfiguredConnectOnboardingDialog() {
     if (!ok) return;
     toastManager.add({
       type: "success",
-      title: gt("Silan Connect enabled"),
-      description: gt("This environment is available to your other devices through Silan Connect."),
+      title: gt("Secure connection ready"),
+      description: gt("This computer is now reachable from your other devices."),
     });
     setStep("devices");
   };
@@ -248,8 +248,8 @@ function ConfiguredConnectOnboardingDialog() {
           title={gt("Set up Silan Connect")}
           description={
             <T>
-              Mesh your devices together. Publish this environment and connect the rest, all in one
-              place.
+              Connect your devices together. Allow other devices to reach this computer and view
+              computers on your account.
             </T>
           }
         >
@@ -355,9 +355,9 @@ function PublishStep({
     <div className="space-y-3">
       <div className="rounded-lg border">
         <OnboardingToggleRow
-          title={gt("Publish this environment")}
+          title={gt("Allow your other devices to reach this computer")}
           description={gt(
-            "Make this environment available to your other devices through Silan Connect. Required secure connection components are prepared automatically.",
+            "Make this computer reachable from your other devices through Silan Connect. Required secure connection components are prepared automatically.",
           )}
           checked={exposeEnvironment}
           disabled={disabled}
@@ -440,8 +440,8 @@ function DevicesStep() {
         empty={
           <p className="px-4 py-6 text-center text-sm text-muted-foreground">
             <T>
-              No other environments are published to your account yet. Publish one from another
-              device and it will show up here.
+              No other computers are on your account yet. Sign in on another computer and it will
+              show up here automatically.
             </T>
           </p>
         }

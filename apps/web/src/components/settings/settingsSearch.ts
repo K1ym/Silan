@@ -119,7 +119,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
-  "/settings/connections": msg("Machines, remote & secrets"),
+  "/settings/connections": msg("Devices, remote access & account"),
   "/settings/access": msg("Sharing & access"),
   "/settings/secrets": msg("Secrets", { $context: "silan settings navigation" }),
   "/settings/maintenance": msg("System, archive & labs"),

@@ -45,12 +45,16 @@ const SAVED_SERVICE_TARGET = {
 const relayClientInstallDialog = vi.hoisted(() => ({
   begin: vi.fn(),
   reportProgress: vi.fn(),
+  complete: vi.fn(),
+  fail: vi.fn(),
   finish: vi.fn(),
 }));
 
 vi.mock("./relayClientInstallDialog", () => ({
   beginRelayClientInstall: relayClientInstallDialog.begin,
   reportRelayClientInstallProgress: relayClientInstallDialog.reportProgress,
+  completeRelayClientInstall: relayClientInstallDialog.complete,
+  failRelayClientInstall: relayClientInstallDialog.fail,
   finishRelayClientInstall: relayClientInstallDialog.finish,
 }));
 
