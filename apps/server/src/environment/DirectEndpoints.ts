@@ -52,6 +52,11 @@ const isTailscaleInterface = (
   /^tailscale/i.test(name) ||
   entries.some((entry) => entry.family === "IPv6" && isTailnetHost(entry.address));
 
+// EasyTier uses `easytier*`/`et*`, or `tun0` by default on Linux. Cloud VPC NICs are Ethernet,
+// whereas macOS system tunnels share `utun*`, so bare `tun*` only identifies an overlay on Linux.
+const isEasyTierOverlayInterface = (name: string, platform: NodeJS.Platform): boolean =>
+  /^(easytier|et\d)/i.test(name) || (platform === "linux" && /^tun\d+$/i.test(name));
+
 // Windows adapter names are mutable; Linux bridges can inherit these MACs.
 const WINDOWS_HOST_ADAPTER_MAC = /^(0a:00:27|00:50:56:c0:00):/i;
 
@@ -69,6 +74,12 @@ export function resolveBoundEndpoints(input: {
       isTailscaleInterface(name, entries) ? entries.map((entry) => entry.address) : [],
     ),
   );
+  const overlayAddresses = new Set([
+    ...tailscaleAddresses,
+    ...Object.entries(input.interfaces).flatMap(([name, entries = []]) =>
+      isEasyTierOverlayInterface(name, input.platform) ? entries.map((entry) => entry.address) : [],
+    ),
+  ]);
   const addresses = isWildcardHost(input.host)
     ? Object.entries(input.interfaces)
         .flatMap(([name, entries]) =>
@@ -87,7 +98,7 @@ export function resolveBoundEndpoints(input: {
           isAdvertisableAddress(address) || (NodeNet.isIPv6(address) && isTailnetHost(address)),
       );
   return [...new Set(addresses)]
-    .filter((address) => !input.onCloudVm || tailscaleAddresses.has(address))
+    .filter((address) => !input.onCloudVm || overlayAddresses.has(address))
     .map((address) => ({
       kind: tailscaleAddresses.has(address) ? "tailnet" : "lan",
       httpBaseUrl: `http://${formatHostForUrl(address)}:${input.port}/`,

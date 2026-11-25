@@ -246,6 +246,43 @@ describe("resolveBoundEndpoints", () => {
     ).toEqual([{ kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" }]);
   });
 
+  it("keeps EasyTier overlay interfaces on a cloud VM while dropping VPC and non-EasyTier tunnels", () => {
+    const interfaces = {
+      ...INTERFACES,
+      easytier0: vpnInterface("10.144.144.2"),
+      et0: vpnInterface("10.144.144.3"),
+      tun0: vpnInterface("10.144.144.1"),
+      utun7: vpnInterface("10.144.144.9"),
+    };
+    expect(
+      resolveBoundEndpoints({
+        platform: "linux",
+        host: "0.0.0.0",
+        port: 3773,
+        interfaces,
+        onCloudVm: true,
+      }),
+    ).toEqual([
+      { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+      { kind: "lan", httpBaseUrl: "http://10.144.144.2:3773/" },
+      { kind: "lan", httpBaseUrl: "http://10.144.144.3:3773/" },
+      { kind: "lan", httpBaseUrl: "http://10.144.144.1:3773/" },
+    ]);
+    expect(
+      resolveBoundEndpoints({
+        platform: "darwin",
+        host: "0.0.0.0",
+        port: 3773,
+        interfaces,
+        onCloudVm: true,
+      }),
+    ).toEqual([
+      { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+      { kind: "lan", httpBaseUrl: "http://10.144.144.2:3773/" },
+      { kind: "lan", httpBaseUrl: "http://10.144.144.3:3773/" },
+    ]);
+  });
+
   it("reports an explicit bind to Tailscale's IPv6 address as the tailnet route", () => {
     expect(
       resolveBoundEndpoints({
