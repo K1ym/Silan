@@ -1,5 +1,5 @@
 import { orchestrationProtocolCompatibilityError } from "@t3tools/client-runtime/connection";
-import type { RelayDiscoveredEnvironment } from "@t3tools/client-runtime/relay";
+import type { Discovery } from "@t3tools/client-runtime/relay";
 import { EnvironmentId } from "@t3tools/contracts";
 import type { RelayClientEnvironmentRecord } from "@t3tools/contracts/relay";
 import * as Option from "effect/Option";
@@ -82,7 +82,7 @@ export function clearDismissedAutoConnectEnvironment(
 }
 
 export interface AutoConnectCandidateInput {
-  readonly discovered: ReadonlyMap<string, RelayDiscoveredEnvironment>;
+  readonly discovered: ReadonlyMap<string, Discovery.RelayDiscoveredEnvironment>;
   readonly savedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly dismissedEnvironmentIds: ReadonlySet<EnvironmentId>;

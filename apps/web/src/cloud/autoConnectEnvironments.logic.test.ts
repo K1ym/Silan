@@ -1,4 +1,4 @@
-import type { RelayDiscoveredEnvironment } from "@t3tools/client-runtime/relay";
+import type { Discovery } from "@t3tools/client-runtime/relay";
 import { EnvironmentId, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
 import type {
   RelayClientEnvironmentRecord,
@@ -12,23 +12,20 @@ import { selectAutoConnectRelayEnvironments } from "./autoConnectEnvironments.lo
 function discoveredEntry(
   id: string,
   options?: {
-    readonly availability?: RelayDiscoveredEnvironment["availability"];
+    readonly availability?: Discovery.RelayDiscoveredEnvironment["availability"];
     readonly protocolVersion?: number;
   },
-): RelayDiscoveredEnvironment {
+): Discovery.RelayDiscoveredEnvironment {
   const environmentId = EnvironmentId.make(id);
   const environment: RelayClientEnvironmentRecord = {
     environmentId,
     label: id,
-    machineId: `machine-${id}`,
     endpoint: {
       providerKind: "cloudflare_tunnel",
       httpBaseUrl: `https://${id}.silan.io`,
       wsBaseUrl: `wss://${id}.silan.io`,
     },
     linkedAt: "2026-11-25T00:00:00.000Z",
-    updatedAt: "2026-11-25T00:00:00.000Z",
-    lastConnectedAt: null,
   };
   const status: Option.Option<RelayEnvironmentStatusResponse> =
     options?.protocolVersion === undefined
@@ -36,6 +33,7 @@ function discoveredEntry(
       : Option.some({
           environmentId,
           status: "online",
+          checkedAt: "2026-11-25T00:00:00.000Z",
           endpoint: environment.endpoint,
           descriptor: {
             environmentId,
@@ -65,7 +63,7 @@ describe("selectAutoConnectRelayEnvironments", () => {
     const compatibleId = EnvironmentId.make("env-macbook");
     const laterJoinedId = EnvironmentId.make("env-workstation");
 
-    const initialDiscovered = new Map<string, RelayDiscoveredEnvironment>([
+    const initialDiscovered = new Map<string, Discovery.RelayDiscoveredEnvironment>([
       [primaryId, discoveredEntry(primaryId, { protocolVersion: ORCHESTRATION_PROTOCOL_VERSION })],
       [savedId, discoveredEntry(savedId, { protocolVersion: ORCHESTRATION_PROTOCOL_VERSION })],
       [
