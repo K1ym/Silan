@@ -3,6 +3,7 @@ import type {
   SilanBotAccessLevel,
   SilanBotActivityState,
   SilanBotDecision,
+  SilanBotGroup,
   SilanBotGroupId,
   SilanBotId,
   SilanBotLiveActivity,
@@ -535,4 +536,270 @@ export function resolveBotLaunchTarget(input: {
   }
 
   return { kind: "none" };
+}
+
+export interface ResolvedGroupBoundSpace {
+  readonly space: SilanSpaceEntry;
+  readonly primaryMount: SilanSpaceMount | null;
+}
+
+export function resolveGroupBoundSpace(
+  group: Pick<SilanBotGroup, "spaceId" | "projectId">,
+  spaces: ReadonlyArray<SilanSpaceEntry>,
+): ResolvedGroupBoundSpace | null {
+  const matched = group.spaceId
+    ? spaces.find((space) => space.id === group.spaceId)
+    : group.projectId
+      ? spaces.find((space) => space.mounts.some((mount) => mount.projectId === group.projectId))
+      : undefined;
+  if (!matched) return null;
+  return {
+    space: matched,
+    primaryMount: pickPrimaryMount(matched.mounts),
+  };
+}
+
+export type ResolvedGroupDispatchTarget =
+  | {
+      readonly kind: "spaceMount";
+      readonly spaceId: SilanSpaceId;
+      readonly mountId: SilanSpaceMountId;
+      readonly projectId: ProjectId;
+      readonly spaceTitle: string;
+    }
+  | {
+      readonly kind: "pureResearchSpace";
+      readonly spaceId: SilanSpaceId;
+      readonly spaceTitle: string;
+    }
+  | {
+      readonly kind: "legacyProject";
+      readonly projectId: ProjectId;
+    }
+  | {
+      readonly kind: "none";
+    };
+
+export function resolveGroupDispatchTarget(input: {
+  readonly group: Pick<SilanBotGroup, "spaceId" | "projectId">;
+  readonly spaces: ReadonlyArray<SilanSpaceEntry>;
+  readonly fallbackProjectId?: ProjectId | null;
+}): ResolvedGroupDispatchTarget {
+  const bound = resolveGroupBoundSpace(input.group, input.spaces);
+  if (bound) {
+    const readyMounts = bound.space.mounts.filter((m) => m.status === "ready" && !m.missing);
+    const chosen = readyMounts.find((m) => m.isDefault) ?? readyMounts[0];
+    if (chosen) {
+      return {
+        kind: "spaceMount",
+        spaceId: bound.space.id,
+        mountId: chosen.id,
+        projectId: chosen.projectId,
+        spaceTitle: bound.space.title,
+      };
+    }
+    if (bound.space.mounts.length === 0) {
+      return {
+        kind: "pureResearchSpace",
+        spaceId: bound.space.id,
+        spaceTitle: bound.space.title,
+      };
+    }
+  }
+
+  const projectId = input.group.projectId ?? input.fallbackProjectId ?? null;
+  if (projectId) {
+    return { kind: "legacyProject", projectId };
+  }
+  return { kind: "none" };
+}
+
+export interface GroupMemberPresenceSummary {
+  readonly ringByBotId: ReadonlyMap<SilanBotId, BotAvatarRingState>;
+  readonly runningBotIds: ReadonlySet<SilanBotId>;
+  readonly waitingBotIds: ReadonlySet<SilanBotId>;
+  readonly workingCount: number;
+  readonly waitingCount: number;
+  readonly spaceTileState: "idle" | "working" | "needsYou";
+}
+
+export function summarizeGroupMemberPresence(input: {
+  readonly group: Pick<SilanBotGroup, "id" | "members">;
+  readonly botsById: ReadonlyMap<
+    SilanBotId,
+    Pick<SilanBotRosterEntry, "lifecycle" | "holds" | "activity">
+  >;
+  readonly threadAssignments: ReadonlyArray<SilanBotThreadAssignment>;
+  readonly runningThreadIds?: ReadonlySet<ThreadId>;
+  readonly pendingDecisions?: ReadonlyArray<Pick<SilanBotDecision, "botId" | "verdict">>;
+}): GroupMemberPresenceSummary {
+  const runningBotIds = new Set<SilanBotId>();
+  const waitingBotIds = new Set<SilanBotId>();
+  const ringByBotId = new Map<SilanBotId, BotAvatarRingState>();
+
+  for (const decision of input.pendingDecisions ?? []) {
+    if (decision.verdict === "pendingUser") {
+      waitingBotIds.add(decision.botId);
+    }
+  }
+
+  for (const assignment of input.threadAssignments) {
+    if (assignment.groupId !== input.group.id) continue;
+    if (input.runningThreadIds?.has(assignment.threadId)) {
+      runningBotIds.add(assignment.botId);
+    }
+  }
+
+  for (const member of input.group.members) {
+    const bot = input.botsById.get(member.botId);
+    const baseRing = bot ? deriveBotAvatarRingState(bot) : "idle";
+    if (baseRing === "needsYou" || waitingBotIds.has(member.botId)) {
+      waitingBotIds.add(member.botId);
+      ringByBotId.set(member.botId, "needsYou");
+      continue;
+    }
+    if (baseRing === "working" || baseRing === "thinking" || runningBotIds.has(member.botId)) {
+      runningBotIds.add(member.botId);
+      ringByBotId.set(member.botId, "working");
+      continue;
+    }
+    ringByBotId.set(member.botId, baseRing);
+  }
+
+  const workingCount = runningBotIds.size;
+  const waitingCount = waitingBotIds.size;
+  const spaceTileState: "idle" | "working" | "needsYou" =
+    workingCount > 0 ? "working" : waitingCount > 0 ? "needsYou" : "idle";
+
+  return {
+    ringByBotId,
+    runningBotIds,
+    waitingBotIds,
+    workingCount,
+    waitingCount,
+    spaceTileState,
+  };
+}
+
+export interface GroupAtTrigger {
+  readonly startIndex: number;
+  readonly endIndex: number;
+  readonly query: string;
+}
+
+const AT_BOUNDARY_RE = /[\s，。！？、；：（(【[]/u;
+
+export function detectGroupAtTrigger(text: string, caretOffset: number): GroupAtTrigger | null {
+  const safeCaret = Math.max(0, Math.min(caretOffset, text.length));
+  const prefix = text.slice(0, safeCaret);
+  const atIndex = prefix.lastIndexOf("@");
+  if (atIndex === -1) return null;
+  if (atIndex > 0 && !AT_BOUNDARY_RE.test(prefix[atIndex - 1]!)) {
+    return null;
+  }
+  const query = prefix.slice(atIndex + 1);
+  if (/[\s\r\n@]/u.test(query)) return null;
+  return {
+    startIndex: atIndex,
+    endIndex: safeCaret,
+    query,
+  };
+}
+
+export function applyGroupAtMention(
+  text: string,
+  trigger: GroupAtTrigger,
+  memberName: string,
+): { readonly nextText: string; readonly nextCaretOffset: number } {
+  const before = text.slice(0, trigger.startIndex);
+  const after = text.slice(trigger.endIndex);
+  const inserted = `@${memberName} `;
+  const trimmedAfter = after.startsWith(" ") ? after.slice(1) : after;
+  const nextText = `${before}${inserted}${trimmedAfter}`;
+  return {
+    nextText,
+    nextCaretOffset: before.length + inserted.length,
+  };
+}
+
+export function extractLeadingGroupMentionTarget(
+  text: string,
+  group: Pick<SilanBotGroup, "lead" | "members">,
+  botsById: ReadonlyMap<SilanBotId, Pick<SilanBotRosterEntry, "name">>,
+): { readonly kind: "bot"; readonly botId: SilanBotId } | { readonly kind: "silan" } {
+  const trimmed = text.trim();
+  if (/^@silan(?=$|[\s，。！？：:,])/iu.test(trimmed)) {
+    return { kind: "silan" };
+  }
+  const sortedMembers = [...group.members].sort((a, b) => {
+    const lenA = botsById.get(a.botId)?.name.length ?? 0;
+    const lenB = botsById.get(b.botId)?.name.length ?? 0;
+    return lenB - lenA;
+  });
+  for (const member of sortedMembers) {
+    const name = botsById.get(member.botId)?.name.trim();
+    if (!name) continue;
+    if (
+      trimmed === `@${name}` ||
+      trimmed.startsWith(`@${name} `) ||
+      trimmed.startsWith(`@${name}，`) ||
+      trimmed.startsWith(`@${name}：`) ||
+      trimmed.startsWith(`@${name}:`)
+    ) {
+      return { kind: "bot", botId: member.botId };
+    }
+  }
+  if (group.lead.kind === "bot") {
+    return { kind: "bot", botId: group.lead.botId };
+  }
+  return { kind: "silan" };
+}
+
+export interface GroupMentionToken {
+  readonly kind: "text" | "mention";
+  readonly value: string;
+  readonly offset: number;
+}
+
+export function tokenizeGroupMentionText(
+  text: string,
+  knownNames: ReadonlyArray<string>,
+): ReadonlyArray<GroupMentionToken> {
+  const uniqueNames = [
+    ...new Set(knownNames.map((n) => n.trim()).filter((n) => n.length > 0)),
+  ].sort((a, b) => b.length - a.length);
+  if (uniqueNames.length === 0 || !text.includes("@")) {
+    return [{ kind: "text", value: text, offset: 0 }];
+  }
+
+  const tokens: Array<GroupMentionToken> = [];
+  let cursor = 0;
+  let plainStart = 0;
+
+  while (cursor < text.length) {
+    if (text[cursor] === "@") {
+      const rest = text.slice(cursor + 1);
+      const matchedName = uniqueNames.find((candidate) => rest.startsWith(candidate));
+      if (matchedName) {
+        if (cursor > plainStart) {
+          tokens.push({ kind: "text", value: text.slice(plainStart, cursor), offset: plainStart });
+        }
+        tokens.push({ kind: "mention", value: `@${matchedName}`, offset: cursor });
+        cursor += 1 + matchedName.length;
+        plainStart = cursor;
+        continue;
+      }
+    }
+    cursor += 1;
+  }
+
+  if (plainStart < text.length) {
+    tokens.push({ kind: "text", value: text.slice(plainStart), offset: plainStart });
+  }
+  return tokens.length > 0 ? tokens : [{ kind: "text", value: text, offset: 0 }];
+}
+
+export function isInternalGroupSeedMessage(content: string): boolean {
+  const trimmed = content.trim();
+  return /^\[Group:\s+.+\]\s+Goal:/u.test(trimmed) || /^【群(?:聊)?：.+】目标：/u.test(trimmed);
 }

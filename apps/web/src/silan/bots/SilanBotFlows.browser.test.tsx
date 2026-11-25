@@ -27,7 +27,7 @@ import { CreateBotDialog } from "./BotFlows";
 import { silanBots } from "./botOperations";
 import { buildRunnerOptions } from "./SilanBotAvatar";
 import { SilanBotPage } from "./SilanBotPage";
-import { DissolveGroupDialog } from "./SilanGroupPage";
+import { DissolveGroupDialog, SilanGroupPage } from "./SilanGroupPage";
 
 const ENV_ID = EnvironmentId.make("env-local");
 const SCOPE_ID = SilanScopeId.make("owner");
@@ -229,8 +229,24 @@ vi.mock("../../state/use-atom-command", () => ({
           receipt: {},
         });
       }
+      if (command.label === silanBots.launchBotThread.label) {
+        return AsyncResult.success({
+          threadId: "thread-launched",
+          assignment: {},
+          escalationTarget: { kind: "silan" },
+          escalationWarning: null,
+          receipt: {},
+        });
+      }
       return AsyncResult.success({});
     };
+  },
+}));
+
+vi.mock("../../state/use-orchestration-command", () => ({
+  useOrchestrationCommand: () => async (value: unknown) => {
+    mockState.calls.push({ label: "orchestration:startTurn", value });
+    return AsyncResult.success({});
   },
 }));
 
@@ -553,5 +569,134 @@ describe("SilanBotFlows browser interactions", () => {
       .element(page.getByRole("link", { name: "Sign in in Settings" }))
       .toHaveAttribute("href", "/settings/providers");
     await expect.element(page.getByRole("button", { name: "Create Bot" })).toBeDisabled();
+  });
+
+  it("renders Group bound space, presence pill, @mention popover, and dispatches via Space mount", async () => {
+    await setup();
+    await page.viewport(1600, 960);
+    const botQa = SilanBotId.make("bot-qa");
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Owns migrations.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "working", headline: "Running regression suite" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+        {
+          id: botQa,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "QA",
+          avatar: { seed: "qa" },
+          summary: "Read-only auditor.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 1,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "needsYou", headline: "Waiting for your call" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [
+        {
+          ...makeGroup(),
+          members: [
+            { botId: BOT_A, role: "helper" },
+            { botId: botQa, role: "reviewer" },
+          ],
+        },
+      ],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID, panel: "manage" }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
+
+    await expect.element(screen.getByText("1 working · 1 waiting on you")).toBeVisible();
+    await expect.element(page.getByText("Silan leads · 3")).toBeVisible();
+    await expect.element(page.getByText("Shares mounts and notes in this space")).toBeVisible();
+
+    const composer = screen.container.querySelector(
+      "textarea[data-silan-composer-input]",
+    ) as HTMLTextAreaElement;
+    expect(composer).not.toBeNull();
+
+    await userEvent.click(composer);
+    await userEvent.type(composer, "@");
+    const atPop = screen.getByTestId("group-at-popover");
+    await expect.element(atPop).toBeVisible();
+    await expect.element(atPop.getByText("Engineer")).toBeVisible();
+    await expect.element(atPop.getByText("QA")).toBeVisible();
+
+    await userEvent.keyboard("{Enter}");
+    expect(composer.value).toBe("@Engineer ");
+
+    await userEvent.type(composer, "Add DROP INDEX before DROP TABLE{Enter}");
+
+    await vi.waitFor(() => {
+      const launchCall = mockState.calls.find((c) => c.label === silanBots.launchBotThread.label);
+      expect(launchCall?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          botId: BOT_A,
+          spaceId: SPACE_SILAN,
+          mountId: MOUNT_EREMION,
+          projectId: PROJ_EREMION,
+          groupId: GROUP_ID,
+          roleInTask: "helper",
+          initialMessage: "@Engineer Add DROP INDEX before DROP TABLE",
+        },
+      });
+    });
   });
 });

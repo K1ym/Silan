@@ -13,17 +13,25 @@ import {
   type SilanBotThreadRole,
   type SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
-import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
-import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
+import type {
+  SilanConversationId,
+  SilanConversationMessage,
+  SilanMessageId,
+  SilanRunId,
+  SilanSpaceId,
+} from "@t3tools/contracts/silan/domain";
+import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import {
+  ArrowUpIcon,
   ArrowUpRightIcon,
+  ChevronDownIcon,
   GitBranchIcon,
+  InfoIcon,
   PanelRightIcon,
   PlusIcon,
-  SquareMenuIcon,
   XIcon,
 } from "lucide-react";
 import { useRef, useState } from "react";
@@ -32,20 +40,25 @@ import { useStore } from "zustand";
 import { createChatCanvasStore, resolveChatCanvasModel } from "../../components/chat/canvasStore";
 import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import ChatMarkdown from "../../components/ChatMarkdown";
-import { SilanComposerBox } from "../../components/silan/SilanComposerBox";
+import { SILAN_COMPOSER_TEXTAREA_CLASS } from "../../components/silan/SilanComposerBox";
+import {
+  SilanComposerModelEffortPills,
+  type SilanComposerPopoverKind,
+} from "../../components/silan/SilanComposerPillControls";
+import {
+  INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+  applyComposerEffortSelection,
+  applyComposerModelSelection,
+  buildSilanComposerModelChoices,
+  buildSilanRunRequestOverrides,
+  isSilanComposerExpanded,
+  resetOnceComposerOverrides,
+  resolveEffectiveComposerSelection,
+  type SilanComposerOverrideState,
+} from "../../components/silan/silanComposerPill.logic";
 import { SilanGroupDetailsCard } from "../../components/silan/SilanGroupDetailsCard";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
-import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
-import { rememberSilanThreadReturnOrigin } from "../shell/silanThreadReturn";
 import { Button } from "../../components/ui/button";
-import { PopoverCreateHandle, PopoverTrigger } from "../../components/ui/popover";
-import { Toggle } from "../../components/ui/toggle";
-import {
-  selectThreadPanelOpen,
-  selectThreadRightPanelState,
-  silanGroupPanelRef,
-  useRightPanelStore,
-} from "../../rightPanelStore";
 import {
   Dialog,
   DialogDescription,
@@ -58,6 +71,8 @@ import {
 import { Empty, EmptyHeader, EmptyTitle } from "../../components/ui/empty";
 import { Input } from "../../components/ui/input";
 import { Kbd } from "../../components/ui/kbd";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
+import { PopoverCreateHandle, PopoverTrigger } from "../../components/ui/popover";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import {
   Select,
@@ -68,34 +83,59 @@ import {
 } from "../../components/ui/select";
 import { SidebarInset } from "../../components/ui/sidebar";
 import { Textarea } from "../../components/ui/textarea";
+import { Toggle } from "../../components/ui/toggle";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
-import { cn, newMessageId, randomUUID } from "../../lib/utils";
+import { newMessageId, randomUUID } from "../../lib/utils";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
+import {
+  selectThreadPanelOpen,
+  selectThreadRightPanelState,
+  silanGroupPanelRef,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { useProjects, useThreadShells, useThreadVisibleTurnItems } from "../../state/entities";
-import { silan } from "../../state/silan";
 import { useEnvironmentQuery } from "../../state/query";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
+import { silan } from "../../state/silan";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
+import { rememberSilanThreadReturnOrigin } from "../shell/silanThreadReturn";
+import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "./botOperations";
 import {
+  applyGroupAtMention,
   deriveBotAvatarRingState,
+  detectGroupAtTrigger,
+  extractLeadingGroupMentionTarget,
+  isInternalGroupSeedMessage,
+  resolveGroupBoundSpace,
+  resolveGroupDispatchTarget,
   stripBotGuidancePrefix,
   summarizeGroupActiveWork,
+  summarizeGroupMemberPresence,
+  tokenizeGroupMentionText,
   validateCreateGroupDraft,
+  type BotAvatarRingState,
   type BotGroupSearch,
 } from "./botState.logic";
 import { SilanBotAvatar, SilanGroupAvatar, SilanMonogramAvatar } from "./SilanBotAvatar";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
-import { useSilanSpaces } from "../spaces/silanSpacesQuery";
+
+import "../../components/silan/silanComposer.css";
 
 const SILAN_LEAD_VALUE = "__silan_lead__";
-const TARGET_ALL_SENTINEL = "__all_group__";
 const NO_SPACE_SENTINEL = "__no_space__";
 
 const emptySilanStateAtom = Atom.make(null);
+const emptyRunsAtom = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
+const emptyConfigAtom = Atom.make(null);
+const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
 
 function isThreadShellRunning(status: string): boolean {
   return (
@@ -103,26 +143,40 @@ function isThreadShellRunning(status: string): boolean {
   );
 }
 
-function formatGroupMemberRoleBadge(
+function formatGroupRoleTag(
   role: SilanBotThreadRole | "helper" | "reviewer",
   gt: (text: string) => string,
-): { readonly label: string; readonly className: string } {
+): { readonly label: string; readonly variant: "" | "lead" | "rev" } {
   if (role === "lead") {
-    return {
-      label: gt("Lead"),
-      className: "bg-primary/12 text-primary border border-primary/25",
-    };
+    return { label: gt("Lead"), variant: "lead" };
   }
   if (role === "reviewer") {
-    return {
-      label: gt("Reviewer · Read-only"),
-      className: "bg-warning/15 text-warning-foreground border border-warning/35",
-    };
+    return { label: gt("Reviewing · Strictly read-only"), variant: "rev" };
   }
-  return {
-    label: gt("Helper"),
-    className: "bg-secondary text-muted-foreground border border-border/70",
-  };
+  return { label: gt("Helping"), variant: "" };
+}
+
+function GroupUserBubble({
+  text,
+  knownNames,
+}: {
+  readonly text: string;
+  readonly knownNames: ReadonlyArray<string>;
+}) {
+  const tokens = tokenizeGroupMentionText(text, knownNames);
+  return (
+    <div data-silan-grp-ubub="" className="whitespace-pre-wrap wrap-anywhere">
+      {tokens.map((token) =>
+        token.kind === "mention" ? (
+          <span key={token.offset} data-silan-mention-chip="" className="me-0.5">
+            {token.value}
+          </span>
+        ) : (
+          <span key={token.offset}>{token.value}</span>
+        ),
+      )}
+    </div>
+  );
 }
 
 interface DraftGroupMemberRow {
@@ -192,7 +246,14 @@ export function CreateGroupDialog({
     const used = new Set(members.map((item) => item.botId));
     const candidate = bots.find((bot) => !used.has(bot.id)) ?? bots[0];
     if (!candidate) return;
-    setMembers((prev) => [...prev, { rowKey: randomUUID(), botId: candidate.id, role: "helper" }]);
+    setMembers((prev) => [
+      ...prev,
+      {
+        rowKey: randomUUID(),
+        botId: candidate.id,
+        role: members.length === 1 ? "reviewer" : "helper",
+      },
+    ]);
   };
 
   const handleCreate = async () => {
@@ -303,64 +364,67 @@ export function CreateGroupDialog({
     }
   };
 
+  const selectedSpaceEntry =
+    effectiveSpaceSelection === NO_SPACE_SENTINEL
+      ? null
+      : (spaces.find((s) => s.id === effectiveSpaceSelection) ?? null);
+  const selectedLeadBot =
+    leadSelection === SILAN_LEAD_VALUE ? null : bots.find((b) => b.id === leadSelection);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup data-silan-dialog-popup="" className="max-w-130">
+      <DialogPopup data-silan-dialog-popup="" className="max-w-135">
         <DialogHeader>
           <DialogTitle>
             <span data-silan-display="">{gt("Start a Group")}</span>
           </DialogTitle>
           <DialogDescription>
             {gt(
-              "One lead stays accountable while selected Bots help or review inside the same space.",
+              "Bring companions together for one concrete goal: one lead makes the call, while others help in isolated worktrees or review read-only.",
             )}
           </DialogDescription>
         </DialogHeader>
 
         <DialogPanel>
           <div className="flex flex-col gap-3.5">
-            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-              <span>{gt("Group name (optional)")}</span>
-              <Input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                placeholder={gt("Leave blank to name it after the goal")}
-                maxLength={160}
-              />
-            </label>
-
-            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-              <span>{gt("What are you solving together?")}</span>
-              <Textarea
-                rows={2}
-                value={goal}
-                onChange={(event) => setGoal(event.target.value)}
-                placeholder={gt(
-                  "e.g. Unify authentication error handling across API and desktop sign-in",
-                )}
-                maxLength={1000}
-              />
-            </label>
-
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("Bound space")}</span>
+              <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">{gt("Group name")}</span>
+                  <span>{gt("Blank lets her name it")}</span>
+                </span>
+                <Input
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  placeholder={gt("Leave blank to name it after the goal")}
+                  maxLength={160}
+                />
+              </label>
+
+              <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">{gt("Space (optional)")}</span>
                 <Select
                   value={effectiveSpaceSelection}
                   onValueChange={(next) => {
                     if (next) setSpaceSelection(next);
                   }}
                 >
-                  <SelectTrigger aria-label={gt("Bound space")}>
+                  <SelectTrigger aria-label={gt("Space (optional)")}>
                     <SelectValue>
-                      {effectiveSpaceSelection === NO_SPACE_SENTINEL
-                        ? gt("No bound space")
-                        : (spaces.find((s) => s.id === effectiveSpaceSelection)?.title ??
-                          gt("No bound space"))}
+                      {selectedSpaceEntry ? (
+                        <span className="inline-flex items-center gap-2">
+                          <SilanSpaceSeal space={selectedSpaceEntry} size="xs" />
+                          <span className="truncate">{selectedSpaceEntry.title}</span>
+                        </span>
+                      ) : (
+                        gt("No bound space (independent)")
+                      )}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    <SelectItem value={NO_SPACE_SENTINEL}>{gt("No bound space")}</SelectItem>
+                    <SelectItem value={NO_SPACE_SENTINEL}>
+                      {gt("No bound space (independent)")}
+                    </SelectItem>
                     {spaces.map((space) => (
                       <SelectItem key={space.id} value={space.id}>
                         <span className="inline-flex items-center gap-2">
@@ -372,142 +436,185 @@ export function CreateGroupDialog({
                   </SelectPopup>
                 </Select>
               </div>
-
-              <div className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("Single accountable lead")}</span>
-                <Select
-                  value={leadSelection}
-                  onValueChange={(next) => {
-                    if (next) setLeadSelection(next);
-                  }}
-                >
-                  <SelectTrigger aria-label={gt("Single accountable lead")}>
-                    <SelectValue>
-                      {leadSelection === SILAN_LEAD_VALUE
-                        ? gt("Silan (default)")
-                        : (bots.find((b) => b.id === leadSelection)?.name ?? leadSelection)}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value={SILAN_LEAD_VALUE}>
-                      <span className="inline-flex items-center gap-2">
-                        <SilanMonogramAvatar size={18} />
-                        <span>{gt("Silan (default)")}</span>
-                      </span>
-                    </SelectItem>
-                    {bots.map((bot) => (
-                      <SelectItem key={bot.id} value={bot.id}>
-                        <span className="inline-flex items-center gap-2">
-                          <SilanBotAvatar seed={bot.avatar.seed} size={18} />
-                          <span>{bot.name}</span>
-                        </span>
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
             </div>
+
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+              <span>{gt("What are you solving together?")}</span>
+              <Textarea
+                rows={2}
+                value={goal}
+                onChange={(event) => setGoal(event.target.value)}
+                placeholder={gt(
+                  "e.g. Fix 118/119 empty-DB migration order and audit 120 rollback safety",
+                )}
+                maxLength={1000}
+              />
+            </label>
 
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-foreground">{gt("Members & roles")}</span>
+                <span className="text-xs font-medium text-foreground">
+                  {gt("Who to bring in & role split")}
+                </span>
                 {bots.length > 0 ? (
-                  <Button type="button" size="xs" variant="ghost" onClick={handleAddMember}>
-                    <PlusIcon className="size-3.5" />
-                    {gt("Add another Bot")}
-                  </Button>
+                  <button type="button" data-silan-txt-act="" onClick={handleAddMember}>
+                    {gt("+ Add another Bot")}
+                  </button>
                 ) : null}
               </div>
 
               {bots.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
+                <p className="rounded-xl bg-silan-mist p-3 text-xs text-muted-foreground">
                   {gt("Create or enable at least one Bot before starting a Group.")}
                 </p>
               ) : (
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col rounded-xl bg-silan-mist px-3 py-1">
+                  {/* Lead row */}
+                  <div className="flex items-center gap-2.5 py-2 text-xs">
+                    {selectedLeadBot ? (
+                      <SilanBotAvatar seed={selectedLeadBot.avatar.seed} size={24} />
+                    ) : (
+                      <SilanMonogramAvatar size={24} />
+                    )}
+                    <Menu>
+                      <MenuTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-label={gt("Single accountable lead")}
+                            className="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground hover:text-primary outline-none"
+                          />
+                        }
+                      >
+                        <span>{selectedLeadBot ? selectedLeadBot.name : "Silan"}</span>
+                        <ChevronDownIcon className="size-3 text-muted-foreground" />
+                      </MenuTrigger>
+                      <MenuPopup align="start">
+                        <MenuItem onClick={() => setLeadSelection(SILAN_LEAD_VALUE)}>
+                          <SilanMonogramAvatar size={18} />
+                          <span>Silan</span>
+                        </MenuItem>
+                        {bots.map((bot) => (
+                          <MenuItem key={bot.id} onClick={() => setLeadSelection(bot.id)}>
+                            <SilanBotAvatar seed={bot.avatar.seed} size={18} />
+                            <span>{bot.name}</span>
+                          </MenuItem>
+                        ))}
+                      </MenuPopup>
+                    </Menu>
+                    <span className="truncate text-2xs text-muted-foreground">
+                      {gt("Coordinates tasks & merges")}
+                    </span>
+                    <span data-silan-grp-role-tag="lead" className="ms-auto">
+                      {gt("Single lead")}
+                    </span>
+                  </div>
+
+                  {/* Member rows */}
                   {members.map((row) => {
                     const selectedBot = bots.find((b) => b.id === row.botId);
                     return (
                       <div
                         key={row.rowKey}
-                        className="flex items-center gap-2 rounded-lg border border-border/70 p-2"
+                        className="flex items-center gap-2.5 border-t border-border/70 py-2 text-xs"
                       >
-                        <div className="min-w-0 flex-1">
-                          <Select
-                            value={row.botId}
-                            onValueChange={(nextBotId) => {
-                              if (!nextBotId) return;
-                              setMembers((prev) =>
-                                prev.map((item) =>
-                                  item.rowKey === row.rowKey
-                                    ? { ...item, botId: SilanBotId.make(nextBotId) }
-                                    : item,
-                                ),
-                              );
-                            }}
+                        <SilanBotAvatar seed={selectedBot?.avatar.seed ?? "eng"} size={24} />
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <button
+                                type="button"
+                                aria-label={gt("Member Bot")}
+                                className="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground hover:text-primary outline-none"
+                              />
+                            }
                           >
-                            <SelectTrigger size="sm" aria-label={gt("Member Bot")}>
-                              <SelectValue>
-                                <span className="inline-flex items-center gap-2">
-                                  {selectedBot ? (
-                                    <SilanBotAvatar seed={selectedBot.avatar.seed} size={18} />
-                                  ) : null}
-                                  <span>{selectedBot?.name ?? row.botId}</span>
-                                </span>
-                              </SelectValue>
-                            </SelectTrigger>
-                            <SelectPopup>
-                              {bots.map((bot) => (
-                                <SelectItem key={bot.id} value={bot.id}>
-                                  <span className="inline-flex items-center gap-2">
-                                    <SilanBotAvatar seed={bot.avatar.seed} size={18} />
-                                    <span>{bot.name}</span>
-                                  </span>
-                                </SelectItem>
-                              ))}
-                            </SelectPopup>
-                          </Select>
-                        </div>
+                            <span>{selectedBot?.name ?? row.botId}</span>
+                            <ChevronDownIcon className="size-3 text-muted-foreground" />
+                          </MenuTrigger>
+                          <MenuPopup align="start">
+                            {bots.map((bot) => (
+                              <MenuItem
+                                key={bot.id}
+                                onClick={() =>
+                                  setMembers((prev) =>
+                                    prev.map((item) =>
+                                      item.rowKey === row.rowKey
+                                        ? { ...item, botId: bot.id }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                              >
+                                <SilanBotAvatar seed={bot.avatar.seed} size={18} />
+                                <span>{bot.name}</span>
+                              </MenuItem>
+                            ))}
+                          </MenuPopup>
+                        </Menu>
 
-                        <div className="w-40 shrink-0">
-                          <Select
-                            value={row.role}
-                            onValueChange={(nextRole) => {
-                              if (nextRole === "helper" || nextRole === "reviewer") {
+                        <span className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
+                          {row.role === "reviewer"
+                            ? gt("Strictly read-only, file edits blocked")
+                            : gt("Writes code in isolated worktree")}
+                        </span>
+
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <button
+                                type="button"
+                                aria-label={gt("Member role")}
+                                data-silan-grp-role-sel={row.role === "reviewer" ? "ro" : undefined}
+                                data-surface={row.role === "helper" ? "paper" : undefined}
+                              />
+                            }
+                          >
+                            <span>{row.role === "reviewer" ? gt("Reviewing") : gt("Helping")}</span>
+                            <ChevronDownIcon className="size-3 opacity-75" />
+                          </MenuTrigger>
+                          <MenuPopup align="end">
+                            <MenuItem
+                              onClick={() =>
                                 setMembers((prev) =>
                                   prev.map((item) =>
-                                    item.rowKey === row.rowKey ? { ...item, role: nextRole } : item,
+                                    item.rowKey === row.rowKey ? { ...item, role: "helper" } : item,
                                   ),
-                                );
+                                )
                               }
-                            }}
-                          >
-                            <SelectTrigger size="sm" aria-label={gt("Member role")}>
-                              <SelectValue>
-                                {row.role === "reviewer"
-                                  ? gt("Reviewer (read-only)")
-                                  : gt("Helper")}
-                              </SelectValue>
-                            </SelectTrigger>
-                            <SelectPopup>
-                              <SelectItem value="helper">{gt("Helper")}</SelectItem>
-                              <SelectItem value="reviewer">{gt("Reviewer (read-only)")}</SelectItem>
-                            </SelectPopup>
-                          </Select>
-                        </div>
+                            >
+                              {gt("Helping · Isolated worktree")}
+                            </MenuItem>
+                            <MenuItem
+                              onClick={() =>
+                                setMembers((prev) =>
+                                  prev.map((item) =>
+                                    item.rowKey === row.rowKey
+                                      ? { ...item, role: "reviewer" }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            >
+                              {gt("Reviewing · Strictly read-only")}
+                            </MenuItem>
+                          </MenuPopup>
+                        </Menu>
 
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          disabled={members.length <= 1}
-                          aria-label={gt("Remove member")}
-                          onClick={() =>
-                            setMembers((prev) => prev.filter((item) => item.rowKey !== row.rowKey))
-                          }
-                        >
-                          <XIcon className="size-3.5" />
-                        </Button>
+                        {members.length > 1 ? (
+                          <button
+                            type="button"
+                            aria-label={gt("Remove member")}
+                            onClick={() =>
+                              setMembers((prev) =>
+                                prev.filter((item) => item.rowKey !== row.rowKey),
+                              )
+                            }
+                            className="inline-grid size-5 cursor-pointer place-items-center rounded-sm text-muted-foreground hover:text-foreground outline-none"
+                          >
+                            <XIcon className="size-3.5" />
+                          </button>
+                        ) : null}
                       </div>
                     );
                   })}
@@ -526,7 +633,7 @@ export function CreateGroupDialog({
         <DialogFooter>
           <Button
             type="button"
-            variant="ghost"
+            variant="secondary"
             disabled={submitting}
             onClick={() => onOpenChange(false)}
           >
@@ -554,6 +661,7 @@ export function DissolveGroupDialog({
   activeBotIds,
   primaryBotName,
   activeCount,
+  activeBranch,
   onDissolved,
 }: {
   readonly open: boolean;
@@ -563,6 +671,7 @@ export function DissolveGroupDialog({
   readonly activeBotIds: ReadonlyArray<SilanBotId>;
   readonly primaryBotName: string | null;
   readonly activeCount: number;
+  readonly activeBranch?: string | null;
   readonly onDissolved?: () => void;
 }) {
   const gt = useGT();
@@ -656,53 +765,71 @@ export function DissolveGroupDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup className="max-w-110" data-testid="dissolve-group-dialog">
+      <DialogPopup className="max-w-115" data-testid="dissolve-group-dialog">
         <DialogHeader>
           <DialogTitle>
             <span data-silan-display="">{gt('Dissolve "{title}"?', { title: group.title })}</span>
           </DialogTitle>
           <DialogDescription>
-            {hasActiveTasks
-              ? gt(
-                  '{bot} still has {count} active task(s) running in this Group; dissolving will stop them first. Group chat history and committed branch changes stay intact: no code is lost. If the work is already finished, use "Archive Group" instead.',
+            {hasActiveTasks ? (
+              <span>
+                {gt(
+                  "{bot} still has {count} active task(s) running in this Group; dissolving will stop them first.",
                   {
                     bot: primaryBotName ?? gt("Bot"),
                     count: activeCount,
                   },
-                )
-              : gt(
-                  "Dissolving removes this Group from the active list. Past messages and branch changes stay intact: no code is lost.",
                 )}
+                {activeBranch ? (
+                  <>
+                    {" ("}
+                    <span data-silan-mono="">{activeBranch}</span>
+                    {")"}
+                  </>
+                ) : null}
+              </span>
+            ) : (
+              gt("Dissolving removes this Group from the active list.")
+            )}
           </DialogDescription>
         </DialogHeader>
 
-        {errorMessage ? (
-          <DialogPanel>
-            <p role="alert" className="text-xs text-destructive">
-              {errorMessage}
-            </p>
-          </DialogPanel>
-        ) : null}
+        <DialogPanel>
+          <div className="flex flex-col gap-2.5">
+            <div className="rounded-xl bg-silan-mist px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
+              {gt(
+                'Group chat history, notes already written to the space, and committed branch changes stay intact: no code is lost. If the work is already finished, use "Archive Group" instead.',
+              )}
+            </div>
+
+            {errorMessage ? (
+              <p role="alert" className="text-xs text-destructive">
+                {errorMessage}
+              </p>
+            ) : null}
+          </div>
+        </DialogPanel>
 
         <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={pendingMode !== null}
-            onClick={() => onOpenChange(false)}
-          >
-            {gt("Cancel")}
-          </Button>
           {hasActiveTasks ? (
             <Button
               type="button"
-              variant="outline"
+              variant="secondary"
               disabled={pendingMode !== null}
               onClick={() => void handleArchiveOnly()}
             >
               {pendingMode === "archive" ? gt("Archiving…") : gt("Archive Group instead")}
             </Button>
-          ) : null}
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={pendingMode !== null}
+              onClick={() => onOpenChange(false)}
+            >
+              {gt("Cancel")}
+            </Button>
+          )}
           <Button
             type="button"
             variant="destructive"
@@ -721,122 +848,205 @@ export function DissolveGroupDialog({
   );
 }
 
-function GroupThreadFeedCard({
+function GroupSilanAssistantRow({
+  environmentId,
+  conversationId,
+  runId,
+  createdAt,
+  showLeadTag,
+  cwd,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly conversationId: SilanConversationId;
+  readonly runId: SilanRunId;
+  readonly createdAt: string;
+  readonly showLeadTag: boolean;
+  readonly cwd: string | undefined;
+}) {
+  const gt = useGT();
+  const text = useAtomValue(silan.runText(environmentId)(conversationId)(runId));
+  if (text.trim().length === 0) return null;
+  return (
+    <div data-silan-grp-msg="">
+      <SilanMonogramAvatar size={28} label="Silan" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-foreground">Silan</span>
+          {showLeadTag ? (
+            <span data-silan-grp-role-tag="lead">
+              {gt("Lead", { $context: "silan group lead badge" })}
+            </span>
+          ) : null}
+          <span data-silan-mono="" className="text-2xs text-muted-foreground">
+            {formatDayAwareTimestamp(createdAt, "locale")}
+          </span>
+        </div>
+        <div data-silan-grp-mtx="">
+          <ChatMarkdown text={text} cwd={cwd} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GroupBotStreamEntry({
   environmentId,
   groupId,
   assignment,
   bot,
+  ringState,
   branch,
   running,
+  waiting,
   cwd,
-  onOpenInPanel,
+  knownMentionNames,
+  silanUserTexts,
+  onOpenDiffInPanel,
 }: {
   readonly environmentId: EnvironmentId;
   readonly groupId: SilanBotGroupId;
   readonly assignment: SilanBotThreadAssignment;
   readonly bot: SilanBotRosterEntry | undefined;
+  readonly ringState: BotAvatarRingState;
   readonly branch: string | null;
   readonly running: boolean;
+  readonly waiting: boolean;
   readonly cwd: string | undefined;
-  readonly onOpenInPanel: () => void;
+  readonly knownMentionNames: ReadonlyArray<string>;
+  readonly silanUserTexts: ReadonlySet<string>;
+  readonly onOpenDiffInPanel: () => void;
 }) {
   const gt = useGT();
   const threadRef = scopeThreadRef(environmentId, assignment.threadId);
   const turnItems = useThreadVisibleTurnItems(threadRef);
-  const roleBadge = formatGroupMemberRoleBadge(assignment.roleInTask, gt);
+  const roleTag = formatGroupRoleTag(assignment.roleInTask, gt);
   const threadParams = buildThreadRouteParams(threadRef);
+  const botName = bot?.name ?? assignment.botId;
 
-  const messages = turnItems.flatMap((projected) => {
-    if (projected.item.type === "user_message" || projected.item.type === "assistant_message") {
-      return [projected.item];
-    }
-    return [];
+  const assistantMessages = turnItems.flatMap((projected) =>
+    projected.item.type === "assistant_message" ? [projected.item] : [],
+  );
+  const directUserMessages = turnItems.flatMap((projected) => {
+    if (projected.item.type !== "user_message") return [];
+    const cleaned = stripBotGuidancePrefix(projected.item.text).trim();
+    if (!cleaned || silanUserTexts.has(cleaned)) return [];
+    return [{ id: projected.item.id, text: cleaned }];
   });
+  const latestCheckpoint = [...turnItems]
+    .reverse()
+    .find((projected) => projected.item.type === "checkpoint" && projected.item.files.length > 0);
+  const checkpointFiles =
+    latestCheckpoint && latestCheckpoint.item.type === "checkpoint"
+      ? latestCheckpoint.item.files
+      : [];
+
+  const statusHeadline =
+    bot?.activity.threadId === assignment.threadId ? bot.activity.headline?.trim() : undefined;
+  const statusChip = waiting
+    ? { label: statusHeadline || gt("Waiting for your call"), variant: "wait" as const }
+    : running || ringState === "working" || ringState === "thinking"
+      ? { label: statusHeadline || gt("Working…"), variant: "work" as const }
+      : null;
+
+  const showWorkTrack =
+    assignment.effectiveAccess !== "readOnly" && (Boolean(branch) || checkpointFiles.length > 0);
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <SilanBotAvatar
-            seed={bot?.avatar.seed ?? "eng"}
-            state={bot ? deriveBotAvatarRingState(bot) : "idle"}
-            size={28}
-            alt={bot?.name ?? gt("Bot")}
-          />
-          <span data-silan-display="" className="text-sm font-medium text-foreground">
-            {bot?.name ?? assignment.botId}
-          </span>
-          <span className={cn("rounded px-1.5 py-0.5 text-2xs", roleBadge.className)}>
-            {roleBadge.label}
-          </span>
-          {running ? <span className="text-xs text-primary">{gt("Working…")}</span> : null}
-        </div>
+    <div className="flex flex-col gap-4">
+      {directUserMessages.length > 1
+        ? directUserMessages
+            .slice(1)
+            .map((uMsg) => (
+              <GroupUserBubble key={uMsg.id} text={uMsg.text} knownNames={knownMentionNames} />
+            ))
+        : null}
 
-        <div className="flex items-center gap-2">
-          {branch ? (
-            <span
-              data-silan-mono=""
-              className="inline-flex items-center gap-1 rounded border border-border/80 bg-secondary/40 px-2 py-0.5 text-xs text-muted-foreground"
-            >
-              <GitBranchIcon className="size-3" />
-              {branch}
+      <div data-silan-grp-msg="">
+        <SilanBotAvatar
+          seed={bot?.avatar.seed ?? "eng"}
+          state={ringState}
+          size={28}
+          alt={botName}
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-medium text-foreground">{botName}</span>
+            <span data-silan-grp-role-tag={roleTag.variant}>{roleTag.label}</span>
+            {statusChip ? (
+              <span data-silan-grp-status={statusChip.variant === "wait" ? "wait" : ""}>
+                {statusChip.label}
+              </span>
+            ) : null}
+            <span data-silan-mono="" className="text-2xs text-muted-foreground">
+              {formatDayAwareTimestamp(assignment.updatedAt, "locale")}
             </span>
+          </div>
+
+          {assistantMessages.length > 0 ? (
+            <div data-silan-grp-mtx="" className="flex flex-col gap-2">
+              {assistantMessages.slice(-2).map((msgItem) => (
+                <div key={msgItem.id}>
+                  <ChatMarkdown text={msgItem.text} cwd={cwd} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {assignment.headline ??
+                (running
+                  ? gt("Starting task in isolated worktree…")
+                  : gt("Task recorded. Expand to inspect full tool output."))}
+            </p>
+          )}
+
+          {showWorkTrack ? (
+            <div data-silan-work-track="">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                {branch ? (
+                  <span data-silan-grp-fchip="" data-silan-mono="">
+                    <GitBranchIcon className="size-3 shrink-0" />
+                    <span>{branch}</span>
+                  </span>
+                ) : null}
+                {checkpointFiles.slice(0, 3).map((file) => {
+                  const shortPath = file.path.split("/").at(-1) ?? file.path;
+                  return (
+                    <span key={file.path} data-silan-grp-fchip="" data-silan-mono="">
+                      <span className="text-foreground">{shortPath}</span>
+                      {file.additions > 0 ? (
+                        <span className="text-silan-ok">+{file.additions}</span>
+                      ) : null}
+                      {file.deletions > 0 ? (
+                        <span className="text-destructive">−{file.deletions}</span>
+                      ) : null}
+                    </span>
+                  );
+                })}
+                <button type="button" data-silan-txt-act="" onClick={onOpenDiffInPanel}>
+                  {gt("View diff in panel")}
+                </button>
+                <Link
+                  to="/$environmentId/$threadId"
+                  params={threadParams}
+                  data-silan-txt-act=""
+                  data-tone="muted"
+                  onClick={() => {
+                    rememberSilanThreadReturnOrigin(threadRef, {
+                      kind: "group",
+                      explicitEnvironmentId: environmentId,
+                      groupId,
+                    });
+                  }}
+                  className="inline-flex items-center gap-0.5"
+                >
+                  <span>{gt("Expand")}</span>
+                  <ArrowUpRightIcon className="size-3" />
+                </Link>
+              </div>
+            </div>
           ) : null}
-          <button
-            type="button"
-            data-silan-pill-btn=""
-            onClick={onOpenInPanel}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            <PanelRightIcon className="size-3" />
-            <span>{gt("Open in panel")}</span>
-          </button>
-          <Link
-            to="/$environmentId/$threadId"
-            params={threadParams}
-            onClick={() => {
-              rememberSilanThreadReturnOrigin(threadRef, {
-                kind: "group",
-                explicitEnvironmentId: environmentId,
-                groupId,
-              });
-            }}
-            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-          >
-            {gt("Open thread")}
-            <ArrowUpRightIcon className="size-3" />
-          </Link>
         </div>
       </div>
-
-      {assignment.headline ? (
-        <p className="text-xs text-muted-foreground">{assignment.headline}</p>
-      ) : null}
-
-      {messages.length > 0 ? (
-        <div className="flex flex-col gap-2.5 border-t border-border/60 pt-3">
-          {messages.slice(-4).map((msgItem) =>
-            msgItem.type === "user_message" ? (
-              <div
-                key={msgItem.id}
-                className="ml-auto max-w-[85%] rounded-xl bg-accent/10 px-3.5 py-2 text-sm text-foreground"
-              >
-                {stripBotGuidancePrefix(msgItem.text)}
-              </div>
-            ) : (
-              <div key={msgItem.id} className="text-sm text-foreground">
-                <ChatMarkdown text={msgItem.text} cwd={cwd} />
-              </div>
-            ),
-          )}
-        </div>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          {running
-            ? gt("Starting task in isolated worktree…")
-            : gt("Task recorded. Open the thread to inspect full tool output.")}
-        </p>
-      )}
     </div>
   );
 }
@@ -880,7 +1090,7 @@ function GroupDecisionBanner({
           void handleDecision("approve");
         }
       }}
-      className="flex flex-col gap-2.5 rounded-xl border border-warning/50 bg-warning/8 p-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="flex max-w-125 flex-col gap-2.5 rounded-xl border border-warning/50 bg-warning/8 p-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-warning-foreground">
@@ -892,7 +1102,7 @@ function GroupDecisionBanner({
       <div className="flex items-center justify-end gap-2">
         <Button
           size="xs"
-          variant="outline"
+          variant="secondary"
           disabled={busy}
           onClick={() => void handleDecision("deny")}
         >
@@ -913,6 +1123,17 @@ function GroupDecisionBanner({
   );
 }
 
+interface GroupAtOption {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "bot" | "silan";
+  readonly avatarSeed?: string;
+  readonly ringState?: BotAvatarRingState;
+  readonly subtitle: string;
+  readonly statusLabel: string | null;
+  readonly statusTone: "work" | "wait" | null;
+}
+
 export function SilanGroupPage({
   groupId,
   search,
@@ -925,8 +1146,15 @@ export function SilanGroupPage({
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
   const workspace = useSilanBotWorkspace(environmentId);
+  const spacesView = useSilanSpaces(environmentId);
   const allProjects = useProjects();
   const threadShells = useThreadShells(environmentId !== null);
+  const serverConfig = useAtomValue(
+    environmentId !== null ? serverEnvironment.configValueAtom(environmentId) : emptyConfigAtom,
+  );
+  const rawProviders = useAtomValue(
+    environmentId !== null ? providersIgnoringCheckedAtAtom(environmentId) : emptyProvidersAtom,
+  );
 
   const launchBotThread = useAtomCommand(silanBots.launchBotThread, { reportFailure: false });
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
@@ -947,11 +1175,18 @@ export function SilanGroupPage({
   const [dissolveDialogOpen, setDissolveDialogOpen] = useState<boolean>(
     search.dialog === "dissolve",
   );
-  const [composerTarget, setComposerTarget] = useState<string>(TARGET_ALL_SENTINEL);
   const [composerText, setComposerText] = useState<string>("");
+  const [caretOffset, setCaretOffset] = useState<number>(0);
+  const [activeAtIndex, setActiveAtIndex] = useState<number>(0);
+  const [dismissedAtKey, setDismissedAtKey] = useState<string | null>(null);
+  const [openPillPopover, setOpenPillPopover] = useState<SilanComposerPopoverKind>(null);
+  const [composerOverrides, setComposerOverrides] = useState<SilanComposerOverrideState>(
+    INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+  );
   const [sending, setSending] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerFormRef = useRef<HTMLFormElement | null>(null);
 
   const hostRef = environmentId !== null ? silanGroupPanelRef(environmentId, groupId) : null;
   const rightPanelState = useRightPanelStore((state) =>
@@ -992,6 +1227,11 @@ export function SilanGroupPage({
       ? silan.detailAtom(environmentId, group.conversationId)
       : null,
   );
+  const runsState = useAtomValue(
+    environmentId !== null && group?.conversationId
+      ? silan.runs(environmentId)(group.conversationId)
+      : emptyRunsAtom,
+  );
   const conversationDetail =
     group?.conversationId && silanState ? silanState.details.get(group.conversationId) : undefined;
 
@@ -1007,7 +1247,7 @@ export function SilanGroupPage({
           <EmptyHeader>
             <EmptyTitle>
               {selection.status === "select-environment"
-                ? gt("Choose an environment for Silan.")
+                ? gt("Choose a computer for Silan.")
                 : gt("Connecting to Silan…")}
             </EmptyTitle>
           </EmptyHeader>
@@ -1047,7 +1287,7 @@ export function SilanGroupPage({
           </EmptyHeader>
           <Button
             size="sm"
-            variant="outline"
+            variant="secondary"
             onClick={() => void navigate({ to: "/bots", search: { environmentId } })}
           >
             {gt("Back to Bots")}
@@ -1059,11 +1299,19 @@ export function SilanGroupPage({
 
   const bots = roster?.bots ?? [];
   const botsById = new Map(bots.map((bot) => [bot.id, bot] as const));
+  const providerEntries = deriveProviderInstanceEntries(rawProviders);
+  const providerLabelsByInstanceId = new Map(
+    providerEntries.map((entry) => [String(entry.instanceId), entry.displayName] as const),
+  );
+
   const envProjects = allProjects.filter((p) => p.environmentId === environmentId);
-  const boundProject = group.projectId
-    ? (envProjects.find((p) => p.id === group.projectId) ?? null)
-    : null;
-  const fallbackProjectId = group.projectId ?? envProjects[0]?.id ?? null;
+  const boundSpaceResolved = resolveGroupBoundSpace(group, spacesView.spaces);
+  const boundProject = boundSpaceResolved?.primaryMount
+    ? (envProjects.find((p) => p.id === boundSpaceResolved.primaryMount!.projectId) ?? null)
+    : group.projectId
+      ? (envProjects.find((p) => p.id === group.projectId) ?? null)
+      : null;
+  const fallbackProjectId = boundProject?.id ?? group.projectId ?? envProjects[0]?.id ?? null;
 
   const shellsByThreadId = new Map<ThreadId, (typeof threadShells)[number]>();
   const runningThreadIds = new Set<ThreadId>();
@@ -1084,12 +1332,10 @@ export function SilanGroupPage({
     botsById,
     runningThreadIds,
   });
-
-  const leadName =
-    group.lead.kind === "silan"
-      ? gt("Silan")
-      : (botsById.get(group.lead.botId)?.name ?? group.lead.botId);
-  const participantCount = group.members.length + (group.lead.kind === "silan" ? 1 : 0);
+  const activeBranch =
+    activeWorkSummary.activeAssignments
+      .map((a) => shellsByThreadId.get(a.threadId)?.branch ?? null)
+      .find((b): b is string => Boolean(b)) ?? null;
 
   const groupDecisions = (roster?.pendingDecisions ?? []).filter(
     (decision) =>
@@ -1097,7 +1343,36 @@ export function SilanGroupPage({
       groupAssignments.some((assignment) => assignment.threadId === decision.threadId),
   );
 
-  const openAssignmentInPanel = (assignment: SilanBotThreadAssignment) => {
+  const presence = summarizeGroupMemberPresence({
+    group,
+    botsById,
+    threadAssignments: groupAssignments,
+    runningThreadIds,
+    pendingDecisions: groupDecisions,
+  });
+
+  const leadName =
+    group.lead.kind === "silan"
+      ? "Silan"
+      : (botsById.get(group.lead.botId)?.name ?? group.lead.botId);
+  const participantCount = group.members.length + (group.lead.kind === "silan" ? 1 : 0);
+
+  const presenceSummaryText =
+    presence.workingCount > 0 && presence.waitingCount > 0
+      ? gt("{working} working · {waiting} waiting on you", {
+          working: presence.workingCount,
+          waiting: presence.waitingCount,
+        })
+      : presence.workingCount > 0
+        ? gt("{working} working", { working: presence.workingCount })
+        : presence.waitingCount > 0
+          ? gt("{waiting} waiting on you", { waiting: presence.waitingCount })
+          : gt("{count} members", { count: participantCount });
+
+  const openAssignmentInPanel = (
+    assignment: SilanBotThreadAssignment,
+    subtab?: "steps" | "diff" | "terminal",
+  ) => {
     if (!hostRef) return;
     const bot = botsById.get(assignment.botId);
     useRightPanelStore.getState().openSilanWork(hostRef, {
@@ -1106,6 +1381,7 @@ export function SilanGroupPage({
       botId: assignment.botId,
       avatarSeed: bot?.avatar.seed,
       title: assignment.headline ?? bot?.name ?? assignment.botId,
+      ...(subtab ? { subtab } : {}),
       ...(group.conversationId ? { conversationId: group.conversationId } : {}),
     });
   };
@@ -1123,10 +1399,101 @@ export function SilanGroupPage({
       return;
     }
     if (groupAssignments[0]) {
-      openAssignmentInPanel(groupAssignments[0]);
+      openAssignmentInPanel(groupAssignments[0], "diff");
       return;
     }
     store.show(hostRef);
+  };
+
+  // Direction B composer model & effort state
+  const savedModel = serverConfig?.settings.silanModel ?? null;
+  const modelChoices = buildSilanComposerModelChoices(savedModel);
+  const resolvedComposerModel = resolveEffectiveComposerSelection({
+    state: composerOverrides,
+    savedModel,
+    choices: modelChoices,
+  });
+  const composerExpanded = isSilanComposerExpanded({
+    text: composerText,
+    hasAttachments: false,
+  });
+
+  // `@` mention GlideMenu options
+  const allAtOptions: ReadonlyArray<GroupAtOption> = [
+    ...group.members.flatMap((member) => {
+      const bot = botsById.get(member.botId);
+      if (!bot) return [];
+      const ring = presence.ringByBotId.get(member.botId) ?? deriveBotAvatarRingState(bot);
+      const memberAssignment = groupAssignments.find((a) => a.botId === member.botId);
+      const branch = memberAssignment
+        ? (shellsByThreadId.get(memberAssignment.threadId)?.branch ?? null)
+        : null;
+      const roleWord = member.role === "reviewer" ? gt("Reviewing") : gt("Helping");
+      const subtitle = branch
+        ? `${gt("Running {branch}", { branch })} · ${roleWord}`
+        : bot.activity.headline?.trim()
+          ? `${member.role === "reviewer" ? gt("Read-only review") : roleWord} · ${bot.activity.headline.trim()}`
+          : bot.summary || roleWord;
+      const statusTone: "work" | "wait" | null =
+        ring === "needsYou" ? "wait" : ring === "working" || ring === "thinking" ? "work" : null;
+      const statusLabel =
+        statusTone === "wait"
+          ? gt("Waiting on you")
+          : statusTone === "work"
+            ? gt("Working", { $context: "silan group member status" })
+            : null;
+      return [
+        {
+          id: `bot:${bot.id}`,
+          name: bot.name,
+          kind: "bot" as const,
+          avatarSeed: bot.avatar.seed,
+          ringState: ring,
+          subtitle,
+          statusLabel,
+          statusTone,
+        },
+      ];
+    }),
+    {
+      id: "silan",
+      name: "Silan",
+      kind: "silan" as const,
+      subtitle:
+        group.lead.kind === "silan"
+          ? gt("Group lead · final call & merge to main")
+          : gt("Coordinates context & notes"),
+      statusLabel: null,
+      statusTone: null,
+    },
+  ];
+
+  const rawAtTrigger = detectGroupAtTrigger(composerText, caretOffset);
+  const atTriggerKey = rawAtTrigger ? `${rawAtTrigger.startIndex}:${rawAtTrigger.query}` : null;
+  const activeAtTrigger = rawAtTrigger && atTriggerKey !== dismissedAtKey ? rawAtTrigger : null;
+  const filteredAtOptions = activeAtTrigger
+    ? allAtOptions.filter((option) => {
+        const q = activeAtTrigger.query.trim().toLowerCase();
+        if (!q) return true;
+        return option.name.toLowerCase().includes(q);
+      })
+    : [];
+  const clampedAtIndex =
+    filteredAtOptions.length === 0 ? 0 : Math.min(activeAtIndex, filteredAtOptions.length - 1);
+
+  const selectAtOption = (option: GroupAtOption) => {
+    if (!activeAtTrigger) return;
+    const applied = applyGroupAtMention(composerText, activeAtTrigger, option.name);
+    setComposerText(applied.nextText);
+    setCaretOffset(applied.nextCaretOffset);
+    setDismissedAtKey(null);
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(applied.nextCaretOffset, applied.nextCaretOffset);
+      }
+    });
   };
 
   const handleSendGroupMessage = async () => {
@@ -1136,29 +1503,10 @@ export function SilanGroupPage({
     setSending(true);
     setActionError(null);
 
-    // Determine target: explicit chip or @BotName prefix or Group Lead
-    let targetBotId: SilanBotId | null =
-      composerTarget === TARGET_ALL_SENTINEL ? null : SilanBotId.make(composerTarget);
+    const target = extractLeadingGroupMentionTarget(trimmed, group, botsById);
 
-    if (targetBotId === null) {
-      for (const member of group.members) {
-        const bot = botsById.get(member.botId);
-        if (bot && trimmed.startsWith(`@${bot.name}`)) {
-          targetBotId = member.botId;
-          break;
-        }
-      }
-      if (targetBotId === null && group.lead.kind === "bot") {
-        targetBotId = group.lead.botId;
-      }
-    }
-
-    if (targetBotId !== null) {
-      if (!fallbackProjectId) {
-        setSending(false);
-        setActionError(gt("Bind or create a project before dispatching a Bot task."));
-        return;
-      }
+    if (target.kind === "bot") {
+      const targetBotId = target.botId;
       const existingAssignment = groupAssignments.find((a) => a.botId === targetBotId);
       if (existingAssignment) {
         await startThreadTurn({
@@ -1183,6 +1531,31 @@ export function SilanGroupPage({
         return;
       }
 
+      const dispatchTarget = resolveGroupDispatchTarget({
+        group,
+        spaces: spacesView.spaces,
+        fallbackProjectId,
+      });
+      if (dispatchTarget.kind === "pureResearchSpace") {
+        setSending(false);
+        setActionError(
+          gt(
+            'Space "{space}" has no code repository mounted yet. Mount a repository on the space page first, or message @Silan directly.',
+            { space: dispatchTarget.spaceTitle },
+          ),
+        );
+        return;
+      }
+      if (dispatchTarget.kind === "none") {
+        setSending(false);
+        setActionError(
+          gt(
+            "Mount a code repository in this space before dispatching a Bot task, or message @Silan directly.",
+          ),
+        );
+        return;
+      }
+
       const memberEntry = group.members.find((m) => m.botId === targetBotId);
       const roleInTask: SilanBotThreadRole =
         group.lead.kind === "bot" && group.lead.botId === targetBotId
@@ -1196,7 +1569,15 @@ export function SilanGroupPage({
         input: {
           commandId: SilanCommandId.make(randomUUID()),
           botId: targetBotId,
-          projectId: fallbackProjectId,
+          ...(dispatchTarget.kind === "spaceMount"
+            ? {
+                spaceId: dispatchTarget.spaceId,
+                mountId: dispatchTarget.mountId,
+                projectId: dispatchTarget.projectId,
+              }
+            : {
+                projectId: dispatchTarget.projectId,
+              }),
           groupId: group.id,
           roleInTask,
           autoJoinRole: roleInTask === "reviewer" ? "reviewer" : "member",
@@ -1217,11 +1598,18 @@ export function SilanGroupPage({
 
     // Send to Silan in this Group's conversation
     const currentConv = conversationDetail?.conversation ?? null;
+    const runOverrides = buildSilanRunRequestOverrides({
+      selection: resolvedComposerModel,
+      savedModel,
+    });
+    const hasRunOverrides =
+      runOverrides.model !== undefined || runOverrides.reasoningEffort !== undefined;
     const pending = makeSilanPendingMessage({
       conversation: currentConv ? { id: currentConv.id, revision: currentConv.revision } : null,
       text: trimmed,
       surface: isElectron ? "desktop" : "web",
       commandId: CommandId.make(randomUUID()),
+      ...(hasRunOverrides ? { runRequest: { materials: [], ...runOverrides } } : {}),
     });
     if (!pending) {
       setSending(false);
@@ -1232,85 +1620,249 @@ export function SilanGroupPage({
     } else {
       await createSilanConversation({ environmentId, input: pending.input });
     }
+    setComposerOverrides((prev) => resetOnceComposerOverrides(prev));
     setSending(false);
     setComposerText("");
   };
 
-  const silanMessages = conversationDetail?.messages ?? [];
+  const silanMessages: ReadonlyArray<SilanConversationMessage> = conversationDetail?.messages ?? [];
+  const silanUserTexts = new Set(silanMessages.map((m) => m.content.trim()));
+  const knownMentionNames = [
+    "Silan",
+    ...group.members
+      .map((m) => botsById.get(m.botId)?.name)
+      .filter((name): name is string => Boolean(name)),
+  ];
+
+  const memberNamesForPlaceholder = group.members
+    .slice(0, 2)
+    .map((m) => botsById.get(m.botId)?.name)
+    .filter((name): name is string => Boolean(name));
+  const composerPlaceholder =
+    memberNamesForPlaceholder.length >= 2
+      ? gt("Message the group, or type @ to address @{first} / @{second}…", {
+          first: memberNamesForPlaceholder[0]!,
+          second: memberNamesForPlaceholder[1]!,
+        })
+      : gt("Message the group, or type @ to address someone…");
+
+  // Build unified chronological stream across Silan conversation turns & Bot group threads
+  type TimelineItem =
+    | {
+        readonly key: string;
+        readonly sortMs: number;
+        readonly kind: "silanUser";
+        readonly message: SilanConversationMessage;
+      }
+    | {
+        readonly key: string;
+        readonly sortMs: number;
+        readonly kind: "silanAssistant";
+        readonly runId: SilanRunId;
+        readonly createdAt: string;
+      }
+    | {
+        readonly key: string;
+        readonly sortMs: number;
+        readonly kind: "botAssignment";
+        readonly assignment: SilanBotThreadAssignment;
+      };
+
+  const timelineItems: Array<TimelineItem> = [];
+  for (const msgItem of silanMessages) {
+    const baseMs = Date.parse(msgItem.createdAt) || 0;
+    if (!isInternalGroupSeedMessage(msgItem.content)) {
+      timelineItems.push({
+        key: `u:${msgItem.id}`,
+        sortMs: baseMs,
+        kind: "silanUser",
+        message: msgItem,
+      });
+    }
+    const run = runsState.get(msgItem.id);
+    if (run) {
+      timelineItems.push({
+        key: `a:${run.id}`,
+        sortMs: baseMs + 1,
+        kind: "silanAssistant",
+        runId: run.id,
+        createdAt: msgItem.createdAt,
+      });
+    }
+  }
+  for (const assignment of groupAssignments) {
+    const sortMs = Date.parse(assignment.createdAt) || 0;
+    timelineItems.push({
+      key: `b:${assignment.threadId}`,
+      sortMs,
+      kind: "botAssignment",
+      assignment,
+    });
+  }
+  timelineItems.sort((a, b) => a.sortMs - b.sortMs);
+
+  const toggleGroupDetails = () => {
+    if (!hostRef) return;
+    useRightPanelStore
+      .getState()
+      .toggleThreadPanel(hostRef, detailsCardMode === "inline" ? "inline" : "popover");
+  };
+
+  const spaceSealState =
+    presence.spaceTileState === "needsYou"
+      ? "wait"
+      : presence.spaceTileState === "working"
+        ? "work"
+        : "idle";
 
   return (
     <>
       <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
         <WorkspacePageHeader electron={isElectron}>
           <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <SilanGroupAvatar
-                lead={group.lead}
-                members={group.members}
-                botsById={botsById}
-                size={28}
-              />
+            {/* Left: Bound space seal + Space title + / + Group title + Lead tag */}
+            <div className="flex min-w-0 items-center gap-2">
+              {boundSpaceResolved ? (
+                <>
+                  <SilanSpaceSeal
+                    space={boundSpaceResolved.space}
+                    state={spaceSealState}
+                    size="sm"
+                  />
+                  <Link
+                    to="/spaces/$spaceId"
+                    params={{ spaceId: boundSpaceResolved.space.id }}
+                    search={{ environmentId }}
+                    className="max-w-44 truncate rounded-sm text-sm text-muted-foreground hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  >
+                    {boundSpaceResolved.space.title}
+                  </Link>
+                  <span className="text-muted-foreground/70" aria-hidden="true">
+                    /
+                  </span>
+                </>
+              ) : (
+                <SilanGroupAvatar
+                  lead={group.lead}
+                  members={group.members}
+                  botsById={botsById}
+                  size={24}
+                />
+              )}
               <h1 data-silan-display="" className="truncate text-sm font-medium text-foreground">
-                {boundProject ? `${boundProject.title} / ${group.title}` : group.title}
+                {group.title}
               </h1>
-              <span
-                data-silan-mono=""
-                className="shrink-0 rounded-md border border-border/80 bg-secondary/50 px-2 py-0.5 text-xs text-muted-foreground"
-              >
-                {gt("{lead} leads · {count} members", {
+              <span data-silan-grp-role-tag="lead">
+                {gt("{lead} leads · {count}", {
                   lead: leadName,
                   count: participantCount,
                 })}
               </span>
               {group.lifecycle === "archived" ? (
-                <span className="rounded bg-secondary px-1.5 py-0.5 text-2xs text-muted-foreground">
-                  {gt("Archived")}
-                </span>
+                <span data-silan-grp-role-tag="">{gt("Archived")}</span>
               ) : null}
             </div>
 
+            {/* Right: Member presence stack pill + 这个群 icon toggle + Right panel toggle */}
             <div
               ref={groupDetailsAnchorRef}
-              className="[-webkit-app-region:no-drag] flex shrink-0 items-center gap-1"
+              className="[-webkit-app-region:no-drag] flex shrink-0 items-center gap-1.5"
             >
-              {detailsCardMode === "popover" ? (
-                <PopoverTrigger
-                  handle={groupDetailsPopoverHandle}
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      data-silan-grp-ppl-pill=""
+                      data-testid="group-presence-pill"
+                      aria-label={gt("Live member status: {summary}", {
+                        summary: presenceSummaryText,
+                      })}
+                      onClick={toggleGroupDetails}
+                    />
+                  }
+                >
+                  <span data-silan-grp-ppl-avs="" aria-hidden="true">
+                    {group.lead.kind === "silan" ? <SilanMonogramAvatar size={21} /> : null}
+                    {group.members.slice(0, 4).map((member) => {
+                      const memberBot = botsById.get(member.botId);
+                      const ring =
+                        presence.ringByBotId.get(member.botId) ??
+                        (memberBot ? deriveBotAvatarRingState(memberBot) : "idle");
+                      return (
+                        <SilanBotAvatar
+                          key={member.botId}
+                          seed={memberBot?.avatar.seed ?? "eng"}
+                          state={ring}
+                          size={21}
+                        />
+                      );
+                    })}
+                  </span>
+                  <span>{presenceSummaryText}</span>
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">{gt("Live member status")}</TooltipPopup>
+              </Tooltip>
+
+              <Tooltip>
+                {detailsCardMode === "popover" ? (
+                  <TooltipTrigger
+                    render={
+                      <PopoverTrigger
+                        handle={groupDetailsPopoverHandle}
+                        render={
+                          <Toggle
+                            size="sm"
+                            variant="ghost"
+                            pressed={groupDetailsOpen}
+                            aria-label={gt("This Group")}
+                          >
+                            <InfoIcon className="size-4" />
+                          </Toggle>
+                        }
+                      />
+                    }
+                  />
+                ) : (
+                  <TooltipTrigger
+                    render={
+                      <Toggle
+                        size="sm"
+                        variant="ghost"
+                        pressed={groupDetailsOpen}
+                        onPressedChange={() => {
+                          if (hostRef) {
+                            useRightPanelStore.getState().toggleThreadPanel(hostRef, "inline");
+                          }
+                        }}
+                        aria-label={gt("This Group")}
+                      >
+                        <InfoIcon className="size-4" />
+                      </Toggle>
+                    }
+                  />
+                )}
+                <TooltipPopup side="bottom">{gt("This Group")}</TooltipPopup>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger
                   render={
                     <Toggle
                       size="sm"
                       variant="ghost"
-                      pressed={groupDetailsOpen}
-                      aria-label={gt("This Group")}
+                      pressed={rightPanelState.isOpen}
+                      onPressedChange={handleToggleRightPanel}
+                      aria-label={gt("View changes or notes in side panel")}
                     >
-                      <SquareMenuIcon className="size-4" />
-                      <span className="text-xs">{gt("This Group")}</span>
+                      <PanelRightIcon className="size-4" />
                     </Toggle>
                   }
                 />
-              ) : (
-                <Toggle
-                  size="sm"
-                  variant="ghost"
-                  pressed={groupDetailsOpen}
-                  onPressedChange={() => {
-                    if (hostRef) useRightPanelStore.getState().toggleThreadPanel(hostRef, "inline");
-                  }}
-                  aria-label={gt("This Group")}
-                >
-                  <SquareMenuIcon className="size-4" />
-                  <span className="text-xs">{gt("This Group")}</span>
-                </Toggle>
-              )}
-              <Toggle
-                size="sm"
-                variant="ghost"
-                pressed={rightPanelState.isOpen}
-                onPressedChange={handleToggleRightPanel}
-                aria-label={gt("Toggle right panel")}
-              >
-                <PanelRightIcon className="size-4" />
-              </Toggle>
+                <TooltipPopup side="bottom">
+                  {gt("View changes or notes in side panel")}
+                </TooltipPopup>
+              </Tooltip>
             </div>
           </div>
         </WorkspacePageHeader>
@@ -1326,21 +1878,12 @@ export function SilanGroupPage({
               <ScrollArea className="min-h-0 flex-1">
                 <div
                   style={{
-                    paddingInlineStart: "calc(1rem + var(--chat-lane-inset-start, 0px))",
-                    paddingInlineEnd: "calc(1rem + var(--chat-lane-inset-end, 0px))",
+                    paddingInlineStart: "var(--chat-lane-inset-start, 0px)",
+                    paddingInlineEnd: "var(--chat-lane-inset-end, 0px)",
                   }}
-                  className="py-6"
+                  className="py-5"
                 >
-                  <div className="mx-auto flex max-w-180 flex-col gap-4">
-                    {group.goal ? (
-                      <div className="rounded-xl border border-border/70 bg-secondary/25 px-4 py-3">
-                        <div className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-                          {gt("Shared goal")}
-                        </div>
-                        <p className="mt-1 text-sm text-foreground">{group.goal}</p>
-                      </div>
-                    ) : null}
-
+                  <div data-silan-grp-lane="" className="flex flex-col gap-5">
                     {groupDecisions.map((decision) => (
                       <GroupDecisionBanner
                         key={decision.id}
@@ -1350,77 +1893,85 @@ export function SilanGroupPage({
                       />
                     ))}
 
-                    {silanMessages.map((msgItem) => (
-                      <div
-                        key={msgItem.id}
-                        className="ml-auto max-w-[82%] rounded-2xl bg-accent/12 px-4 py-2.5 text-sm text-foreground"
-                      >
-                        <p className="whitespace-pre-wrap">{msgItem.content}</p>
-                        <div
-                          data-silan-mono=""
-                          className="mt-1 text-right text-2xs text-muted-foreground"
-                        >
-                          {formatDayAwareTimestamp(msgItem.createdAt, "locale")}
-                        </div>
-                      </div>
-                    ))}
-
-                    {group.conversationId ? (
-                      <div className="flex items-start gap-3 rounded-xl border border-border/70 bg-card/70 p-3.5">
-                        <SilanMonogramAvatar size={28} label={gt("Silan")} />
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span
-                              data-silan-display=""
-                              className="text-xs font-medium text-foreground"
-                            >
-                              {gt("Silan")}
-                            </span>
-                            {group.lead.kind === "silan" ? (
-                              <span className="rounded border border-primary/25 bg-primary/12 px-1.5 py-0.5 text-2xs text-primary">
-                                {gt("Lead")}
-                              </span>
-                            ) : null}
-                            <span className="text-xs text-muted-foreground">
-                              {gt("Coordinating Group context & handoffs")}
-                            </span>
-                          </div>
-                          <Link
-                            to="/silan"
-                            search={{ environmentId, conversationId: group.conversationId }}
-                            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                          >
-                            {gt("Open Silan thread")}
-                            <ArrowUpRightIcon className="size-3" />
-                          </Link>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {groupAssignments.map((assignment) => {
+                    {timelineItems.map((entry) => {
+                      if (entry.kind === "silanUser") {
+                        return (
+                          <GroupUserBubble
+                            key={entry.key}
+                            text={entry.message.content}
+                            knownNames={knownMentionNames}
+                          />
+                        );
+                      }
+                      if (entry.kind === "silanAssistant") {
+                        if (!group.conversationId) return null;
+                        return (
+                          <GroupSilanAssistantRow
+                            key={entry.key}
+                            environmentId={environmentId}
+                            conversationId={group.conversationId}
+                            runId={entry.runId}
+                            createdAt={entry.createdAt}
+                            showLeadTag={group.lead.kind === "silan"}
+                            cwd={boundProject?.workspaceRoot}
+                          />
+                        );
+                      }
+                      const assignment = entry.assignment;
                       const shell = shellsByThreadId.get(assignment.threadId);
+                      const memberBot = botsById.get(assignment.botId);
+                      const ring =
+                        presence.ringByBotId.get(assignment.botId) ??
+                        (memberBot ? deriveBotAvatarRingState(memberBot) : "idle");
+                      const isRunning =
+                        presence.runningBotIds.has(assignment.botId) ||
+                        (shell?.latestRun ? isThreadShellRunning(shell.latestRun.status) : false);
+                      const isWaiting = presence.waitingBotIds.has(assignment.botId);
+
                       return (
-                        <GroupThreadFeedCard
-                          key={assignment.threadId}
+                        <GroupBotStreamEntry
+                          key={entry.key}
                           environmentId={environmentId}
                           groupId={group.id}
                           assignment={assignment}
-                          bot={botsById.get(assignment.botId)}
+                          bot={memberBot}
+                          ringState={ring}
                           branch={shell?.branch ?? null}
+                          running={isRunning}
+                          waiting={isWaiting}
                           cwd={boundProject?.workspaceRoot}
-                          running={
-                            shell?.latestRun ? isThreadShellRunning(shell.latestRun.status) : false
-                          }
-                          onOpenInPanel={() => openAssignmentInPanel(assignment)}
+                          knownMentionNames={knownMentionNames}
+                          silanUserTexts={silanUserTexts}
+                          onOpenDiffInPanel={() => openAssignmentInPanel(assignment, "diff")}
                         />
                       );
                     })}
 
-                    {silanMessages.length === 0 && groupAssignments.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                        {gt(
-                          "No tasks dispatched in this Group yet. Pick @Lead or a @Bot chip below to kick off work.",
-                        )}
+                    {timelineItems.length === 0 ? (
+                      <div className="flex flex-col gap-2 py-8">
+                        <div data-silan-grp-msg="">
+                          <SilanMonogramAvatar size={28} label="Silan" />
+                          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="font-medium text-foreground">Silan</span>
+                              {group.lead.kind === "silan" ? (
+                                <span data-silan-grp-role-tag="lead">
+                                  {gt("Lead", { $context: "silan group lead badge" })}
+                                </span>
+                              ) : null}
+                            </div>
+                            <p data-silan-grp-mtx="" className="text-muted-foreground">
+                              {group.goal
+                                ? gt(
+                                    "Goal: {goal}. Message the group or type @ below to address a companion.",
+                                    { goal: group.goal },
+                                  )
+                                : gt(
+                                    "No messages yet. Message the group or type @ below to address a companion.",
+                                  )}
+                            </p>
+                          </div>
+                        </div>
                       </div>
                     ) : null}
                   </div>
@@ -1431,72 +1982,206 @@ export function SilanGroupPage({
                 <div
                   ref={setComposerOverlayElement}
                   style={{
-                    paddingInlineStart: "calc(1rem + var(--chat-lane-inset-start, 0px))",
-                    paddingInlineEnd: "calc(1rem + var(--chat-lane-inset-end, 0px))",
+                    paddingInlineStart: "var(--chat-lane-inset-start, 0px)",
+                    paddingInlineEnd: "var(--chat-lane-inset-end, 0px)",
                   }}
-                  className="shrink-0 bg-background pb-4 sm:pb-6"
+                  className="shrink-0 pb-4 pt-2 sm:pb-6"
                 >
-                  <div className="mx-auto flex w-full max-w-180 flex-col gap-2">
+                  <div data-silan-grp-lane="" className="relative flex flex-col gap-2">
                     {actionError ? (
-                      <p role="alert" className="text-xs text-destructive">
+                      <p role="alert" className="px-2 text-xs text-destructive">
                         {actionError}
                       </p>
                     ) : null}
 
-                    <SilanComposerBox
-                      textareaRef={composerRef}
-                      value={composerText}
-                      onChange={setComposerText}
-                      onSubmit={() => {
-                        void handleSendGroupMessage();
-                      }}
-                      placeholder={gt("Message the Group or @mention a Bot to assign a slice…")}
-                      ariaLabel={gt("Message the Group or @mention a Bot to assign a slice…")}
-                      submitLabel={gt("Send Group message")}
-                      busy={sending}
-                      sendDisabled={sending || composerText.trim().length === 0}
-                      footerStartSlot={
-                        <>
+                    {/* `@` Mention Popover */}
+                    {activeAtTrigger && filteredAtOptions.length > 0 ? (
+                      <div
+                        role="listbox"
+                        aria-label={gt("@ Choose group member")}
+                        data-silan-grp-at-pop=""
+                        data-testid="group-at-popover"
+                      >
+                        <div data-silan-grp-at-hd="">
+                          <span>{gt("@ a group member (only they respond)")}</span>
+                          <span data-silan-mono="">↑↓ ⏎</span>
+                        </div>
+                        {filteredAtOptions.map((option, index) => {
+                          const active = index === clampedAtIndex;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              data-silan-grp-at-item=""
+                              data-active={active ? "true" : undefined}
+                              onMouseEnter={() => setActiveAtIndex(index)}
+                              onMouseDown={(event) => {
+                                event.preventDefault();
+                                selectAtOption(option);
+                              }}
+                            >
+                              {option.kind === "bot" ? (
+                                <SilanBotAvatar
+                                  seed={option.avatarSeed}
+                                  state={option.ringState ?? "idle"}
+                                  size={22}
+                                />
+                              ) : (
+                                <SilanMonogramAvatar size={22} />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate">{option.name}</div>
+                                <div className="truncate text-2xs font-normal text-muted-foreground">
+                                  {option.subtitle}
+                                </div>
+                              </div>
+                              {option.statusLabel ? (
+                                <span
+                                  data-silan-grp-status={option.statusTone === "wait" ? "wait" : ""}
+                                >
+                                  {option.statusLabel}
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    {/* Direction B Sculpted Pill Composer */}
+                    <div data-silan-composer-root="">
+                      <form
+                        ref={composerFormRef}
+                        data-silan-composer=""
+                        data-pill-layout={composerExpanded ? "expanded" : "idle"}
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void handleSendGroupMessage();
+                        }}
+                      >
+                        <div data-silan-pill-top="" />
+
+                        <button
+                          type="button"
+                          data-silan-pill-ic=""
+                          data-size={composerExpanded ? "sm" : undefined}
+                          aria-label={gt("Attach image or document")}
+                          disabled={sending}
+                          onClick={() => {
+                            composerRef.current?.focus();
+                          }}
+                        >
+                          <PlusIcon aria-hidden="true" className="size-4" strokeWidth={1.8} />
+                        </button>
+
+                        <textarea
+                          ref={composerRef}
+                          data-silan-composer-input=""
+                          aria-label={composerPlaceholder}
+                          placeholder={composerPlaceholder}
+                          value={composerText}
+                          disabled={sending}
+                          maxLength={32000}
+                          rows={1}
+                          className={SILAN_COMPOSER_TEXTAREA_CLASS}
+                          onChange={(event) => {
+                            const nextValue = event.target.value;
+                            setComposerText(nextValue);
+                            setCaretOffset(event.target.selectionStart ?? nextValue.length);
+                            setActiveAtIndex(0);
+                            setDismissedAtKey(null);
+                            if (openPillPopover !== null) setOpenPillPopover(null);
+                          }}
+                          onSelect={(event) => {
+                            setCaretOffset(event.currentTarget.selectionStart ?? 0);
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              activeAtTrigger &&
+                              filteredAtOptions.length > 0 &&
+                              !event.nativeEvent.isComposing
+                            ) {
+                              if (event.key === "ArrowDown") {
+                                event.preventDefault();
+                                setActiveAtIndex((prev) => (prev + 1) % filteredAtOptions.length);
+                                return;
+                              }
+                              if (event.key === "ArrowUp") {
+                                event.preventDefault();
+                                setActiveAtIndex((prev) =>
+                                  prev <= 0 ? filteredAtOptions.length - 1 : prev - 1,
+                                );
+                                return;
+                              }
+                              if (event.key === "Enter" || event.key === "Tab") {
+                                event.preventDefault();
+                                const chosen = filteredAtOptions[clampedAtIndex];
+                                if (chosen) selectAtOption(chosen);
+                                return;
+                              }
+                              if (event.key === "Escape") {
+                                event.preventDefault();
+                                setDismissedAtKey(atTriggerKey);
+                                return;
+                              }
+                            }
+                            if (
+                              event.key === "Enter" &&
+                              !event.shiftKey &&
+                              !event.nativeEvent.isComposing &&
+                              event.keyCode !== 229
+                            ) {
+                              event.preventDefault();
+                              composerFormRef.current?.requestSubmit();
+                            }
+                          }}
+                        />
+
+                        <div data-silan-pill-trailing="">
+                          {composerExpanded ? <span className="flex-1" /> : null}
+                          <SilanComposerModelEffortPills
+                            expanded={composerExpanded}
+                            choices={modelChoices}
+                            activeModelId={resolvedComposerModel.activeModelId}
+                            activeModelLabel={resolvedComposerModel.activeModelLabel}
+                            modelIsOnce={resolvedComposerModel.modelIsOnce}
+                            supportedEfforts={resolvedComposerModel.supportedEfforts}
+                            activeEffort={resolvedComposerModel.activeEffort}
+                            effortIsOnce={resolvedComposerModel.effortIsOnce}
+                            defaultEffort={resolvedComposerModel.defaultEffort}
+                            openPopover={openPillPopover}
+                            onOpenPopoverChange={(next) => {
+                              if (next !== null && atTriggerKey) setDismissedAtKey(atTriggerKey);
+                              setOpenPillPopover(next);
+                            }}
+                            onSelectModel={(modelId, scope) =>
+                              setComposerOverrides((prev) =>
+                                applyComposerModelSelection(prev, modelId, scope),
+                              )
+                            }
+                            onSelectEffort={(effort, scope) =>
+                              setComposerOverrides((prev) =>
+                                applyComposerEffortSelection(prev, effort, scope),
+                              )
+                            }
+                          />
                           <button
-                            type="button"
-                            onClick={() => setComposerTarget(TARGET_ALL_SENTINEL)}
-                            className={cn(
-                              "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                              composerTarget === TARGET_ALL_SENTINEL
-                                ? "bg-silan-accent-surface font-medium text-primary"
-                                : "bg-silan-mist text-muted-foreground hover:bg-silan-row hover:text-foreground",
-                            )}
+                            type="submit"
+                            data-silan-pill-send=""
+                            data-state={
+                              sending || composerText.trim().length === 0 ? "disabled" : "ready"
+                            }
+                            aria-label={gt("Send Group message")}
+                            aria-busy={sending}
+                            disabled={sending || composerText.trim().length === 0}
                           >
-                            <span>@{leadName}</span>
-                            <span className="text-3xs opacity-80">({gt("Lead")})</span>
+                            <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
                           </button>
-                          {group.members.map((member) => {
-                            const memberBot = botsById.get(member.botId);
-                            if (!memberBot) return null;
-                            const active = composerTarget === member.botId;
-                            return (
-                              <button
-                                key={member.botId}
-                                type="button"
-                                onClick={() => {
-                                  setComposerTarget(member.botId);
-                                  composerRef.current?.focus();
-                                }}
-                                className={cn(
-                                  "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                                  active
-                                    ? "bg-silan-accent-surface font-medium text-primary"
-                                    : "bg-silan-mist text-muted-foreground hover:bg-silan-row hover:text-foreground",
-                                )}
-                              >
-                                <SilanBotAvatar seed={memberBot.avatar.seed} size={14} />
-                                <span>@{memberBot.name}</span>
-                              </button>
-                            );
-                          })}
-                        </>
-                      }
-                    />
+                        </div>
+                      </form>
+                    </div>
                   </div>
                 </div>
               ) : null}
@@ -1510,7 +2195,20 @@ export function SilanGroupPage({
                 environmentId={environmentId}
                 group={group}
                 bots={bots}
+                boundSpace={
+                  boundSpaceResolved
+                    ? {
+                        id: boundSpaceResolved.space.id,
+                        title: boundSpaceResolved.space.title,
+                        isPureResearch: boundSpaceResolved.space.mounts.length === 0,
+                      }
+                    : null
+                }
                 boundProjectTitle={boundProject?.title ?? null}
+                spaceTileState={presence.spaceTileState}
+                providerLabelsByInstanceId={providerLabelsByInstanceId}
+                runningBotIds={presence.runningBotIds}
+                waitingBotIds={presence.waitingBotIds}
                 onRequestDissolve={() => setDissolveDialogOpen(true)}
               />
             ) : null}
@@ -1525,15 +2223,19 @@ export function SilanGroupPage({
           activeBotIds={activeWorkSummary.activeBotIds}
           primaryBotName={activeWorkSummary.primaryBotName}
           activeCount={activeWorkSummary.activeCount}
+          activeBranch={activeBranch}
         />
       </SidebarInset>
+
       {hostRef ? (
         <SilanRightPanelHost
           hostRef={hostRef}
           environmentId={environmentId}
           project={boundProject}
           onAddSilanWork={
-            groupAssignments[0] ? () => openAssignmentInPanel(groupAssignments[0]!) : () => {}
+            groupAssignments[0]
+              ? () => openAssignmentInPanel(groupAssignments[0]!, "diff")
+              : () => {}
           }
           silanWorkAvailable={groupAssignments.length > 0}
         />

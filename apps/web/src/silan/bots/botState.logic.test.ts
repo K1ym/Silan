@@ -21,13 +21,21 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   INITIAL_BOT_STREAM_OVERLAY,
   applyBotStreamOverlayToRoster,
+  applyGroupAtMention,
   deriveBotAvatarRingState,
+  detectGroupAtTrigger,
+  extractLeadingGroupMentionTarget,
+  isInternalGroupSeedMessage,
   isTemporaryBotSpaceLocked,
   reduceBotStreamOverlay,
   resolveBotJoinedSpaces,
   resolveBotLaunchTarget,
+  resolveGroupBoundSpace,
+  resolveGroupDispatchTarget,
   stripBotGuidancePrefix,
   summarizeGroupActiveWork,
+  summarizeGroupMemberPresence,
+  tokenizeGroupMentionText,
   validateBotDetailSearch,
   validateBotGroupSearch,
   validateBotsIndexSearch,
@@ -381,5 +389,84 @@ describe("botState.logic", () => {
     });
     expect(isTemporaryBotSpaceLocked(tempBound)).toBe(true);
     expect(isTemporaryBotSpaceLocked(bot)).toBe(false);
+
+    // Group Space resolution, dispatch target, presence, and @mention helpers
+    expect(
+      resolveGroupBoundSpace({ spaceId: spaceMountedId, projectId: null }, spaces)?.space.id,
+    ).toBe(spaceMountedId);
+    expect(resolveGroupBoundSpace({ spaceId: null, projectId: PROJECT_ID }, spaces)?.space.id).toBe(
+      spaceMountedId,
+    );
+    expect(
+      resolveGroupDispatchTarget({ group: { spaceId: spaceMountedId, projectId: null }, spaces }),
+    ).toEqual({
+      kind: "spaceMount",
+      spaceId: spaceMountedId,
+      mountId,
+      projectId: PROJECT_ID,
+      spaceTitle: "Silan 1 公开发布",
+    });
+    expect(
+      resolveGroupDispatchTarget({ group: { spaceId: spaceResearchId, projectId: null }, spaces }),
+    ).toEqual({
+      kind: "pureResearchSpace",
+      spaceId: spaceResearchId,
+      spaceTitle: "AI 硬件周报与竞品研究",
+    });
+
+    const qaBot = makeBot(BOT_B, "测试", {
+      activity: { state: "needsYou", headline: "等你拍板" },
+    });
+    const engWorking = makeBot(BOT_A, "工程师", {
+      activity: { state: "working", threadId: THREAD_1, headline: "正在跑回归" },
+    });
+    const botsById = new Map([
+      [BOT_A, engWorking],
+      [BOT_B, qaBot],
+    ]);
+    const presence = summarizeGroupMemberPresence({
+      group: {
+        id: GROUP_ID,
+        members: [
+          { botId: BOT_A, role: "helper" },
+          { botId: BOT_B, role: "reviewer" },
+        ],
+      },
+      botsById,
+      threadAssignments: [makeAssignment(THREAD_1, BOT_A, GROUP_ID)],
+    });
+    expect(presence.workingCount).toBe(1);
+    expect(presence.waitingCount).toBe(1);
+    expect(presence.spaceTileState).toBe("working");
+
+    const trigger = detectGroupAtTrigger("顺手让 @工", 6);
+    expect(trigger).toEqual({ startIndex: 4, endIndex: 6, query: "工" });
+    expect(applyGroupAtMention("顺手让 @工 改 120", trigger!, "工程师")).toEqual({
+      nextText: "顺手让 @工程师 改 120",
+      nextCaretOffset: 9,
+    });
+    expect(
+      extractLeadingGroupMentionTarget(
+        "@工程师 顺手补 120 回滚",
+        {
+          lead: { kind: "silan" },
+          members: [
+            { botId: BOT_A, role: "helper" },
+            { botId: BOT_B, role: "reviewer" },
+          ],
+        },
+        botsById,
+      ),
+    ).toEqual({ kind: "bot", botId: BOT_A });
+    expect(
+      tokenizeGroupMentionText("@测试 谢了，我让 @工程师 补上。", ["测试", "工程师", "Silan"]),
+    ).toEqual([
+      { kind: "mention", value: "@测试", offset: 0 },
+      { kind: "text", value: " 谢了，我让 ", offset: 3 },
+      { kind: "mention", value: "@工程师", offset: 10 },
+      { kind: "text", value: " 补上。", offset: 14 },
+    ]);
+    expect(isInternalGroupSeedMessage("[Group: 迁移攻坚] Goal: 修好 118")).toBe(true);
+    expect(isInternalGroupSeedMessage("@工程师 帮我看下")).toBe(false);
   });
 });
