@@ -61,7 +61,7 @@ function Input({
       className={
         cn(
           !unstyled &&
-            "relative inline-flex w-full rounded-lg border border-input bg-background text-base text-foreground transition-colors has-focus-visible:border-ring has-aria-invalid:border-destructive has-autofill:bg-foreground/4 has-disabled:opacity-64 sm:text-sm",
+            "relative inline-flex w-full rounded-lg border border-input bg-background text-base text-foreground transition-colors has-aria-invalid:border-destructive has-autofill:bg-foreground/4 has-disabled:opacity-64 sm:text-sm",
           !unstyled &&
             size === "compact" &&
             "rounded-md before:rounded-[calc(var(--radius-md)-1px)]",

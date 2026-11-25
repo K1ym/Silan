@@ -340,6 +340,30 @@ it.each(["Create", "Append"] as const)("settles %s drafts across tabs", (kind) =
     materials: [{ name: "second.txt", text: "Added from stale tab" }],
     pending: null,
   });
+
+  // Optimistically cleared text is restored when a non-retryable failure settles pending=false.
+  const failedPending = makeSilanPendingMessage({
+    conversation: kind === "Create" ? null : conversation(),
+    text: "needs restore",
+    surface: "web",
+    commandId: "failed-restore",
+  });
+  if (!failedPending) throw new Error("expected failedPending");
+  drafts.update(registry, environmentId, draftId, (draft) => ({
+    ...draft,
+    text: "",
+    pending: failedPending,
+  }));
+  drafts.settlePending(registry, environmentId, draftId, {
+    commandId: failedPending.input.commandId,
+    saved: false,
+    sentContent: "needs restore",
+    sentMaterials: undefined,
+  });
+  expect(registry.get(drafts.atom(environmentId, draftId))).toMatchObject({
+    text: "needs restore",
+    pending: null,
+  });
 });
 
 it("attaches valid client timeZone to pending Silan messages and omits invalid values", () => {

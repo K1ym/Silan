@@ -218,6 +218,7 @@ export interface SilanTurnTraceProjection {
   readonly canExpand: boolean;
   readonly preSpeechHint:
     | { readonly kind: "step"; readonly text: string }
+    | { readonly kind: "thoughtHeading"; readonly text: string }
     | { readonly kind: "verbTarget"; readonly verb: SilanTraceVerbKind; readonly target?: string }
     | null;
   readonly metrics: SilanTraceSummaryMetrics;
@@ -236,6 +237,26 @@ function resolveSilanFlowerStage(input: {
     return "streaming";
   }
   return "settled";
+}
+
+const THOUGHT_BOLD_HEADING_RE = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+)?\*\*([^*\n]+?)\*\*/gu;
+
+export function extractLatestSilanThoughtHeading(text: string, maxChars = 56): string | null {
+  if (!text) return null;
+  let latest: string | null = null;
+  for (const match of text.matchAll(THOUGHT_BOLD_HEADING_RE)) {
+    const cleaned = (match[1] ?? "")
+      .replace(/\s+/gu, " ")
+      .replace(/[:：]\s*$/u, "")
+      .trim();
+    if (cleaned.length > 0) {
+      latest = cleaned;
+    }
+  }
+  if (!latest) return null;
+  const glyphs = Array.from(latest);
+  if (glyphs.length <= maxChars) return latest;
+  return `${glyphs.slice(0, maxChars).join("").trimEnd()}…`;
 }
 
 export function computeSilanFlowerSettleAngles(input: {
@@ -1291,7 +1312,18 @@ export function projectSilanTurnTrace(input: {
       };
     }
     if (hasLiveUnpersistedReasoning) {
-      return null;
+      const liveHeading = extractLatestSilanThoughtHeading(liveReasoningText);
+      return liveHeading ? { kind: "thoughtHeading", text: liveHeading } : null;
+    }
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index]!;
+      if (item.kind === "thought") {
+        const thoughtHeading = extractLatestSilanThoughtHeading(item.text);
+        if (thoughtHeading) {
+          return { kind: "thoughtHeading", text: thoughtHeading };
+        }
+        break;
+      }
     }
     for (let index = activity.length - 1; index >= 0; index -= 1) {
       const entry = activity[index]!;

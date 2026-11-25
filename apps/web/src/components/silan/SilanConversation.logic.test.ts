@@ -4,6 +4,8 @@ import {
   detectSilanComposerTrigger,
   filterSilanTraceCoveredCitations,
   groupSilanTurnCitations,
+  nextSilanScrollFollowState,
+  resolveSilanPendingDisplay,
   silanComposerAction,
   silanShortcutSearch,
   isSilanEntryPath,
@@ -42,6 +44,21 @@ describe("Silan routes", () => {
     ).toBe("send");
     expect(silanComposerAction({ replying: true, pending: true, text: "" })).toBe("send");
     expect(silanComposerAction({ replying: false, pending: false, text: "" })).toBe("send");
+  });
+
+  it("hides the pending confirmation banner while a send is in flight and shows it only after failure or reload", () => {
+    expect(resolveSilanPendingDisplay({ hasPending: false, saving: false })).toEqual({
+      showPendingBanner: false,
+      showOptimisticMessage: false,
+    });
+    expect(resolveSilanPendingDisplay({ hasPending: true, saving: true })).toEqual({
+      showPendingBanner: false,
+      showOptimisticMessage: true,
+    });
+    expect(resolveSilanPendingDisplay({ hasPending: true, saving: false })).toEqual({
+      showPendingBanner: true,
+      showOptimisticMessage: false,
+    });
   });
 
   it("allows the home and Silan routes through the first-run gate", () => {
@@ -181,4 +198,54 @@ it("detects @mention and leading /slash composer triggers", () => {
     replaceEnd: 4,
   });
   expect(detectSilanComposerTrigger("mid /new", 8)).toBeNull();
+});
+
+it("follows streaming growth at bottom, stops on user scroll-up, and resumes back at bottom", () => {
+  // Pinned at bottom during programmatic auto-scroll -> stays following
+  expect(
+    nextSilanScrollFollowState({
+      currentlyFollowing: true,
+      scrollTop: 900,
+      prevScrollTop: 800,
+      scrollHeight: 1400,
+      clientHeight: 500,
+      userInitiated: false,
+    }),
+  ).toBe(true);
+
+  // User scrolls up even slightly (< 48px from bottom) -> immediately stops following
+  expect(
+    nextSilanScrollFollowState({
+      currentlyFollowing: true,
+      scrollTop: 880,
+      prevScrollTop: 900,
+      scrollHeight: 1400,
+      clientHeight: 500,
+      userInitiated: true,
+    }),
+  ).toBe(false);
+
+  // While scrolled up and more content streams in -> remains not following
+  expect(
+    nextSilanScrollFollowState({
+      currentlyFollowing: false,
+      scrollTop: 880,
+      prevScrollTop: 880,
+      scrollHeight: 1700,
+      clientHeight: 500,
+      userInitiated: false,
+    }),
+  ).toBe(false);
+
+  // User scrolls back down into the bottom band -> resumes following
+  expect(
+    nextSilanScrollFollowState({
+      currentlyFollowing: false,
+      scrollTop: 1180,
+      prevScrollTop: 880,
+      scrollHeight: 1700,
+      clientHeight: 500,
+      userInitiated: true,
+    }),
+  ).toBe(true);
 });

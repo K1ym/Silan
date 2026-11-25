@@ -104,6 +104,8 @@ function PopoverPopup({
             className,
           )}
           data-slot="popover-popup"
+          data-tooltip-style={tooltipStyle ? "" : undefined}
+          data-variant={variant}
           {...props}
         >
           <Viewport

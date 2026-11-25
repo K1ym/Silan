@@ -41,6 +41,7 @@ import type { ChatFileAttachment } from "../../types";
 import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { SilanCitationEntity } from "./SilanEntityChip";
+import { SilanThoughtMarkdown } from "./SilanThoughtMarkdown";
 import {
   computeSilanFlowerSettleAngles,
   projectSilanTurnTrace,
@@ -144,31 +145,6 @@ export function SilanTurnTrace({
     return fileAttachments.find((att) => att.name === trimmed || att.name === base);
   };
 
-  const [trackedReasoningRound, setTrackedReasoningRound] = useState<number | undefined>(
-    liveReasoningRound,
-  );
-  const [liveRoundTenths, setLiveRoundTenths] = useState(0);
-  if (trackedReasoningRound !== liveReasoningRound) {
-    setTrackedReasoningRound(liveReasoningRound);
-    if (liveRoundTenths !== 0) {
-      setLiveRoundTenths(0);
-    }
-  }
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures elapsed time for the active streaming reasoning round until the server persists round durationMs
-  useEffect(() => {
-    if (liveReasoningRound === undefined) {
-      return;
-    }
-    const startedAt = performance.now();
-    const timer = window.setInterval(() => {
-      setLiveRoundTenths(Math.max(1, Math.floor((performance.now() - startedAt) / 100)));
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [liveReasoningRound]);
-
-  const liveReasoningElapsedMs = liveReasoningRound !== undefined ? liveRoundTenths * 100 : 0;
-
   const trace = projectSilanTurnTrace({
     run,
     hasVisibleText,
@@ -189,13 +165,13 @@ export function SilanTurnTrace({
     canPauseUnderstanding,
     ...(reasoningText === undefined ? {} : { reasoningText }),
     ...(liveReasoningRound === undefined ? {} : { liveReasoningRound }),
-    ...(liveReasoningElapsedMs > 0 ? { liveReasoningElapsedMs } : {}),
     ...(reasoningSegments === undefined ? {} : { reasoningSegments }),
     ...(thinkingDurationMs === undefined ? {} : { thinkingDurationMs }),
     ...(liveTools === undefined ? {} : { liveTools }),
   });
 
-  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  // Always default collapsed while thinking or settled; user clicks to expand.
+  const [expanded, setExpanded] = useState(false);
   const [openInlineKeys, setOpenInlineKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const [wasLive, setWasLive] = useState(() => trace.stage !== "settled");
@@ -232,35 +208,6 @@ export function SilanTurnTrace({
       : greetingFadeStep === "idle"
         ? "visible"
         : greetingFadeStep;
-
-  const [prevStage, setPrevStage] = useState(trace.stage);
-  const [liveThinkingTenths, setLiveThinkingTenths] = useState(0);
-  if (prevStage !== trace.stage) {
-    setPrevStage(trace.stage);
-    if (liveThinkingTenths !== 0) {
-      setLiveThinkingTenths(0);
-    }
-  }
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates pre-speech elapsed timer only while waiting for first words and stops immediately on streaming/settle
-  useEffect(() => {
-    if (trace.stage !== "thinking") {
-      return;
-    }
-    const startedAt = performance.now();
-    const timer = window.setInterval(() => {
-      setLiveThinkingTenths(Math.floor((performance.now() - startedAt) / 100));
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [trace.stage]);
-
-  const autoExpanded =
-    trace.stage === "thinking" &&
-    trace.canExpand &&
-    ((liveTools?.length ?? 0) > 0 ||
-      trace.items.some((item) => item.kind === "step") ||
-      liveThinkingTenths >= 6);
-  const expanded = manualExpanded ?? autoExpanded;
 
   const primaryPathRef = useRef<SVGPathElement | null>(null);
   const ochrePathRef = useRef<SVGPathElement | null>(null);
@@ -470,6 +417,9 @@ export function SilanTurnTrace({
   const summaryText = (() => {
     if (trace.stage === "thinking") {
       if (trace.preSpeechHint) {
+        if (trace.preSpeechHint.kind === "thoughtHeading") {
+          return trace.preSpeechHint.text;
+        }
         if (trace.preSpeechHint.kind === "step") {
           return `${trace.preSpeechHint.text}…`;
         }
@@ -535,11 +485,6 @@ export function SilanTurnTrace({
     </svg>
   );
 
-  const liveTimerLabel =
-    trace.stage === "thinking" && liveThinkingTenths >= 3
-      ? `${(liveThinkingTenths / 10).toFixed(1)}s`
-      : null;
-
   const triggerInner = (
     <>
       {flowerSvg}
@@ -551,11 +496,6 @@ export function SilanTurnTrace({
       >
         {summaryText}
       </span>
-      {liveTimerLabel ? (
-        <span data-silan-mono="" className="shrink-0 text-xs text-muted-foreground">
-          {liveTimerLabel}
-        </span>
-      ) : null}
       {trace.canExpand ? (
         <ChevronRightIcon
           aria-hidden="true"
@@ -1046,11 +986,7 @@ export function SilanTurnTrace({
   const renderItem = (item: SilanTraceItem) => {
     switch (item.kind) {
       case "thought":
-        return (
-          <p key={item.key} className="text-xs leading-relaxed text-muted-foreground">
-            {item.text}
-          </p>
-        );
+        return <SilanThoughtMarkdown key={item.key} text={item.text} />;
       case "plan": {
         const statuses = {
           pending: { icon: CircleIcon, label: gt("Pending") },
@@ -1151,7 +1087,7 @@ export function SilanTurnTrace({
           type="button"
           data-silan-trace-trigger=""
           aria-expanded={expanded}
-          onClick={() => setManualExpanded(!expanded)}
+          onClick={() => setExpanded((open) => !open)}
         >
           {triggerInner}
         </button>

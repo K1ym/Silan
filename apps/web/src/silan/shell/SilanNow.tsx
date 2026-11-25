@@ -31,6 +31,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SilanCompanionAvatar } from "../silanAvatars";
 import { useSilanSpacesState } from "../spaces/silanSpacesState";
 import { parseActiveSilanSpaceId } from "./silanCompanionNavigation";
+import { resolveSilanMachineDisplayLabel } from "./silanMachineLabel.logic";
 import {
   dismissSilanNowDoneItem,
   focusSilanComposer,
@@ -374,7 +375,10 @@ export function SilanNow({
   const [failedKey, setFailedKey] = useState<string | null>(null);
 
   const selectedEnvironment = environments.find((env) => env.environmentId === environmentId);
-  const machineLabel = selectedEnvironment?.label ?? gt("This machine");
+  const machineLabel = resolveSilanMachineDisplayLabel(
+    selectedEnvironment?.label,
+    gt("This machine", { $context: "silan machine fallback label" }),
+  );
 
   const closeSurfaces = () => {
     if (isMobile) setOpenMobile(false);

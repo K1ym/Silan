@@ -801,6 +801,7 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
       if (base.pending && base.pending.input.commandId !== options.commandId) return base;
       const clearText =
         options.saved && (base.text === sentText || (moveLocal && base.text === localDraft.text));
+      const restoreText = !options.saved && base.text === "" && sentText !== "";
       const clearMaterials =
         options.saved &&
         (sameMaterials(base.materials, options.sentMaterials) ||
@@ -809,7 +810,7 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
       const { materials: _prevMaterials, ...rest } = base;
       return {
         ...rest,
-        text: clearText ? "" : base.text,
+        text: clearText ? "" : restoreText ? sentText : base.text,
         ...(nextMaterials.length > 0 ? { materials: nextMaterials } : {}),
         pending: null,
       };

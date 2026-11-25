@@ -1627,7 +1627,7 @@ export function SilanSidebarList() {
             type="button"
             data-silan-bots-compact-bar=""
             onClick={() => setMobileBotsExpanded(true)}
-            className="flex min-h-8.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-start text-xs outline-none hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            className="flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-lg bg-background px-2.5 py-1 text-start text-xs ring-1 ring-border ring-inset outline-none hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <span className="inline-flex items-center">
               {allSidebarBots.slice(0, 3).map((bot, idx) => (
@@ -1659,7 +1659,7 @@ export function SilanSidebarList() {
         </section>
       ) : !botSections.hasAnyRosterItems && !botRosterLoading ? (
         <section aria-label={gt("Bots")}>
-          <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
+          <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
             <span>{gt("Bots")}</span>
             <span className="flex-1" />
             {renderBotActionsControl()}
@@ -1684,7 +1684,7 @@ export function SilanSidebarList() {
         <>
           {botSections.helpingOut ? (
             <section aria-label={gt("Helping out")}>
-              <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
+              <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
                 <button
                   type="button"
                   aria-expanded={!botSections.helpingOut.collapsed}
@@ -1722,7 +1722,7 @@ export function SilanSidebarList() {
 
           {botSections.categories.length === 0 && !hasHelpingOut ? (
             <section aria-label={gt("Bots")}>
-              <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
+              <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
                 <span>{gt("Bots")}</span>
                 <span className="flex-1" />
                 {renderBotActionsControl()}
@@ -1740,7 +1740,7 @@ export function SilanSidebarList() {
 
             return (
               <section key={section.id ?? "__uncategorized__"} aria-label={sectionTitle}>
-                <div className="group/cat sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
+                <div className="group/cat flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
                   {isRenaming ? (
                     <form
                       onSubmit={(event) => {

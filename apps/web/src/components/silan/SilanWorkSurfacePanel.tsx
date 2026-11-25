@@ -663,7 +663,7 @@ export default function SilanWorkSurfacePanel({
               {followUpError}
             </p>
           ) : null}
-          <div className="flex items-center gap-2 rounded-lg bg-background px-2.5 py-1 ring-1 ring-inset ring-border focus-within:ring-primary">
+          <div className="flex items-center gap-2 rounded-lg bg-background px-2.5 py-1 ring-1 ring-inset ring-border">
             <SilanCompanionAvatar avatar={companionAvatar} state="idle" diameterPx={18} />
             <input
               ref={inputRef}

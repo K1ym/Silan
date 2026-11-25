@@ -98,8 +98,6 @@
   flex-wrap: wrap;
 }
 
-[data-silan-composer][data-pill-layout]:focus-within,
-[data-silan-composer][data-pill-layout][data-steering],
 [data-silan-composer][data-pill-layout][data-drag-active="true"] {
   box-shadow: var(--silan-pill-focus-shadow);
 }
@@ -273,9 +271,9 @@
   z-index: 40;
   min-width: 248px;
   max-width: min(320px, calc(100vw - 24px));
-  border-radius: var(--silan-popover-radius, 15px);
-  background: var(--background);
-  box-shadow: var(--silan-pill-float-shadow);
+  border-radius: var(--silan-details-card-radius, var(--silan-popover-radius, 13px));
+  background: var(--silan-paper);
+  box-shadow: var(--silan-overlay-shadow);
   padding: 6px;
   display: flex;
   flex-direction: column;

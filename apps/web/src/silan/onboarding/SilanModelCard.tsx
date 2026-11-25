@@ -556,7 +556,7 @@ export function SilanModelCard({
               placeholder="https://api.openai.com/v1"
               value={draft.baseUrl}
               onChange={(event) => updateDraft({ baseUrl: event.currentTarget.value })}
-              className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 focus:ring-1 focus:ring-ring aria-invalid:ring-destructive disabled:opacity-50"
+              className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 aria-invalid:ring-destructive disabled:opacity-50"
             />
           </div>
 
@@ -576,7 +576,7 @@ export function SilanModelCard({
               placeholder={modelPlaceholder}
               value={draft.model}
               onChange={(event) => updateDraft({ model: event.currentTarget.value })}
-              className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 focus:ring-1 focus:ring-ring aria-invalid:ring-destructive disabled:opacity-50"
+              className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 aria-invalid:ring-destructive disabled:opacity-50"
             />
             {discoveredModels.length > 0 ? (
               <datalist id={`${id}-model-list`}>
@@ -623,7 +623,7 @@ export function SilanModelCard({
               onChange={(event) =>
                 updateDraft({ keyDraft: event.currentTarget.value, clearKey: false })
               }
-              className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 focus:ring-1 focus:ring-ring aria-invalid:ring-destructive disabled:opacity-50"
+              className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 aria-invalid:ring-destructive disabled:opacity-50"
             />
           </div>
         </div>
@@ -648,7 +648,7 @@ export function SilanModelCard({
                 placeholder="https://api.openai.com/v1"
                 value={draft.baseUrl}
                 onChange={(event) => updateDraft({ baseUrl: event.currentTarget.value })}
-                className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 focus:ring-1 focus:ring-ring aria-invalid:ring-destructive disabled:opacity-50"
+                className="h-8.5 w-full min-w-0 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 aria-invalid:ring-destructive disabled:opacity-50"
               />
             </div>
 
@@ -689,7 +689,7 @@ export function SilanModelCard({
                   onChange={(event) =>
                     updateDraft({ keyDraft: event.currentTarget.value, clearKey: false })
                   }
-                  className="h-8.5 min-w-0 flex-1 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 focus:ring-1 focus:ring-ring aria-invalid:ring-destructive disabled:opacity-50"
+                  className="h-8.5 min-w-0 flex-1 rounded-lg bg-(--silan-protagonist-field-bg) px-2.5 text-xs text-foreground ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none placeholder:text-muted-foreground/65 aria-invalid:ring-destructive disabled:opacity-50"
                 />
                 <button
                   type="button"
@@ -874,7 +874,7 @@ export function SilanModelCard({
                       handleAddManualModel();
                     }
                   }}
-                  className="h-7.5 min-w-0 flex-1 rounded-md bg-background px-2.5 text-xs text-foreground ring-1 ring-inset ring-border outline-none placeholder:text-muted-foreground/65 focus:ring-1 focus:ring-ring aria-invalid:ring-destructive disabled:opacity-50"
+                  className="h-7.5 min-w-0 flex-1 rounded-md bg-background px-2.5 text-xs text-foreground ring-1 ring-inset ring-border outline-none placeholder:text-muted-foreground/65 aria-invalid:ring-destructive disabled:opacity-50"
                 />
                 {pickerModels.length > 0 ? (
                   <Button
@@ -985,7 +985,7 @@ export function SilanModelCard({
                   aria-label={gt("Context window (tokens)")}
                   value={draft.contextWindow}
                   onChange={(event) => updateDraft({ contextWindow: event.currentTarget.value })}
-                  className="h-6.5 w-22 rounded-md bg-(--silan-protagonist-field-bg) px-2 text-xs text-foreground tabular-nums ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
+                  className="h-6.5 w-22 rounded-md bg-(--silan-protagonist-field-bg) px-2 text-xs text-foreground tabular-nums ring-1 ring-inset ring-(--silan-protagonist-field-border) outline-none disabled:opacity-50"
                 />
               </label>
 

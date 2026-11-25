@@ -535,7 +535,7 @@ function SilanHerConnectedView({
   const renderSearchBox = (mobile: boolean) => (
     <form
       className={cn(
-        " flex h-8 items-center gap-1.5 rounded-lg bg-silan-mist px-2.5 ring-1 ring-inset ring-border focus-within:ring-primary",
+        " flex h-8 items-center gap-1.5 rounded-lg bg-silan-mist px-2.5 ring-1 ring-inset ring-border",
         mobile ? "w-full" : "ms-auto w-64",
       )}
       onSubmit={(event) => {

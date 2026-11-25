@@ -21,7 +21,7 @@ function Textarea({
       className={
         cn(
           !unstyled &&
-            "relative inline-flex w-full rounded-lg border border-input bg-background text-base text-foreground transition-colors has-focus-visible:border-ring has-aria-invalid:border-destructive has-disabled:opacity-64 sm:text-sm",
+            "relative inline-flex w-full rounded-lg border border-input bg-background text-base text-foreground transition-colors has-aria-invalid:border-destructive has-disabled:opacity-64 sm:text-sm",
           className,
         ) || undefined
       }
@@ -32,7 +32,7 @@ function Textarea({
         render={(defaultProps) => (
           <textarea
             className={cn(
-              "field-sizing-content max-h-64 w-full rounded-[inherit] px-[calc(--spacing(3)-1px)] py-[calc(--spacing(1.5)-1px)] outline-none wrap-anywhere",
+              "field-sizing-content max-h-64 w-full resize-none rounded-[inherit] px-[calc(--spacing(3)-1px)] py-[calc(--spacing(1.5)-1px)] outline-none wrap-anywhere",
               rows === undefined && "min-h-17.5 max-sm:min-h-20.5",
               size === "sm" && "px-[calc(--spacing(2.5)-1px)] py-[calc(--spacing(1)-1px)]",
               size === "sm" && rows === undefined && "min-h-16.5 max-sm:min-h-19.5",

@@ -173,7 +173,7 @@ export function SilanTopicsPopover({
         data-testid="silan-topics-popover"
       >
         <div className="flex items-center gap-1.5 border-b border-border/65 p-2.5">
-          <div className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-silan-mist px-2.5 ring-1 ring-inset ring-border/75 focus-within:ring-primary">
+          <div className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-silan-mist px-2.5 ring-1 ring-inset ring-border/75">
             <SearchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               type="search"

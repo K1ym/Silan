@@ -19,14 +19,18 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { type SilanNoteSurface, useRightPanelStore } from "../../rightPanelStore";
 import { SilanNoteAuthorshipLayer } from "../../silan/notes/SilanNoteAuthorshipLayer";
 import { SilanSelectionActions } from "../../silan/notes/SilanSelectionActions";
-import { resolveSilanNoteAuthorship } from "../../silan/notes/silanNotes.logic";
+import {
+  resolveNoteEffectiveSpaceId,
+  resolveSilanNoteAuthorship,
+} from "../../silan/notes/silanNotes.logic";
 import { useSilanNotesReviewed } from "../../silan/notes/silanNotesStorage";
 import { focusSilanComposer } from "../../silan/shell/silanShellState";
 import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
+import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
+import { useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { useEnvironment } from "../../state/environments";
 import { silan } from "../../state/silan";
 import { Button, InlineButton } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { NotesSurface } from "./NotesSurface";
 import { SilanPaper, SilanPaperCallout } from "./SilanPaper";
 
@@ -88,12 +92,21 @@ export default function SilanNoteSurfacePanel({
     botNamesById.set(bot.id, bot.name);
   }
   const { reviewed, markBlocksReviewed } = useSilanNotesReviewed(environmentId);
+  const { spacesById } = useSilanSpaces(online ? environmentId : null);
 
-  const pages = Object.values(state.pages).filter((item) => !item.archived);
   const pageId = validId(surface.pageId) ? surface.pageId : null;
   const page = pageId ? state.pages[pageId] : undefined;
   const pageSummary = pageId ? snapshot.summaries.get(pageId) : undefined;
   const resolvedTitle = page ? pageName(page) : "";
+  const activeSpaceId = pageId
+    ? resolveNoteEffectiveSpaceId({
+        pageId,
+        pages: state.pages,
+        summaries: snapshot.summaries,
+        pendingSpaces: snapshot.pendingSpaces,
+      })
+    : null;
+  const activeSpace = activeSpaceId !== null ? (spacesById.get(activeSpaceId) ?? null) : null;
   const reference =
     validRef(panel?.reference) && panel.reference.objectId === pageId ? panel.reference : null;
   const loadStatus = pageId ? editor.pageLoadStatus(pageId) : "idle";
@@ -177,7 +190,7 @@ export default function SilanNoteSurfacePanel({
   return (
     <div
       data-testid="silan-note-surface"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background [&>.notes-editor-scope]:flex [&>.notes-editor-scope]:min-h-0 [&>.notes-editor-scope]:flex-1 [&>.notes-editor-scope]:flex-col"
     >
       <WorkspaceProvider
         editor={editor}
@@ -187,19 +200,10 @@ export default function SilanNoteSurfacePanel({
         selectPage={choosePage}
       >
         <NoteTabSubbar
-          environmentId={environmentId}
-          pageId={pageId}
-          pages={pages.map((item) => ({
-            id: item.id,
-            label: pageName(item) || gt("Untitled note"),
-          }))}
-          choosePage={choosePage}
+          activeSpace={activeSpace}
           canWrite={canWrite && online}
           unreviewedCount={unreviewedSilanBlockIds.length}
           onKeepAll={handleKeepAll}
-          onOpenFullNotes={() => {
-            if (pageId) updatePanel(environmentId, { pageId });
-          }}
           onRefresh={() => {
             void editor.list();
             if (pageId) void editor.refresh(pageId);
@@ -330,6 +334,25 @@ export default function SilanNoteSurfacePanel({
             </UiProvider>
           </NotesSurface>
         </div>
+
+        <div className="hidden shrink-0 items-center justify-between gap-2 border-t border-border/70 px-4 py-2.5 text-xs sm:flex">
+          <span className="min-w-0 truncate text-muted-foreground">
+            {gt("Edit here without leaving the chat", {
+              $context: "silan note side panel footer hint",
+            })}
+          </span>
+          <Link
+            to="/notes"
+            search={{ environmentId }}
+            onClick={() => {
+              if (pageId) updatePanel(environmentId, { pageId });
+            }}
+            className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+          >
+            <span>{gt("Open in Notes")}</span>
+            <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+          </Link>
+        </div>
       </WorkspaceProvider>
     </div>
   );
@@ -399,65 +422,43 @@ function SidePanelDocumentBody({
 }
 
 function NoteTabSubbar({
-  environmentId,
-  pageId,
-  pages,
-  choosePage,
+  activeSpace,
   canWrite,
   unreviewedCount,
   onKeepAll,
-  onOpenFullNotes,
   onRefresh,
 }: {
-  readonly environmentId: EnvironmentId;
-  readonly pageId: SilanWorkObjectId | null;
-  readonly pages: ReadonlyArray<{ readonly id: string; readonly label: string }>;
-  readonly choosePage: (id: string) => void;
+  readonly activeSpace: { readonly id: string; readonly title: string } | null;
   readonly canWrite: boolean;
   readonly unreviewedCount: number;
   readonly onKeepAll: () => void;
-  readonly onOpenFullNotes: () => void;
   readonly onRefresh: () => void;
 }) {
   const gt = useGT();
   const { createPage } = useWorkspace();
   return (
-    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-1 text-xs">
-      <div className="w-44 min-w-0">
-        <Select
-          items={pages.map(({ id, label }) => ({ value: id, label }))}
-          value={pageId}
-          onValueChange={(id) => {
-            if (id) choosePage(id);
-          }}
-        >
-          <SelectTrigger size="sm" aria-label={gt("Choose note")}>
-            <SelectValue placeholder={gt("Choose note")} />
-          </SelectTrigger>
-          <SelectPopup>
-            {pages.map(({ id, label }) => (
-              <SelectItem key={id} value={id}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      </div>
-      <Button
-        size="icon-xs"
-        variant="ghost"
-        aria-label={gt("New note")}
-        disabled={!canWrite}
-        onClick={() => createPage()}
-      >
-        <PlusIcon className="size-3.5" />
-      </Button>
-      <Button size="icon-xs" variant="ghost" aria-label={gt("Refresh notes")} onClick={onRefresh}>
-        <RefreshCwIcon className="size-3.5" />
-      </Button>
-      <span className="ms-auto inline-flex items-center gap-2.5 text-muted-foreground">
+    <div
+      data-silan-note-peek-meta=""
+      className="flex min-h-9 shrink-0 items-center justify-between gap-2 px-4 pt-2.5 pb-1 text-xs text-muted-foreground"
+    >
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        {activeSpace ? (
+          <>
+            <SilanSpaceSeal space={activeSpace} size="2xs" />
+            <span className="truncate">
+              {gt("{space} / Notes", {
+                space: activeSpace.title,
+                $context: "silan note side panel breadcrumb",
+              })}
+            </span>
+          </>
+        ) : (
+          <span className="truncate">{gt("Notes")}</span>
+        )}
+      </span>
+      <span className="ms-auto inline-flex shrink-0 items-center gap-1.5">
         {unreviewedCount > 0 ? (
-          <span className="inline-flex items-center gap-1.5 text-silan-ochre-foreground">
+          <span className="me-1 inline-flex items-center gap-1.5 text-silan-ochre-foreground">
             <span>
               {gt("Silan edited {count} sections", {
                 count: unreviewedCount,
@@ -470,15 +471,23 @@ function NoteTabSubbar({
             </InlineButton>
           </span>
         ) : null}
-        <Link
-          to="/notes"
-          search={{ environmentId }}
-          onClick={onOpenFullNotes}
-          className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+        <Button
+          size="icon-xs"
+          variant="ghost-muted"
+          aria-label={gt("New note")}
+          disabled={!canWrite}
+          onClick={() => createPage()}
         >
-          <span>{gt("Open in Notes")}</span>
-          <ArrowUpRightIcon aria-hidden="true" className="size-3" />
-        </Link>
+          <PlusIcon className="size-3.5" />
+        </Button>
+        <Button
+          size="icon-xs"
+          variant="ghost-muted"
+          aria-label={gt("Refresh notes")}
+          onClick={onRefresh}
+        >
+          <RefreshCwIcon className="size-3.5" />
+        </Button>
       </span>
     </div>
   );

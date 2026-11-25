@@ -704,13 +704,91 @@ html[data-theme-id]:not([data-theme-id=""]):not([data-theme-id="silan-white"]) {
   }
 }
 
-:root:has([data-silan-nested-shell]) [data-thread-details-card] {
+:root:has([data-silan-nested-shell]) [data-thread-details-card],
+:root:has([data-silan-nested-shell])
+  [data-slot="popover-popup"][data-variant="default"]:not([data-tooltip-style]),
+:root:has([data-silan-nested-shell]) [data-slot="menu-popup"],
+:root:has([data-silan-nested-shell]) [data-slot="select-popup"] > div {
   background: var(--silan-paper);
   border: 0;
   box-shadow: var(--silan-overlay-shadow);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   border-radius: var(--silan-details-card-radius);
+}
+
+:root:has([data-silan-nested-shell]) [data-slot="select-popup"] {
+  border-radius: var(--silan-details-card-radius);
+}
+
+[data-silan-thought-prose] p,
+[data-silan-thought-prose] h1,
+[data-silan-thought-prose] h2,
+[data-silan-thought-prose] h3,
+[data-silan-thought-prose] h4 {
+  margin: 0;
+}
+
+[data-silan-thought-prose] strong,
+[data-silan-thought-prose] h1,
+[data-silan-thought-prose] h2,
+[data-silan-thought-prose] h3,
+[data-silan-thought-prose] h4 {
+  font-size: inherit;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--foreground) 78%, transparent);
+}
+
+[data-silan-thought-prose] em {
+  font-style: italic;
+}
+
+[data-silan-thought-prose] code {
+  border-radius: 4px;
+  background: var(--color-silan-mist);
+  padding: 0.5px 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+[data-silan-thought-prose] pre {
+  margin: 0;
+  overflow-x: auto;
+  border-radius: 6px;
+  background: var(--color-silan-mist);
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+[data-silan-thought-prose] pre code {
+  background: transparent;
+  padding: 0;
+}
+
+[data-silan-thought-prose] ul,
+[data-silan-thought-prose] ol {
+  margin: 0;
+  padding-inline-start: 16px;
+}
+
+[data-silan-thought-prose] ul {
+  list-style-type: disc;
+}
+
+[data-silan-thought-prose] ol {
+  list-style-type: decimal;
+}
+
+[data-silan-thought-prose] blockquote {
+  margin: 0;
+  border-inline-start: 2px solid var(--border);
+  padding-inline-start: 10px;
+}
+
+[data-silan-thought-prose] a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* Forget-me-not 72deg petal rotation & unified top turn-trace (parts-spec section 10). */
@@ -1204,11 +1282,7 @@ button[data-silan-fchip]:hover,
   box-shadow: inset 0 0 0 2px var(--ring);
 }
 
-/* Composer steering ring & shared GlideMenu highlight (parts-spec sections 5 & 10). */
-[data-silan-composer][data-steering] {
-  border-color: var(--primary);
-  box-shadow: inset 0 0 0 0.5px var(--primary);
-}
+/* Shared GlideMenu highlight (parts-spec section 10). */
 
 [data-silan-glide-highlight] {
   transition:
@@ -1894,9 +1968,8 @@ button[data-silan-fchip]:hover,
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
-[data-silan-notes-search]:focus-within,
 [data-silan-notes-rename] {
-  box-shadow: inset 0 0 0 1.5px var(--primary);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 /* Notes space filter capsules & active/multi-selected tree rows (ui-notes-nested.html). */

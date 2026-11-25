@@ -170,6 +170,8 @@ import {
   filterSilanTraceCoveredCitations,
   formatShortSilanMonthDay,
   groupSilanTurnCitations,
+  nextSilanScrollFollowState,
+  resolveSilanPendingDisplay,
   shortenSilanMemoryLabel,
   silanComposerAction,
   type SilanCitationActionKind,
@@ -1060,6 +1062,9 @@ function SilanEnvironmentView({
   const active = conversationId ? state.details.get(conversationId) : undefined;
   const session = useAtomValue(silan.sessionAtom(environmentId));
   const [deniedSession, setDeniedSession] = useState<typeof session | undefined>(undefined);
+  const [optimisticMessage, setOptimisticMessage] = useState<SilanOptimisticUserMessage | null>(
+    null,
+  );
   const requestDenied = deniedSession !== undefined && deniedSession === session;
   const onDenied = () => setDeniedSession(session);
   if (
@@ -1070,7 +1075,14 @@ function SilanEnvironmentView({
   ) {
     return <SilanStatus status="access-denied" />;
   }
+  const activeOptimisticMessage =
+    optimisticMessage &&
+    optimisticMessage.environmentId === environmentId &&
+    optimisticMessage.conversationId === conversationId
+      ? optimisticMessage
+      : null;
   const newTopic = status === "ready" && conversationId === null;
+  const showNewTopicStage = newTopic && activeOptimisticMessage === null;
   const canSaveMessage =
     status === "ready" &&
     state.afterSequence !== undefined &&
@@ -1105,7 +1117,7 @@ function SilanEnvironmentView({
                 }}
               />
             </div>
-          ) : newTopic ? null : (
+          ) : showNewTopicStage ? null : (
             <SilanTimeline
               key={conversationId ?? "draft"}
               environmentId={environmentId}
@@ -1116,6 +1128,7 @@ function SilanEnvironmentView({
               conversation={active?.conversation ?? null}
               conversations={state.conversations}
               messages={active?.messages ?? emptyMessages}
+              optimisticMessage={activeOptimisticMessage}
               notes={notes}
               memories={memories}
               understandingSupported={understandingSupported}
@@ -1141,7 +1154,7 @@ function SilanEnvironmentView({
             <div
               {...workspaceAreaProps("composer", 2)}
               ref={setComposerOverlayElement}
-              data-workspace-focus-default={newTopic ? "" : undefined}
+              data-workspace-focus-default={showNewTopicStage ? "" : undefined}
               style={
                 {
                   paddingInlineStart: "calc(1rem + var(--chat-lane-inset-start, 0px))",
@@ -1150,7 +1163,7 @@ function SilanEnvironmentView({
               }
               className={cn(
                 "scrollbar-gutter-both outline-none",
-                newTopic
+                showNewTopicStage
                   ? "flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-8 pb-12"
                   : "shrink-0 pb-4 sm:pb-6",
               )}
@@ -1158,10 +1171,10 @@ function SilanEnvironmentView({
               <div
                 className={cn(
                   "mx-auto w-full",
-                  newTopic ? "max-w-(--silan-stage-max-w)" : "max-w-180",
+                  showNewTopicStage ? "max-w-(--silan-stage-max-w)" : "max-w-180",
                 )}
               >
-                {newTopic ? <NewTopicHeader /> : null}
+                {showNewTopicStage ? <NewTopicHeader /> : null}
                 {(streamError === "failed" || runError === "failed") && status === "ready" ? (
                   <div
                     className="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground"
@@ -1215,6 +1228,8 @@ function SilanEnvironmentView({
                   conversationId={conversationId}
                   draftSpaceId={draftSpaceId}
                   conversation={active?.conversation ?? null}
+                  messageCount={active?.messages.length ?? 0}
+                  onOptimisticMessageChange={setOptimisticMessage}
                   modelConfigured={modelReady}
                   noteReference={noteReference}
                   notes={notes}
@@ -1226,9 +1241,9 @@ function SilanEnvironmentView({
                   onConflict={detail.refresh}
                   onDenied={onDenied}
                   pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
-                  maxWidthClass={newTopic ? "max-w-none" : "max-w-180"}
+                  maxWidthClass={showNewTopicStage ? "max-w-none" : "max-w-180"}
                 />
-                {newTopic ? (
+                {showNewTopicStage ? (
                   <NewTopicStartersAndRecent
                     environmentId={environmentId}
                     explicitEnvironmentId={explicitEnvironmentId}
@@ -1301,6 +1316,15 @@ function SilanEnvironmentView({
   );
 }
 
+interface SilanOptimisticUserMessage {
+  readonly commandId: string;
+  readonly environmentId: EnvironmentId;
+  readonly conversationId: SilanConversationId | null;
+  readonly baseMessageCount: number;
+  readonly content: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
+}
+
 export function SilanTimeline({
   environmentId,
   explicitEnvironmentId,
@@ -1310,6 +1334,7 @@ export function SilanTimeline({
   conversation,
   conversations,
   messages,
+  optimisticMessage,
   notes,
   memories,
   understandingSupported,
@@ -1334,6 +1359,7 @@ export function SilanTimeline({
   readonly conversation: Conversation | null;
   readonly conversations: ReadonlyArray<Conversation>;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
+  readonly optimisticMessage?: SilanOptimisticUserMessage | null | undefined;
   readonly notes: ReadonlyArray<SilanNotePage>;
   readonly memories: ReadonlyArray<SilanMemory>;
   readonly understandingSupported: boolean;
@@ -1366,7 +1392,11 @@ export function SilanTimeline({
     return Boolean(saved && !saved.followBottom && saved.scrollTop > 0);
   });
   const [behindNewCount, setBehindNewCount] = useState(0);
-  const newest = messages.at(-1)?.id;
+  const visibleOptimisticMessage =
+    optimisticMessage && messages.length <= optimisticMessage.baseMessageCount
+      ? optimisticMessage
+      : null;
+  const newest = visibleOptimisticMessage?.commandId ?? messages.at(-1)?.id;
   const canFork = useAtomValue(silan.canFork(environmentId));
   const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
   const canMutateMemory = useAtomValue(silan.mutateMemory.permissionAtom(environmentId));
@@ -1395,21 +1425,34 @@ export function SilanTimeline({
   const scrollKey = silanConversationScrollKey(environmentId, conversationId);
   const settledScrollKeyRef = useRef<string | null>(null);
   const pendingRestoreScrollTopRef = useRef<number | null>(null);
-  const prevNewestMessageRef = useRef<SilanMessageId | undefined>(undefined);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollTargetRef = useRef<number | null>(null);
+  const prevNewestMessageRef = useRef<string | undefined>(undefined);
   const appliedScrollStateRef = useRef<{
     key: string;
     hadMessages: boolean;
   } | null>(null);
-  const scrollToEnd = () => {
+  const scrollToEnd = useStableCallback(() => {
     const element = viewport.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  };
+    if (!element) return;
+    const prevTop = element.scrollTop;
+    element.scrollTop = element.scrollHeight;
+    if (element.scrollTop !== prevTop) {
+      programmaticScrollTargetRef.current = element.scrollTop;
+      lastScrollTopRef.current = element.scrollTop;
+    }
+  });
   const applyPendingScrollRestore = useStableCallback(() => {
     const targetTop = pendingRestoreScrollTopRef.current;
     const element = viewport.current;
     if (targetTop === null || !element) return;
     const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
-    element.scrollTop = Math.min(targetTop, maxTop);
+    const nextTop = Math.min(targetTop, maxTop);
+    if (element.scrollTop !== nextTop) {
+      element.scrollTop = nextTop;
+      programmaticScrollTargetRef.current = element.scrollTop;
+      lastScrollTopRef.current = element.scrollTop;
+    }
     if (maxTop >= targetTop) {
       pendingRestoreScrollTopRef.current = null;
     }
@@ -1431,7 +1474,6 @@ export function SilanTimeline({
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved DOM scrollTop on mount and follows newly appended messages while at the bottom
   useLayoutEffect(() => {
-    const element = viewport.current;
     const hasMessages = messages.length > 0;
     const prev = appliedScrollStateRef.current;
     const isNewConversation = prev === null || prev.key !== scrollKey;
@@ -1448,9 +1490,7 @@ export function SilanTimeline({
       } else {
         pendingRestoreScrollTopRef.current = null;
         follow.current = true;
-        if (element) {
-          element.scrollTop = element.scrollHeight;
-        }
+        scrollToEnd();
       }
       settledScrollKeyRef.current = hasMessages || !pending ? scrollKey : null;
       return;
@@ -1470,17 +1510,22 @@ export function SilanTimeline({
     newest,
     pending,
     scrollKey,
+    scrollToEnd,
   ]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes timeline content ResizeObserver to restore saved DOM scrollTop once async content expands
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes timeline content ResizeObserver to restore saved DOM scrollTop or follow streaming/expanded growth when pinned at bottom
   useLayoutEffect(() => {
     const contentEl = contentRef.current;
     if (!contentEl) return;
     return observeResize(contentEl, () => {
       if (pendingRestoreScrollTopRef.current !== null) {
         applyPendingScrollRestore();
+        return;
+      }
+      if (follow.current && settledScrollKeyRef.current === scrollKey) {
+        scrollToEnd();
       }
     });
-  }, [applyPendingScrollRestore]);
+  }, [applyPendingScrollRestore, scrollKey, scrollToEnd]);
   const {
     works,
     error: worksError,
@@ -1650,7 +1695,21 @@ export function SilanTimeline({
             return;
           }
           const element = event.currentTarget;
-          const atBottom = element.scrollHeight - element.clientHeight - element.scrollTop < 48;
+          const programmaticTarget = programmaticScrollTargetRef.current;
+          const isProgrammatic =
+            programmaticTarget !== null && Math.abs(element.scrollTop - programmaticTarget) <= 2;
+          if (isProgrammatic) {
+            programmaticScrollTargetRef.current = null;
+          }
+          const atBottom = nextSilanScrollFollowState({
+            currentlyFollowing: follow.current,
+            scrollTop: element.scrollTop,
+            prevScrollTop: lastScrollTopRef.current,
+            scrollHeight: element.scrollHeight,
+            clientHeight: element.clientHeight,
+            userInitiated: !isProgrammatic,
+          });
+          lastScrollTopRef.current = element.scrollTop;
           follow.current = atBottom;
           setScrolledUp(!atBottom);
           saveSilanConversationScroll(environmentId, conversationId, {
@@ -1698,7 +1757,7 @@ export function SilanTimeline({
               <p className="text-sm text-muted-foreground" role="status">
                 <T>Loading conversation…</T>
               </p>
-            ) : messages.length === 0 ? (
+            ) : messages.length === 0 && visibleOptimisticMessage === null ? (
               <Empty className="flex-1">
                 <EmptyHeader>
                   <EmptyTitle>
@@ -1811,6 +1870,36 @@ export function SilanTimeline({
                 </div>
               );
             })}
+            {visibleOptimisticMessage ? (
+              <div
+                key={`optimistic:${visibleOptimisticMessage.commandId}`}
+                data-silan-optimistic-message=""
+                className="flex flex-col gap-6"
+              >
+                <article
+                  className="group/timeline-row flex items-center justify-end gap-2"
+                  aria-label={gt("You")}
+                >
+                  <div className="flex max-w-3/4 flex-col items-end gap-1.5">
+                    {visibleOptimisticMessage.attachments &&
+                    visibleOptimisticMessage.attachments.length > 0 ? (
+                      <SilanMessageAttachments
+                        environmentId={environmentId}
+                        attachments={visibleOptimisticMessage.attachments}
+                      />
+                    ) : null}
+                    {visibleOptimisticMessage.content.trim().length > 0 ? (
+                      <div
+                        dir="auto"
+                        className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                      >
+                        {visibleOptimisticMessage.content}
+                      </div>
+                    ) : null}
+                  </div>
+                </article>
+              </div>
+            ) : null}
             {conversationId ? (
               <>
                 <WorkEntries
@@ -2482,6 +2571,12 @@ function SilanResponse({
       : undefined;
   const runActive = run?.status === "running";
   const { displayedText, isDraining } = useSilanStreamBuffer(text, runActive);
+  const liveReasoningText = liveReasoning?.text ?? "";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows expanded thinking output while pinned at bottom without incrementing behind counters
+  useLayoutEffect(() => {
+    if (!liveReasoningText) return;
+    followEnd(false);
+  }, [followEnd, liveReasoningText]);
   const prevDisplayedRef = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows a streamed reply while at bottom and only counts live streaming tokens as behind updates
   useLayoutEffect(() => {
@@ -2953,6 +3048,8 @@ export function SilanComposer({
   conversationId,
   draftSpaceId,
   conversation,
+  messageCount = 0,
+  onOptimisticMessageChange,
   modelConfigured,
   noteReference,
   notes,
@@ -2973,6 +3070,10 @@ export function SilanComposer({
   readonly conversationId: SilanConversationId | null;
   readonly draftSpaceId: SilanSpaceId | null;
   readonly conversation: Conversation | null;
+  readonly messageCount?: number | undefined;
+  readonly onOptimisticMessageChange?:
+    | ((message: SilanOptimisticUserMessage | null) => void)
+    | undefined;
   readonly modelConfigured: boolean;
   readonly noteReference: SilanObjectRef | null;
   readonly notes: ReadonlyArray<SilanNotePage>;
@@ -3730,6 +3831,7 @@ export function SilanComposer({
               : {}),
           }));
     if (pending === null) return;
+    const sendingFreshMessage = current.pending === null;
     const location = router.state.location;
     const sent =
       pending._tag === "Create"
@@ -3737,7 +3839,21 @@ export function SilanComposer({
         : "content" in pending.input
           ? pending.input
           : undefined;
-    silanDrafts.update(registry, environmentId, conversationId, (draft) => ({ ...draft, pending }));
+    silanDrafts.update(registry, environmentId, conversationId, (draft) => ({
+      ...draft,
+      ...(sendingFreshMessage ? { text: "" } : {}),
+      pending,
+    }));
+    if (sent && (sent.content.trim().length > 0 || (sent.attachments?.length ?? 0) > 0)) {
+      onOptimisticMessageChange?.({
+        commandId: pending.input.commandId,
+        environmentId,
+        conversationId,
+        baseMessageCount: messageCount,
+        content: sent.content,
+        ...(sent.attachments?.length ? { attachments: sent.attachments } : {}),
+      });
+    }
     isSaving.current = true;
     setSaving(true);
     setError(null);
@@ -3787,8 +3903,10 @@ export function SilanComposer({
       if (pending._tag === "Create" && router.state.location === location) {
         await onCreated(result.value.conversation.id);
       }
+      onOptimisticMessageChange?.(null);
       return;
     }
+    onOptimisticMessageChange?.(null);
     const failure = squashAtomCommandFailure(result);
     if (isSilanAccessDenied(failure)) {
       onDenied();
@@ -3875,25 +3993,29 @@ export function SilanComposer({
   const showNonVisionGuard =
     readyImageCount > 0 && isKnownNonVisionSilanModel(resolvedSelection.activeModelId);
 
+  const { showPendingBanner } = resolveSilanPendingDisplay({
+    hasPending: draft.pending !== null,
+    saving,
+  });
   const visibleMentions = selectedMentions.filter((mention) => draft.text.includes(mention.token));
   const composerAction = silanComposerAction({
     replying,
-    pending: draft.pending !== null,
+    pending: showPendingBanner,
     text: draft.text,
-    hasAttachments: readyChatAttachments.length > 0,
+    hasAttachments: !saving && readyChatAttachments.length > 0,
   });
   const sendDisabled =
     saving ||
     !canSubmit ||
     hasBlockingAttachments ||
-    (!draft.pending && !draft.text.trim() && readyChatAttachments.length === 0);
+    (!showPendingBanner && !draft.text.trim() && readyChatAttachments.length === 0);
   const submitLabel = saving
     ? modelConfigured
       ? gt("Sending…")
       : gt("Saving…")
     : hasBlockingAttachments
       ? gt("Wait for upload or remove failed files to send")
-      : draft.pending
+      : showPendingBanner
         ? pendingMessage
           ? gt("Confirm previous message")
           : gt("Continue")
@@ -3906,9 +4028,9 @@ export function SilanComposer({
 
   const expanded = isSilanComposerExpanded({
     text: draft.text,
-    hasAttachments: allAttachments.length > 0,
-    hasMentions: Boolean(attachedNote) || visibleMentions.length > 0,
-    hasPending: draft.pending !== null,
+    hasAttachments: !saving && allAttachments.length > 0,
+    hasMentions: !saving && (Boolean(attachedNote) || visibleMentions.length > 0),
+    hasPending: showPendingBanner,
     hasFooterNotice: Boolean(error) || Boolean(hasRetryOrContinue),
   });
 
@@ -4168,7 +4290,7 @@ export function SilanComposer({
         }}
       >
         <div data-silan-pill-top="">
-          {draft.pending ? (
+          {showPendingBanner ? (
             <div role="status" className="rounded-xl border border-border p-2.5 text-sm">
               {pendingMessage ? (
                 <>
@@ -4189,7 +4311,7 @@ export function SilanComposer({
             </div>
           ) : null}
 
-          {attachedNote || visibleMentions.length > 0 ? (
+          {!saving && (attachedNote || visibleMentions.length > 0) ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {attachedNote ? (
                 <span className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary">
@@ -4247,7 +4369,7 @@ export function SilanComposer({
           ) : null}
 
           <SilanAttachmentTray
-            items={allAttachments}
+            items={saving ? [] : allAttachments}
             onRemove={removeAttachment}
             onRetry={retryAttachment}
           />

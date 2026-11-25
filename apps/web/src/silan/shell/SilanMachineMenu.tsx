@@ -8,6 +8,7 @@ import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { cn } from "../../lib/utils";
 import type { EnvironmentPresentation } from "../../state/environments";
+import { resolveSilanMachineDisplayLabel } from "./silanMachineLabel.logic";
 
 interface SilanMachineMenuProps {
   readonly environments: ReadonlyArray<EnvironmentPresentation>;
@@ -48,7 +49,11 @@ function SilanMachineMenuInner({
   const [mobileExpanded, setMobileExpanded] = useState(false);
 
   const selectedKnown = selectedEnvironment !== undefined;
-  const machineLabel = selectedEnvironment?.label ?? gt("This computer");
+  const fallbackMachineLabel = gt("This machine", { $context: "silan machine fallback label" });
+  const machineLabel = resolveSilanMachineDisplayLabel(
+    selectedEnvironment?.label,
+    fallbackMachineLabel,
+  );
   const selectedPhase = selectedEnvironment?.connection.phase ?? "offline";
   const isSignedInAccount = accountEmail !== null;
   const showManageRow = isSignedInAccount || environments.length > 1;
@@ -171,7 +176,9 @@ function SilanMachineMenuInner({
                       statusDotClassName(env.connection.phase),
                     )}
                   />
-                  <span className="min-w-0 flex-1 truncate">{env.label}</span>
+                  <span className="min-w-0 flex-1 truncate">
+                    {resolveSilanMachineDisplayLabel(env.label, fallbackMachineLabel)}
+                  </span>
                   <span
                     className={cn(
                       "shrink-0 text-3xs",
@@ -272,7 +279,7 @@ function SilanMachineMenuInner({
                     isOffline && "text-muted-foreground",
                   )}
                 >
-                  {env.label}
+                  {resolveSilanMachineDisplayLabel(env.label, fallbackMachineLabel)}
                 </span>
                 <span
                   className={cn(

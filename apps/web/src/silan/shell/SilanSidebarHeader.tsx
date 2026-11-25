@@ -23,6 +23,7 @@ import { cn, isMacPlatform } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
 import { silan } from "../../state/silan";
 import { SilanMachineMenu } from "./SilanMachineMenu";
+import { resolveSilanMachineDisplayLabel } from "./silanMachineLabel.logic";
 import {
   rememberSilanRouteSelection,
   setSilanActivePanel,
@@ -144,7 +145,10 @@ export function SilanSidebarHeader({
 
   const selectedEnvironment = environments.find((env) => env.environmentId === environmentId);
   const showEnvironmentSwitcher = environments.length > 0;
-  const machineLabel = selectedEnvironment?.label ?? gt("This machine");
+  const machineLabel = resolveSilanMachineDisplayLabel(
+    selectedEnvironment?.label,
+    gt("This machine", { $context: "silan machine fallback label" }),
+  );
 
   const attentionByEnvironment = new Map<EnvironmentId, number>();
   if (showEnvironmentSwitcher) {

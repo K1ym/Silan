@@ -213,6 +213,24 @@ export function silanComposerAction(input: {
     : "send";
 }
 
+/**
+ * While a send RPC is in flight (`saving === true`), the draft still stores `pending` for reload
+ * durability, but the UI renders the message optimistically in the timeline instead of flashing
+ * the "awaiting confirmation" retry banner. That banner only appears after a failure or reload.
+ */
+export function resolveSilanPendingDisplay(input: {
+  readonly hasPending: boolean;
+  readonly saving: boolean;
+}): {
+  readonly showPendingBanner: boolean;
+  readonly showOptimisticMessage: boolean;
+} {
+  return {
+    showPendingBanner: input.hasPending && !input.saving,
+    showOptimisticMessage: input.hasPending && input.saving,
+  };
+}
+
 export type SilanRunFailureAction =
   | "retry"
   | "retryLater"
@@ -368,4 +386,23 @@ export function shortenSilanMemoryLabel(text: string, datePrefix?: string): stri
   const glyphs = Array.from(clean);
   const body = glyphs.length > maxChars ? `${glyphs.slice(0, maxChars).join("")}…` : clean;
   return datePrefix ? `${datePrefix} ${body}` : body;
+}
+
+const SILAN_SCROLL_FOLLOW_BOTTOM_THRESHOLD_PX = 48;
+
+export interface SilanScrollFollowInput {
+  readonly currentlyFollowing: boolean;
+  readonly scrollTop: number;
+  readonly prevScrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly userInitiated: boolean;
+}
+
+export function nextSilanScrollFollowState(input: SilanScrollFollowInput): boolean {
+  const distanceFromBottom = Math.max(0, input.scrollHeight - input.clientHeight - input.scrollTop);
+  if (input.userInitiated && input.scrollTop < input.prevScrollTop - 1) {
+    return false;
+  }
+  return distanceFromBottom <= SILAN_SCROLL_FOLLOW_BOTTOM_THRESHOLD_PX;
 }

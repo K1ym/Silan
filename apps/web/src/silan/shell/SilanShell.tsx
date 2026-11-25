@@ -368,15 +368,16 @@ function SilanSidebarPanel({
       ) : (
         <>
           <SilanSidebarHeader {...(machineSlot !== undefined ? { machineSlot } : {})} />
-          <div className={cn("shrink-0", isMobile ? "px-3 pt-0.5" : "px-3.5 pt-1")}>
-            <SilanNow />
-          </div>
           <div
+            data-silan-sidebar-scroll=""
             className={cn(
               "min-h-0 flex-1 overflow-x-hidden overflow-y-auto",
-              isMobile ? "px-2.5 pt-2.5 pb-2.5" : "px-3.5 pt-4 pb-4",
+              isMobile ? "px-2.5 pt-0.5 pb-2.5" : "px-3.5 pt-1 pb-4",
             )}
           >
+            <div className={cn(isMobile ? "px-0.5 pb-2.5" : "pb-4")}>
+              <SilanNow />
+            </div>
             <SilanSidebarList />
           </div>
           {isMobile

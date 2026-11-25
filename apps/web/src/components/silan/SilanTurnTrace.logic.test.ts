@@ -12,6 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   computeSilanFlowerSettleAngles,
+  extractLatestSilanThoughtHeading,
   projectSilanTurnTrace,
   sliceSilanCodePoints,
   stepSilanStreamBuffer,
@@ -570,5 +571,63 @@ describe("SilanTurnTrace.logic", () => {
         },
       },
     ]);
+  });
+
+  it("prioritizes live tool action over latest bold thought heading over Thinking fallback", () => {
+    const baseRun = {
+      status: "running" as const,
+      failure: null,
+      materialNames: [],
+      activity: [],
+    };
+
+    // 1. Live running tool wins over bold thought heading
+    const withTool = projectSilanTurnTrace({
+      run: baseRun,
+      hasVisibleText: false,
+      bufferDraining: false,
+      reasoningText: "**Analyzing Current Input** Checking release checklist.",
+      liveTools: [
+        {
+          id: "call-read-note",
+          tool: "readNote",
+          targetLabel: "发布前走查清单",
+          status: "running",
+        },
+      ],
+    });
+    expect(withTool.preSpeechHint).toEqual({
+      kind: "verbTarget",
+      verb: "readingNote",
+      target: "《发布前走查清单》",
+    });
+
+    // 2. Without an active tool, latest line-start bold heading wins (ignoring inline bold mid-sentence)
+    const withHeading = projectSilanTurnTrace({
+      run: baseRun,
+      hasVisibleText: false,
+      bufferDraining: false,
+      reasoningText:
+        "**Analyzing Current Input**\nReading logs.\n\n**Checking Migration Safety:** Inspecting **CONCURRENTLY** index.",
+    });
+    expect(withHeading.preSpeechHint).toEqual({
+      kind: "thoughtHeading",
+      text: "Checking Migration Safety",
+    });
+
+    // 3. Long headings truncate cleanly and plain thoughts fall back to null ("Thinking…")
+    const truncated = extractLatestSilanThoughtHeading(
+      `**${"Very long reasoning section heading ".repeat(3)}**\nBody.`,
+      24,
+    );
+    expect(truncated).toBe("Very long reasoning sect…");
+
+    const plainFallback = projectSilanTurnTrace({
+      run: baseRun,
+      hasVisibleText: false,
+      bufferDraining: false,
+      reasoningText: "Just thinking with **inline bold** mid-sentence.",
+    });
+    expect(plainFallback.preSpeechHint).toBeNull();
   });
 });
