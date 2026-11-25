@@ -207,6 +207,7 @@ export function createSilanNotesOperations<R, E>(
           run(listDocuments, {
             ...(after ? { after } : {}),
             ...(lifecycle ? { lifecycle } : {}),
+            limit: 32,
           }),
         mutate: (input) => run(mutate, input),
       });

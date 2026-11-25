@@ -1,9 +1,10 @@
 // @effect-diagnostics globalTimers:off cryptoRandomUUID:off -- The shared client editor uses native debounce and command identifiers.
 import { CommandId } from "@t3tools/contracts";
 import {
+  SilanRevision,
   SilanWorkObjectId,
   type SilanNoteChange,
-  type SilanRevision,
+  type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import {
   SilanMutateNotesInput,
@@ -17,6 +18,7 @@ import {
   type SilanNotePage,
 } from "@t3tools/contracts/silan/notes";
 import { newPage, normalizeBlockTree } from "@t3tools/notes/core/block-tree";
+import { descendantPageIds } from "@t3tools/notes/core/page-tree";
 import type { NotePage, WorkspaceMutation, WorkspacePreferences } from "@t3tools/notes/core/types";
 import { sameValue, WorkspaceHistory } from "@t3tools/notes/core/workspace-history";
 import { applyMutations, emptyWorkspace } from "@t3tools/notes/core/workspace-state";
@@ -52,6 +54,7 @@ const validId = Schema.is(SilanWorkObjectId);
 const fields = new Set(Object.keys(SilanNotePageFields.fields));
 const localPath = new Set(["roots", "preferences", "versions"]);
 const maxBatchMutations = 16;
+const maxAutoListPages = 16;
 
 function project(page: SilanNotePage, blocks?: LoadedPage["blocks"]): NotePage {
   const { id, title, createdAt, updatedAt, createdBy, updatedBy } = page;
@@ -85,6 +88,7 @@ function mutationFor(
   objectId: SilanWorkObjectId,
   before: ConfirmedPage | undefined,
   local: NotePage | undefined,
+  pendingSpaceId?: SilanSpaceId | null,
 ): SilanNoteMutation | null {
   const exists = local && !local.archived;
   if (!before && !exists) return null;
@@ -116,13 +120,16 @@ function mutationFor(
       return sameValue(before?.page[key], value) ? [] : [[key, value ?? null]];
     }),
   );
+  const explicitSpace =
+    pendingSpaceId !== undefined && !local!.parent_id ? { spaceId: pendingSpaceId } : {};
   const changes = {
+    ...explicitSpace,
     ...(Object.keys(patch).length ? { fields: JSON.parse(JSON.stringify(patch)) } : {}),
     ...(blocks.length ? { blocks } : {}),
   };
   if (!before) return { action: "create", objectId, title, ...changes };
   const renamed = before.page.title !== title;
-  return renamed || blocks.length || changes.fields
+  return renamed || blocks.length || changes.fields || explicitSpace.spaceId !== undefined
     ? {
         action: "edit",
         objectId,
@@ -148,6 +155,7 @@ export class SilanNotesEditor {
   private readonly confirmed = new Map<SilanWorkObjectId, ConfirmedPage>();
   private readonly summaries = new Map<SilanWorkObjectId, SilanNotePage>();
   private readonly blockAuthors = new Map<SilanWorkObjectId, LoadedPage["blocks"]>();
+  private readonly pendingSpaces = new Map<SilanWorkObjectId, SilanSpaceId | null>();
   private readonly dirty = new Set<SilanWorkObjectId>();
   private readonly deferredChanges = new Map<SilanWorkObjectId, SilanNoteChange>();
   private readonly deleted = new Set<SilanWorkObjectId>();
@@ -182,6 +190,10 @@ export class SilanNotesEditor {
     blockAuthors: new Map<SilanWorkObjectId, LoadedPage["blocks"]>() as ReadonlyMap<
       SilanWorkObjectId,
       LoadedPage["blocks"]
+    >,
+    pendingSpaces: new Map<SilanWorkObjectId, SilanSpaceId | null>() as ReadonlyMap<
+      SilanWorkObjectId,
+      SilanSpaceId | null
     >,
   };
 
@@ -242,6 +254,57 @@ export class SilanNotesEditor {
     };
     this.publish();
   };
+
+  readonly setPendingPageSpace = (id: SilanWorkObjectId, spaceId: SilanSpaceId | null) => {
+    if (!validId(id)) return;
+    const currentConfirmed = this.summaries.get(id)?.spaceId ?? null;
+    if (this.confirmed.has(id) && currentConfirmed === spaceId) {
+      if (!this.pendingSpaces.has(id)) return;
+      this.pendingSpaces.delete(id);
+      this.publish({ pendingSpaces: new Map(this.pendingSpaces) });
+      return;
+    }
+    this.pendingSpaces.set(id, spaceId);
+    this.dirty.add(id);
+    const { status } = this.snapshot;
+    if (status === "saved" || status === "dirty" || status === "invalid") {
+      this.publish({ status: "dirty", pendingSpaces: new Map(this.pendingSpaces) });
+      this.schedule();
+    } else {
+      this.publish({ pendingSpaces: new Map(this.pendingSpaces) });
+    }
+  };
+
+  private propagateDescendantSpaceLocally(
+    rootId: SilanWorkObjectId,
+    nextSpaceId: SilanSpaceId | null,
+    committedAt: string,
+  ) {
+    const descendants = descendantPageIds(this.workspace.pages, rootId);
+    for (const rawDescId of descendants) {
+      if (!validId(rawDescId)) continue;
+      const descSummary = this.summaries.get(rawDescId);
+      if (descSummary && descSummary.lifecycle !== "active" && !this.workspace.pages[rawDescId]) {
+        continue;
+      }
+      if (descSummary) {
+        const bumpedRev = SilanRevision.make(descSummary.revision + 1);
+        this.summaries.set(rawDescId, {
+          ...descSummary,
+          spaceId: nextSpaceId,
+          revision: bumpedRev,
+          updatedAt: committedAt,
+        });
+      }
+      const descConfirmed = this.confirmed.get(rawDescId);
+      if (descConfirmed) {
+        this.confirmed.set(rawDescId, {
+          ...descConfirmed,
+          revision: SilanRevision.make(descConfirmed.revision + 1),
+        });
+      }
+    }
+  }
 
   // Roots and per-client preferences can change without writing a work object.
   readonly commit = (writes: WorkspaceMutation[], record = true) => {
@@ -319,29 +382,41 @@ export class SilanNotesEditor {
       this.publish({ listing: true, listError: false });
     }
     try {
-      const result = await this.transport.list(after, lifecycle);
-      const pages = { ...this.workspace.pages };
-      for (const header of result.pages) {
-        if (this.deleted.has(header.id)) continue;
-        const previous = this.summaries.get(header.id);
-        if (previous && previous.revision > header.revision) continue;
-        this.summaries.set(header.id, header);
-        if (!pages[header.id] || pages[header.id]?.body_unread) {
-          pages[header.id] = project(header);
-        } else if (Boolean(pages[header.id]?.archived) !== (header.lifecycle !== "active")) {
-          const current = pages[header.id]!;
-          if (header.lifecycle === "active") {
-            const { archived: _archived, ...activePage } = current;
-            pages[header.id] = activePage;
-          } else {
-            pages[header.id] = { ...current, archived: true };
+      let cursor: SilanWorkObjectId | null = after;
+      const seenCursors = new Set<string>();
+      const maxPages = after === null ? maxAutoListPages : 1;
+
+      for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
+        const result = await this.transport.list(cursor, lifecycle);
+        const pages = { ...this.workspace.pages };
+        for (const header of result.pages) {
+          if (this.deleted.has(header.id)) continue;
+          const previous = this.summaries.get(header.id);
+          if (previous && previous.revision > header.revision) continue;
+          this.summaries.set(header.id, header);
+          if (!pages[header.id] || pages[header.id]?.body_unread) {
+            pages[header.id] = project(header);
+          } else if (Boolean(pages[header.id]?.archived) !== (header.lifecycle !== "active")) {
+            const current = pages[header.id]!;
+            if (header.lifecycle === "active") {
+              const { archived: _archived, ...activePage } = current;
+              pages[header.id] = activePage;
+            } else {
+              pages[header.id] = { ...current, archived: true };
+            }
           }
         }
+        this.workspace = { ...this.workspace, pages };
+        cursor = result.nextCursor;
+        if (cursor === null || seenCursors.has(cursor) || result.pages.length === 0) {
+          break;
+        }
+        seenCursors.add(cursor);
       }
-      this.workspace = { ...this.workspace, pages };
-      const nextCursors = { ...this.snapshot.nextCursors, [lifecycle]: result.nextCursor };
+
+      const nextCursors = { ...this.snapshot.nextCursors, [lifecycle]: cursor };
       this.publish({
-        ...(lifecycle === "active" ? { listing: false, nextCursor: result.nextCursor } : {}),
+        ...(lifecycle === "active" ? { listing: false, nextCursor: cursor } : {}),
         nextCursors,
         summaries: new Map(this.summaries),
       });
@@ -370,6 +445,137 @@ export class SilanNotesEditor {
 
   readonly permanentlyDeletePages = (ids: readonly SilanWorkObjectId[]) =>
     this.mutateLifecycle("permanentlyDelete", ids);
+
+  readonly movePagesToSpace = async (
+    rawIds: readonly SilanWorkObjectId[],
+    spaceId: SilanSpaceId | null,
+  ): Promise<boolean> => {
+    const uniqueIds = [...new Set(rawIds.filter(validId))];
+    if (uniqueIds.length === 0) return true;
+    if (this.dirty.size > 0) {
+      await this.save();
+    }
+
+    const selectedSet = new Set<string>(uniqueIds);
+    const hasSelectedAncestor = (id: SilanWorkObjectId): boolean => {
+      const visited = new Set<string>([id]);
+      let cursor = this.workspace.pages[id]?.parent_id ?? null;
+      while (cursor && !visited.has(cursor)) {
+        if (selectedSet.has(cursor)) return true;
+        visited.add(cursor);
+        cursor = this.workspace.pages[cursor]?.parent_id ?? null;
+      }
+      return false;
+    };
+
+    let pendingChanged = false;
+    const actionable: Array<{
+      readonly mutation: Extract<SilanNoteMutation, { readonly action: "edit" }>;
+      readonly detachedFromParent: boolean;
+    }> = [];
+
+    for (const objectId of uniqueIds) {
+      const expectedRevision =
+        this.confirmed.get(objectId)?.revision ?? this.summaries.get(objectId)?.revision;
+      if (expectedRevision === undefined) {
+        if (this.workspace.pages[objectId]) {
+          this.pendingSpaces.set(objectId, spaceId);
+          this.dirty.add(objectId);
+          pendingChanged = true;
+        }
+        continue;
+      }
+      if (hasSelectedAncestor(objectId)) {
+        // Moving an ancestor propagates `spaceId` to its entire subtree on the server.
+        continue;
+      }
+      const summary = this.summaries.get(objectId);
+      if (summary && summary.lifecycle !== "active") continue;
+      const localPage = this.workspace.pages[objectId];
+      const hasParent = Boolean(localPage?.parent_id);
+      const currentSpaceId = summary?.spaceId ?? null;
+      if (!hasParent && currentSpaceId === spaceId) continue;
+
+      actionable.push({
+        detachedFromParent: hasParent,
+        mutation: {
+          action: "edit",
+          objectId,
+          expectedRevision,
+          spaceId,
+          ...(hasParent ? { fields: { parent_id: null } } : {}),
+        },
+      });
+    }
+
+    if (pendingChanged) {
+      this.publish({ status: "dirty", pendingSpaces: new Map(this.pendingSpaces) });
+      this.schedule();
+    }
+    if (actionable.length === 0) return true;
+
+    let ok = true;
+    for (let offset = 0; offset < actionable.length; offset += maxBatchMutations) {
+      const slice = actionable.slice(offset, offset + maxBatchMutations);
+      if (slice.length === 0) continue;
+      const mutations = slice.map((entry) => entry.mutation);
+      const input: SilanMutateNotesInput = {
+        commandId: CommandId.make(crypto.randomUUID()),
+        mutations: [mutations[0]!, ...mutations.slice(1)],
+      };
+      try {
+        const result = await this.transport.mutate(input);
+        const pages = { ...this.workspace.pages };
+        const detachedSet = new Set(
+          slice.filter((item) => item.detachedFromParent).map((item) => item.mutation.objectId),
+        );
+        for (const change of result.changes) {
+          const { objectId: id, revision, lifecycle } = change;
+          if (!lifecycle) continue;
+          this.pendingSpaces.delete(id);
+          const prevSummary = this.summaries.get(id);
+          const prevSpaceId = prevSummary?.spaceId ?? null;
+          if (prevSummary) {
+            this.summaries.set(id, {
+              ...prevSummary,
+              spaceId,
+              revision,
+              lifecycle,
+              updatedAt: result.receipt.committedAt,
+              ...(detachedSet.has(id)
+                ? { fields: { ...prevSummary.fields, parent_id: null } }
+                : {}),
+            });
+          }
+          if (detachedSet.has(id) && pages[id]) {
+            pages[id] = { ...pages[id]!, parent_id: null, updated_at: result.receipt.committedAt };
+          }
+          const confirmed = this.confirmed.get(id);
+          if (confirmed) {
+            this.confirmed.set(id, {
+              page: detachedSet.has(id)
+                ? { ...confirmed.page, parent_id: null, updated_at: result.receipt.committedAt }
+                : confirmed.page,
+              revision,
+              lifecycle,
+            });
+          }
+          if (prevSpaceId !== spaceId) {
+            this.propagateDescendantSpaceLocally(id, spaceId, result.receipt.committedAt);
+          }
+        }
+        this.workspace = { ...this.workspace, pages };
+        this.publish({
+          summaries: new Map(this.summaries),
+          pendingSpaces: new Map(this.pendingSpaces),
+        });
+      } catch {
+        ok = false;
+        await Promise.all(slice.map(({ mutation }) => this.refresh(mutation.objectId)));
+      }
+    }
+    return ok;
+  };
 
   readonly setPageReadOnly = async (id: SilanWorkObjectId, readOnly: boolean) => {
     if (!validId(id)) return false;
@@ -451,6 +657,7 @@ export class SilanNotesEditor {
             this.confirmed.delete(id);
             this.summaries.delete(id);
             this.blockAuthors.delete(id);
+            this.pendingSpaces.delete(id);
             delete pages[id];
             continue;
           }
@@ -493,6 +700,7 @@ export class SilanNotesEditor {
         this.publish({
           summaries: new Map(this.summaries),
           blockAuthors: new Map(this.blockAuthors),
+          pendingSpaces: new Map(this.pendingSpaces),
         });
         for (const id of toRefresh) {
           void this.refresh(id);
@@ -519,6 +727,7 @@ export class SilanNotesEditor {
           this.confirmed.delete(id);
           this.summaries.delete(id);
           this.blockAuthors.delete(id);
+          this.pendingSpaces.delete(id);
           this.workspace = applyMutations(this.workspace, [
             { type: "delete", path: ["pages", id] },
           ]);
@@ -528,6 +737,7 @@ export class SilanNotesEditor {
             history,
             summaries: new Map(this.summaries),
             blockAuthors: new Map(this.blockAuthors),
+            pendingSpaces: new Map(this.pendingSpaces),
           });
           return;
         }
@@ -601,6 +811,7 @@ export class SilanNotesEditor {
           this.confirmed.delete(id);
           this.summaries.delete(id);
           this.blockAuthors.delete(id);
+          this.pendingSpaces.delete(id);
           this.workspace = applyMutations(this.workspace, [
             { type: "delete", path: ["pages", id] },
           ]);
@@ -608,6 +819,7 @@ export class SilanNotesEditor {
             ...this.snapshot,
             summaries: new Map(this.summaries),
             blockAuthors: new Map(this.blockAuthors),
+            pendingSpaces: new Map(this.pendingSpaces),
           };
         }
         this.snapshot = { ...this.snapshot, loads: new Map(this.snapshot.loads).set(id, "error") };
@@ -675,7 +887,12 @@ export class SilanNotesEditor {
     clearTimeout(this.timer);
     if (!this.pending) {
       const changes = [...this.dirty].flatMap((id) => {
-        const mutation = mutationFor(id, this.confirmed.get(id), this.workspace.pages[id]);
+        const mutation = mutationFor(
+          id,
+          this.confirmed.get(id),
+          this.workspace.pages[id],
+          this.pendingSpaces.get(id),
+        );
         if (mutation) return [mutation];
         this.dirty.delete(id);
         return [];
@@ -712,6 +929,11 @@ export class SilanNotesEditor {
       )
         throw new Error("The Notes receipt did not match the submitted command.");
 
+      const resolveSpaceForParent = (parentId: string | null | undefined): SilanSpaceId | null => {
+        if (!parentId || !validId(parentId)) return null;
+        return this.summaries.get(parentId)?.spaceId ?? this.pendingSpaces.get(parentId) ?? null;
+      };
+
       for (const mutation of pending.input.mutations) {
         const { objectId: id, action } = mutation;
         const { revision, lifecycle } = returned.get(id)!;
@@ -722,20 +944,46 @@ export class SilanNotesEditor {
         if (!page || !lifecycle) continue;
         this.confirmed.set(id, { page, revision, lifecycle });
         const existingSummary = this.summaries.get(id);
+        const prevSpaceId = existingSummary?.spaceId ?? null;
+        const nextSpaceId =
+          action === "create"
+            ? page.parent_id
+              ? resolveSpaceForParent(page.parent_id)
+              : (mutation.spaceId ?? null)
+            : action === "edit"
+              ? page.parent_id
+                ? resolveSpaceForParent(page.parent_id)
+                : mutation.spaceId !== undefined
+                  ? mutation.spaceId
+                  : prevSpaceId
+              : prevSpaceId;
+
+        if (
+          (action === "create" || action === "edit") &&
+          this.pendingSpaces.get(id) === (mutation.spaceId ?? this.pendingSpaces.get(id))
+        ) {
+          this.pendingSpaces.delete(id);
+        }
+
         if (existingSummary) {
           this.summaries.set(id, {
             ...existingSummary,
+            spaceId: nextSpaceId,
             title: page.title,
             revision,
             lifecycle,
             updatedAt: result.receipt.committedAt,
           });
+          if (action === "edit" && prevSpaceId !== nextSpaceId) {
+            this.propagateDescendantSpaceLocally(id, nextSpaceId, result.receipt.committedAt);
+          }
         } else if (action === "create") {
           this.summaries.set(id, {
             id,
             kind: "note",
             environmentId: result.receipt.environmentId,
             ownerScope: result.receipt.targetScope,
+            spaceId: nextSpaceId,
             revision,
             lifecycle,
             readOnly: false,
@@ -747,13 +995,21 @@ export class SilanNotesEditor {
             participants: [{ principalId: result.receipt.principalId, actor: "client" }],
           });
         }
-        if (!mutationFor(id, this.confirmed.get(id), this.workspace.pages[id]))
+        if (
+          !mutationFor(
+            id,
+            this.confirmed.get(id),
+            this.workspace.pages[id],
+            this.pendingSpaces.get(id),
+          )
+        )
           this.dirty.delete(id);
       }
       this.pending = null;
       this.publish({
         status: this.dirty.size ? "dirty" : "saved",
         summaries: new Map(this.summaries),
+        pendingSpaces: new Map(this.pendingSpaces),
       });
       if (this.dirty.size) this.schedule();
     } catch (error) {
@@ -799,8 +1055,6 @@ export class SilanNotesEditor {
       await this.save();
     } catch {
       this.publish({ status: "conflict" });
-    } finally {
-      await this.applyDeferredChanges();
     }
   };
 }

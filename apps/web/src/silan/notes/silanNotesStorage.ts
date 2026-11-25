@@ -1,10 +1,13 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import { SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import * as Schema from "effect/Schema";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import type { SilanNotesSpaceFilter } from "./silanNotes.logic";
 
 const StringArraySchema = Schema.Array(Schema.String);
 const ReviewedMapSchema = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Number));
+const isSpaceId = Schema.is(SilanSpaceId);
 
 export type SilanNotesReviewedMap = typeof ReviewedMapSchema.Type;
 
@@ -30,12 +33,29 @@ export function useSilanNotesReviewed(environmentId: EnvironmentId) {
   return { reviewed, markBlocksReviewed };
 }
 
+function encodeSpaceFilter(filter: SilanNotesSpaceFilter): string {
+  if (filter.kind === "all") return "all";
+  if (filter.kind === "other") return "other";
+  return `space:${filter.spaceId}`;
+}
+
+function decodeSpaceFilter(raw: string): SilanNotesSpaceFilter {
+  if (raw === "other") return { kind: "other" };
+  if (raw.startsWith("space:")) {
+    const candidate = raw.slice("space:".length);
+    if (isSpaceId(candidate)) {
+      return { kind: "space", spaceId: candidate };
+    }
+  }
+  return { kind: "all" };
+}
+
 export function useSilanNotesSidebarPrefs(environmentId: EnvironmentId | null) {
   const scope = environmentId ?? "none";
-  const [customCategories, setCustomCategories] = useLocalStorage(
-    `t3code:silan-note-categories:v1:${scope}`,
-    [],
-    StringArraySchema,
+  const [rawSpaceFilter, setRawSpaceFilter] = useLocalStorage(
+    `t3code:silan-note-space-filter:v1:${scope}`,
+    "all",
+    Schema.String,
   );
   const [collapsedSections, setCollapsedSections] = useLocalStorage(
     `t3code:silan-note-collapsed-sections:v1:${scope}`,
@@ -47,6 +67,11 @@ export function useSilanNotesSidebarPrefs(environmentId: EnvironmentId | null) {
     [],
     StringArraySchema,
   );
+
+  const spaceFilter = decodeSpaceFilter(rawSpaceFilter);
+  const setSpaceFilter = (next: SilanNotesSpaceFilter) => {
+    setRawSpaceFilter(encodeSpaceFilter(next));
+  };
 
   const toggleSectionCollapsed = (sectionId: string) => {
     setCollapsedSections((prev) =>
@@ -66,34 +91,13 @@ export function useSilanNotesSidebarPrefs(environmentId: EnvironmentId | null) {
     );
   };
 
-  const addCustomCategory = (name: string) => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    setCustomCategories((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
-  };
-
-  const renameCustomCategory = (oldName: string, nextName: string) => {
-    const trimmed = nextName.trim();
-    if (!trimmed || trimmed === oldName) return;
-    setCustomCategories((prev) => {
-      const replaced = prev.map((item) => (item === oldName ? trimmed : item));
-      return [...new Set(replaced)];
-    });
-  };
-
-  const removeCustomCategory = (name: string) => {
-    setCustomCategories((prev) => prev.filter((item) => item !== name));
-  };
-
   return {
-    customCategories,
+    spaceFilter,
+    setSpaceFilter,
     collapsedSections,
     collapsedPages,
     toggleSectionCollapsed,
     togglePageCollapsed,
     ensurePageExpanded,
-    addCustomCategory,
-    renameCustomCategory,
-    removeCustomCategory,
   };
 }

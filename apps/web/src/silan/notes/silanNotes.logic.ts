@@ -1,4 +1,4 @@
-import type { SilanBotId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import type { SilanBotId, SilanSpaceId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanNoteLiveBlock } from "@t3tools/client-runtime/state/silanNotes";
 import { inlinePlainText } from "@t3tools/notes/core/inline-content";
@@ -7,17 +7,26 @@ import { descendantPageIds, pageAncestry } from "@t3tools/notes/core/page-tree";
 import type { NotePage, PropertyValue } from "@t3tools/notes/core/types";
 
 export const SILAN_NOTE_PINNED_PROP = "silan_pinned";
-export const SILAN_NOTE_CATEGORY_PROP = "silan_category";
-const SILAN_PINNED_SECTION_ID = "__pinned__";
-export const SILAN_DEFAULT_SECTION_ID = "__default__";
+export const SILAN_OTHER_SPACE_SECTION_ID = "__other__";
 const DEFAULT_NOTE_ORDER_STEP = 1000;
+
+export type SilanNotesSpaceFilter =
+  | { readonly kind: "all" }
+  | { readonly kind: "space"; readonly spaceId: SilanSpaceId }
+  | { readonly kind: "other" };
+
+export interface SilanNotesSpaceDescriptor {
+  readonly id: SilanSpaceId;
+  readonly title: string;
+  readonly monogram: string;
+}
 
 export interface SilanNotesTreeNode {
   readonly id: SilanWorkObjectId;
   readonly title: string;
   readonly depth: number;
   readonly parentId: string | null;
-  readonly category: string | null;
+  readonly spaceId: SilanSpaceId | null;
   readonly pinned: boolean;
   readonly hasChildren: boolean;
   readonly collapsed: boolean;
@@ -28,9 +37,10 @@ export interface SilanNotesTreeNode {
 
 export interface SilanNotesSection {
   readonly id: string;
-  readonly kind: "pinned" | "category" | "default";
+  readonly kind: "space" | "other";
+  readonly spaceId: SilanSpaceId | null;
+  readonly monogram: string | null;
   readonly label: string;
-  readonly categoryName: string | null;
   readonly collapsed: boolean;
   readonly totalNoteCount: number;
   readonly rows: readonly SilanNotesTreeNode[];
@@ -42,6 +52,7 @@ export interface SilanNotesSearchHit {
   readonly matchStart: number;
   readonly matchEnd: number;
   readonly pathLabel: string;
+  readonly spaceId: SilanSpaceId | null;
 }
 
 export interface SilanNoteBlockAuthorship {
@@ -65,13 +76,6 @@ export function isNotePinned(page: Pick<NotePage, "properties"> | undefined): bo
   return raw === "true";
 }
 
-export function getNoteCategory(page: Pick<NotePage, "properties"> | undefined): string | null {
-  const raw = page?.properties?.[SILAN_NOTE_CATEGORY_PROP];
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
 export function withNotePropertyPatch(
   current: Record<string, PropertyValue> | undefined,
   updates: Record<string, string | null>,
@@ -87,7 +91,30 @@ export function withNotePropertyPatch(
   return next;
 }
 
-function compareNoteOrder(left: NotePage, right: NotePage): number {
+export function resolveNoteEffectiveSpaceId(input: {
+  readonly pageId: string;
+  readonly pages: Readonly<Record<string, NotePage>>;
+  readonly summaries?: ReadonlyMap<SilanWorkObjectId, Pick<SilanNotePage, "spaceId">>;
+  readonly pendingSpaces?: ReadonlyMap<SilanWorkObjectId, SilanSpaceId | null>;
+}): SilanSpaceId | null {
+  const activePages: Record<string, NotePage> = {};
+  for (const [id, page] of Object.entries(input.pages)) {
+    if (page && !page.archived) activePages[id] = page;
+  }
+  const trail = pageAncestry(activePages, input.pageId);
+  const rootId = (trail[0]?.id ?? input.pageId) as SilanWorkObjectId;
+  if (input.pendingSpaces?.has(rootId)) {
+    return input.pendingSpaces.get(rootId) ?? null;
+  }
+  return input.summaries?.get(rootId)?.spaceId ?? null;
+}
+
+function compareNoteOrder(left: NotePage, right: NotePage, honorPin: boolean): number {
+  if (honorPin) {
+    const leftPin = isNotePinned(left);
+    const rightPin = isNotePinned(right);
+    if (leftPin !== rightPin) return leftPin ? -1 : 1;
+  }
   const leftOrder = typeof left.row_order === "number" ? left.row_order : null;
   const rightOrder = typeof right.row_order === "number" ? right.row_order : null;
   if (leftOrder !== null && rightOrder !== null && leftOrder !== rightOrder) {
@@ -100,24 +127,26 @@ function compareNoteOrder(left: NotePage, right: NotePage): number {
   return left.id.localeCompare(right.id);
 }
 
-/**
- * Builds the Notes v2 management sidebar sections and flattened tree rows.
- * Follows `uiux-direction.md` section 8 & `notes-manage.html`:
- * - Every active note appears at most once (pinned root notes sit in Pinned; others in their category).
- * - Subpages nest under their parent with cycle safety and report descendant counts when folded.
- */
+/** Groups active notes by Space (`spaceId`) and `Other` (`null`), preserving subpages and global filter counts. */
 export function buildSilanNotesSidebarModel(input: {
   readonly pages: Readonly<Record<string, NotePage>>;
-  readonly customCategories: readonly string[];
+  readonly summaries?: ReadonlyMap<SilanWorkObjectId, Pick<SilanNotePage, "spaceId">>;
+  readonly pendingSpaces?: ReadonlyMap<SilanWorkObjectId, SilanSpaceId | null>;
+  readonly spaces: readonly SilanNotesSpaceDescriptor[];
+  readonly spaceFilter: SilanNotesSpaceFilter;
   readonly collapsedSectionIds: ReadonlySet<string>;
   readonly collapsedPageIds: ReadonlySet<string>;
-  readonly pinnedLabel: string;
-  readonly defaultCategoryLabel: string;
+  readonly otherSectionLabel: string;
+  readonly otherFilteredSectionLabel?: string;
   readonly untitledLabel: string;
+  readonly includeEmptySpacesInAll?: boolean;
 }): {
+  readonly effectiveFilter: SilanNotesSpaceFilter;
   readonly sections: readonly SilanNotesSection[];
   readonly visibleRowIds: readonly SilanWorkObjectId[];
-  readonly categoryNames: readonly string[];
+  readonly totalActiveCount: number;
+  readonly otherActiveCount: number;
+  readonly countBySpaceId: ReadonlyMap<SilanSpaceId, number>;
 } {
   const activePages: Record<string, NotePage> = {};
   for (const [id, page] of Object.entries(input.pages)) {
@@ -129,7 +158,6 @@ export function buildSilanNotesSidebarModel(input: {
   const childrenByParent = new Map<string | null, NotePage[]>();
   for (const page of Object.values(activePages)) {
     const trail = pageAncestry(activePages, page.id);
-    // If parent is missing/archived or cyclic, treat as a root note.
     const rawParent = page.parent_id && activePages[page.parent_id] ? page.parent_id : null;
     const isRoot = rawParent === null || trail[0]?.id === page.id;
     const parentKey = isRoot ? null : rawParent;
@@ -137,49 +165,47 @@ export function buildSilanNotesSidebarModel(input: {
     if (list) list.push(page);
     else childrenByParent.set(parentKey, [page]);
   }
-  for (const siblings of childrenByParent.values()) {
-    siblings.sort(compareNoteOrder);
+  for (const [parentKey, siblings] of childrenByParent) {
+    siblings.sort((left, right) => compareNoteOrder(left, right, parentKey === null));
   }
 
-  const categoryOrder: string[] = [];
-  const seenCategories = new Set<string>();
-  const registerCategory = (name: string | null) => {
-    if (!name) return;
-    const trimmed = name.trim();
-    if (!trimmed || seenCategories.has(trimmed)) return;
-    seenCategories.add(trimmed);
-    categoryOrder.push(trimmed);
-  };
-  for (const custom of input.customCategories) {
-    registerCategory(custom);
+  const knownSpacesById = new Map<SilanSpaceId, SilanNotesSpaceDescriptor>();
+  const orderedSpaceDescriptors: SilanNotesSpaceDescriptor[] = [];
+  for (const space of input.spaces) {
+    if (!knownSpacesById.has(space.id)) {
+      knownSpacesById.set(space.id, space);
+      orderedSpaceDescriptors.push(space);
+    }
   }
 
+  const rootsBySpace = new Map<SilanSpaceId, NotePage[]>();
+  const otherRoots: NotePage[] = [];
   const rootPages = childrenByParent.get(null) ?? [];
-  for (const page of rootPages) {
-    registerCategory(getNoteCategory(page));
-  }
 
-  const pinnedRoots: NotePage[] = [];
-  const rootsByCategory = new Map<string, NotePage[]>();
-  const defaultRoots: NotePage[] = [];
+  for (const root of rootPages) {
+    const rootId = root.id as SilanWorkObjectId;
+    const rawSpaceId = input.pendingSpaces?.has(rootId)
+      ? (input.pendingSpaces.get(rootId) ?? null)
+      : (input.summaries?.get(rootId)?.spaceId ?? null);
 
-  for (const page of rootPages) {
-    if (isNotePinned(page)) {
-      pinnedRoots.push(page);
-      continue;
-    }
-    const category = getNoteCategory(page);
-    if (category) {
-      const list = rootsByCategory.get(category);
-      if (list) list.push(page);
-      else rootsByCategory.set(category, [page]);
+    // Notes referencing a missing/deleted space fall back into Other unless the space descriptor exists.
+    if (rawSpaceId !== null && knownSpacesById.has(rawSpaceId)) {
+      const list = rootsBySpace.get(rawSpaceId);
+      if (list) list.push(root);
+      else rootsBySpace.set(rawSpaceId, [root]);
     } else {
-      defaultRoots.push(page);
+      otherRoots.push(root);
     }
   }
+
+  const effectiveFilter: SilanNotesSpaceFilter =
+    input.spaceFilter.kind === "space" && !knownSpacesById.has(input.spaceFilter.spaceId)
+      ? { kind: "all" }
+      : input.spaceFilter;
 
   const buildSubtree = (
     roots: readonly NotePage[],
+    spaceId: SilanSpaceId | null,
     sectionCollapsed: boolean,
   ): { rows: SilanNotesTreeNode[]; totalCount: number } => {
     const rows: SilanNotesTreeNode[] = [];
@@ -206,7 +232,7 @@ export function buildSilanNotesSidebarModel(input: {
           title: pageName(page) || input.untitledLabel,
           depth,
           parentId: page.parent_id && activePages[page.parent_id] ? page.parent_id : null,
-          category: getNoteCategory(page),
+          spaceId,
           pinned: isNotePinned(page),
           hasChildren: directChildren.length > 0,
           collapsed,
@@ -228,68 +254,100 @@ export function buildSilanNotesSidebarModel(input: {
     return { rows, totalCount };
   };
 
-  const sections: SilanNotesSection[] = [];
+  const countBySpaceId = new Map<SilanSpaceId, number>();
+  const builtSpaceSections = new Map<SilanSpaceId, SilanNotesSection>();
 
-  if (pinnedRoots.length > 0) {
-    const collapsed = input.collapsedSectionIds.has(SILAN_PINNED_SECTION_ID);
-    const { rows, totalCount } = buildSubtree(pinnedRoots, collapsed);
-    sections.push({
-      id: SILAN_PINNED_SECTION_ID,
-      kind: "pinned",
-      label: input.pinnedLabel,
-      categoryName: null,
-      collapsed,
-      totalNoteCount: totalCount,
-      rows,
-    });
-  }
-
-  for (const categoryName of categoryOrder) {
-    const sectionId = `cat:${categoryName}`;
+  for (const space of orderedSpaceDescriptors) {
+    const sectionId = `space:${space.id}`;
     const collapsed = input.collapsedSectionIds.has(sectionId);
-    const roots = rootsByCategory.get(categoryName) ?? [];
-    const { rows, totalCount } = buildSubtree(roots, collapsed);
-    sections.push({
+    const roots = rootsBySpace.get(space.id) ?? [];
+    const { rows, totalCount } = buildSubtree(roots, space.id, collapsed);
+    countBySpaceId.set(space.id, totalCount);
+    builtSpaceSections.set(space.id, {
       id: sectionId,
-      kind: "category",
-      label: categoryName,
-      categoryName,
+      kind: "space",
+      spaceId: space.id,
+      monogram: space.monogram,
+      label: space.title,
       collapsed,
       totalNoteCount: totalCount,
       rows,
     });
   }
 
-  if (defaultRoots.length > 0 || sections.length === 0) {
-    const collapsed = input.collapsedSectionIds.has(SILAN_DEFAULT_SECTION_ID);
-    const { rows, totalCount } = buildSubtree(defaultRoots, collapsed);
+  const otherCollapsed = input.collapsedSectionIds.has(SILAN_OTHER_SPACE_SECTION_ID);
+  const builtOther = buildSubtree(otherRoots, null, otherCollapsed);
+  const otherActiveCount = builtOther.totalCount;
+  const totalActiveCount =
+    [...countBySpaceId.values()].reduce((sum, count) => sum + count, 0) + otherActiveCount;
+
+  const sections: SilanNotesSection[] = [];
+  if (effectiveFilter.kind === "space") {
+    const target = builtSpaceSections.get(effectiveFilter.spaceId);
+    if (target) {
+      sections.push(target);
+    }
+  } else if (effectiveFilter.kind === "other") {
     sections.push({
-      id: SILAN_DEFAULT_SECTION_ID,
-      kind: "default",
-      label: input.defaultCategoryLabel,
-      categoryName: null,
-      collapsed,
-      totalNoteCount: totalCount,
-      rows,
+      id: SILAN_OTHER_SPACE_SECTION_ID,
+      kind: "other",
+      spaceId: null,
+      monogram: null,
+      label: input.otherFilteredSectionLabel ?? input.otherSectionLabel,
+      collapsed: otherCollapsed,
+      totalNoteCount: otherActiveCount,
+      rows: builtOther.rows,
     });
+  } else {
+    for (const space of orderedSpaceDescriptors) {
+      const section = builtSpaceSections.get(space.id)!;
+      if (section.totalNoteCount > 0 || input.includeEmptySpacesInAll) {
+        sections.push(section);
+      }
+    }
+    if (otherActiveCount > 0 || sections.length === 0 || input.includeEmptySpacesInAll) {
+      sections.push({
+        id: SILAN_OTHER_SPACE_SECTION_ID,
+        kind: "other",
+        spaceId: null,
+        monogram: null,
+        label: input.otherSectionLabel,
+        collapsed: otherCollapsed,
+        totalNoteCount: otherActiveCount,
+        rows: builtOther.rows,
+      });
+    }
   }
 
   const visibleRowIds = sections.flatMap((section) => section.rows.map((row) => row.id));
-  return { sections, visibleRowIds, categoryNames: categoryOrder };
+  return {
+    effectiveFilter,
+    sections,
+    visibleRowIds,
+    totalActiveCount,
+    otherActiveCount,
+    countBySpaceId,
+  };
 }
 
 /**
- * Formats a note's breadcrumb trail (`Category / Ancestor / ...`, excluding the page itself
- * unless `includeSelf` is true).
+ * Formats a note's breadcrumb trail (`Space | Other / Ancestor / ...`).
  */
 export function buildNoteBreadcrumbSegments(input: {
   readonly pages: Readonly<Record<string, NotePage>>;
+  readonly summaries?: ReadonlyMap<SilanWorkObjectId, Pick<SilanNotePage, "spaceId">>;
+  readonly pendingSpaces?: ReadonlyMap<SilanWorkObjectId, SilanSpaceId | null>;
+  readonly spacesById?: ReadonlyMap<SilanSpaceId, SilanNotesSpaceDescriptor>;
   readonly pageId: string;
-  readonly pinnedLabel: string;
-  readonly defaultCategoryLabel: string;
+  readonly otherLabel: string;
   readonly untitledLabel: string;
 }): {
-  readonly prefix: ReadonlyArray<{ readonly id: string | null; readonly label: string }>;
+  readonly space: SilanNotesSpaceDescriptor | null;
+  readonly prefix: ReadonlyArray<{
+    readonly id: string | null;
+    readonly label: string;
+    readonly monogram?: string;
+  }>;
   readonly currentTitle: string;
 } {
   const activePages: Record<string, NotePage> = {};
@@ -298,16 +356,26 @@ export function buildNoteBreadcrumbSegments(input: {
   }
   const page = input.pages[input.pageId];
   if (!page) {
-    return { prefix: [], currentTitle: input.untitledLabel };
+    return { space: null, prefix: [], currentTitle: input.untitledLabel };
   }
   const trail = pageAncestry(activePages, input.pageId);
-  const root = trail[0] ?? page;
-  const rootSectionLabel = isNotePinned(root)
-    ? input.pinnedLabel
-    : (getNoteCategory(root) ?? input.defaultCategoryLabel);
+  const effectiveSpaceId = resolveNoteEffectiveSpaceId({
+    pageId: input.pageId,
+    pages: input.pages,
+    ...(input.summaries ? { summaries: input.summaries } : {}),
+    ...(input.pendingSpaces ? { pendingSpaces: input.pendingSpaces } : {}),
+  });
+  const space =
+    effectiveSpaceId !== null ? (input.spacesById?.get(effectiveSpaceId) ?? null) : null;
 
-  const prefix: Array<{ readonly id: string | null; readonly label: string }> = [
-    { id: null, label: rootSectionLabel },
+  const prefix: Array<{
+    readonly id: string | null;
+    readonly label: string;
+    readonly monogram?: string;
+  }> = [
+    space
+      ? { id: null, label: space.title, monogram: space.monogram }
+      : { id: null, label: input.otherLabel },
   ];
   for (const ancestor of trail.slice(0, -1)) {
     prefix.push({
@@ -316,6 +384,7 @@ export function buildNoteBreadcrumbSegments(input: {
     });
   }
   return {
+    space,
     prefix,
     currentTitle: pageName(page) || input.untitledLabel,
   };
@@ -323,9 +392,11 @@ export function buildNoteBreadcrumbSegments(input: {
 
 export function searchSilanNotePages(input: {
   readonly pages: Readonly<Record<string, NotePage>>;
+  readonly summaries?: ReadonlyMap<SilanWorkObjectId, Pick<SilanNotePage, "spaceId">>;
+  readonly pendingSpaces?: ReadonlyMap<SilanWorkObjectId, SilanSpaceId | null>;
+  readonly spacesById?: ReadonlyMap<SilanSpaceId, SilanNotesSpaceDescriptor>;
   readonly query: string;
-  readonly pinnedLabel: string;
-  readonly defaultCategoryLabel: string;
+  readonly otherLabel: string;
   readonly untitledLabel: string;
 }): readonly SilanNotesSearchHit[] {
   const trimmed = input.query.trim();
@@ -340,11 +411,13 @@ export function searchSilanNotePages(input: {
     const lower = title.toLowerCase();
     const index = lower.indexOf(needle);
     if (index < 0) continue;
-    const { prefix } = buildNoteBreadcrumbSegments({
+    const { prefix, space } = buildNoteBreadcrumbSegments({
       pages: input.pages,
+      ...(input.summaries ? { summaries: input.summaries } : {}),
+      ...(input.pendingSpaces ? { pendingSpaces: input.pendingSpaces } : {}),
+      ...(input.spacesById ? { spacesById: input.spacesById } : {}),
       pageId: page.id,
-      pinnedLabel: input.pinnedLabel,
-      defaultCategoryLabel: input.defaultCategoryLabel,
+      otherLabel: input.otherLabel,
       untitledLabel: input.untitledLabel,
     });
     hits.push({
@@ -353,6 +426,7 @@ export function searchSilanNotePages(input: {
       matchStart: index,
       matchEnd: index + trimmed.length,
       pathLabel: prefix.map((item) => item.label).join(" / "),
+      spaceId: space?.id ?? null,
       rank: index === 0 ? 0 : 1,
       updatedAt: page.updated_at,
     });
@@ -567,7 +641,6 @@ export function rewriteNoteSelectionText(input: {
     }
 
     if ((input.preset === "tighten" || /精简|简短|一句/iu.test(lowerInst)) && text === source) {
-      // Condense multi-clause Chinese text by trimming parenthetical/redundant tail fillers
       text = text
         .replace(/（[^）]{6,}）/gu, "")
         .replace(/，并且/gu, "，并")

@@ -25,11 +25,13 @@ export function SilanNotesPage({ search }: { readonly search: SilanSearch }) {
   const available = selection.status === "ready" || selection.status === "offline";
   const message =
     selection.status === "select-environment"
-      ? gt("Choose an environment for Silan.")
+      ? gt("Choose a computer for Silan.", { $context: "silan notes select computer" })
       : selection.status === "loading" || environmentId === null
         ? gt("Connecting to Silan…")
         : !available || !notesSupported
-          ? gt("Notes are not available on this environment.")
+          ? gt("Notes are not available on this computer.", {
+              $context: "silan notes computer unavailable",
+            })
           : null;
 
   return (

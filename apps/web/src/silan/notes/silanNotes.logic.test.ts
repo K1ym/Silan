@@ -4,6 +4,7 @@ import {
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
+  SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import { createBlock, newPage } from "@t3tools/notes/core/block-tree";
@@ -14,12 +15,12 @@ import {
   buildSilanNotesSidebarModel,
   computeSiblingDropOrder,
   extractNoteTocEntries,
+  resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
   rewriteNoteSelectionText,
   searchSilanNotePages,
-  SILAN_DEFAULT_SECTION_ID,
-  SILAN_NOTE_CATEGORY_PROP,
   SILAN_NOTE_PINNED_PROP,
+  SILAN_OTHER_SPACE_SECTION_ID,
 } from "./silanNotes.logic";
 
 function makeNote(
@@ -28,7 +29,6 @@ function makeNote(
   opts: {
     parentId?: string | null;
     pinned?: boolean;
-    category?: string;
     rowOrder?: number;
     updatedAt?: string;
   } = {},
@@ -49,97 +49,159 @@ function makeNote(
     parent_id: opts.parentId ?? null,
     updated_at: opts.updatedAt ?? "2026-11-24T10:00:00.000Z",
     ...(opts.rowOrder === undefined ? {} : { row_order: opts.rowOrder }),
-    properties: {
-      ...(opts.pinned ? { [SILAN_NOTE_PINNED_PROP]: "true" } : {}),
-      ...(opts.category ? { [SILAN_NOTE_CATEGORY_PROP]: opts.category } : {}),
-    },
+    properties: opts.pinned ? { [SILAN_NOTE_PINNED_PROP]: "true" } : {},
   };
 }
 
 describe("silanNotes.logic", () => {
-  it("organizes pinned, categorized, and nested subpages without duplicating any note", () => {
+  it("groups and filters notes across All, individual Spaces, and Other while inheriting root spaceId on subpages", () => {
+    const spaceSilan = SilanSpaceId.make("space-silan");
+    const spaceEsp = SilanSpaceId.make("space-esp32");
+    const spaceEmpty = SilanSpaceId.make("space-empty");
+
+    const spaces = [
+      { id: spaceSilan, title: "Silan 1 公开发布", monogram: "S" },
+      { id: spaceEsp, title: "ESP32 桌面小墨水屏", monogram: "E" },
+      { id: spaceEmpty, title: "纯研究空间", monogram: "研" },
+    ];
+    const spacesById = new Map(spaces.map((item) => [item.id, item]));
+
     const pages = {
-      pinned1: makeNote("pinned1", "Silan 产品方向", { pinned: true, category: "工作" }),
-      work1: makeNote("work1", "分享准备", { category: "工作", rowOrder: 1000 }),
-      meetings: makeNote("meetings", "会议记录", { category: "工作", rowOrder: 2000 }),
+      spec: makeNote("spec", "委派规范", { rowOrder: 2000 }),
+      pinnedMigration: makeNote("pinnedMigration", "迁移排查", { pinned: true, rowOrder: 3000 }),
+      meetings: makeNote("meetings", "会议记录", { rowOrder: 4000 }),
       m1: makeNote("m1", "11/14 周会", { parentId: "meetings", rowOrder: 1000 }),
       m2: makeNote("m2", "11/21 周会", { parentId: "meetings", rowOrder: 2000 }),
       m2sub: makeNote("m2sub", "迁移专项纪要", { parentId: "m2", rowOrder: 1000 }),
-      reading1: makeNote("reading1", "设计心理学", { category: "读书" }),
+      espPower: makeNote("espPower", "深度休眠功耗实测", { rowOrder: 1000 }),
+      hangzhou: makeNote("hangzhou", "周末去杭州路线", { rowOrder: 1000 }),
     };
 
-    const expanded = buildSilanNotesSidebarModel({
+    const summaries = new Map([
+      [SilanWorkObjectId.make("spec"), { spaceId: spaceSilan }],
+      [SilanWorkObjectId.make("pinnedMigration"), { spaceId: spaceSilan }],
+      [SilanWorkObjectId.make("meetings"), { spaceId: spaceSilan }],
+      [SilanWorkObjectId.make("espPower"), { spaceId: spaceEsp }],
+      [SilanWorkObjectId.make("hangzhou"), { spaceId: null }],
+    ]);
+
+    const allView = buildSilanNotesSidebarModel({
       pages,
-      customCategories: ["工作", "读书"],
-      collapsedSectionIds: new Set(["cat:读书"]),
+      summaries,
+      spaces,
+      spaceFilter: { kind: "all" },
+      collapsedSectionIds: new Set([`space:${spaceEsp}`]),
       collapsedPageIds: new Set(),
-      pinnedLabel: "置顶",
-      defaultCategoryLabel: "笔记",
+      otherSectionLabel: "其他（随手笔记）",
+      otherFilteredSectionLabel: "其他（不属于任何空间）",
       untitledLabel: "无标题",
     });
 
-    expect(expanded.sections.map((section) => [section.label, section.totalNoteCount])).toEqual([
-      ["置顶", 1],
-      ["工作", 5],
-      ["读书", 1],
+    expect(allView.totalActiveCount).toBe(8);
+    expect(allView.otherActiveCount).toBe(1);
+    expect(allView.countBySpaceId.get(spaceSilan)).toBe(6);
+    expect(allView.countBySpaceId.get(spaceEsp)).toBe(1);
+    expect(allView.countBySpaceId.get(spaceEmpty)).toBe(0);
+
+    // Empty spaces stay out of the resting All tree unless dragging; pinned note sorts first inside its own space.
+    expect(allView.sections.map((section) => [section.label, section.totalNoteCount])).toEqual([
+      ["Silan 1 公开发布", 6],
+      ["ESP32 桌面小墨水屏", 1],
+      ["其他（随手笔记）", 1],
     ]);
-    // Collapsed category hides its rows while reporting total note count.
-    expect(expanded.sections[2]?.rows).toHaveLength(0);
-    // Pinned note appears once in 置顶 and not again in 工作.
-    expect(expanded.visibleRowIds).toEqual(["pinned1", "work1", "meetings", "m1", "m2", "m2sub"]);
-    expect(expanded.sections[1]?.rows.map((row) => [row.id, row.depth])).toEqual([
-      ["work1", 0],
-      ["meetings", 0],
-      ["m1", 1],
-      ["m2", 1],
-      ["m2sub", 2],
+    expect(allView.sections[1]?.rows).toHaveLength(0);
+    expect(allView.sections[0]?.rows.map((row) => [row.id, row.depth, row.spaceId])).toEqual([
+      ["pinnedMigration", 0, spaceSilan],
+      ["spec", 0, spaceSilan],
+      ["meetings", 0, spaceSilan],
+      ["m1", 1, spaceSilan],
+      ["m2", 1, spaceSilan],
+      ["m2sub", 2, spaceSilan],
     ]);
+
+    // Filtering by Other uses the dedicated label and still reports full global counts for the filter chips.
+    const otherView = buildSilanNotesSidebarModel({
+      pages,
+      summaries,
+      spaces,
+      spaceFilter: { kind: "other" },
+      collapsedSectionIds: new Set(),
+      collapsedPageIds: new Set(),
+      otherSectionLabel: "其他（随手笔记）",
+      otherFilteredSectionLabel: "其他（不属于任何空间）",
+      untitledLabel: "无标题",
+    });
+    expect(otherView.totalActiveCount).toBe(8);
+    expect(otherView.sections).toMatchObject([
+      {
+        id: SILAN_OTHER_SPACE_SECTION_ID,
+        label: "其他（不属于任何空间）",
+        totalNoteCount: 1,
+      },
+    ]);
+    expect(otherView.visibleRowIds).toEqual(["hangzhou"]);
 
     // Folding `meetings` hides m1/m2/m2sub and keeps descendantCount = 3.
-    const foldedMeetings = buildSilanNotesSidebarModel({
+    const spaceViewFolded = buildSilanNotesSidebarModel({
       pages,
-      customCategories: ["工作", "读书"],
+      summaries,
+      spaces,
+      spaceFilter: { kind: "space", spaceId: spaceSilan },
       collapsedSectionIds: new Set(),
       collapsedPageIds: new Set(["meetings"]),
-      pinnedLabel: "置顶",
-      defaultCategoryLabel: "笔记",
+      otherSectionLabel: "其他（随手笔记）",
       untitledLabel: "无标题",
     });
-    const meetingsNode = foldedMeetings.sections[1]?.rows.find((row) => row.id === "meetings");
+    const meetingsNode = spaceViewFolded.sections[0]?.rows.find((row) => row.id === "meetings");
     expect(meetingsNode).toMatchObject({ collapsed: true, descendantCount: 3 });
-    expect(foldedMeetings.sections[1]?.rows.map((row) => row.id)).toEqual(["work1", "meetings"]);
 
-    // Search returns breadcrumb path and highlight offsets.
+    // Subpage resolves its ancestor root's spaceId and formats Space breadcrumbs & search hits.
+    expect(
+      resolveNoteEffectiveSpaceId({
+        pageId: "m2sub",
+        pages,
+        summaries,
+      }),
+    ).toBe(spaceSilan);
+
     const hits = searchSilanNotePages({
       pages,
+      summaries,
+      spacesById,
       query: "周会",
-      pinnedLabel: "置顶",
-      defaultCategoryLabel: "笔记",
+      otherLabel: "其他",
       untitledLabel: "无标题",
     });
     expect(hits).toEqual([
       expect.objectContaining({
         id: "m1",
         title: "11/14 周会",
-        pathLabel: "工作 / 会议记录",
+        pathLabel: "Silan 1 公开发布 / 会议记录",
+        spaceId: spaceSilan,
       }),
       expect.objectContaining({
         id: "m2",
         title: "11/21 周会",
-        pathLabel: "工作 / 会议记录",
+        pathLabel: "Silan 1 公开发布 / 会议记录",
+        spaceId: spaceSilan,
       }),
     ]);
 
     const crumbs = buildNoteBreadcrumbSegments({
       pages,
+      summaries,
+      spacesById,
       pageId: "m2sub",
-      pinnedLabel: "置顶",
-      defaultCategoryLabel: "笔记",
+      otherLabel: "其他（随手笔记）",
       untitledLabel: "无标题",
     });
-    expect(crumbs.prefix.map((item) => item.label)).toEqual(["工作", "会议记录", "11/21 周会"]);
+    expect(crumbs.space?.id).toBe(spaceSilan);
+    expect(crumbs.prefix).toEqual([
+      { id: null, label: "Silan 1 公开发布", monogram: "S" },
+      { id: "meetings", label: "会议记录" },
+      { id: "m2", label: "11/21 周会" },
+    ]);
     expect(crumbs.currentTitle).toBe("迁移专项纪要");
-    expect(SILAN_DEFAULT_SECTION_ID).toBe("__default__");
   });
 
   it("computes sibling drop row_order midpoints and extracts TOC + three-party authorship", () => {

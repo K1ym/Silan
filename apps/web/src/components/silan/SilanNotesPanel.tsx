@@ -6,6 +6,7 @@ import {
   SilanWorkObjectId,
   type SilanConversationId,
   type SilanMessageId,
+  type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import {
   SilanObjectRef,
@@ -26,7 +27,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import { ClockIcon, EllipsisIcon, PanelLeftIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ClockIcon,
+  EllipsisIcon,
+  PanelLeftIcon,
+  PlusIcon,
+  RefreshCwIcon,
+} from "lucide-react";
 import {
   useContext,
   useEffect,
@@ -46,10 +54,12 @@ import {
   buildNoteBreadcrumbSegments,
   extractNoteTocEntries,
   isNotePinned,
+  resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
   SILAN_NOTE_PINNED_PROP,
   withNotePropertyPatch,
   type SilanNoteTocEntry,
+  type SilanNotesSpaceDescriptor,
 } from "../../silan/notes/silanNotes.logic";
 import { useSilanNotesReviewed } from "../../silan/notes/silanNotesStorage";
 import {
@@ -57,10 +67,22 @@ import {
   useSilanRememberedConversationId,
 } from "../../silan/shell/silanShellState";
 import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
+import { getSilanSpaceMonogram, useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button, InlineButton } from "../ui/button";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { useSidebar } from "../ui/sidebar";
@@ -144,6 +166,18 @@ export default function SilanNotesPanel({
   const panel = useRightPanelStore((store) => store.silanNotesByEnvironment[environmentId]);
   const updatePanel = useRightPanelStore((store) => store.updateSilanNotesPanel);
 
+  const spacesQuery = useSilanSpaces(online ? environmentId : null);
+  const spaceDescriptors: readonly SilanNotesSpaceDescriptor[] = spacesQuery.spaces.map(
+    (space) => ({
+      id: space.id,
+      title: space.title,
+      monogram: getSilanSpaceMonogram(space.title),
+    }),
+  );
+  const spacesById = new Map<SilanSpaceId, SilanNotesSpaceDescriptor>(
+    spaceDescriptors.map((item) => [item.id, item]),
+  );
+
   const silanState = useAtomValue(silan.stateAtom(environmentId));
   const rememberedConvId = useSilanRememberedConversationId(environmentId);
   const activeConversation =
@@ -213,8 +247,20 @@ export default function SilanNotesPanel({
 
   const isSidePanel = Boolean(onClose);
   const untitledLabel = gt("Untitled note");
-  const pinnedLabel = gt("Pinned", { $context: "silan notes sidebar section" });
-  const defaultCategoryLabel = gt("Notes", { $context: "silan notes sidebar default category" });
+  const otherBreadcrumbLabel = gt("Other (quick notes)", {
+    $context: "silan notes other section label",
+  });
+
+  const activeNoteSpaceId = pageId
+    ? resolveNoteEffectiveSpaceId({
+        pageId,
+        pages: state.pages,
+        summaries: snapshot.summaries,
+        pendingSpaces: snapshot.pendingSpaces,
+      })
+    : null;
+  const activeSpace =
+    activeNoteSpaceId !== null ? (spacesById.get(activeNoteSpaceId) ?? null) : null;
 
   const { byBlockId: authorshipByBlockId, unreviewedSilanBlockIds } = resolveSilanNoteAuthorship({
     page,
@@ -281,6 +327,11 @@ export default function SilanNotesPanel({
     setActiveReviewBlockId(null);
   };
 
+  const handleMoveActivePageToSpace = (targetSpaceId: SilanSpaceId | null) => {
+    if (!pageId || !canWrite || !online) return;
+    void editor.movePagesToSpace([pageId], targetSpaceId);
+  };
+
   const status = {
     saved: gt("All changes saved"),
     dirty: gt("Unsaved changes"),
@@ -327,9 +378,13 @@ export default function SilanNotesPanel({
           page={page}
           pageSummary={pageSummary}
           pages={state.pages}
+          summaries={snapshot.summaries}
+          pendingSpaces={snapshot.pendingSpaces}
+          spaces={spaceDescriptors}
+          spacesById={spacesById}
+          activeSpace={activeSpace}
           historyEntries={pageId ? (snapshot.history.get(pageId) ?? []) : []}
-          pinnedLabel={pinnedLabel}
-          defaultCategoryLabel={defaultCategoryLabel}
+          otherLabel={otherBreadcrumbLabel}
           untitledLabel={untitledLabel}
           canWrite={canWrite && online}
           unreviewedCount={unreviewedSilanBlockIds.length}
@@ -350,6 +405,7 @@ export default function SilanNotesPanel({
           onDiscussWithHer={() => {
             if (pageId) openNoteInChat(pageId);
           }}
+          onMoveToSpace={handleMoveActivePageToSpace}
           onSelectAncestor={(ancestorId) => choosePage(ancestorId)}
           onFocusTitle={() => {
             const titleEl = viewportRef.current?.querySelector<HTMLElement>(".doc__title");
@@ -542,6 +598,10 @@ export default function SilanNotesPanel({
                   <NoteDocumentWithCoEditing
                     page={page}
                     pageSummary={pageSummary}
+                    activeSpace={activeSpace}
+                    spaces={spaceDescriptors}
+                    otherLabel={otherBreadcrumbLabel}
+                    canMoveSpace={canWrite && online && !isSidePanel && !isArchivedPreview}
                     readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
                     viewportRef={viewportRef}
                     authorshipByBlockId={authorshipByBlockId}
@@ -549,6 +609,7 @@ export default function SilanNotesPanel({
                     sourceTopicTitle={activeConversation?.title ?? null}
                     activeConversationId={activeConversation?.id}
                     environmentId={environmentId}
+                    onMoveToSpace={handleMoveActivePageToSpace}
                     onClearActiveReviewBlock={() => setActiveReviewBlockId(null)}
                     onKeepBlock={(blockId, rev) => {
                       markBlocksReviewed(page.id, [{ blockId, revision: rev }]);
@@ -602,6 +663,10 @@ export default function SilanNotesPanel({
 function NoteDocumentWithCoEditing({
   page,
   pageSummary,
+  activeSpace,
+  spaces,
+  otherLabel,
+  canMoveSpace,
   readOnly,
   viewportRef,
   authorshipByBlockId,
@@ -609,12 +674,17 @@ function NoteDocumentWithCoEditing({
   sourceTopicTitle,
   activeConversationId,
   environmentId,
+  onMoveToSpace,
   onClearActiveReviewBlock,
   onKeepBlock,
   onAskSilan,
 }: {
   readonly page: NotePage;
   readonly pageSummary: SilanNotePage | undefined;
+  readonly activeSpace: SilanNotesSpaceDescriptor | null;
+  readonly spaces: readonly SilanNotesSpaceDescriptor[];
+  readonly otherLabel: string;
+  readonly canMoveSpace: boolean;
   readonly readOnly: boolean;
   readonly viewportRef: RefObject<HTMLDivElement | null>;
   readonly authorshipByBlockId: ReturnType<typeof resolveSilanNoteAuthorship>["byBlockId"];
@@ -622,6 +692,7 @@ function NoteDocumentWithCoEditing({
   readonly sourceTopicTitle: string | null;
   readonly activeConversationId: SilanConversationId | undefined;
   readonly environmentId: EnvironmentId;
+  readonly onMoveToSpace: (spaceId: SilanSpaceId | null) => void;
   readonly onClearActiveReviewBlock: () => void;
   readonly onKeepBlock: (blockId: string, revision: number) => void;
   readonly onAskSilan: (blockIds: readonly string[]) => void;
@@ -633,7 +704,6 @@ function NoteDocumentWithCoEditing({
 
   const handleRevertBlock = (blockId: string) => {
     if (readOnly) return;
-    // Remove leaf Silan-added section cleanly via WorkspaceContext (undoable via Cmd+Z).
     const hasChild = Object.values(page.block_tree.by_id).some(
       (candidate) => candidate.parent_id === blockId,
     );
@@ -647,6 +717,30 @@ function NoteDocumentWithCoEditing({
     }
   };
 
+  const spaceChipBody = activeSpace ? (
+    <>
+      <span
+        aria-hidden="true"
+        data-silan-project-tile=""
+        className="inline-grid size-3.5 shrink-0 place-items-center rounded-sm text-4xs font-medium text-foreground"
+      >
+        {activeSpace.monogram}
+      </span>
+      <span className="truncate">
+        {gt("Space · {space}", {
+          space: activeSpace.title,
+          $context: "silan note meta space badge",
+        })}
+      </span>
+    </>
+  ) : (
+    <span>
+      {gt("Other · Not in any space", {
+        $context: "silan note meta unfiled badge",
+      })}
+    </span>
+  );
+
   return (
     <>
       <DocumentEditor
@@ -655,16 +749,70 @@ function NoteDocumentWithCoEditing({
         contents={false}
         readOnly={readOnly}
         properties={
-          updatedText ? (
-            <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <span>{updatedText}</span>
-              {pageSummary?.readOnly ? (
-                <span className="rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
-                  {gt("Read only")}
-                </span>
-              ) : null}
-            </div>
-          ) : undefined
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {updatedText ? (
+              <>
+                <span>{updatedText}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            ) : null}
+            {canMoveSpace && spaces.length > 0 ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      data-testid="silan-note-space-chip"
+                      className="inline-flex h-6 max-w-64 cursor-pointer items-center gap-1.5 rounded-md bg-silan-mist px-2.25 text-xs text-muted-foreground outline-hidden hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    />
+                  }
+                >
+                  {spaceChipBody}
+                </MenuTrigger>
+                <MenuPopup align="start">
+                  <MenuGroup>
+                    <MenuGroupLabel>
+                      {gt("Spaces", { $context: "silan notes spaces group" })}
+                    </MenuGroupLabel>
+                    {spaces.map((space) => (
+                      <MenuItem key={space.id} onClick={() => onMoveToSpace(space.id)}>
+                        <span
+                          aria-hidden="true"
+                          data-silan-project-tile=""
+                          className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
+                        >
+                          {space.monogram}
+                        </span>
+                        <span className="truncate">{space.title}</span>
+                        {activeSpace?.id === space.id ? (
+                          <CheckIcon className="ms-auto size-3.5 text-primary" />
+                        ) : null}
+                      </MenuItem>
+                    ))}
+                  </MenuGroup>
+                  <MenuSeparator />
+                  <MenuItem onClick={() => onMoveToSpace(null)}>
+                    <span className="truncate">{otherLabel}</span>
+                    {activeSpace === null ? (
+                      <CheckIcon className="ms-auto size-3.5 text-primary" />
+                    ) : null}
+                  </MenuItem>
+                </MenuPopup>
+              </Menu>
+            ) : (
+              <span
+                data-testid="silan-note-space-chip"
+                className="inline-flex h-6 max-w-64 items-center gap-1.5 rounded-md bg-silan-mist px-2.25 text-xs text-muted-foreground"
+              >
+                {spaceChipBody}
+              </span>
+            )}
+            {pageSummary?.readOnly ? (
+              <span className="rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
+                {gt("Read only")}
+              </span>
+            ) : null}
+          </div>
         }
         renderSelectionToolbar={(fmt, acts) => (
           <SilanSelectionActions
@@ -703,9 +851,13 @@ function NotesMainTopBar({
   page,
   pageSummary,
   pages,
+  summaries,
+  pendingSpaces,
+  spaces,
+  spacesById,
+  activeSpace,
   historyEntries,
-  pinnedLabel,
-  defaultCategoryLabel,
+  otherLabel,
   untitledLabel,
   canWrite,
   unreviewedCount,
@@ -714,6 +866,7 @@ function NotesMainTopBar({
   onNextSilanEdit,
   onKeepAllSilanEdits,
   onDiscussWithHer,
+  onMoveToSpace,
   onSelectAncestor,
   onFocusTitle,
   onCreateSubpage,
@@ -728,9 +881,13 @@ function NotesMainTopBar({
   readonly page: NotePage | undefined;
   readonly pageSummary: SilanNotePage | undefined;
   readonly pages: Readonly<Record<string, NotePage>>;
+  readonly summaries: ReadonlyMap<SilanWorkObjectId, SilanNotePage>;
+  readonly pendingSpaces: ReadonlyMap<SilanWorkObjectId, SilanSpaceId | null>;
+  readonly spaces: readonly SilanNotesSpaceDescriptor[];
+  readonly spacesById: ReadonlyMap<SilanSpaceId, SilanNotesSpaceDescriptor>;
+  readonly activeSpace: SilanNotesSpaceDescriptor | null;
   readonly historyEntries: readonly SilanNoteHistoryEntry[];
-  readonly pinnedLabel: string;
-  readonly defaultCategoryLabel: string;
+  readonly otherLabel: string;
   readonly untitledLabel: string;
   readonly canWrite: boolean;
   readonly unreviewedCount: number;
@@ -739,6 +896,7 @@ function NotesMainTopBar({
   readonly onNextSilanEdit: () => void;
   readonly onKeepAllSilanEdits: () => void;
   readonly onDiscussWithHer: () => void;
+  readonly onMoveToSpace: (spaceId: SilanSpaceId | null) => void;
   readonly onSelectAncestor: (id: string) => void;
   readonly onFocusTitle: () => void;
   readonly onCreateSubpage: () => void;
@@ -756,9 +914,11 @@ function NotesMainTopBar({
   const crumbs = pageId
     ? buildNoteBreadcrumbSegments({
         pages,
+        summaries,
+        pendingSpaces,
+        spacesById,
         pageId,
-        pinnedLabel,
-        defaultCategoryLabel,
+        otherLabel,
         untitledLabel,
       })
     : null;
@@ -767,7 +927,7 @@ function NotesMainTopBar({
     <header
       data-testid="silan-notes-topbar"
       className={cn(
-        "flex h-12 shrink-0 items-center gap-2.5 px-5 text-xs text-muted-foreground sm:pl-8",
+        "flex h-13.5 shrink-0 items-center gap-2.5 px-5 text-xs text-muted-foreground sm:pl-7 xl:h-15",
         isElectron && "drag-region",
       )}
     >
@@ -785,25 +945,34 @@ function NotesMainTopBar({
 
       <nav
         aria-label={gt("Note path")}
-        className="[-webkit-app-region:no-drag] flex min-w-0 items-center gap-1.5 text-sm"
+        className="[-webkit-app-region:no-drag] flex min-w-0 items-center gap-2 text-sm"
       >
         {crumbs ? (
           <>
             {crumbs.prefix.map((segment) => (
               <span
                 key={segment.id ?? `section:${segment.label}`}
-                className="inline-flex min-w-0 items-center gap-1.5"
+                className="inline-flex min-w-0 items-center gap-2"
               >
+                {segment.monogram ? (
+                  <span
+                    aria-hidden="true"
+                    data-silan-project-tile=""
+                    className="inline-grid size-5 shrink-0 place-items-center rounded-sm text-3xs font-medium text-foreground"
+                  >
+                    {segment.monogram}
+                  </span>
+                ) : null}
                 {segment.id ? (
                   <button
                     type="button"
                     onClick={() => onSelectAncestor(segment.id!)}
-                    className="max-w-36 cursor-pointer truncate text-muted-foreground hover:text-foreground"
+                    className="max-w-40 cursor-pointer truncate text-muted-foreground hover:text-foreground"
                   >
                     {segment.label}
                   </button>
                 ) : (
-                  <span className="max-w-32 truncate text-muted-foreground">{segment.label}</span>
+                  <span className="max-w-44 truncate text-muted-foreground">{segment.label}</span>
                 )}
                 <span aria-hidden="true" className="text-muted-foreground/60">
                   /
@@ -837,7 +1006,7 @@ function NotesMainTopBar({
             <div
               data-testid="silan-notes-review-pill"
               data-silan-notes-rev-pill=""
-              className="inline-flex h-6.5 items-center gap-2 rounded-lg px-2.5 text-xs"
+              className="inline-flex h-7.5 items-center gap-2 rounded-full px-3 text-xs"
             >
               <span>
                 {gt("Silan edited {count} sections", {
@@ -862,6 +1031,35 @@ function NotesMainTopBar({
                 {gt("Keep all", { $context: "silan notes review pill keep all" })}
               </button>
             </div>
+          ) : null}
+
+          {activeSpace === null && canWrite && spaces.length > 0 ? (
+            <Menu>
+              <MenuTrigger
+                render={<InlineButton tone="muted" data-testid="silan-notes-topbar-move-space" />}
+              >
+                {gt("Move to space…", { $context: "silan notes move to space" })}
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuGroup>
+                  <MenuGroupLabel>
+                    {gt("Spaces", { $context: "silan notes spaces group" })}
+                  </MenuGroupLabel>
+                  {spaces.map((space) => (
+                    <MenuItem key={space.id} onClick={() => onMoveToSpace(space.id)}>
+                      <span
+                        aria-hidden="true"
+                        data-silan-project-tile=""
+                        className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
+                      >
+                        {space.monogram}
+                      </span>
+                      <span className="truncate">{space.title}</span>
+                    </MenuItem>
+                  ))}
+                </MenuGroup>
+              </MenuPopup>
+            </Menu>
           ) : null}
 
           <InlineButton tone="default" onClick={onDiscussWithHer}>
@@ -950,6 +1148,42 @@ function NotesMainTopBar({
               <MenuItem disabled={!canWrite} onClick={onTogglePin}>
                 {isNotePinned(page) ? gt("Unpin") : gt("Pin")}
               </MenuItem>
+              <MenuSub>
+                <MenuSubTrigger disabled={!canWrite}>
+                  {gt("Move to space…", { $context: "silan notes move to space" })}
+                </MenuSubTrigger>
+                <MenuSubPopup>
+                  {spaces.length > 0 ? (
+                    <MenuGroup>
+                      <MenuGroupLabel>
+                        {gt("Spaces", { $context: "silan notes spaces group" })}
+                      </MenuGroupLabel>
+                      {spaces.map((space) => (
+                        <MenuItem key={space.id} onClick={() => onMoveToSpace(space.id)}>
+                          <span
+                            aria-hidden="true"
+                            data-silan-project-tile=""
+                            className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
+                          >
+                            {space.monogram}
+                          </span>
+                          <span className="truncate">{space.title}</span>
+                          {activeSpace?.id === space.id ? (
+                            <CheckIcon className="ms-auto size-3.5 text-primary" />
+                          ) : null}
+                        </MenuItem>
+                      ))}
+                    </MenuGroup>
+                  ) : null}
+                  {spaces.length > 0 ? <MenuSeparator /> : null}
+                  <MenuItem onClick={() => onMoveToSpace(null)}>
+                    <span className="truncate">{otherLabel}</span>
+                    {activeSpace === null ? (
+                      <CheckIcon className="ms-auto size-3.5 text-primary" />
+                    ) : null}
+                  </MenuItem>
+                </MenuSubPopup>
+              </MenuSub>
               <MenuItem disabled={!canWrite} onClick={onToggleReadOnly}>
                 {pageSummary?.readOnly ? gt("Unlock note") : gt("Lock as read-only")}
               </MenuItem>

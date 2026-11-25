@@ -1145,3 +1145,49 @@ button[data-silan-fchip]:hover,
 [data-silan-notes-rename] {
   box-shadow: inset 0 0 0 1.5px var(--primary);
 }
+
+/* Notes space filter capsules & active/multi-selected tree rows (ui-notes-nested.html). */
+[data-silan-notes-fchip] {
+  background: transparent;
+  color: var(--muted-foreground);
+  box-shadow: inset 0 0 0 1px var(--border);
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+
+[data-silan-notes-fchip]:hover {
+  background: var(--color-silan-row);
+  color: var(--foreground);
+}
+
+[data-silan-notes-fchip][data-active],
+[data-silan-notes-fchip][data-drop-target] {
+  background: var(--color-silan-accent-surface);
+  color: var(--primary);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 38%, transparent);
+}
+
+[data-silan-note-row][data-active="true"] {
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+[data-silan-note-row][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -8px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-start-end-radius: 2px;
+  border-end-end-radius: 2px;
+  background: var(--primary);
+}
+
+[data-silan-note-row][data-multi-selected="true"] {
+  background: var(--color-silan-accent-surface);
+  color: var(--primary);
+}

@@ -4,9 +4,11 @@ import {
   SilanRevision,
   SilanScopeContextEpoch,
   SilanScopeId,
+  SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMutateNotesInput, SilanMutateNotesResult } from "@t3tools/contracts/silan/notes";
+import { newPageWrites, pagePatchWrites } from "@t3tools/notes/model/actions";
 import { expect, it } from "vite-plus/test";
 
 import { SilanNotesEditor, type SilanNotesEditorTransport } from "./silanNotesEditor.ts";
@@ -333,6 +335,9 @@ it("clears Silan block authorship on local edits and supports archive, trash, re
   expect(editor.getSnapshot().summaries.get(objectId)?.lifecycle).toBe("active");
   expect(editor.getSnapshot().summaries.get(archivedId)?.lifecycle).toBe("archived");
   expect(editor.getSnapshot().summaries.get(trashedId)?.lifecycle).toBe("trashed");
+  expect(Object.keys(editor.getState().pages).sort()).toEqual(
+    [archivedId, objectId, trashedId].sort(),
+  );
 
   await editor.refresh(objectId);
   expect(editor.getSnapshot().blockAuthors.get(objectId)?.get("root")?.updatedBy.actor).toBe(
@@ -366,4 +371,125 @@ it("clears Silan block authorship on local edits and supports archive, trash, re
   await editor.permanentlyDeletePages([trashedId]);
   expect(editor.getSnapshot().summaries.has(trashedId)).toBe(false);
   expect(editor.getState().pages[trashedId]).toBeUndefined();
+});
+
+it("creates notes in a space, moves root+descendant subtrees together without revision conflicts, and detaches moved subpages", async () => {
+  const spaceA = SilanSpaceId.make("space-a");
+  const spaceB = SilanSpaceId.make("space-b");
+  const parentId = SilanWorkObjectId.make("parent-note");
+  const childId = SilanWorkObjectId.make("child-note");
+  const commands: SilanMutateNotesInput[] = [];
+
+  const editor = new SilanNotesEditor({
+    list: async (_after, lifecycle = "active") => {
+      if (lifecycle !== "active") return { pages: [], nextCursor: null };
+      return {
+        pages: [
+          {
+            ...page(1, "Parent").page,
+            id: parentId,
+            spaceId: spaceA,
+            revision: revision(2),
+          },
+          {
+            ...page(1, "Child").page,
+            id: childId,
+            spaceId: spaceA,
+            revision: revision(3),
+            fields: { parent_id: parentId },
+          },
+        ],
+        nextCursor: null,
+      };
+    },
+    read: async (id) => ({
+      ...page(id === childId ? 3 : 2, id === childId ? "Child" : "Parent"),
+      page: {
+        ...page(id === childId ? 3 : 2, id === childId ? "Child" : "Parent").page,
+        id,
+        spaceId: spaceA,
+        ...(id === childId ? { fields: { parent_id: parentId } } : {}),
+      },
+    }),
+    mutate: async (command) => {
+      commands.push(command);
+      return {
+        receipt: {
+          commandId: command.commandId,
+          operation: "mutateNotes",
+          environmentId,
+          principalId: owner,
+          targetScope: ownerScope,
+          revision: revision(20 + commands.length),
+          committedAt: date,
+        },
+        changes: command.mutations.map((item) => ({
+          objectId: item.objectId,
+          revision: revision(("expectedRevision" in item ? item.expectedRevision : 0) + 1),
+          lifecycle: "active" as const,
+        })),
+        scopeContextEpoch: SilanScopeContextEpoch.make(1),
+      };
+    },
+  });
+
+  await editor.list(null, "active");
+  await editor.refresh(parentId);
+  await editor.refresh(childId);
+
+  // Creating a root note with pending space sends `spaceId` in `create`.
+  const created = newPageWrites(
+    editor.getState(),
+    { kind: "document", parentId: null, title: "Space B spec", block: false },
+    { id: "owner", name: "owner" },
+  );
+  const createdId = SilanWorkObjectId.make(created.id);
+  editor.commit(created.mutations);
+  editor.setPendingPageSpace(createdId, spaceB);
+  expect(editor.getSnapshot().pendingSpaces.get(createdId)).toBe(spaceB);
+  await editor.save();
+  expect(commands[0]?.mutations[0]).toMatchObject({
+    action: "create",
+    objectId: createdId,
+    spaceId: spaceB,
+    title: "Space B spec",
+  });
+  expect(editor.getSnapshot().summaries.get(createdId)?.spaceId).toBe(spaceB);
+
+  // Batch moving both parent and child sends one mutation for the parent and propagates space+revision locally to the child.
+  await editor.movePagesToSpace([parentId, childId], spaceB);
+  expect(commands[1]?.mutations).toEqual([
+    { action: "edit", objectId: parentId, expectedRevision: 2, spaceId: spaceB },
+  ]);
+  expect(editor.getSnapshot().summaries.get(parentId)?.spaceId).toBe(spaceB);
+  expect(editor.getSnapshot().summaries.get(childId)?.spaceId).toBe(spaceB);
+  expect(editor.getSnapshot().summaries.get(childId)?.revision).toBe(4);
+
+  // Moving only the subpage to Other (`null`) detaches `parent_id` using the propagated revision (4).
+  await editor.movePagesToSpace([childId], null);
+  expect(commands[2]?.mutations).toEqual([
+    {
+      action: "edit",
+      objectId: childId,
+      expectedRevision: 4,
+      spaceId: null,
+      fields: { parent_id: null },
+    },
+  ]);
+  expect(editor.getSnapshot().summaries.get(childId)?.spaceId).toBeNull();
+  expect(editor.getState().pages[childId]?.parent_id).toBeNull();
+
+  // Subsequent local edit on childId uses the clean revision 5 without conflict.
+  editor.commit(
+    pagePatchWrites(
+      editor.getState(),
+      childId,
+      { title: "Detached child" },
+      { id: "owner", name: "owner" },
+    ),
+  );
+  await editor.save();
+  expect(commands[3]?.mutations).toEqual([
+    { action: "edit", objectId: childId, expectedRevision: 5, title: "Detached child" },
+  ]);
 });
