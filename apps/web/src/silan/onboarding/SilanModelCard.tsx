@@ -372,10 +372,10 @@ export function SilanModelCard({
     <div
       data-silan-model-card={mode}
       className={cn(
-        "bg-(--silan-protagonist-bg) ring-1 ring-inset ring-(--silan-protagonist-border)",
+        "rounded-xl bg-(--silan-protagonist-bg) ring-1 ring-inset ring-(--silan-protagonist-border)",
         usesPicker
-          ? "flex flex-col gap-3 rounded-2xl px-4.5 py-4 2xl:gap-3.5 2xl:px-5 2xl:py-4.5"
-          : "rounded-xl px-4.5 pt-4 pb-4.5",
+          ? "flex flex-col gap-3 px-4.5 py-4 2xl:gap-3.5 2xl:px-5 2xl:py-4.5"
+          : "px-4.5 pt-4 pb-4.5",
         className,
       )}
     >
