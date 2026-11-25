@@ -116,6 +116,7 @@ export interface SilanState {
   readonly botSequence: number | undefined;
   readonly workSequence: number | undefined;
   readonly matterSequence: number | undefined;
+  readonly spaceSequence: number | undefined;
   readonly memorySequence: number | undefined;
   readonly understandingSequence: number | undefined;
   readonly conversations: ReadonlyArray<SilanConversation>;
@@ -129,6 +130,7 @@ export const emptySilanState: SilanState = {
   botSequence: undefined,
   workSequence: undefined,
   matterSequence: undefined,
+  spaceSequence: undefined,
   memorySequence: undefined,
   understandingSequence: undefined,
   conversations: [],
@@ -263,8 +265,11 @@ export function applySilanEvent(
   if (state.afterSequence !== undefined && event.sequence <= state.afterSequence) return state;
   // The server's bounded subscriber can drop events if the reader falls behind.
   const next = event.sequence === (state.afterSequence ?? -1) + 1 ? state : reset();
-  if (event.type === "notesChanged" || event.type === "spacesChanged") {
+  if (event.type === "notesChanged") {
     return { ...next, afterSequence: event.sequence };
+  }
+  if (event.type === "spacesChanged") {
+    return { ...next, afterSequence: event.sequence, spaceSequence: event.sequence };
   }
   if (event.type === "botsChanged" || event.type === "botActivityChanged") {
     return { ...next, afterSequence: event.sequence, botSequence: event.sequence };

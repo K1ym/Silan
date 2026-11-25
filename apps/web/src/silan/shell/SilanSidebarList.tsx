@@ -10,29 +10,45 @@ import {
   type SilanSidebarCategorySection,
   type SilanSidebarGroupRow,
   type SilanSidebarProjectChild,
-  type SilanSidebarProjectRow,
 } from "@t3tools/client-runtime/state/silan";
-import { CommandId, type ProjectId } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import type { SilanBotCategoryId, SilanBotId } from "@t3tools/contracts/silan/bots";
-import type { SilanRevision } from "@t3tools/contracts/silan/domain";
+import type { SilanConversationId, SilanRevision } from "@t3tools/contracts/silan/domain";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
+import * as Schema from "effect/Schema";
 import { useGT, useLocale } from "gt-react";
-import { ChevronRightIcon, EllipsisIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  EllipsisIcon,
+  MessageCircleIcon,
+  PlusIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react";
 import { useState, type ReactElement } from "react";
 
+import { SILAN_PINNED_TOPICS_STORAGE_KEY } from "../../components/silan/SilanRightPanel.logic";
 import { Button, InlineButton } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { useSidebar } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { cn, randomUUID } from "../../lib/utils";
+import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SilanCompanionAvatar, SilanGroupAvatar } from "../silanAvatars";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
+import { SilanCreateSpaceDialog, SilanSpaceSeal, useSilanSpacesState } from "../spaces";
+import {
+  partitionSilanSidebarSpacesAndTopics,
+  type SilanSidebarSpaceRow,
+} from "../spaces/silanSpaces.logic";
 import {
   navigateToSilanCompanion,
   parseActiveSilanCompanionRoute,
+  parseActiveSilanSpaceId,
 } from "./silanCompanionNavigation";
 import {
   focusSilanComposer,
@@ -43,6 +59,28 @@ import {
 import { recordSilanExpandToThread } from "./silanThreadReturn";
 
 const noPermissionAtom = Atom.make(false);
+const PinnedTopicIdsSchema = Schema.Array(Schema.String);
+const emptyConversationsStateAtom = Atom.make<{
+  readonly conversations: ReadonlyArray<
+    import("@t3tools/contracts/silan/domain").SilanConversation
+  >;
+}>({ conversations: [] });
+const emptyBusyConversationsSetAtom = Atom.make<ReadonlySet<SilanConversationId>>(
+  new Set<SilanConversationId>(),
+);
+
+const sidebarBusyConversationsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): ReadonlySet<SilanConversationId> => {
+    const conversations = get(silan.stateAtom(environmentId)).conversations;
+    const busy = new Set<SilanConversationId>();
+    for (const conversation of conversations) {
+      if (get(silan.runBusy(environmentId)(conversation.id))) {
+        busy.add(conversation.id);
+      }
+    }
+    return busy;
+  }),
+);
 
 const rowHoverRevealClass =
   "inline-flex opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100";
@@ -132,13 +170,17 @@ function formatBotSubtitle(
   }
 }
 
-function formatProjectHoverSummary(
-  row: SilanSidebarProjectRow,
+function formatSpaceHoverSummary(
+  row: SilanSidebarSpaceRow,
   isChinese: boolean,
   gt: ReturnType<typeof useGT>,
 ): string | null {
   const countStr = (n: number) => (isChinese ? formatSilanChineseCount(n) : String(n));
   const parts: string[] = [];
+
+  if (row.status === "paused") {
+    parts.push(gt("Paused", { $context: "silan space status" }));
+  }
 
   if (row.leadBot) {
     parts.push(
@@ -259,8 +301,38 @@ export function SilanSidebarList() {
   const mutateGroup = useAtomCommand(silan.mutateBotGroup, { reportFailure: false });
   const stopBot = useAtomCommand(silan.stopBot, { reportFailure: false });
 
-  const [expandedProjectIds, setExpandedProjectIds] = useState<ReadonlySet<ProjectId>>(
-    () => new Set<ProjectId>(),
+  const [expandedSpaceIds, setExpandedSpaceIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
+  const [createSpaceSeedConvId, setCreateSpaceSeedConvId] = useState<SilanConversationId | null>(
+    null,
+  );
+  const [otherTopicsCollapsed, setOtherTopicsCollapsed] = useState(false);
+  const [showAllOtherTopics, setShowAllOtherTopics] = useState(false);
+  const [pinnedTopicIds] = useLocalStorage(
+    SILAN_PINNED_TOPICS_STORAGE_KEY,
+    [],
+    PinnedTopicIdsSchema,
+  );
+
+  const {
+    spaces,
+    mountableProjects,
+    mountSharingMap,
+    createSpace,
+    assignConversationToSpace,
+    setSpaceStatus,
+    updateSpaceMeta,
+  } = useSilanSpacesState(environmentId);
+
+  const envReady = environmentId !== null && selection.status === "ready";
+  useEnvironmentQuery(envReady ? silan.listAtom(environmentId) : null);
+  const silanConvState = useAtomValue(
+    envReady ? silan.stateAtom(environmentId) : emptyConversationsStateAtom,
+  );
+  const busyConversationIds = useAtomValue(
+    envReady ? sidebarBusyConversationsAtom(environmentId) : emptyBusyConversationsSetAtom,
   );
   const [helpingOutCollapsed, setHelpingOutCollapsed] = useState(false);
   const [optimisticCollapsed, setOptimisticCollapsed] = useState<
@@ -306,6 +378,15 @@ export function SilanSidebarList() {
     delegatedUnderParentKeys,
   });
 
+  const { activeSpaces, settledSpaces, otherTopics } = partitionSilanSidebarSpacesAndTopics({
+    spaces,
+    conversations: silanConvState.conversations,
+    pinnedTopicIds,
+    busyConversationIds,
+    projectRows,
+    ...(botRoster ? { bots: botRoster.bots } : {}),
+  });
+
   const mergedCategories = botRoster?.categories.map((cat) =>
     optimisticCollapsed.has(cat.id) ? { ...cat, collapsed: optimisticCollapsed.get(cat.id)! } : cat,
   );
@@ -326,24 +407,32 @@ export function SilanSidebarList() {
   });
 
   const activeCompanion = parseActiveSilanCompanionRoute(pathname);
+  const activeSpaceId = parseActiveSilanSpaceId(pathname);
   const featuredNowBotId = resolveSilanNowFeaturedBotId(nowState);
 
-  const toggleProjectExpand = (projectId: ProjectId) => {
-    setExpandedProjectIds((prev) => {
+  const toggleSpaceExpand = (spaceId: string) => {
+    setExpandedSpaceIds((prev) => {
       const next = new Set(prev);
-      if (next.has(projectId)) next.delete(projectId);
-      else next.add(projectId);
+      if (next.has(spaceId)) next.delete(spaceId);
+      else next.add(spaceId);
       return next;
     });
   };
 
-  const openProjectsSettings = () => {
+  const goToSpace = (spaceId: string, dialog?: "mount" | "edit") => {
     rememberCurrentSelection();
     closeMobile();
-    void navigate({ to: "/settings/projects" });
+    void navigate({
+      to: "/spaces/$spaceId",
+      params: { spaceId },
+      search: {
+        ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
+        ...(dialog === undefined ? {} : { dialog }),
+      },
+    });
   };
 
-  const startProjectTopic = () => {
+  const startLooseTopic = () => {
     closeMobile();
     setSilanActivePanel(null);
     void navigate({
@@ -351,6 +440,23 @@ export function SilanSidebarList() {
       search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
     });
     focusSilanComposer();
+  };
+
+  const openTopicConversation = (conversationId: SilanConversationId) => {
+    closeMobile();
+    setSilanActivePanel(null);
+    rememberSilanRouteSelection({
+      explicitEnvironmentId,
+      resolvedEnvironmentId: environmentId,
+      conversationId,
+    });
+    void navigate({
+      to: "/silan",
+      search: {
+        ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
+        conversationId,
+      },
+    });
   };
 
   const handleChildJump = (child: SilanSidebarProjectChild) => {
@@ -878,8 +984,8 @@ export function SilanSidebarList() {
         data-selected={isSelected ? "" : undefined}
         data-now-linked={isNowLinked ? "" : undefined}
         className={cn(
-          "group/row relative flex items-center gap-1 rounded-lg px-3 hover:bg-silan-row",
-          twoLine ? "min-h-14" : "min-h-10",
+          "group/row relative flex items-center gap-1 rounded-lg px-2.5 hover:bg-silan-row",
+          twoLine ? "min-h-13.5" : "min-h-(--silan-row-h)",
         )}
       >
         {!twoLine && bot.summary ? (
@@ -1094,106 +1200,302 @@ export function SilanSidebarList() {
     </>
   );
 
-  const showProjectsEmptyHint = selection.status === "ready" && projectRows.length === 0;
+  const visibleSpaceRows = [...activeSpaces, ...settledSpaces];
+  const shownOtherTopics = showAllOtherTopics ? otherTopics : otherTopics.slice(0, 6);
   const hasHelpingOut = botSections.helpingOut !== null;
 
   return (
     <div data-silan-sidebar-list="" className={cn("flex flex-col", offline && "opacity-45")}>
-      {/* 1. Projects Section */}
-      {projectRows.length > 0 || showProjectsEmptyHint ? (
-        <section aria-label={gt("Projects")}>
-          <div className="flex items-center px-3 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
-            <span>{gt("Projects")}</span>
-            <span className="flex-1" />
-            <IconBtnTooltip label={gt("Add or manage projects")}>
-              <Button
-                size="icon-xs"
-                variant="ghost-muted"
-                aria-label={gt("Add or manage projects")}
-                onClick={openProjectsSettings}
-              >
-                <PlusIcon strokeWidth={1.5} />
-              </Button>
-            </IconBtnTooltip>
-          </div>
-          {projectRows.length === 0 ? (
-            <button
-              type="button"
-              onClick={openProjectsSettings}
-              className="flex min-h-9 w-full cursor-pointer items-center rounded-lg px-3 text-start text-xs text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            >
-              {gt("No folders added yet")}
-            </button>
-          ) : (
-            projectRows.map((project) => {
-              const expanded = expandedProjectIds.has(project.id);
-              const hoverSummary = formatProjectHoverSummary(project, isChinese, gt);
-              const youBadgeLabel = gt("You", {
-                $context: "silan project child user badge",
-              });
+      {/* 1. Spaces Section */}
+      <section aria-label={gt("Spaces")} data-silan-sidebar-spaces="">
+        <div className="flex items-center px-2 pt-1 pb-1.5 text-xs leading-4 text-muted-foreground">
+          <span>{gt("Spaces")}</span>
+          <span className="flex-1" />
+          <button
+            type="button"
+            onClick={() => {
+              setCreateSpaceSeedConvId(null);
+              setCreateSpaceOpen(true);
+            }}
+            className="inline-flex h-6 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-xs font-medium text-primary hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
+          >
+            <PlusIcon className="size-3.5" strokeWidth={1.6} />
+            <span>{gt("Open a space")}</span>
+          </button>
+        </div>
 
-              const projectPrimaryButton = (
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  onClick={() => toggleProjectExpand(project.id)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                >
-                  <ChevronRightIcon
-                    aria-hidden="true"
-                    strokeWidth={1.75}
-                    className={cn(
-                      "pointer-events-none absolute -start-0.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground opacity-0 transition-transform group-focus-within/proj:opacity-100 group-hover/proj:opacity-100",
-                      expanded && "rotate-90 opacity-100",
-                    )}
+        {visibleSpaceRows.length === 0 ? (
+          <div
+            data-silan-no-spaces=""
+            className="mx-2 my-1 flex flex-col items-start gap-2 rounded-xl border border-dashed border-border/75 px-3 py-3"
+          >
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {gt("No spaces yet. Gather ongoing topics, notes, and companions into one space.")}
+            </p>
+            <span className="text-xs">
+              <InlineButton
+                onClick={() => {
+                  setCreateSpaceSeedConvId(null);
+                  setCreateSpaceOpen(true);
+                }}
+              >
+                <PlusIcon className="size-3" />
+                <span>{gt("Open a space…")}</span>
+              </InlineButton>
+            </span>
+          </div>
+        ) : (
+          visibleSpaceRows.map((space) => {
+            const expanded = expandedSpaceIds.has(space.id);
+            const isSelected = activeSpaceId === space.id;
+            const hoverSummary = formatSpaceHoverSummary(space, isChinese, gt);
+            const youBadgeLabel = gt("You", {
+              $context: "silan project child user badge",
+            });
+
+            const spacePrimaryButton = (
+              <button
+                type="button"
+                aria-current={isSelected ? "page" : undefined}
+                onClick={() => goToSpace(space.id)}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              >
+                <span className="relative inline-block size-6 shrink-0">
+                  <SilanSpaceSeal
+                    space={space}
+                    state={space.ringState}
+                    size="md"
+                    dimmed={space.status === "completed" || space.status === "abandoned"}
                   />
-                  <span className="relative inline-block size-7 shrink-0">
+                  {space.leadBot ? (
                     <span
-                      aria-hidden="true"
-                      data-silan-project-tile={project.ringState}
-                      className="grid size-7 place-items-center rounded-lg text-xs leading-none font-medium text-muted-foreground select-none"
+                      data-silan-cutout=""
+                      className="absolute -end-1 -bottom-1 inline-flex rounded-full"
                     >
-                      {project.monogram}
-                    </span>
-                    {project.leadBot ? (
-                      <span
-                        data-silan-cutout=""
-                        className="absolute -end-1 -bottom-1 inline-flex rounded-full"
-                      >
-                        <SilanCompanionAvatar
-                          avatar={project.leadBot.avatar}
-                          diameterPx={16}
-                          state="idle"
-                        />
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-sm leading-5 text-foreground">
-                    {project.title}
-                  </span>
-                  {hoverSummary ? (
-                    <span className="hidden max-w-28 truncate text-xs text-muted-foreground group-hover/proj:inline">
-                      {hoverSummary}
+                      <SilanCompanionAvatar
+                        avatar={space.leadBot.avatar}
+                        diameterPx={14}
+                        state="idle"
+                      />
                     </span>
                   ) : null}
-                </button>
-              );
+                </span>
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate text-sm leading-5",
+                    isSelected ? "font-medium text-foreground" : "text-foreground",
+                    (space.status === "completed" || space.status === "abandoned") &&
+                      "text-muted-foreground",
+                  )}
+                >
+                  {space.title}
+                </span>
+                {hoverSummary ? (
+                  <span className="hidden max-w-28 truncate text-xs text-muted-foreground group-hover/proj:inline">
+                    {hoverSummary}
+                  </span>
+                ) : null}
+              </button>
+            );
 
-              return (
-                <div key={project.id} data-silan-project-item={project.id}>
+            return (
+              <div key={space.id} data-silan-space-item={space.id}>
+                <div
+                  data-silan-row=""
+                  data-selected={isSelected ? "" : undefined}
+                  className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 rounded-lg ps-1.5 pe-2.5 hover:bg-silan-row"
+                >
+                  {space.activeChildren.length > 0 ? (
+                    <button
+                      type="button"
+                      aria-label={gt("Toggle items in {space}", { space: space.title })}
+                      aria-expanded={expanded}
+                      onClick={() => toggleSpaceExpand(space.id)}
+                      className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
+                    >
+                      <ChevronRightIcon
+                        aria-hidden="true"
+                        strokeWidth={1.75}
+                        className={cn("size-3.5 transition-transform", expanded && "rotate-90")}
+                      />
+                    </button>
+                  ) : (
+                    <span aria-hidden="true" className="size-5 shrink-0" />
+                  )}
+
+                  {hoverSummary ? (
+                    <Tooltip>
+                      <TooltipTrigger render={spacePrimaryButton} />
+                      <TooltipPopup side="right">{hoverSummary}</TooltipPopup>
+                    </Tooltip>
+                  ) : (
+                    spacePrimaryButton
+                  )}
+
+                  <span className={projHoverRevealClass}>
+                    <Menu>
+                      <IconBtnTooltip label={gt("More actions")}>
+                        <MenuTrigger
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={gt("More actions for {name}", {
+                                name: space.title,
+                              })}
+                            />
+                          }
+                        >
+                          <EllipsisIcon strokeWidth={1.5} />
+                        </MenuTrigger>
+                      </IconBtnTooltip>
+                      <MenuPopup align="end">
+                        <MenuItem onClick={() => goToSpace(space.id)}>{gt("Open space")}</MenuItem>
+                        <MenuItem onClick={() => goToSpace(space.id, "mount")}>
+                          {gt("Manage mounts…")}
+                        </MenuItem>
+                        <MenuItem
+                          onClick={() => void updateSpaceMeta(space.id, { pinned: !space.pinned })}
+                        >
+                          {space.pinned ? gt("Unpin") : gt("Pin")}
+                        </MenuItem>
+                        <MenuSeparator />
+                        {space.status === "active" ? (
+                          <MenuItem onClick={() => void setSpaceStatus(space.id, "paused")}>
+                            {gt("Pause space")}
+                          </MenuItem>
+                        ) : (
+                          <MenuItem onClick={() => void setSpaceStatus(space.id, "active")}>
+                            {gt("Resume space")}
+                          </MenuItem>
+                        )}
+                      </MenuPopup>
+                    </Menu>
+                  </span>
+                </div>
+
+                {expanded && space.activeChildren.length > 0 ? (
+                  <div data-silan-space-children={space.id} className="flex flex-col pb-1">
+                    {space.activeChildren.map((child) => (
+                      <button
+                        key={child.key}
+                        type="button"
+                        onClick={() => handleChildJump(child)}
+                        className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-8 pe-3 text-start text-xs leading-4.5 text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      >
+                        {child.actor.kind === "you" ? (
+                          <span
+                            aria-hidden="true"
+                            data-silan-me-badge={child.ringState}
+                            className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
+                          >
+                            {youBadgeLabel}
+                          </span>
+                        ) : (
+                          <SilanCompanionAvatar
+                            avatar={child.actor.avatar}
+                            diameterPx={18}
+                            state={child.ringState}
+                          />
+                        )}
+                        <span className="min-w-0 flex-1 truncate">
+                          {child.title || gt("Untitled topic")}
+                        </span>
+                        {child.actor.kind === "you" || child.actor.kind === "work" ? (
+                          child.actor.runnerLabel ? (
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              {child.actor.runnerLabel}
+                            </span>
+                          ) : null
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </section>
+
+      {/* 2. Other Topics Section */}
+      <section aria-label={gt("Other topics")} data-silan-sidebar-other-topics="">
+        <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+          <button
+            type="button"
+            aria-expanded={!otherTopicsCollapsed}
+            onClick={() => setOtherTopicsCollapsed((prev) => !prev)}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded py-0.5 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            <span>{gt("Other topics")}</span>
+            {otherTopicsCollapsed && otherTopics.length > 0 ? (
+              <span className="tabular-nums text-muted-foreground">{otherTopics.length}</span>
+            ) : null}
+          </button>
+          <IconBtnTooltip label={gt("New topic")}>
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt("New topic")}
+              onClick={startLooseTopic}
+            >
+              <PlusIcon strokeWidth={1.5} />
+            </Button>
+          </IconBtnTooltip>
+        </div>
+
+        {!otherTopicsCollapsed ? (
+          otherTopics.length === 0 ? (
+            <button
+              type="button"
+              onClick={startLooseTopic}
+              className="flex min-h-8 w-full cursor-pointer items-center rounded-lg px-3 text-start text-xs text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              {gt("Casual chats stay here")}
+            </button>
+          ) : (
+            <div className="flex flex-col">
+              {shownOtherTopics.map((topic) => {
+                const isSelectedTopic = onSilanRoute && activeConversationId === topic.id;
+                return (
                   <div
+                    key={topic.id}
                     data-silan-row=""
-                    className="group/proj relative flex min-h-10 items-center gap-1 rounded-lg px-3 hover:bg-silan-row"
+                    data-silan-loose-topic={topic.id}
+                    data-selected={isSelectedTopic ? "" : undefined}
+                    className="group/row relative flex min-h-8.5 items-center gap-1 rounded-lg px-3 hover:bg-silan-row"
                   >
-                    {hoverSummary ? (
-                      <Tooltip>
-                        <TooltipTrigger render={projectPrimaryButton} />
-                        <TooltipPopup side="right">{hoverSummary}</TooltipPopup>
-                      </Tooltip>
-                    ) : (
-                      projectPrimaryButton
-                    )}
-                    <span className={projHoverRevealClass}>
+                    <button
+                      type="button"
+                      aria-current={isSelectedTopic ? "page" : undefined}
+                      onClick={() => openTopicConversation(topic.id)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    >
+                      {topic.busy ? (
+                        <span
+                          data-silan-spin-ring=""
+                          aria-hidden="true"
+                          className="size-3 shrink-0"
+                        />
+                      ) : (
+                        <MessageCircleIcon
+                          aria-hidden="true"
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      )}
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-xs leading-5",
+                          isSelectedTopic
+                            ? "font-medium text-foreground"
+                            : "text-muted-foreground group-hover/row:text-foreground",
+                        )}
+                      >
+                        {topic.title || gt("Untitled topic")}
+                      </span>
+                    </button>
+
+                    <span className={rowHoverRevealClass}>
                       <Menu>
                         <IconBtnTooltip label={gt("More actions")}>
                           <MenuTrigger
@@ -1202,7 +1504,7 @@ export function SilanSidebarList() {
                                 size="icon-xs"
                                 variant="ghost-muted"
                                 aria-label={gt("More actions for {name}", {
-                                  name: project.title,
+                                  name: topic.title || gt("Untitled topic"),
                                 })}
                               />
                             }
@@ -1211,75 +1513,72 @@ export function SilanSidebarList() {
                           </MenuTrigger>
                         </IconBtnTooltip>
                         <MenuPopup align="end">
-                          <MenuItem onClick={startProjectTopic}>{gt("New topic")}</MenuItem>
-                          <MenuItem onClick={openProjectsSettings}>
-                            {gt("All {count} items", { count: project.totalCount })}
-                          </MenuItem>
-                          <MenuSeparator />
-                          <MenuItem onClick={openProjectsSettings}>
-                            {gt("Project settings…")}
+                          {visibleSpaceRows.map((sp) => (
+                            <MenuItem
+                              key={sp.id}
+                              onClick={() => void assignConversationToSpace(topic.id, sp.id)}
+                            >
+                              {gt("Move to “{space}”", { space: sp.title })}
+                            </MenuItem>
+                          ))}
+                          {visibleSpaceRows.length > 0 ? <MenuSeparator /> : null}
+                          <MenuItem
+                            onClick={() => {
+                              setCreateSpaceSeedConvId(topic.id);
+                              setCreateSpaceOpen(true);
+                            }}
+                          >
+                            {gt("Open a space with this topic…")}
                           </MenuItem>
                         </MenuPopup>
                       </Menu>
                     </span>
                   </div>
-                  {expanded ? (
-                    <div data-silan-project-children={project.id} className="flex flex-col pb-1">
-                      {project.activeChildren.map((child) => (
-                        <button
-                          key={child.key}
-                          type="button"
-                          onClick={() => handleChildJump(child)}
-                          className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-7 pe-3 text-start text-xs leading-4.5 text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                        >
-                          {child.actor.kind === "you" ? (
-                            <span
-                              aria-hidden="true"
-                              data-silan-me-badge={child.ringState}
-                              className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
-                            >
-                              {youBadgeLabel}
-                            </span>
-                          ) : (
-                            <SilanCompanionAvatar
-                              avatar={child.actor.avatar}
-                              diameterPx={18}
-                              state={child.ringState}
-                            />
-                          )}
-                          <span className="min-w-0 flex-1 truncate">{child.title}</span>
-                          {child.actor.kind === "you" || child.actor.kind === "work" ? (
-                            child.actor.runnerLabel ? (
-                              <span className="shrink-0 text-xs text-muted-foreground">
-                                {child.actor.runnerLabel}
-                              </span>
-                            ) : null
-                          ) : null}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={openProjectsSettings}
-                        className="flex h-8 w-full cursor-pointer items-center rounded-lg ps-14 pe-3 text-start text-xs text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                      >
-                        {gt("All {count}", {
-                          count: project.totalCount,
-                          $context: "silan sidebar project all items link",
-                        })}
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })
-          )}
-        </section>
+                );
+              })}
+
+              {otherTopics.length > 6 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllOtherTopics((prev) => !prev)}
+                  className="flex h-7 w-full cursor-pointer items-center rounded-lg px-3 text-start text-xs text-muted-foreground hover:bg-silan-row hover:text-foreground"
+                >
+                  {showAllOtherTopics
+                    ? gt("Show fewer topics")
+                    : gt("Show all {count} topics", { count: otherTopics.length })}
+                </button>
+              ) : null}
+            </div>
+          )
+        ) : null}
+      </section>
+
+      {createSpaceOpen ? (
+        <SilanCreateSpaceDialog
+          open={createSpaceOpen}
+          onOpenChange={setCreateSpaceOpen}
+          mountableProjects={mountableProjects}
+          mountSharingMap={mountSharingMap}
+          onSubmit={async (values) => {
+            const createdId = await createSpace({
+              title: values.title,
+              goal: values.goal,
+              mountProjectIds: values.mountProjectIds,
+              ...(createSpaceSeedConvId ? { conversationIds: [createSpaceSeedConvId] } : {}),
+            });
+            setCreateSpaceOpen(false);
+            setCreateSpaceSeedConvId(null);
+            if (createdId) {
+              goToSpace(createdId);
+            }
+          }}
+        />
       ) : null}
 
-      {/* 2. Bots & Groups Sections */}
+      {/* 3. Bots & Groups Sections */}
       {!botSections.hasAnyRosterItems && !botRosterLoading ? (
         <section aria-label={gt("Bots")}>
-          <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-5 pt-5 pb-1 text-xs leading-4 text-muted-foreground">
+          <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
             <span>{gt("Bots")}</span>
             <span className="flex-1" />
             {renderBotActionsControl()}
@@ -1304,7 +1603,7 @@ export function SilanSidebarList() {
         <>
           {botSections.helpingOut ? (
             <section aria-label={gt("Helping out")}>
-              <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-5 pt-5 pb-1 text-xs leading-4 text-muted-foreground">
+              <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
                 <button
                   type="button"
                   aria-expanded={!botSections.helpingOut.collapsed}
@@ -1342,7 +1641,7 @@ export function SilanSidebarList() {
 
           {botSections.categories.length === 0 && !hasHelpingOut ? (
             <section aria-label={gt("Bots")}>
-              <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-5 pt-5 pb-1 text-xs leading-4 text-muted-foreground">
+              <div className="sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
                 <span>{gt("Bots")}</span>
                 <span className="flex-1" />
                 {renderBotActionsControl()}
@@ -1360,7 +1659,7 @@ export function SilanSidebarList() {
 
             return (
               <section key={section.id ?? "__uncategorized__"} aria-label={sectionTitle}>
-                <div className="group/cat sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-5 pt-5 pb-1 text-xs leading-4 text-muted-foreground">
+                <div className="group/cat sticky top-0 z-10 -mx-2 flex items-center bg-silan-mist px-4 pt-4 pb-1 text-xs leading-4 text-muted-foreground md:bg-(--silan-side-panel)">
                   {isRenaming ? (
                     <form
                       onSubmit={(event) => {

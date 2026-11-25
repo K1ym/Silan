@@ -501,6 +501,7 @@ export function AppSidebarLayout({
           // The rail holds the toggle, so collapsed headers need no room for a floating one.
           shell && "md:[--workspace-titlebar-content-left:var(--workspace-gutter-start)]!",
         )}
+        data-silan-nested-shell={shell && showSidebar ? "" : undefined}
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         storageKey="chat_thread_sidebar_open"
         style={sidebarProviderStyle}
@@ -528,8 +529,8 @@ export function AppSidebarLayout({
                 storageKey: widthStorageKey,
                 onResize: setSidebarWidth,
               }}
-              // The rail is w-15; the fixed sidebar starts past it.
-              className={shell ? "md:left-15" : undefined}
+              // The rail sits on the outer tray; the fixed sidebar starts right past its width.
+              className={shell ? "md:left-(--silan-rail-width)" : undefined}
               style={windowControlsInsetStyle}
             >
               {shell ? shell.sidebar : <ThreadSidebar routeReveal={sidebarRouteReveal} />}

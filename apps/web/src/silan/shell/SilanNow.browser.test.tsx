@@ -86,6 +86,8 @@ vi.mock(import("../../state/environments"), async (original) => {
 
 vi.mock(import("../../state/silan"), () => {
   const trueAtom = Atom.make(true);
+  const falseAtom = Atom.make(false);
+  const emptyStateAtom = Atom.make({ conversations: [] });
   const makeCmd = (label: string) => ({
     label,
     permissionAtom: () => trueAtom,
@@ -94,6 +96,8 @@ vi.mock(import("../../state/silan"), () => {
     silan: {
       mattersCapability: () => trueAtom,
       memoryCapability: () => trueAtom,
+      spacesCapability: () => falseAtom,
+      stateAtom: () => emptyStateAtom,
       approveWork: makeCmd("silan.approveWork"),
       revokeWork: makeCmd("silan.revokeWork"),
       acceptWork: makeCmd("silan.acceptWork"),
@@ -101,6 +105,12 @@ vi.mock(import("../../state/silan"), () => {
       startWork: makeCmd("silan.startWork"),
       decideBotRequest: makeCmd("silan.decideBotRequest"),
       mutateBot: makeCmd("silan.mutateBot"),
+      mutateSpace: makeCmd("silan.mutateSpace"),
+      mutateSpaceMount: makeCmd("silan.mutateSpaceMount"),
+      setConversationSpace: makeCmd("silan.setConversationSpace"),
+      notes: {
+        mutate: makeCmd("silan.notes.mutate"),
+      },
     } as never,
     silanDrafts: {} as never,
   };
@@ -121,6 +131,7 @@ vi.mock(import("./silanShellState"), () => {
     setSilanActivePanel: () => {},
     toggleSilanActivePanel: () => {},
     rememberSilanRouteSelection: () => {},
+    useSilanRememberedConversationId: () => undefined,
     dismissSilanNowDoneItem: (key: string) => {
       dismissedKeys.push(key);
     },
@@ -178,7 +189,7 @@ describe("SilanNow", () => {
     expect(idleSection.element().querySelector('[data-silan-now-card="paper"]')).not.toBeNull();
     expect(idleSection.element().querySelector('[data-silan-now-card="cobalt"]')).toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "Talk to her…" }));
+    await userEvent.click(screen.getByRole("button", { name: /Now · Autonomy: normal/ }));
     expect(focusComposerCount).toBe(1);
 
     const convId = SilanConversationId.make("conv-1");

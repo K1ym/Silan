@@ -5,6 +5,7 @@ import {
   SilanRunId,
   SilanPrincipalId,
   SilanRevision,
+  SilanSpaceId,
   SilanWorkObjectId,
   SilanScopeId,
   type SilanConversation,
@@ -1070,4 +1071,38 @@ it("tracks transient live reasoning and active tools without advancing afterSequ
     conversationId,
   );
   expect(stale).toBe(state);
+});
+
+it("tracks spacesChanged sequence without resetting conversations and forwards spaceId on create", () => {
+  const baseline = mergeSilanConversationPage(
+    applySilanEvent(emptySilanState, { ...snapshot, reset: true, sequence: 1 }),
+    { conversations: [conversation(1)], sequence: 1, nextCursor: null },
+    true,
+  );
+  const afterSpaces = applySilanEvent(baseline, {
+    type: "spacesChanged",
+    sequence: 2,
+    environmentId,
+    ownerScope,
+  });
+  expect(afterSpaces.afterSequence).toBe(2);
+  expect(afterSpaces.spaceSequence).toBe(2);
+  expect(afterSpaces.generation).toBe(baseline.generation);
+  expect(afterSpaces.conversations).toEqual(baseline.conversations);
+
+  const spaceId = SilanSpaceId.make("space-1");
+  const pending = makeSilanPendingMessage({
+    conversation: null,
+    text: "梳理第一版发布走查清单",
+    surface: "web",
+    commandId: "cmd-space-1",
+    spaceId,
+  });
+  expect(pending).toMatchObject({
+    _tag: "Create",
+    input: {
+      spaceId,
+      title: "梳理第一版发布走查清单",
+    },
+  });
 });

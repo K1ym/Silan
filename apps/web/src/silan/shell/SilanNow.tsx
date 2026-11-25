@@ -26,16 +26,24 @@ import { useEnvironments } from "../../state/environments";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SilanCompanionAvatar } from "../silanAvatars";
+import { useSilanSpacesState } from "../spaces/silanSpacesState";
 import {
   dismissSilanNowDoneItem,
   focusSilanComposer,
   rememberSilanRouteSelection,
   setSilanActivePanel,
+  useSilanRememberedConversationId,
   useSilanShellEnvironmentState,
 } from "./silanShellState";
 import { recordSilanExpandToThread } from "./silanThreadReturn";
 
 const noPermissionAtom = Atom.make(false);
+const emptyConvStateAtom = Atom.make<{
+  readonly conversations: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string | null;
+  }>;
+}>({ conversations: [] });
 
 type CornerFlowerKind = "idle" | "off" | "wait" | "work" | "err";
 
@@ -45,7 +53,7 @@ function NowCornerFlower({ kind }: { readonly kind: CornerFlowerKind }) {
       aria-hidden="true"
       data-silan-now-flower={kind}
       viewBox="-1.06 -1.06 1.06 1.06"
-      className="pointer-events-none absolute right-0 bottom-0 size-10 select-none"
+      className="pointer-events-none absolute right-0 bottom-0 select-none"
     >
       {kind === "wait" ? (
         <>
@@ -286,6 +294,17 @@ export function SilanNow({
   const { environments } = useEnvironments();
   const { onSilanRoute, explicitEnvironmentId, environmentId, activeConversationId, nowState } =
     useSilanShellEnvironmentState();
+  const { spaces } = useSilanSpacesState(environmentId);
+  const rememberedConvId = useSilanRememberedConversationId(environmentId ?? ("" as EnvironmentId));
+  const convState = useAtomValue(
+    environmentId === null ? emptyConvStateAtom : silan.stateAtom(environmentId),
+  );
+  const targetTopicId =
+    activeConversationId ?? (environmentId !== null ? rememberedConvId : undefined);
+  const rememberedTopicTitle = targetTopicId
+    ? (convState.conversations.find((c) => c.id === targetTopicId)?.title ?? null)
+    : null;
+  const activeSpaceCount = spaces.filter((s) => s.status === "active").length;
 
   const canApproveWork = useAtomValue(
     environmentId === null ? noPermissionAtom : silan.approveWork.permissionAtom(environmentId),
@@ -490,6 +509,37 @@ export function SilanNow({
   const lookLabel = gt("Look", { $context: "silan now jump action" });
 
   if (nowState.kind === "idle") {
+    if (!onSilanRoute) {
+      return (
+        <section
+          aria-label={gt("Now", { $context: "silan now region" })}
+          data-silan-now="idle"
+          className="relative isolate"
+        >
+          <div
+            data-silan-now-card="paper"
+            className="relative z-10 flex flex-col justify-center gap-1 overflow-hidden rounded-xl py-3 ps-3.5"
+          >
+            <div className="flex items-center gap-1.5 text-xs leading-4 text-muted-foreground">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+              <span>{gt("Now · Active topic", { $context: "silan now away eyebrow" })}</span>
+            </div>
+            {rememberedTopicTitle ? (
+              <div className="truncate text-sm leading-5 font-medium text-foreground">
+                {rememberedTopicTitle}
+              </div>
+            ) : null}
+            <div className="text-xs leading-4">
+              <InlineButton tone="default" onClick={handleIdleClick}>
+                {gt("Back to chat with her ↵", { $context: "silan now back to chat" })}
+              </InlineButton>
+            </div>
+            <NowCornerFlower kind="idle" />
+          </div>
+        </section>
+      );
+    }
+
     return (
       <section
         aria-label={gt("Now", { $context: "silan now region" })}
@@ -500,10 +550,21 @@ export function SilanNow({
           type="button"
           data-silan-now-card="paper"
           onClick={handleIdleClick}
-          className="relative z-10 flex min-h-12 w-full cursor-pointer items-center overflow-hidden rounded-xl py-2.5 ps-3 text-start text-sm text-muted-foreground outline-none hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="relative z-10 flex w-full cursor-pointer flex-col justify-center gap-1 overflow-hidden rounded-xl py-3 ps-3.5 text-start outline-none hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
-          <span className="min-w-0 flex-1 truncate">
-            {gt("Talk to her…", { $context: "silan now idle prompt" })}
+          <span className="flex items-center gap-1.5 text-xs leading-4 text-muted-foreground">
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+            <span>{gt("Now · Autonomy: normal", { $context: "silan now idle eyebrow" })}</span>
+          </span>
+          <span className="min-w-0 truncate text-sm leading-5 font-medium text-foreground">
+            {activeSpaceCount > 0
+              ? gt("Nothing urgent · {count} spaces active", {
+                  count: activeSpaceCount,
+                  $context: "silan now idle spaces headline",
+                })
+              : gt("Nothing urgent, call me anytime", {
+                  $context: "silan now idle empty headline",
+                })}
           </span>
           <NowCornerFlower kind="idle" />
         </button>

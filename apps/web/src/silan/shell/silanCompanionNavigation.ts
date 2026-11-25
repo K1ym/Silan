@@ -28,8 +28,16 @@ export function isSilanCompanionPath(pathname: string): boolean {
     pathname === "/bots" ||
     pathname.startsWith("/bots/") ||
     pathname === "/groups" ||
-    pathname.startsWith("/groups/")
+    pathname.startsWith("/groups/") ||
+    pathname === "/spaces" ||
+    pathname.startsWith("/spaces/")
   );
+}
+
+export function parseActiveSilanSpaceId(pathname: string): string | null {
+  if (!pathname.startsWith("/spaces/")) return null;
+  const segment = pathname.slice("/spaces/".length).split("/")[0];
+  return segment ? decodeURIComponent(segment) : null;
 }
 
 export function parseActiveSilanCompanionRoute(

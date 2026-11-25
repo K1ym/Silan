@@ -6,24 +6,28 @@ import {
   type SilanRunSummary,
 } from "@t3tools/contracts/silan/protocol";
 import { EnvironmentId } from "@t3tools/contracts";
-import { SilanConversationId } from "@t3tools/contracts/silan/domain";
+import { SilanConversationId, SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const environmentIdFromSearch = Schema.decodeUnknownOption(EnvironmentId);
 const conversationIdFromSearch = Schema.decodeUnknownOption(SilanConversationId);
+const spaceIdFromSearch = Schema.decodeUnknownOption(SilanSpaceId);
 
 export interface SilanSearch {
   readonly environmentId?: EnvironmentId;
   readonly conversationId?: SilanConversationId;
+  readonly spaceId?: SilanSpaceId;
 }
 
 export function validateSilanSearch(search: Record<string, unknown>): SilanSearch {
   const environmentId = Option.getOrUndefined(environmentIdFromSearch(search.environmentId));
   const conversationId = Option.getOrUndefined(conversationIdFromSearch(search.conversationId));
+  const spaceId = Option.getOrUndefined(spaceIdFromSearch(search.spaceId));
   return {
     ...(environmentId === undefined ? {} : { environmentId }),
     ...(conversationId === undefined ? {} : { conversationId }),
+    ...(spaceId === undefined ? {} : { spaceId }),
   };
 }
 

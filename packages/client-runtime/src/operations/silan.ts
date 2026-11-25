@@ -14,6 +14,7 @@ import {
   type SilanMemoryId,
   type SilanMessageId,
   type SilanRunId,
+  type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import {
@@ -127,6 +128,7 @@ export function makeSilanPendingMessage(input: {
   readonly surface: "web" | "desktop" | "mobile";
   readonly commandId: string;
   readonly timeZone?: string | null;
+  readonly spaceId?: SilanSpaceId | null | undefined;
   readonly runRequest?: SilanRunRequest;
   readonly noteReference?: SilanObjectRef;
 }): SilanPendingMessage | null {
@@ -154,6 +156,7 @@ export function makeSilanPendingMessage(input: {
         input: {
           commandId,
           conversationId: SilanConversationId.make(input.commandId),
+          ...(input.spaceId !== undefined ? { spaceId: input.spaceId } : {}),
           ...(title ? { title } : {}),
           initialMessage: message,
         },
@@ -316,6 +319,7 @@ export function createSilanOperations<R, E>(
   const mattersCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.silanMatters === true),
   );
+  const spacesCapability = mattersCapability;
   const memoryCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.silanMemory === true),
   );
@@ -511,6 +515,55 @@ export function createSilanOperations<R, E>(
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateMatter, input),
   });
 
+  const setConversationSpace = createEnvironmentRpcCommand(runtime, {
+    label: "silan-set-conversation-space",
+    tag: WS_METHODS.silanSetConversationSpace,
+    execute: (input, _registry, id) =>
+      requestSilan(id, WS_METHODS.silanSetConversationSpace, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        update(registry, target.environmentId, (state) =>
+          applySilanMutation(state, { conversation: result.conversation }),
+        );
+      }),
+  });
+
+  const refreshSpaceQueries = (
+    environmentId: EnvironmentId,
+    registry: AtomRegistry.AtomRegistry,
+    spaceId: SilanSpaceId,
+  ) => {
+    registry.refresh(spacesFamily(JSON.stringify([environmentId, null])));
+    registry.refresh(mountableProjectsFamily(JSON.stringify([environmentId, null])));
+    registry.refresh(spaceFamily(JSON.stringify([environmentId, spaceId])));
+  };
+
+  const mutateSpace = createEnvironmentRpcCommand(runtime, {
+    label: "silan-mutate-space",
+    tag: WS_METHODS.silanMutateSpace,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateSpace, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        if (result.boundConversation) {
+          const bound = result.boundConversation;
+          update(registry, target.environmentId, (state) =>
+            applySilanMutation(state, { conversation: bound }),
+          );
+        }
+        refreshSpaceQueries(target.environmentId, registry, result.space.id);
+      }),
+  });
+
+  const mutateSpaceMount = createEnvironmentRpcCommand(runtime, {
+    label: "silan-mutate-space-mount",
+    tag: WS_METHODS.silanMutateSpaceMount,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateSpaceMount, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        refreshSpaceQueries(target.environmentId, registry, result.spaceId);
+      }),
+  });
+
   const mutateMemory = createEnvironmentRpcCommand(runtime, {
     label: "silan-mutate-memory",
     tag: WS_METHODS.silanMutateMemory,
@@ -602,6 +655,7 @@ export function createSilanOperations<R, E>(
                   ? { includeWork: true, includeBots: true }
                   : {}),
                 ...(get.registry.get(mattersCapability(id)) ? { includeMatters: true } : {}),
+                ...(get.registry.get(spacesCapability(id)) ? { includeSpaces: true } : {}),
                 ...(get.registry.get(options.configAtom(id))?.silanNotes === true
                   ? { includeNotes: true }
                   : {}),
@@ -880,6 +934,45 @@ export function createSilanOperations<R, E>(
     });
   });
 
+  const spaceSequence = Atom.family((id: EnvironmentId) =>
+    Atom.map(stateAtom(id), (state) => state.spaceSequence),
+  );
+  const spacesFamily = Atom.family((key: string) => {
+    const [id, before] = JSON.parse(key) as [EnvironmentId, number | null];
+    return runtime.atom((get) => {
+      get(generationAtom(id));
+      get(spaceSequence(id));
+      if (!get(spacesCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runPanelQuery(get.registry, id, WS_METHODS.silanListSpaces, {
+        includeMounts: true,
+        ...(before === null ? {} : { before }),
+      });
+    });
+  });
+  const spaceFamily = Atom.family((key: string) => {
+    const [id, spaceId] = JSON.parse(key) as [EnvironmentId, SilanSpaceId];
+    return runtime.atom((get) => {
+      get(generationAtom(id));
+      get(spaceSequence(id));
+      if (!get(spacesCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runPanelQuery(get.registry, id, WS_METHODS.silanGetSpace, { spaceId });
+    });
+  });
+  const mountableProjectsFamily = Atom.family((key: string) => {
+    const [id, spaceId] = JSON.parse(key) as [EnvironmentId, SilanSpaceId | null];
+    return runtime.atom((get) => {
+      get(generationAtom(id));
+      get(spaceSequence(id));
+      if (!get(spacesCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
+      return runPanelQuery(
+        get.registry,
+        id,
+        WS_METHODS.silanListMountableProjects,
+        spaceId === null ? {} : { spaceId },
+      );
+    });
+  });
+
   const memorySequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.memorySequence),
   );
@@ -1019,6 +1112,16 @@ export function createSilanOperations<R, E>(
     mattersAtom: (id: EnvironmentId, before: number | null) =>
       mattersFamily(JSON.stringify([id, before])),
     mutateMatter,
+    spacesCapability,
+    spacesAtom: (id: EnvironmentId, before: number | null = null) =>
+      spacesFamily(JSON.stringify([id, before])),
+    spaceAtom: (id: EnvironmentId, spaceId: SilanSpaceId) =>
+      spaceFamily(JSON.stringify([id, spaceId])),
+    mountableProjectsAtom: (id: EnvironmentId, spaceId: SilanSpaceId | null = null) =>
+      mountableProjectsFamily(JSON.stringify([id, spaceId])),
+    setConversationSpace,
+    mutateSpace,
+    mutateSpaceMount,
     memoryCapability,
     memoryAtom: (id: EnvironmentId, before: number | null) =>
       memoryFamily(JSON.stringify([id, before])),

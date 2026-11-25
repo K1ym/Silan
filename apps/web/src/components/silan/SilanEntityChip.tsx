@@ -10,13 +10,13 @@ import { useGT } from "gt-react";
 import { ArrowUpRightIcon, BookOpenIcon, FileTextIcon, GlobeIcon } from "lucide-react";
 
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
-import { getSilanSpaceMonogram } from "../../silan/spaces/silanSpacesQuery";
+import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { InlineButton } from "../ui/button";
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../ui/preview-card";
 
 export type SilanCitationSpaceScope =
   | { readonly kind: "global" }
-  | { readonly kind: "space"; readonly title: string };
+  | { readonly kind: "space"; readonly spaceId?: string | undefined; readonly title: string };
 
 export type SilanCitationEntity =
   | {
@@ -178,12 +178,7 @@ export function SilanEntityChip({
           ) : entity.kind === "bot" ? (
             <SilanCompanionAvatar avatar={entity.avatar} state="idle" diameterPx={14} />
           ) : spaceScope?.kind === "space" ? (
-            <span
-              aria-hidden="true"
-              className="inline-grid size-4 shrink-0 place-items-center rounded-sm bg-background text-2xs font-medium text-foreground ring-1 ring-inset ring-border"
-            >
-              {getSilanSpaceMonogram(spaceScope.title)}
-            </span>
+            <SilanSpaceSeal space={{ id: spaceScope.spaceId, title: spaceScope.title }} size="xs" />
           ) : spaceScope?.kind === "global" ? (
             <GlobeIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
           ) : (

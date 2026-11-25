@@ -1,0 +1,342 @@
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import {
+  SilanConversationId,
+  SilanExperienceId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceMountId,
+  type SilanConversation,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanSpaceEntry, SilanSpaceMount } from "@t3tools/contracts/silan/spaces";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  applyProposalReceiptToPrefs,
+  buildSilanSpacesView,
+  computeMountSharingMap,
+  EMPTY_SILAN_SPACE_PREFS,
+  filterMountableProjects,
+  partitionSilanSidebarSpacesAndTopics,
+  resolveConversationSpaceProposal,
+  resolveSilanSpaceSealTone,
+  resolveSpaceDelegationMountState,
+  shortenSilanDisplayPath,
+  SILAN_SPACE_SEAL_TONES,
+  SILAN_SPACE_WORKFLOWS_ENABLED,
+  validateSpaceRouteSearch,
+} from "./silanSpaces.logic";
+import { getSilanSpaceMonogram } from "./silanSpacesQuery";
+
+const envId = EnvironmentId.make("env-space-test");
+const scopeId = SilanScopeId.make("scope-1");
+const principalId = SilanPrincipalId.make("owner-1");
+
+function makeConversation(
+  id: string,
+  title: string,
+  updatedAt: string,
+  spaceId: SilanSpaceId | null = null,
+): SilanConversation {
+  return {
+    id: SilanConversationId.make(id),
+    environmentId: envId,
+    ownerScope: scopeId,
+    createdByPrincipalId: principalId,
+    spaceId,
+    title,
+    messageCount: 3,
+    lastMessageAt: updatedAt,
+    createdAt: updatedAt,
+    updatedAt,
+    revision: SilanRevision.make(1),
+    lifecycle: "active",
+  };
+}
+
+function makeMount(
+  mountId: string,
+  spaceId: SilanSpaceId,
+  projectId: ProjectId,
+  repoTitle: string,
+  workspaceRoot: string,
+  sortOrder = 0,
+): SilanSpaceMount {
+  return {
+    id: SilanSpaceMountId.make(mountId),
+    environmentId: envId,
+    ownerScope: scopeId,
+    spaceId,
+    revision: SilanRevision.make(1),
+    kind: "project",
+    projectId,
+    label: null,
+    isDefault: sortOrder === 0,
+    sortOrder,
+    repoTitle,
+    workspaceRoot,
+    status: "ready",
+    missing: false,
+    createdAt: "2026-11-25T08:00:00.000Z",
+    updatedAt: "2026-11-25T08:00:00.000Z",
+  };
+}
+
+function makeSpaceEntry(
+  overrides: Partial<SilanSpaceEntry> & { readonly id: SilanSpaceId; readonly title: string },
+): SilanSpaceEntry {
+  return {
+    environmentId: envId,
+    ownerScope: scopeId,
+    authorPrincipalId: principalId,
+    revision: SilanRevision.make(1),
+    goal: "默认一句话目标",
+    progressSummary: "已完成核心链路验证",
+    blocker: null,
+    nextStep: "补齐走查截图",
+    origin: "userStated",
+    status: "active",
+    adopted: true,
+    originConversationId: null,
+    source: null,
+    createdAt: "2026-11-25T08:00:00.000Z",
+    updatedAt: "2026-11-25T08:00:00.000Z",
+    mounts: [],
+    ...overrides,
+  };
+}
+
+describe("silanSpaces.logic", () => {
+  it("hides workflows tab in Silan 1 route validation and partitions Slice A spaces vs loose topics", () => {
+    expect(SILAN_SPACE_WORKFLOWS_ENABLED).toBe(false);
+    expect(validateSpaceRouteSearch({ tab: "workflows", dialog: "mount" })).toEqual({
+      dialog: "mount",
+    });
+    expect(validateSpaceRouteSearch({ tab: "companions" })).toEqual({
+      tab: "companions",
+    });
+
+    const firmwareSpaceId = SilanSpaceId.make("space-firmware");
+    const convInSpace = makeConversation(
+      "conv-1",
+      "固件串口协议核对",
+      "2026-11-25T08:10:00.000Z",
+      firmwareSpaceId,
+    );
+    const looseConv = makeConversation(
+      "conv-2",
+      "周末咖啡豆推荐",
+      "2026-11-25T08:20:00.000Z",
+      null,
+    );
+
+    const spaces = buildSilanSpacesView({
+      entries: [
+        makeSpaceEntry({
+          id: firmwareSpaceId,
+          title: "桌面机械臂控制器",
+          goal: "打通串口闭环与限位保护",
+          mounts: [],
+        }),
+      ],
+      prefs: EMPTY_SILAN_SPACE_PREFS,
+    });
+
+    expect(spaces).toHaveLength(1);
+    expect(spaces[0]?.mountProjectIds).toEqual([]);
+    expect(resolveSpaceDelegationMountState(spaces[0]!.mountProjectIds)).toEqual({
+      kind: "unmounted",
+    });
+
+    const partitioned = partitionSilanSidebarSpacesAndTopics({
+      spaces,
+      conversations: [convInSpace, looseConv],
+      busyConversationIds: new Set([convInSpace.id]),
+    });
+
+    expect(partitioned.activeSpaces).toHaveLength(1);
+    expect(partitioned.activeSpaces[0]?.title).toBe("桌面机械臂控制器");
+    expect(partitioned.activeSpaces[0]?.topicCount).toBe(1);
+    expect(partitioned.activeSpaces[0]?.ringState).toBe("work");
+    expect(partitioned.otherTopics.map((t) => t.id)).toEqual([looseConv.id]);
+  });
+
+  it("computes many-to-many repository sharing across spaces and filters mountable repos", () => {
+    const sharedRepo = ProjectId.make("proj-shared-core");
+    const extraRepo = ProjectId.make("proj-docs");
+    const spaceAId = SilanSpaceId.make("space-a");
+    const spaceBId = SilanSpaceId.make("space-b");
+
+    const spaces = buildSilanSpacesView({
+      entries: [
+        makeSpaceEntry({
+          id: spaceAId,
+          title: "0119 迁移演练",
+          updatedAt: "2026-11-25T08:00:00.000Z",
+          mounts: [
+            makeMount("m-1", spaceAId, sharedRepo, "eremion", "/work/eremion", 0),
+            makeMount("m-2", spaceAId, extraRepo, "runbooks", "/work/runbooks", 1),
+          ],
+        }),
+        makeSpaceEntry({
+          id: spaceBId,
+          title: "计费对账巡检",
+          updatedAt: "2026-11-25T08:05:00.000Z",
+          mounts: [makeMount("m-3", spaceBId, sharedRepo, "eremion", "/work/eremion", 0)],
+        }),
+      ],
+      prefs: EMPTY_SILAN_SPACE_PREFS,
+    });
+
+    const sharing = computeMountSharingMap(spaces);
+    expect(sharing.get(sharedRepo)?.map((s) => s.spaceTitle)).toEqual([
+      "计费对账巡检",
+      "0119 迁移演练",
+    ]);
+    expect(resolveSpaceDelegationMountState([sharedRepo, extraRepo])).toEqual({
+      kind: "multiple",
+      projectIds: [sharedRepo, extraRepo],
+    });
+
+    const filtered = filterMountableProjects(
+      [
+        {
+          projectId: sharedRepo,
+          title: "eremion",
+          workspaceRoot: "/work/eremion",
+          mountedSpaceIds: [spaceAId, spaceBId],
+        },
+        {
+          projectId: extraRepo,
+          title: "runbooks",
+          workspaceRoot: "/work/runbooks",
+          mountedSpaceIds: [spaceAId],
+        },
+      ],
+      "runbook",
+    );
+    expect(filtered.map((p) => p.projectId)).toEqual([extraRepo]);
+  });
+
+  it("drives candidate SilanSpaceEntry proposal -> dismissed receipt -> undo -> accepted receipt without leaking unadopted spaces to sidebar", () => {
+    const convId = SilanConversationId.make("conv-propose");
+    const candidateSpaceId = SilanSpaceId.make("space-cand-1");
+    const candidateEntry = makeSpaceEntry({
+      id: candidateSpaceId,
+      title: "发布前走查与门禁",
+      goal: "把视觉走查、性能证明与回滚步骤收拢到一个空间持续跟进",
+      origin: "silanInferred",
+      status: "candidate",
+      adopted: false,
+      originConversationId: convId,
+      source: {
+        experienceId: SilanExperienceId.make("exp-1"),
+        experienceRevision: SilanRevision.make(1),
+      },
+    });
+
+    expect(
+      buildSilanSpacesView({ entries: [candidateEntry], prefs: EMPTY_SILAN_SPACE_PREFS }),
+    ).toEqual([]);
+
+    const initial = resolveConversationSpaceProposal({
+      conversationId: convId,
+      conversationSpaceId: null,
+      entries: [candidateEntry],
+      prefs: EMPTY_SILAN_SPACE_PREFS,
+    });
+    expect(initial?.state).toBe("pending");
+    expect(initial?.suggestedTitle).toBe("发布前走查与门禁");
+
+    const abandonedEntry: SilanSpaceEntry = {
+      ...candidateEntry,
+      status: "abandoned",
+      adopted: false,
+      revision: SilanRevision.make(2),
+    };
+    expect(
+      buildSilanSpacesView({ entries: [abandonedEntry], prefs: EMPTY_SILAN_SPACE_PREFS }),
+    ).toEqual([]);
+
+    const dismissedPrefs = applyProposalReceiptToPrefs(
+      EMPTY_SILAN_SPACE_PREFS,
+      initial!.proposalKey,
+      {
+        state: "dismissed",
+        spaceId: candidateSpaceId,
+        spaceTitle: candidateEntry.title,
+        suggestedGoal: candidateEntry.goal,
+        updatedAt: "2026-11-25T08:01:00.000Z",
+      },
+    );
+    expect(
+      resolveConversationSpaceProposal({
+        conversationId: convId,
+        conversationSpaceId: null,
+        entries: [abandonedEntry],
+        prefs: dismissedPrefs,
+      })?.state,
+    ).toBe("dismissed");
+
+    const undonePrefs = applyProposalReceiptToPrefs(dismissedPrefs, initial!.proposalKey, {
+      state: "undone",
+      spaceId: candidateSpaceId,
+      spaceTitle: candidateEntry.title,
+      suggestedGoal: candidateEntry.goal,
+      updatedAt: "2026-11-25T08:02:00.000Z",
+    });
+    expect(
+      resolveConversationSpaceProposal({
+        conversationId: convId,
+        conversationSpaceId: null,
+        entries: [abandonedEntry],
+        prefs: undonePrefs,
+      })?.state,
+    ).toBe("pending");
+
+    const confirmedEntry: SilanSpaceEntry = {
+      ...candidateEntry,
+      title: "发布门禁",
+      status: "active",
+      adopted: true,
+      revision: SilanRevision.make(3),
+    };
+    const acceptedPrefs = applyProposalReceiptToPrefs(undonePrefs, initial!.proposalKey, {
+      state: "accepted",
+      spaceId: candidateSpaceId,
+      spaceTitle: "发布门禁",
+      suggestedGoal: candidateEntry.goal,
+      updatedAt: "2026-11-25T08:03:00.000Z",
+    });
+    const resolvedAccepted = resolveConversationSpaceProposal({
+      conversationId: convId,
+      conversationSpaceId: candidateSpaceId,
+      entries: [confirmedEntry],
+      prefs: acceptedPrefs,
+    });
+    expect(resolvedAccepted?.state).toBe("accepted");
+    expect(resolvedAccepted?.acceptedSpaceId).toBe(candidateSpaceId);
+    expect(resolvedAccepted?.acceptedSpaceTitle).toBe("发布门禁");
+  });
+
+  it("extracts Chinese space seal glyphs, deterministic ring tones, and ~/… mount paths", () => {
+    expect(getSilanSpaceMonogram("Silan 1 公开发布")).toBe("公");
+    expect(getSilanSpaceMonogram("ESP32 桌面小墨水屏")).toBe("桌");
+    expect(getSilanSpaceMonogram("每日竞品与论文早报")).toBe("每");
+    expect(getSilanSpaceMonogram("竞品与论文研究")).toBe("竞");
+    expect(getSilanSpaceMonogram("Frontend Release")).toBe("F");
+
+    const toneA = resolveSilanSpaceSealTone("space-release-1");
+    expect(SILAN_SPACE_SEAL_TONES).toContain(toneA);
+    expect(resolveSilanSpaceSealTone("space-release-1")).toBe(toneA);
+
+    expect(shortenSilanDisplayPath("/home/ubuntu/notes/silan-docs")).toBe("~/notes/silan-docs");
+    expect(shortenSilanDisplayPath("/Users/alice/code/eremion")).toBe("~/code/eremion");
+    expect(
+      shortenSilanDisplayPath(
+        "/home/ubuntu/.t3/worktrees/eremion/frontend-space-motion-184223c467c0028f",
+      ),
+    ).toBe("~/…/frontend-space-motion-184223c467c0028f");
+  });
+});

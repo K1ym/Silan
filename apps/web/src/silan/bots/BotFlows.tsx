@@ -52,6 +52,7 @@ import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
+import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
   BUILTIN_BOT_AVATAR_PRESETS,
@@ -352,13 +353,7 @@ function BotProposalCard({
                 key={item.spaceId}
                 data-silan-bot-space-chip={item.access === "readOnly" ? "ro" : ""}
               >
-                <span
-                  aria-hidden="true"
-                  data-silan-project-tile=""
-                  className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                >
-                  {item.monogram}
-                </span>
+                <SilanSpaceSeal space={item} size="xs" />
                 <span>{item.title}</span>
                 <span data-role="">{formatBotRoleLabel(item.role, gt, item.isPureResearch)}</span>
               </span>
@@ -909,7 +904,6 @@ export function CreateBotDialog({
                       ? selectedSpace.mounts.length === 0
                       : false;
                     const spaceTitle = selectedSpace?.title ?? row.spaceId;
-                    const monogram = getSilanSpaceMonogram(spaceTitle);
 
                     return (
                       <div
@@ -919,13 +913,7 @@ export function CreateBotDialog({
                           rowIndex > 0 && "border-t border-border pt-2",
                         )}
                       >
-                        <span
-                          aria-hidden="true"
-                          data-silan-project-tile=""
-                          className="inline-grid size-5.5 shrink-0 place-items-center rounded-md text-2xs font-medium text-muted-foreground"
-                        >
-                          {monogram}
-                        </span>
+                        <SilanSpaceSeal space={{ id: row.spaceId, title: spaceTitle }} size="sm" />
 
                         <div className="min-w-36 flex-1">
                           <Select
@@ -958,13 +946,7 @@ export function CreateBotDialog({
                               {spaces.map((space) => (
                                 <SelectItem key={space.id} value={space.id}>
                                   <span className="inline-flex items-center gap-2">
-                                    <span
-                                      aria-hidden="true"
-                                      data-silan-project-tile=""
-                                      className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                                    >
-                                      {getSilanSpaceMonogram(space.title)}
-                                    </span>
+                                    <SilanSpaceSeal space={space} size="xs" />
                                     <span className="truncate">{space.title}</span>
                                     {space.mounts.length === 0 ? (
                                       <span className="text-2xs text-muted-foreground">

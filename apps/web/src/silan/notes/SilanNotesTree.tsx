@@ -19,6 +19,7 @@ import {
 } from "../../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
+import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import type {
   SilanNotesSection,
   SilanNotesSpaceDescriptor,
@@ -175,13 +176,14 @@ export function SilanNotesTree({
                   )}
                 </span>
                 {section.monogram ? (
-                  <span
-                    aria-hidden="true"
-                    data-silan-project-tile=""
-                    className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                  >
-                    {section.monogram}
-                  </span>
+                  <SilanSpaceSeal
+                    space={{
+                      id: section.spaceId,
+                      title: section.label,
+                      monogram: section.monogram,
+                    }}
+                    size="xs"
+                  />
                 ) : null}
                 <span className="truncate">{section.label}</span>
               </button>
@@ -452,13 +454,7 @@ export function SilanNotesTree({
                                               key={space.id}
                                               onClick={() => onMoveToSpace([row.id], space.id)}
                                             >
-                                              <span
-                                                aria-hidden="true"
-                                                data-silan-project-tile=""
-                                                className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                                              >
-                                                {space.monogram}
-                                              </span>
+                                              <SilanSpaceSeal space={space} size="xs" />
                                               <span className="truncate">{space.title}</span>
                                               {current ? (
                                                 <CheckIcon className="ms-auto size-3.5 text-primary" />

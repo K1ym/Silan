@@ -45,6 +45,7 @@ import { silan } from "../../state/silan";
 import { GlideMenu } from "../settings/GlideMenu";
 import { useSilanShellEnvironmentState } from "../shell/silanShellState";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
+import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { SilanNotesSpaceFilterBar } from "./SilanNotesSpaceFilterBar";
 import { SilanNotesTree, type SilanNotesDropIndicator } from "./SilanNotesTree";
@@ -667,13 +668,7 @@ export function SilanNotesSidebar() {
                       key={space.id}
                       onClick={() => handleCreateNote({ spaceId: space.id })}
                     >
-                      <span
-                        aria-hidden="true"
-                        data-silan-project-tile=""
-                        className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                      >
-                        {space.monogram}
-                      </span>
+                      <SilanSpaceSeal space={space} size="xs" />
                       <span className="truncate">{space.title}</span>
                     </MenuItem>
                   ))}
@@ -948,13 +943,7 @@ export function SilanNotesSidebar() {
                       key={space.id}
                       onClick={() => moveNotesToSpace(selectedIds, space.id)}
                     >
-                      <span
-                        aria-hidden="true"
-                        data-silan-project-tile=""
-                        className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                      >
-                        {space.monogram}
-                      </span>
+                      <SilanSpaceSeal space={space} size="xs" />
                       <span className="truncate">{space.title}</span>
                     </MenuItem>
                   ))}

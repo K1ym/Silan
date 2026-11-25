@@ -67,6 +67,7 @@ import {
   useSilanRememberedConversationId,
 } from "../../silan/shell/silanShellState";
 import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
+import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -719,13 +720,7 @@ function NoteDocumentWithCoEditing({
 
   const spaceChipBody = activeSpace ? (
     <>
-      <span
-        aria-hidden="true"
-        data-silan-project-tile=""
-        className="inline-grid size-3.5 shrink-0 place-items-center rounded-sm text-4xs font-medium text-foreground"
-      >
-        {activeSpace.monogram}
-      </span>
+      <SilanSpaceSeal space={activeSpace} size="2xs" />
       <span className="truncate">
         {gt("Space · {space}", {
           space: activeSpace.title,
@@ -776,13 +771,7 @@ function NoteDocumentWithCoEditing({
                     </MenuGroupLabel>
                     {spaces.map((space) => (
                       <MenuItem key={space.id} onClick={() => onMoveToSpace(space.id)}>
-                        <span
-                          aria-hidden="true"
-                          data-silan-project-tile=""
-                          className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                        >
-                          {space.monogram}
-                        </span>
+                        <SilanSpaceSeal space={space} size="xs" />
                         <span className="truncate">{space.title}</span>
                         {activeSpace?.id === space.id ? (
                           <CheckIcon className="ms-auto size-3.5 text-primary" />
@@ -955,13 +944,14 @@ function NotesMainTopBar({
                 className="inline-flex min-w-0 items-center gap-2"
               >
                 {segment.monogram ? (
-                  <span
-                    aria-hidden="true"
-                    data-silan-project-tile=""
-                    className="inline-grid size-5 shrink-0 place-items-center rounded-sm text-3xs font-medium text-foreground"
-                  >
-                    {segment.monogram}
-                  </span>
+                  <SilanSpaceSeal
+                    space={{
+                      id: crumbs.space?.id,
+                      title: segment.label,
+                      monogram: segment.monogram,
+                    }}
+                    size="sm"
+                  />
                 ) : null}
                 {segment.id ? (
                   <button
@@ -1047,13 +1037,7 @@ function NotesMainTopBar({
                   </MenuGroupLabel>
                   {spaces.map((space) => (
                     <MenuItem key={space.id} onClick={() => onMoveToSpace(space.id)}>
-                      <span
-                        aria-hidden="true"
-                        data-silan-project-tile=""
-                        className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                      >
-                        {space.monogram}
-                      </span>
+                      <SilanSpaceSeal space={space} size="xs" />
                       <span className="truncate">{space.title}</span>
                     </MenuItem>
                   ))}
@@ -1160,13 +1144,7 @@ function NotesMainTopBar({
                       </MenuGroupLabel>
                       {spaces.map((space) => (
                         <MenuItem key={space.id} onClick={() => onMoveToSpace(space.id)}>
-                          <span
-                            aria-hidden="true"
-                            data-silan-project-tile=""
-                            className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                          >
-                            {space.monogram}
-                          </span>
+                          <SilanSpaceSeal space={space} size="xs" />
                           <span className="truncate">{space.title}</span>
                           {activeSpace?.id === space.id ? (
                             <CheckIcon className="ms-auto size-3.5 text-primary" />

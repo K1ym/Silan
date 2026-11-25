@@ -46,7 +46,8 @@ import {
   silanEnvironmentSelectionAtom,
 } from "../shell/silanShellState";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
-import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
+import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
+import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
   filterSilanHerWorks,
   parseSilanHerSpaceFilter,
@@ -86,9 +87,11 @@ function SilanHerCornerFlower({ empty }: { readonly empty: boolean }) {
 }
 
 function ScopeBadge({
+  spaceId,
   spaceTitle,
   globalLabel,
 }: {
+  readonly spaceId?: string | null | undefined;
   readonly spaceTitle: string | null;
   readonly globalLabel: string;
 }) {
@@ -102,9 +105,7 @@ function ScopeBadge({
   }
   return (
     <span data-silan-her-scope-badge="">
-      <span data-silan-her-space-tile="" aria-hidden="true">
-        {getSilanSpaceMonogram(spaceTitle)}
-      </span>
+      <SilanSpaceSeal space={{ id: spaceId, title: spaceTitle }} size="xs" />
       <span className="max-w-36 truncate">{spaceTitle}</span>
     </span>
   );
@@ -815,9 +816,10 @@ function SilanHerConnectedView({
                             </>
                           ) : (
                             <>
-                              <span data-silan-her-space-tile="" aria-hidden="true">
-                                {getSilanSpaceMonogram(chip.title ?? "")}
-                              </span>
+                              <SilanSpaceSeal
+                                space={{ id: chip.id, title: chip.title ?? "" }}
+                                size="xs"
+                              />
                               <span className="max-w-44 truncate">{chip.title}</span>
                               <span className="opacity-75">{`· ${chip.count}`}</span>
                             </>
@@ -851,6 +853,7 @@ function SilanHerConnectedView({
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <ScopeBadge
+                                    spaceId={item.spaceId}
                                     spaceTitle={item.spaceTitle}
                                     globalLabel={globalLabel}
                                   />
@@ -933,6 +936,7 @@ function SilanHerConnectedView({
                                     <T>Revise entry</T>
                                   </span>
                                   <ScopeBadge
+                                    spaceId={item.spaceId}
                                     spaceTitle={item.spaceTitle}
                                     globalLabel={globalLabel}
                                   />
@@ -1005,6 +1009,7 @@ function SilanHerConnectedView({
                                 </div>
                                 <div className="ms-auto flex flex-wrap items-center gap-2.5 text-xs">
                                   <ScopeBadge
+                                    spaceId={item.spaceId}
                                     spaceTitle={item.spaceTitle}
                                     globalLabel={globalLabel}
                                   />
@@ -1060,6 +1065,7 @@ function SilanHerConnectedView({
                                   ) : null}
                                 </div>
                                 <ScopeBadge
+                                  spaceId={item.spaceId}
                                   spaceTitle={item.spaceTitle}
                                   globalLabel={globalLabel}
                                 />
@@ -1139,9 +1145,7 @@ function SilanHerConnectedView({
                                             key={space.id}
                                             onClick={() => void handleMoveSpace(item, space.id)}
                                           >
-                                            <span data-silan-her-space-tile="" aria-hidden="true">
-                                              {getSilanSpaceMonogram(space.title)}
-                                            </span>
+                                            <SilanSpaceSeal space={space} size="xs" />
                                             <span className="max-w-44 flex-1 truncate">
                                               {space.title}
                                             </span>
@@ -1476,7 +1480,11 @@ function SilanHerWorksSection({
           <div key={work.id} data-silan-her-row="" className="flex flex-col gap-1.75">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium text-foreground">{work.title}</span>
-              <ScopeBadge spaceTitle={spaceTitle} globalLabel={globalLabel} />
+              <ScopeBadge
+                spaceId={work.spaceId}
+                spaceTitle={spaceTitle}
+                globalLabel={globalLabel}
+              />
             </div>
             {detailText ? (
               <blockquote

@@ -5,6 +5,7 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
+import { extractSilanProjectMonogram } from "@t3tools/client-runtime/state/silan";
 import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
 import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import type { SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
@@ -96,12 +97,22 @@ const silanSpacesListQueryAtom = createEnvironmentQueryAtomFamily(connectionAtom
   }),
 });
 
+/**
+ * Extracts a single Space seal character from `title`:
+ * prefers the first Chinese (Han) character, falling back to an uppercase
+ * initial character only when `title` contains no Han characters.
+ */
 export function getSilanSpaceMonogram(title: string): string {
-  const trimmed = title.trim();
-  if (!trimmed) return "S";
-  const [first] = Array.from(trimmed);
-  if (!first) return "S";
-  return /^[a-z]$/u.test(first) ? first.toUpperCase() : first;
+  const cleaned = title
+    .trim()
+    .replace(/^[《「【(["']+|[》」】)\]"']+$/gu, "")
+    .trim();
+  if (!cleaned) return "空";
+  const hanMatch = /\p{Script=Han}/u.exec(cleaned);
+  if (hanMatch) {
+    return hanMatch[0];
+  }
+  return extractSilanProjectMonogram(cleaned);
 }
 
 export interface SilanSpacesView {

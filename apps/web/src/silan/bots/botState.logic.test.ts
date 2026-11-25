@@ -341,7 +341,7 @@ describe("botState.logic", () => {
     expect(joined).toHaveLength(2);
     expect(joined[0]).toMatchObject({
       spaceId: spaceResearchId,
-      monogram: "A",
+      monogram: "硬",
       isPureResearch: true,
       primaryMountTitle: null,
       role: "member",
@@ -349,7 +349,7 @@ describe("botState.logic", () => {
     });
     expect(joined[1]).toMatchObject({
       spaceId: spaceMountedId,
-      monogram: "S",
+      monogram: "公",
       isPureResearch: false,
       primaryMountTitle: "eremion",
       role: "reviewer",

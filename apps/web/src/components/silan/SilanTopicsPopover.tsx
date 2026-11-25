@@ -9,6 +9,8 @@ import { useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { SilanSpaceSeal } from "../../silan/spaces";
+import { useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { silan } from "../../state/silan";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
@@ -60,9 +62,9 @@ export function SilanTopicsPopover({
   readonly conversations: ReadonlyArray<SilanConversation>;
   readonly pinnedIds: ReadonlyArray<string>;
   readonly onTogglePin: (conversationId: SilanConversationId) => void;
-  readonly projectOverrides: ReadonlyMap<string, ProjectId | null>;
-  readonly inferredProjectTitle: string | null;
-  readonly projectsById: ReadonlyMap<ProjectId, string>;
+  readonly projectOverrides?: ReadonlyMap<string, ProjectId | null> | undefined;
+  readonly inferredProjectTitle?: string | null | undefined;
+  readonly projectsById?: ReadonlyMap<ProjectId, string> | undefined;
   readonly hasMore: boolean;
   readonly loading: boolean;
   readonly error: boolean;
@@ -75,6 +77,7 @@ export function SilanTopicsPopover({
   const state = useAtomValue(silan.stateAtom(environmentId));
   const environmentWorks = useAtomValue(silan.environmentWorksAtom(environmentId));
   const busyConversationIds = useAtomValue(busyConversationsAtomFamily(environmentId));
+  const { spacesById } = useSilanSpaces(environmentId);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const [query, setQuery] = useState("");
   const open = controlledOpen ?? uncontrolledOpen;
@@ -101,19 +104,22 @@ export function SilanTopicsPopover({
 
   const sources: SilanTopicListSource[] = conversations.map((conversation) => {
     const detail = state.details.get(conversation.id);
+    const spaceTitle = conversation.spaceId
+      ? (spacesById.get(conversation.spaceId)?.title ?? null)
+      : null;
     const scopeKey = `${environmentId}:${conversation.id}`;
-    const overrideProjectId = projectOverrides.get(scopeKey);
-    const projectTitle =
+    const overrideProjectId = projectOverrides?.get(scopeKey);
+    const fallbackTitle =
       overrideProjectId !== undefined
         ? overrideProjectId === null
           ? null
-          : (projectsById.get(overrideProjectId) ?? null)
+          : (projectsById?.get(overrideProjectId) ?? null)
         : conversation.id === activeConversationId
-          ? inferredProjectTitle
+          ? (inferredProjectTitle ?? null)
           : null;
     return {
       conversation,
-      projectTitle,
+      projectTitle: spaceTitle ?? fallbackTitle,
       messages: detail?.messages,
       works: worksByConversationId.get(conversation.id),
       runBusy: busyConversationIds.has(conversation.id),
@@ -350,7 +356,13 @@ function TopicRow({
           ) : null}
         </span>
         <span className="flex w-full min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
-          <span className="max-w-36 truncate">{entry.projectTitle ?? gt("No project")}</span>
+          {entry.conversation.spaceId && entry.projectTitle ? (
+            <SilanSpaceSeal
+              space={{ id: entry.conversation.spaceId, title: entry.projectTitle }}
+              size="xs"
+            />
+          ) : null}
+          <span className="max-w-36 truncate">{entry.projectTitle ?? gt("Other topics")}</span>
           <span aria-hidden="true">·</span>
           <span data-silan-mono="" className="shrink-0">
             {formatDayAwareTimestamp(entry.conversation.updatedAt, timestampFormat)}

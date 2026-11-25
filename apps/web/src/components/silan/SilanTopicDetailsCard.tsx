@@ -1,33 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SilanCompanionAvatarInput } from "@t3tools/client-runtime/state/silan";
-import {
-  CommandId,
-  type EnvironmentId,
-  type ProjectId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import type { SilanBotGroup, SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversationId,
   SilanConversationMessage,
   SilanMemory,
   SilanMessageId,
+  SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
   BookOpenIcon,
-  CheckIcon,
+  ChevronDownIcon,
   FileTextIcon,
-  FolderClosedIcon,
   GitBranchIcon,
   PencilIcon,
   PlusIcon,
@@ -37,7 +32,7 @@ import { useState, type MouseEvent, type RefObject } from "react";
 
 import { useDiffPanelStore } from "../../diffPanelStore";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { cn, randomUUID } from "../../lib/utils";
+import { randomUUID } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { CreateGroupDialog } from "../../silan/bots/SilanGroupPage";
 import {
@@ -49,7 +44,7 @@ import {
   setSilanActivePanel,
 } from "../../silan/shell/silanShellState";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
-import { useEnvironment } from "../../state/environments";
+import { SilanCreateSpaceDialog, SilanSpaceSeal, useSilanSpacesState } from "../../silan/spaces";
 import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { silan } from "../../state/silan";
@@ -122,9 +117,12 @@ export function SilanTopicDetailsCard({
   hostRef,
   anchor,
   handle,
+  forcePopover = false,
   environmentId,
   explicitEnvironmentId,
   conversationId,
+  conversationSpaceId,
+  conversationTitle,
   editable,
   messages,
   works,
@@ -134,9 +132,6 @@ export function SilanTopicDetailsCard({
   topicBots,
   allBots,
   activeGroup,
-  projects,
-  selectedProject,
-  onSelectProject,
   understandingSupported,
   onOpenNoteInPanel,
   onOpenWorkInPanel,
@@ -144,9 +139,12 @@ export function SilanTopicDetailsCard({
   readonly hostRef: ScopedThreadRef;
   readonly anchor: RefObject<Element | null>;
   readonly handle: ReturnType<typeof PopoverCreateHandle>;
+  readonly forcePopover?: boolean | undefined;
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId;
+  readonly conversationSpaceId: SilanSpaceId | null;
+  readonly conversationTitle?: string | null | undefined;
   readonly editable: boolean;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
   readonly works: ReadonlyArray<SilanWork>;
@@ -156,26 +154,17 @@ export function SilanTopicDetailsCard({
   readonly topicBots: ReadonlyArray<TopicBotSummary>;
   readonly allBots: ReadonlyArray<SilanBotRosterEntry>;
   readonly activeGroup: SilanBotGroup | null;
-  readonly projects: ReadonlyArray<{
-    readonly id: ProjectId;
-    readonly title: string;
-    readonly workspaceRoot: string;
-  }>;
-  readonly selectedProject: {
-    readonly id: ProjectId;
-    readonly title: string;
-    readonly workspaceRoot: string;
-  } | null;
-  readonly onSelectProject: (projectId: ProjectId | null) => void;
   readonly understandingSupported: boolean;
   readonly onOpenNoteInPanel: (pageId: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork) => void;
 }) {
   const gt = useGT();
-  const environment = useEnvironment(environmentId);
+  const navigate = useNavigate();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const availableEditors = serverConfig?.availableEditors ?? [];
+  const { spaces, mountableProjects, mountSharingMap, assignConversationToSpace, createSpace } =
+    useSilanSpacesState(environmentId);
 
   const [visibility, setVisibility] = useLocalStorage(
     SILAN_TOPIC_DETAILS_ITEMS_STORAGE_KEY,
@@ -184,15 +173,25 @@ export function SilanTopicDetailsCard({
   );
   const [contextMenuPoint, setContextMenuPoint] = useState<{ x: number; y: number } | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
 
-  // Workspace & Git status
+  const topicSpace = conversationSpaceId
+    ? (spaces.find((sp) => sp.id === conversationSpaceId) ?? null)
+    : null;
+  const candidateSpaces = spaces.filter(
+    (sp) =>
+      (sp.status === "active" || sp.status === "paused") && sp.id !== (conversationSpaceId ?? null),
+  );
+  const defaultMount = topicSpace?.mounts.find((m) => m.isDefault) ?? topicSpace?.mounts[0] ?? null;
+
+  // Git branch & worktree status from active delegated work or Space default mount
   const workWithThread = works.find((work) => work.delegation?.threadId !== undefined) ?? null;
   const gitThreadRef = workWithThread?.delegation?.threadId
     ? scopeThreadRef(environmentId, workWithThread.delegation.threadId)
     : null;
   const worktreeCwd =
     workWithThread?.resource.kind === "projectWorktree" ? workWithThread.resource.directory : null;
-  const gitCwd = worktreeCwd ?? selectedProject?.workspaceRoot ?? null;
+  const gitCwd = worktreeCwd ?? defaultMount?.workspaceRoot ?? null;
   const gitStatusQuery = useEnvironmentQuery(
     gitCwd !== null
       ? vcsEnvironment.status({
@@ -205,6 +204,9 @@ export function SilanTopicDetailsCard({
   const branchName =
     gitStatusQuery.data?.refName ??
     (workWithThread?.resource.kind === "projectWorktree" ? workWithThread.resource.branch : null);
+  const mountDisplayTitle = defaultMount
+    ? (defaultMount.label ?? defaultMount.repoTitle ?? null)
+    : null;
 
   // Understanding query & inline editor
   const understandingQuery = useEnvironmentQuery(
@@ -369,7 +371,7 @@ export function SilanTopicDetailsCard({
   };
 
   const itemLabels: Record<SilanTopicDetailsItem, string> = {
-    workspace: gt("Workspace & Git"),
+    workspace: gt("Space & Git"),
     understanding: gt("Her understanding"),
     memoriesAndNotes: gt("Memories & notes"),
     bots: gt("Bots in this topic"),
@@ -378,7 +380,7 @@ export function SilanTopicDetailsCard({
 
   const contentKey = [
     conversationId,
-    selectedProject?.id ?? "no-proj",
+    topicSpace?.id ?? "loose",
     branchName ?? "no-branch",
     editingUnderstanding ? "edit-u" : (primaryUnderstanding?.id ?? "no-u"),
     topicMemories.length,
@@ -388,8 +390,6 @@ export function SilanTopicDetailsCard({
     Object.values(visibility).map(Number).join(""),
   ].join(":");
 
-  const machineOnline = environment?.connection.phase === "connected";
-  const machineLabel = environment?.label ?? gt("This machine");
   const activeBotsForGroup = allBots.filter((bot) => bot.lifecycle === "active");
 
   return (
@@ -398,61 +398,161 @@ export function SilanTopicDetailsCard({
         threadRef={hostRef}
         anchor={anchor}
         handle={handle}
+        forcePopover={forcePopover}
         contentKey={contentKey}
         onContextMenu={handleCardContextMenu}
       >
         {() => (
           <div data-testid="silan-topic-details-card">
-            {/* ① Workspace & Git */}
+            {/* ① Space & Git (`ui-right-panel-nested`) */}
             {visibility.workspace ? (
               <ThreadDetailsSection
-                headingId="silan-topic-workspace-heading"
-                title={gt("Workspace")}
-                showHeading={false}
+                headingId="silan-topic-space-heading"
+                title={gt("Space")}
                 separated={false}
+                actions={
+                  topicSpace ? (
+                    editable ? (
+                      <button
+                        type="button"
+                        onClick={() => void assignConversationToSpace(conversationId, null)}
+                        className="cursor-pointer rounded-md px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-silan-row hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      >
+                        {gt("Remove from space")}
+                      </button>
+                    ) : null
+                  ) : (
+                    <span className="text-2xs text-muted-foreground">
+                      {gt("In “Other topics”")}
+                    </span>
+                  )
+                }
               >
                 <div className="flex flex-col gap-0.5">
-                  <div className="flex h-8 items-center justify-between gap-2 px-2.5 text-xs">
-                    <span className="inline-flex min-w-0 items-center gap-2 text-muted-foreground">
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          machineOnline ? "bg-silan-ok" : "bg-muted-foreground/50",
-                        )}
-                      />
-                      <span className="truncate">{machineLabel}</span>
-                    </span>
-                    <Menu>
-                      <MenuTrigger
-                        render={
+                  {topicSpace ? (
+                    <div className="flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1 text-xs hover:bg-silan-row">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          rememberSelection();
+                          void navigate({
+                            to: "/spaces/$spaceId",
+                            params: { spaceId: topicSpace.id },
+                            ...(explicitEnvironmentId
+                              ? { search: { environmentId: explicitEnvironmentId } }
+                              : {}),
+                          });
+                        }}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset rounded-md"
+                      >
+                        <SilanSpaceSeal space={topicSpace} size="sm" />
+                        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                          {topicSpace.title}
+                        </span>
+                      </button>
+                      {editable ? (
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <button
+                                type="button"
+                                className="inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-0.5 rounded-md bg-silan-mist px-2 text-2xs text-muted-foreground hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                              />
+                            }
+                          >
+                            <span>{gt("Switch space")}</span>
+                            <ChevronDownIcon aria-hidden="true" className="size-3" />
+                          </MenuTrigger>
+                          <MenuPopup align="end">
+                            {candidateSpaces.map((sp) => (
+                              <MenuItem
+                                key={sp.id}
+                                onClick={() =>
+                                  void assignConversationToSpace(conversationId, sp.id)
+                                }
+                              >
+                                <SilanSpaceSeal space={sp} size="xs" />
+                                <span className="truncate">{sp.title}</span>
+                              </MenuItem>
+                            ))}
+                            {candidateSpaces.length > 0 ? <MenuSeparator /> : null}
+                            <MenuItem onClick={() => setCreateSpaceOpen(true)}>
+                              <PlusIcon className="size-3.5 text-primary" />
+                              <span>{gt("Create a space…")}</span>
+                            </MenuItem>
+                          </MenuPopup>
+                        </Menu>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="flex min-h-8 items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-xs hover:bg-silan-row">
+                      <span className="min-w-0 truncate text-muted-foreground">
+                        {gt("Not in any space")}
+                      </span>
+                      {editable ? (
+                        candidateSpaces.length > 0 ? (
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  className="inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-0.5 rounded-md bg-silan-accent-surface px-2 text-2xs font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                                />
+                              }
+                            >
+                              <span>{gt("Move to space…")}</span>
+                            </MenuTrigger>
+                            <MenuPopup align="end">
+                              {candidateSpaces.map((sp) => (
+                                <MenuItem
+                                  key={sp.id}
+                                  onClick={() =>
+                                    void assignConversationToSpace(conversationId, sp.id)
+                                  }
+                                >
+                                  <SilanSpaceSeal space={sp} size="xs" />
+                                  <span className="truncate">{sp.title}</span>
+                                </MenuItem>
+                              ))}
+                              <MenuSeparator />
+                              <MenuItem onClick={() => setCreateSpaceOpen(true)}>
+                                <PlusIcon className="size-3.5 text-primary" />
+                                <span>{gt("Create a space…")}</span>
+                              </MenuItem>
+                            </MenuPopup>
+                          </Menu>
+                        ) : (
                           <button
                             type="button"
-                            className="inline-flex max-w-36 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-foreground hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
-                          />
-                        }
-                      >
-                        <FolderClosedIcon className="size-3 shrink-0 text-muted-foreground" />
-                        <span className="truncate">
-                          {selectedProject?.title ?? gt("No project")}
-                        </span>
-                      </MenuTrigger>
-                      <MenuPopup align="end">
-                        <MenuItem onClick={() => onSelectProject(null)}>
-                          <span className="flex-1">{gt("No bound project")}</span>
-                          {selectedProject === null ? <CheckIcon className="size-3.5" /> : null}
-                        </MenuItem>
-                        {projects.map((project) => (
-                          <MenuItem key={project.id} onClick={() => onSelectProject(project.id)}>
-                            <span className="truncate">{project.title}</span>
-                            {selectedProject?.id === project.id ? (
-                              <CheckIcon className="ms-auto size-3.5" />
-                            ) : null}
-                          </MenuItem>
-                        ))}
-                      </MenuPopup>
-                    </Menu>
-                  </div>
+                            onClick={() => setCreateSpaceOpen(true)}
+                            className="inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-0.5 rounded-md bg-silan-accent-surface px-2 text-2xs font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                          >
+                            <span>{gt("Move to space…")}</span>
+                          </button>
+                        )
+                      ) : null}
+                    </div>
+                  )}
+
+                  {mountDisplayTitle || branchName ? (
+                    <div className="flex min-h-7 items-center gap-2 px-2.5 text-xs text-muted-foreground">
+                      <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={<span data-silan-mono="" className="min-w-0 truncate" />}
+                        >
+                          {mountDisplayTitle && branchName
+                            ? `${mountDisplayTitle} · ${branchName}`
+                            : (branchName ?? mountDisplayTitle)}
+                        </TooltipTrigger>
+                        <TooltipPopup side="top">
+                          {mountDisplayTitle && branchName
+                            ? `${mountDisplayTitle} · ${branchName}`
+                            : (branchName ?? mountDisplayTitle)}
+                        </TooltipPopup>
+                      </Tooltip>
+                    </div>
+                  ) : null}
 
                   {gitCwd ? (
                     <OpenInPicker
@@ -463,23 +563,6 @@ export function SilanTopicDetailsCard({
                       enableShortcut={false}
                       displayMode="panel"
                     />
-                  ) : null}
-
-                  {branchName ? (
-                    <div className="flex h-8 items-center gap-2 px-2.5 text-xs text-foreground">
-                      <GitBranchIcon
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                      />
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={<span data-silan-mono="" className="min-w-0 truncate" />}
-                        >
-                          {branchName}
-                        </TooltipTrigger>
-                        <TooltipPopup side="top">{branchName}</TooltipPopup>
-                      </Tooltip>
-                    </div>
                   ) : null}
 
                   {gitCwd && isGitRepo ? (
@@ -663,7 +746,7 @@ export function SilanTopicDetailsCard({
                         <button
                           type="button"
                           onClick={() => onOpenNoteInPanel(note.id, noteTitle)}
-                          className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full bg-silan-mist px-2 py-0.5 text-2xs text-muted-foreground hover:text-foreground"
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full bg-silan-accent-surface px-2 py-0.5 text-2xs font-medium text-primary"
                         >
                           <span>{gt("Panel")}</span>
                           <ArrowUpRightIcon aria-hidden="true" className="size-2.5" />
@@ -799,6 +882,11 @@ export function SilanTopicDetailsCard({
                           </span>
                         </Link>
                       ) : null}
+                      {usageSummary.unpricedRunCount > 0 ? (
+                        <p className="px-2.5 pt-0.5 text-2xs text-muted-foreground">
+                          <T>Token counts shown where provider cost wasn’t reported.</T>
+                        </p>
+                      ) : null}
                     </div>
                   </ThreadDetailsSection>
                 ) : null}
@@ -808,7 +896,7 @@ export function SilanTopicDetailsCard({
         )}
       </ThreadDetailsCard>
 
-      {/* Right-click visibility customization menu */}
+      {/* Right-click section visibility menu */}
       <Menu
         open={contextMenuPoint !== null}
         onOpenChange={(open) => {
@@ -818,47 +906,67 @@ export function SilanTopicDetailsCard({
         <MenuPopup
           align="start"
           side="bottom"
-          sideOffset={4}
+          sideOffset={2}
           anchor={
-            contextMenuPoint
-              ? {
+            contextMenuPoint === null
+              ? undefined
+              : {
                   getBoundingClientRect: () =>
-                    DOMRect.fromRect({
-                      x: contextMenuPoint.x,
-                      y: contextMenuPoint.y,
-                      width: 0,
-                      height: 0,
-                    }),
+                    new DOMRect(contextMenuPoint.x, contextMenuPoint.y, 0, 0),
                 }
-              : undefined
           }
         >
           <MenuGroup>
-            <MenuGroupLabel>{gt("Visible sections")}</MenuGroupLabel>
-            <MenuSeparator />
-            {(Object.keys(itemLabels) as SilanTopicDetailsItem[]).map((item) => (
-              <MenuCheckboxItem
-                key={item}
-                checked={visibility[item]}
-                onCheckedChange={() =>
-                  setVisibility((prev) => toggleSilanTopicDetailsItem(prev, item))
-                }
-              >
-                {itemLabels[item]}
-              </MenuCheckboxItem>
-            ))}
+            <MenuGroupLabel>{gt("Show in This topic")}</MenuGroupLabel>
+            {(Object.keys(itemLabels) as SilanTopicDetailsItem[]).map((item) => {
+              const checked = visibility[item];
+              const isOnlyVisible =
+                checked && Object.values(visibility).filter(Boolean).length === 1;
+              return (
+                <MenuCheckboxItem
+                  key={item}
+                  checked={checked}
+                  closeOnClick={false}
+                  disabled={isOnlyVisible}
+                  onCheckedChange={() =>
+                    setVisibility((curr) => toggleSilanTopicDetailsItem(curr, item))
+                  }
+                >
+                  {itemLabels[item]}
+                </MenuCheckboxItem>
+              );
+            })}
           </MenuGroup>
         </MenuPopup>
       </Menu>
 
-      <CreateGroupDialog
-        open={createGroupOpen}
-        onOpenChange={setCreateGroupOpen}
-        environmentId={environmentId}
-        bots={activeBotsForGroup}
-        initialProjectId={selectedProject?.id ?? null}
-        {...(topicBots[0] ? { initialMemberBotId: topicBots[0].botId } : {})}
-      />
+      {createGroupOpen ? (
+        <CreateGroupDialog
+          open={createGroupOpen}
+          onOpenChange={setCreateGroupOpen}
+          environmentId={environmentId}
+          bots={activeBotsForGroup}
+          initialProjectId={defaultMount?.projectId ?? null}
+        />
+      ) : null}
+
+      {createSpaceOpen ? (
+        <SilanCreateSpaceDialog
+          open={createSpaceOpen}
+          onOpenChange={setCreateSpaceOpen}
+          initialTitle={conversationTitle ?? ""}
+          mountableProjects={mountableProjects}
+          mountSharingMap={mountSharingMap}
+          onSubmit={async (values) => {
+            await createSpace({
+              title: values.title,
+              goal: values.goal,
+              conversationIds: [conversationId],
+              mountProjectIds: values.mountProjectIds,
+            });
+          }}
+        />
+      ) : null}
     </>
   );
 }

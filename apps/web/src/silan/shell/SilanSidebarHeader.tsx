@@ -13,7 +13,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
 import { BookIcon, InboxIcon, SquarePenIcon } from "lucide-react";
-import { useState, type ReactElement } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 
 import { Button } from "../../components/ui/button";
 import { useSidebar } from "../../components/ui/sidebar";
@@ -102,7 +102,11 @@ function renderFlowerLayer(layer: SilanHeaderFlowerLayer, index: number) {
   return <path key={index} transform={transform} {...commonProps} />;
 }
 
-export function SilanSidebarHeader() {
+export function SilanSidebarHeader({
+  machineSlot,
+}: {
+  readonly machineSlot?: ReactNode;
+} = {}) {
   const gt = useGT();
   const locale = useLocale();
   const navigate = useNavigate();
@@ -346,7 +350,7 @@ export function SilanSidebarHeader() {
       data-silan-header=""
       data-selected={onSilanRoute ? "" : undefined}
       className={cn(
-        "relative shrink-0 overflow-hidden px-5 pt-4 pb-2",
+        "relative shrink-0 px-5.5 pt-(--silan-hdr-pt) pb-3.5",
         isElectron && "drag-region",
       )}
     >
@@ -358,7 +362,7 @@ export function SilanSidebarHeader() {
         role="img"
         aria-label={flowerStatusLabels[headerState.kind]}
         viewBox="-1 -1 2 2"
-        className="pointer-events-none absolute -top-17.5 -right-17.5 size-[150px] overflow-visible"
+        className="pointer-events-none absolute overflow-visible"
       >
         {headerState.flower.layers.map(renderFlowerLayer)}
       </svg>
@@ -370,7 +374,9 @@ export function SilanSidebarHeader() {
         >
           {"Silan"}
         </span>
-        {showEnvironmentSwitcher ? (
+        {machineSlot !== undefined ? (
+          machineSlot
+        ) : showEnvironmentSwitcher ? (
           <SilanMachineMenu
             environments={environments}
             environmentId={environmentId}

@@ -80,7 +80,8 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
-import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
+import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
+import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
   CreateBotDialog,
   KeepTemporaryBotDialog,
@@ -820,13 +821,7 @@ function BotSpacesAndPermissionsTab({
                     key={space.id}
                     onClick={() => void handleUpsertSpaceMembership(space.id, "member")}
                   >
-                    <span
-                      aria-hidden="true"
-                      data-silan-project-tile=""
-                      className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                    >
-                      {getSilanSpaceMonogram(space.title)}
-                    </span>
+                    <SilanSpaceSeal space={space} size="xs" />
                     <span className="truncate">{space.title}</span>
                     {space.mounts.length === 0 ? (
                       <span className="ms-auto text-2xs text-muted-foreground">
@@ -864,13 +859,7 @@ function BotSpacesAndPermissionsTab({
                   data-silan-bot-perm-card=""
                   data-testid={`bot-space-perm-card-${space.spaceId}`}
                 >
-                  <span
-                    aria-hidden="true"
-                    data-silan-project-tile=""
-                    className="inline-grid size-8 shrink-0 place-items-center rounded-lg text-xs font-medium text-foreground"
-                  >
-                    {space.monogram}
-                  </span>
+                  <SilanSpaceSeal space={space} size="card" />
 
                   <div className="min-w-48 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1788,13 +1777,7 @@ export function SilanBotPage({
                         onClick={() => setTab("access")}
                         className="cursor-pointer outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                       >
-                        <span
-                          aria-hidden="true"
-                          data-silan-project-tile=""
-                          className="inline-grid size-4.5 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                        >
-                          {space.monogram}
-                        </span>
+                        <SilanSpaceSeal space={space} size="xs" />
                         <span className="max-w-44 truncate">{space.title}</span>
                         <span data-role="">
                           {formatBotShortRoleBadge(space.role, space.access, gt)}
@@ -1829,13 +1812,7 @@ export function SilanBotPage({
                             key={space.id}
                             onClick={() => void handleQuickJoinSpace(space.id)}
                           >
-                            <span
-                              aria-hidden="true"
-                              data-silan-project-tile=""
-                              className="inline-grid size-4 shrink-0 place-items-center rounded-sm text-3xs font-medium text-muted-foreground"
-                            >
-                              {getSilanSpaceMonogram(space.title)}
-                            </span>
+                            <SilanSpaceSeal space={space} size="xs" />
                             <span className="truncate">{space.title}</span>
                             {space.mounts.length === 0 ? (
                               <span className="ms-auto text-2xs text-muted-foreground">

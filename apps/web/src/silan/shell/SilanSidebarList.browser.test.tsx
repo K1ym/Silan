@@ -12,8 +12,17 @@ import {
   SilanBotId,
   type SilanGetBotRosterResult,
 } from "@t3tools/contracts/silan/bots";
-import { SilanConversationId, SilanRevision, SilanScopeId } from "@t3tools/contracts/silan/domain";
-import { Atom } from "effect/reactivity";
+import {
+  SilanConversationId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceMountId,
+  type SilanConversation,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -36,6 +45,8 @@ const mockState = {
   offline: false,
   projects: [] as SilanSidebarProjectInput[],
   envThreads: [] as SilanSidebarThreadInput[],
+  conversations: [] as SilanConversation[],
+  spaceEntries: [] as SilanSpaceEntry[],
   botRoster: null as SilanGetBotRosterResult | null,
   botRosterLoading: false,
   waitingCount: 0,
@@ -53,6 +64,7 @@ const mockState = {
 
 function setup(overrides: Partial<typeof mockState> = {}) {
   commandCalls.length = 0;
+  window.localStorage.clear();
   Object.assign(mockState, {
     environmentId: ENV_ID,
     explicitEnvironmentId: undefined,
@@ -63,6 +75,8 @@ function setup(overrides: Partial<typeof mockState> = {}) {
     offline: false,
     projects: [],
     envThreads: [],
+    conversations: [],
+    spaceEntries: [],
     botRoster: {
       bots: [],
       categories: [],
@@ -105,6 +119,8 @@ vi.mock(import("../../state/environments"), async (original) => {
 
 vi.mock(import("../../state/silan"), () => {
   const trueAtom = Atom.make(true);
+  const falseAtom = Atom.make(false);
+  const okListAtom = Atom.make(AsyncResult.success({ entries: [], nextCursor: null }));
   const makeCmd = (label: string) => ({
     label,
     permissionAtom: () => trueAtom,
@@ -112,7 +128,27 @@ vi.mock(import("../../state/silan"), () => {
   return {
     silan: {
       mattersCapability: () => trueAtom,
+      spacesCapability: () => trueAtom,
       memoryCapability: () => trueAtom,
+      stateAtom: () =>
+        Atom.make({
+          conversations: mockState.conversations,
+          details: new Map(),
+          generation: 0,
+        }),
+      listAtom: () => okListAtom,
+      mattersAtom: () => okListAtom,
+      spacesAtom: () =>
+        Atom.make(AsyncResult.success({ entries: mockState.spaceEntries, nextCursor: null })),
+      mountableProjectsAtom: () => Atom.make(AsyncResult.success({ projects: [] })),
+      runBusy: () => () => falseAtom,
+      mutateMatter: makeCmd("silan.mutateMatter"),
+      mutateSpace: makeCmd("silan.mutateSpace"),
+      mutateSpaceMount: makeCmd("silan.mutateSpaceMount"),
+      setConversationSpace: makeCmd("silan.setConversationSpace"),
+      notes: {
+        mutate: makeCmd("silan.notes.mutate"),
+      },
       approveWork: makeCmd("silan.approveWork"),
       revokeWork: makeCmd("silan.revokeWork"),
       acceptWork: makeCmd("silan.acceptWork"),
@@ -144,6 +180,7 @@ vi.mock(import("./silanShellState"), () => {
     setSilanActivePanel: () => {},
     toggleSilanActivePanel: () => {},
     rememberSilanRouteSelection: () => {},
+    useSilanRememberedConversationId: () => undefined,
     dismissSilanNowDoneItem: () => {},
     focusSilanComposer: () => {},
     useSilanShellEnvironmentState: () => ({
@@ -178,6 +215,9 @@ vi.mock(import("./silanShellState"), () => {
   };
 });
 
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { silanSpacePrefsAtom } from "../spaces/silanSpacesState";
+import { EMPTY_SILAN_SPACE_PREFS } from "../spaces/silanSpaces.logic";
 import { silanAppShell } from "./SilanShell";
 import { SilanSidebarList } from "./SilanSidebarList";
 
@@ -204,11 +244,14 @@ describe("SilanSidebarList", () => {
     expect(screen.router?.state.location.search).toEqual({ flow: "draft" });
   });
 
-  it("expands a project row to show active tasks and jumps to the T3 thread on click", async () => {
+  it("expands a space row to show active tasks, routes to /spaces/$spaceId, and lists loose Other topics", async () => {
+    const projId = ProjectId.make("proj-eremion");
+    const looseConvId = SilanConversationId.make("conv-loose");
+    const spaceId = SilanSpaceId.make("space-eremion");
     setup({
       projects: [
         {
-          id: ProjectId.make("proj-eremion"),
+          id: projId,
           environmentId: ENV_ID,
           title: "eremion",
           workspaceRoot: "/workspace/eremion",
@@ -216,11 +259,68 @@ describe("SilanSidebarList", () => {
           updatedAt: "2026-11-20T00:00:00.000Z",
         },
       ],
+      spaceEntries: [
+        {
+          id: spaceId,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          authorPrincipalId: SilanPrincipalId.make("owner-1"),
+          revision: REV_1,
+          title: "Eremion release",
+          goal: "Ship paste handler fix",
+          progressSummary: "Ship paste handler fix",
+          blocker: null,
+          nextStep: null,
+          origin: "userStated",
+          status: "active",
+          adopted: true,
+          originConversationId: null,
+          source: null,
+          createdAt: "2026-11-24T13:00:00.000Z",
+          updatedAt: "2026-11-24T15:00:00.000Z",
+          mounts: [
+            {
+              id: SilanSpaceMountId.make("mount-eremion"),
+              environmentId: ENV_ID,
+              ownerScope: SCOPE_ID,
+              spaceId,
+              revision: REV_1,
+              kind: "project",
+              projectId: projId,
+              label: null,
+              isDefault: true,
+              sortOrder: 0,
+              repoTitle: "eremion",
+              workspaceRoot: "/workspace/eremion",
+              status: "ready",
+              missing: false,
+              createdAt: "2026-11-24T13:00:00.000Z",
+              updatedAt: "2026-11-24T13:00:00.000Z",
+            },
+          ],
+        },
+      ],
+      conversations: [
+        {
+          id: looseConvId,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          createdByPrincipalId: SilanPrincipalId.make("owner-1"),
+          spaceId: null,
+          title: "Weekend roast notes",
+          messageCount: 2,
+          lastMessageAt: "2026-11-24T14:00:00.000Z",
+          createdAt: "2026-11-24T14:00:00.000Z",
+          updatedAt: "2026-11-24T14:00:00.000Z",
+          revision: REV_1,
+          lifecycle: "active",
+        },
+      ],
       envThreads: [
         {
           id: ThreadId.make("thread-paste"),
           environmentId: ENV_ID,
-          projectId: ProjectId.make("proj-eremion"),
+          projectId: projId,
           title: "Fix paste handler",
           providerInstanceId: ProviderInstanceId.make("codex"),
           deletedAt: null,
@@ -252,6 +352,7 @@ describe("SilanSidebarList", () => {
         },
       ],
     });
+    appAtomRegistry.set(silanSpacePrefsAtom(ENV_ID), EMPTY_SILAN_SPACE_PREFS);
 
     await using screen = await render(
       <SidebarProvider defaultOpen>
@@ -260,17 +361,23 @@ describe("SilanSidebarList", () => {
       { router: "/silan" },
     );
 
-    const projectBtn = screen.getByRole("button", { name: /^eremion/ });
-    expect(projectBtn.element().getAttribute("aria-expanded")).toBe("false");
+    const looseTopicBtn = screen.getByRole("button", { name: "Weekend roast notes" });
+    await expect.element(looseTopicBtn).toBeVisible();
 
-    await userEvent.click(projectBtn);
-    expect(projectBtn.element().getAttribute("aria-expanded")).toBe("true");
+    const expandBtn = screen.getByRole("button", { name: "Toggle items in Eremion release" });
+    expect(expandBtn.element().getAttribute("aria-expanded")).toBe("false");
+
+    await userEvent.click(expandBtn);
+    expect(expandBtn.element().getAttribute("aria-expanded")).toBe("true");
 
     const childBtn = screen.getByRole("button", { name: /Fix paste handler/ });
     await expect.element(childBtn).toBeVisible();
 
     await userEvent.click(childBtn);
     expect(screen.router?.state.location.pathname).toBe("/env-local/thread-paste");
+
+    await userEvent.click(screen.getByRole("button", { name: /^Eremion release/ }));
+    expect(screen.router?.state.location.pathname).toBe(`/spaces/${spaceId}`);
   });
 
   it("navigates to Bot and Group pages, toggles category collapse, and shows busy Bots in the collapsed rail", async () => {

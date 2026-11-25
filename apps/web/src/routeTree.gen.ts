@@ -28,6 +28,7 @@ import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
 import { Route as ChatHerRouteImport } from './routes/_chat.her'
 import { Route as ChatBotsIndexRouteImport } from './routes/_chat.bots.index'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
+import { Route as ChatSpacesSpaceIdRouteImport } from './routes/_chat.spaces.$spaceId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
 import { Route as ChatSettingsUsageRouteImport } from './routes/_chat.settings.usage'
@@ -159,6 +160,11 @@ const ThreadsEnvironmentIdThreadIdRoute =
     path: '/threads/$environmentId/$threadId',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ChatSpacesSpaceIdRoute = ChatSpacesSpaceIdRouteImport.update({
+  id: '/spaces/$spaceId',
+  path: '/spaces/$spaceId',
+  getParentRoute: () => ChatRoute,
+} as any)
 const ChatSettingsWorktreesRoute = ChatSettingsWorktreesRouteImport.update({
   id: '/worktrees',
   path: '/worktrees',
@@ -392,6 +398,7 @@ export interface FileRoutesByFullPath {
   '/settings/usage': typeof ChatSettingsUsageRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
+  '/spaces/$spaceId': typeof ChatSpacesSpaceIdRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/bots/': typeof ChatBotsIndexRoute
 }
@@ -447,6 +454,7 @@ export interface FileRoutesByTo {
   '/settings/usage': typeof ChatSettingsUsageRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
+  '/spaces/$spaceId': typeof ChatSpacesSpaceIdRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/bots': typeof ChatBotsIndexRoute
 }
@@ -504,6 +512,7 @@ export interface FileRoutesById {
   '/_chat/settings/usage': typeof ChatSettingsUsageRoute
   '/_chat/settings/voice': typeof ChatSettingsVoiceRoute
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
+  '/_chat/spaces/$spaceId': typeof ChatSpacesSpaceIdRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/_chat/bots/': typeof ChatBotsIndexRoute
 }
@@ -561,6 +570,7 @@ export interface FileRouteTypes {
     | '/settings/usage'
     | '/settings/voice'
     | '/settings/worktrees'
+    | '/spaces/$spaceId'
     | '/threads/$environmentId/$threadId'
     | '/bots/'
   fileRoutesByTo: FileRoutesByTo
@@ -616,6 +626,7 @@ export interface FileRouteTypes {
     | '/settings/usage'
     | '/settings/voice'
     | '/settings/worktrees'
+    | '/spaces/$spaceId'
     | '/threads/$environmentId/$threadId'
     | '/bots'
   id:
@@ -672,6 +683,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/usage'
     | '/_chat/settings/voice'
     | '/_chat/settings/worktrees'
+    | '/_chat/spaces/$spaceId'
     | '/threads/$environmentId/$threadId'
     | '/_chat/bots/'
   fileRoutesById: FileRoutesById
@@ -822,6 +834,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/threads/$environmentId/$threadId'
       preLoaderRoute: typeof ThreadsEnvironmentIdThreadIdRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_chat/spaces/$spaceId': {
+      id: '/_chat/spaces/$spaceId'
+      path: '/spaces/$spaceId'
+      fullPath: '/spaces/$spaceId'
+      preLoaderRoute: typeof ChatSpacesSpaceIdRouteImport
+      parentRoute: typeof ChatRoute
     }
     '/_chat/settings/worktrees': {
       id: '/_chat/settings/worktrees'
@@ -1157,6 +1176,7 @@ interface ChatRouteChildren {
   ChatBotsBotIdRoute: typeof ChatBotsBotIdRoute
   ChatDraftDraftIdRoute: typeof ChatDraftDraftIdRoute
   ChatGroupsGroupIdRoute: typeof ChatGroupsGroupIdRoute
+  ChatSpacesSpaceIdRoute: typeof ChatSpacesSpaceIdRoute
   ChatBotsIndexRoute: typeof ChatBotsIndexRoute
 }
 
@@ -1174,6 +1194,7 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatBotsBotIdRoute: ChatBotsBotIdRoute,
   ChatDraftDraftIdRoute: ChatDraftDraftIdRoute,
   ChatGroupsGroupIdRoute: ChatGroupsGroupIdRoute,
+  ChatSpacesSpaceIdRoute: ChatSpacesSpaceIdRoute,
   ChatBotsIndexRoute: ChatBotsIndexRoute,
 }
 
