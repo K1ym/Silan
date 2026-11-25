@@ -5,7 +5,7 @@ import type {
   SilanBotProjectRole,
   SilanBotTenancy,
 } from "@t3tools/contracts/silan/bots";
-import type { SilanPinnedNoteReference } from "@t3tools/contracts/silan/domain";
+import type { SilanBotDecisionId, SilanPinnedNoteReference } from "@t3tools/contracts/silan/domain";
 import type {
   SilanConversation,
   SilanMatter,
@@ -14,6 +14,7 @@ import type {
 } from "@t3tools/contracts/silan/domain";
 import { SilanMessageId } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkingDefault } from "@t3tools/contracts/silan/domain";
+import type { SilanWorkId } from "@t3tools/contracts/silan/work";
 import type {
   SilanModelMessage,
   SilanModelToolDefinition,
@@ -138,9 +139,99 @@ export type AvailableBotContext = {
   }>;
 };
 
+export type SilanNowSurfaceAttentionItem =
+  | {
+      readonly kind: "botProposal";
+      readonly botId: SilanBotId;
+      readonly name: string;
+      readonly summary: string;
+      readonly tenancy: "常驻" | "临时";
+      readonly rationale: string;
+    }
+  | {
+      readonly kind: "work";
+      readonly workId: SilanWorkId;
+      readonly conversationId: SilanConversation["id"];
+      readonly title: string;
+      readonly state: "待审批" | "待验收" | "待澄清" | "越界" | "刚失败";
+      readonly actorName?: string;
+      readonly reason?: string;
+    }
+  | {
+      readonly kind: "botDecision";
+      readonly decisionId: SilanBotDecisionId;
+      readonly botId: SilanBotId;
+      readonly botName?: string;
+      readonly decisionKind: "命令审批" | "文件修改审批" | "需要澄清" | "越界确认" | "委派确认";
+      readonly prompt: string;
+      readonly reason?: string;
+    };
+
+export interface SilanNowSurfaceRecentDecision {
+  readonly kind: "botProposal" | "work" | "botDecision";
+  readonly outcome: "已接受" | "已拒绝" | "已批准" | "已撤销" | "已验收通过" | "已退回";
+  readonly titleOrName: string;
+  readonly at: string;
+}
+
+interface SilanNowSurfaceSelfState {
+  readonly localTimeOfDay?: string;
+  readonly bots?: {
+    readonly permanent: number;
+    readonly temporary: number;
+    readonly proposed: number;
+    readonly paused: number;
+  };
+}
+
+export interface SilanNowSurfaceContext {
+  readonly attention?: ReadonlyArray<SilanNowSurfaceAttentionItem>;
+  readonly recentUserDecisions?: ReadonlyArray<SilanNowSurfaceRecentDecision>;
+  readonly selfState?: SilanNowSurfaceSelfState;
+}
+
+export function formatSilanLocalTimeOfDay(
+  nowMs: number,
+  timeZone: string | undefined,
+): string | undefined {
+  if (!timeZone) return undefined;
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(nowMs);
+    const hourRaw = Number(parts.find((part) => part.type === "hour")?.value);
+    const minute = parts.find((part) => part.type === "minute")?.value;
+    if (!Number.isFinite(hourRaw) || minute === undefined) return undefined;
+    const hour = hourRaw === 24 ? 0 : hourRaw;
+    const period =
+      hour < 5
+        ? "凌晨"
+        : hour < 8
+          ? "清晨"
+          : hour < 11
+            ? "上午"
+            : hour < 13
+              ? "中午"
+              : hour < 17
+                ? "下午"
+                : hour < 19
+                  ? "傍晚"
+                  : hour < 23
+                    ? "晚上"
+                    : "深夜";
+    return `${period} ${String(hour).padStart(2, "0")}:${minute}`;
+  } catch {
+    return undefined;
+  }
+}
+
 function dynamicMessage(context: {
   readonly conversation: ConversationContext | undefined;
   readonly availableBots?: ReadonlyArray<AvailableBotContext> | undefined;
+  readonly nowSurface?: SilanNowSurfaceContext | undefined;
   readonly externalMcp?:
     | {
         readonly guidance: string;
@@ -174,10 +265,14 @@ export function estimateSilanExchange(exchange: ReadonlyArray<SilanModelMessage>
   return exchange.length === 0 ? 0 : estimateSilanInput(exchange) - estimateSilanInput([]) + 0.25;
 }
 
-function contextReply({ text, interrupted, truncated }: SilanContextTurn) {
+function contextReply({ text, interrupted, truncated, actionSummary }: SilanContextTurn) {
   if (text === null) return null;
-  if (interrupted) return `[Interrupted response]\n${text}`;
-  return truncated ? `${text}\n[Response truncated at the output limit]` : text;
+  const body = interrupted
+    ? `[Interrupted response]\n${text}`
+    : truncated
+      ? `${text}\n[Response truncated at the output limit]`
+      : text;
+  return actionSummary ? `${body}\n（本轮动作：${actionSummary}）` : body;
 }
 
 function turnMessages(turn: SilanContextTurn): ReadonlyArray<SilanModelMessage> {
@@ -199,6 +294,7 @@ export function compileSilanContext(options: {
   readonly steeringMessageIds?: ReadonlyArray<string>;
   readonly tools: ReadonlyArray<SilanModelToolDefinition>;
   readonly availableBots?: ReadonlyArray<AvailableBotContext>;
+  readonly nowSurface?: SilanNowSurfaceContext;
   readonly externalMcpTools?: ReadonlyArray<ExternalMcpTool>;
   readonly checkpoint: SilanCheckpoint | undefined;
   readonly recent: ReadonlyArray<SilanContextTurn>;
@@ -226,6 +322,7 @@ export function compileSilanContext(options: {
     dynamicMessage({
       conversation: options.conversation,
       availableBots: options.availableBots?.length ? options.availableBots : undefined,
+      nowSurface: options.nowSurface,
       externalMcp: options.externalMcpTools?.length
         ? {
             guidance:

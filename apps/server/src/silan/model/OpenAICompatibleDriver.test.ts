@@ -911,3 +911,45 @@ it.effect(
       expect(proxyBodies[2]).not.toHaveProperty("thinking_config");
     }),
 );
+
+it.effect(
+  "folds leading and mid-conversation system messages into one leading system message while preserving prefix order",
+  () =>
+    Effect.gen(function* () {
+      let sentBody: Record<string, unknown> | undefined;
+      const upstream: typeof fetch = async (url, init) => {
+        sentBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return reply(chunk({ content: "Noted." }) + chunk({}, "stop") + done)(url, init);
+      };
+      const service = yield* driver();
+      const events = yield* service
+        .stream({
+          selection: request.selection,
+          messages: [
+            { role: "system", content: "STABLE-PREFIX" },
+            { role: "system", content: '{"conversation":{"title":"T1"}}' },
+            { role: "system", content: '{"conversationAnchors":[{"text":"A1"}]}' },
+            { role: "user", content: "Turn 1" },
+            { role: "assistant", content: "Reply 1" },
+            { role: "system", content: '{"compactedToolResults":[{"id":"r1"}]}' },
+            { role: "user", content: "Turn 2" },
+          ],
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      expect(sentBody?.messages).toEqual([
+        {
+          role: "system",
+          content: [
+            "STABLE-PREFIX",
+            '{"conversation":{"title":"T1"}}',
+            '{"conversationAnchors":[{"text":"A1"}]}',
+            '{"compactedToolResults":[{"id":"r1"}]}',
+          ].join("\n\n"),
+        },
+        { role: "user", content: "Turn 1" },
+        { role: "assistant", content: "Reply 1" },
+        { role: "user", content: "Turn 2" },
+      ]);
+    }),
+);

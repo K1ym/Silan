@@ -124,6 +124,7 @@ export interface SilanContextTurn {
   readonly text: string | null;
   readonly interrupted?: boolean;
   readonly truncated?: boolean;
+  readonly actionSummary?: string;
 }
 
 export interface SilanCheckpoint {
@@ -868,6 +869,127 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  const ACTION_SUMMARY_MAX_BYTES = 240;
+  const utf8Encoder = new TextEncoder();
+  const utf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+  function clipUtf8(text: string, maxBytes: number): string {
+    const buffer = utf8Encoder.encode(text);
+    if (buffer.length <= maxBytes) return text;
+    let end = Math.max(0, maxBytes - 3);
+    while (end > 0 && ((buffer[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+    return `${utf8Decoder.decode(buffer.subarray(0, end)).trimEnd()}…`;
+  }
+
+  function summarizeTurnActions(activityJson: string): string | undefined {
+    let entries: ReadonlyArray<(typeof storedActivityJson.Type)[number]>;
+    try {
+      entries = decodeStoredActivity(activityJson);
+    } catch {
+      return undefined;
+    }
+    const phrases: string[] = [];
+    const seen = new Set<string>();
+    const push = (phrase: string) => {
+      const trimmed = phrase.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      phrases.push(trimmed);
+    };
+    for (const entry of entries) {
+      switch (entry.kind) {
+        case "bot":
+          if (entry.action === "propose") push(`拟了 Bot 草案「${entry.name}」`);
+          break;
+        case "note":
+          if (entry.tool === "createNote") {
+            push(entry.title ? `创建了笔记《${entry.title}》` : "创建了笔记");
+          } else {
+            push("追加了笔记");
+          }
+          break;
+        case "title":
+          push(`将话题标题设为「${entry.title}」`);
+          break;
+        case "matter":
+          if (entry.status === "candidate") break;
+          switch (entry.action) {
+            case "create":
+              push(`记录了事项「${entry.title}」`);
+              break;
+            case "confirm":
+              push(`确认了事项「${entry.title}」`);
+              break;
+            case "complete":
+              push(`完成了事项「${entry.title}」`);
+              break;
+            case "pause":
+              push(`暂停了事项「${entry.title}」`);
+              break;
+            case "reopen":
+              push(`重开了事项「${entry.title}」`);
+              break;
+            case "abandon":
+              push(`放弃了事项「${entry.title}」`);
+              break;
+            case "revise":
+              push(`更新了事项「${entry.title}」`);
+              break;
+          }
+          break;
+        case "subtask":
+          if (entry.status === "completed") {
+            push(entry.target ? `完成了子任务「${entry.target}」` : "完成了子任务");
+          } else {
+            push(entry.target ? `子任务失败「${entry.target}」` : "子任务失败");
+          }
+          break;
+        case "tool":
+          if (entry.error !== undefined || entry.mutating !== true) break;
+          switch (entry.tool) {
+            case "proposeWork":
+              push(entry.target ? `发起了任务提案「${entry.target}」` : "发起了任务提案");
+              break;
+            case "startWork":
+              push(entry.target ? `启动了任务「${entry.target}」` : "启动了任务");
+              break;
+            case "cancelWork":
+              push(entry.target ? `取消了任务「${entry.target}」` : "取消了任务");
+              break;
+            case "verifyWork":
+              push(entry.target ? `核查了任务「${entry.target}」` : "核查了任务");
+              break;
+            case "recordJudgement":
+              push(entry.target ? `记录了任务评审结论「${entry.target}」` : "记录了任务评审结论");
+              break;
+            case "proposeMcpWrite":
+              push(entry.target ? `提议了外部写入操作（${entry.target}）` : "提议了外部写入操作");
+              break;
+            default:
+              push(
+                entry.target
+                  ? `执行了外部工具 ${entry.tool}（${entry.target}）`
+                  : `执行了外部工具 ${entry.tool}`,
+              );
+              break;
+          }
+          break;
+        case "reasoning":
+        case "inspection":
+        case "plan":
+        case "budget":
+        case "recovery":
+        case "understanding":
+        case "memory":
+        case "usage":
+        case "found":
+          break;
+      }
+    }
+    if (phrases.length === 0) return undefined;
+    return clipUtf8(phrases.join("；"), ACTION_SUMMARY_MAX_BYTES);
+  }
+
   const contextOutputs = Effect.fn("SilanRunStore.contextOutputs")(function* (
     scope: SilanRunScope,
     messageIds: ReadonlyArray<SilanMessageId>,
@@ -879,12 +1001,16 @@ const make = Effect.gen(function* () {
         ? sql`CAST(substr(CAST(text AS BLOB), context_text_offset + 1) AS TEXT)`
         : sql`text`;
     if (messageIds.length === 0)
-      return new Map<SilanMessageId, { text: string; interrupted: boolean; truncated: boolean }>();
+      return new Map<
+        SilanMessageId,
+        { text: string; interrupted: boolean; truncated: boolean; actionSummary?: string }
+      >();
     const rows = yield* sql<{
       readonly messageId: SilanMessageId;
       readonly text: string;
       readonly status: SilanRunStatus;
       readonly truncated: number;
+      readonly activityJson: string;
     }>`
       WITH requested AS (
         SELECT COALESCE(steering_run_id, run_id) AS runId
@@ -893,7 +1019,8 @@ const make = Effect.gen(function* () {
         SELECT COALESCE((
           SELECT s.input_message_id FROM silan_runs s
           WHERE s.steering_run_id = r.run_id AND s.status = 'completed' ORDER BY s.rowid DESC LIMIT 1
-        ), r.input_message_id) AS messageId, ${output} AS text, status, truncated
+        ), r.input_message_id) AS messageId, ${output} AS text, status, truncated,
+        activity_json AS activityJson
         FROM silan_runs r WHERE r.run_id IN (SELECT runId FROM requested)
           ${minEpoch ? sql`AND scope_context_epoch >= ${minEpoch}` : sql``}
           AND status IN ('completed', 'interrupted') AND ${output} != ''
@@ -901,10 +1028,18 @@ const make = Effect.gen(function* () {
       SELECT * FROM replies WHERE messageId IN ${sql.in(messageIds)}
     `;
     return new Map(
-      rows.map(({ messageId, text, status, truncated }) => [
-        messageId,
-        { text, interrupted: status === "interrupted", truncated: truncated === 1 },
-      ]),
+      rows.map(({ messageId, text, status, truncated, activityJson }) => {
+        const actionSummary = summarizeTurnActions(activityJson);
+        return [
+          messageId,
+          {
+            text,
+            interrupted: status === "interrupted",
+            truncated: truncated === 1,
+            ...(actionSummary === undefined ? {} : { actionSummary }),
+          },
+        ];
+      }),
     );
   });
 

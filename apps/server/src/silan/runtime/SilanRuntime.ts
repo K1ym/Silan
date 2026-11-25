@@ -464,6 +464,10 @@ const make = Effect.gen(function* () {
       materials,
       input: runInput.input,
       ...(noteReference ? { noteReference } : {}),
+      ...(runInput.timeZone ? { timeZone: runInput.timeZone } : {}),
+      ...(runInput.previousUserMessageAt
+        ? { previousUserMessageAt: runInput.previousUserMessageAt }
+        : {}),
       inputMessageId: run.inputMessageId,
     };
   });
@@ -798,9 +802,20 @@ const make = Effect.gen(function* () {
       epoch = basis.epoch;
       const run = { ...initial, epoch };
       exchangeEpoch = basis.epoch;
-      const [{ tools: externalTools, canProposeWrite }, availableBots] = finalizing
-        ? [{ tools: [], canProposeWrite: false }, []]
-        : yield* Effect.all([service.runMcpTools(job, run), service.listRunBots(job, run)]).pipe(
+      const nowMs = yield* Clock.currentTimeMillis;
+      const [{ tools: externalTools, canProposeWrite }, availableBots, nowSurface] = finalizing
+        ? [{ tools: [], canProposeWrite: false }, [], undefined]
+        : yield* Effect.all([
+            service.runMcpTools(job, run),
+            service.listRunBots(job, run),
+            service.readRunNowSurface(job, run, {
+              nowMs,
+              ...(contextBasis.previousUserMessageAt === undefined
+                ? {}
+                : { previousUserMessageAt: contextBasis.previousUserMessageAt }),
+              ...(contextBasis.timeZone === undefined ? {} : { timeZone: contextBasis.timeZone }),
+            }),
+          ]).pipe(
             Effect.catchTags({
               SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
             }),
@@ -854,6 +869,7 @@ const make = Effect.gen(function* () {
           ...(initial.recovered ? { recovered: initial.recovered } : {}),
           tools: availableTools,
           availableBots,
+          ...(nowSurface === undefined ? {} : { nowSurface }),
           externalMcpTools: externalTools.map(
             ({ name, label, description, approvedArguments }) => ({
               name,

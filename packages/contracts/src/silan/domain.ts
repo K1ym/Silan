@@ -128,6 +128,9 @@ export type SilanPinnedNoteReference = typeof SilanPinnedNoteReference.Type;
 export const SilanMessageInputMetadata = Schema.Struct({
   clientMessageId: Schema.optionalKey(SilanId),
   surface: Schema.optionalKey(Schema.Literals(["web", "desktop", "mobile"])),
+  timeZone: Schema.optionalKey(
+    TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(64)),
+  ),
 });
 
 export const SilanMessageClientMetadata = Schema.Struct({

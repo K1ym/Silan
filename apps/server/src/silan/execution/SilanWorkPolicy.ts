@@ -757,7 +757,12 @@ const make = Effect.gen(function* () {
           const status = visibleWork(work, Date.parse(now)).status;
           if (status === "expired") return yield* fail("expired");
 
-          let next: SilanWork = { ...work, status: "revoked", revision: nextRevision(work) };
+          let next: SilanWork = {
+            ...work,
+            status: "revoked",
+            revision: nextRevision(work),
+            ...(approve ? {} : { revokedAt: now }),
+          };
           let approvedHash = null;
           let rootIdentity = null;
           if (approve) {

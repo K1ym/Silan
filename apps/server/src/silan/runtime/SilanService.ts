@@ -150,7 +150,7 @@ import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.
 import * as ServerConfig from "../../config.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
-import type { AvailableBotContext } from "../context/SilanContext.ts";
+import type { AvailableBotContext, SilanNowSurfaceContext } from "../context/SilanContext.ts";
 import { snapshotWorkspaceFile } from "./SilanTools.ts";
 import * as SilanActionGate from "../execution/SilanActionGate.ts";
 import * as SilanRunControl from "./SilanRunControl.ts";
@@ -292,6 +292,15 @@ export class SilanService extends Context.Service<
       job: SilanJob,
       run: NoteRun,
     ) => Effect.Effect<ReadonlyArray<AvailableBotContext>, SilanAccessDeniedError>;
+    readonly readRunNowSurface: (
+      job: SilanJob,
+      run: NoteRun,
+      options: {
+        readonly nowMs: number;
+        readonly previousUserMessageAt?: string;
+        readonly timeZone?: string;
+      },
+    ) => Effect.Effect<SilanNowSurfaceContext | undefined, SilanAccessDeniedError>;
     readonly proposeRunBot: (
       job: SilanJob,
       run: NoteRun,
@@ -1600,6 +1609,11 @@ const make = Effect.gen(function* () {
     ),
     listRunBots: Effect.fn("SilanService.listRunBots")((job, run) =>
       authorizeNoteRun(job, run).pipe(Effect.flatMap(bots.listActiveForContext)),
+    ),
+    readRunNowSurface: Effect.fn("SilanService.readRunNowSurface")((job, run, options) =>
+      authorizeNoteRun(job, run).pipe(
+        Effect.flatMap((owner) => bots.readNowSurface(owner, options)),
+      ),
     ),
     proposeRunBot: Effect.fn("SilanService.proposeRunBot")(
       (job, run, commandId, input) =>

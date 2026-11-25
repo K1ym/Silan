@@ -375,9 +375,8 @@ const readEvents = (
   );
 };
 
-const toChatMessage = (message: SilanModelMessage) => {
+const toChatMessage = (message: Exclude<SilanModelMessage, { readonly role: "system" }>) => {
   switch (message.role) {
-    case "system":
     case "user":
       return message;
     case "assistant":
@@ -399,6 +398,23 @@ const toChatMessage = (message: SilanModelMessage) => {
       return { role: message.role, tool_call_id: message.toolCallId, content: message.content };
   }
 };
+
+// Some gateways drop non-leading `system` messages; fold them into one leading
+// system entry in order so the stable prompt prefix stays at offset 0 for caching.
+function toChatMessages(messages: ReadonlyArray<SilanModelMessage>) {
+  const systemParts: string[] = [];
+  const rest: Array<ReturnType<typeof toChatMessage>> = [];
+  for (const message of messages) {
+    if (message.role === "system") {
+      systemParts.push(message.content);
+    } else {
+      rest.push(toChatMessage(message));
+    }
+  }
+  return systemParts.length === 0
+    ? rest
+    : [{ role: "system" as const, content: systemParts.join("\n\n") }, ...rest];
+}
 
 const geminiThoughtsUnsupported = new Set<string>();
 const MAX_UNSUPPORTED_CACHE = 64;
@@ -445,7 +461,7 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
     return HttpClientRequest.post(endpointUrl).pipe(
       HttpClientRequest.bodyJsonUnsafe({
         model: input.selection.model,
-        messages: input.messages.map(toChatMessage),
+        messages: toChatMessages(input.messages),
         stream: true,
         stream_options: { include_usage: true },
         ...(input.tools?.length

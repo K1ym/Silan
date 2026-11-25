@@ -399,6 +399,8 @@ export class SilanStore extends Context.Service<
           readonly ordinal: number;
           readonly input: string;
           readonly noteReference?: SilanPinnedNoteReference;
+          readonly timeZone?: string;
+          readonly previousUserMessageAt?: string;
         }
       | undefined
     >;
@@ -594,18 +596,36 @@ const make = Effect.gen(function* () {
     scope: SilanRunScope,
     messageId: SilanMessageId,
   ) {
-    const [row] = yield* sql<{ ordinal: number; input: string; clientMetadataJson: string | null }>`
-      SELECT ordinal, content AS input, client_metadata_json AS clientMetadataJson
-      FROM silan_conversation_messages
-      WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
-        AND conversation_id = ${scope.conversationId} AND message_id = ${messageId}
-        AND lifecycle = 'active'
+    const [row] = yield* sql<{
+      ordinal: number;
+      input: string;
+      clientMetadataJson: string | null;
+      previousUserMessageAt: string | null;
+    }>`
+      SELECT m.ordinal, m.content AS input, m.client_metadata_json AS clientMetadataJson,
+        (
+          SELECT prev.created_at FROM silan_conversation_messages prev
+          WHERE prev.environment_id = m.environment_id AND prev.owner_scope = m.owner_scope
+            AND prev.conversation_id = m.conversation_id AND prev.lifecycle = 'active'
+            AND prev.ordinal < m.ordinal
+          ORDER BY prev.ordinal DESC LIMIT 1
+        ) AS previousUserMessageAt
+      FROM silan_conversation_messages m
+      WHERE m.environment_id = ${scope.environmentId} AND m.owner_scope = ${scope.ownerScope}
+        AND m.conversation_id = ${scope.conversationId} AND m.message_id = ${messageId}
+        AND m.lifecycle = 'active'
     `;
     if (!row) return undefined;
-    const noteReference = row.clientMetadataJson
-      ? decodeClientMetadata(row.clientMetadataJson).noteReference
+    const metadata = row.clientMetadataJson
+      ? decodeClientMetadata(row.clientMetadataJson)
       : undefined;
-    return { ordinal: row.ordinal, input: row.input, ...(noteReference ? { noteReference } : {}) };
+    return {
+      ordinal: row.ordinal,
+      input: row.input,
+      ...(metadata?.noteReference ? { noteReference: metadata.noteReference } : {}),
+      ...(metadata?.timeZone ? { timeZone: metadata.timeZone } : {}),
+      ...(row.previousUserMessageAt ? { previousUserMessageAt: row.previousUserMessageAt } : {}),
+    };
   });
 
   const hasNoteReference = Effect.fn("SilanStore.hasNoteReference")(function* (
@@ -840,6 +860,7 @@ const make = Effect.gen(function* () {
               ? { clientMessageId: input.clientMetadata.clientMessageId }
               : {}),
             ...(input.clientMetadata?.surface ? { surface: input.clientMetadata.surface } : {}),
+            ...(input.clientMetadata?.timeZone ? { timeZone: input.clientMetadata.timeZone } : {}),
             ...(reference && revision ? { noteReference: { ...reference, revision } } : {}),
           }
         : undefined;

@@ -428,6 +428,7 @@ export const SilanWork = Schema.Struct({
   expiresAt: IsoDateTime,
   status: Schema.Literals(["proposed", "approved", "revoked", "expired", "completed"]),
   revision: SilanRevision,
+  revokedAt: Schema.optionalKey(IsoDateTime),
   approval: Schema.optionalKey(SilanWorkApproval),
   delegation: Schema.optionalKey(SilanWorkDelegation),
 });

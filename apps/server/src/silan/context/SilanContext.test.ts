@@ -14,6 +14,7 @@ import {
   compileSilanContext,
   estimateSilanExchange,
   estimateSilanInput,
+  formatSilanLocalTimeOfDay,
   planSilanSummary,
   UNCOMPACTED_TURN_LIMIT,
 } from "./SilanContext.ts";
@@ -333,4 +334,71 @@ it("fills the raw recent window up to the context budget when there is no checkp
   expect(kept?.at(-1)?.content).toContain("question 60");
   expect(kept?.some((message) => message.content?.startsWith("question 1 "))).toBe(false);
   expect(context?.estimatedInput).toBeLessThanOrEqual(window - silanOutputBudget(window));
+});
+
+it("formats local time of day safely, emits nowSurface only when present, and appends cross-turn actionSummary", () => {
+  expect(formatSilanLocalTimeOfDay(Date.parse("2026-11-25T01:30:00.000Z"), "Asia/Shanghai")).toBe(
+    "上午 09:30",
+  );
+  expect(formatSilanLocalTimeOfDay(Date.parse("2026-11-25T15:15:00.000Z"), "Asia/Shanghai")).toBe(
+    "深夜 23:15",
+  );
+  expect(formatSilanLocalTimeOfDay(Date.parse("2026-11-25T01:30:00.000Z"), "Invalid/Zone")).toBe(
+    undefined,
+  );
+  expect(formatSilanLocalTimeOfDay(Date.parse("2026-11-25T01:30:00.000Z"), undefined)).toBe(
+    undefined,
+  );
+
+  const withoutSurface = compileSilanContext({
+    input: "继续刚才的",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [
+      {
+        messageId: SilanMessageId.make("m2"),
+        revision: 1,
+        ordinal: 2,
+        input: "帮我建个笔记",
+        text: "已经建好了。",
+        actionSummary: "创建了笔记《周报》",
+      },
+      {
+        messageId: SilanMessageId.make("m1"),
+        revision: 1,
+        ordinal: 1,
+        input: "你好",
+        text: "你好呀。",
+      },
+    ],
+    exchange: [],
+  });
+  expect(withoutSurface?.messages[1]?.content).not.toContain("nowSurface");
+  expect(
+    withoutSurface?.messages.filter((m) => m.role === "assistant").map((m) => m.content),
+  ).toEqual(["你好呀。", "已经建好了。\n（本轮动作：创建了笔记《周报》）"]);
+
+  const withSurface = compileSilanContext({
+    input: "现在还有什么待处理？",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+    nowSurface: {
+      selfState: {
+        localTimeOfDay: "上午 09:30",
+        bots: { permanent: 2, temporary: 1, proposed: 1, paused: 0 },
+      },
+    },
+  });
+  expect(JSON.parse(withSurface?.messages[1]?.content ?? "{}")).toMatchObject({
+    nowSurface: {
+      selfState: {
+        localTimeOfDay: "上午 09:30",
+        bots: { permanent: 2, temporary: 1, proposed: 1, paused: 0 },
+      },
+    },
+  });
 });

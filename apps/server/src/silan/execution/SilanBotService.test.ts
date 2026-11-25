@@ -44,7 +44,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { CheckpointStore } from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -1478,7 +1480,7 @@ it.effect(
         Layer.provide(deps),
         Layer.provide(modelLayer),
         Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
-        Layer.provide(SqlitePersistence.layerMemory),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
       );
 
       yield* Effect.gen(function* () {
@@ -1561,6 +1563,386 @@ it.effect(
         expect(rosterAfterRejectedLaunch.bots.find((b) => b.id === activeBot.id)?.holds).toEqual(
           [],
         );
+      }).pipe(Effect.provide(testLayer));
+    }),
+);
+
+it.effect(
+  "projects scoped nowSurface (attention, recentUserDecisions, selfState) and cross-turn action recall",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-w11");
+      const projectRecord: Project = {
+        id: projectId,
+        title: "Silan W11",
+        workspaceRoot: "/tmp/silan-w11",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-11-25T00:00:00.000Z",
+        updatedAt: "2026-11-25T00:00:00.000Z",
+        deletedAt: null,
+      };
+      const readyCodex: ServerProvider = {
+        instanceId: runnerInstance,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-25T00:00:00.000Z",
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      const seenRequests: SilanModelRequest[] = [];
+      let turnIndex = 0;
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: { instanceId: runnerInstance, model: "gemini-4-pro" },
+          stream: (request: SilanModelRequest) => {
+            seenRequests.push(request);
+            const hasTool = request.messages.some((m) => m.role === "tool");
+            const lastUser = [...request.messages].toReversed().find((m) => m.role === "user");
+            if (!hasTool && lastUser?.content === "第一轮提议") {
+              turnIndex += 1;
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: `tc-w11-bot-${turnIndex}`,
+                  toolName: "proposeBot",
+                  arguments: {
+                    name: "代码审查官",
+                    summary: "审查关键改动",
+                    rationale: "保障代码质量",
+                    tenancy: "permanent",
+                  },
+                },
+                {
+                  type: "toolCallCompleted",
+                  index: 1,
+                  toolCallId: `tc-w11-work-${turnIndex}`,
+                  toolName: "proposeWork",
+                  arguments: {
+                    title: "清理旧脚本",
+                    goal: "删除废弃脚本",
+                    askUser: true,
+                    approvalReason: "涉及删除文件",
+                    categories: ["read", "write"],
+                    budget: 1,
+                    expiresInMinutes: 60,
+                    acceptance: [
+                      {
+                        description: "旧脚本已清理",
+                        check: { kind: "fileExists", path: "cleanup.log" },
+                      },
+                    ],
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gemini-4-pro" },
+              { type: "textDelta", text: "已经安排好了。" },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          },
+        }),
+      });
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([mockAdapter]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([readyCodex]),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId
+              ? Effect.succeedSome(projectRecord)
+              : Effect.fail(new ProjectNotFoundError({ projectId: id }) as never),
+          snapshot: Effect.succeed({
+            updatedAt: "2026-11-25T00:00:00.000Z",
+            projects: [projectRecord],
+          }),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: () => Effect.die("unused"),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: (threadId) =>
+            Effect.fail(
+              new OrchestratorProjectionError({
+                threadId,
+                cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+              }),
+            ),
+          dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+        }),
+      );
+
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-11-25T01:30:00.000Z"));
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const sql = yield* SqlClient.SqlClient;
+        yield* registerOwner;
+
+        // Seed a proposed Bot under another owner_scope to verify strict SQL scope isolation.
+        const foreignBotJson = JSON.stringify({
+          id: "bot_foreign_scope",
+          environmentId,
+          ownerScope: "personal:other-owner",
+          revision: 1,
+          name: "外部租户助手",
+          avatar: { seed: "eng" },
+          summary: "不该泄漏到主用户上下文",
+          instructions: "",
+          source: "silanRecruited",
+          tenancy: "permanent",
+          originText: null,
+          leaveAt: null,
+          lifecycle: "proposed",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 100,
+          proposal: { rationale: "隔离校验", suggestedMemberships: [] },
+          createdAt: "2026-11-25T01:30:00.000Z",
+          updatedAt: "2026-11-25T01:30:00.000Z",
+        });
+        yield* sql`
+          INSERT INTO silan_scope_states (
+            environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
+          ) VALUES (
+            ${environmentId}, 'personal:other-owner', 'other-owner', 0, 0,
+            '2026-11-25T01:30:00.000Z', '2026-11-25T01:30:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_bots (
+            environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, category_id,
+            leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at
+          ) VALUES (
+            ${environmentId}, 'personal:other-owner', 'bot_foreign_scope', 1, 'proposed', 'permanent', NULL,
+            NULL, 100, 0, ${foreignBotJson}, '2026-11-25T01:30:00.000Z', '2026-11-25T01:30:00.000Z'
+          )
+        `;
+
+        // Turn 1: empty state for owner -> nowSurface is completely omitted.
+        const convId = SilanConversationId.make("conv-w11");
+        const t1 = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-w11-t1"),
+          conversationId: convId,
+          initialMessage: { content: "第一轮提议", runRequest: { materials: [] } },
+        });
+        yield* runtime.drain("foreground");
+
+        const dyn1 = JSON.parse(seenRequests[0]?.messages[1]?.content ?? "{}") as Record<
+          string,
+          unknown
+        >;
+        expect(dyn1).not.toHaveProperty("nowSurface");
+
+        // Add 3 extra proposed Bots so pending attention items (> 4 total) exercise the 4-item cap.
+        for (const [idx, label] of (["待审A", "待审B", "待审C"] as const).entries()) {
+          yield* TestClock.adjust("10 seconds");
+          yield* silan.mutateBot(owner, {
+            commandId: CommandId.make(`cmd-w11-extra-${idx}`),
+            change: {
+              action: "propose",
+              name: label,
+              summary: `摘要 ${label}`,
+              tenancy: idx === 0 ? "temporary" : "permanent",
+              defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+              proposal: { rationale: `理由 ${label}`, suggestedMemberships: [] },
+            },
+          });
+        }
+
+        // Turn 2: includes client timeZone; sees capped attention (max 4), Chinese labels,
+        // selfState, zero cross-scope leakage, zero avatar.seed, AND Turn 1 cross-turn action recall!
+        yield* TestClock.adjust("1 minute");
+        const t2 = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w11-t2"),
+          conversationId: convId,
+          expectedRevision: t1.conversation.revision,
+          content: "刚才你做了什么？",
+          clientMetadata: { surface: "web", timeZone: "Asia/Shanghai" },
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const req2 = seenRequests.at(-1)!;
+        const dyn2Text = req2.messages[1]?.content ?? "";
+        const dyn2 = JSON.parse(dyn2Text) as {
+          nowSurface?: {
+            attention?: ReadonlyArray<Record<string, unknown>>;
+            recentUserDecisions?: ReadonlyArray<Record<string, unknown>>;
+            selfState?: { localTimeOfDay?: string; bots?: Record<string, number> };
+          };
+        };
+        expect(dyn2Text).not.toContain("外部租户助手");
+        expect(dyn2Text).not.toContain("avatar");
+        expect(dyn2.nowSurface?.attention?.length).toBe(4);
+        expect(
+          dyn2.nowSurface?.attention?.some(
+            (item) => item.kind === "botProposal" && item.tenancy === "临时",
+          ),
+        ).toBe(true);
+        expect(dyn2.nowSurface?.recentUserDecisions).toBeUndefined();
+        expect(dyn2.nowSurface?.selfState).toEqual({
+          localTimeOfDay: "上午 09:31",
+          bots: { permanent: 0, temporary: 0, proposed: 4, paused: 0 },
+        });
+        const assistantHistory = req2.messages
+          .filter((m) => m.role === "assistant")
+          .map((m) => m.content);
+        expect(assistantHistory[0]).toContain("已经安排好了。");
+        expect(assistantHistory[0]).toContain("（本轮动作：");
+        expect(assistantHistory[0]).toContain("拟了 Bot 草案「代码审查官」");
+        expect(assistantHistory[0]).toContain("发起了任务提案「清理旧脚本」");
+
+        // User decides Bot proposals and revokes the pending Work strictly AFTER Turn 2.
+        const roster = yield* silan.getBotRoster(owner);
+        const reviewerBot = roster.bots.find((b) => b.name === "代码审查官")!;
+        const extraBotA = roster.bots.find((b) => b.name === "待审A")!;
+        const works = (yield* silan.listWork(owner, { conversationId: convId })).works;
+        const scriptWork = works.find((w) => w.title === "清理旧脚本")!;
+
+        yield* TestClock.adjust("2 minutes");
+        yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-w11-accept-reviewer"),
+          change: {
+            action: "acceptProposal",
+            botId: reviewerBot.id,
+            expectedRevision: reviewerBot.revision,
+          },
+        });
+        yield* TestClock.adjust("5 seconds");
+        yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-w11-reject-a"),
+          change: {
+            action: "rejectProposal",
+            botId: extraBotA.id,
+            expectedRevision: extraBotA.revision,
+          },
+        });
+        yield* TestClock.adjust("5 seconds");
+        yield* silan.revokeWork(owner, {
+          commandId: CommandId.make("cmd-w11-revoke-work"),
+          conversationId: convId,
+          workId: scriptWork.id,
+          expectedRevision: scriptWork.revision,
+        });
+
+        // Turn 3: sees the 3 user decisions made after Turn 2 and within 30 min.
+        yield* TestClock.adjust("1 minute");
+        const t3 = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w11-t3"),
+          conversationId: convId,
+          expectedRevision: t2.conversation.revision,
+          content: "我刚刚点完按钮了",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const dyn3 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+          nowSurface?: {
+            attention?: ReadonlyArray<Record<string, unknown>>;
+            recentUserDecisions?: ReadonlyArray<{
+              kind: string;
+              outcome: string;
+              titleOrName: string;
+            }>;
+            selfState?: { bots?: Record<string, number> };
+          };
+        };
+        expect(
+          dyn3.nowSurface?.recentUserDecisions?.map(({ kind, outcome, titleOrName }) => ({
+            kind,
+            outcome,
+            titleOrName,
+          })),
+        ).toEqual([
+          { kind: "work", outcome: "已撤销", titleOrName: "清理旧脚本" },
+          { kind: "botProposal", outcome: "已拒绝", titleOrName: "待审A" },
+          { kind: "botProposal", outcome: "已接受", titleOrName: "代码审查官" },
+        ]);
+        expect(dyn3.nowSurface?.selfState?.bots).toEqual({
+          permanent: 1,
+          temporary: 0,
+          proposed: 2,
+          paused: 0,
+        });
+
+        // Turn 4: no new user clicks after Turn 3 -> recentUserDecisions omitted!
+        yield* TestClock.adjust("1 minute");
+        const t4 = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w11-t4"),
+          conversationId: convId,
+          expectedRevision: t3.conversation.revision,
+          content: "继续聊别的",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const dyn4 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+          nowSurface?: { recentUserDecisions?: unknown };
+        };
+        expect(dyn4.nowSurface?.recentUserDecisions).toBeUndefined();
+
+        // User decides another Bot, then > 30 minutes elapse -> outside 30-min window -> omitted!
+        const extraBotB = (yield* silan.getBotRoster(owner)).bots.find((b) => b.name === "待审B")!;
+        yield* TestClock.adjust("1 minute");
+        yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-w11-reject-b"),
+          change: {
+            action: "rejectProposal",
+            botId: extraBotB.id,
+            expectedRevision: extraBotB.revision,
+          },
+        });
+        yield* TestClock.adjust("31 minutes");
+        yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w11-t5"),
+          conversationId: convId,
+          expectedRevision: t4.conversation.revision,
+          content: "半小时后再来问",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const dyn5 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+          nowSurface?: { recentUserDecisions?: unknown };
+        };
+        expect(dyn5.nowSurface?.recentUserDecisions).toBeUndefined();
       }).pipe(Effect.provide(testLayer));
     }),
 );

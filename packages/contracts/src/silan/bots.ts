@@ -163,6 +163,8 @@ export const SilanBotProposalMeta = Schema.Struct({
   sourceRunId: Schema.optionalKey(SilanRunId),
   trialDays: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 }))),
   suggestedMemberships: Schema.Array(SilanBotSuggestedMembership).check(Schema.isMaxLength(16)),
+  decidedAt: Schema.optionalKey(IsoDateTime),
+  decision: Schema.optionalKey(Schema.Literals(["accepted", "rejected"])),
 });
 export type SilanBotProposalMeta = typeof SilanBotProposalMeta.Type;
 

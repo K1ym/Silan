@@ -89,7 +89,14 @@ import {
 import { ProjectService } from "../../project/ProjectService.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { type AvailableBotContext, utf8Prefix } from "../context/SilanContext.ts";
+import {
+  type AvailableBotContext,
+  type SilanNowSurfaceAttentionItem,
+  type SilanNowSurfaceContext,
+  type SilanNowSurfaceRecentDecision,
+  formatSilanLocalTimeOfDay,
+  utf8Prefix,
+} from "../context/SilanContext.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
 import {
@@ -900,6 +907,10 @@ const make = Effect.gen(function* () {
                 skillNoteId,
                 lifecycle: "active",
                 holds: [],
+                proposal:
+                  current.proposal === null
+                    ? null
+                    : { ...current.proposal, decidedAt: now, decision: "accepted" },
                 updatedAt: now,
               };
               yield* writeBotRow(bot, 0);
@@ -929,6 +940,10 @@ const make = Effect.gen(function* () {
                 ...current,
                 revision: nextRevision(current.revision),
                 lifecycle: "archived",
+                proposal:
+                  current.proposal === null
+                    ? null
+                    : { ...current.proposal, decidedAt: now, decision: "rejected" },
                 updatedAt: now,
               };
               yield* writeBotRow(bot, consecutiveFailures);
@@ -2855,6 +2870,419 @@ const make = Effect.gen(function* () {
         .pipe(Effect.catchTags({ SqlError: Effect.die })),
   );
 
+  const NOW_SURFACE_MAX_ATTENTION = 4;
+  const NOW_SURFACE_MAX_DECISIONS = 4;
+  const NOW_SURFACE_DECISION_WINDOW_MS = 30 * 60_000;
+
+  const parseIsoMs = (iso: string | null | undefined): number => {
+    if (!iso) return 0;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  const formatRunnerActor = (instanceId: string): string => {
+    const normalized = instanceId.startsWith("acpRegistry_")
+      ? instanceId.slice("acpRegistry_".length)
+      : instanceId;
+    switch (normalized) {
+      case "codex":
+        return "Codex";
+      case "claude":
+      case "claudeAgent":
+        return "Claude";
+      case "cursor":
+        return "Cursor";
+      case "opencode":
+        return "OpenCode";
+      case "antigravity":
+        return "Antigravity";
+      case "grok":
+        return "Grok";
+      case "kiro":
+        return "Kiro";
+      case "pi":
+        return "Pi";
+      case "devReplay":
+        return "Replay";
+      default:
+        return normalized.length > 0
+          ? `${normalized[0]!.toUpperCase()}${normalized.slice(1)}`
+          : instanceId;
+    }
+  };
+
+  const decisionKindLabel = (kind: SilanBotDecision["kind"]) => {
+    switch (kind) {
+      case "command":
+        return "命令审批" as const;
+      case "fileChange":
+        return "文件修改审批" as const;
+      case "clarification":
+        return "需要澄清" as const;
+      case "boundary":
+        return "越界确认" as const;
+      case "delegation":
+        return "委派确认" as const;
+    }
+  };
+
+  const readNowSurface = Effect.fn("SilanBotService.readNowSurface")(
+    (
+      owner: SilanOwner,
+      options: {
+        readonly nowMs: number;
+        readonly previousUserMessageAt?: string;
+        readonly timeZone?: string;
+      },
+    ): Effect.Effect<SilanNowSurfaceContext | undefined> =>
+      store
+        .readSnapshot(
+          Effect.gen(function* () {
+            const minWindowMs = options.nowMs - NOW_SURFACE_DECISION_WINDOW_MS;
+            const prevMsgMs = options.previousUserMessageAt
+              ? parseIsoMs(options.previousUserMessageAt)
+              : 0;
+            const hasPrevMsg = prevMsgMs > 0;
+            const inDecisionWindow = (iso: string | null | undefined): boolean => {
+              const atMs = parseIsoMs(iso);
+              if (atMs <= 0 || atMs > options.nowMs || atMs < minWindowMs) return false;
+              return hasPrevMsg ? atMs > prevMsgMs : true;
+            };
+
+            const [botRows, decisionRows, workRows] = yield* Effect.all([
+              sql<{ readonly json: string }>`
+                SELECT bot_json AS json FROM silan_bots
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                ORDER BY sort_order ASC
+              `,
+              sql<{ readonly json: string }>`
+                SELECT decision_json AS json FROM silan_bot_decisions
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND (verdict = 'pendingUser' OR verdict IN ('userApproved', 'userDenied'))
+                ORDER BY created_at DESC LIMIT 32
+              `,
+              sql<{ readonly id: SilanWorkId; readonly json: string }>`
+                SELECT id, work_json AS json FROM silan_work
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                ORDER BY rowid DESC LIMIT 64
+              `,
+            ]);
+
+            const botsList = botRows.map(({ json }) => decodeBot(json));
+            const botById = new Map<SilanBotId, SilanBot>(botsList.map((bot) => [bot.id, bot]));
+
+            const workDelegations =
+              workRows.length === 0
+                ? new Map<SilanWorkId, NonNullable<SilanWork["delegation"]>>()
+                : new Map(
+                    (yield* sql<{ readonly workId: SilanWorkId; readonly json: string }>`
+                      SELECT d.work_id AS workId, d.delegation_json AS json
+                      FROM silan_work_delegations d
+                      WHERE ${sql.in(
+                        "d.work_id",
+                        workRows.map(({ id }) => id),
+                      )}
+                        AND d.attempt = (
+                          SELECT MAX(attempt) FROM silan_work_delegations WHERE work_id = d.work_id
+                        )
+                    `).map(({ workId, json }) => [
+                      workId,
+                      JSON.parse(json) as NonNullable<SilanWork["delegation"]>,
+                    ]),
+                  );
+
+            const attentionCandidates: Array<{
+              readonly recordedAtMs: number;
+              readonly item: SilanNowSurfaceAttentionItem;
+            }> = [];
+            const decisionCandidates: Array<{
+              readonly atMs: number;
+              readonly item: SilanNowSurfaceRecentDecision;
+            }> = [];
+            const coveredWorkIds = new Set<SilanWorkId>();
+
+            // 1. Bot governance decisions: pendingUser -> attention, userApproved/userDenied -> recentUserDecisions.
+            for (const { json } of decisionRows) {
+              const decision = decodeDecision(json);
+              const bot = botById.get(decision.botId);
+              if (decision.verdict === "pendingUser") {
+                if (decision.workId !== null) coveredWorkIds.add(decision.workId);
+                attentionCandidates.push({
+                  recordedAtMs: parseIsoMs(decision.createdAt),
+                  item: {
+                    kind: "botDecision",
+                    decisionId: decision.id,
+                    botId: decision.botId,
+                    ...(bot?.name ? { botName: bot.name } : {}),
+                    decisionKind: decisionKindLabel(decision.kind),
+                    prompt: utf8Prefix(decision.prompt, 160),
+                    ...(decision.reason ? { reason: utf8Prefix(decision.reason, 120) } : {}),
+                  },
+                });
+              } else if (
+                (decision.verdict === "userApproved" || decision.verdict === "userDenied") &&
+                decision.decidedAt !== null &&
+                inDecisionWindow(decision.decidedAt)
+              ) {
+                decisionCandidates.push({
+                  atMs: parseIsoMs(decision.decidedAt),
+                  item: {
+                    kind: "botDecision",
+                    outcome: decision.verdict === "userApproved" ? "已批准" : "已拒绝",
+                    titleOrName: bot?.name
+                      ? `${bot.name}：${utf8Prefix(decision.prompt, 64)}`
+                      : utf8Prefix(decision.prompt, 80),
+                    at: decision.decidedAt,
+                  },
+                });
+              }
+            }
+
+            // 2. Bots: proposed -> attention, recently decided proposals -> recentUserDecisions, counts -> selfState.
+            let permanent = 0;
+            let temporary = 0;
+            let proposed = 0;
+            let paused = 0;
+            for (const bot of botsList) {
+              if (bot.lifecycle === "proposed") {
+                proposed += 1;
+                if (bot.proposal !== null) {
+                  attentionCandidates.push({
+                    recordedAtMs: parseIsoMs(bot.updatedAt),
+                    item: {
+                      kind: "botProposal",
+                      botId: bot.id,
+                      name: bot.name,
+                      summary: utf8Prefix(bot.summary, 120),
+                      tenancy: bot.tenancy === "temporary" ? "临时" : "常驻",
+                      rationale: utf8Prefix(bot.proposal.rationale, 160),
+                    },
+                  });
+                }
+              } else if (bot.lifecycle === "paused") {
+                paused += 1;
+              } else if (bot.lifecycle === "active") {
+                if (bot.tenancy === "temporary") temporary += 1;
+                else permanent += 1;
+              }
+
+              if (bot.proposal !== null && bot.lifecycle !== "proposed") {
+                const decidedAt = bot.proposal.decidedAt ?? bot.updatedAt;
+                if (inDecisionWindow(decidedAt)) {
+                  const rejected =
+                    bot.proposal.decision === "rejected" ||
+                    (bot.proposal.decision === undefined && bot.lifecycle === "archived");
+                  decisionCandidates.push({
+                    atMs: parseIsoMs(decidedAt),
+                    item: {
+                      kind: "botProposal",
+                      outcome: rejected ? "已拒绝" : "已接受",
+                      titleOrName: bot.name,
+                      at: decidedAt,
+                    },
+                  });
+                }
+              }
+            }
+
+            // 3. Silan Works: pending/attention states + recent user decisions.
+            for (const { id, json } of workRows) {
+              const decoded = decodeWork(json);
+              const delegation = workDelegations.get(id);
+              const work: SilanWork = delegation ? { ...decoded, delegation } : decoded;
+              const result = work.delegation?.result;
+              const resultStatus =
+                result?.status === "awaitingVerification" ? "executed" : result?.status;
+
+              if (work.approval?.by === "user" && inDecisionWindow(work.approval.at)) {
+                decisionCandidates.push({
+                  atMs: parseIsoMs(work.approval.at),
+                  item: {
+                    kind: "work",
+                    outcome: "已批准",
+                    titleOrName: utf8Prefix(work.title, 120),
+                    at: work.approval.at,
+                  },
+                });
+              }
+              if (
+                work.status === "revoked" &&
+                work.revokedAt !== undefined &&
+                inDecisionWindow(work.revokedAt)
+              ) {
+                decisionCandidates.push({
+                  atMs: parseIsoMs(work.revokedAt),
+                  item: {
+                    kind: "work",
+                    outcome: "已撤销",
+                    titleOrName: utf8Prefix(work.title, 120),
+                    at: work.revokedAt,
+                  },
+                });
+              }
+              if (
+                (resultStatus === "userAccepted" || resultStatus === "userRejected") &&
+                result?.verification?.at !== undefined &&
+                inDecisionWindow(result.verification.at)
+              ) {
+                decisionCandidates.push({
+                  atMs: parseIsoMs(result.verification.at),
+                  item: {
+                    kind: "work",
+                    outcome: resultStatus === "userAccepted" ? "已验收通过" : "已退回",
+                    titleOrName: utf8Prefix(work.title, 120),
+                    at: result.verification.at,
+                  },
+                });
+              }
+
+              if (coveredWorkIds.has(work.id) || work.status === "revoked") continue;
+              const expired =
+                work.status === "proposed" && parseIsoMs(work.expiresAt) <= options.nowMs;
+              const approval = expired ? "expired" : work.status;
+              const execution = work.delegation?.status;
+              const bot = work.botId === undefined ? undefined : botById.get(work.botId);
+              const runnerInstanceId =
+                work.delegation?.instanceId ?? work.approval?.selectedInstanceId;
+              const actorName =
+                bot?.name ??
+                (runnerInstanceId === undefined ? undefined : formatRunnerActor(runnerInstanceId));
+
+              if (approval === "proposed") {
+                attentionCandidates.push({
+                  recordedAtMs: parseIsoMs(work.approval?.at ?? work.expiresAt),
+                  item: {
+                    kind: "work",
+                    workId: work.id,
+                    conversationId: work.conversationId,
+                    title: utf8Prefix(work.title, 120),
+                    state: "待审批",
+                    ...(actorName ? { actorName } : {}),
+                    ...(work.approval?.reason
+                      ? { reason: utf8Prefix(work.approval.reason, 120) }
+                      : {}),
+                  },
+                });
+                continue;
+              }
+              if (resultStatus === "boundaryViolation") {
+                attentionCandidates.push({
+                  recordedAtMs: parseIsoMs(
+                    work.approval?.boundary?.at ?? work.delegation?.finishedAt,
+                  ),
+                  item: {
+                    kind: "work",
+                    workId: work.id,
+                    conversationId: work.conversationId,
+                    title: utf8Prefix(work.title, 120),
+                    state: "越界",
+                    ...(actorName ? { actorName } : {}),
+                    ...(work.approval?.boundary?.summary
+                      ? { reason: utf8Prefix(work.approval.boundary.summary, 120) }
+                      : {}),
+                  },
+                });
+                continue;
+              }
+              if (
+                (approval === "approved" || approval === "expired") &&
+                (resultStatus === "verified" || resultStatus === "verificationFailed")
+              ) {
+                attentionCandidates.push({
+                  recordedAtMs: parseIsoMs(work.delegation?.finishedAt ?? work.approval?.at),
+                  item: {
+                    kind: "work",
+                    workId: work.id,
+                    conversationId: work.conversationId,
+                    title: utf8Prefix(work.title, 120),
+                    state: "待验收",
+                    ...(actorName ? { actorName } : {}),
+                  },
+                });
+                continue;
+              }
+              if (execution === "clarification") {
+                const clarificationText = work.delegation?.events.at(-1)?.text?.trim();
+                attentionCandidates.push({
+                  recordedAtMs: parseIsoMs(
+                    work.delegation?.events.at(-1)?.at ?? work.delegation?.requestedAt,
+                  ),
+                  item: {
+                    kind: "work",
+                    workId: work.id,
+                    conversationId: work.conversationId,
+                    title: utf8Prefix(work.title, 120),
+                    state: "待澄清",
+                    ...(actorName ? { actorName } : {}),
+                    ...(clarificationText ? { reason: utf8Prefix(clarificationText, 120) } : {}),
+                  },
+                });
+                continue;
+              }
+              if (execution === "failed" || execution === "needsVerification") {
+                const failedAtMs = parseIsoMs(
+                  work.delegation?.finishedAt ??
+                    work.delegation?.events.at(-1)?.at ??
+                    work.delegation?.requestedAt,
+                );
+                if (failedAtMs >= minWindowMs) {
+                  const errorText = work.delegation?.events.at(-1)?.text?.trim();
+                  attentionCandidates.push({
+                    recordedAtMs: failedAtMs,
+                    item: {
+                      kind: "work",
+                      workId: work.id,
+                      conversationId: work.conversationId,
+                      title: utf8Prefix(work.title, 120),
+                      state: "刚失败",
+                      ...(actorName ? { actorName } : {}),
+                      ...(errorText ? { reason: utf8Prefix(errorText, 120) } : {}),
+                    },
+                  });
+                }
+              }
+            }
+
+            const attention = attentionCandidates
+              .sort((a, b) => b.recordedAtMs - a.recordedAtMs)
+              .slice(0, NOW_SURFACE_MAX_ATTENTION)
+              .map(({ item }) => item);
+            const recentUserDecisions = decisionCandidates
+              .sort((a, b) => b.atMs - a.atMs)
+              .slice(0, NOW_SURFACE_MAX_DECISIONS)
+              .map(({ item }) => item);
+
+            const localTimeOfDay = formatSilanLocalTimeOfDay(options.nowMs, options.timeZone);
+            const hasBots = permanent + temporary + proposed + paused > 0;
+            const selfState =
+              localTimeOfDay !== undefined || hasBots
+                ? {
+                    ...(localTimeOfDay === undefined ? {} : { localTimeOfDay }),
+                    ...(hasBots ? { bots: { permanent, temporary, proposed, paused } } : {}),
+                  }
+                : undefined;
+
+            if (
+              attention.length === 0 &&
+              recentUserDecisions.length === 0 &&
+              selfState === undefined
+            ) {
+              return undefined;
+            }
+
+            return {
+              ...(attention.length === 0 ? {} : { attention }),
+              ...(recentUserDecisions.length === 0 ? {} : { recentUserDecisions }),
+              ...(selfState === undefined ? {} : { selfState }),
+            };
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: Effect.die })),
+  );
+
   const proposeFromRun = Effect.fn("SilanBotService.proposeFromRun")(function* (
     authorize: Authorize,
     input: {
@@ -2979,6 +3407,7 @@ const make = Effect.gen(function* () {
     appendBotSkillNote,
     recover,
     listActiveForContext,
+    readNowSurface,
     proposeFromRun,
     validateWorkBotScope,
     prepareDelegatedWorkBot,
