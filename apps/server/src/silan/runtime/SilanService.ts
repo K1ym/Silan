@@ -4,6 +4,7 @@ import {
   type SilanConfigureMcpInput,
   type SilanConfigureMcpResult,
 } from "@t3tools/contracts/silan/mcp";
+import type { ChatAttachment } from "@t3tools/contracts";
 import type { SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 import { SilanMcp } from "../execution/SilanMcp.ts";
 import type {
@@ -142,6 +143,10 @@ import * as Stream from "effect/Stream";
 import type * as SqlError from "effect/sql/SqlError";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import {
+  captureSilanAttachmentServices,
+  extractAttachmentMaterials,
+} from "../foundation/SilanAttachments.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
@@ -547,25 +552,30 @@ const make = Effect.gen(function* () {
   const memoryIndex = yield* SilanMemoryIndex;
   const understanding = yield* SilanUnderstandingStore;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
+  const attachmentServices = yield* captureSilanAttachmentServices;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const encoder = new TextEncoder();
   const prepareRun = Effect.fn("SilanService.prepareRun")(function* (
     request: SilanRunRequest,
     references: ReadonlyArray<SilanMaterial>,
+    attachments?: ReadonlyArray<ChatAttachment>,
   ) {
     const files = yield* Effect.forEach(request.workspaceFiles ?? [], (grant) =>
       snapshotWorkspaceFile(grant, config),
     );
-    const snapshots = yield* Effect.forEach([...request.materials, ...files], (snapshot) =>
-      Effect.gen(function* () {
-        return {
-          ...snapshot,
-          revision: 1 as const,
-          materialId: yield* random.uuidV4(),
-          digest: yield* digest.digestHex(Digest.sha256, encoder.encode(snapshot.text)),
-        };
-      }),
+    const extracted = yield* extractAttachmentMaterials(attachmentServices, attachments);
+    const snapshots = yield* Effect.forEach(
+      [...request.materials, ...files, ...extracted],
+      (snapshot) =>
+        Effect.gen(function* () {
+          return {
+            ...snapshot,
+            revision: 1 as const,
+            materialId: yield* random.uuidV4(),
+            digest: yield* digest.digestHex(Digest.sha256, encoder.encode(snapshot.text)),
+          };
+        }),
     );
     return [...snapshots, ...references];
   });

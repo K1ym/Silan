@@ -694,3 +694,65 @@ it.effect(
       });
     }),
 );
+
+it.effect(
+  "serializes multimodal user images as input_image items and maps vision rejections to visionUnsupported",
+  () =>
+    Effect.gen(function* () {
+      const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
+      let sentBody: Record<string, unknown> | undefined;
+      const binding = yield* bind({
+        baseUrl: "https://vision-responses.test/v1/",
+        reasoningEffort: "low",
+      });
+      const multimodalMessages: ReadonlyArray<SilanModelMessage> = [
+        { role: "system", content: "System instructions" },
+        {
+          role: "user",
+          content: "Describe this image.",
+          images: [{ url: dataUrl, mimeType: "image/png", name: "photo.png", sizeBytes: 8 }],
+        },
+      ];
+      const okEvents = yield* binding
+        .stream({ selection: binding.selection, messages: multimodalMessages })
+        .pipe(
+          Stream.runCollect,
+          Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+            sentBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            return reply(created + text("A cat.") + completed())(url, init);
+          }),
+        );
+      expect(okEvents.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      expect(sentBody?.input).toEqual([
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "Describe this image." },
+            { type: "input_image", image_url: dataUrl },
+          ],
+        },
+      ]);
+
+      let calls = 0;
+      const failure = yield* binding
+        .stream({ selection: binding.selection, messages: multimodalMessages })
+        .pipe(
+          Stream.runDrain,
+          Effect.flip,
+          Effect.provideService(FetchHttpClient.Fetch, async () => {
+            calls += 1;
+            return Response.json(
+              {
+                error: {
+                  message: "Model does not support input_image content parts.",
+                },
+              },
+              { status: 400 },
+            );
+          }),
+        );
+      expect(calls).toBe(1);
+      expect(failure._tag).toBe("SilanModelError");
+      expect(failure.reason).toBe("visionUnsupported");
+    }),
+);

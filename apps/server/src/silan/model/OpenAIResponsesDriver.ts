@@ -22,7 +22,9 @@ import {
   SILAN_FIRST_OUTPUT_TIMEOUT_MS,
   type FirstOutputWindow,
   firstOutputBound,
+  isVisionUnsupportedError,
   openModelStream,
+  providerErrorMessage,
   readSse,
   reportedCost,
 } from "./OpenAIStream.ts";
@@ -44,6 +46,7 @@ const decodeEvent = Schema.decodeUnknownResult(
       delta: Schema.optionalKey(Schema.Unknown),
       arguments: Schema.optionalKey(Schema.Unknown),
       code: Schema.optionalKey(Schema.Unknown),
+      message: Schema.optionalKey(Schema.Unknown),
     }),
   ),
 );
@@ -77,7 +80,14 @@ const decodeResponse = Schema.decodeUnknownResult(
       ),
     ),
     incomplete_details: Schema.optionalKey(Schema.NullOr(Schema.Struct({ reason: Schema.String }))),
-    error: Schema.optionalKey(Schema.NullOr(Schema.Struct({ code: Schema.NullOr(Schema.String) }))),
+    error: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Struct({
+          code: Schema.NullOr(Schema.String),
+          message: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        }),
+      ),
+    ),
   }),
 );
 const decodeType = Schema.decodeUnknownResult(Schema.Struct({ type: Schema.String }));
@@ -144,7 +154,9 @@ function errorReason(code: unknown): SilanModelError["reason"] {
 function readEvents(
   response: HttpClientResponse.HttpClientResponse,
   requestedModel: string,
+  apiKey: string,
   firstOutput: FirstOutputWindow,
+  hasImages: boolean,
 ) {
   let started = false;
   let completed = false;
@@ -252,7 +264,17 @@ function readEvents(
     const event = decoded.success;
     const type = event.type ?? frame.event;
     if (type === "error" || frame.event === "error") {
-      return yield* new SilanModelError({ reason: errorReason(event.code) });
+      const providerMessage =
+        typeof event.message === "string"
+          ? providerErrorMessage(event.message, apiKey, true)
+          : providerErrorMessage(frame.data, apiKey);
+      return yield* new SilanModelError({
+        reason:
+          hasImages && isVisionUnsupportedError(undefined, providerMessage)
+            ? "visionUnsupported"
+            : errorReason(event.code),
+        ...(providerMessage === undefined ? {} : { providerMessage }),
+      });
     }
 
     const response = event.response === undefined ? undefined : decodeResponse(event.response);
@@ -323,8 +345,19 @@ function readEvents(
         if (delta !== "") events.push(toolDelta(event.output_index, call, delta));
         break;
       }
-      case "response.failed":
-        return yield* new SilanModelError({ reason: errorReason(result?.error?.code) });
+      case "response.failed": {
+        const providerMessage =
+          typeof result?.error?.message === "string"
+            ? providerErrorMessage(result.error.message, apiKey, true)
+            : undefined;
+        return yield* new SilanModelError({
+          reason:
+            hasImages && isVisionUnsupportedError(undefined, providerMessage)
+              ? "visionUnsupported"
+              : errorReason(result?.error?.code),
+          ...(providerMessage === undefined ? {} : { providerMessage }),
+        });
+      }
       case "response.incomplete":
       case "response.completed": {
         if (!result) return yield* invalid;
@@ -407,7 +440,22 @@ function toInput(messages: ReadonlyArray<SilanModelMessage>) {
         instructions.push(message.content);
         break;
       case "user":
-        input.push(message);
+        if (!message.images?.length) {
+          input.push(message);
+        } else {
+          input.push({
+            role: "user" as const,
+            content: [
+              ...(message.content === ""
+                ? []
+                : [{ type: "input_text" as const, text: message.content }]),
+              ...message.images.map((image) => ({
+                type: "input_image" as const,
+                image_url: image.url,
+              })),
+            ],
+          });
+        }
         break;
       case "assistant": {
         if (message.content) input.push({ role: message.role, content: message.content });
@@ -485,19 +533,34 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
     );
   };
 
+  const hasImages = input.messages.some(
+    (message) => message.role === "user" && (message.images?.length ?? 0) > 0,
+  );
   const opened = yield* openModelStream(
     makeRequest(wantSummary),
     connection.apiKey,
     signal,
     timeoutMs,
+    { hasImages },
   ).pipe(
     Effect.catchIf(
-      (error) => wantSummary && (error.status === 400 || error.status === 422),
+      (error) =>
+        wantSummary &&
+        error.reason !== "visionUnsupported" &&
+        (error.status === 400 || error.status === 422),
       () => {
         rememberSummaryUnsupported(cacheKey);
-        return openModelStream(makeRequest(false), connection.apiKey, signal, timeoutMs);
+        return openModelStream(makeRequest(false), connection.apiKey, signal, timeoutMs, {
+          hasImages,
+        });
       },
     ),
   );
-  return readEvents(opened.response, input.selection.model, opened.firstOutput);
+  return readEvents(
+    opened.response,
+    input.selection.model,
+    connection.apiKey,
+    opened.firstOutput,
+    hasImages,
+  );
 });

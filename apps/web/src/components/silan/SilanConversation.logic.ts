@@ -317,6 +317,11 @@ export function describeSilanRunFailure(
         kind,
         actions: canActOnTurn ? ["resend"] : [],
       };
+    case "visionUnsupported":
+      return {
+        kind,
+        actions: ["changeModel"],
+      };
   }
 }
 

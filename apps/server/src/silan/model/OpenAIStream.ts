@@ -75,6 +75,30 @@ function isQuotaErrorBody(body: string): boolean {
   return typeof message === "string" && QUOTA_PATTERN.test(message);
 }
 
+// Vision-incapable models reject multimodal image payloads with 400/422 (or 404 on OpenRouter's
+// "No endpoints found that support image input") or an SSE error naming image_url / input_image /
+// vision support / string-only content. Only checked when the request actually carries images.
+const VISION_UNSUPPORTED_PATTERN =
+  /image_url|input_image|(?:does not|doesn't|not|no endpoints?[^.]*)\s+support\s+(?:image|vision|multimodal)|(?:image|vision|multimodal)[^.]*(?:not supported|unsupported)|unsupported\s+(?:content|media|input)\s+type|content\s+must\s+be\s+(?:a\s+)?string|expected\s+a?\s*string/i;
+
+export function isVisionUnsupportedError(
+  status: number | undefined,
+  providerMessage: string | undefined,
+): boolean {
+  if (!providerMessage) return false;
+  if (
+    status !== undefined &&
+    status !== 200 &&
+    status !== 400 &&
+    status !== 404 &&
+    status !== 415 &&
+    status !== 422
+  ) {
+    return false;
+  }
+  return VISION_UNSUPPORTED_PATTERN.test(providerMessage);
+}
+
 const readError = Effect.fn("SilanOpenAI.readError")(function* (
   response: HttpClientResponse.HttpClientResponse,
   apiKey: string,
@@ -125,6 +149,7 @@ export const openModelStream = Effect.fn("SilanOpenAI.openModelStream")(function
   apiKey: string,
   signal?: AbortSignal,
   firstOutputTimeoutMs = SILAN_FIRST_OUTPUT_TIMEOUT_MS,
+  options?: { readonly hasImages?: boolean },
 ) {
   const http = yield* HttpClient.HttpClient;
   const fetch = yield* FetchHttpClient.Fetch;
@@ -160,11 +185,15 @@ export const openModelStream = Effect.fn("SilanOpenAI.openModelStream")(function
     response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream"
   ) {
     const error = yield* readError(response, apiKey);
-    const reason = success
-      ? error?.rateLimited === true
-        ? "rateLimited"
-        : "protocolError"
-      : statusReason(response.status, error?.quotaExceeded === true);
+    const reason =
+      options?.hasImages === true &&
+      isVisionUnsupportedError(response.status, error?.providerMessage)
+        ? "visionUnsupported"
+        : success
+          ? error?.rateLimited === true
+            ? "rateLimited"
+            : "protocolError"
+          : statusReason(response.status, error?.quotaExceeded === true);
     return yield* new SilanModelError({
       reason,
       status: response.status,

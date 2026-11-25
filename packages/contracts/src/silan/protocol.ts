@@ -60,9 +60,10 @@ import {
   SilanConversationMessage,
   SilanConversationTitle,
   SilanLifecycle,
+  SilanMessageAttachments,
+  SilanMessageContentOrEmpty,
   SilanMessageInputMetadata,
   SilanObjectRef,
-  SilanMessageContent,
   SilanMessageId,
   SilanPrincipalId,
   SilanRevision,
@@ -224,6 +225,7 @@ const SILAN_RUN_FAILURES = [
   "budgetExceeded",
   "invalidResponse",
   "accessChanged",
+  "visionUnsupported",
 ] as const;
 const runFailureSet: ReadonlySet<string> = new Set(SILAN_RUN_FAILURES);
 // Writers only ever produce the literals above, so encoding stays strict.
@@ -565,11 +567,22 @@ export class SilanRunRequestError extends Schema.TaggedError<SilanRunRequestErro
 }
 
 const userMessageFields = {
-  content: SilanMessageContent,
+  content: SilanMessageContentOrEmpty,
+  attachments: Schema.optionalKey(SilanMessageAttachments),
   clientMetadata: Schema.optionalKey(SilanMessageInputMetadata),
   noteReference: Schema.optionalKey(SilanObjectRef),
   runRequest: Schema.optionalKey(SilanRunRequest),
 };
+
+const hasUserMessageBody = Schema.makeFilter<{
+  readonly content: string;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
+}>(
+  ({ content, attachments }) =>
+    /\S/u.test(content) ||
+    (attachments !== undefined && attachments.length > 0) ||
+    "Message content or attachments are required",
+);
 
 export const SilanCommandId = CommandId.check(Schema.isMaxLength(128));
 
@@ -578,7 +591,7 @@ export const SilanCreateConversationInput = Schema.Struct({
   conversationId: Schema.optionalKey(SilanConversationId),
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   title: Schema.optionalKey(SilanConversationTitle),
-  initialMessage: Schema.optionalKey(Schema.Struct(userMessageFields)),
+  initialMessage: Schema.optionalKey(Schema.Struct(userMessageFields).check(hasUserMessageBody)),
 });
 export type SilanCreateConversationInput = typeof SilanCreateConversationInput.Type;
 
@@ -596,7 +609,7 @@ const appendTargetFields = {
   expectedRevision: SilanRevision,
 };
 export const SilanAppendUserMessageInput = Schema.Union([
-  Schema.Struct({ ...appendTargetFields, ...userMessageFields }),
+  Schema.Struct({ ...appendTargetFields, ...userMessageFields }).check(hasUserMessageBody),
   Schema.Struct({ ...appendTargetFields, continueFromRunId: SilanRunId }),
 ]);
 export type SilanAppendUserMessageInput = typeof SilanAppendUserMessageInput.Type;
@@ -1119,6 +1132,7 @@ export class SilanValidationError extends Schema.TaggedError<SilanValidationErro
       "invalidPageLimit",
       "invalidUnicode",
       "invalidNoteReference",
+      "invalidAttachments",
       "invalidCursor",
     ]),
   },
@@ -1141,6 +1155,8 @@ export class SilanValidationError extends Schema.TaggedError<SilanValidationErro
         return "The Silan page limit is outside the supported range.";
       case "invalidNoteReference":
         return "The selected note or blocks are unavailable.";
+      case "invalidAttachments":
+        return "One or more attachments are invalid or unavailable.";
       case "invalidUnicode":
         return "The Silan input contains malformed Unicode.";
       case "invalidCursor":
@@ -1245,10 +1261,23 @@ export const SilanModelReasoningItem = Schema.Struct({
 });
 export type SilanModelReasoningItem = typeof SilanModelReasoningItem.Type;
 
+export const SilanModelImage = Schema.Struct({
+  url: Schema.NonEmptyString,
+  mimeType: Schema.NonEmptyString,
+  name: Schema.optionalKey(Schema.String),
+  sizeBytes: Schema.optionalKey(NonNegativeInt),
+});
+export type SilanModelImage = typeof SilanModelImage.Type;
+
 export const SilanModelMessage = Schema.Union([
   Schema.Struct({
-    role: Schema.Literals(["system", "user"]),
+    role: Schema.Literal("system"),
     content: Schema.String,
+  }),
+  Schema.Struct({
+    role: Schema.Literal("user"),
+    content: Schema.String,
+    images: Schema.optionalKey(Schema.Array(SilanModelImage)),
   }),
   Schema.Struct({
     role: Schema.Literal("assistant"),
@@ -1340,6 +1369,7 @@ export class SilanModelError extends Schema.TaggedError<SilanModelError>()("Sila
     "prematureEof",
     "aborted",
     "modelTimeout",
+    "visionUnsupported",
     "transportError",
   ]),
   status: Schema.optionalKey(PositiveInt),
@@ -1366,6 +1396,8 @@ export class SilanModelError extends Schema.TaggedError<SilanModelError>()("Sila
         return "The model request was aborted.";
       case "modelTimeout":
         return "The model took too long to start responding.";
+      case "visionUnsupported":
+        return "The configured model does not support image inputs.";
       case "transportError":
         return "The model API request failed.";
     }

@@ -3,11 +3,18 @@ import {
   SilanWorkError,
   type SilanWorkRpcError,
 } from "@t3tools/contracts/silan/work";
-import { type AuthSessionId, type CommandId, type EnvironmentId } from "@t3tools/contracts";
+import {
+  type AuthSessionId,
+  type ChatAttachment,
+  type CommandId,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import {
   SilanConversation,
   SilanConversationId,
   SilanConversationMessage,
+  SilanMessageAttachments,
+  SilanMessageClientMetadata,
   SilanMessageId,
   SilanObjectRef,
   type SilanPinnedNoteReference,
@@ -74,6 +81,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
@@ -86,6 +94,11 @@ import {
 } from "../../persistence/AuthPairingLinks.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 
+import {
+  captureSilanAttachmentServices,
+  claimConversationAttachments,
+  releaseConversationAttachments,
+} from "./SilanAttachments.ts";
 import { SilanJournalCommand, SilanOutbox } from "./SilanOutbox.ts";
 import {
   SilanRunStore,
@@ -98,6 +111,7 @@ import {
 type PrepareRun = (
   request: SilanRunRequest,
   references: ReadonlyArray<SilanMaterial>,
+  attachments?: ReadonlyArray<ChatAttachment>,
 ) => Effect.Effect<ReadonlyArray<SilanMaterial>, SilanRunRequestError>;
 
 const principalId = SilanPrincipalId.make("local-owner");
@@ -172,6 +186,7 @@ const decodeRunMaterials = Schema.decodeSync(
   ),
 );
 type MessageRow = {
+  readonly attachmentsJson: string | null;
   readonly clientMetadataJson: string | null;
   readonly provenanceJson: string | null;
   readonly wasSteering: number;
@@ -180,6 +195,9 @@ type MessageRow = {
 function decodeMessageRow(row: MessageRow) {
   return messageFromRow({
     ...row,
+    ...(row.attachmentsJson === null
+      ? {}
+      : { attachments: decodeAttachments(row.attachmentsJson) }),
     ...(row.clientMetadataJson === null
       ? {}
       : { clientMetadata: decodeClientMetadata(row.clientMetadataJson) }),
@@ -222,12 +240,10 @@ const stopReceiptJson = Schema.fromJsonString(SilanStopRunResult);
 const titleReceiptJson = Schema.fromJsonString(SilanSetConversationTitleResult);
 const spaceReceiptJson = Schema.fromJsonString(SilanSetConversationSpaceResult);
 const appendReceiptJson = Schema.fromJsonString(SilanAppendUserMessageResult);
-const encodeClientMetadata = Schema.encodeSync(
-  Schema.fromJsonString(SilanConversationMessage.fields.clientMetadata.schema),
-);
-const decodeClientMetadata = Schema.decodeSync(
-  Schema.fromJsonString(SilanConversationMessage.fields.clientMetadata.schema),
-);
+const encodeClientMetadata = Schema.encodeSync(Schema.fromJsonString(SilanMessageClientMetadata));
+const decodeClientMetadata = Schema.decodeSync(Schema.fromJsonString(SilanMessageClientMetadata));
+const encodeAttachments = Schema.encodeSync(Schema.fromJsonString(SilanMessageAttachments));
+const decodeAttachments = Schema.decodeSync(Schema.fromJsonString(SilanMessageAttachments));
 const decodeProvenance = Schema.decodeSync(
   Schema.fromJsonString(SilanConversation.fields.provenance.schema),
 );
@@ -239,6 +255,20 @@ function messageFingerprint(message: UserMessage) {
     metadata && [metadata.clientMessageId, metadata.surface],
     ...(message.noteReference
       ? [["note", message.noteReference.objectId, message.noteReference.blockIds]]
+      : []),
+    ...(message.attachments?.length
+      ? [
+          [
+            "attachments",
+            message.attachments.map(({ id, type, name, mimeType, sizeBytes }) => [
+              id,
+              type,
+              name,
+              mimeType,
+              sizeBytes,
+            ]),
+          ],
+        ]
       : []),
   ];
   if (!message.runRequest) return legacy;
@@ -398,6 +428,7 @@ export class SilanStore extends Context.Service<
       | {
           readonly ordinal: number;
           readonly input: string;
+          readonly attachments?: ReadonlyArray<ChatAttachment>;
           readonly noteReference?: SilanPinnedNoteReference;
           readonly timeZone?: string;
           readonly previousUserMessageAt?: string;
@@ -525,6 +556,7 @@ const make = Effect.gen(function* () {
   const environmentId = yield* identity.getEnvironmentId;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
+  const attachmentServices = yield* captureSilanAttachmentServices;
   const encoder = new TextEncoder();
 
   const resolveOwnerPrincipal = Effect.fn("SilanStore.resolveOwnerPrincipal")(function* (
@@ -599,10 +631,12 @@ const make = Effect.gen(function* () {
     const [row] = yield* sql<{
       ordinal: number;
       input: string;
+      attachmentsJson: string | null;
       clientMetadataJson: string | null;
       previousUserMessageAt: string | null;
     }>`
-      SELECT m.ordinal, m.content AS input, m.client_metadata_json AS clientMetadataJson,
+      SELECT m.ordinal, m.content AS input, m.attachments_json AS attachmentsJson,
+        m.client_metadata_json AS clientMetadataJson,
         (
           SELECT prev.created_at FROM silan_conversation_messages prev
           WHERE prev.environment_id = m.environment_id AND prev.owner_scope = m.owner_scope
@@ -619,9 +653,11 @@ const make = Effect.gen(function* () {
     const metadata = row.clientMetadataJson
       ? decodeClientMetadata(row.clientMetadataJson)
       : undefined;
+    const attachments = row.attachmentsJson ? decodeAttachments(row.attachmentsJson) : undefined;
     return {
       ordinal: row.ordinal,
       input: row.input,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(metadata?.noteReference ? { noteReference: metadata.noteReference } : {}),
       ...(metadata?.timeZone ? { timeZone: metadata.timeZone } : {}),
       ...(row.previousUserMessageAt ? { previousUserMessageAt: row.previousUserMessageAt } : {}),
@@ -668,8 +704,13 @@ const make = Effect.gen(function* () {
       readonly minEpoch?: number;
     },
   ) {
-    const messages = yield* sql<Omit<SilanContextTurn, "text">>`
-      SELECT message_id AS messageId, ordinal, revision, content AS input
+    const messages = yield* sql<
+      Omit<SilanContextTurn, "text" | "attachments" | "images"> & {
+        readonly attachmentsJson: string | null;
+      }
+    >`
+      SELECT message_id AS messageId, ordinal, revision, content AS input,
+        attachments_json AS attachmentsJson
       FROM silan_conversation_messages
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
         AND conversation_id = ${scope.conversationId} AND lifecycle = 'active'
@@ -682,10 +723,14 @@ const make = Effect.gen(function* () {
       options.forSummary,
       options.minEpoch,
     );
-    return messages.map((message): SilanContextTurn => ({
-      ...message,
-      ...(outputs.get(message.messageId) ?? { text: null }),
-    }));
+    return messages.map(({ attachmentsJson, ...message }): SilanContextTurn => {
+      const attachments = attachmentsJson ? decodeAttachments(attachmentsJson) : undefined;
+      return {
+        ...message,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        ...(outputs.get(message.messageId) ?? { text: null }),
+      };
+    });
   });
 
   const saveContextCheckpoint = Effect.fn("SilanStore.saveContextCheckpoint")(function* (
@@ -713,38 +758,67 @@ const make = Effect.gen(function* () {
 
   const prepare = Effect.fn("SilanStore.prepare")(function* (
     owner: SilanOwner,
-    conversationId: SilanConversationId | undefined,
+    conversationId: SilanConversationId,
+    existingConversationId: SilanConversationId | undefined,
     message: UserMessage | undefined,
     prepareRun: PrepareRun,
   ) {
-    if (!message?.runRequest) return undefined;
-    const request = decodeRunRequest(message.runRequest);
-    if (Option.isNone(request))
-      return yield* new SilanRunRequestError({ reason: "invalidMaterials" });
-    const epoch = yield* readEpoch(owner);
-    const references: SilanMaterial[] = [];
-    for (const reference of request.value.materialReferences ?? []) {
-      if (!conversationId) return yield* new SilanRunRequestError({ reason: "invalidMaterials" });
-      const runScope = { ...owner, conversationId };
-      const found = yield* runs
-        .referenceMaterial(runScope, epoch, reference)
-        .pipe(Effect.mapError(() => new SilanRunRequestError({ reason: "invalidMaterials" })));
-      if (
-        !found ||
-        !(yield* readRunInput(runScope, found.inputMessageId)) ||
-        references.some(({ materialId }) => materialId === found.material.materialId)
-      ) {
+    if (!message) return undefined;
+    const hasAttachments = (message.attachments?.length ?? 0) > 0;
+    if (!message.runRequest && !hasAttachments) return undefined;
+    const claimed = yield* claimConversationAttachments(
+      attachmentServices,
+      conversationId,
+      message.attachments,
+    );
+    if (!message.runRequest) {
+      return {
+        attachments: claimed.attachments,
+        claimedPaths: claimed.claimedPaths,
+        run: undefined,
+      };
+    }
+    const preparedRun = yield* Effect.gen(function* () {
+      const request = decodeRunRequest(message.runRequest);
+      if (Option.isNone(request)) {
         return yield* new SilanRunRequestError({ reason: "invalidMaterials" });
       }
-      references.push(found.material);
-    }
+      const epoch = yield* readEpoch(owner);
+      const references: SilanMaterial[] = [];
+      for (const reference of request.value.materialReferences ?? []) {
+        if (!existingConversationId) {
+          return yield* new SilanRunRequestError({ reason: "invalidMaterials" });
+        }
+        const runScope = { ...owner, conversationId: existingConversationId };
+        const found = yield* runs
+          .referenceMaterial(runScope, epoch, reference)
+          .pipe(Effect.mapError(() => new SilanRunRequestError({ reason: "invalidMaterials" })));
+        if (
+          !found ||
+          !(yield* readRunInput(runScope, found.inputMessageId)) ||
+          references.some(({ materialId }) => materialId === found.material.materialId)
+        ) {
+          return yield* new SilanRunRequestError({ reason: "invalidMaterials" });
+        }
+        references.push(found.material);
+      }
+      return {
+        materials: yield* prepareRun(request.value, references, claimed.attachments),
+        referenceEpoch: references.length > 0 ? epoch : undefined,
+        ...(request.value.model === undefined ? {} : { model: request.value.model }),
+        ...(request.value.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: request.value.reasoningEffort }),
+      };
+    }).pipe(
+      Effect.onError(() =>
+        releaseConversationAttachments(attachmentServices, claimed.claimedPaths),
+      ),
+    );
     return {
-      materials: yield* prepareRun(request.value, references),
-      referenceEpoch: references.length > 0 ? epoch : undefined,
-      ...(request.value.model === undefined ? {} : { model: request.value.model }),
-      ...(request.value.reasoningEffort === undefined
-        ? {}
-        : { reasoningEffort: request.value.reasoningEffort }),
+      attachments: claimed.attachments,
+      claimedPaths: claimed.claimedPaths,
+      run: preparedRun,
     };
   });
 
@@ -752,7 +826,7 @@ const make = Effect.gen(function* () {
     owner: SilanOwner,
     caller: SilanCaller,
     message: SilanConversationMessage,
-    prepared: Effect.Success<ReturnType<typeof prepare>>,
+    prepared: NonNullable<Effect.Success<ReturnType<typeof prepare>>>["run"] | undefined,
     steeringRunId?: SilanRunId,
   ) {
     if (!prepared) return {};
@@ -802,6 +876,7 @@ const make = Effect.gen(function* () {
     environment_id AS environmentId, owner_scope AS ownerScope, conversation_id AS conversationId,
     message_id AS id, author_principal_id AS authorPrincipalId, kind, ordinal, content, lifecycle,
     revision, created_at AS createdAt, updated_at AS updatedAt,
+    attachments_json AS attachmentsJson,
     client_metadata_json AS clientMetadataJson, provenance_json AS provenanceJson,
     EXISTS (
       SELECT 1 FROM silan_runs r
@@ -856,6 +931,7 @@ const make = Effect.gen(function* () {
     owner: SilanOwner,
     conversation: SilanConversation,
     input: UserMessage,
+    attachments: ReadonlyArray<ChatAttachment> | undefined,
     pinNote: PinNote,
     now: string,
     sequence: number,
@@ -880,6 +956,7 @@ const make = Effect.gen(function* () {
         : undefined;
     const message: SilanConversationMessage = {
       content: input.content,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(clientMetadata ? { clientMetadata } : {}),
       id: SilanMessageId.make(yield* random.uuidV4()),
       conversationId: conversation.id,
@@ -893,17 +970,33 @@ const make = Effect.gen(function* () {
       createdAt: now,
       updatedAt: now,
     };
-    yield* sql`
-      INSERT INTO silan_conversation_messages (
-        environment_id, owner_scope, conversation_id, message_id, author_principal_id,
-        kind, ordinal, sequence, content, client_metadata_json, lifecycle, revision, created_at, updated_at
-      ) VALUES (
-        ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
-        ${message.authorPrincipalId}, ${message.kind}, ${message.ordinal}, ${sequence}, ${message.content},
-        ${message.clientMetadata ? encodeClientMetadata(message.clientMetadata) : null},
-        ${message.lifecycle}, ${message.revision}, ${now}, ${now}
-      )
-    `;
+    if (message.attachments && message.attachments.length > 0) {
+      yield* sql`
+        INSERT INTO silan_conversation_messages (
+          environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+          kind, ordinal, sequence, content, attachments_json, client_metadata_json, lifecycle,
+          revision, created_at, updated_at
+        ) VALUES (
+          ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
+          ${message.authorPrincipalId}, ${message.kind}, ${message.ordinal}, ${sequence}, ${message.content},
+          ${encodeAttachments(message.attachments)},
+          ${message.clientMetadata ? encodeClientMetadata(message.clientMetadata) : null},
+          ${message.lifecycle}, ${message.revision}, ${now}, ${now}
+        )
+      `;
+    } else {
+      yield* sql`
+        INSERT INTO silan_conversation_messages (
+          environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+          kind, ordinal, sequence, content, client_metadata_json, lifecycle, revision, created_at, updated_at
+        ) VALUES (
+          ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
+          ${message.authorPrincipalId}, ${message.kind}, ${message.ordinal}, ${sequence}, ${message.content},
+          ${message.clientMetadata ? encodeClientMetadata(message.clientMetadata) : null},
+          ${message.lifecycle}, ${message.revision}, ${now}, ${now}
+        )
+      `;
+    }
     return message;
   });
 
@@ -927,6 +1020,7 @@ const make = Effect.gen(function* () {
       prepared: Effect.Effect<P | undefined, PE>,
     ) => Effect.Effect<Omit<A, "receipt"> & { readonly unchanged?: true }, E>,
     synchronizeCommit?: SynchronizeCommit,
+    onPrepareAbandoned?: (prepared: P) => Effect.Effect<void>,
   ) {
     const payload = yield* encodeFingerprint(fingerprint).pipe(Effect.orDie);
     const payloadDigest = yield* digest.digestHex(Digest.sha256, encoder.encode(payload));
@@ -950,12 +1044,15 @@ const make = Effect.gen(function* () {
       return { result, replayed: true, sequence: 0 };
     });
     let prepared: Effect.Effect<P | undefined, PE> = Effect.undefined;
+    let preparedValue: P | undefined;
     if (prepareMutation) {
       const existing = yield* NodeSqliteClient.readOnly(
         sql.withTransaction(authorize.pipe(Effect.andThen(readReceipt))),
       );
       if (existing) return existing;
-      prepared = Effect.fromResult(yield* Effect.result(prepareMutation));
+      const outcome = yield* Effect.result(prepareMutation);
+      if (Result.isSuccess(outcome)) preparedValue = outcome.success;
+      prepared = Effect.fromResult(outcome);
     }
 
     const commit = sql.withTransaction(
@@ -1020,7 +1117,17 @@ const make = Effect.gen(function* () {
         };
       }),
     );
-    return yield* synchronizeCommit?.(commit) ?? commit;
+    const committed = yield* (synchronizeCommit?.(commit) ?? commit).pipe(
+      Effect.onError(() =>
+        preparedValue !== undefined && onPrepareAbandoned
+          ? onPrepareAbandoned(preparedValue)
+          : Effect.void,
+      ),
+    );
+    if (committed.replayed && preparedValue !== undefined && onPrepareAbandoned) {
+      yield* onPrepareAbandoned(preparedValue);
+    }
+    return committed;
   });
 
   const readSnapshot = Effect.fn("SilanStore.readSnapshot")(
@@ -1296,9 +1403,9 @@ const make = Effect.gen(function* () {
             yield* sql`
             INSERT INTO silan_conversation_messages (
               environment_id, owner_scope, conversation_id, message_id, author_principal_id,
-              kind, ordinal, sequence, content, lifecycle, revision, created_at, updated_at
+              kind, ordinal, sequence, content, attachments_json, lifecycle, revision, created_at, updated_at
             ) SELECT environment_id, owner_scope, ${id}, lower(hex(randomblob(16))), author_principal_id,
-              kind, row_number() OVER (ORDER BY ordinal), ${sequence}, content, 'active', 1, created_at, ${now}
+              kind, row_number() OVER (ORDER BY ordinal), ${sequence}, content, attachments_json, 'active', 1, created_at, ${now}
             FROM silan_conversation_messages
             WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
               AND conversation_id = ${source.id} AND lifecycle = 'active' AND ordinal <= ${ordinal}
@@ -1342,6 +1449,15 @@ const make = Effect.gen(function* () {
         input.initialMessage?.content,
         input.initialMessage?.clientMetadata?.clientMessageId,
       ]);
+      if (
+        input.initialMessage &&
+        !/\S/u.test(input.initialMessage.content) &&
+        !(input.initialMessage.attachments && input.initialMessage.attachments.length > 0)
+      ) {
+        return yield* new SilanValidationError({ reason: "invalidAttachments" });
+      }
+      const conversationId =
+        input.conversationId ?? SilanConversationId.make(yield* random.uuidV4());
       return yield* withReceipt(
         owner,
         resolveOwnerPrincipal(caller),
@@ -1355,13 +1471,13 @@ const make = Effect.gen(function* () {
         ],
         createReceiptJson,
         (result) => result.conversation.revision,
-        prepare(owner, undefined, input.initialMessage, prepareRun),
+        prepare(owner, conversationId, undefined, input.initialMessage, prepareRun),
         (now, eventSequence, prepared) =>
           Effect.gen(function* () {
             yield* ensureSpaceExists(owner, input.spaceId);
             const sequence = yield* eventSequence;
             const conversation: SilanConversation = {
-              id: input.conversationId ?? SilanConversationId.make(yield* random.uuidV4()),
+              id: conversationId,
               environmentId: owner.environmentId,
               ownerScope: owner.ownerScope,
               spaceId: input.spaceId ?? null,
@@ -1404,10 +1520,12 @@ const make = Effect.gen(function* () {
         `;
             if (!inserted) return yield* new SilanValidationError({ reason: "conversationExists" });
             if (!input.initialMessage) return { conversation };
+            const preparedMessage = yield* prepared;
             const message = yield* insertMessage(
               owner,
               conversation,
               input.initialMessage,
+              preparedMessage?.attachments,
               pinNote,
               now,
               sequence,
@@ -1415,9 +1533,14 @@ const make = Effect.gen(function* () {
             return {
               conversation,
               message,
-              ...(yield* queueRun(owner, caller, message, yield* prepared)),
+              ...(yield* queueRun(owner, caller, message, preparedMessage?.run)),
             };
           }),
+        undefined,
+        (prepared) =>
+          prepared
+            ? releaseConversationAttachments(attachmentServices, prepared.claimedPaths)
+            : Effect.void,
       );
     },
     Effect.catchTags({ SqlError: Effect.die }),
@@ -1441,6 +1564,13 @@ const make = Effect.gen(function* () {
         userMessage?.content,
         userMessage?.clientMetadata?.clientMessageId,
       ]);
+      if (
+        userMessage &&
+        !/\S/u.test(userMessage.content) &&
+        !(userMessage.attachments && userMessage.attachments.length > 0)
+      ) {
+        return yield* new SilanValidationError({ reason: "invalidAttachments" });
+      }
       return yield* withReceipt(
         owner,
         resolveOwnerPrincipal(caller),
@@ -1453,7 +1583,9 @@ const make = Effect.gen(function* () {
         ],
         appendReceiptJson,
         (result) => result.conversation.revision,
-        userMessage ? prepare(owner, input.conversationId, userMessage, prepareRun) : undefined,
+        userMessage
+          ? prepare(owner, input.conversationId, input.conversationId, userMessage, prepareRun)
+          : undefined,
         (now, eventSequence, prepared) =>
           Effect.gen(function* () {
             const sequence = yield* eventSequence;
@@ -1472,7 +1604,8 @@ const make = Effect.gen(function* () {
             if (continuation !== undefined && (yield* runs.active(scope))) {
               return yield* new SilanRunRequestError({ reason: "busy" });
             }
-            const runnable = yield* prepared;
+            const preparedMessage = yield* prepared;
+            const runnable = preparedMessage?.run;
             const queue = runnable ? yield* runs.queueState(scope) : undefined;
             if (queue && queue.count >= MAX_QUEUED_RUNS) {
               return yield* new SilanRunRequestError({ reason: "busy" });
@@ -1518,6 +1651,7 @@ const make = Effect.gen(function* () {
               owner,
               conversation,
               userMessage,
+              preparedMessage?.attachments,
               pinNote,
               updatedAt,
               sequence,
@@ -1531,6 +1665,10 @@ const make = Effect.gen(function* () {
             };
           }),
         synchronizeCommit,
+        (prepared) =>
+          prepared
+            ? releaseConversationAttachments(attachmentServices, prepared.claimedPaths)
+            : Effect.void,
       );
     },
     Effect.catchTags({ SqlError: Effect.die }),

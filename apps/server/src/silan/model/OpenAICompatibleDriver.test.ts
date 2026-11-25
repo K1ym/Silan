@@ -1016,3 +1016,57 @@ it.effect(
       expect(sentBodies[2]).toMatchObject({ model: "gpt-default", reasoning_effort: "low" });
     }),
 );
+
+it.effect(
+  "serializes multimodal user images as image_url parts and maps vision rejections to visionUnsupported",
+  () =>
+    Effect.gen(function* () {
+      const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
+      let sentBody: Record<string, unknown> | undefined;
+      const service = yield* driver();
+      const multimodalRequest: SilanModelRequest = {
+        selection: request.selection,
+        messages: [
+          {
+            role: "user",
+            content: "What is in this screenshot?",
+            images: [{ url: dataUrl, mimeType: "image/png", name: "screen.png", sizeBytes: 8 }],
+          },
+        ],
+      };
+      const okEvents = yield* service.stream(multimodalRequest).pipe(
+        Stream.runCollect,
+        Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+          sentBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return reply(chunk({ content: "A chart." }) + chunk({}, "stop") + done)(url, init);
+        }),
+      );
+      expect(okEvents.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      expect(sentBody?.messages).toEqual([
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What is in this screenshot?" },
+            { type: "image_url", image_url: { url: dataUrl } },
+          ],
+        },
+      ]);
+
+      const failure = yield* service.stream(multimodalRequest).pipe(
+        Stream.runDrain,
+        Effect.flip,
+        Effect.provideService(FetchHttpClient.Fetch, async () =>
+          Response.json(
+            {
+              error: {
+                message: "Invalid content type. image_url is only supported by certain models.",
+              },
+            },
+            { status: 400 },
+          ),
+        ),
+      );
+      expect(failure._tag).toBe("SilanModelError");
+      expect(failure.reason).toBe("visionUnsupported");
+    }),
+);

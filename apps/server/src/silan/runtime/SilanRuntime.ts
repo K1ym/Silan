@@ -8,6 +8,7 @@ import {
 import {
   SILAN_REASONING_MAX_BYTES_PER_ROUND,
   SILAN_REASONING_MAX_BYTES_PER_RUN,
+  type SilanModelImage,
   type SilanModelMessage,
   type SilanModelRequest,
   type SilanModelReasoningItem,
@@ -60,6 +61,12 @@ import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryStore } from "../memory/SilanMemory.ts";
 import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
 import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
+import {
+  SILAN_IMAGE_MAX_SINGLE_BYTES,
+  captureSilanAttachmentServices,
+  materializeContextImages,
+  materializeSteeringImages,
+} from "../foundation/SilanAttachments.ts";
 import {
   SilanJournalCommand,
   SilanOutbox,
@@ -257,6 +264,7 @@ const make = Effect.gen(function* () {
   const notes = yield* SilanNotes;
   const scheduler = yield* SilanWorkerScheduler;
   const hooks = yield* SilanHooks;
+  const attachmentServices = yield* captureSilanAttachmentServices;
   const recover = service.recoverWork.pipe(Effect.andThen(recoverRuns(runs, outbox)));
 
   type Run = NonNullable<Effect.Success<ReturnType<typeof runs.get>>>;
@@ -359,6 +367,8 @@ const make = Effect.gen(function* () {
             return "invalidResponse";
           case "modelTimeout":
             return "modelTimeout";
+          case "visionUnsupported":
+            return "visionUnsupported";
           default:
             return "modelFailed";
         }
@@ -463,6 +473,7 @@ const make = Effect.gen(function* () {
       recent,
       materials,
       input: runInput.input,
+      ...(runInput.attachments ? { attachments: runInput.attachments } : {}),
       ...(noteReference ? { noteReference } : {}),
       ...(runInput.timeZone ? { timeZone: runInput.timeZone } : {}),
       ...(runInput.previousUserMessageAt
@@ -506,6 +517,7 @@ const make = Effect.gen(function* () {
       pending.push({
         ...item,
         input: input.input,
+        ...(input.attachments ? { attachments: input.attachments } : {}),
         noteReference: yield* loadNoteReference(owner.value, input.noteReference),
         materials: yield* runs.materials(item.id),
       });
@@ -562,6 +574,7 @@ const make = Effect.gen(function* () {
     };
     usageByRun.set(initial.id, usage);
     let basis: Effect.Success<ReturnType<typeof loadBasis>> | undefined;
+    let materializedBasis: Effect.Success<ReturnType<typeof materializeContextImages>> | undefined;
     let exchangeEpoch: number | undefined;
     let visibleText = initial.text;
     let partialReply = visibleText;
@@ -812,6 +825,15 @@ const make = Effect.gen(function* () {
         }
       }
       basis = contextBasis;
+      if (rebuilt || !materializedBasis) {
+        materializedBasis = yield* materializeContextImages(attachmentServices, {
+          currentText: contextBasis.input,
+          currentAttachments: contextBasis.attachments,
+          currentMaterialNames: new Set(contextBasis.materials.map(({ name }) => name)),
+          recent: contextBasis.recent,
+        });
+      }
+      const resolvedBasis = materializedBasis;
       epoch = basis.epoch;
       const run = { ...initial, epoch };
       exchangeEpoch = basis.epoch;
@@ -852,13 +874,22 @@ const make = Effect.gen(function* () {
           ? Math.min(FINAL_REPLY_TOKENS, binding.maxOutputTokens ?? FINAL_REPLY_TOKENS)
           : binding.maxOutputTokens,
       );
-      const compile = (pending: typeof steered) => {
+      type PreparedSteering = Effect.Success<ReturnType<typeof pendingSteering>>[number] & {
+        readonly renderedInput: string;
+        readonly images: ReadonlyArray<SilanModelImage>;
+      };
+      const compile = (pending: ReadonlyArray<PreparedSteering>) => {
         const steer = [...steered, ...pending];
         const steeringNotes = steer.flatMap(({ inputMessageId, noteReference }) =>
           noteReference ? [{ inputMessageId, ...noteReference }] : [],
         );
         return compileSilanContext({
           ...contextBasis,
+          input: resolvedBasis.input,
+          ...(resolvedBasis.inputImages.length > 0
+            ? { inputImages: resolvedBasis.inputImages }
+            : {}),
+          recent: resolvedBasis.recent,
           materials: [
             ...contextBasis.materials,
             ...steer.flatMap(({ materials }) => materials.map(materialMetadata)),
@@ -900,7 +931,11 @@ const make = Effect.gen(function* () {
           exchange: [
             ...ledger(),
             ...exchange.flatMap(({ messages }) => messages),
-            ...pending.map(({ input }): SilanModelMessage => ({ role: "user", content: input })),
+            ...pending.map(({ renderedInput, images }): SilanModelMessage =>
+              images.length > 0
+                ? { role: "user", content: renderedInput, images }
+                : { role: "user", content: renderedInput },
+            ),
           ],
           window,
           maxOutputTokens: outputBudget,
@@ -910,7 +945,27 @@ const make = Effect.gen(function* () {
         outbox.transaction(
           Effect.gen(function* () {
             yield* fenceRunning(job, run);
-            const selected = yield* pendingSteering(run);
+            const rawSelected = yield* pendingSteering(run);
+            const steeringBudget = {
+              remainingBytes: resolvedBasis.remainingBytes,
+              remainingImages: resolvedBasis.remainingImages,
+              maxSingleBytes: SILAN_IMAGE_MAX_SINGLE_BYTES,
+            };
+            const selected: PreparedSteering[] = [];
+            for (const item of rawSelected) {
+              const materialized = yield* materializeSteeringImages(
+                attachmentServices,
+                item.input,
+                item.attachments,
+                new Set(item.materials.map(({ name }) => name)),
+                steeringBudget,
+              );
+              selected.push({
+                ...item,
+                renderedInput: materialized.text,
+                images: materialized.images,
+              });
+            }
             const exchangeSize = () =>
               exchange.reduce(
                 (size, group) => size + ("estimatedSize" in group ? group.estimatedSize : 0),
@@ -1050,10 +1105,11 @@ const make = Effect.gen(function* () {
                       Effect.sync(() => {
                         steered.push(...selected);
                         exchange.push({
-                          messages: selected.map(({ input }) => ({
-                            role: "user",
-                            content: input,
-                          })),
+                          messages: selected.map(({ renderedInput, images }): SilanModelMessage =>
+                            images.length > 0
+                              ? { role: "user", content: renderedInput, images }
+                              : { role: "user", content: renderedInput },
+                          ),
                         });
                       }),
                     ),

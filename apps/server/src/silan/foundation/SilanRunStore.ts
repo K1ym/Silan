@@ -1,5 +1,6 @@
 import {
   type AuthSessionId,
+  type ChatAttachment,
   type EnvironmentId,
   SilanReasoningEffort,
   TrimmedNonEmptyString,
@@ -22,6 +23,7 @@ import {
   SilanRunProjection,
   SilanRunUsage,
   type SilanMaterialReference,
+  type SilanModelImage,
   type SilanRunBudget,
   type SilanRunFailure,
   type SilanRunRecovery,
@@ -142,6 +144,8 @@ export interface SilanContextTurn {
   readonly revision: number;
   readonly ordinal: number;
   readonly input: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
+  readonly images?: ReadonlyArray<SilanModelImage>;
   readonly text: string | null;
   readonly interrupted?: boolean;
   readonly truncated?: boolean;

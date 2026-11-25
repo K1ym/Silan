@@ -21,6 +21,7 @@ import { SilanMessageId } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkingDefault } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkId } from "@t3tools/contracts/silan/work";
 import type {
+  SilanModelImage,
   SilanModelMessage,
   SilanModelToolDefinition,
   SilanRunRecovery,
@@ -28,6 +29,11 @@ import type {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import {
+  appendAttachmentMarkers,
+  formatAttachmentsAsMarkers,
+  formatImagePlaceholder,
+} from "../foundation/SilanAttachments.ts";
 import type {
   SilanAnchor,
   SilanCheckpoint,
@@ -82,14 +88,34 @@ export const RECENT_TURN_LIMIT = 32;
 // allowed to fill the context budget rather than the compacted-tail size.
 export const UNCOMPACTED_TURN_LIMIT = 256;
 
+const IMAGE_TOKEN_ESTIMATE = 1_024;
+
 export function estimateSilanInput(
   messages: ReadonlyArray<SilanModelMessage>,
   tools: ReadonlyArray<SilanModelToolDefinition> = [],
 ) {
+  let imageCount = 0;
+  let hasImages = false;
+  for (const message of messages) {
+    if (message.role === "user" && message.images && message.images.length > 0) {
+      hasImages = true;
+      imageCount += message.images.length;
+    }
+  }
+  const textMessages = hasImages
+    ? messages.map((message) => {
+        if (message.role === "user" && message.images && message.images.length > 0) {
+          const { images: _images, ...textOnly } = message;
+          return textOnly;
+        }
+        return message;
+      })
+    : messages;
   return (
     16 +
     messages.length * 4 +
-    estimateSilanText(JSON.stringify(messages)) +
+    imageCount * IMAGE_TOKEN_ESTIMATE +
+    estimateSilanText(JSON.stringify(textMessages)) +
     estimateSilanText(JSON.stringify(tools))
   );
 }
@@ -310,13 +336,26 @@ function contextReply({ text, interrupted, truncated, actionSummary }: SilanCont
 }
 
 function turnMessages(turn: SilanContextTurn): ReadonlyArray<SilanModelMessage> {
-  const user = { role: "user", content: turn.input } as const;
+  const user: SilanModelMessage = turn.images?.length
+    ? { role: "user", content: turn.input, images: turn.images }
+    : { role: "user", content: turn.input };
   const content = contextReply(turn);
   return content === null ? [user] : [user, { role: "assistant", content }];
 }
 
+function degradeTurnImages(turn: SilanContextTurn): SilanContextTurn {
+  if (!turn.images?.length) return turn;
+  const markers = turn.images.map((image) => formatImagePlaceholder(image.name ?? "image"));
+  const { images: _images, ...rest } = turn;
+  return {
+    ...rest,
+    input: appendAttachmentMarkers(turn.input, markers),
+  };
+}
+
 export function compileSilanContext(options: {
   readonly input: string;
+  readonly inputImages?: ReadonlyArray<SilanModelImage>;
   readonly inputMessageId?: string;
   readonly workingDefaults?: ReadonlyArray<SilanWorkingDefault>;
   readonly conversation?: ConversationContext;
@@ -346,7 +385,10 @@ export function compileSilanContext(options: {
   readonly ownerUnderstanding?: ReadonlyArray<SilanRecall>;
   readonly ownerMatters?: ReadonlyArray<SilanMatter>;
 }) {
-  const tail = [{ role: "user", content: options.input }, ...options.exchange] as const;
+  const userMessage: SilanModelMessage = options.inputImages?.length
+    ? { role: "user", content: options.input, images: options.inputImages }
+    : { role: "user", content: options.input };
+  const tail = [userMessage, ...options.exchange] as const;
   const ownerUnderstanding = options.ownerUnderstanding ?? [];
   const ownerMatters = options.ownerMatters?.filter(({ status }) => status === "active") ?? [];
   let continuingPartialReply: true | undefined;
@@ -500,11 +542,17 @@ export function compileSilanContext(options: {
   );
   let compact = candidates.length === (options.recentLimit ?? RECENT_TURN_LIMIT);
   for (const turn of candidates) {
-    const messages = turnMessages(turn);
-    const size = estimatedInput + estimateSilanExchange(messages);
+    let messages = turnMessages(turn);
+    let size = estimatedInput + estimateSilanExchange(messages);
+    if (size > budget && turn.images?.length) {
+      messages = turnMessages(degradeTurnImages(turn));
+      size = estimatedInput + estimateSilanExchange(messages);
+    }
     compact ||= size - exchangeSize >= base * 0.75;
     if (size > budget) {
-      const excerpt = latestRawTurn(turn, budget, (older) => estimate([...older, ...history]));
+      const excerpt = latestRawTurn(degradeTurnImages(turn), budget, (older) =>
+        estimate([...older, ...history]),
+      );
       history.unshift(...excerpt);
       estimatedInput = estimate(history);
       break;
@@ -675,7 +723,10 @@ export function planSilanSummary(
   const target = base * (0.75 - 0.5) + ANCHOR_BUDGET;
   let sourceSize = 0;
   for (const turn of candidates) {
-    const { messageId, revision, input } = turn;
+    const { messageId, revision } = turn;
+    const input = turn.attachments?.length
+      ? appendAttachmentMarkers(turn.input, formatAttachmentsAsMarkers(turn.attachments))
+      : turn.input;
     const rawEvidence = { messageId, revision, input, reply: contextReply(turn) };
     const evidence =
       dialogue.length === 0

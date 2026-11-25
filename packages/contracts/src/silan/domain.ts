@@ -12,6 +12,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
+import { ChatAttachment, PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "../chatAttachment.ts";
 
 const LONE_SURROGATE_PATTERN = /[\uD800-\uDFFF]/u;
 
@@ -104,6 +105,16 @@ export const SilanMessageContent = Schema.String.check(
   Schema.isMaxLength(32_000),
 );
 
+export const SilanMessageContentOrEmpty = Schema.String.check(
+  wellFormedUnicode,
+  Schema.isMaxLength(32_000),
+);
+
+export const SilanMessageAttachments = Schema.Array(ChatAttachment).check(
+  Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+);
+export type SilanMessageAttachments = typeof SilanMessageAttachments.Type;
+
 export const SilanNoteBlockId = Schema.String.check(
   Schema.isPattern(/^(?!(?:__proto__|prototype|constructor)$)[A-Za-z0-9_-]{1,96}$/u),
 );
@@ -145,10 +156,18 @@ export const SilanConversationMessage = Schema.Struct({
   authorPrincipalId: SilanPrincipalId,
   kind: Schema.Literal("user"),
   ordinal: PositiveInt,
-  content: SilanMessageContent,
+  content: SilanMessageContentOrEmpty,
+  attachments: Schema.optionalKey(SilanMessageAttachments),
   clientMetadata: Schema.optionalKey(SilanMessageClientMetadata),
   steering: Schema.optionalKey(Schema.Literal(true)),
-});
+}).check(
+  Schema.makeFilter(
+    ({ content, attachments }) =>
+      /\S/u.test(content) ||
+      (attachments !== undefined && attachments.length > 0) ||
+      "Message content or attachments are required",
+  ),
+);
 export type SilanConversationMessage = typeof SilanConversationMessage.Type;
 
 export const SilanExperienceId = SilanId.pipe(Schema.brand("SilanExperienceId"));

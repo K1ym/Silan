@@ -19,6 +19,7 @@ import {
   SILAN_FIRST_OUTPUT_TIMEOUT_MS,
   type FirstOutputWindow,
   firstOutputBound,
+  isVisionUnsupportedError,
   openModelStream,
   providerErrorMessage,
   readSse,
@@ -220,6 +221,7 @@ const readEvents = (
   requestedModel: string,
   apiKey: string,
   firstOutput: FirstOutputWindow,
+  hasImages: boolean,
 ) => {
   let started = false;
   let done = false;
@@ -244,7 +246,10 @@ const readEvents = (
     if (frame.event === "error" || Result.isFailure(decoded)) {
       const providerMessage = providerErrorMessage(frame.data, apiKey);
       return yield* new SilanModelError({
-        reason: "protocolError",
+        reason:
+          hasImages && isVisionUnsupportedError(undefined, providerMessage)
+            ? "visionUnsupported"
+            : "protocolError",
         ...(providerMessage === undefined ? {} : { providerMessage }),
       });
     }
@@ -378,7 +383,17 @@ const readEvents = (
 const toChatMessage = (message: Exclude<SilanModelMessage, { readonly role: "system" }>) => {
   switch (message.role) {
     case "user":
-      return message;
+      if (!message.images?.length) return message;
+      return {
+        role: "user" as const,
+        content: [
+          ...(message.content === "" ? [] : [{ type: "text" as const, text: message.content }]),
+          ...message.images.map((image) => ({
+            type: "image_url" as const,
+            image_url: { url: image.url },
+          })),
+        ],
+      };
     case "assistant":
       return {
         role: message.role,
@@ -483,20 +498,34 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
     );
   };
 
+  const hasImages = input.messages.some(
+    (message) => message.role === "user" && (message.images?.length ?? 0) > 0,
+  );
   const opened = yield* openModelStream(
     makeRequest(geminiThinkingMode),
     connection.apiKey,
     signal,
     timeoutMs,
+    { hasImages },
   ).pipe(
     Effect.catchIf(
       (error) =>
-        geminiThinkingMode !== "standard" && (error.status === 400 || error.status === 422),
+        geminiThinkingMode !== "standard" &&
+        error.reason !== "visionUnsupported" &&
+        (error.status === 400 || error.status === 422),
       () => {
         rememberUnsupported(geminiThoughtsUnsupported, cacheKey);
-        return openModelStream(makeRequest("standard"), connection.apiKey, signal, timeoutMs);
+        return openModelStream(makeRequest("standard"), connection.apiKey, signal, timeoutMs, {
+          hasImages,
+        });
       },
     ),
   );
-  return readEvents(opened.response, input.selection.model, connection.apiKey, opened.firstOutput);
+  return readEvents(
+    opened.response,
+    input.selection.model,
+    connection.apiKey,
+    opened.firstOutput,
+    hasImages,
+  );
 });

@@ -2251,6 +2251,7 @@ function SilanRunFailureNotice({
     invalidResponse: gt("Unreadable model response"),
     budgetExceeded: gt("Reached run limit"),
     accessChanged: gt("Access changed mid-reply"),
+    visionUnsupported: gt("Model does not support images"),
   }[failure.kind];
 
   const reason = (() => {
@@ -2295,6 +2296,10 @@ function SilanRunFailureNotice({
       }
       case "accessChanged":
         return gt("Permissions or settings changed while she was replying, so this turn stopped.");
+      case "visionUnsupported":
+        return gt(
+          "The selected model cannot read images. Switch to a vision-capable model and try again.",
+        );
     }
   })();
 
