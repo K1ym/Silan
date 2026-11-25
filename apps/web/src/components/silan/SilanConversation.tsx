@@ -473,7 +473,6 @@ export function SilanConversation({
 
   return (
     <SidebarInset
-      // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
       aria-label="Silan"
       role="main"
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
@@ -2045,7 +2044,6 @@ function SilanResponse({
   });
 
   return (
-    // oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated
     <article className="group/silan-reply min-w-0 space-y-2.5" aria-label="Silan">
       {run.materialNames.length ? (
         <p className="text-xs text-muted-foreground">
@@ -2245,7 +2243,6 @@ function SilanRunFailureNotice({
       ariaLabel={`${gt("Didn’t work")} · ${headline}`}
       headerLead={
         <>
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
           <span className="font-medium text-foreground">Silan</span>
           <span aria-hidden="true" className="text-muted-foreground">
             ·
