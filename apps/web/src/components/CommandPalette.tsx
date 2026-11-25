@@ -289,6 +289,7 @@ import { readIssueListPreferences } from "~/components/issue/issueListPreference
 import { IssueGlyph } from "~/components/issue/issuePresentation";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
+import { SilanCommandPaletteDialog } from "../silan/palette/SilanCommandPalette";
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
@@ -374,6 +375,16 @@ function CommandPaletteDialog(props: {
 }) {
   const gt = useGT();
   const composerHandleRef = useComposerHandleContext();
+  const { environments } = useEnvironments();
+  const hasSilanConversations = environments.some(
+    (environment) => environment.serverConfig?.silanConversations === true,
+  );
+  const isLegacyOpenIntent =
+    props.openIntent?.kind === "add-project" ||
+    props.openIntent?.kind === "new-thread-in" ||
+    props.openIntent?.kind === "change-theme" ||
+    Boolean(props.openIntent?.kind === "search" && props.openIntent.linkedThreads !== undefined);
+  const useSilanPalette = props.mode === "command" && hasSilanConversations && !isLegacyOpenIntent;
 
   return (
     <CommandDialogPopup
@@ -387,6 +398,7 @@ function CommandPaletteDialog(props: {
       className={cn("overflow-hidden", props.mode === "content" && "h-105")}
       data-command-palette="true"
       data-palette-mode={props.mode}
+      data-silan-palette-popup={useSilanPalette ? "" : undefined}
       data-testid="command-palette"
       finalFocus={() => {
         if (restoreWorkspaceFocusFromPalette()) return false;
@@ -406,6 +418,12 @@ function CommandPaletteDialog(props: {
         <ProjectFilePicker setOpen={props.setOpen} />
       ) : props.mode === "content" ? (
         <ProjectContentSearchDialog onOpenChange={props.setOpen} />
+      ) : useSilanPalette ? (
+        <SilanCommandPaletteDialog
+          key={props.session}
+          openIntent={props.openIntent}
+          setOpen={props.setOpen}
+        />
       ) : (
         <OpenCommandPaletteDialog
           key={props.session}

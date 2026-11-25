@@ -1,0 +1,409 @@
+import type { SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
+import type {
+  SilanConversation,
+  SilanConversationId,
+  SilanSpaceId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+
+import type { SettingsPath } from "../../components/settings/settingsSearch";
+
+export const SILAN_PALETTE_SCOPES = [
+  "all",
+  "spaces",
+  "topics",
+  "notes",
+  "bots",
+  "settings",
+] as const;
+
+export type SilanPaletteScope = (typeof SILAN_PALETTE_SCOPES)[number];
+
+export function cycleSilanPaletteScope(
+  current: SilanPaletteScope,
+  reverse = false,
+): SilanPaletteScope {
+  const index = SILAN_PALETTE_SCOPES.indexOf(current);
+  const delta = reverse ? -1 : 1;
+  const nextIndex = (index + delta + SILAN_PALETTE_SCOPES.length) % SILAN_PALETTE_SCOPES.length;
+  return SILAN_PALETTE_SCOPES[nextIndex] ?? "all";
+}
+
+export interface SearchHighlightSegment {
+  readonly offset: number;
+  readonly text: string;
+  readonly matched: boolean;
+}
+
+export function splitSearchHighlightSegments(
+  text: string,
+  rawQuery: string,
+): ReadonlyArray<SearchHighlightSegment> {
+  const query = rawQuery.trim();
+  if (!query || !text) {
+    return [{ offset: 0, text, matched: false }];
+  }
+  const lowerText = text.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  const idx = lowerText.indexOf(lowerQuery);
+  if (idx < 0) {
+    return [{ offset: 0, text, matched: false }];
+  }
+  const segments: SearchHighlightSegment[] = [];
+  if (idx > 0) {
+    segments.push({ offset: 0, text: text.slice(0, idx), matched: false });
+  }
+  segments.push({ offset: idx, text: text.slice(idx, idx + query.length), matched: true });
+  if (idx + query.length < text.length) {
+    segments.push({
+      offset: idx + query.length,
+      text: text.slice(idx + query.length),
+      matched: false,
+    });
+  }
+  return segments;
+}
+
+export function sanitizeSilanPaletteLabel(label: string): string {
+  return label
+    .replace(/项目/gu, "空间")
+    .replace(/目录/gu, "位置")
+    .replace(/\bProjects\b/gu, "Spaces")
+    .replace(/\bProject\b/gu, "Space")
+    .replace(/\bDirectories\b/gu, "Locations")
+    .replace(/\bDirectory\b/gu, "Location")
+    .replace(/\bFolders\b/gu, "Locations")
+    .replace(/\bFolder\b/gu, "Location");
+}
+
+export interface SilanPaletteSettingsCandidate {
+  readonly id: string;
+  readonly to: SettingsPath;
+  readonly targetId?: string | undefined;
+  readonly sectionTitle: string;
+  readonly itemTitle: string;
+  readonly searchTerms?: ReadonlyArray<string> | undefined;
+}
+
+export type SilanPaletteRow =
+  | {
+      readonly kind: "create-space";
+      readonly key: string;
+      readonly prefillTitle: string | null;
+    }
+  | {
+      readonly kind: "enter-move-space";
+      readonly key: string;
+      readonly disabled: boolean;
+    }
+  | {
+      readonly kind: "space";
+      readonly key: string;
+      readonly spaceId: SilanSpaceId;
+      readonly title: string;
+      readonly topicCount: number;
+      readonly noteCount: number;
+      readonly waitingCount: number;
+      readonly latestConversationId: SilanConversationId | null;
+    }
+  | {
+      readonly kind: "topic";
+      readonly key: string;
+      readonly conversationId: SilanConversationId;
+      readonly title: string;
+      readonly spaceId: SilanSpaceId | null;
+      readonly spaceTitle: string | null;
+    }
+  | {
+      readonly kind: "note";
+      readonly key: string;
+      readonly noteId: SilanWorkObjectId;
+      readonly title: string;
+      readonly spaceId: SilanSpaceId | null;
+      readonly spaceTitle: string | null;
+    }
+  | {
+      readonly kind: "bot";
+      readonly key: string;
+      readonly botId: SilanBotId;
+      readonly name: string;
+      readonly summary: string;
+      readonly avatarSeed: string;
+      readonly runnerInstanceId: string;
+      readonly status: "idle" | "work" | "wait" | "err";
+    }
+  | {
+      readonly kind: "setting";
+      readonly key: string;
+      readonly to: SettingsPath;
+      readonly targetId?: string | undefined;
+      readonly label: string;
+    }
+  | {
+      readonly kind: "move-target-space";
+      readonly key: string;
+      readonly spaceId: SilanSpaceId;
+      readonly title: string;
+      readonly goal: string | null;
+      readonly isCurrent: boolean;
+    }
+  | {
+      readonly kind: "create-and-move-space";
+      readonly key: string;
+      readonly prefillTitle: string | null;
+    };
+
+export interface SilanPaletteGroup {
+  readonly id:
+    | "space-actions"
+    | "spaces"
+    | "topics-notes"
+    | "bots-settings"
+    | "existing-spaces"
+    | "create-new";
+  readonly rows: ReadonlyArray<SilanPaletteRow>;
+}
+
+function matchesQueryTerms(query: string, ...fields: Array<string | null | undefined>): boolean {
+  if (!query) return true;
+  return fields.some((field) => field && field.toLowerCase().includes(query));
+}
+
+export function buildSilanPaletteSearchGroups(input: {
+  readonly scope: SilanPaletteScope;
+  readonly rawQuery: string;
+  readonly canMutateSpace: boolean;
+  readonly hasMovableConversation: boolean;
+  readonly spaces: ReadonlyArray<SilanSpaceEntry>;
+  readonly conversations: ReadonlyArray<SilanConversation>;
+  readonly notes: ReadonlyArray<SilanNotePage>;
+  readonly bots: ReadonlyArray<SilanBotRosterEntry>;
+  readonly settings: ReadonlyArray<SilanPaletteSettingsCandidate>;
+  readonly waitingBySpaceId?: ReadonlyMap<SilanSpaceId, number> | undefined;
+}): ReadonlyArray<SilanPaletteGroup> {
+  const trimmed = input.rawQuery.trim();
+  const q = trimmed.toLowerCase();
+
+  const spaceTitleById = new Map<SilanSpaceId, string>();
+  for (const space of input.spaces) {
+    spaceTitleById.set(space.id, space.title);
+  }
+
+  const activeConversations = input.conversations.filter((conv) => conv.lifecycle === "active");
+  const activeNotes = input.notes.filter((note) => note.lifecycle === "active");
+
+  const topicCountBySpace = new Map<SilanSpaceId, number>();
+  const latestConvBySpace = new Map<SilanSpaceId, SilanConversationId>();
+  for (const conv of activeConversations) {
+    if (!conv.spaceId) continue;
+    topicCountBySpace.set(conv.spaceId, (topicCountBySpace.get(conv.spaceId) ?? 0) + 1);
+    if (!latestConvBySpace.has(conv.spaceId)) {
+      latestConvBySpace.set(conv.spaceId, conv.id);
+    }
+  }
+
+  const noteCountBySpace = new Map<SilanSpaceId, number>();
+  for (const note of activeNotes) {
+    if (!note.spaceId) continue;
+    noteCountBySpace.set(note.spaceId, (noteCountBySpace.get(note.spaceId) ?? 0) + 1);
+  }
+
+  const groups: SilanPaletteGroup[] = [];
+
+  if (input.canMutateSpace && (input.scope === "all" || input.scope === "spaces")) {
+    const actionRows: SilanPaletteRow[] = [
+      {
+        kind: "create-space",
+        key: "act:create-space",
+        prefillTitle: trimmed.length > 0 ? trimmed : null,
+      },
+    ];
+    if (input.hasMovableConversation) {
+      actionRows.push({
+        kind: "enter-move-space",
+        key: "act:move-space",
+        disabled: false,
+      });
+    }
+    groups.push({ id: "space-actions", rows: actionRows });
+  }
+
+  if (input.scope === "all" || input.scope === "spaces") {
+    const spaceRows: SilanPaletteRow[] = input.spaces
+      .filter((space) => matchesQueryTerms(q, space.title, space.goal, space.nextStep))
+      .slice(0, input.scope === "spaces" ? 20 : 6)
+      .map((space) => ({
+        kind: "space" as const,
+        key: `space:${space.id}`,
+        spaceId: space.id,
+        title: space.title,
+        topicCount: topicCountBySpace.get(space.id) ?? 0,
+        noteCount: noteCountBySpace.get(space.id) ?? 0,
+        waitingCount: input.waitingBySpaceId?.get(space.id) ?? 0,
+        latestConversationId: latestConvBySpace.get(space.id) ?? space.originConversationId ?? null,
+      }));
+    if (spaceRows.length > 0) {
+      groups.push({ id: "spaces", rows: spaceRows });
+    }
+  }
+
+  if (input.scope === "all" || input.scope === "topics" || input.scope === "notes") {
+    const topicNoteRows: SilanPaletteRow[] = [];
+    if (input.scope === "all" || input.scope === "topics") {
+      const topicCap = input.scope === "topics" ? 20 : q ? 1 : 2;
+      const matchedConversations = activeConversations
+        .map((conv) => {
+          const spaceTitle = conv.spaceId ? (spaceTitleById.get(conv.spaceId) ?? null) : null;
+          const directMatch = matchesQueryTerms(q, conv.title);
+          const anyMatch = directMatch || matchesQueryTerms(q, spaceTitle);
+          return { conv, spaceTitle, directMatch, anyMatch };
+        })
+        .filter((item) => item.anyMatch)
+        .toSorted((a, b) => Number(b.directMatch) - Number(a.directMatch));
+
+      for (const { conv, spaceTitle } of matchedConversations.slice(0, topicCap)) {
+        topicNoteRows.push({
+          kind: "topic",
+          key: `topic:${conv.id}`,
+          conversationId: conv.id,
+          title: conv.title?.trim() || "",
+          spaceId: conv.spaceId ?? null,
+          spaceTitle,
+        });
+      }
+    }
+    if (input.scope === "all" || input.scope === "notes") {
+      const noteCap = input.scope === "notes" ? 20 : q ? 1 : 2;
+      const matchedNotes = activeNotes
+        .map((note) => {
+          const spaceTitle = note.spaceId ? (spaceTitleById.get(note.spaceId) ?? null) : null;
+          const directMatch = matchesQueryTerms(q, note.title);
+          const anyMatch = directMatch || matchesQueryTerms(q, spaceTitle);
+          return { note, spaceTitle, directMatch, anyMatch };
+        })
+        .filter((item) => item.anyMatch)
+        .toSorted((a, b) => Number(b.directMatch) - Number(a.directMatch));
+
+      for (const { note, spaceTitle } of matchedNotes.slice(0, noteCap)) {
+        topicNoteRows.push({
+          kind: "note",
+          key: `note:${note.id}`,
+          noteId: note.id,
+          title: note.title.trim(),
+          spaceId: note.spaceId ?? null,
+          spaceTitle,
+        });
+      }
+    }
+    if (topicNoteRows.length > 0) {
+      groups.push({ id: "topics-notes", rows: topicNoteRows });
+    }
+  }
+
+  if (input.scope === "all" || input.scope === "bots" || input.scope === "settings") {
+    const botSettingRows: SilanPaletteRow[] = [];
+    if (input.scope === "all" || input.scope === "bots") {
+      let addedBots = 0;
+      const botCap = input.scope === "bots" ? 20 : 3;
+      for (const bot of input.bots) {
+        if (bot.lifecycle !== "active") continue;
+        if (!matchesQueryTerms(q, bot.name, bot.summary, bot.activity.headline)) continue;
+        const status: "idle" | "work" | "wait" | "err" =
+          bot.activity.state === "needsYou"
+            ? "wait"
+            : bot.activity.state === "working" || bot.activity.state === "thinking"
+              ? "work"
+              : bot.activity.state === "failed"
+                ? "err"
+                : "idle";
+        botSettingRows.push({
+          kind: "bot",
+          key: `bot:${bot.id}`,
+          botId: bot.id,
+          name: bot.name,
+          summary: bot.summary,
+          avatarSeed: bot.avatar.seed,
+          runnerInstanceId: bot.defaultRunner.instanceId,
+          status,
+        });
+        addedBots += 1;
+        if (addedBots >= botCap) break;
+      }
+    }
+
+    if (input.scope === "all" || input.scope === "settings") {
+      const seenPaths = new Set<string>();
+      const settingCap = input.scope === "settings" ? 16 : 3;
+      for (const candidate of input.settings) {
+        const sectionClean = sanitizeSilanPaletteLabel(candidate.sectionTitle);
+        const itemClean = sanitizeSilanPaletteLabel(candidate.itemTitle);
+        const matches = matchesQueryTerms(
+          q,
+          sectionClean,
+          itemClean,
+          ...(candidate.searchTerms ?? []),
+        );
+        if (!matches) continue;
+        const dedupeKey = q ? candidate.id : candidate.to;
+        if (seenPaths.has(dedupeKey)) continue;
+        seenPaths.add(dedupeKey);
+        const label =
+          q && itemClean && itemClean !== sectionClean
+            ? `${sectionClean} · ${itemClean}`
+            : sectionClean;
+        botSettingRows.push({
+          kind: "setting",
+          key: `setting:${candidate.id}`,
+          to: candidate.to,
+          ...(candidate.targetId ? { targetId: candidate.targetId } : {}),
+          label,
+        });
+        if (seenPaths.size >= settingCap) break;
+      }
+    }
+
+    if (botSettingRows.length > 0) {
+      groups.push({ id: "bots-settings", rows: botSettingRows });
+    }
+  }
+
+  return groups;
+}
+
+export function buildSilanPaletteMoveGroups(input: {
+  readonly rawQuery: string;
+  readonly spaces: ReadonlyArray<SilanSpaceEntry>;
+  readonly currentSpaceId: SilanSpaceId | null;
+}): ReadonlyArray<SilanPaletteGroup> {
+  const trimmed = input.rawQuery.trim();
+  const q = trimmed.toLowerCase();
+
+  const existingRows: SilanPaletteRow[] = input.spaces
+    .filter((space) => matchesQueryTerms(q, space.title, space.goal))
+    .map((space) => ({
+      kind: "move-target-space" as const,
+      key: `move-space:${space.id}`,
+      spaceId: space.id,
+      title: space.title,
+      goal: space.goal && space.goal !== space.title ? space.goal : null,
+      isCurrent: space.id === input.currentSpaceId,
+    }));
+
+  const groups: SilanPaletteGroup[] = [];
+  if (existingRows.length > 0) {
+    groups.push({ id: "existing-spaces", rows: existingRows });
+  }
+  groups.push({
+    id: "create-new",
+    rows: [
+      {
+        kind: "create-and-move-space",
+        key: "act:create-and-move",
+        prefillTitle: trimmed.length > 0 ? trimmed : null,
+      },
+    ],
+  });
+  return groups;
+}
