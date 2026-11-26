@@ -199,9 +199,12 @@ describe("scoreThreadSearch", () => {
   });
 
   it("finds a branch pasted with the app's worktree prefix", () => {
-    const subject = thread("Cmd+K search", { branch: "t3/cmdk-search-v2" });
-    expect(scoreThreadSearch(foldSearchQuery("t3/cmdk-search-v2"), subject, NOW)).not.toBeNull();
-    expect(scoreThreadSearch(foldSearchQuery("t3/cmdk"), subject, NOW)).not.toBeNull();
+    const subject = thread("Cmd+K search", { branch: "silan/cmdk-search-v2" });
+    expect(scoreThreadSearch(foldSearchQuery("silan/cmdk-search-v2"), subject, NOW)).not.toBeNull();
+    expect(scoreThreadSearch(foldSearchQuery("silan/cmdk"), subject, NOW)).not.toBeNull();
+    const legacy = thread("Cmd+K search", { branch: "t3/cmdk-search-v2" });
+    expect(scoreThreadSearch(foldSearchQuery("t3/cmdk-search-v2"), legacy, NOW)).not.toBeNull();
+    expect(scoreThreadSearch(foldSearchQuery("t3/cmdk"), legacy, NOW)).not.toBeNull();
   });
 
   it("ranks a title holding the words above the app's own branch prefix and project name", () => {

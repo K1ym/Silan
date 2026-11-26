@@ -1,60 +1,54 @@
-# T3 Code
+# Silan
 
-T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
+Silan is an open-source workspace and desktop app for coding agents (built on T3 Code). A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
-You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
+## Principles
 
-## What makes T3 Code special?
+### 1. Open and upstream-friendly
 
-We have over 500,000 users who love T3 Code. It's important we maintain the things they love as we continue to iterate on the product. Here's a brief list of the things we can never compromise on.
-
-### 1. Open at the core
-
-T3 Code is truly open. We share our roadmap, we share how we think about things, and of course we share all our code. A large number of our users run forks. We work in the open, and should strive to stay that way.
+Silan is open source and preserves clean boundaries with upstream T3 Code internals (`@t3tools/*` packages, `T3CODE_*` runtime environment variables, and wire protocols) so upstream improvements stay easy to integrate while keeping the user-facing experience cohesive.
 
 ### 2. Performance without compromise
 
-Lots of apps have gotten bogged down with bad tech decisions and "slop". We have not, and we're proud of the performance of T3 Code. We regularly audit for performance regressions, often caused by sending too much data over websockets, css animations causing gpu spikes, lists being hard to render, and more. Make sure all changes are considerate of performance impact.
+Audit for performance regressions: avoid sending excessive data over WebSockets, avoid continuously repainting CSS animations that cause GPU spikes, and keep large lists virtualized and cheap to render. Make sure all changes are considerate of performance impact.
 
 ### 3. Remote ready
 
-The architecture of T3 Code's websocket layer (`t3`) enables a lot of awesome remote features. These have become core to the product. Whether users are connecting directly over their local network, using Tailscale, or leaning in fully with T3 Connect (our tunnel solution, also in this repo), we need to make sure new features are properly supported.
+The WebSocket server layer enables remote access over LAN, Tailscale, and Silan Connect (our tunnel relay in `infra/relay`). Make sure new features work cleanly across local and remote connections.
 
 ### 4. Multi-surface
 
-T3 Code has 3 key app surfaces: **web**, **desktop**, and **mobile**.
+Silan spans **web**, **desktop**, and **mobile** clients:
 
-**Web** is kind of two surfaces, as we have the public facing "app.t3.codes" as well as locally hosting the web app through the `t3` command. Both need to be supported by all new features where reasonable.
+- **Desktop** is the primary distribution (an Electron app bundling the server runner, also usable as a host server for remote clients).
+- **Web** is served locally through the `silan` CLI and wrapped by desktop.
+- **Mobile** is a React Native client in `apps/mobile` for controlling a Silan server remotely.
 
-**Desktop** is the main surface most users install first. It's a full Electron app that bundles the server runner as well. The desktop app can also be used as the host server, allowing remote connections from app.t3.codes or the mobile app.
+## Engineering mindset
 
-**Mobile** is a React Native app for both iOS and Android, available on the App Store and Google Play. The mobile app allows for connecting to any T3 Code server to control work remotely.
+Prefer simple systems and software that feels obvious. Do not preserve complexity just because it already exists, and do not introduce machinery just because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
-## A note from Theo
+Channel both "measure twice, cut once" and "YAGNI". Fight scope creep. Honor the developer's intent in a minimal, realistic fashion.
 
-I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
+The rest of this document helps you navigate the codebase and make changes effectively. Treat these instructions as strong defaults that the developer's explicit preferences can override.
 
-Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
-
-The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
-
-Of note: Most T3 Code contributions will come from T3 Code itself, often controlled remotely. This means you should be careful about accessing data, killing dev servers, and other things that may damage the T3 Code instance that the contributor is using.
+Of note: Many Silan contributions are developed from inside a running desktop or remote instance on this machine. Be careful about accessing live state, killing dev servers, and anything else that could disrupt the instance the contributor is using.
 
 ## A small glossary
 
-We need to be on the same page with terminology. When communicating, use this language:
+When communicating, use this terminology:
 
-- **you** means the agent reading this file and changing T3 Code.
-- **we, us, and maintainers** mean Theo, Julius and the people building T3 Code. These are who you are talking to now.
-- **user** means the person using T3 Code to direct coding agents.
-- **agent** means the coding agent a user runs inside T3 Code. Depending on context, that may also include you.
-- **provider** means the agent runtime or harness T3 Code talks to, such as Codex, Claude, Cursor, or OpenCode.
+- **you** means the agent reading this file and changing Silan.
+- **we, us, and maintainers** mean the Silan maintainers you are working with.
+- **user** means the person using Silan to direct coding agents.
+- **agent** means the coding agent a user runs inside Silan. Depending on context, that may also include you.
+- **provider** means the agent runtime or harness Silan talks to, such as Codex, Claude, Cursor, or OpenCode.
 - **client** means the web, desktop, or mobile UI.
-- **environment** means one running T3 server and the machine, filesystem, provider credentials, and state it owns.
+- **environment** means one running Silan server and the machine, filesystem, provider credentials, and state it owns.
 - **project** means an environment-local workspace record rooted at a directory.
 - **thread** means the durable conversation and work history for a project.
 - **turn** means one user-to-agent cycle, including follow-up work such as checkpointing.
-- **T3 home** means the base data directory. Runtime state normally lives below its userdata directory.
+- **home / data directory** means the base runtime data directory (defaults to `~/.silan` in Silan desktop/CLI; developer instances may also use `~/.t3/userdata`).
 
 ## The three ways to hurt yourself
 
@@ -73,7 +67,7 @@ The most common defect in this repo is a change that works on the path you teste
 - **Contracts.** Anything crossing the wire is typed in `packages/contracts`. Change the schema and the server, web, mobile, and desktop all follow.
 - **Reverse states.** If you added a way in, add the way out and the way to see it. Snooze needs unsnooze. Close needs reopen. A one-way door is a bug.
 - **Connection modes.** Local, remote/relay, and tunnel behave differently. Multi-device and multi-environment cases are real.
-- **Languages.** Silan 1 ships English (`en`) and Simplified Chinese (`zh`) only: translate new web keys in `apps/web/src/i18n/translations/{en,zh}.json` after `vp run i18n:generate` (`vp run i18n:check` gates `en` and `zh` and logs a single summary line for drift in the remaining 8 locales without failing). Keep the other locale files in place, and do not touch `apps/mobile` or `apps/marketing`.
+- **Languages.** Silan 1 ships English (`en`) and Simplified Chinese (`zh`) only: translate new web keys in `apps/web/src/i18n/translations/{en,zh}.json` after `vp run i18n:generate` (`vp run i18n:check` gates `en` and `zh` and logs a single summary line for drift in the remaining 8 locales without failing). Keep the other locale files in place, and do not touch `apps/mobile`.
 - **Docs.** Check whether the change makes existing guidance inaccurate. Apply the [documentation rules](#documentation) before adding anything.
 
 ## Dev servers
@@ -146,7 +140,7 @@ For mobile verification, a missing or outdated native client is an install step,
 
 ## Evals
 
-`evals/` checks how real models behave with T3 Code's model-facing text: agent instructions, MCP tool descriptions and schemas, and generated titles. Before you change that text, read [evals/README.md](evals/README.md) and run the evals it names. When you fix a model behavior bug, add a case that fails before the fix.
+`evals/` checks how real models behave with Silan's model-facing text: agent instructions, MCP tool descriptions and schemas, and generated titles. Before you change that text, read [evals/README.md](evals/README.md) and run the evals it names. When you fix a model behavior bug, add a case that fails before the fix.
 
 ## Pull requests
 
@@ -185,12 +179,12 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 
 ## Where code lives
 
-- `apps/server` - WebSocket, orchestration, providers, checkpointing. Effect-heavy: read [Effect services](docs/internals/effect-services.md) before adding server code, and `.repos/effect/LLMS.md` for the Effect library itself.
-- `apps/web` - React/Vite UI. `apps/desktop` wraps it, `apps/mobile` is React Native, `apps/marketing` is the site.
+- `apps/server` - WebSocket, orchestration, providers, checkpointing. Effect-heavy: read [Effect services](docs/internals/effect-services.md) before adding server code, and run `vpr sync:repos` to fetch `.repos/effect/LLMS.md` for the Effect library itself.
+- `apps/web` - React/Vite UI. `apps/desktop` wraps it, and `apps/mobile` is React Native.
 - `packages/contracts` - Effect/Schema contracts plus small derived helpers. No heavy runtime logic.
 - `packages/shared` - shared runtime utils, subpath exports, no barrel.
 - `packages/client-runtime` - client code shared by web and mobile.
-- `.repos/` - vendored read-only references. Prefer their patterns over invented ones. Never edit or import from them. Sync with `vpr sync:repos` when bumping the matching dependency. If it is missing (sparse checkout), read a file with `git show origin/main:.repos/<path>`.
+- `.repos/` - gitignored read-only reference checkouts fetched on demand. Run `vpr sync:repos` first whenever you need reference docs such as `.repos/effect/LLMS.md`. Prefer their patterns over invented ones, and never edit or import from them.
 
 ## Taste
 

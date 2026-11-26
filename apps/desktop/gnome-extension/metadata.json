@@ -1,5 +1,5 @@
 {
-  "uuid": "snap-shot@t3.codes",
+  "uuid": "snap-shot@silan.io",
   "name": "Silan SnapShots",
   "description": "Allows Silan to capture the focused window, identify it for optional accessibility text, and animate it into Silan. Disable this extension to revoke access.",
   "shell-version": ["45", "46", "47", "48", "49", "50", "51"],

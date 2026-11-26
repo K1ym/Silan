@@ -1,10 +1,11 @@
 {
   "name": "t3",
   "version": "1.0.0",
+  "homepage": "https://silan.io",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pingdotgg/t3code",
+    "url": "https://github.com/K1ym/Silan",
     "directory": "apps/server"
   },
   "bin": {
