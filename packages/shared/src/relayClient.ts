@@ -1,6 +1,7 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- FileSystem.remove cannot remove an empty directory nonrecursively.
 import * as NodeFSP from "node:fs/promises";
 import * as Cache from "effect/Cache";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import type {
   RelayClientInstallProgressEvent,
@@ -20,9 +21,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as Pull from "effect/Pull";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { isWindowsRenameLock } from "./atomicWrite.ts";
@@ -33,7 +36,12 @@ export const CLOUDFLARED_VERSION = "2026.10.4";
 export const CLOUDFLARED_MIN_VERSION = "2026.10.3";
 const CLOUDFLARED_PATH_ENV_NAME = "T3CODE_CLOUDFLARED_PATH";
 
-const CLOUDFLARED_DOWNLOAD_TIMEOUT = "10 minutes";
+const CLOUDFLARED_DOWNLOAD_RESPONSE_TIMEOUT = "30 seconds";
+const CLOUDFLARED_DOWNLOAD_IDLE_TIMEOUT = "30 seconds";
+const CLOUDFLARED_DOWNLOAD_TOTAL_TIMEOUT = "3 minutes";
+const CLOUDFLARED_DOWNLOAD_HEARTBEAT_MS = 15_000;
+const CLOUDFLARED_EXTRACT_TIMEOUT = "30 seconds";
+const CLOUDFLARED_KILL_GRACE = "2 seconds";
 
 export type RelayClientExecutableSource = "override" | "managed" | "path";
 
@@ -84,7 +92,7 @@ export class RelayClientInstallError extends Schema.TaggedError<RelayClientInsta
   },
 ) {}
 
-const isRelayClientInstallError = Schema.is(RelayClientInstallError);
+export const isRelayClientInstallError = Schema.is(RelayClientInstallError);
 
 class CloudflaredCommandError extends Schema.TaggedError<CloudflaredCommandError>()(
   "CloudflaredCommandError",
@@ -142,7 +150,7 @@ const INSTALL_LOCK_RETRY_DELAY = "100 millis";
 const INSTALL_LOCK_LEGACY_STALE_MS = 30 * 60 * 1_000;
 const VERSION_PROBE_TIMEOUT = "10 seconds";
 // Antivirus scans can hold the first launch of a freshly downloaded binary for 20-30 s.
-const INSTALL_VALIDATION_TIMEOUT = "2 minutes";
+const INSTALL_VALIDATION_TIMEOUT = "45 seconds";
 
 const ACTIVATE_RETRY_COUNT = 40;
 const ACTIVATE_RETRY_DELAY = "250 millis";
@@ -305,19 +313,45 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
     executablePath: string,
     timeout: Duration.Input,
   ) {
-    return yield* spawner
-      .string(ChildProcess.make(executablePath, ["version"], { stdin: "ignore", stderr: "ignore" }))
-      .pipe(
-        Effect.map(parseCloudflaredVersionOutput),
-        Effect.timeoutOption(timeout),
-        Effect.map(Option.getOrNull),
-        Effect.orElseSucceed(() => null),
-      );
+    const probed = yield* spawner
+      .string(
+        ChildProcess.make(executablePath, ["version"], {
+          stdin: "ignore",
+          stderr: "ignore",
+          forceKillAfter: CLOUDFLARED_KILL_GRACE,
+        }),
+      )
+      .pipe(Effect.timeoutOption(timeout), Effect.result);
+    if (probed._tag === "Failure") {
+      yield* Effect.logWarning("Relay client version probe failed", {
+        executablePath,
+        cause: probed.failure,
+      });
+      return { version: null as string | null, timedOut: false };
+    }
+    if (Option.isNone(probed.success)) {
+      yield* Effect.logWarning("Relay client version probe timed out", {
+        executablePath,
+        timeout: String(timeout),
+      });
+      return { version: null as string | null, timedOut: true };
+    }
+    const version = parseCloudflaredVersionOutput(probed.success.value);
+    if (version === null) {
+      yield* Effect.logWarning("Relay client version probe produced unrecognized output", {
+        executablePath,
+        output: probed.success.value.trim().slice(0, 200),
+      });
+    }
+    return { version, timedOut: false };
   });
 
   // Cache successful version probes per file revision; do not let transient failures hide valid binaries.
   const versionCache = yield* Cache.makeWith(
-    (key: VersionProbeKey) => runVersionProbe(key.executablePath, VERSION_PROBE_TIMEOUT),
+    (key: VersionProbeKey) =>
+      runVersionProbe(key.executablePath, VERSION_PROBE_TIMEOUT).pipe(
+        Effect.map((result) => result.version),
+      ),
     {
       capacity: 16,
       timeToLive: (exit) =>
@@ -446,15 +480,26 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
   const runCommand = Effect.fn("cloudflared.runCommand")(function* (
     command: string,
     args: ReadonlyArray<string>,
+    timeout: Duration.Input = CLOUDFLARED_EXTRACT_TIMEOUT,
   ) {
-    const child = yield* spawner.spawn(
-      ChildProcess.make(command, args, {
-        shell: false,
-        stdout: "ignore",
-        stderr: "ignore",
+    const exitCode = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const child = yield* spawner.spawn(
+          ChildProcess.make(command, args, {
+            shell: false,
+            stdout: "ignore",
+            stderr: "ignore",
+            forceKillAfter: CLOUDFLARED_KILL_GRACE,
+          }),
+        );
+        return Number(yield* child.exitCode);
       }),
+    ).pipe(
+      Effect.timeout(timeout),
+      Effect.tapError((cause) =>
+        Effect.logWarning("Relay client helper command failed", { command, cause }),
+      ),
     );
-    const exitCode = Number(yield* child.exitCode);
     if (exitCode !== 0) {
       return yield* new CloudflaredCommandError({ command, exitCode });
     }
@@ -465,29 +510,77 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
     report: (stage: RelayClientInstallProgressStage) => Effect.Effect<void>,
   ) {
     yield* report("downloading");
+    yield* Effect.logInfo("Downloading relay client binary", {
+      url: asset.url,
+      platform,
+      arch,
+    });
     const response = yield* httpClient.execute(HttpClientRequest.get(asset.url)).pipe(
-      Effect.timeout(CLOUDFLARED_DOWNLOAD_TIMEOUT),
+      Effect.timeout(CLOUDFLARED_DOWNLOAD_RESPONSE_TIMEOUT),
       Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.tapError((cause) =>
+        Effect.logWarning("Relay client download request failed", { url: asset.url, cause }),
+      ),
       Effect.mapError(
         (cause) =>
           new RelayClientInstallError({
             reason: "download_failed",
-            message: "Could not download the relay client.",
+            message: Cause.isTimeoutError(cause)
+              ? "Timed out while connecting to download the relay client."
+              : "Could not download the relay client.",
             cause,
           }),
       ),
     );
-    const bytes = new Uint8Array(
-      yield* response.arrayBuffer.pipe(
-        Effect.timeout(CLOUDFLARED_DOWNLOAD_TIMEOUT),
-        Effect.mapError(
-          (cause) =>
-            new RelayClientInstallError({
-              reason: "download_failed",
-              message: "Could not read the downloaded relay client binary.",
-              cause,
-            }),
-        ),
+    let bytesReceived = 0;
+    const chunks: Array<Uint8Array> = [];
+    const readBody = Effect.scoped(
+      Effect.gen(function* () {
+        const pull = yield* Stream.toPull(response.stream);
+        let lastHeartbeatAt = yield* Clock.currentTimeMillis;
+        while (true) {
+          const next = yield* pull.pipe(
+            Effect.timeout(CLOUDFLARED_DOWNLOAD_IDLE_TIMEOUT),
+            Pull.catchDone(() => Effect.undefined),
+          );
+          if (next === undefined) break;
+          for (const chunk of next) {
+            chunks.push(chunk);
+            bytesReceived += chunk.byteLength;
+          }
+          const now = yield* Clock.currentTimeMillis;
+          if (now - lastHeartbeatAt >= CLOUDFLARED_DOWNLOAD_HEARTBEAT_MS) {
+            lastHeartbeatAt = now;
+            yield* report("downloading");
+          }
+        }
+        const merged = new Uint8Array(bytesReceived);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        return merged;
+      }),
+    );
+    const bytes = yield* readBody.pipe(
+      Effect.timeout(CLOUDFLARED_DOWNLOAD_TOTAL_TIMEOUT),
+      Effect.tapError((cause) =>
+        Effect.logWarning("Relay client download stream failed", {
+          url: asset.url,
+          bytesReceived,
+          cause,
+        }),
+      ),
+      Effect.mapError(
+        (cause) =>
+          new RelayClientInstallError({
+            reason: "download_failed",
+            message: Cause.isTimeoutError(cause)
+              ? "Timed out while downloading the relay client."
+              : "Could not read the downloaded relay client binary.",
+            cause,
+          }),
       ),
     );
     yield* report("verifying");
@@ -654,14 +747,15 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
       }
       yield* report("validating");
       // Verify the pin so mislabeled assets cannot cause repeated redownloads.
-      const installedVersion = yield* runVersionProbe(executablePath, INSTALL_VALIDATION_TIMEOUT);
-      if (installedVersion !== CLOUDFLARED_VERSION) {
+      const probe = yield* runVersionProbe(executablePath, INSTALL_VALIDATION_TIMEOUT);
+      if (probe.version !== CLOUDFLARED_VERSION) {
         return yield* new RelayClientInstallError({
           reason: "validation_failed",
-          message:
-            installedVersion === null
+          message: probe.timedOut
+            ? "Timed out while validating the downloaded relay client binary."
+            : probe.version === null
               ? "The downloaded relay client binary did not run."
-              : `The downloaded relay client reports version ${installedVersion}, not ${CLOUDFLARED_VERSION}.`,
+              : `The downloaded relay client reports version ${probe.version}, not ${CLOUDFLARED_VERSION}.`,
         });
       }
 

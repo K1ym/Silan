@@ -10,6 +10,7 @@ import {
   AuthAccessReadScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthRelayWriteScope,
   AuthSessionId,
   AuthSourceControlWriteScope,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -17,6 +18,7 @@ import {
   EnvironmentId,
   EventId,
   GitManagerError,
+  RelayClientInstallFailedError,
   VcsProcessSpawnError,
   MessageId,
   ProjectId,
@@ -2628,4 +2630,70 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       ),
     ),
   ),
+);
+
+it.effect(
+  "cloud.installRelayClient ends the stream with RelayClientInstallFailedError when installation dies",
+  () =>
+    Effect.gen(function* () {
+      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(RelayClient.RelayClient)({
+          installWithProgress: () => Effect.die(new Error("unexpected spawn defect")),
+        }),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      );
+      const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+      }).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("relay-install-defect-test"),
+              subject: "relay-install-defect-test",
+              method: "browser-session-cookie",
+              scopes: [AuthRelayWriteScope],
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(
+            Layer.provide(services),
+            Layer.merge(RpcAuthorization.layer([AuthRelayWriteScope])),
+          ),
+        ),
+      );
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("relay-install-defect"),
+        tag: WS_METHODS.cloudInstallRelayClient,
+        payload: {},
+        headers: Headers.empty,
+      });
+      const exit = yield* Queue.take(exits);
+      assert.isTrue(Exit.isFailure(exit));
+      const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : null;
+      assert.instanceOf(failure, RelayClientInstallFailedError);
+      assert.equal((failure as RelayClientInstallFailedError).reason, "write_failed");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
 );

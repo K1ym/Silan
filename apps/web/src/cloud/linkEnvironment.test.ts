@@ -1,16 +1,22 @@
 import {
   type DesktopBridge,
   EnvironmentId,
+  RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
+  type RelayClientStatus,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { RelayWebClientId } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient } from "effect/http";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 import {
@@ -26,7 +32,11 @@ import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import { __resetDesktopPrimaryAuthForTests } from "../environments/primary/desktopAuth";
 
-import { readCloudLinkState, unlinkEnvironmentFromCloud } from "./linkEnvironment";
+import {
+  linkEnvironmentToCloud,
+  readCloudLinkState,
+  unlinkEnvironmentFromCloud,
+} from "./linkEnvironment";
 
 const TARGET = {
   environmentId: "environment-1",
@@ -44,6 +54,7 @@ const SAVED_SERVICE_TARGET = {
 
 const relayClientInstallDialog = vi.hoisted(() => ({
   begin: vi.fn(),
+  cancel: vi.fn(),
   reportProgress: vi.fn(),
   complete: vi.fn(),
   fail: vi.fn(),
@@ -52,6 +63,7 @@ const relayClientInstallDialog = vi.hoisted(() => ({
 
 vi.mock("./relayClientInstallDialog", () => ({
   beginRelayClientInstall: relayClientInstallDialog.begin,
+  cancelRelayClientInstall: relayClientInstallDialog.cancel,
   reportRelayClientInstallProgress: relayClientInstallDialog.reportProgress,
   completeRelayClientInstall: relayClientInstallDialog.complete,
   failRelayClientInstall: relayClientInstallDialog.fail,
@@ -79,8 +91,12 @@ function layerRelay() {
 }
 
 function layerRegistry(options?: {
-  readonly status?: { readonly status: "available"; readonly version: string };
+  readonly status?: RelayClientStatus;
   readonly installEvents?: ReadonlyArray<RelayClientInstallProgressEvent>;
+  readonly installStream?: Stream.Stream<
+    RelayClientInstallProgressEvent,
+    RelayClientInstallFailedError
+  >;
 }) {
   return Layer.effect(
     EnvironmentRegistry.EnvironmentRegistry,
@@ -89,7 +105,7 @@ function layerRegistry(options?: {
         [WS_METHODS.cloudGetRelayClientStatus]: () =>
           Effect.succeed(options?.status ?? { status: "available", version: "2026.6.0" }),
         [WS_METHODS.cloudInstallRelayClient]: () =>
-          Stream.fromIterable(options?.installEvents ?? []),
+          options?.installStream ?? Stream.fromIterable(options?.installEvents ?? []),
       } as unknown as RpcSession["client"];
       const session: RpcSession = {
         client,
@@ -285,6 +301,305 @@ describe("web cloud link environment client", () => {
           "Disconnected locally, but Silan Connect did not confirm it removed this environment: Relay encountered an internal error (upstream_unavailable).",
         traceId: "trace-unlink",
       });
+    }),
+  );
+
+  it.effect(
+    "surfaces the server relay client failure reason instead of a generic download message",
+    () =>
+      Effect.gen(function* () {
+        const error = yield* withServices(
+          linkEnvironmentToCloud({
+            target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+            clerkToken: "clerk-token",
+          }),
+          {
+            status: { status: "missing", version: "2026.10.4" },
+            installStream: Stream.fail(
+              new RelayClientInstallFailedError({
+                reason: "validation_failed",
+                message: "The downloaded relay client binary did not run.",
+              }),
+            ),
+          },
+        ).pipe(Effect.flip);
+
+        expect(error.message).toContain("antivirus");
+        expect(relayClientInstallDialog.fail).toHaveBeenCalledExactlyOnceWith(error.message);
+        expect(relayClientInstallDialog.complete).not.toHaveBeenCalled();
+      }),
+  );
+
+  it.effect("fails with a timeout when the install progress stream stalls", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const fiber = yield* withServices(
+        linkEnvironmentToCloud({
+          target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+          clerkToken: "clerk-token",
+        }),
+        {
+          status: { status: "missing", version: "2026.10.4" },
+          installStream: Stream.concat(
+            Stream.succeed<RelayClientInstallProgressEvent>({
+              type: "progress",
+              stage: "downloading",
+            }).pipe(Stream.tap(() => Deferred.succeed(started, undefined))),
+            Stream.never,
+          ),
+        },
+      ).pipe(Effect.flip, Effect.forkChild);
+
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("61 seconds");
+
+      const error = yield* Fiber.join(fiber);
+      expect(error.message).toContain("Timed out");
+      expect(relayClientInstallDialog.fail).toHaveBeenCalledExactlyOnceWith(error.message);
+    }),
+  );
+
+  it.effect("resets the install dialog if linking is interrupted mid-install", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const fiber = yield* withServices(
+        linkEnvironmentToCloud({
+          target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+          clerkToken: "clerk-token",
+        }),
+        {
+          status: { status: "missing", version: "2026.10.4" },
+          installStream: Stream.concat(
+            Stream.succeed<RelayClientInstallProgressEvent>({
+              type: "progress",
+              stage: "downloading",
+            }).pipe(Stream.tap(() => Deferred.succeed(started, undefined))),
+            Stream.never,
+          ),
+        },
+      ).pipe(Effect.forkChild);
+
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(fiber);
+
+      expect(relayClientInstallDialog.cancel).toHaveBeenCalledTimes(1);
+      expect(relayClientInstallDialog.fail).not.toHaveBeenCalled();
+      expect(relayClientInstallDialog.complete).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect("marks setup complete only after tunnel reachability confirms reachable", () =>
+    Effect.gen(function* () {
+      const firstReachability = yield* Deferred.make<void>();
+      let reachabilityCalls = 0;
+      const fetchMock = vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "https://relay.example.test/v1/client/environment-link-challenges") {
+          return Promise.resolve(
+            Response.json({ challenge: "challenge-1", expiresAt: "2026-12-01T00:00:00Z" }),
+          );
+        }
+        if (url === "http://127.0.0.1:3000/api/connect/link-proof") {
+          return Promise.resolve(Response.json("signed-link-proof"));
+        }
+        if (url === "https://relay.example.test/v1/client/environment-links") {
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              environmentId: TARGET.environmentId,
+              relayIssuer: "https://relay.example.test",
+              cloudUserId: "user-1",
+              environmentCredential: "cred-1",
+              cloudMintPublicKey: "mint-pub",
+              endpoint: {
+                providerKind: "cloudflare_tunnel",
+                httpBaseUrl: "https://env-1.relay.example.test",
+                wsBaseUrl: "wss://env-1.relay.example.test",
+              },
+              endpointRuntime: {
+                providerKind: "cloudflare_tunnel",
+                connectorToken: "token-1",
+                tunnelId: "tunnel-1",
+                tunnelName: "env-1",
+              },
+            }),
+          );
+        }
+        if (url === "http://127.0.0.1:3000/api/connect/relay-config") {
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              endpointRuntimeStatus: {
+                status: "running",
+                providerKind: "cloudflare_tunnel",
+                pid: 42,
+              },
+            }),
+          );
+        }
+        if (url === "http://127.0.0.1:3000/api/connect/reachability") {
+          reachabilityCalls += 1;
+          expect(relayClientInstallDialog.complete).not.toHaveBeenCalled();
+          if (reachabilityCalls === 1) {
+            Deferred.doneUnsafe(firstReachability, Exit.void);
+          }
+          return Promise.resolve(
+            Response.json(
+              reachabilityCalls === 1
+                ? {
+                    status: "unreachable",
+                    checkedAt: "2026-11-26T10:00:00Z",
+                    cause: "connector_not_ready",
+                    reason: "cloudflared has not connected to Cloudflare yet.",
+                    hint: null,
+                    fix: "Wait a minute.",
+                  }
+                : {
+                    status: "reachable",
+                    checkedAt: "2026-11-26T10:00:02Z",
+                    readyConnections: 2,
+                    protocol: "quic",
+                  },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("window", {
+        location: { origin: "t3code://app" },
+        desktopBridge: {
+          getLocalEnvironmentBearerToken: vi.fn().mockResolvedValue("desktop-bearer-token"),
+        } as unknown as DesktopBridge,
+      });
+
+      const fiber = yield* withServices(
+        linkEnvironmentToCloud({
+          target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+          clerkToken: "clerk-token",
+        }),
+        {
+          status: { status: "missing", version: "2026.10.4" },
+          installEvents: [
+            { type: "progress", stage: "downloading" },
+            { type: "progress", stage: "activating" },
+            {
+              type: "complete",
+              status: {
+                status: "available",
+                executablePath: "/managed/cloudflared",
+                source: "managed",
+                version: "2026.10.4",
+              },
+            },
+          ],
+        },
+      ).pipe(Effect.forkChild);
+
+      yield* Deferred.await(firstReachability);
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(fiber);
+
+      expect(reachabilityCalls).toBe(2);
+      expect(relayClientInstallDialog.complete).toHaveBeenCalledTimes(1);
+      expect(relayClientInstallDialog.fail).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect("fails setup instead of marking ready when tunnel edge is unreachable", () =>
+    Effect.gen(function* () {
+      const fetchMock = vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "https://relay.example.test/v1/client/environment-link-challenges") {
+          return Promise.resolve(
+            Response.json({ challenge: "challenge-1", expiresAt: "2026-12-01T00:00:00Z" }),
+          );
+        }
+        if (url === "http://127.0.0.1:3000/api/connect/link-proof") {
+          return Promise.resolve(Response.json("signed-link-proof"));
+        }
+        if (url === "https://relay.example.test/v1/client/environment-links") {
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              environmentId: TARGET.environmentId,
+              relayIssuer: "https://relay.example.test",
+              cloudUserId: "user-1",
+              environmentCredential: "cred-1",
+              cloudMintPublicKey: "mint-pub",
+              endpoint: {
+                providerKind: "cloudflare_tunnel",
+                httpBaseUrl: "https://env-1.relay.example.test",
+                wsBaseUrl: "wss://env-1.relay.example.test",
+              },
+              endpointRuntime: {
+                providerKind: "cloudflare_tunnel",
+                connectorToken: "token-1",
+                tunnelId: "tunnel-1",
+                tunnelName: "env-1",
+              },
+            }),
+          );
+        }
+        if (url === "http://127.0.0.1:3000/api/connect/relay-config") {
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              endpointRuntimeStatus: {
+                status: "running",
+                providerKind: "cloudflare_tunnel",
+                pid: 42,
+              },
+            }),
+          );
+        }
+        if (url === "http://127.0.0.1:3000/api/connect/reachability") {
+          return Promise.resolve(
+            Response.json({
+              status: "unreachable",
+              checkedAt: "2026-11-26T10:00:00Z",
+              cause: "edge_unreachable",
+              reason: "Port 7844 to Cloudflare edge is blocked.",
+              hint: null,
+              fix: "Allow outbound port 7844.",
+            }),
+          );
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("window", {
+        location: { origin: "t3code://app" },
+        desktopBridge: {
+          getLocalEnvironmentBearerToken: vi.fn().mockResolvedValue("desktop-bearer-token"),
+        } as unknown as DesktopBridge,
+      });
+
+      const error = yield* withServices(
+        linkEnvironmentToCloud({
+          target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+          clerkToken: "clerk-token",
+        }),
+        {
+          status: { status: "missing", version: "2026.10.4" },
+          installEvents: [
+            { type: "progress", stage: "downloading" },
+            {
+              type: "complete",
+              status: {
+                status: "available",
+                executablePath: "/managed/cloudflared",
+                source: "managed",
+                version: "2026.10.4",
+              },
+            },
+          ],
+        },
+      ).pipe(Effect.flip);
+
+      expect(error.message).toBe("Port 7844 to Cloudflare edge is blocked.");
+      expect(relayClientInstallDialog.complete).not.toHaveBeenCalled();
+      expect(relayClientInstallDialog.fail).toHaveBeenCalledExactlyOnceWith(error.message);
     }),
   );
 });

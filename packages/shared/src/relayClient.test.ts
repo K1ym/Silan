@@ -6,6 +6,7 @@ import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
@@ -861,5 +862,157 @@ describe("RelayClient", () => {
       expect(error.message).toBe("Could not stage the relay client.");
       expect(renames.attempts).toBe(1);
     }).pipe(Effect.scoped, Effect.provide(layerInstallRuntime(platform))),
+  );
+
+  it.effect("times out when the download response headers stall", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-cloudflared-test-",
+      });
+      const started = yield* Deferred.make<void>();
+      const manager = yield* RelayClient.makeCloudflaredRelayClient({
+        baseDir,
+        releaseAsset: testReleaseAsset,
+      }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make(() =>
+            Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+          ),
+        ),
+      );
+
+      const installing = yield* manager.install.pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("31 seconds");
+
+      const error = yield* Fiber.join(installing);
+      expect(error).toBeInstanceOf(RelayClient.RelayClientInstallError);
+      expect(error.reason).toBe("download_failed");
+      expect(error.message).toContain("Timed out");
+    }).pipe(Effect.scoped, Effect.provide(layerInstallRuntime("win32"))),
+  );
+
+  it.effect("times out when a download stalls mid-stream", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-cloudflared-test-",
+      });
+      const secondPullStarted = yield* Deferred.make<void>();
+      const stalledResponse = (request: Parameters<Parameters<typeof HttpClient.make>[0]>[0]) => {
+        let pulls = 0;
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              pulls += 1;
+              if (pulls === 1) {
+                controller.enqueue(new Uint8Array([1, 2, 3]));
+                return;
+              }
+              Deferred.doneUnsafe(secondPullStarted, Exit.void);
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return HttpClientResponse.fromWeb(request, new Response(stream));
+      };
+      const manager = yield* RelayClient.makeCloudflaredRelayClient({
+        baseDir,
+        releaseAsset: testReleaseAsset,
+      }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => Effect.succeed(stalledResponse(request))),
+        ),
+      );
+
+      const installing = yield* manager.install.pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(secondPullStarted);
+      yield* TestClock.adjust("31 seconds");
+
+      const error = yield* Fiber.join(installing);
+      expect(error).toBeInstanceOf(RelayClient.RelayClientInstallError);
+      expect(error.reason).toBe("download_failed");
+      expect(error.message).toContain("Timed out");
+    }).pipe(Effect.scoped, Effect.provide(layerInstallRuntime("linux"))),
+  );
+
+  it.effect("times out when tar extraction hangs on macOS", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-cloudflared-test-",
+      });
+      const started = yield* Deferred.make<void>();
+      const tarAsset = { ...testReleaseAsset, archive: "tgz" } as const;
+      const manager = yield* RelayClient.makeCloudflaredRelayClient({
+        baseDir,
+        releaseAsset: tarAsset,
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Deferred.succeed(started, undefined).pipe(
+              Effect.as(
+                ChildProcessSpawner.makeHandle({
+                  pid: ChildProcessSpawner.ProcessId(200),
+                  exitCode: Effect.never,
+                  isRunning: Effect.succeed(true),
+                  kill: () => Effect.void,
+                  unref: Effect.succeed(Effect.void),
+                  stdin: Sink.drain,
+                  stdout: Stream.empty,
+                  stderr: Stream.empty,
+                  all: Stream.empty,
+                  getInputFd: () => Sink.drain,
+                  getOutputFd: () => Stream.empty,
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      const installing = yield* manager.install.pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("31 seconds");
+
+      const error = yield* Fiber.join(installing);
+      expect(error).toBeInstanceOf(RelayClient.RelayClientInstallError);
+      expect(error.reason).toBe("write_failed");
+      expect(error.message).toBe("Could not extract the relay client.");
+    }).pipe(Effect.scoped, Effect.provide(layerInstallRuntime("darwin"))),
+  );
+
+  it.effect("times out validation when the downloaded binary hangs on first launch", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-cloudflared-test-",
+      });
+      const started = yield* Deferred.make<void>();
+      const manager = yield* RelayClient.makeCloudflaredRelayClient({
+        baseDir,
+        releaseAsset: testReleaseAsset,
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+          ),
+        ),
+      );
+
+      const installing = yield* manager.install.pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("46 seconds");
+
+      const error = yield* Fiber.join(installing);
+      expect(error).toBeInstanceOf(RelayClient.RelayClientInstallError);
+      expect(error.reason).toBe("validation_failed");
+      expect(error.message).toContain("Timed out");
+    }).pipe(Effect.scoped, Effect.provide(layerInstallRuntime("win32"))),
   );
 });

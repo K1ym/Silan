@@ -61,6 +61,48 @@ it.effect("does not install the relay client when the user declines the managed 
   }),
 );
 
+it.effect("prints an actionable hint when relay client installation fails in CLI mode", () =>
+  Effect.gen(function* () {
+    const errors: Array<string> = [];
+    const error = yield* acquireRelayClientForLink(
+      {
+        resolve: Effect.succeed({
+          status: "missing",
+          version: RelayClient.CLOUDFLARED_VERSION,
+        }),
+        install: Effect.fail(
+          new RelayClient.RelayClientInstallError({
+            reason: "download_failed",
+            message: "Timed out while downloading the relay client.",
+          }),
+        ),
+        installWithProgress: () =>
+          Effect.fail(
+            new RelayClient.RelayClientInstallError({
+              reason: "download_failed",
+              message: "Timed out while downloading the relay client.",
+            }),
+          ),
+        pruneManagedVersions: Effect.void,
+      },
+      () => Effect.succeed(true),
+      () => Effect.void,
+    ).pipe(
+      Effect.updateService(Console.Console, (console) => ({
+        ...console,
+        error: (...args: ReadonlyArray<unknown>) => {
+          errors.push(args.join(" "));
+        },
+      })),
+      Effect.flip,
+    );
+
+    assert.equal(error.reason, "download_failed");
+    assert.include(errors.join("\n"), "HTTPS_PROXY");
+    assert.include(errors.join("\n"), "retry");
+  }),
+);
+
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
   "silan connect next steps",
   (it) => {

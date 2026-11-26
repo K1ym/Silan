@@ -4,6 +4,7 @@ import {
   RelayClientInstallConfirmationConflictError,
   attachRelayClientInstallRetry,
   beginRelayClientInstall,
+  cancelRelayClientInstall,
   completeRelayClientInstall,
   completeRelayClientInstallDialogClose,
   dismissRelayClientInstallDialog,
@@ -75,5 +76,19 @@ describe("relay client install dialog coordinator", () => {
       failed.retry?.();
     }
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets an interrupted installation so a later retry can start cleanly", () => {
+    beginRelayClientInstall("2026.10.4");
+    reportRelayClientInstallProgress({ type: "progress", stage: "downloading" });
+
+    cancelRelayClientInstall();
+    expect(readRelayClientInstallDialogState()).toEqual({ status: "idle" });
+
+    beginRelayClientInstall("2026.10.4");
+    expect(readRelayClientInstallDialogState()).toMatchObject({
+      status: "installing",
+      stage: "checking",
+    });
   });
 });

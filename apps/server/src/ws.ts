@@ -9,6 +9,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
@@ -2866,23 +2867,47 @@ export const layerWsRpc = (
             relayClient
               .installWithProgress((event) => Queue.offer(queue, event).pipe(Effect.asVoid))
               .pipe(
-                Effect.flatMap((status) =>
-                  Queue.offer(queue, {
-                    type: "complete",
-                    status,
-                  }),
-                ),
-                Effect.catchTags({
-                  RelayClientInstallError: (error) =>
-                    Queue.fail(
-                      queue,
-                      new RelayClientInstallFailedError({
-                        reason: error.reason,
-                        message: error.message,
-                      }),
-                    ),
+                Effect.matchCauseEffect({
+                  onSuccess: (status) =>
+                    Queue.offer(queue, {
+                      type: "complete",
+                      status,
+                    }).pipe(Effect.andThen(Queue.end(queue))),
+                  onFailure: (cause) => {
+                    const installError = cause.reasons.find(
+                      (reason) =>
+                        reason._tag === "Fail" &&
+                        RelayClient.isRelayClientInstallError(reason.error),
+                    );
+                    if (installError && installError._tag === "Fail") {
+                      return Queue.fail(
+                        queue,
+                        new RelayClientInstallFailedError({
+                          reason: installError.error.reason,
+                          message: installError.error.message,
+                        }),
+                      );
+                    }
+                    if (Cause.hasInterruptsOnly(cause)) {
+                      return Queue.end(queue);
+                    }
+                    return Effect.logError("Unexpected failure while installing relay client", {
+                      cause: Cause.pretty(cause),
+                    }).pipe(
+                      Effect.andThen(
+                        Queue.fail(
+                          queue,
+                          new RelayClientInstallFailedError({
+                            reason: "write_failed",
+                            message:
+                              "Unexpected error while preparing the secure connection component.",
+                          }),
+                        ),
+                      ),
+                    );
+                  },
                 }),
-                Effect.andThen(Queue.end(queue)),
+                Effect.ensuring(Queue.end(queue)),
                 Effect.forkScoped,
               ),
           ),

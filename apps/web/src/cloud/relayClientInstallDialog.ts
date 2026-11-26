@@ -132,6 +132,12 @@ export function completeRelayClientInstall(machineLabel?: string | null): void {
   });
 }
 
+export function cancelRelayClientInstall(): void {
+  if (state.status === "installing") {
+    publish(idleState);
+  }
+}
+
 export function failRelayClientInstall(message: string, retry?: (() => void) | null): void {
   if (state.status === "installing") {
     publish({

@@ -275,6 +275,25 @@ const reportRelayClientInstallProgress = (event: RelayClientInstallProgressEvent
     ? Console.log(`Relay client: ${relayClientInstallProgressMessage(event.stage)}...`)
     : Effect.void;
 
+function relayClientInstallFailureHint(error: RelayClient.RelayClientInstallError): string {
+  switch (error.reason) {
+    case "download_failed":
+      return "Check your network or proxy settings (HTTPS_PROXY / HTTP_PROXY) and run the command again to retry.";
+    case "validation_failed":
+      return "Antivirus or OS security software may have blocked the downloaded binary. Allow it and run the command again to retry.";
+    case "invalid_checksum":
+      return "The download failed integrity verification. Run the command again to retry.";
+    case "write_failed":
+      return "Check directory permissions or whether another process locked the file, then run the command again to retry.";
+    case "install_locked":
+      return "Another setup is already running. Wait a moment and run the command again.";
+    case "override_missing":
+    case "managed_by_policy":
+    case "unsupported_platform":
+      return error.message;
+  }
+}
+
 export const acquireRelayClientForLink = Effect.fn("cloud.cli.acquire_relay_client_for_link")(
   function* <ConfirmError, ConfirmContext>(
     relayClient: RelayClient.RelayClient["Service"],
@@ -285,13 +304,22 @@ export const acquireRelayClientForLink = Effect.fn("cloud.cli.acquire_relay_clie
     if (executable.status === "available") {
       return Option.some(executable);
     }
+    const installWithHint = relayClient
+      .installWithProgress(reportProgress)
+      .pipe(
+        Effect.tapError((error) =>
+          Console.error(
+            `Relay client setup failed (${error.reason}): ${error.message}\n${relayClientInstallFailureHint(error)}`,
+          ),
+        ),
+      );
     if (executable.status === "unsupported") {
-      return Option.some(yield* relayClient.installWithProgress(reportProgress));
+      return Option.some(yield* installWithHint);
     }
     if (!(yield* confirmInstall(executable.version))) {
       return Option.none();
     }
-    return Option.some(yield* relayClient.installWithProgress(reportProgress));
+    return Option.some(yield* installWithHint);
   },
 );
 
