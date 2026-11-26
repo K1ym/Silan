@@ -18,7 +18,7 @@ const AUTO_TITLE_REASONING_EFFORT = "minimal" as const;
 const AUTO_TITLE_OUTPUT_TOKENS = 256;
 // Reasoning models spend hidden tokens before the JSON reply; keep a reserve so
 // max_tokens does not truncate the output while AUTO_TITLE_MAX_BYTES bounds text.
-const AUTO_TITLE_REASONING_RESERVE_TOKENS = 1_024;
+const AUTO_TITLE_REASONING_RESERVE_TOKENS = 4_096;
 const AUTO_TITLE_MAX_BYTES = 2_048;
 const AUTO_TITLE_TIMEOUT = Duration.seconds(30);
 
