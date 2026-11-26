@@ -24,6 +24,7 @@ import * as DesktopCliShim from "../app/DesktopCliShim.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
+import * as DesktopSystemProxy from "./DesktopSystemProxy.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
@@ -528,10 +529,15 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
     never,
-    DesktopEnvironment.DesktopEnvironment | DesktopServerExposure.DesktopServerExposure
+    | DesktopEnvironment.DesktopEnvironment
+    | DesktopServerExposure.DesktopServerExposure
+    | DesktopSystemProxy.DesktopSystemProxy
   > {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+    const systemProxy = yield* DesktopSystemProxy.DesktopSystemProxy;
+    const hostEnv = yield* HostProcess.Environment;
+    const proxyEnvPatch = yield* systemProxy.resolveEnvPatch(hostEnv);
     const backendExposure = yield* serverExposure.backendConfig;
 
     const bootstrap = {
@@ -570,6 +576,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       cwd: environment.backendCwd,
       env: {
         ...backendChildEnvPatch(),
+        ...proxyEnvPatch,
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
@@ -594,11 +601,13 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   DesktopBackendManager.DesktopBackendStartConfig,
   never,
   | DesktopEnvironment.DesktopEnvironment
+  | DesktopSystemProxy.DesktopSystemProxy
   | DesktopWslEnvironment.DesktopWslEnvironment
   | DesktopWslServerTree.DesktopWslServerTree
   | FileSystem.FileSystem
 > {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const systemProxy = yield* DesktopSystemProxy.DesktopSystemProxy;
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const env = yield* HostProcess.Environment;
@@ -677,6 +686,36 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     if (value !== undefined && value.length > 0) {
       forwardedEnv[name] = value;
       forwardedEnvNames.push(name);
+    }
+  }
+  const wslProxyPatch = yield* systemProxy.resolveEnvPatch(env);
+  const wslProxyUrl =
+    wslProxyPatch.HTTPS_PROXY ??
+    wslProxyPatch.HTTP_PROXY ??
+    env.HTTPS_PROXY ??
+    env.https_proxy ??
+    env.HTTP_PROXY ??
+    env.http_proxy;
+  // In WSL2 NAT mode, Windows loopback (127.0.0.1) is unreachable inside the Linux guest.
+  const canForwardProxyToWsl =
+    wslProxyUrl !== undefined &&
+    (usesSharedNetworkStack || !DesktopSystemProxy.isLoopbackProxyUrl(wslProxyUrl));
+  if (canForwardProxyToWsl) {
+    const proxyKeys = [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "NO_PROXY",
+      "no_proxy",
+      "NODE_USE_ENV_PROXY",
+    ] as const;
+    for (const key of proxyKeys) {
+      const value = wslProxyPatch[key] ?? env[key];
+      if (value !== undefined && value.length > 0) {
+        forwardedEnv[key] = value;
+        forwardedEnvNames.push(key);
+      }
     }
   }
 
@@ -764,6 +803,7 @@ export const make = Effect.gen(function* () {
   const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+  const systemProxy = yield* DesktopSystemProxy.DesktopSystemProxy;
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const wslServerTree = yield* DesktopWslServerTree.DesktopWslServerTree;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -821,6 +861,7 @@ export const make = Effect.gen(function* () {
       distro: persistedSettings.wslDistro,
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+      Effect.provideService(DesktopSystemProxy.DesktopSystemProxy, systemProxy),
       Effect.provideService(DesktopWslEnvironment.DesktopWslEnvironment, wslEnvironment),
       Effect.provideService(DesktopWslServerTree.DesktopWslServerTree, wslServerTree),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -847,6 +888,7 @@ export const make = Effect.gen(function* () {
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
+      Effect.provideService(DesktopSystemProxy.DesktopSystemProxy, systemProxy),
     );
   });
 
@@ -893,6 +935,7 @@ export const make = Effect.gen(function* () {
         const shared = yield* sharedInputs;
         return yield* resolveWslStartConfig({ ...shared, ...input }).pipe(
           Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+          Effect.provideService(DesktopSystemProxy.DesktopSystemProxy, systemProxy),
           Effect.provideService(DesktopWslEnvironment.DesktopWslEnvironment, wslEnvironment),
           Effect.provideService(DesktopWslServerTree.DesktopWslServerTree, wslServerTree),
           Effect.provideService(FileSystem.FileSystem, fileSystem),

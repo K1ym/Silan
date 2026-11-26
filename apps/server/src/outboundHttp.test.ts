@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - the test runs a real TLS h2 server to see which protocol fetch negotiates.
+// @effect-diagnostics nodeBuiltinImport:off - the test runs a real TLS h2 server and local proxy to verify fetch protocol and routing.
+import * as NodeHttp from "node:http";
 import * as NodeHttp2 from "node:http2";
 import * as NodeNet from "node:net";
 import * as NodeTls from "node:tls";
@@ -16,6 +17,9 @@ import {
   builtinFetchUsesHttp2,
   ignoreMacosTypeOfServiceEinval,
   installHttp1FetchDispatcher,
+  keepOutboundFetchOnHttp1,
+  resolveOutboundEnvProxyConfig,
+  shouldBypassProxyForOrigin,
 } from "./outboundHttp.ts";
 
 // Non-secret, self-signed 127.0.0.1 certificate, valid until 2126; ALPN h2 requires TLS.
@@ -82,7 +86,7 @@ describe("installHttp1FetchDispatcher", () => {
 
     Undici.setGlobalDispatcher(new Undici.EnvHttpProxyAgent());
     installHttp1FetchDispatcher();
-    expect(Undici.getGlobalDispatcher()).toBeInstanceOf(Undici.EnvHttpProxyAgent);
+    expect(Undici.getGlobalDispatcher().constructor.name).toBe("PrivateNetworkBypassDispatcher");
   });
 
   // Only bundled undici 8 (Node 26+) offers fetch h2 and can prove dispatcher replacement.
@@ -94,6 +98,83 @@ describe("installHttp1FetchDispatcher", () => {
         installHttp1FetchDispatcher();
         expect(yield* versionViaBuiltinFetch()).toBe("1.1");
       }),
+  );
+
+  it("bypasses proxy for loopback, LAN, EasyTier, Tailscale, and .local hosts", () => {
+    for (const privateOrigin of [
+      "http://localhost:3773",
+      "http://127.0.0.1:3773",
+      "http://[::1]:3773",
+      "http://10.144.144.2:3773",
+      "http://10.126.126.5:3773",
+      "http://192.168.1.50:3773",
+      "http://172.16.0.10:3773",
+      "http://100.64.1.2:3773",
+      "https://devbox.tail1234.ts.net",
+      "http://workstation.local:3773",
+    ]) {
+      expect(shouldBypassProxyForOrigin(privateOrigin), privateOrigin).toBe(true);
+    }
+    for (const publicOrigin of [
+      "https://github.com",
+      "https://relay.silan.io",
+      "https://api.openai.com",
+      "https://1.1.1.1",
+    ]) {
+      expect(shouldBypassProxyForOrigin(publicOrigin), publicOrigin).toBe(false);
+    }
+  });
+
+  it("ignores unsupported proxy schemes without failing", () => {
+    expect(
+      resolveOutboundEnvProxyConfig({
+        HTTPS_PROXY: "socks5://127.0.0.1:7891",
+        HTTP_PROXY: "not-a-url",
+      }),
+    ).toEqual({
+      httpProxy: undefined,
+      httpsProxy: undefined,
+      noProxy: undefined,
+    });
+  });
+
+  it.live("routes public fetch through HTTP_PROXY while bypassing loopback directly", () =>
+    Effect.gen(function* () {
+      const directServer = NodeHttp.createServer((_req, res) => res.end("direct-response"));
+      const proxyServer = NodeHttp.createServer((req, res) => res.end(`proxied:${req.url}`));
+      yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          Promise.all([
+            new Promise<void>((resolve) => directServer.listen(0, "127.0.0.1", resolve)),
+            new Promise<void>((resolve) => proxyServer.listen(0, "127.0.0.1", resolve)),
+          ]),
+        ),
+        () =>
+          Effect.promise(() =>
+            Promise.all([
+              new Promise<void>((resolve) => directServer.close(() => resolve())),
+              new Promise<void>((resolve) => proxyServer.close(() => resolve())),
+            ]),
+          ),
+      );
+      const directPort = (directServer.address() as NodeNet.AddressInfo).port;
+      const proxyPort = (proxyServer.address() as NodeNet.AddressInfo).port;
+
+      keepOutboundFetchOnHttp1({
+        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+        HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+      });
+
+      const directBody = yield* HttpClient.get(`http://127.0.0.1:${directPort}/health`).pipe(
+        Effect.flatMap((response) => response.text),
+      );
+      expect(directBody).toBe("direct-response");
+
+      const proxiedBody = yield* HttpClient.get("http://example.invalid/download").pipe(
+        Effect.flatMap((response) => response.text),
+      );
+      expect(proxiedBody).toBe("proxied:http://example.invalid/download");
+    }).pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer)),
   );
 });
 

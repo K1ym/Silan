@@ -16,6 +16,7 @@ import { ChildProcessSpawner } from "effect/process";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
+import * as DesktopSystemProxy from "./DesktopSystemProxy.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
@@ -33,9 +34,13 @@ const layerShellEnvironment = (prepared = true) =>
     updates: Stream.empty,
   });
 
-const layerBackendConfiguration = (prepared = true) =>
+const layerBackendConfiguration = (
+  prepared = true,
+  resolveProxy?: (url: string) => Promise<string>,
+) =>
   DesktopBackendConfiguration.layer.pipe(
     Layer.provide(layerShellEnvironment(prepared)),
+    Layer.provide(DesktopSystemProxy.layerTest(resolveProxy)),
     Layer.provide(DesktopState.layer),
   );
 
@@ -1013,4 +1018,43 @@ describe("DesktopBackendConfiguration", () => {
       await runtime.dispose();
     }
   });
+
+  it.effect(
+    "injects resolved system proxy env into the primary backend without overriding explicit user proxy vars",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-desktop-backend-proxy-test-",
+        });
+        const runWithEnv = (env: Record<string, string>) =>
+          Effect.flatMap(
+            DesktopBackendConfiguration.DesktopBackendConfiguration,
+            (configuration) => configuration.resolvePrimary,
+          ).pipe(
+            Effect.provide(
+              layerBackendConfiguration(true, async () => "PROXY 127.0.0.1:7890; DIRECT").pipe(
+                Layer.provideMerge(layerServerExposure),
+                Layer.provideMerge(DesktopAppSettings.layerTest()),
+                Layer.provideMerge(DesktopWslEnvironment.layerTest()),
+                Layer.provideMerge(DesktopWslServerTree.layerTest()),
+                Layer.provideMerge(layerEnvironment(baseDir, { platform: "win32" })),
+              ),
+            ),
+            Effect.provideService(HostProcess.Environment, env),
+          );
+
+        const inherited = yield* runWithEnv({});
+        assert.equal(inherited.env.HTTPS_PROXY, "http://127.0.0.1:7890");
+        assert.equal(inherited.env.HTTP_PROXY, "http://127.0.0.1:7890");
+        assert.equal(inherited.env.NODE_USE_ENV_PROXY, "1");
+        assert.include(inherited.env.NO_PROXY, "10.0.0.0/8");
+
+        const explicit = yield* runWithEnv({ HTTPS_PROXY: "http://corp-proxy.internal:8080" });
+        assert.equal(explicit.env.HTTPS_PROXY, undefined);
+        assert.equal(explicit.env.HTTP_PROXY, undefined);
+        assert.equal(explicit.env.NODE_USE_ENV_PROXY, "1");
+        assert.include(explicit.env.NO_PROXY, "127.0.0.1");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });
