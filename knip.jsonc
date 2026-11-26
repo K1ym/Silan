@@ -111,6 +111,8 @@
         "src/components/settings/ThemeEditorHost.tsx",
         "src/components/settings/ThemeSettings.tsx",
         "src/components/settings/ThreadDetailsItemsRow.tsx",
+        "src/components/settings/UsageProviderSettings.tsx",
+        "src/components/usage/UsagePage.tsx",
       ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still

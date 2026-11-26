@@ -251,7 +251,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     if (isMobile) {
       setOpenMobile(false);
     }
-    void navigate({ to: "/usage" });
+    void navigate({ to: "/settings/usage" });
   };
 
   const handleBackClick = () => {

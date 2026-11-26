@@ -189,6 +189,7 @@ describe("SilanRightPanel.logic", () => {
       id: SilanRunId.make("run-2"),
       usage: {
         ...unpricedSilanRun.usage!,
+        cachedInputTokens: NonNegativeInt.make(4_000),
         costUsd: 0.14 as never,
       },
     };
@@ -199,6 +200,7 @@ describe("SilanRightPanel.logic", () => {
       botNameById: new Map([["bot-audit", "Schema Guard"]]),
     });
     expect(pricedSummary.totalCostUsd).toBeCloseTo(0.14, 5);
+    expect(pricedSummary.cacheHitRate).toBeCloseTo(0.5, 5);
     expect(pricedSummary.actors[0]?.costUsd).toBeCloseTo(0.14, 5);
     expect(pricedSummary.actors[1]?.costUsd).toBeNull();
   });

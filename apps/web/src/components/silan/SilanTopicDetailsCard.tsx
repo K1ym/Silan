@@ -36,6 +36,7 @@ import { randomUUID } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { CreateGroupDialog } from "../../silan/bots/SilanGroupPage";
 import {
+  formatSilanCacheHitRate,
   formatSilanCompactTokens,
   formatSilanCostUsd,
 } from "../../silan/settings/silanUsage.logic";
@@ -867,7 +868,7 @@ export function SilanTopicDetailsCard({
                 {usageSummary.totalRuns > 0 ? (
                   <ThreadDetailsSection
                     headingId="silan-topic-usage-heading"
-                    title={gt("Topic usage")}
+                    title={gt("Usage")}
                     showHeading={false}
                   >
                     <div className="flex flex-col gap-0.5">
@@ -878,8 +879,16 @@ export function SilanTopicDetailsCard({
                           onClick={rememberSelection}
                           className="flex h-6 items-center justify-between gap-2 rounded-lg px-2.5 text-xs hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                         >
-                          <span className="min-w-0 truncate text-muted-foreground">
-                            {actor.label}
+                          <span className="flex min-w-0 items-baseline gap-1.5 truncate text-muted-foreground">
+                            <span className="truncate">{actor.label}</span>
+                            {actor.costUsd !== null ? (
+                              <span
+                                data-silan-mono=""
+                                className="shrink-0 text-2xs text-muted-foreground/75"
+                              >
+                                {formatSilanCompactTokens(actor.totalTokens)}
+                              </span>
+                            ) : null}
                           </span>
                           <span data-silan-mono="" className="shrink-0 text-foreground/85">
                             {actor.costUsd !== null
@@ -888,25 +897,42 @@ export function SilanTopicDetailsCard({
                           </span>
                         </Link>
                       ))}
-                      {usageSummary.actors.length > 1 ? (
-                        <Link
-                          to="/settings/usage"
-                          onClick={rememberSelection}
-                          className="flex h-6 items-center justify-between gap-2 rounded-lg px-2.5 text-xs font-medium hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          <span className="text-muted-foreground">{gt("Topic total")}</span>
-                          <span data-silan-mono="" className="text-foreground">
-                            {usageSummary.totalCostUsd !== null
-                              ? formatSilanCostUsd(usageSummary.totalCostUsd)
-                              : `${formatSilanCompactTokens(usageSummary.totalTokens)} tok`}
-                          </span>
-                        </Link>
-                      ) : null}
+                      <Link
+                        to="/settings/usage"
+                        onClick={rememberSelection}
+                        className="mt-0.5 flex h-6 items-center justify-between gap-2 border-t border-border/60 px-2.5 pt-1 text-xs font-medium hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        <span className="flex min-w-0 items-baseline gap-1.5 truncate text-muted-foreground">
+                          <span className="truncate">{gt("Topic total")}</span>
+                          {usageSummary.cacheHitRate !== null ? (
+                            <span className="shrink-0 text-2xs font-normal text-muted-foreground/80">
+                              {gt("· Cache {rate}", {
+                                rate: formatSilanCacheHitRate(usageSummary.cacheHitRate),
+                              })}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span data-silan-mono="" className="shrink-0 text-foreground">
+                          {usageSummary.totalCostUsd !== null
+                            ? formatSilanCostUsd(usageSummary.totalCostUsd)
+                            : `${formatSilanCompactTokens(usageSummary.totalTokens)} tok`}
+                        </span>
+                      </Link>
                       {usageSummary.unpricedRunCount > 0 ? (
                         <p className="px-2.5 pt-0.5 text-2xs text-muted-foreground">
-                          <T>Token counts shown where provider cost wasn’t reported.</T>
+                          <T>Unreported costs show token usage only.</T>
                         </p>
                       ) : null}
+                      <Link
+                        to="/settings/usage"
+                        onClick={rememberSelection}
+                        className="mt-0.5 flex h-6 items-center justify-between gap-2 rounded-lg px-2.5 text-2xs text-primary hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        <span>
+                          <T>View all usage</T>
+                        </span>
+                        <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden />
+                      </Link>
                     </div>
                   </ThreadDetailsSection>
                 ) : null}

@@ -118,3 +118,7 @@
 [data-silan-usage-bar][data-active="true"] {
   background-color: var(--primary);
 }
+
+[data-silan-usage-details] > summary::-webkit-details-marker {
+  display: none;
+}

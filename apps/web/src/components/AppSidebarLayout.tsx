@@ -148,7 +148,10 @@ function readInitialThreadSidebarWidth(shell: AppSidebarShell | undefined): numb
 }
 
 function readUsagePageOpen(router: AnyRouter) {
-  return router.state.location.pathname === "/usage";
+  return (
+    router.state.location.pathname === "/settings/usage" ||
+    router.state.location.pathname === "/usage"
+  );
 }
 
 function isKeybindingCaptureTarget(event: KeyboardEvent) {
@@ -345,7 +348,9 @@ function SidebarControl({
 }) {
   const gt = useGT();
   const router = useRouter();
-  const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
+  const usagePageOpen = useLocation({
+    select: (location) => location.pathname === "/settings/usage" || location.pathname === "/usage",
+  });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { toggleSidebar } = useSidebar();
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();

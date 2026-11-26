@@ -170,6 +170,8 @@ export interface SilanTopicUsageSummary {
   readonly totalCostUsd: number | null;
   readonly pricedRunCount: number;
   readonly unpricedRunCount: number;
+  /** Null when zero runs in this topic reported `cachedInputTokens` over positive input. */
+  readonly cacheHitRate: number | null;
   readonly actors: ReadonlyArray<SilanTopicActorUsageRow>;
   readonly contextWindow: SilanTopicContextSummary | null;
 }
@@ -198,6 +200,9 @@ export function summarizeSilanTopicUsage(input: {
   let totalTokens = 0;
   let totalCostUsdSum = 0;
   let pricedRunCount = 0;
+  let cachedTokensSum = 0;
+  let cachedDenominatorTokens = 0;
+  let cachedSampleCount = 0;
   let latestContext: SilanTopicContextSummary | null = null;
 
   const recordSample = (sample: {
@@ -205,6 +210,8 @@ export function summarizeSilanTopicUsage(input: {
     readonly label: string;
     readonly isSilanSelf: boolean;
     readonly tokens: number;
+    readonly inputTokens?: number | undefined;
+    readonly cachedInputTokens?: number | undefined;
     readonly costUsd?: number | undefined;
   }) => {
     totalRuns += 1;
@@ -230,6 +237,16 @@ export function summarizeSilanTopicUsage(input: {
       actor.costUsdSum += sample.costUsd;
       actor.pricedRunCount += 1;
     }
+    if (
+      sample.cachedInputTokens !== undefined &&
+      Number.isFinite(sample.cachedInputTokens) &&
+      sample.inputTokens !== undefined &&
+      sample.inputTokens > 0
+    ) {
+      cachedTokensSum += Math.min(Math.max(0, sample.cachedInputTokens), sample.inputTokens);
+      cachedDenominatorTokens += sample.inputTokens;
+      cachedSampleCount += 1;
+    }
   };
 
   for (const run of input.runs) {
@@ -240,6 +257,8 @@ export function summarizeSilanTopicUsage(input: {
       label: silanLabel,
       isSilanSelf: true,
       tokens,
+      inputTokens: run.usage.inputTokens,
+      cachedInputTokens: run.usage.cachedInputTokens,
       costUsd: run.usage.costUsd,
     });
     if (run.usage.inputTokens > 0) {
@@ -274,6 +293,8 @@ export function summarizeSilanTopicUsage(input: {
       label: botLabel,
       isSilanSelf: false,
       tokens,
+      inputTokens: turnTokens?.inputTokens ?? snapshot?.inputTokens,
+      cachedInputTokens: turnTokens?.cachedInputTokens ?? snapshot?.cachedInputTokens,
       costUsd: undefined,
     });
     if (snapshot && snapshot.usedTokens > 0) {
@@ -318,6 +339,10 @@ export function summarizeSilanTopicUsage(input: {
     totalCostUsd: pricedRunCount > 0 ? totalCostUsdSum : null,
     pricedRunCount,
     unpricedRunCount: totalRuns - pricedRunCount,
+    cacheHitRate:
+      cachedSampleCount > 0 && cachedDenominatorTokens > 0
+        ? Math.min(1, Math.max(0, cachedTokensSum / cachedDenominatorTokens))
+        : null,
     actors,
     contextWindow: latestContext,
   };
