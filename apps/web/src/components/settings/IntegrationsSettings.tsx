@@ -696,7 +696,7 @@ const LINK_TARGET_LABELS: Readonly<Record<BrowserLinkTarget, string>> = {
   app: APP_BASE_NAME,
 };
 
-function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) {
+export function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
@@ -1101,23 +1101,15 @@ function DeviceIntegrationControls({
 function AgentBrowserAccessSetting() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
-  const { scope } = useSettingsScope();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
 
   return (
     <SettingsRow
       serverScoped
       settingKeys={["enableAgentBrowserAccess"]}
       {...searchableSetting("agent-browser-access")}
-      description={
-        isProjectScope
-          ? gt(
-              "Allow agents in this project to use the shared browser. Applies when the agent session next starts.",
-            )
-          : gt("Allow agents to use the shared browser. Projects can override it.")
-      }
+      description={gt("Allow agents to open and inspect pages in the shared browser.")}
       resetAction={
         settings.enableAgentBrowserAccess !== DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess ? (
           <SettingResetButton
@@ -1700,7 +1692,6 @@ export function BrowserSettingsPanel() {
       <SettingsSection id="browser" title={gt("Browsing")}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserProfilesSetting disabled={desktopOnly} />
-          <BrowserLinkTargetSetting disabled={desktopOnly} />
           <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
         </SettingsUnavailableGroup>
         {/* Not desktop-only: web clients search from server-run browser tabs too. */}

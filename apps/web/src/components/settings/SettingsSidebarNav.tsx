@@ -81,7 +81,6 @@ import {
 } from "./settingsSearch";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { useAvailableSettingsSearchItems } from "./useAvailableSettingsSearchItems";
-import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 
 const SnapShotIcon = createLucideIcon("snap-shot", [
   [
@@ -141,15 +140,16 @@ const SETTINGS_SECTION_ICONS: Readonly<
 // Detail or consolidated sub-routes highlight the Unified Settings v3 item that owns them.
 const SETTINGS_DETAIL_PAGE_PARENTS: Readonly<Record<string, SettingsPath>> = {
   "/settings/mcp": "/settings/delegation",
-  "/settings/general": "/settings/chat",
+  "/settings/general": "/settings/appearance",
   "/settings/voice": "/settings/chat",
   "/settings/threads": "/settings/chat",
   "/settings/scheduled-tasks": "/settings/chat",
   "/settings/snap-shot": "/settings/keybindings",
+  "/settings/browser": "/settings/projects",
   "/settings/diffs": "/settings/projects",
   "/settings/source-control": "/settings/projects",
   "/settings/worktrees": "/settings/projects",
-  "/settings/devices": "/settings/browser",
+  "/settings/devices": "/settings/projects",
   "/settings/access": "/settings/connections",
   "/settings/secrets": "/settings/connections",
   "/settings/archived": "/settings/maintenance",
@@ -306,8 +306,6 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const navigate = useNavigate();
   const closeAppModal = useCloseAppModal();
   const { isMobile, setOpenMobile } = useSidebar();
-  const scopeContext = useOptionalSettingsScope();
-  const fallbackProjectGroups = useSettingsProjectGroups();
   const { environments } = useEnvironments();
   const currentHash = useLocation({ select: (location) => location.hash });
   const activePath = SETTINGS_DETAIL_PAGE_PARENTS[pathname] ?? pathname;
@@ -421,7 +419,6 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     }
   };
 
-  const projectCount = scopeContext?.groups.length ?? fallbackProjectGroups.length;
   const machineCount = environments.length > 1 ? environments.length : 0;
 
   const renderBadge = (to: SettingsPath) => {
@@ -434,12 +431,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     if (to === "/settings/delegation") {
       return <McpCountBadge />;
     }
-    const count =
-      to === "/settings/projects"
-        ? projectCount
-        : to === "/settings/connections"
-          ? machineCount
-          : 0;
+    const count = to === "/settings/connections" ? machineCount : 0;
     if (count <= 0) return null;
     return (
       <span

@@ -4,12 +4,7 @@ import { usePrimaryEnvironmentId, usePrimaryEnvironment } from "../../state/envi
 import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useServerConfigs } from "../../state/entities";
 import { InfoIcon, Undo2Icon } from "lucide-react";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  isManagedSettingPath,
-  type ServerSettings,
-} from "@t3tools/contracts";
-import * as Equal from "effect/Equal";
+import { isManagedSettingPath, type ServerSettings } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { createContext, type ComponentPropsWithoutRef, type ReactNode, useContext } from "react";
@@ -23,20 +18,6 @@ import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePag
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
-import { SettingsScopeSentence } from "./SettingsScopeSentence";
-import {
-  isProjectScopedSettingKey,
-  listProjectOverrides,
-  type ProjectOverrideEntry,
-  scopedSettingsAreMixed,
-  scopedSettingsSource,
-} from "./scopedSettings";
-import { useClearProjectOverrides, useClearScopedSettings } from "./useScopedSettings";
-import {
-  SettingInheritance,
-  type SettingInheritanceState,
-  type SettingOverridingProject,
-} from "./SettingInheritance";
 
 const EMPTY_SETTING_KEYS: readonly (keyof ServerSettings)[] = [];
 const EMPTY_MANAGED_PATHS: readonly string[] = [];
@@ -284,44 +265,18 @@ export function SettingsUnavailableGroup({
   );
 }
 
-function projectOverrides(
-  context: ReturnType<typeof useOptionalSettingsScope>,
-  scopedKeys: ReadonlyArray<keyof ServerSettings>,
-): SettingOverridingProject[] {
-  if (context === null || scopedKeys.length === 0) return [];
-  return listProjectOverrides(context.connectedEnvironments, scopedKeys).flatMap((entry) => {
-    const group = context.groups.find((candidate) =>
-      candidate.memberProjects.some(
-        (member) => member.environmentId === entry.environmentId && member.id === entry.projectId,
-      ),
-    );
-    if (!group) return [];
-    return [
-      {
-        ...entry,
-        label: group.displayName,
-        open: () =>
-          context.selectScope({
-            project: group.projectKey,
-            ...(context.search.machine ? { machine: context.search.machine } : {}),
-          }),
-      },
-    ];
-  });
-}
-
 export function SettingsRow({
   title,
   description,
   status,
   resetAction,
-  onResetOverride,
+  onResetOverride: _onResetOverride,
   control,
   serverScoped = false,
-  devicePreference = false,
+  devicePreference: _devicePreference = false,
   settingKeys = EMPTY_SETTING_KEYS,
   managedPaths = EMPTY_MANAGED_PATHS,
-  mixed: mixedOverride,
+  mixed: _mixedOverride,
   managed,
   children,
   className,
@@ -375,54 +330,12 @@ export function SettingsRow({
               policy !== undefined &&
               lockablePaths.some((path) => isManagedSettingPath(policy, path)),
           )?.organization;
-  const clearOverrides = useClearScopedSettings();
-  const clearProjectOverrides = useClearProjectOverrides();
-  const isProjectScope =
-    context !== null && (context.scope.kind === "project" || context.scope.kind === "checkout");
-  const scopedKeys = settingKeys.filter(isProjectScopedSettingKey);
-  const environmentWide = isProjectScope && serverScoped && scopedKeys.length === 0;
-  const deviceReadOnly = isProjectScope && devicePreference;
-  const mixed =
-    mixedOverride ?? (context !== null && scopedSettingsAreMixed(context.targets, settingKeys));
-  const source =
-    context && isProjectScope ? scopedSettingsSource(context.targets, scopedKeys) : null;
   const unavailable =
     serverScoped &&
     (!canWriteSettings ||
       !(context ? context.connectedEnvironments.length > 0 : primarySettingsAvailable));
-  const inheritedFrom =
-    source === "environment" && context?.scope.environmentIds.length === 1
-      ? (context.environments.find(
-          (environment) => environment.environmentId === context.scope.environmentIds[0],
-        )?.label ?? null)
-      : null;
-  const environmentSettingsById = new Map(
-    (context?.connectedEnvironments ?? []).flatMap((environment) =>
-      environment.serverConfig
-        ? [[environment.environmentId, environment.serverConfig.settings] as const]
-        : [],
-    ),
-  );
-  const overridingProjects = isProjectScope ? [] : projectOverrides(context, scopedKeys);
   const renderedReset =
-    unavailable ||
-    deviceReadOnly ||
-    managedBy !== undefined ||
-    managed !== undefined ? null : isProjectScope && scopedKeys.length > 0 ? (
-      source === "project" || source === "mixed" ? (
-        <SettingResetButton
-          ariaLabel={
-            typeof title === "string"
-              ? gt("Reset {title} to default", { title })
-              : gt("Reset override to default")
-          }
-          tooltip={gt("Reset to inherited value")}
-          onClick={() => (onResetOverride ? onResetOverride() : clearOverrides(scopedKeys))}
-        />
-      ) : null
-    ) : (
-      resetAction
-    );
+    unavailable || managedBy !== undefined || managed !== undefined ? null : resetAction;
   const inertControl = (message: string) => (
     <Tooltip>
       <TooltipTrigger
@@ -471,56 +384,7 @@ export function SettingsRow({
                   ? gt("Reconnect the selected environment to change this setting.")
                   : PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE,
             )
-          : environmentWide && control
-            ? inertControl(gt("Environment-wide setting. Select an environment to change it."))
-            : deviceReadOnly && control
-              ? inertControl(gt("Saved on this device. Select All projects to change it."))
-              : control;
-  const customized =
-    context !== null &&
-    settingKeys.some((key) =>
-      context.targets.some((candidate) => {
-        const environmentSettings = environmentSettingsById.get(candidate.environmentId);
-        return (
-          environmentSettings !== undefined &&
-          !Equal.equals(environmentSettings[key], DEFAULT_SERVER_SETTINGS[key])
-        );
-      }),
-    );
-  const inheritance: { state: SettingInheritanceState; summary: string } = mixed
-    ? { state: "mixed", summary: gt("Mixed across selected environments") }
-    : source === "project"
-      ? { state: "overridden", summary: gt("Overridden for this project") }
-      : source === "t3.json"
-        ? { state: "inherited", summary: gt("Inherited from the repository's t3.json") }
-        : source === "environment" && scopedKeys.length > 0
-          ? {
-              state: "inherited",
-              summary:
-                inheritedFrom === null
-                  ? gt("Inherited from environment")
-                  : gt("Inherited from {environment}", { environment: inheritedFrom }),
-            }
-          : customized
-            ? { state: "environment", summary: gt("Set on the environment") }
-            : { state: "default", summary: gt("Built-in default") };
-  const renderedInheritance =
-    context && serverScoped && settingKeys.length > 0 ? (
-      <SettingInheritance
-        state={inheritance.state}
-        summary={inheritance.summary}
-        targets={context.targets}
-        environments={context.connectedEnvironments}
-        keys={settingKeys}
-        overridingProjects={overridingProjects}
-        {...(canWriteSettings
-          ? {
-              onClearOverrides: (entries: readonly ProjectOverrideEntry[]) =>
-                clearProjectOverrides(entries, scopedKeys),
-            }
-          : {})}
-      />
-    ) : null;
+          : control;
   const renderedStatus = status;
 
   return (
@@ -539,19 +403,6 @@ export function SettingsRow({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex min-h-5 items-center gap-1.5">
             <h3 className="text-sm font-medium text-foreground">{title}</h3>
-            {renderedInheritance ? (
-              <span
-                className={cn(
-                  "inline-flex h-5 w-5 shrink-0 items-center justify-center",
-                  // Values set right here explain nothing new, so their marker waits for hover or focus.
-                  (inheritance.state === "default" || inheritance.state === "environment") &&
-                    overridingProjects.length === 0 &&
-                    "opacity-0 group-hover/settings-row:opacity-100 has-focus-visible:opacity-100 has-data-popup-open:opacity-100",
-                )}
-              >
-                {renderedInheritance}
-              </span>
-            ) : null}
             <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
               {renderedReset}
             </span>
@@ -624,7 +475,7 @@ export function SettingsPageContainer({
   className,
   width = "readable",
   searchTargetFallbacks,
-  hideScopeSentence = false,
+  hideScopeSentence: _hideScopeSentence = false,
 }: {
   children: ReactNode;
   className?: string;
@@ -676,7 +527,6 @@ export function SettingsPageContainer({
           data-settings-page-scroll
         >
           <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
-            {hideScopeSentence ? null : <SettingsScopeSentence />}
             {children}
           </WorkspacePageContainer>
         </div>

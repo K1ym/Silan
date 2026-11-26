@@ -242,22 +242,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const settings = yield* service.getSettings;
       assert.equal(settings.responseStreamingMode, "paragraph");
       assert.isFalse(settings.enableAgentBrowserAccess);
-      assert.deepEqual(settings.projectSettingsOverrides, {
-        [ProjectId.make("legacy")]: { responseStreamingMode: "paragraph", defaultAutoPull: true },
-        [ProjectId.make("buffered")]: { responseStreamingMode: "turn" },
-        [ProjectId.make("inherited")]: { defaultAutoPull: false },
-      });
+      assert.deepEqual(settings.projectSettingsOverrides, {});
 
       yield* service.updateSettings({ responseStreamingMode: "turn" });
       const persisted = yield* decodeServerSettingsJson(
         yield* fs.readFileString(config.settingsPath),
       );
       assert.equal(persisted.responseStreamingMode, "turn");
-      assert.deepEqual(persisted.projectSettingsOverrides, settings.projectSettingsOverrides);
+      assert.deepEqual(persisted.projectSettingsOverrides, {
+        [ProjectId.make("legacy")]: { responseStreamingMode: "paragraph", defaultAutoPull: true },
+        [ProjectId.make("buffered")]: { responseStreamingMode: "turn" },
+        [ProjectId.make("inherited")]: { defaultAutoPull: false },
+      });
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("keeps an override key a newer server saved when a project setting is edited", () =>
+  it.effect("keeps an override key a newer server saved when unrelated settings are edited", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
@@ -268,16 +268,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         `{ "projectSettingsOverrides": { "project-a": { "defaultAutoPull": true, "addedByNewerServer": 3 } } }`,
       );
       const loaded = yield* service.getSettings;
+      assert.deepEqual(loaded.projectSettingsOverrides, {});
 
-      yield* service.updateSettings({
-        projectSettingsOverrides: {
-          [projectId]: { ...loaded.projectSettingsOverrides[projectId], defaultAutoPull: false },
-        },
-      });
+      yield* service.updateSettings({ defaultAutoPull: true });
 
       const persisted = JSON.parse(yield* fs.readFileString(config.settingsPath));
       assert.deepEqual(persisted.projectSettingsOverrides, {
-        [projectId]: { defaultAutoPull: false, addedByNewerServer: 3 },
+        [projectId]: { defaultAutoPull: true, addedByNewerServer: 3 },
       });
     }).pipe(Effect.provide(layerServerSettings())),
   );
@@ -2353,7 +2350,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     },
   );
 
-  it.effect("folds legacy project overrides into projectSettingsOverrides once", () =>
+  it.effect("ignores legacy project overrides at runtime without migrating settings.json", () =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2393,44 +2390,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           )
         `;
       }
-      yield* fileSystem.writeFileString(
-        serverConfig.settingsPath,
-        `{"projectAgentBrowserAccessOverrides":{"${legacyProject}":false},"projectAutoPullOverrides":{"${scriptedProject}":true},"projectScriptOverrides":{"${legacyProject}":null}}`,
-      );
+      const initialJson = `{"projectAgentBrowserAccessOverrides":{"${legacyProject}":false},"projectAutoPullOverrides":{"${scriptedProject}":true},"projectScriptOverrides":{"${legacyProject}":null}}`;
+      yield* fileSystem.writeFileString(serverConfig.settingsPath, initialJson);
 
       const settings = yield* serverSettings.getSettings;
       assert.isTrue(settings.projectSettingsFolded);
       assert.deepEqual<ServerSettings["projectSettingsOverrides"]>(
         settings.projectSettingsOverrides,
-        {
-          [legacyProject]: {
-            enableAgentBrowserAccess: false,
-            defaultModelSelection: model,
-            defaultThreadEnvMode: "worktree",
-            defaultAutoPull: true,
-          },
-          [scriptedProject]: { defaultAutoPull: true, defaultProjectScripts: [script] },
-        },
+        {},
       );
-
       assert.deepEqual<ServerSettings["projectAutoPullOverrides"]>(
         settings.projectAutoPullOverrides,
-        {
-          [legacyProject]: true,
-          [scriptedProject]: true,
-        },
+        {},
       );
-      assert.deepEqual<ServerSettings["projectScriptOverrides"]>(settings.projectScriptOverrides, {
-        [scriptedProject]: [script],
-      });
-
-      yield* serverSettings.updateSettings({
-        projectSettingsOverrides: { [legacyProject]: null },
-      });
-      const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
-      const persisted = yield* decodeServerSettings(JSON.parse(raw));
-      assert.isTrue(persisted.projectSettingsFolded);
-      assert.isUndefined(persisted.projectSettingsOverrides[legacyProject]);
+      assert.deepEqual<ServerSettings["projectScriptOverrides"]>(
+        settings.projectScriptOverrides,
+        {},
+      );
+      assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), initialJson);
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
@@ -2455,7 +2432,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       yield* fileSystem.writeFileString(serverConfig.settingsPath, broken);
 
       const settings = yield* serverSettings.getSettings;
-      assert.isFalse(settings.projectSettingsFolded);
+      assert.isTrue(settings.projectSettingsFolded);
       assert.isFalse(settings.continueThreadsAfterServerUpdate);
       assert.equal(settings.usageHistoryRetentionDays, "unlimited");
       assert.deepEqual(settings.projectSettingsOverrides, {});
@@ -2611,7 +2588,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
 
         const settings = yield* service.getSettings;
         assert.isFalse(settings.enableAgentDeviceAccess);
-        assert.isFalse(settings.projectSettingsOverrides[projectId]?.enableAgentDeviceAccess);
+        assert.deepEqual(settings.projectSettingsOverrides, {});
         assert.deepEqual(service.managedPolicy, {
           organization: "Example Corp",
           lockedSettings: ["enableAgentDeviceAccess"],
@@ -2654,8 +2631,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           projectSettingsOverrides: { [projectId]: { textGenerationModelSelection: selection } },
         });
 
-        const project = (yield* service.getSettings).projectSettingsOverrides[projectId];
-        assert.equal(project?.textGenerationModelSelection?.model, "gpt-locked");
+        assert.deepEqual((yield* service.getSettings).projectSettingsOverrides, {});
       }).pipe(
         Effect.provide(
           layerServerSettings({
@@ -2720,19 +2696,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
 
         const settings = yield* service.getSettings;
         assert.equal(settings.defaultRuntimeMode, "auto-accept-edits");
-        assert.equal(
-          settings.projectSettingsOverrides[raised]?.defaultRuntimeMode,
-          "auto-accept-edits",
-        );
-        assert.equal(
-          settings.projectSettingsOverrides[supervised]?.defaultRuntimeMode,
-          "approval-required",
-        );
+        assert.deepEqual(settings.projectSettingsOverrides, {});
 
         yield* service.updateSettings({ defaultAutoPull: true });
         const stored = JSON.parse(yield* fs.readFileString(config.settingsPath));
         assert.equal(stored.defaultRuntimeMode, "auto");
         assert.equal(stored.projectSettingsOverrides[raised].defaultRuntimeMode, "full-access");
+        assert.equal(
+          stored.projectSettingsOverrides[supervised].defaultRuntimeMode,
+          "approval-required",
+        );
       }).pipe(
         Effect.provide(
           layerServerSettings({

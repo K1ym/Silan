@@ -26,7 +26,6 @@ import {
   type QuitConfirmationMode,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
-  ToolCallVisibility,
 } from "@t3tools/contracts/settings";
 import {
   managedUpdatesDenial,
@@ -127,7 +126,7 @@ import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/loc
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
-import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
+import { BrowserLinkTargetSetting, PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -843,8 +842,8 @@ export function NotificationsSettingsSection() {
         {...setting("in-app-notifications")}
         description={
           <T>
-            Show a toast when another thread finishes, fails, or needs input or approval while this
-            app has focus.
+            Show a toast when another conversation or background task finishes, fails, or needs
+            input or approval while this app has focus.
           </T>
         }
         control={
@@ -1239,6 +1238,7 @@ export function GeneralSettingsPanel() {
 export function ChatSettingsPanel() {
   const setting = useSearchableSetting();
   const gt = useGT();
+  const m = useMessages();
   const modifierLabel = isMacPlatform(navigator.platform) ? "⌘" : "Ctrl";
   const sendShortcutOptions = [
     { value: "enter", label: "Enter" },
@@ -1253,36 +1253,10 @@ export function ChatSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="composer" title={gt("Composer")}>
-        <SettingsRow
-          {...setting("composer-rich-text")}
-          description={gt("Show formatted Markdown as you type.")}
-          resetAction={
-            settings.composerRichTextEnabled !==
-            DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled ? (
-              <SettingResetButton
-                ariaLabel={gt("Reset rich text composer to default")}
-                onClick={() =>
-                  updateSettings({
-                    composerRichTextEnabled: DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.composerRichTextEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({ composerRichTextEnabled: Boolean(checked) })
-              }
-              aria-label={gt("Rich text composer")}
-            />
-          }
-        />
+      <SettingsSection id="composer" title={gt("Composer & reading")}>
         <SettingsRow
           {...setting("send-shortcut")}
-          description={gt("Choose when Enter sends a prompt or inserts a new line")}
+          description={gt("Choose when Enter sends a message or inserts a new line.")}
           resetAction={
             settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? (
               <SettingResetButton
@@ -1326,164 +1300,120 @@ export function ChatSettingsPanel() {
             </Select>
           }
         />
-        <AdvancedSettings targetIds={[setting("skills-in-slash-menu").id]}>
-          <SettingsRow
-            {...setting("skills-in-slash-menu")}
-            description={gt(
-              "Also include skills in the / command menu. Skills always appear when you type $.",
-            )}
-            resetAction={
-              settings.showSkillsInSlashMenu !== DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu ? (
-                <SettingResetButton
-                  ariaLabel={gt("Reset skills in slash menu to default")}
-                  onClick={() =>
-                    updateSettings({
-                      showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
-                    })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <Switch
-                checked={settings.showSkillsInSlashMenu}
-                onCheckedChange={(checked) =>
-                  updateSettings({ showSkillsInSlashMenu: Boolean(checked) })
-                }
-                aria-label={gt("Show skills in slash menu")}
-              />
-            }
-          />
-        </AdvancedSettings>
-      </SettingsSection>
-
-      <SettingsSection id="follow-ups" title={gt("Follow-ups")}>
         <SettingsRow
-          {...setting("follow-up-behavior")}
-          description={
-            settings.sendShortcut === "mod-enter-multiline"
-              ? gt(
-                  "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter for single-line prompts or {modifier} + Shift + Enter for multiline prompts to do the opposite for one message.",
-                  { modifier: modifierLabel },
-                )
-              : settings.sendShortcut === "mod-enter"
-                ? gt(
-                    "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Shift + Enter to do the opposite for one message.",
-                    { modifier: modifierLabel },
-                  )
-                : gt(
-                    "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter to do the opposite for one message.",
-                    { modifier: modifierLabel },
-                  )
-          }
+          {...setting("math-rendering")}
+          description={gt(
+            "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews.",
+          )}
           resetAction={
-            settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior ? (
+            settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled ? (
               <SettingResetButton
-                ariaLabel={gt("Reset follow-up behavior to default")}
+                ariaLabel={gt("Reset math rendering to default")}
                 onClick={() =>
                   updateSettings({
-                    followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
+                    mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
                   })
                 }
               />
             ) : null
           }
           control={
-            <Select
-              value={settings.followUpBehavior}
-              onValueChange={(value) => {
-                if (value === "queue" || value === "steer") {
-                  updateSettings({ followUpBehavior: value });
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="w-auto min-w-0"
-                aria-label={gt("Follow-up behavior")}
-              >
-                <SelectValue>
-                  {settings.followUpBehavior === "queue" ? gt("Queue") : gt("Steer")}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem value="queue">
-                  <T>Queue</T>
-                </SelectItem>
-                <SelectItem value="steer">
-                  <T>Steer</T>
-                </SelectItem>
-              </SelectPopup>
-            </Select>
+            <Switch
+              checked={settings.mathRenderingEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ mathRenderingEnabled: Boolean(checked) })
+              }
+              aria-label={gt("Render math")}
+            />
           }
         />
+        {isElectron ? <BrowserLinkTargetSetting disabled={false} /> : null}
+        <PullRequestLinksOpenInAppSetting />
       </SettingsSection>
 
-      <SettingsSection id="activity" title={gt("Activity")}>
-        <ToolCallVisibilityRow />
-      </SettingsSection>
-
-      <SettingsSection id="screen-reader" title={gt("Screen reader")}>
-        <ScreenReaderAnnouncementsRow />
-        <ScreenReaderWindowTitleRow />
-      </SettingsSection>
-    </SettingsPageContainer>
-  );
-}
-
-const TOOL_CALL_VISIBILITY_LABELS: Record<ToolCallVisibility, string> = {
-  showAll: msg("Show all"),
-  hideSuccessful: msg("Hide successful"),
-  hideAll: msg("Hide all"),
-  zen: msg("Zen", { $context: "tool call visibility" }),
-};
-
-const isToolCallVisibility = Schema.is(ToolCallVisibility);
-
-function ToolCallVisibilityRow() {
-  const messages = useMessages();
-  const setting = useSearchableSetting();
-  const gt = useGT();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  return (
-    <SettingsRow
-      {...setting("tool-call-visibility")}
-      description={gt(
-        "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
-      )}
-      resetAction={
-        settings.toolCallVisibility !== DEFAULT_UNIFIED_SETTINGS.toolCallVisibility ? (
-          <SettingResetButton
-            ariaLabel={gt("Reset tool calls in chat to default")}
-            onClick={() =>
-              updateSettings({ toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility })
+      <SettingsSection id="confirmations" title={gt("Confirmations")}>
+        <SettingsRow
+          {...setting("terminal-close-confirmation")}
+          description={<T>Ask before closing terminals and stopping their running processes.</T>}
+          resetAction={
+            settings.confirmTerminalClose !== DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset terminal close confirmation to default")}
+                onClick={() =>
+                  updateSettings({
+                    confirmTerminalClose: DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.confirmTerminalClose}
+              onCheckedChange={(checked) =>
+                updateSettings({ confirmTerminalClose: Boolean(checked) })
+              }
+              aria-label={gt("Confirm terminal closing")}
+            />
+          }
+        />
+        {isElectron ? (
+          <SettingsRow
+            {...setting("quit-confirmation")}
+            description={<T>Hold mode also quits on two quick presses.</T>}
+            resetAction={
+              settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? (
+                <SettingResetButton
+                  ariaLabel={gt("Reset quit shortcut behavior to default")}
+                  onClick={() =>
+                    updateSettings({ confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Select
+                value={settings.confirmQuit}
+                onValueChange={(value) => {
+                  if (value === "direct" || value === "hold" || value === "double-click") {
+                    updateSettings({ confirmQuit: value });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-40"
+                  aria-label={gt("Quit shortcut behavior")}
+                >
+                  <SelectValue>
+                    {m(QUIT_CONFIRMATION_MODE_LABELS[settings.confirmQuit])}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {Object.entries(QUIT_CONFIRMATION_MODE_LABELS).map(([value, label]) => (
+                    <SelectItem hideIndicator key={value} value={value}>
+                      {m(label)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
             }
           />
-        ) : null
-      }
-      control={
-        <Select
-          value={settings.toolCallVisibility}
-          onValueChange={(value) => {
-            if (isToolCallVisibility(value)) updateSettings({ toolCallVisibility: value });
-          }}
+        ) : null}
+      </SettingsSection>
+
+      <SettingsSection id="screen-reader" title={gt("Accessibility")}>
+        <AdvancedSettings
+          targetIds={[
+            setting("screen-reader-announcements").id,
+            setting("screen-reader-window-title").id,
+          ]}
         >
-          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Tool calls in chat")}>
-            <SelectValue>
-              {messages(TOOL_CALL_VISIBILITY_LABELS[settings.toolCallVisibility])}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {ToolCallVisibility.literals.map((value) => (
-              <SelectItem key={value} value={value}>
-                {messages(TOOL_CALL_VISIBILITY_LABELS[value])}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      }
-    />
+          <ScreenReaderAnnouncementsRow />
+          <ScreenReaderWindowTitleRow />
+        </AdvancedSettings>
+      </SettingsSection>
+    </SettingsPageContainer>
   );
 }
 
@@ -1505,7 +1435,7 @@ function ScreenReaderAnnouncementsRow() {
     <SettingsRow
       {...setting("screen-reader-announcements")}
       description={gt(
-        "What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.",
+        "What a screen reader hears from the open conversation: a turn starting, needing you, and ending. Status and messages adds what happens before the final reply. Everything adds each step.",
       )}
       resetAction={
         settings.screenReaderAnnouncements !==
@@ -1560,7 +1490,7 @@ function ScreenReaderWindowTitleRow() {
     <SettingsRow
       {...setting("screen-reader-window-title")}
       description={gt(
-        "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.",
+        "Start the window title with the active conversation status, like Needs approval, and its title, so screen readers read them first when you switch apps.",
       )}
       resetAction={
         settings.screenReaderWindowTitle !== DEFAULT_UNIFIED_SETTINGS.screenReaderWindowTitle ? (
@@ -1765,37 +1695,6 @@ export function DiffsSettingsPanel() {
         />
         <DiffColorsSettingsRow />
       </SettingsSection>
-
-      <SettingsSection id="pull-requests" title={gt("Pull requests")}>
-        <SettingsRow
-          {...setting("proactive-panels")}
-          description={gt(
-            "Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
-          )}
-          resetAction={
-            settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled ? (
-              <SettingResetButton
-                ariaLabel={gt("Reset proactive panels to default")}
-                onClick={() =>
-                  updateSettings({
-                    proactivePanelsEnabled: DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.proactivePanelsEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({ proactivePanelsEnabled: Boolean(checked) })
-              }
-              aria-label={gt("Open pull requests and changes panels proactively")}
-            />
-          }
-        />
-        <PullRequestLinksOpenInAppSetting />
-      </SettingsSection>
     </SettingsPageContainer>
   );
 }
@@ -1878,6 +1777,73 @@ function ScopedCompactIdleThreadsRow() {
         </Select>
       }
     />
+  );
+}
+
+export function RepositoryDirectorySettingsSection() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
+
+  return (
+    <SettingsSection id="new-projects" title={gt("Repositories & cloning")}>
+      <SettingsRow
+        serverScoped
+        settingKeys={["addProjectBaseDirectory"]}
+        {...setting("add-project-starts-in")}
+        description={gt('Leave empty to use "~/" when mounting or cloning a repository.')}
+        resetAction={
+          settings.addProjectBaseDirectory !== DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset default repository folder to default")}
+              onClick={() =>
+                updateSettings({
+                  addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <DraftInput
+            size="sm"
+            className="w-full sm:w-72"
+            value={mixedAddProjectBaseDirectory ? "" : settings.addProjectBaseDirectory}
+            onCommit={(next) => updateSettings({ addProjectBaseDirectory: next })}
+            normalizeDraft={resolvePastedPath}
+            placeholder={mixedAddProjectBaseDirectory ? gt("Mixed") : "~/"}
+            spellCheck={false}
+            aria-label={gt("Default repository folder")}
+          />
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["ghqCloneLayout"]}
+        {...setting("ghq-clone-layout")}
+        description={gt("Clones go to github.com/owner/repo under the folder above, like ghq.")}
+        resetAction={
+          settings.ghqCloneLayout !== DEFAULT_UNIFIED_SETTINGS.ghqCloneLayout ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset clone into host folders to default")}
+              onClick={() =>
+                updateSettings({ ghqCloneLayout: DEFAULT_UNIFIED_SETTINGS.ghqCloneLayout })
+              }
+            />
+          ) : null
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["ghqCloneLayout"]}
+            checked={settings.ghqCloneLayout}
+            onCheckedChange={(checked) => updateSettings({ ghqCloneLayout: Boolean(checked) })}
+            aria-label={gt("Clone into host folders")}
+          />
+        }
+      />
+    </SettingsSection>
   );
 }
 

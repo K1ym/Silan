@@ -4,9 +4,13 @@ import { useGT } from "gt-react";
 import { ArrowUpIcon } from "lucide-react";
 import { useRef, type ReactNode, type Ref } from "react";
 
+import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
-import { isSilanComposerExpanded } from "./silanComposerPill.logic";
+import {
+  isSilanComposerExpanded,
+  shouldSubmitSilanComposerKeyDown,
+} from "./silanComposerPill.logic";
 import "./silanComposer.css";
 
 export const SILAN_COMPOSER_TEXTAREA_CLASS =
@@ -102,6 +106,7 @@ export function SilanComposerBox({
   readonly className?: string | undefined;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
+  const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const expanded = isSilanComposerExpanded({
     text: value,
     hasAttachments: false,
@@ -142,10 +147,18 @@ export function SilanComposerBox({
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {
             if (
-              event.key === "Enter" &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229
+              shouldSubmitSilanComposerKeyDown({
+                key: event.key,
+                shiftKey: event.shiftKey,
+                metaKey: event.metaKey,
+                ctrlKey: event.ctrlKey,
+                altKey: event.altKey,
+                isComposing: event.nativeEvent.isComposing,
+                keyCode: event.keyCode,
+                sendShortcut,
+                text: value,
+                platform: typeof navigator === "undefined" ? "" : navigator.platform,
+              })
             ) {
               event.preventDefault();
               formRef.current?.requestSubmit();

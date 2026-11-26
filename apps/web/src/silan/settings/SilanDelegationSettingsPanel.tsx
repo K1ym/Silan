@@ -451,7 +451,7 @@ function EnvironmentDelegationSettings({
           serverScoped
           settingKeys={["silanDelegation"]}
           title={gt("Touch files outside workspace")}
-          description={gt("Pause and ask whenever a task reaches outside the project root.")}
+          description={gt("Pause and ask whenever a task reaches outside the mounted workspace.")}
           control={
             <Switch
               checked={hasActionAskRule(delegation.askBefore, "deleteOutsideWorkdir")}

@@ -1,7 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { ProjectsSettings } from "../components/settings/ProjectsSettings";
-import { DiffsSettingsPanel } from "../components/settings/SettingsPanels";
+import { BrowserSettingsPanel } from "../components/settings/IntegrationsSettings";
+import {
+  DiffsSettingsPanel,
+  RepositoryDirectorySettingsSection,
+} from "../components/settings/SettingsPanels";
 import { SettingsPageContainer } from "../components/settings/settingsLayout";
 import { SourceControlSettingsPanel } from "../components/settings/SourceControlSettings";
 import { WorktreesSettingsPanel } from "../components/settings/WorktreesSettings";
@@ -9,10 +12,11 @@ import { WorktreesSettingsPanel } from "../components/settings/WorktreesSettings
 function ConsolidatedProjectsSettingsRoute() {
   return (
     <SettingsPageContainer>
-      <ProjectsSettings />
-      <WorktreesSettingsPanel />
+      <RepositoryDirectorySettingsSection />
       <SourceControlSettingsPanel />
+      <WorktreesSettingsPanel />
       <DiffsSettingsPanel />
+      <BrowserSettingsPanel />
     </SettingsPageContainer>
   );
 }

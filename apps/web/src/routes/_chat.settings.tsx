@@ -1,102 +1,21 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
-import { useEffect, useState, type ReactNode } from "react";
-import { T, useGT, useMessages, Var } from "gt-react";
-import { RotateCcwIcon } from "lucide-react";
-import { Button } from "../components/ui/button";
-import { useSettingsRestore } from "../components/settings/SettingsPanels";
+import { useEffect, type ReactNode } from "react";
+import { T, useGT, Var } from "gt-react";
 
 import {
   SettingsScopeProvider,
   useSettingsScope,
 } from "../components/settings/SettingsScopeContext";
-import { useEnvironments } from "../state/environments";
-import { SettingsScopeNotice } from "../components/settings/SettingsScopeNotice";
 import { SETTINGS_DEVICE_ONLY_PATHS } from "../components/settings/SettingsScopeSentence";
 import { SettingsPageContainer } from "../components/settings/settingsLayout";
-import {
-  retainSettingsScope,
-  validateSettingsRouteSearch,
-} from "../components/settings/settingsScopeNavigation";
-import {
-  getSettingsSearchTargetScope,
-  getThreadAutoSettlementSearchAvailability,
-  isSettingsSearchScopeAvailable,
-  movedSettingsPath,
-} from "../components/settings/settingsSearch";
+import { validateSettingsRouteSearch } from "../components/settings/settingsScopeNavigation";
+import { movedSettingsPath } from "../components/settings/settingsSearch";
 import { useCloseAppModal } from "../components/sidebar/mainAppLocation";
 import { SidebarInset } from "../components/ui/sidebar";
 
-function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void }) {
-  const { changedSettingLabels, restoreDefaults } = useSettingsRestore(onRestored);
-  return (
-    <Button
-      size="xs"
-      variant="ghost"
-      disabled={changedSettingLabels.length === 0}
-      onClick={() => void restoreDefaults()}
-    >
-      <RotateCcwIcon className="mx-1 size-3.5" />
-      <span className="max-sm:sr-only">
-        <T>Restore device defaults</T>
-      </span>
-    </Button>
-  );
-}
-
 function SettingsScopeBoundary({ pathname, children }: { pathname: string; children: ReactNode }) {
   const { scope, connectedEnvironments } = useSettingsScope();
-  const { environments } = useEnvironments();
-  const gt = useGT();
-  const m = useMessages();
-  const hash = useLocation({ select: (location) => location.hash });
-  const searchTarget = getSettingsSearchTargetScope(hash);
-  const autoSettlementAvailability = searchTarget?.requiresThreadAutoSettlement
-    ? getThreadAutoSettlementSearchAvailability(environments, scope)
-    : null;
-  if (
-    scope.kind !== "unavailable" &&
-    searchTarget &&
-    autoSettlementAvailability &&
-    !autoSettlementAvailability.isTargetAvailable
-  ) {
-    return (
-      <SettingsScopeNotice
-        target="environment"
-        targetId={hash}
-        eligibleEnvironmentIds={autoSettlementAvailability.eligibleEnvironmentIds}
-      >
-        {autoSettlementAvailability.eligibleEnvironmentIds.length > 0
-          ? gt("{title} requires a supporting environment. Choose one to continue.", {
-              title: m(searchTarget.title),
-            })
-          : gt(
-              "{title} requires a supporting environment. Connect or update an environment to continue.",
-              { title: m(searchTarget.title) },
-            )}
-      </SettingsScopeNotice>
-    );
-  }
-  if (
-    scope.kind !== "unavailable" &&
-    searchTarget &&
-    !isSettingsSearchScopeAvailable(searchTarget.scope, scope.kind)
-  ) {
-    const target =
-      searchTarget.scope === "environment" ||
-      searchTarget.scope === "project" ||
-      searchTarget.scope === "checkout"
-        ? searchTarget.scope
-        : "all";
-    return (
-      <SettingsScopeNotice target={target} targetId={hash}>
-        {gt(
-          "{title} is not available for the selected target. Choose its owning scope to continue.",
-          { title: m(searchTarget.title) },
-        )}
-      </SettingsScopeNotice>
-    );
-  }
   if (SETTINGS_DEVICE_ONLY_PATHS.has(pathname) || pathname === "/settings/projects") {
     return children;
   }
@@ -140,7 +59,6 @@ function SettingsContentLayout() {
     SINGLE_ENVIRONMENT_SETTINGS_PATHS.has(location.pathname)
       ? environment?.environmentId
       : JSON.stringify(search);
-  const [restoreSignal, setRestoreSignal] = useState(0);
 
   // Escape closes full-page settings when no nested dialog, popup, or editable field claims it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window Escape shortcut for returning to chat
@@ -179,14 +97,7 @@ function SettingsContentLayout() {
         {...contentArea}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-foreground max-md:pt-11"
       >
-        {location.pathname === "/settings/general" ? (
-          <header className="flex h-11 shrink-0 items-center justify-end px-4 pt-2">
-            <RestoreDeviceDefaultsButton
-              onRestored={() => setRestoreSignal((value) => value + 1)}
-            />
-          </header>
-        ) : null}
-        <div key={`${contentScopeKey}:${restoreSignal}`} className="flex min-h-0 flex-1 flex-col">
+        <div key={String(contentScopeKey)} className="flex min-h-0 flex-1 flex-col">
           <SettingsScopeBoundary pathname={location.pathname}>
             <Outlet />
           </SettingsScopeBoundary>
@@ -206,14 +117,9 @@ function SettingsRouteLayout() {
       singleEnvironment={SINGLE_ENVIRONMENT_SETTINGS_PATHS.has(pathname)}
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
       onChange={(next) => {
-        // Send every axis so retain middleware recognizes "all" as an explicit target.
         void navigate({
           to: pathname,
-          search: () => ({
-            project: next.project,
-            machine: next.machine,
-            checkout: next.checkout,
-          }),
+          search: () => (next.machine ? { machine: next.machine } : {}),
           hash: "",
           resetScroll: false,
         });
@@ -226,7 +132,6 @@ function SettingsRouteLayout() {
 
 export const Route = createFileRoute("/_chat/settings")({
   validateSearch: validateSettingsRouteSearch,
-  search: { middlewares: [retainSettingsScope] },
   beforeLoad: async ({ location }) => {
     if (location.pathname === "/settings") {
       throw redirect({ to: "/settings/silan-model", replace: true });

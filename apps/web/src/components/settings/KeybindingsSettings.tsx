@@ -65,6 +65,7 @@ import {
   commandLabel,
   DEFAULT_WHEN_VARIABLE,
   isKnownWhenVariable,
+  isSilanVisibleKeybindingCommand,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
@@ -1427,7 +1428,9 @@ function keybindingAnchorIds(rows: ReturnType<typeof buildKeybindingRows>) {
 // Cache rows in a separate hook so the compiler does not rebuild them per search keystroke.
 function useKeybindingCatalog() {
   const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;
-  const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
+  const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []).filter((binding) =>
+    isSilanVisibleKeybindingCommand(binding.command),
+  );
   const m = useMessages();
   return {
     commandOptions: buildKeybindingCommandOptions(merged, m),

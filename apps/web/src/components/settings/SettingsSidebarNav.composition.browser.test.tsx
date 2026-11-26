@@ -8,20 +8,20 @@ import { SETTINGS_NAV_GROUPS, SETTINGS_SECTION_LABELS } from "./settingsSearch";
 
 vi.mock("./useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => [
-    { id: "theme", title: "Theme", to: "/settings/appearance" },
+    { id: "color-scheme", title: "Color scheme", to: "/settings/appearance" },
   ],
 }));
 
 it("ignores composing keys in the search", async () => {
   await using screen = await render(
     <SidebarProvider defaultOpen>
-      <SettingsSidebarNav pathname="/settings/general" />
+      <SettingsSidebarNav pathname="/settings/silan-model" />
     </SidebarProvider>,
-    { router: "/settings/general" },
+    { router: "/settings/silan-model" },
   );
   const search = page.getByRole("combobox", { name: "Search settings" });
-  await search.fill("theme");
-  await expect.element(page.getByRole("option", { name: /Theme/ })).toBeVisible();
+  await search.fill("color");
+  await expect.element(page.getByRole("option", { name: /Color scheme/ })).toBeVisible();
 
   for (const composition of [
     { key: "Enter", isComposing: true, keyCode: 13 },
@@ -34,8 +34,8 @@ it("ignores composing keys in the search", async () => {
     const event = new KeyboardEvent("keydown", { ...composition, bubbles: true, cancelable: true });
     await act(() => search.element().dispatchEvent(event));
     expect(event.defaultPrevented, JSON.stringify(composition)).toBe(false);
-    expect(screen.router?.state.location.pathname).toBe("/settings/general");
-    await expect.element(search).toHaveValue("theme");
+    expect(screen.router?.state.location.pathname).toBe("/settings/silan-model");
+    await expect.element(search).toHaveValue("color");
   }
 
   await userEvent.keyboard("{Enter}");
@@ -47,9 +47,9 @@ it("ignores composing keys in the search", async () => {
 function renderNav() {
   return render(
     <SidebarProvider defaultOpen>
-      <SettingsSidebarNav pathname="/settings/general" />
+      <SettingsSidebarNav pathname="/settings/silan-model" />
     </SidebarProvider>,
-    { router: "/settings/general" },
+    { router: "/settings/silan-model" },
   );
 }
 

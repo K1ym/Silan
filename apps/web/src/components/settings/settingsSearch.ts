@@ -14,7 +14,7 @@ import { decodeMsg, msg, useMessages } from "gt-react";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import type { MessageResolver } from "../../i18n/messages";
-import { commandLabel } from "./KeybindingsSettings.logic";
+import { commandLabel, isSilanVisibleKeybindingCommand } from "./KeybindingsSettings.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
 
 export type SettingsPath =
@@ -102,11 +102,11 @@ export interface SettingsSearchAvailability {
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/silan-model": msg("Her model"),
   "/settings/diagnostics": msg("Diagnostics"),
-  "/settings/projects": msg("Spaces, Git & branches"),
+  "/settings/projects": msg("Code & Git"),
   "/settings/general": msg("General & notifications"),
-  "/settings/appearance": msg("Appearance & display"),
-  "/settings/chat": msg("Chat, voice & notifications"),
-  "/settings/diffs": msg("Diffs, Git & branches"),
+  "/settings/appearance": msg("Appearance & typography"),
+  "/settings/chat": msg("Interaction & notifications"),
+  "/settings/diffs": msg("Code & Git"),
   "/settings/keybindings": msg("Shortcuts"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Coding providers"),
@@ -114,15 +114,15 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/mcp": msg("External tools (MCP)"),
   "/settings/usage": msg("Usage"),
   "/settings/threads": msg("Threads"),
-  "/settings/browser": msg("Browser & test devices"),
+  "/settings/browser": msg("Code & Git"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
-  "/settings/source-control": msg("Source control & issues"),
-  "/settings/worktrees": msg("Worktrees"),
-  "/settings/connections": msg("Devices, remote access & account"),
+  "/settings/source-control": msg("Code & Git"),
+  "/settings/worktrees": msg("Code & Git"),
+  "/settings/connections": msg("Machines, remote & secrets"),
   "/settings/access": msg("Sharing & access"),
   "/settings/secrets": msg("Secrets", { $context: "silan settings navigation" }),
-  "/settings/maintenance": msg("System, archive & labs"),
+  "/settings/maintenance": msg("Maintenance & diagnostics"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About Silan"),
   "/settings/voice": msg("Voice"),
@@ -132,13 +132,13 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
 /** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
 export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string>> = {
   ...SETTINGS_SECTION_LABELS,
-  "/settings/source-control": msg("Source control & issues", {
+  "/settings/source-control": msg("Code & Git", {
     $context: "settings navigation item",
   }),
   "/settings/access": msg("Sharing & access", { $context: "settings navigation item" }),
 };
 
-/** Sidebar order (Settings v3: 4 groups, 11 items; About Silan sits in the bottom version footer). */
+/** Sidebar order (Silan streamlined settings: 4 groups, 10 items; About Silan sits in the bottom version footer). */
 export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   readonly heading: string;
   readonly headingHidden?: true;
@@ -160,7 +160,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   },
   {
     heading: msg("Workspace & dev"),
-    paths: ["/settings/projects", "/settings/browser"],
+    paths: ["/settings/projects"],
   },
   {
     heading: msg("Machines & system"),
@@ -174,21 +174,21 @@ export function keybindingSearchAnchorId<Command extends KeybindingCommand>(comm
 
 const untranslated = ((message) => message) as MessageResolver;
 
-const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.toSorted((left, right) =>
-  commandLabel(left).localeCompare(commandLabel(right)),
-).map((command) => {
-  const defaultKeys = DEFAULT_KEYBINDINGS.filter((binding) => binding.command === command).map(
-    (binding) => binding.key,
-  );
-  return {
-    id: keybindingSearchAnchorId(command),
-    title: commandLabel(command, untranslated),
-    to: "/settings/keybindings" as const,
-    searchTerms: [command, ...defaultKeys],
-    secondary: true,
-    ...(defaultKeys.length === 0 ? { targetId: "keybindings" } : {}),
-  };
-});
+const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.filter(isSilanVisibleKeybindingCommand)
+  .toSorted((left, right) => commandLabel(left).localeCompare(commandLabel(right)))
+  .map((command) => {
+    const defaultKeys = DEFAULT_KEYBINDINGS.filter((binding) => binding.command === command).map(
+      (binding) => binding.key,
+    );
+    return {
+      id: keybindingSearchAnchorId(command),
+      title: commandLabel(command, untranslated),
+      to: "/settings/keybindings" as const,
+      searchTerms: [command, ...defaultKeys],
+      secondary: true,
+      ...(defaultKeys.length === 0 ? { targetId: "keybindings" } : {}),
+    };
+  });
 
 export function sourceControlHostSettingsSearchId(kind: string) {
   return `source-control-host-${kind}` as const;
@@ -210,7 +210,7 @@ export function sourceControlHostSearchItems(
         title: credentials
           ? msg("{label} accounts and token", { label: definition.label })
           : msg("{label} credentials", { label: definition.label }),
-        to: "/settings/source-control" as const,
+        to: "/settings/projects" as const,
         searchTerms: [
           credentials
             ? `${names} ${credentials.cliName} account login user host switch multiple accounts disable sign in token personal access token pat api key credential`
@@ -236,7 +236,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "storage-worktree-keep-when",
     targetId: "storage-worktrees",
     title: msg("Keep worktrees with local changes"),
-    to: "/settings/worktrees",
+    to: "/settings/projects",
     scope: "project-defaults",
     searchTerms: [
       msg(
@@ -254,18 +254,18 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "storage-worktrees",
     title: msg("Worktree cleanup"),
-    to: "/settings/worktrees",
+    to: "/settings/projects",
     scope: "project-defaults",
     searchTerms: [
       msg(
-        "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days project inherit off custom",
+        "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days",
       ),
     ],
   },
   {
     id: "storage-worktrees-location",
     title: msg("Worktree location"),
-    to: "/settings/worktrees",
+    to: "/settings/projects",
     scope: "environment-defaults",
     searchTerms: [msg("worktree location folder directory path drive external disk")],
   },
@@ -348,7 +348,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "diff-color-scheme",
     title: msg("Diff colors"),
-    to: "/settings/diffs",
+    to: "/settings/projects",
     searchTerms: [
       msg("red green blue orange additions deletions changes counts palette colorblind"),
     ],
@@ -378,7 +378,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "math-rendering",
     title: msg("Render math"),
-    to: "/settings/appearance",
+    to: "/settings/chat",
     searchTerms: [msg("latex tex katex equations formulas markdown")],
   },
   {
@@ -714,30 +714,26 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "thread-notifications",
-    title: msg("Thread notifications"),
-    to: "/settings/general",
+    title: msg("Desktop notifications"),
+    to: "/settings/chat",
     searchTerms: [msg("notification sound alert completion input approval desktop")],
   },
   {
     id: "in-app-notifications",
     title: msg("In-app notifications"),
-    to: "/settings/general",
+    to: "/settings/chat",
     searchTerms: [msg("notification toast popup completion input approval failure")],
   },
   {
     id: "language",
     title: msg("Language"),
-    to: "/settings/general",
-    searchTerms: [
-      msg(
-        "locale translation english deutsch german español spanish français french português portuguese brasil brazilian chinese 中文 japanese 日本語 korean 한국어 russian русский swedish svenska sprache idioma langue 语言 言語 언어 язык",
-      ),
-    ],
+    to: "/settings/appearance",
+    searchTerms: [msg("locale translation english chinese 中文 语言")],
   },
   {
     id: "time-format",
     title: msg("Time format"),
-    to: "/settings/general",
+    to: "/settings/appearance",
     searchTerms: [msg("timestamp clock locale system browser os 12 hour 24 hour")],
   },
   {
@@ -750,19 +746,19 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "hide-whitespace-changes",
     title: msg("Hide whitespace changes"),
-    to: "/settings/diffs",
+    to: "/settings/projects",
     searchTerms: [msg("diff ignore spaces edits default")],
   },
   {
     id: "default-diff-file-state",
     title: msg("Default diff file state"),
-    to: "/settings/diffs",
+    to: "/settings/projects",
     searchTerms: [msg("collapsed expanded collapse expand files pull request pr code tab")],
   },
   {
     id: "diff-layout",
     title: msg("Diff layout"),
-    to: "/settings/diffs",
+    to: "/settings/projects",
     searchTerms: [msg("stacked split side by side unified inline view")],
   },
   {
@@ -845,28 +841,28 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "worktree-submodules",
     title: msg("Submodules"),
-    to: "/settings/worktrees",
+    to: "/settings/projects",
     scope: "project-defaults",
     searchTerms: [msg("git submodule init recursive top-level none worktree t3.json")],
   },
   {
     id: "start-from-origin",
     title: msg("Start from remote"),
-    to: "/settings/worktrees",
+    to: "/settings/projects",
     scope: "project-defaults",
     searchTerms: [msg("new worktrees start remote origin latest fetched branch local")],
   },
   {
     id: "add-project-starts-in",
-    title: msg("Add project starts in"),
-    to: "/settings/threads",
+    title: msg("Default repository folder"),
+    to: "/settings/projects",
     scope: "environment-defaults",
-    searchTerms: [msg("base directory folder browser path home")],
+    searchTerms: [msg("base directory folder browser path home repository clone mount")],
   },
   {
     id: "ghq-clone-layout",
     title: msg("Clone into host folders"),
-    to: "/settings/threads",
+    to: "/settings/projects",
     scope: "environment-defaults",
     searchTerms: [msg("ghq clone destination host owner repository root layout")],
   },
@@ -891,13 +887,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "terminal-close-confirmation",
     title: msg("Terminal close confirmation"),
-    to: "/settings/general",
+    to: "/settings/chat",
     searchTerms: ["ask before delete stop process shell console history"],
   },
   {
     id: "quit-confirmation",
     title: msg("Quit shortcut"),
-    to: "/settings/general",
+    to: "/settings/chat",
     searchTerms: [msg("confirmation desktop app exit direct hold double click press twice")],
     desktopOnly: true,
   },
@@ -1094,7 +1090,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "silan-mcp",
     title: msg("External tools (MCP)"),
-    to: "/settings/mcp",
+    to: "/settings/delegation",
     searchTerms: [msg("mcp servers stdio http read only write disabled permissions restart")],
     environmentOnly: true,
   },
@@ -1134,9 +1130,9 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "agent-browser-access",
     title: msg("Agent browser access"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     scope: "project-defaults",
-    searchTerms: [msg("allow disable enable open drive preview tools sessions project override")],
+    searchTerms: [msg("allow disable enable open drive preview tools sessions")],
   },
   {
     id: "device-sources",
@@ -1172,66 +1168,66 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "browser-profiles",
     title: msg("Browser profiles"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     targetId: "browser",
   },
   {
     id: "browser-default-profile",
     title: msg("Default browser profile"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     targetId: "browser-profiles",
   },
   {
     id: "browser-default-viewport",
     title: msg("Default browser viewport"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     searchTerms: [msg("preview size width height device desktop mobile rotate")],
   },
   {
     id: "browser-default-zoom",
     title: msg("Default browser zoom"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     searchTerms: [msg("preview page scale tabs percent")],
   },
   {
     id: "browser-default-appearance",
     title: msg("Default browser appearance"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     searchTerms: [msg("preview color scheme light dark system os")],
   },
   {
     id: "browser-recording-frame-rate",
     title: msg("Browser recording frame rate"),
-    to: "/settings/browser",
+    to: "/settings/projects",
   },
   {
     id: "browser-recording-key-presses",
     title: msg("Show key presses in recordings"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     searchTerms: [msg("browser preview keyboard shortcuts keystrokes overlay capture")],
   },
   {
     id: "browser-recording-mouse-presses",
     title: msg("Show mouse presses in recordings"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     searchTerms: [msg("browser preview clicks buttons drag overlay capture")],
   },
   {
     id: "browser-link-target",
     title: msg("Open links in"),
-    to: "/settings/browser",
+    to: "/settings/chat",
     searchTerms: [msg("links default browser in-app browser external open")],
   },
   {
     id: "browser-search-engine",
     title: msg("Search engine"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     searchTerms: [msg("address bar duckduckgo google bing brave kagi ecosia custom url")],
   },
   {
     id: "pull-request-links-open-in-app",
     title: msg("Open pull requests in Silan"),
-    to: "/settings/diffs",
+    to: "/settings/chat",
     searchTerms: [
       `pr commit links ${SOURCE_CONTROL_HOST_LABELS} browser external click default pull request view panel`,
     ],
@@ -1239,7 +1235,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "browser-auto-show-floating-preview",
     title: msg("Auto-show floating preview"),
-    to: "/settings/browser",
+    to: "/settings/projects",
     searchTerms: [msg("agent opens browser device simulator pop into view hide")],
   },
   {
@@ -1275,7 +1271,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "source-control",
     title: msg("Source control"),
-    to: "/settings/source-control",
+    to: "/settings/projects",
     scope: "environment-defaults",
     searchTerms: [
       `version control git ${SOURCE_CONTROL_HOST_TERMS} hosting integrations credentials scan server environment`,
@@ -1295,7 +1291,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "worktree-branch-naming",
     title: msg("Worktree branch naming"),
-    to: "/settings/worktrees",
+    to: "/settings/projects",
     searchTerms: [msg("static semantic prefix custom prompt instructions feat fix refactor chore")],
     environmentOnly: true,
     scope: "project-defaults",
@@ -1304,7 +1300,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "source-control-writing-style",
     title: msg("Commit and pull request writing"),
-    to: "/settings/source-control",
+    to: "/settings/projects",
     searchTerms: [
       msg(
         "repository conventions conventional commits custom instructions commit messages change pr pull request merge request titles descriptions body style prompt write my own",
@@ -1315,7 +1311,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "follow-change-request-templates",
     title: msg("Follow pull request templates"),
-    to: "/settings/source-control",
+    to: "/settings/projects",
     searchTerms: [
       msg("repository pr pull request merge request change request description structure"),
     ],
@@ -1324,7 +1320,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "source-control-writer-model",
     title: msg("Source control writer model"),
-    to: "/settings/source-control",
+    to: "/settings/projects",
     searchTerms: [
       msg("override generated commit change request pr titles descriptions branch bookmark"),
     ],
@@ -1334,14 +1330,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "review-guides",
     title: msg("Review guides (beta)"),
-    to: "/settings/source-control",
+    to: "/settings/projects",
     searchTerms: [msg("pull request pr guided review guide tour beta experimental")],
     environmentOnly: true,
   },
   {
     id: "review-guide-model",
     title: msg("Review guide model"),
-    to: "/settings/source-control",
+    to: "/settings/projects",
     // Hidden until review guides are on, so a search lands on the switch that shows it.
     targetId: "review-guides",
     searchTerms: [msg("pull request pr guided review guide brief maintainer")],
@@ -1351,7 +1347,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "review-guide-instructions",
     title: msg("Review guide instructions"),
-    to: "/settings/source-control",
+    to: "/settings/projects",
     targetId: "review-guides",
     searchTerms: [msg("pull request pr guided review guide preferences taste prompt custom")],
     environmentOnly: true,
@@ -1366,7 +1362,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "environment-icon",
     title: msg("Environment icon"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("machine glyph sidebar mac mini studio laptop desktop server cloud vm")],
   },
@@ -1380,7 +1376,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "network-access",
     title: msg("Network access"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("expose backend remote pairing local machine interfaces host restart")],
     localBackendManagementOnly: true,
@@ -1388,7 +1384,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "tailscale-https",
     title: msg("Tailscale HTTPS"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("serve magicdns endpoint remote secure network")],
     desktopOnly: true,
@@ -1397,7 +1393,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "wsl-backend",
     title: msg("WSL backend"),
-    to: "/settings/access",
+    to: "/settings/connections",
     searchTerms: [
       msg(
         "windows subsystem linux distro second server projects stop windows backend restart wsl only",
@@ -1409,10 +1405,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     wslAvailableOnly: true,
   },
   {
+    id: "connections-environment",
+    title: msg("This machine"),
+    to: "/settings/connections",
+    searchTerms: [
+      msg(
+        "connections server backend local remote access administrative permissions scope pairing links qr code authorized clients sessions revoke endpoint",
+      ),
+    ],
+  },
+  {
     id: "t3-connect",
     localEnvironmentOnly: true,
     title: msg("Silan Connect"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("managed tunnel cloud other devices remote tunnels limit silan connect")],
     desktopOnly: true,
@@ -1421,7 +1427,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "connect-device-approval",
     title: msg("Require approval for new devices"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [
       msg("silan connect devices approve deny trust revoke pairing code security account"),
@@ -1433,7 +1439,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "hold-webhooks-while-offline",
     localEnvironmentOnly: true,
     title: msg("Hold external notifications while offline"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("webhook automations offline queue mailbox silan connect notifications")],
     cloudOnly: true,
@@ -1443,20 +1449,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "publish-agent-activity",
     localEnvironmentOnly: true,
     title: msg("Publish agent activity"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("mobile push notifications live activities cloud tunnel")],
     cloudOnly: true,
-  },
-  {
-    id: "connections-environment",
-    title: msg("This machine"),
-    to: "/settings/access",
-    searchTerms: [
-      msg(
-        "connections server backend local remote access administrative permissions scope pairing links qr code authorized clients sessions revoke endpoint",
-      ),
-    ],
   },
   {
     id: "linked-environments",
@@ -1493,14 +1489,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "secret-providers",
     title: msg("Secret providers"),
-    to: "/settings/secrets",
+    to: "/settings/connections",
     searchTerms: [msg("1password vault credentials api key")],
     secretsFeatureOnly: true,
   },
   {
     id: "secret-providers-add",
     title: msg("Add secret provider"),
-    to: "/settings/secrets",
+    to: "/settings/connections",
     targetId: "secret-providers",
     searchTerms: [msg("new 1password vault op cli account")],
     secretsFeatureOnly: true,
@@ -1547,31 +1543,111 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/archived": "project-defaults",
 };
 
+const HIDDEN_SILAN_SETTINGS_PATHS: ReadonlySet<SettingsPath> = new Set([
+  "/settings/general",
+  "/settings/threads",
+  "/settings/voice",
+  "/settings/snap-shot",
+  "/settings/browser",
+  "/settings/devices",
+  "/settings/scheduled-tasks",
+  "/settings/source-control",
+  "/settings/worktrees",
+  "/settings/diffs",
+  "/settings/labs",
+  "/settings/archived",
+  "/settings/mcp",
+  "/settings/access",
+  "/settings/secrets",
+]);
+
+const HIDDEN_SILAN_SEARCH_ITEM_IDS: ReadonlySet<string> = new Set([
+  "project-defaults",
+  "project-overview",
+  "default-model",
+  "fallback-model",
+  "default-permissions",
+  "theme",
+  "setting-glass-opacity",
+  "chat-width",
+  "thread-details-items",
+  "effort-display",
+  "environment-identification",
+  "composer-context",
+  "project-grouping",
+  "project-order",
+  "snooze-options",
+  "snooze-limited-threads",
+  "auto-resume-limited-threads",
+  "working-shelf",
+  "tool-call-visibility",
+  "response-streaming",
+  "proactive-panels",
+  "skills-in-slash-menu",
+  "composer-rich-text",
+  "follow-up-behavior",
+  "new-threads",
+  "unpin-confirmation",
+  "archive-confirmation",
+  "delete-confirmation",
+  "text-generation-model",
+  "thread-title-instructions",
+  "automatic-pull",
+  "remove-agent-credits-on-merge",
+  "pull-request-merge-method",
+  "issue-trackers",
+  "project-actions",
+  "linked-environments",
+  "load-balancing",
+  "pull-request-routing",
+]);
+
+function isSilanVisibleSearchItem(item: SettingsSearchItem): boolean {
+  return !HIDDEN_SILAN_SETTINGS_PATHS.has(item.to) && !HIDDEN_SILAN_SEARCH_ITEM_IDS.has(item.id);
+}
+
 const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
-  "/settings/integrations": "/settings/browser",
+  "/settings/general": "/settings/appearance",
+  "/settings/threads": "/settings/chat",
+  "/settings/voice": "/settings/chat",
+  "/settings/scheduled-tasks": "/settings/chat",
+  "/settings/snap-shot": "/settings/keybindings",
+  "/settings/browser": "/settings/projects",
+  "/settings/integrations": "/settings/projects",
+  "/settings/devices": "/settings/projects",
+  "/settings/diffs": "/settings/projects",
+  "/settings/source-control": "/settings/projects",
+  "/settings/worktrees": "/settings/projects",
+  "/settings/mcp": "/settings/delegation",
+  "/settings/access": "/settings/connections",
+  "/settings/secrets": "/settings/connections",
   "/settings/storage": "/settings/maintenance",
-  "/settings/beta": "/settings/labs",
+  "/settings/labs": "/settings/maintenance",
+  "/settings/beta": "/settings/maintenance",
+  "/settings/archived": "/settings/maintenance",
 };
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
-  "/settings/general",
   "/settings/appearance",
-  "/settings/source-control",
   "/settings/connections",
   ...Object.keys(RENAMED_SETTINGS_PATHS),
 ]);
 // Section anchors that moved but are not search results themselves.
 const MOVED_SECTION_ANCHORS: Readonly<Record<string, SettingsPath>> = {
-  "authorized-clients": "/settings/access",
-  "text-generation": "/settings/threads",
+  "authorized-clients": "/settings/connections",
+  "text-generation": "/settings/silan-model",
+  "text-generation-model": "/settings/silan-model",
   about: "/settings/about",
 };
 
 /** Where an old settings link now lives. Its anchor finds the page its row moved to. */
 export function movedSettingsPath(pathname: string, hash: string): SettingsPath | null {
   if (!SPLIT_SETTINGS_PATHS.has(pathname)) return null;
-  const items: readonly SettingsSearchItem[] = SETTINGS_SEARCH_ITEMS;
+  const visibleItems = (SETTINGS_SEARCH_ITEMS as readonly SettingsSearchItem[]).filter(
+    isSilanVisibleSearchItem,
+  );
   const anchored = hash
-    ? (items.find((item) => item.id === hash) ?? items.find((item) => item.targetId === hash))
+    ? (visibleItems.find((item) => item.id === hash) ??
+      visibleItems.find((item) => item.targetId === hash))
     : undefined;
   const to =
     anchored?.to ?? MOVED_SECTION_ANCHORS[hash] ?? RENAMED_SETTINGS_PATHS[pathname] ?? null;
@@ -1668,6 +1744,7 @@ export function filterAvailableSettingsSearchItems(
   const items: ReadonlyArray<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS;
   return items.filter(
     (item) =>
+      isSilanVisibleSearchItem(item) &&
       (!item.cloudOnly || availability.hasCloudPublicConfig) &&
       (!item.environmentOnly || availability.hasEnvironment) &&
       (!item.providerSettingsOnly || availability.hasProviderSettingsEnvironment) &&
@@ -1708,8 +1785,10 @@ export function searchSettings(
   const normalizedQuery = normalizeSearchText(query);
   if (normalizedQuery.length === 0) return [];
   const queryTokens = normalizedQuery.split(" ");
+  const candidateItems =
+    items === SETTINGS_SEARCH_ITEMS ? items.filter(isSilanVisibleSearchItem) : items;
 
-  return settingsForThisPlatform(items)
+  return settingsForThisPlatform(candidateItems)
     .flatMap((item, index) => {
       const title = normalizeSearchText(decodeMsg(item.title));
       const fields = [

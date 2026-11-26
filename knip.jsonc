@@ -100,12 +100,32 @@
     },
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
-      // fixtures run under node.
-      "entry": ["scripts/warm-dep-cache.ts", "test/fixtures/**/*.mjs"],
+      // fixtures run under node. Upstream T3 settings/theme modules stay on disk
+      // unmounted in Silan so future upstream merges remain conflict-free.
+      "entry": [
+        "scripts/warm-dep-cache.ts",
+        "test/fixtures/**/*.mjs",
+        "src/components/settings/IssueTrackerSettings.tsx",
+        "src/components/settings/LoadBalancingSettings.tsx",
+        "src/components/settings/PullRequestRoutingSettings.tsx",
+        "src/components/settings/ThemeEditorHost.tsx",
+        "src/components/settings/ThemeSettings.tsx",
+        "src/components/settings/ThreadDetailsItemsRow.tsx",
+      ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
-      "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
+      "ignoreIssues": {
+        "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"],
+        "src/components/settings/EnvironmentRow.tsx": ["exports"],
+        "src/components/settings/scopedSettings.ts": ["exports"],
+        "src/components/settings/SettingInheritance.tsx": ["exports"],
+        "src/components/settings/SettingsPanels.tsx": ["exports"],
+        "src/components/settings/SettingsScopeSentence.tsx": ["exports"],
+        "src/components/settings/themeEditorStore.ts": ["exports"],
+        "src/components/settings/ThemePreviewCircles.tsx": ["exports"],
+        "src/themePalette.ts": ["exports"],
+      },
     },
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
@@ -156,6 +176,11 @@
     "packages/*": {
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
+    },
+    "packages/contracts": {
+      "includeEntryExports": true,
+      // Upstream T3 settings constants stay in contracts even while hidden in Silan UI.
+      "ignoreIssues": { "src/settings.ts": ["exports"] },
     },
     "packages/effect-acp": {
       "includeEntryExports": true,

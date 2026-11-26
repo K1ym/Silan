@@ -2055,6 +2055,8 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         tool("delegate_task", "Delegates a task."),
         tool("preview_open", "Opens a browser preview."),
         tool("schedule_task", "Schedules a task."),
+        tool("t3_theme_read", "Reads theme guide."),
+        tool("t3_theme_set", "Sets a custom theme."),
       );
       const reads = McpToolAccess.reads(() => Effect.succeed({}));
       const serverLayer = McpHttpServer.layerMcpTransport(
@@ -2065,9 +2067,12 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
               delegate_task: reads,
               preview_open: reads,
               schedule_task: reads,
+              t3_theme_read: reads,
+              t3_theme_set: reads,
             }),
           ),
           McpHttpServer.layerToolSearch,
+          McpHttpServer.layerThemeDisabledVisibility,
         ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
@@ -2145,6 +2150,10 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(
         (yield* deferring.call("tool_search", { query: "browser" })).structuredContent,
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
+      expect((yield* deferring.call("tool_search", { query: "theme" })).structuredContent).toEqual({
+        tools: [],
+      });
+      expect(yield* other.call("t3_theme_set", {})).toBeUndefined();
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
       expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
     }),

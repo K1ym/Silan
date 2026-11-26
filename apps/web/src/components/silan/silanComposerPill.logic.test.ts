@@ -16,6 +16,7 @@ import {
   isSilanComposerExpanded,
   resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
+  shouldSubmitSilanComposerKeyDown,
   supportedSilanEffortLevels,
 } from "./silanComposerPill.logic";
 
@@ -147,5 +148,54 @@ describe("silanComposerPill logic", () => {
     expect(hasBlockingComposerAttachments([{ status: "oversize" }])).toBe(true);
     expect(formatComposerFileSize(2_516_582)).toBe("2.4 MB");
     expect(formatComposerFileSize(32_768)).toBe("32 KB");
+
+    const baseKey = {
+      key: "Enter",
+      shiftKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 13,
+      platform: "Linux x86_64",
+    };
+    expect(
+      shouldSubmitSilanComposerKeyDown({ ...baseKey, sendShortcut: "enter", text: "hi" }),
+    ).toBe(true);
+    expect(
+      shouldSubmitSilanComposerKeyDown({
+        ...baseKey,
+        shiftKey: true,
+        sendShortcut: "enter",
+        text: "hi",
+      }),
+    ).toBe(false);
+    expect(
+      shouldSubmitSilanComposerKeyDown({ ...baseKey, sendShortcut: "mod-enter", text: "hi" }),
+    ).toBe(false);
+    expect(
+      shouldSubmitSilanComposerKeyDown({
+        ...baseKey,
+        ctrlKey: true,
+        sendShortcut: "mod-enter",
+        text: "hi",
+      }),
+    ).toBe(true);
+    expect(
+      shouldSubmitSilanComposerKeyDown({
+        ...baseKey,
+        sendShortcut: "mod-enter-multiline",
+        text: "line1\nline2",
+      }),
+    ).toBe(false);
+    expect(
+      shouldSubmitSilanComposerKeyDown({
+        ...baseKey,
+        metaKey: true,
+        platform: "MacIntel",
+        sendShortcut: "mod-enter-multiline",
+        text: "line1\nline2",
+      }),
+    ).toBe(true);
   });
 });

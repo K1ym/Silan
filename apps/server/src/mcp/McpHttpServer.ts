@@ -1427,7 +1427,11 @@ const layerToolExposure = Layer.effect(
     return McpToolExposure.make(
       () =>
         server.tools
-          .filter(({ tool }) => !Object.hasOwn(SilanNotesToolkit.tools, tool.name))
+          .filter(
+            ({ tool }) =>
+              !Object.hasOwn(SilanNotesToolkit.tools, tool.name) &&
+              !Object.hasOwn(ThemeToolkit.tools, tool.name),
+          )
           .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1480,6 +1484,19 @@ const layerOwnerNotesVisibility = McpServer.visibility(
   { global: true },
 );
 
+export const layerThemeDisabledVisibility = McpServer.visibility(
+  Effect.succeed(({ target }: McpServer.MiddlewareOptions) =>
+    Effect.succeed(!Object.hasOwn(ThemeToolkit.tools, target)),
+  ),
+  { global: true },
+);
+
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerSilanNotesToolkit, layerOwnerNotesVisibility),
+  Layer.mergeAll(
+    layerTools,
+    layerToolSearch,
+    layerSilanNotesToolkit,
+    layerOwnerNotesVisibility,
+    layerThemeDisabledVisibility,
+  ),
 );

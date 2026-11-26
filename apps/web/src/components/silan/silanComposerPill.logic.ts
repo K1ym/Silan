@@ -5,6 +5,9 @@ import {
   type ServerSettings,
   type SilanReasoningEffort,
 } from "@t3tools/contracts";
+import type { ClientSettings } from "@t3tools/contracts/settings";
+
+import { isMacPlatform } from "../../lib/utils";
 
 import {
   inferSilanModelCapabilities,
@@ -361,4 +364,31 @@ export function formatComposerFileSize(bytes: number): string {
     return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
   }
   return `${bytes} B`;
+}
+
+export function shouldSubmitSilanComposerKeyDown(input: {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
+  readonly sendShortcut: ClientSettings["sendShortcut"];
+  readonly text: string;
+  readonly platform?: string;
+}): boolean {
+  if (input.key !== "Enter" || input.isComposing || input.keyCode === 229 || input.altKey) {
+    return false;
+  }
+  const mac = isMacPlatform(input.platform ?? "");
+  const modPressed = mac ? input.metaKey && !input.ctrlKey : input.ctrlKey && !input.metaKey;
+  if (input.sendShortcut === "mod-enter") {
+    return modPressed && !input.shiftKey;
+  }
+  if (input.sendShortcut === "mod-enter-multiline") {
+    if (input.text.includes("\n")) return modPressed && !input.shiftKey;
+    return !input.shiftKey && (modPressed || (!input.metaKey && !input.ctrlKey));
+  }
+  return !input.shiftKey && !input.metaKey && !input.ctrlKey;
 }

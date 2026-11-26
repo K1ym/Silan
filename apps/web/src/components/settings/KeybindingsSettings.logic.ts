@@ -227,22 +227,55 @@ export interface KeybindingGroup {
   readonly rows: ReadonlyArray<KeybindingRow>;
 }
 
+const HIDDEN_SILAN_KEYBINDING_COMMANDS: ReadonlySet<string> = new Set([
+  "theme.select",
+  "themeEditor.toggle",
+  "composer.dictation",
+  "thread.settle",
+  "thread.pin",
+  "chat.new",
+  "chat.newLocal",
+  "chat.newWithoutProject",
+]);
+
+export function isSilanVisibleKeybindingCommand(command: KeybindingCommand): boolean {
+  const raw = String(command);
+  if (HIDDEN_SILAN_KEYBINDING_COMMANDS.has(raw)) return false;
+  if (raw.startsWith("thread.jump.")) return false;
+  return true;
+}
+
 const KEYBINDING_GROUPS = [
   {
     id: "navigation",
     title: msg("Navigation"),
-    prefixes: ["sidebar", "rightPanel", "commandPalette", "filePicker", "projectSearch", "editor"],
+    prefixes: [
+      "silan",
+      "sidebar",
+      "rightPanel",
+      "commandPalette",
+      "filePicker",
+      "projectSearch",
+      "editor",
+      "navigation",
+      "workspace",
+      "view",
+    ],
   },
-  { id: "threads", title: msg("Threads"), prefixes: ["thread", "chat", "pullRequest"] },
+  {
+    id: "threads",
+    title: msg("Conversations & tasks"),
+    prefixes: ["thread", "chat", "pullRequest"],
+  },
   { id: "composer", title: msg("Composer"), prefixes: ["composer", "modelPicker"] },
   { id: "terminal", title: msg("Terminal"), prefixes: ["terminal"] },
   { id: "preview", title: msg("Preview & diff"), prefixes: ["preview", "diff"] },
   {
     id: "appearance",
     title: msg("Appearance"),
-    prefixes: ["theme", "appearance", "themeEditor"],
+    prefixes: ["appearance", "usage"],
   },
-  { id: "scripts", title: msg("Project scripts"), prefixes: ["script"] },
+  { id: "scripts", title: msg("Repository scripts"), prefixes: ["script"] },
 ] as const;
 const OTHER_KEYBINDING_GROUP = {
   id: "other",
@@ -395,9 +428,13 @@ export function buildKeybindingCommandOptions(
   keybindings: ResolvedKeybindingsConfig,
   resolve: MessageResolver = m,
 ): ReadonlyArray<KeybindingCommandOption> {
-  const commands = new Set<KeybindingCommand>(STATIC_KEYBINDING_COMMANDS);
+  const commands = new Set<KeybindingCommand>(
+    STATIC_KEYBINDING_COMMANDS.filter(isSilanVisibleKeybindingCommand),
+  );
   for (const binding of keybindings) {
-    commands.add(binding.command);
+    if (isSilanVisibleKeybindingCommand(binding.command)) {
+      commands.add(binding.command);
+    }
   }
   return [...commands].toSorted((left, right) =>
     compareCommands(left, right, (command) => commandLabel(command, resolve)),
@@ -438,7 +475,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "preview.resetZoom": msg("Preview: Reset Zoom"),
   "commandPalette.toggle": msg("Command Palette: Toggle"),
   "filePicker.toggle": msg("File Picker: Toggle"),
-  "projectSearch.toggle": msg("Project Search: Toggle"),
+  "projectSearch.toggle": msg("Repository Search: Toggle"),
   "usage.open": msg("Usage: Open"),
   "theme.select": msg("Theme: Select"),
   "appearance.cycle": msg("Appearance: Cycle"),

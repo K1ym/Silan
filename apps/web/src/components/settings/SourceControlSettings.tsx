@@ -11,7 +11,6 @@ import type {
   VcsDiscoveryItem,
 } from "@t3tools/contracts";
 import { useSettingsScope } from "./SettingsScopeContext";
-import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { cn } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
@@ -36,7 +35,6 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 import { GitIcon, JujutsuIcon, type Icon } from "../Icons";
-import { IssueTrackerSettings } from "./IssueTrackerSettings";
 import { SourceControlHostSettings } from "./SourceControlHostSettings";
 import { SourceControlAccountSettings } from "./SourceControlAccountSettings";
 import { SourceControlAppSignInSettings } from "./SourceControlAppSignInSettings";
@@ -346,14 +344,14 @@ function DiscoveryItemRow({
                       checked={offered.checked}
                       disabled={offered.disabled}
                       onCheckedChange={offered.onChange}
-                      aria-label={gt("Offer {label} when adding or publishing a project", {
+                      aria-label={gt("Offer {label} when mounting or publishing a repository", {
                         label: item.label,
                       })}
                     />
                   }
                 />
                 <TooltipPopup side="top">
-                  <T>Offer when adding or publishing a project</T>
+                  <T>Offer when mounting or publishing a repository</T>
                 </TooltipPopup>
               </Tooltip>
             ) : !isVcsNotReady(item) ? (
@@ -582,7 +580,6 @@ export function SourceControlSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <ProjectDefaultsSettings category="source-control" />
       {environmentId === null ? (
         <SettingsSection
           id={searchableSetting("source-control").id}
@@ -655,10 +652,6 @@ export function SourceControlSettingsPanel() {
           onScan={handleScan}
         />
       )}
-      {environmentId === null ? null : (
-        <IssueTrackerSettings key={environmentId} environmentId={environmentId} />
-      )}
-
       <SourceControlWritingSettingsSection />
     </SettingsPageContainer>
   );

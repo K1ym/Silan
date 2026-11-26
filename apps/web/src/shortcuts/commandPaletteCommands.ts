@@ -9,7 +9,6 @@ import {
 import { silanShortcutSearch } from "../components/silan/SilanConversation.logic";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
-import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
 import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { m } from "../i18n/messages";
@@ -96,16 +95,6 @@ export function installCommandPaletteCommands(
           ),
           timeout: 1500,
         });
-      },
-      "theme.select": (event) => {
-        consume(event);
-        if (event.repeat) return;
-        dispatchCommandPalette({ _tag: "OpenChangeTheme" });
-      },
-      "themeEditor.toggle": (event) => {
-        consume(event);
-        const { theme, themeHalves, resolvedTheme } = getThemeSnapshot();
-        toggleThemeEditorForTheme({ theme, themeHalves, initialAppearance: resolvedTheme });
       },
       "silan.open": openSilan("open"),
       "silan.new": openSilan("new"),

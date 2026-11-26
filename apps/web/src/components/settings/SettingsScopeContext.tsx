@@ -1,12 +1,9 @@
-import { type EnvironmentId, T3_PROJECT_FILE_NAME, type T3ProjectFile } from "@t3tools/contracts";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import type { T3ProjectFile } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
 import { useMessages } from "gt-react";
 import { createContext, type ReactNode, useContext } from "react";
 
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
-import { getProjectFileQueryAtom, optimisticFileAtom } from "../files/projectFilesQueryState";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 import {
   applyPendingScopedWrites,
@@ -17,65 +14,26 @@ import {
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 import { selectSingleEnvironmentScope } from "./settingsScopeAxis";
 
-type ProjectFileMember = readonly [
-  environmentId: EnvironmentId,
-  workspaceRoot: string,
-  physicalProjectKey: string,
-];
-
-const memberProjectFilesAtom = Atom.family((membersKey: string) => {
-  const members = JSON.parse(membersKey) as ReadonlyArray<ProjectFileMember>;
-  return Atom.make((get) => {
-    const files = new Map<string, T3ProjectFile | null>();
-    for (const [environmentId, workspaceRoot, physicalProjectKey] of members) {
-      const result = get(
-        getProjectFileQueryAtom(environmentId, workspaceRoot, T3_PROJECT_FILE_NAME),
-      );
-      if (result.waiting) continue;
-      const data =
-        get(optimisticFileAtom(environmentId, workspaceRoot, T3_PROJECT_FILE_NAME))?.data ??
-        AsyncResult.getOrElse(result, () => null);
-      files.set(
-        physicalProjectKey,
-        data === null || data.exists === false || data.truncated
-          ? null
-          : parseT3ProjectFile(data.contents),
-      );
-    }
-    return files;
-  }).pipe(Atom.withLabel(`web-settings-member-project-files:${membersKey}`));
-});
-
-function useMemberProjectFiles(scope: ReturnType<typeof resolveSettingsScope>) {
-  const members = scope.kind === "project" || scope.kind === "checkout" ? scope.members : [];
-  return useAtomValue(
-    memberProjectFilesAtom(
-      JSON.stringify(
-        members.map((member): ProjectFileMember => [
-          member.environmentId,
-          member.workspaceRoot,
-          member.physicalProjectKey,
-        ]),
-      ),
-    ),
-  );
-}
+const EMPTY_PROJECT_FILES: ReadonlyMap<string, T3ProjectFile | null> = new Map();
 
 function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, singleEnvironment: boolean) {
   const groups = useSettingsProjectGroups();
   const { environments: availableEnvironments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const m = useMessages();
+  // Silan settings are global or machine-scoped only; ignore T3 project/checkout scope params.
+  const machineOnlySearch: SettingsScopeSearch = rawSearch.machine
+    ? { machine: rawSearch.machine }
+    : {};
   const search = singleEnvironment
     ? selectSingleEnvironmentScope(
-        rawSearch,
-        resolveSettingsScope(rawSearch, groups, availableEnvironments, m),
+        machineOnlySearch,
+        resolveSettingsScope(machineOnlySearch, groups, availableEnvironments, m),
         availableEnvironments,
         primaryEnvironmentId,
       )
-    : rawSearch;
+    : machineOnlySearch;
   const scope = resolveSettingsScope(search, groups, availableEnvironments, m);
-  const projectFiles = useMemberProjectFiles(scope);
   const pendingWrites = useAtomValue(pendingScopedWritesAtom);
   const selected = selectScopedSettingsEnvironments(
     scope,
@@ -85,7 +43,7 @@ function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, singleEnvironm
   const targets = resolveScopedSettingsTargets(
     scope,
     applyPendingScopedWrites(selected.connectedEnvironments, pendingWrites),
-    projectFiles,
+    EMPTY_PROJECT_FILES,
   );
   const target =
     targets.find((candidate) => candidate.environmentId === selected.environment?.environmentId) ??

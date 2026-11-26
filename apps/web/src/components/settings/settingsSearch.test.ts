@@ -67,32 +67,50 @@ describe("searchSettings", () => {
     expect(searchSettings("long lines", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     const spanish = (message: string) => (message === "Word wrap" ? "Ajuste de línea" : message);
     expect(searchSettings("ajuste", ITEMS, spanish).map((item) => item.id)).toEqual(["word-wrap"]);
-    for (const query of ["fallback", "fallback agent", "fallback model"]) {
-      expect(searchSettings(query)[0]).toMatchObject({
-        id: "fallback-model",
-        to: "/settings/threads",
-        scope: "environment-defaults",
-      });
-    }
+    expect(searchSettings("her model")[0]).toMatchObject({
+      id: "silan-model",
+      to: "/settings/silan-model",
+    });
   });
 
   it("hides the Secrets page from nav and search while the secrets feature is disabled", () => {
-    expect(SETTINGS_NAV_GROUPS.flatMap((group) => group.paths)).not.toContain("/settings/secrets");
-    expect(searchSettings("1password").map((item) => item.to)).not.toContain("/settings/secrets");
+    expect(SETTINGS_NAV_GROUPS.flatMap((group) => group.paths)).toEqual([
+      "/settings/silan-model",
+      "/settings/providers",
+      "/settings/delegation",
+      "/settings/usage",
+      "/settings/appearance",
+      "/settings/chat",
+      "/settings/keybindings",
+      "/settings/projects",
+      "/settings/connections",
+      "/settings/maintenance",
+    ]);
+    expect(searchSettings("1password")).toEqual([]);
   });
 
-  it("finds the Scheduled tasks page", () => {
-    expect(searchSettings("scheduled tasks")[0]).toMatchObject({
-      id: "scheduled-tasks",
-      to: "/settings/scheduled-tasks",
-    });
+  it("hides unused T3 settings, Labs, Themes, SnapShots, and theme keybindings from Silan search", () => {
+    for (const query of [
+      "scheduled tasks",
+      "boring sidebar",
+      "guest links",
+      "snooze",
+      "auto-settle",
+      "glass opacity",
+      "snapshots",
+      "theme.select",
+      "themeEditor.toggle",
+      "load balancing",
+    ]) {
+      expect(searchSettings(query), query).toEqual([]);
+    }
+    expect(searchSettings("appearance.cycle")[0]?.id).toBe("keybinding-appearance.cycle");
   });
 
   it("matches normalized title substrings", () => {
     expect(searchSettings("  WORD   WRAP  ", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
-    expect(searchSettings("glass").map((item) => item.id)).toEqual(["setting-glass-opacity"]);
     expect(searchSettings("panel animations").map((item) => item.id)).toEqual(["panel-animations"]);
-    expect(searchSettings("thè\u{1ab0}mes")[0]?.id).toBe("theme");
+    expect(searchSettings("cò\u{1ab0}ntrast")[0]?.id).toBe("setting-appearance-contrast");
     const localeLowerCase = vi.spyOn(String.prototype, "toLocaleLowerCase").mockReturnValue("gıt");
     try {
       expect(searchSettings("GIT")[0]?.id).toBe("git-fetch-interval");
@@ -153,7 +171,7 @@ describe("searchSettings", () => {
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
   });
 
-  it("finds linked environments on a remote host without local maintenance access", () => {
+  it("keeps linked environments hidden even when a remote host supports peer links", () => {
     const availability = {
       hasCloudPublicConfig: false,
       hasEnvironment: true,
@@ -163,19 +181,12 @@ describe("searchSettings", () => {
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: false,
     };
-    const results = (hasPeerLinkHost: boolean) =>
+    expect(
       searchSettings(
         "linked environments",
-        filterAvailableSettingsSearchItems({ ...availability, hasPeerLinkHost }),
-      );
-    expect(results(false).map((item) => item.id)).not.toContain("linked-environments");
-    expect(results(true)).toContainEqual(
-      expect.objectContaining({
-        id: "linked-environments",
-        to: "/settings/connections",
-        targetId: "linked-environments",
-      }),
-    );
+        filterAvailableSettingsSearchItems({ ...availability, hasPeerLinkHost: true }),
+      ),
+    ).toEqual([]);
   });
 
   it("finds the Welcome page only where a primary computer can open it", () => {
@@ -290,7 +301,7 @@ describe("auto-settlement search availability", () => {
   const loading = environment("loading", { loaded: false });
   const environments = [capable, offline, loading];
 
-  it("keeps results discoverable when one connected environment supports them", () => {
+  it("keeps auto-settle hidden from Silan search even when connected environments support it", () => {
     const availability = getThreadAutoSettlementSearchAvailability(environments);
     expect(availability.eligibleEnvironmentIds).toEqual([capable.environmentId]);
     const items = filterAvailableSettingsSearchItems({
@@ -301,12 +312,7 @@ describe("auto-settlement search availability", () => {
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: availability.eligibleEnvironmentIds.length > 0,
     });
-    expect(searchSettings("auto-settle", items).map((item) => item.id)).toEqual([
-      "auto-settle-inactive-threads",
-      "auto-settle-merged-threads",
-      "days-before-auto-settle",
-      "keep-threads-with-pull-requests",
-    ]);
+    expect(searchSettings("auto-settle", items)).toEqual([]);
   });
 
   it.each([offline, loading])(
@@ -376,28 +382,37 @@ describe("source control host search items", () => {
 });
 
 describe("movedSettingsPath", () => {
-  it("sends old links to the page their row moved to", () => {
+  it("sends old and hidden links to their consolidated Silan page", () => {
     expect(movedSettingsPath("/settings/general", "text-generation-model")).toBe(
-      "/settings/threads",
+      "/settings/silan-model",
     );
-    expect(movedSettingsPath("/settings/connections", "authorized-clients")).toBe(
-      "/settings/access",
-    );
+    expect(movedSettingsPath("/settings/general", "time-format")).toBe("/settings/appearance");
+    expect(movedSettingsPath("/settings/general", "in-app-notifications")).toBe("/settings/chat");
+    expect(movedSettingsPath("/settings/connections", "authorized-clients")).toBeNull();
     expect(movedSettingsPath("/settings/source-control", "worktree-branch-naming")).toBe(
-      "/settings/worktrees",
+      "/settings/projects",
     );
-    expect(movedSettingsPath("/settings/appearance", "diff-color-scheme")).toBe("/settings/diffs");
-    expect(movedSettingsPath("/settings/connections", "network-access")).toBe("/settings/access");
-    expect(movedSettingsPath("/settings/storage", "storage-worktrees")).toBe("/settings/worktrees");
+    expect(movedSettingsPath("/settings/appearance", "diff-color-scheme")).toBe(
+      "/settings/projects",
+    );
+    expect(movedSettingsPath("/settings/appearance", "math-rendering")).toBe("/settings/chat");
+    expect(movedSettingsPath("/settings/browser", "")).toBe("/settings/projects");
+    expect(movedSettingsPath("/settings/browser", "browser-link-target")).toBe("/settings/chat");
+    expect(movedSettingsPath("/settings/storage", "storage-worktrees")).toBe("/settings/projects");
     expect(movedSettingsPath("/settings/storage", "")).toBe("/settings/maintenance");
-    expect(movedSettingsPath("/settings/integrations", "devices")).toBe("/settings/devices");
-    expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/labs");
+    expect(movedSettingsPath("/settings/integrations", "devices")).toBe("/settings/projects");
+    expect(movedSettingsPath("/settings/labs", "")).toBe("/settings/maintenance");
+    expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/maintenance");
+    expect(movedSettingsPath("/settings/archived", "")).toBe("/settings/maintenance");
+    expect(movedSettingsPath("/settings/voice", "")).toBe("/settings/chat");
+    expect(movedSettingsPath("/settings/scheduled-tasks", "")).toBe("/settings/chat");
+    expect(movedSettingsPath("/settings/snap-shot", "")).toBe("/settings/keybindings");
   });
 
   it("leaves current pages alone", () => {
-    expect(movedSettingsPath("/settings/general", "time-format")).toBeNull();
-    expect(movedSettingsPath("/settings/projects", "project-defaults")).toBeNull();
+    expect(movedSettingsPath("/settings/silan-model", "silan-model")).toBeNull();
+    expect(movedSettingsPath("/settings/projects", "source-control")).toBeNull();
     expect(movedSettingsPath("/settings/connections", "remote-environments")).toBeNull();
-    expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
+    expect(movedSettingsPath("/settings/appearance", "setting-appearance-contrast")).toBeNull();
   });
 });

@@ -11,10 +11,6 @@ import {
   isKnownThemePreference,
   getThemePreferenceMode,
   getThemePreviewAppearance,
-  parseThemeHalves,
-  resolveDesktopTheme,
-  resolveThemeAppearance,
-  resolveThemeHalf,
   subscribeToThemePreview,
   THEME_PREVIEW_ID,
   THEME_APPEARANCE_MODE_STORAGE_KEY,
@@ -25,6 +21,7 @@ import {
   type ThemeHalves,
   type ThemePreferenceMode,
 } from "../themePalette";
+import { SILAN_THEME } from "../silan/silanTheme";
 
 type Theme = ThemePreference;
 type ThemeSnapshot = {
@@ -60,12 +57,7 @@ export function readThemeHalvesRaw(): { light?: string; dark?: string } {
 }
 
 function readStoredThemeHalves(): ThemeHalves | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return parseThemeHalves(window.localStorage.getItem(THEME_HALVES_STORAGE_KEY));
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 // Pruning unresolved published palettes would erase their halves when merging.
@@ -303,6 +295,13 @@ export function syncBrowserChromeTheme() {
   }
 }
 
+function resolveSilanAppearance(
+  appearanceMode: ThemePreferenceMode,
+  systemDark: boolean,
+): ThemeAppearance {
+  return appearanceMode === "system" ? (systemDark ? "dark" : "light") : appearanceMode;
+}
+
 function applyTheme(theme: Theme, { suppressTransitions = false, preservePreview = true } = {}) {
   if (typeof document === "undefined" || typeof window === "undefined") return;
   if (preservePreview && document.documentElement.dataset?.themeId === THEME_PREVIEW_ID) {
@@ -311,33 +310,33 @@ function applyTheme(theme: Theme, { suppressTransitions = false, preservePreview
   const appearanceMode = readAppearanceModePreference(theme);
   const followSystem = appearanceMode === "system";
   const systemDark = followSystem ? getSystemDark() : false;
-  const themeHalves = readStoredThemeHalves();
+  const themeHalves = null;
   if (
-    lastAppliedTheme?.theme === theme &&
+    lastAppliedTheme?.theme === SILAN_THEME.id &&
     lastAppliedTheme.systemDark === systemDark &&
     lastAppliedTheme.followSystem === followSystem &&
     lastAppliedTheme.appearanceMode === appearanceMode &&
     themeHalvesSignature(lastAppliedTheme.themeHalves) === themeHalvesSignature(themeHalves)
   ) {
-    syncDesktopTheme(theme, followSystem, appearanceMode);
+    syncDesktopTheme(SILAN_THEME.id, followSystem, appearanceMode);
     return;
   }
 
   if (suppressTransitions) {
     document.documentElement.classList.add("no-transitions");
   }
-  const resolvedAppearance = resolveThemeAppearance(
-    theme,
+  const resolvedAppearance = resolveSilanAppearance(appearanceMode, systemDark);
+  applyThemePalette(SILAN_THEME.id, resolvedAppearance);
+  document.documentElement.classList.toggle("dark", resolvedAppearance === "dark");
+  lastAppliedTheme = {
+    theme: SILAN_THEME.id,
     systemDark,
     followSystem,
     appearanceMode,
     themeHalves,
-  );
-  applyThemePalette(resolveThemeHalf(theme, themeHalves, resolvedAppearance), resolvedAppearance);
-  document.documentElement.classList.toggle("dark", resolvedAppearance === "dark");
-  lastAppliedTheme = { theme, systemDark, followSystem, appearanceMode, themeHalves };
+  };
   syncBrowserChromeTheme();
-  syncDesktopTheme(theme, followSystem, appearanceMode);
+  syncDesktopTheme(SILAN_THEME.id, followSystem, appearanceMode);
   if (suppressTransitions) {
     // Force a reflow so the no-transitions class takes effect before removal
     void document.documentElement.offsetHeight;
@@ -350,12 +349,10 @@ function applyTheme(theme: Theme, { suppressTransitions = false, preservePreview
 async function syncDesktopThemePreference(
   bridge: DesktopThemeBridge,
   theme: Theme,
-  followSystem?: boolean,
-  appearanceMode?: ThemePreferenceMode,
-  halves: ThemeHalves | null = readStoredThemeHalves(),
+  appearanceMode: ThemePreferenceMode,
 ): Promise<void> {
   try {
-    await bridge.setTheme(resolveDesktopTheme(theme, followSystem, appearanceMode, halves));
+    await bridge.setTheme(appearanceMode);
   } catch (cause) {
     throw new DesktopThemeSyncError({ theme, cause });
   }
@@ -368,27 +365,25 @@ function syncDesktopTheme(
 ) {
   if (typeof window === "undefined") return;
   const bridge = window.desktopBridge;
-  const halves = readStoredThemeHalves();
-  const desktopTheme = resolveDesktopTheme(theme, followSystem, appearanceMode, halves);
+  const desktopTheme: ThemePreferenceMode =
+    appearanceMode ?? (followSystem ? "system" : (getThemePreferenceMode(theme) ?? "system"));
   if (!bridge || typeof bridge.setTheme !== "function" || lastDesktopTheme === desktopTheme) {
     return;
   }
 
   lastDesktopTheme = desktopTheme;
-  void syncDesktopThemePreference(bridge, theme, followSystem, appearanceMode, halves).catch(
-    (cause: unknown) => {
-      const error = isDesktopThemeSyncError(cause)
-        ? cause
-        : new DesktopThemeSyncError({ theme, cause });
-      console.error(error.message, {
-        theme: error.theme,
-        ...safeErrorLogAttributes(error),
-      });
-      if (lastDesktopTheme === desktopTheme) {
-        lastDesktopTheme = null;
-      }
-    },
-  );
+  void syncDesktopThemePreference(bridge, theme, desktopTheme).catch((cause: unknown) => {
+    const error = isDesktopThemeSyncError(cause)
+      ? cause
+      : new DesktopThemeSyncError({ theme, cause });
+    console.error(error.message, {
+      theme: error.theme,
+      ...safeErrorLogAttributes(error),
+    });
+    if (lastDesktopTheme === desktopTheme) {
+      lastDesktopTheme = null;
+    }
+  });
 }
 
 if (typeof document !== "undefined" && typeof window !== "undefined") {
@@ -400,19 +395,13 @@ function getSnapshot(): ThemeSnapshot {
   // Cache localStorage reads until signalled; useTheme calls this every render.
   if (!snapshotStale && lastSnapshot) return lastSnapshot;
   snapshotStale = false;
-  const theme = getStored();
-  const appearanceMode = readAppearanceModePreference(theme);
+  const storedTheme = getStored();
+  const theme = SILAN_THEME.id;
+  const appearanceMode = readAppearanceModePreference(storedTheme);
   const followSystem = appearanceMode === "system";
   const systemDark = followSystem ? getSystemDark() : false;
-  const themeHalves = readStoredThemeHalves();
-
-  const resolvedTheme = resolveThemeAppearance(
-    theme,
-    systemDark,
-    followSystem,
-    appearanceMode,
-    themeHalves,
-  );
+  const themeHalves = null;
+  const resolvedTheme = resolveSilanAppearance(appearanceMode, systemDark);
   if (
     lastSnapshot &&
     lastSnapshot.theme === theme &&
@@ -559,6 +548,8 @@ export function setAppearanceMode(nextAppearanceMode: ThemePreferenceMode): bool
   if (typeof window === "undefined") return false;
   try {
     writeAppearanceModePreference(nextAppearanceMode);
+    window.localStorage.removeItem(THEME_HALVES_STORAGE_KEY);
+    window.localStorage.removeItem(STORAGE_KEY);
   } catch (cause) {
     const error = isThemeStorageError(cause)
       ? cause

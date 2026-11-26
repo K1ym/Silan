@@ -415,10 +415,10 @@ function InstanceSessionManagement(
     <div className="grid gap-3">
       <SettingsRow
         title={gt("Native sessions")}
-        description={gt("Resume agent-owned conversations as T3 threads.")}
+        description={gt("Resume agent-owned conversations in Silan.")}
         status={
           canList && props.projects.length === 0
-            ? gt("Add a project before importing sessions.")
+            ? gt("Mount a repository before importing sessions.")
             : undefined
         }
         control={
@@ -445,7 +445,7 @@ function InstanceSessionManagement(
                   }}
                 >
                   <SelectTrigger
-                    aria-label={gt("Project for ACP sessions")}
+                    aria-label={gt("Repository for ACP sessions")}
                     className="w-40"
                     size="sm"
                   >
@@ -592,7 +592,7 @@ function InstanceSessionManagement(
               }}
             >
               <SelectTrigger
-                aria-label={gt("Project for ACP providers")}
+                aria-label={gt("Repository for ACP providers")}
                 className="min-w-48"
                 size="xs"
               >

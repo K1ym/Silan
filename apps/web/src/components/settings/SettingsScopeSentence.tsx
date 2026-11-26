@@ -285,7 +285,7 @@ function ScopeMenu({
 export function SettingsEnvironmentScopePill() {
   const scope = useOptionalSettingsScope();
   const { environments } = useEnvironments();
-  if (scope === null) return null;
+  if (scope === null || environments.length <= 1) return null;
   return (
     <div className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
       <EnvironmentScopeMenu

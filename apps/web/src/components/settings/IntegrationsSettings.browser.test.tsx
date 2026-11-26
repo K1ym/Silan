@@ -119,29 +119,31 @@ it.each([
     scope: "a checkout",
     search: { project: group!.projectKey, checkout: group!.memberProjects[0]!.physicalProjectKey },
   },
-])("shows device preferences read-only for $scope", async ({ search }) => {
-  await ensureClientSettingsHydrated();
-  await persistClientSettingsPatch(
-    { browserProfiles: [{ id: "work", name: "Work", kind: "persistent" }] },
-    async () => {},
-  );
-  await using screen = await render(
-    <SettingsScopeProvider search={search} onChange={() => {}}>
-      <BrowserSettingsPanel />
-    </SettingsScopeProvider>,
-    { router: "/settings/browser" },
-  );
+])(
+  "ignores legacy $scope search params and keeps device preferences editable",
+  async ({ search }) => {
+    await ensureClientSettingsHydrated();
+    await persistClientSettingsPatch(
+      { browserProfiles: [{ id: "work", name: "Work", kind: "persistent" }] },
+      async () => {},
+    );
+    await using screen = await render(
+      <SettingsScopeProvider search={search} onChange={() => {}}>
+        <BrowserSettingsPanel />
+      </SettingsScopeProvider>,
+      { router: "/settings/browser" },
+    );
 
-  for (const name of ["Search engine", "Open links in"]) {
-    expect(isInert(screen.getByRole("combobox", { name }).element())).toBe(true);
-  }
-  expect(isInert(screen.getByRole("switch", { name: "Agent browser access" }).element())).toBe(
-    false,
-  );
-  // Profiles save for this device in every scope, but the default profile is a device preference.
-  await expect.element(screen.getByRole("button", { name: "Add profile" })).toBeEnabled();
-  await userEvent.click(screen.getByRole("button", { name: "Work options" }));
-  await expect
-    .element(page.getByRole("menuitem", { name: "Set as default" }))
-    .toHaveAttribute("aria-disabled", "true");
-});
+    for (const name of ["Search engine", "Browser recording frame rate"]) {
+      expect(isInert(screen.getByRole("combobox", { name }).element())).toBe(false);
+    }
+    expect(isInert(screen.getByRole("switch", { name: "Agent browser access" }).element())).toBe(
+      false,
+    );
+    await expect.element(screen.getByRole("button", { name: "Add profile" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Work options" }));
+    await expect
+      .element(page.getByRole("menuitem", { name: "Set as default" }))
+      .not.toHaveAttribute("aria-disabled", "true");
+  },
+);

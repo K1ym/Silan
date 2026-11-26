@@ -160,6 +160,7 @@ import {
   isSilanComposerExpanded,
   resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
+  shouldSubmitSilanComposerKeyDown,
   type SilanComposerAttachmentItem,
   type SilanComposerOverrideState,
 } from "./silanComposerPill.logic";
@@ -3989,6 +3990,7 @@ export function SilanComposer({
     saving,
   });
   const visibleMentions = selectedMentions.filter((mention) => draft.text.includes(mention.token));
+  const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const composerAction = silanComposerAction({
     replying,
     pending: showPendingBanner,
@@ -4156,10 +4158,18 @@ export function SilanComposer({
           }
         }
         if (
-          event.key === "Enter" &&
-          !event.shiftKey &&
-          !event.nativeEvent.isComposing &&
-          event.keyCode !== 229
+          shouldSubmitSilanComposerKeyDown({
+            key: event.key,
+            shiftKey: event.shiftKey,
+            metaKey: event.metaKey,
+            ctrlKey: event.ctrlKey,
+            altKey: event.altKey,
+            isComposing: event.nativeEvent.isComposing,
+            keyCode: event.keyCode,
+            sendShortcut,
+            text: draft.text,
+            platform: typeof navigator === "undefined" ? "" : navigator.platform,
+          })
         ) {
           event.preventDefault();
           form.current?.requestSubmit();
