@@ -133,7 +133,7 @@ import { ChatCanvas } from "../chat/ChatCanvas";
 import ChatMarkdown from "../ChatMarkdown";
 import { DeviceOfflineCard } from "../cloud/SilanConnectErrorCard";
 import { Button, InlineButton } from "../ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
+import { Empty, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
@@ -1209,7 +1209,6 @@ export function SilanEnvironmentView({
               onOpenNotes={onOpenNotes}
               onOpenWorkInPanel={onOpenWorkInPanel}
               onWriteReplyToNote={onWriteReplyToNote}
-              embeddedInPanel={embeddedInPanel}
               modelConfigured={modelReady}
               canSave={canSaveMessage}
               detailFailure={detail.failure}
@@ -1414,7 +1413,6 @@ export function SilanTimeline({
   onOpenNotes,
   onOpenWorkInPanel,
   onWriteReplyToNote,
-  embeddedInPanel,
   modelConfigured,
   canSave,
   detailFailure,
@@ -1441,7 +1439,6 @@ export function SilanTimeline({
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
   readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
-  readonly embeddedInPanel?: boolean | undefined;
   readonly modelConfigured: boolean;
   readonly canSave: boolean;
   readonly detailFailure: unknown;
@@ -1831,19 +1828,6 @@ export function SilanTimeline({
               <p className="text-sm text-muted-foreground" role="status">
                 <T>Loading conversation…</T>
               </p>
-            ) : !embeddedInPanel &&
-              messages.every((message) => isInternalGroupSeedMessage(message.content)) &&
-              visibleOptimisticMessage === null ? (
-              <Empty className="flex-1">
-                <EmptyHeader>
-                  <EmptyTitle>
-                    <T>Start a conversation</T>
-                  </EmptyTitle>
-                  <EmptyDescription>
-                    <T>Write whatever is on your mind.</T>
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
             ) : null}
             {(() => {
               const visibleMessages = messages.filter(
