@@ -160,7 +160,7 @@ async function mountOnboarding(initialStep: "cover" | "setup" = "cover") {
   );
 }
 
-it("walks from cover to setup, fetches & imports models, tests connectivity, and saves on Enter chat", async () => {
+it("walks from cover to setup, connects & auto-saves default model, expands Layer 2 to import more, and finishes on Enter chat", async () => {
   setup();
   await using screen = await mountOnboarding("cover");
 
@@ -176,15 +176,34 @@ it("walks from cover to setup, fetches & imports models, tests connectivity, and
   await expect.element(screen.getByRole("button", { name: "Browse first" })).toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Set up model" })).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Show 6 tools" }));
+  // Coding tools are expanded by default on first-run setup.
   await expect.element(screen.getByText("Claude Code")).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
   await userEvent.type(screen.getByLabelText("API key"), "sk-ant-secret-9999");
   await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Fetch models" }));
+  await userEvent.click(screen.getByRole("button", { name: "Connect & fetch models" }));
   await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledOnce());
+  // Connecting automatically picks the default model and auto-saves immediately.
+  await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledOnce());
+  expect(state.updateSilanModel).toHaveBeenCalledWith({
+    environmentId: primaryId,
+    input: {
+      model: {
+        protocol: "chatCompletions",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-4-6",
+        apiKey: "sk-ant-secret-9999",
+      },
+    },
+  });
+  await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
+
+  // Expand Layer 2 to import an additional model.
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit connection or import more models" }),
+  );
   await userEvent.click(screen.getByRole("checkbox", { name: "claude-haiku-4-5" }));
   await expect.element(screen.getByText("(2 imported)")).toBeInTheDocument();
 
@@ -201,11 +220,10 @@ it("walks from cover to setup, fetches & imports models, tests connectivity, and
       },
     }),
   );
-  await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Enter chat" }));
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
-  expect(state.updateSilanModel).toHaveBeenCalledWith({
+  expect(state.updateSilanModel).toHaveBeenLastCalledWith({
     environmentId: primaryId,
     input: {
       model: {
@@ -220,7 +238,7 @@ it("walks from cover to setup, fetches & imports models, tests connectivity, and
   expect(state.completeOnboarding).toHaveBeenCalledOnce();
 });
 
-it("redacts echoed secrets on failed connectivity tests and preserves Browse first exit door when incomplete", async () => {
+it("redacts echoed secrets on failed model fetch, offers manual fallback, and preserves Browse first exit door", async () => {
   setup();
   state.listSilanModels.mockResolvedValueOnce(
     AsyncResult.fail(new Error("401 Invalid key sk-leak-token-42")),
@@ -229,13 +247,14 @@ it("redacts echoed secrets on failed connectivity tests and preserves Browse fir
 
   await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
   await userEvent.type(screen.getByLabelText("API key"), "sk-leak-token-42");
-  await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  await userEvent.click(screen.getByRole("button", { name: "Connect & fetch models" }));
 
-  await expect.element(screen.getByText("Couldn't connect · Check URL or key")).toBeInTheDocument();
   await expect.element(screen.getByText("401 Invalid key ••••")).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Verify & use" })).toBeInTheDocument();
   expect(screen.container.textContent).not.toContain("sk-leak-token-42");
 
-  // Break the URL to trigger validation, then verify "Browse first" exits without locking the user in.
+  // Expand Base URL, enter an invalid URL to trigger validation, then verify "Browse first" exits cleanly.
+  await userEvent.click(screen.getByRole("button", { name: "Change URL ▸" }));
   const urlInput = screen.getByLabelText("Base URL");
   await userEvent.clear(urlInput);
   await userEvent.type(urlInput, "not-a-valid-url");

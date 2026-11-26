@@ -1,3 +1,4 @@
+import { isElectron } from "../env";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
@@ -97,6 +98,12 @@ function SettingsContentLayout() {
         {...contentArea}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-foreground max-md:pt-11"
       >
+        {isElectron ? (
+          <div
+            aria-hidden="true"
+            className="drag-region hidden h-11 shrink-0 md:flex wco:pr-(--workspace-native-controls-inset)"
+          />
+        ) : null}
         <div key={String(contentScopeKey)} className="flex min-h-0 flex-1 flex-col">
           <SettingsScopeBoundary pathname={location.pathname}>
             <Outlet />

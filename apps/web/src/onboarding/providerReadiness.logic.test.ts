@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   getOnboardingProviderState,
   resolveOnboardingProviderLoginCommand,
+  resolveProviderCliInstallCommand,
 } from "./providerReadiness.logic";
 
 const readyCodex: ServerProvider = {
@@ -183,5 +184,23 @@ describe("resolveOnboardingProviderLoginCommand", () => {
         "unknown",
       ),
     ).toBe("codex login");
+  });
+});
+
+describe("resolveProviderCliInstallCommand", () => {
+  it.each([
+    ["claudeAgent", "windows", "irm https://claude.ai/install.ps1 | iex"],
+    ["claudeAgent", "darwin", "curl -fsSL https://claude.ai/install.sh | bash"],
+    ["codex", "windows", "irm https://chatgpt.com/codex/install.ps1 | iex"],
+    ["codex", "linux", "curl -fsSL https://chatgpt.com/codex/install.sh | sh"],
+    ["opencode", "windows", "npm install -g @opencode/cli"],
+    ["kiro", "darwin", "curl -fsSL https://cli.kiro.dev/install | bash"],
+    ["pi", "linux", "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"],
+    ["fx", "darwin", "curl -fsSL https://fx.sh/setup.sh | bash"],
+    ["fx", "windows", null],
+    ["antigravity", "linux", null],
+    ["cursor", "darwin", null],
+  ] as const)("resolves install command for %s on %s", (driver, platform, expected) => {
+    expect(resolveProviderCliInstallCommand(driver, platform)).toBe(expected);
   });
 });

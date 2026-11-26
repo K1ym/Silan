@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { ModelVendorIcon } from "./ModelVendorIcon";
 import {
   extractFileExtensionBadge,
   formatComposerFileSize,
@@ -443,6 +444,7 @@ export function SilanComposerModelEffortPills({
         aria-label={gt("Her chat model")}
         onClick={() => onOpenPopoverChange(openPopover === "model" ? null : "model")}
       >
+        <ModelVendorIcon modelId={activeModelId} className="size-3.5" />
         <span className="max-w-36 truncate">{activeModelLabel}</span>
         {modelIsOnce ? <span data-silan-once-tag="">{gt("Once")}</span> : null}
         <ChevronDownIcon aria-hidden="true" className="size-3 opacity-75" strokeWidth={1.75} />
@@ -488,7 +490,10 @@ export function SilanComposerModelEffortPills({
                     onOpenPopoverChange(null);
                   }}
                 >
-                  <span className="min-w-0 truncate">{choice.label}</span>
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <ModelVendorIcon modelId={choice.id} className="size-3.5" />
+                    <span className="min-w-0 truncate">{choice.label}</span>
+                  </span>
                   <span data-silan-pop-meta="">
                     {choice.capabilities.vision ? (
                       <EyeIcon aria-label={gt("Vision")} className="size-3" strokeWidth={1.6} />

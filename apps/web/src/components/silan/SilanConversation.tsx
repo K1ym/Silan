@@ -144,6 +144,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
+import { SilanCodingToolsHintStrip } from "./SilanCodingToolsHintStrip";
 import { SILAN_COMPOSER_TEXTAREA_CLASS } from "./SilanComposerBox";
 import {
   SilanAttachmentTray,
@@ -1311,6 +1312,12 @@ function SilanEnvironmentView({
                   pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
                   maxWidthClass={showNewTopicStage ? "max-w-none" : "max-w-180"}
                 />
+                {showNewTopicStage &&
+                status === "ready" &&
+                selection.status === "ready" &&
+                selection.modelConfigured ? (
+                  <SilanCodingToolsHintStrip environmentId={environmentId} />
+                ) : null}
               </div>
             </div>
           ) : null}

@@ -104,6 +104,7 @@ import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
+import { ProviderCliInstallSection } from "./ProviderCliInstallSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerClients } from "./providerDriverMeta";
@@ -1459,6 +1460,19 @@ function ProviderInstanceRow({
                 },
               })
             }
+          />
+        ) : mode === "editor" &&
+          !readOnly &&
+          liveProvider &&
+          !liveProvider.installed &&
+          liveProvider.driver !== "acpRegistry" ? (
+          <ProviderCliInstallSection
+            key={`${environmentId}:${instanceId}:install`}
+            environmentId={environmentId}
+            instanceId={instanceId}
+            driver={driver}
+            displayName={resetLabel}
+            readOnly={readOnly}
           />
         ) : mode === "editor" &&
           !readOnly &&

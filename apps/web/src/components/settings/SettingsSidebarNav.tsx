@@ -51,8 +51,10 @@ import { cn } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { GlideMenu } from "../../silan/settings/GlideMenu";
 import "../../silan/settings/silanSettings.css";
+import { listSilanReadyProviders } from "../../silan/onboarding/silanOnboarding.logic";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
 import { silan } from "../../state/silan";
 import { useProviderUpdates } from "../ProviderUpdatesAction";
 import { useCloseAppModal } from "../sidebar/mainAppLocation";
@@ -212,18 +214,56 @@ function EnvironmentSilanModelCountBadge({
   );
 }
 
-function ProviderUpdatesCountBadge() {
+function ProviderSidebarBadge() {
+  const environmentId = useSettingsSidebarEnvironmentId();
   const gt = useGT();
   const { machines } = useProviderUpdates();
-  const count = machines.reduce((sum, machine) => sum + machine.candidates.length, 0);
-  if (count <= 0) return null;
+  const updateCount = machines.reduce((sum, machine) => sum + machine.candidates.length, 0);
+  if (updateCount > 0) {
+    return (
+      <span
+        data-silan-provider-updates-badge=""
+        aria-hidden="true"
+        className="pointer-events-none absolute end-2 top-1/2 -translate-y-1/2 rounded-full bg-(--silan-settings-upd-bg) px-1.75 py-0.5 text-2xs leading-tight font-medium text-(--silan-settings-upd-fg) tabular-nums"
+      >
+        {gt("{count} updates", { count: updateCount })}
+      </span>
+    );
+  }
+  if (!environmentId) return null;
+  return <EnvironmentProviderReadinessBadge environmentId={environmentId} />;
+}
+
+function EnvironmentProviderReadinessBadge({
+  environmentId,
+}: {
+  readonly environmentId: NonNullable<ReturnType<typeof usePrimaryEnvironmentId>>;
+}) {
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
+  const settings = useEnvironmentSettings(environmentId);
+  if (!providers) return null;
+  const readyCount = listSilanReadyProviders({ providers, settings }).length;
+  if (readyCount === 0) {
+    return (
+      <span
+        data-silan-provider-unconfigured-badge=""
+        aria-hidden="true"
+        className="pointer-events-none absolute end-2.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1.25 text-2xs text-silan-ochre-foreground"
+      >
+        <span className="size-1.5 rounded-full bg-silan-ochre" />
+        <span>
+          <T context="coding provider sidebar badge">Not set up</T>
+        </span>
+      </span>
+    );
+  }
   return (
     <span
-      data-silan-provider-updates-badge=""
+      data-silan-settings-mono=""
       aria-hidden="true"
-      className="pointer-events-none absolute end-2 top-1/2 -translate-y-1/2 rounded-full bg-(--silan-settings-upd-bg) px-1.75 py-0.5 text-2xs leading-tight font-medium text-(--silan-settings-upd-fg) tabular-nums"
+      className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums"
     >
-      {gt("{count} updates", { count })}
+      {readyCount}
     </span>
   );
 }
@@ -429,7 +469,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       return <SilanModelCountBadge />;
     }
     if (to === "/settings/providers") {
-      return <ProviderUpdatesCountBadge />;
+      return <ProviderSidebarBadge />;
     }
     if (to === "/settings/delegation") {
       return <McpCountBadge />;
@@ -522,7 +562,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                   setActiveResultIndex(0);
                 }}
                 onKeyDown={handleSearchKeyDown}
-                placeholder={gt("Search settings…")}
+                placeholder={gt("Search")}
                 aria-label={gt("Search settings")}
                 role="combobox"
                 aria-autocomplete="list"

@@ -15,16 +15,21 @@ import {
   type ResolvedKeybindingsConfig,
   type ServerConfig,
   type ServerProvider,
+  type SilanModelSettingsWrite,
 } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { T, useGT, useLocale } from "gt-react";
 import {
+  CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CopyIcon,
+  DownloadIcon,
   LaptopIcon,
   ShieldIcon,
+  TerminalIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -35,11 +40,18 @@ import { AddProviderInstanceDialog } from "../../components/settings/AddProvider
 import { CodexSetupSection } from "../../components/settings/CodexSetupSection";
 import { readCodexSetupMode } from "../../components/settings/CodexSetupSection.logic";
 import { ProviderAuthenticationSection } from "../../components/settings/ProviderAuthenticationSection";
+import { ProviderCliInstallSection } from "../../components/settings/ProviderCliInstallSection";
+import {
+  ProviderSetupSection,
+  readAntigravityAuthMethod,
+} from "../../components/settings/ProviderSetupSection";
 import { TerminalViewport } from "../../components/ThreadTerminalDrawer";
 import { Button, InlineButton } from "../../components/ui/button";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { toastManager } from "../../components/ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isElectron } from "../../env";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import {
   persistClientSettingsUpdate,
@@ -51,6 +63,7 @@ import { completeOnboarding } from "../../onboarding/firstRun";
 import {
   resolveOnboardingProviderInstallCommand,
   resolveOnboardingProviderLoginCommand,
+  resolveProviderCliInstallCommand,
 } from "../../onboarding/providerReadiness.logic";
 import {
   cliTerminalStep,
@@ -371,7 +384,8 @@ function SilanOnboardingSetupStep({
   const [validationError, setValidationError] = useState<SilanModelValidationError | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [toolsExpanded, setToolsExpanded] = useState(false);
+  const [autoSavedModel, setAutoSavedModel] = useState<boolean>(false);
+  const [toolsExpanded, setToolsExpanded] = useState(true);
   const finishingRef = useRef(false);
   const modelCardRef = useRef<HTMLDivElement | null>(null);
 
@@ -389,9 +403,28 @@ function SilanOnboardingSetupStep({
   const [addingMoreOpen, setAddingMoreOpen] = useState(false);
   const [turningOnId, setTurningOnId] = useState<ProviderInstanceId | null>(null);
   const [codexSetupId, setCodexSetupId] = useState<ProviderInstanceId | null>(null);
+  const [antigravitySetupId, setAntigravitySetupId] = useState<ProviderInstanceId | null>(null);
+  const [cliInstallCell, setCliInstallCell] = useState<SilanCommonProviderCell | null>(null);
   const [cliTerminalFor, setCliTerminalFor] = useState<ProviderInstanceId | null>(null);
   const [authInstanceId, setAuthInstanceId] = useState<ProviderInstanceId | null>(null);
   const [terminalSession, setTerminalSession] = useState<ProviderTerminalSession | null>(null);
+
+  const handleAutoSaveModel = async (value: SilanModelSettingsWrite): Promise<boolean> => {
+    if (!canSaveModel || serverConfig?.silanModelSettings !== true) return false;
+    setSaving(true);
+    setSaveError(null);
+    const result = await updateSilanModel({
+      environmentId,
+      input: { model: value },
+    });
+    setSaving(false);
+    if (result._tag === "Success") {
+      setAutoSavedModel(true);
+      return true;
+    }
+    setSaveError(gt("Could not save the Silan model settings."));
+    return false;
+  };
 
   const [lastCodex, setLastCodex] = useState<ServerProvider | null>(null);
   const listedCodex =
@@ -540,6 +573,37 @@ function SilanOnboardingSetupStep({
     focusModelField(error);
   };
 
+  const handleInstallClick = (cell: SilanCommonProviderCell) => {
+    const { provider } = cell;
+    if (cell.driver === "codex" && provider) {
+      setAntigravitySetupId(null);
+      setCliInstallCell(null);
+      setAuthInstanceId(null);
+      setCodexSetupId((current) => (current === provider.instanceId ? null : provider.instanceId));
+      return;
+    }
+    if (cell.driver === "antigravity") {
+      setCodexSetupId(null);
+      setCliInstallCell(null);
+      setAuthInstanceId(null);
+      setAntigravitySetupId((current) => (current === cell.instanceId ? null : cell.instanceId));
+      return;
+    }
+    const platform = serverConfig?.environment.platform.os ?? "unknown";
+    if (resolveProviderCliInstallCommand(cell.driver, platform) !== null) {
+      setCodexSetupId(null);
+      setAntigravitySetupId(null);
+      setAuthInstanceId(null);
+      setTerminalSession(null);
+      setCliInstallCell((current) => (current?.instanceId === cell.instanceId ? null : cell));
+      return;
+    }
+    void navigate({
+      to: "/settings/providers",
+      search: { environmentId, instanceId: cell.instanceId },
+    });
+  };
+
   const handleFinish = async () => {
     if (finishingRef.current || saving) return;
     setSaveError(null);
@@ -556,6 +620,12 @@ function SilanOnboardingSetupStep({
     }
 
     if (!canSaveModel || serverConfig?.silanModelSettings !== true) {
+      await completeAndExit();
+      return;
+    }
+
+    // If auto-save already persisted this exact config and the user hasn't typed a new key, exit immediately.
+    if (autoSavedModel && draft.keyDraft.trim() === "" && !draft.clearKey && savedModel !== null) {
       await completeAndExit();
       return;
     }
@@ -604,6 +674,22 @@ function SilanOnboardingSetupStep({
   if (activeAuthProvider?.auth.status === "authenticated") {
     setAuthInstanceId(null);
   }
+  const activeAntigravityProvider =
+    antigravitySetupId === null
+      ? undefined
+      : providers?.find((candidate) => candidate.instanceId === antigravitySetupId);
+  const activeAntigravityInstance =
+    antigravitySetupId !== null
+      ? serverConfig?.settings.providerInstances[antigravitySetupId]
+      : undefined;
+  const activeCliInstallProvider =
+    cliInstallCell !== null
+      ? providers?.find((candidate) => candidate.instanceId === cliInstallCell.instanceId)
+      : undefined;
+  if (cliInstallCell !== null && activeCliInstallProvider?.installed) {
+    setCliInstallCell(null);
+  }
+  const platformOs = serverConfig?.environment.platform.os ?? "unknown";
 
   return (
     <div
@@ -619,6 +705,9 @@ function SilanOnboardingSetupStep({
           isElectron && isMacPlatform(navigator.platform) && "lg:pt-11",
         )}
       >
+        {isElectron ? (
+          <div aria-hidden="true" className="drag-region absolute inset-x-0 top-0 z-20 h-11" />
+        ) : null}
         <SilanSpineFlower className="absolute -top-17.5 -right-17.5 size-37.5 text-(--silan-onboard-idle-flower)" />
 
         <div className="relative z-10">
@@ -733,7 +822,10 @@ function SilanOnboardingSetupStep({
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
         {isElectron ? (
-          <div aria-hidden="true" className="drag-region h-7 shrink-0 lg:hidden" />
+          <div
+            aria-hidden="true"
+            className="drag-region h-11 shrink-0 wco:pr-(--workspace-native-controls-inset)"
+          />
         ) : null}
 
         {/* Narrow (< 1024px) top bar replacing the 320px spine */}
@@ -795,11 +887,14 @@ function SilanOnboardingSetupStep({
                     draft={draft}
                     onDraftChange={(next) => {
                       setSaveError(null);
+                      setAutoSavedModel(false);
                       setDraft(next);
                     }}
                     validationError={validationError}
                     onValidationErrorChange={setValidationError}
                     saving={saving}
+                    autoSaveStatus={autoSavedModel ? "saved" : "idle"}
+                    onAutoSave={handleAutoSaveModel}
                   />
                 )}
 
@@ -944,9 +1039,12 @@ function SilanOnboardingSetupStep({
                           <SilanCommonProviderStatusAction
                             environmentId={environmentId}
                             cell={cell}
+                            platform={platformOs}
                             turningOn={turningOnId === cell.instanceId}
                             canManageProviders={canManageProviders}
+                            canOperateTerminal={canOperateTerminal}
                             onSignIn={() => handleSignInClick(cell)}
+                            onInstall={() => handleInstallClick(cell)}
                             onTurnOn={() => {
                               if (cell.provider) void handleTurnOnProvider(cell.provider);
                             }}
@@ -964,6 +1062,46 @@ function SilanOnboardingSetupStep({
                           onUseCliChange={(useCli) =>
                             setCliTerminalFor(useCli ? codexSetupProvider.instanceId : null)
                           }
+                        />
+                      </div>
+                    ) : null}
+
+                    {antigravitySetupId !== null && serverConfig !== null ? (
+                      <div className="mt-3 rounded-xl border border-border bg-background px-3 py-1">
+                        <ProviderSetupSection
+                          environmentId={environmentId}
+                          environmentLabel={computerLabel}
+                          instanceId={antigravitySetupId}
+                          provider={activeAntigravityProvider}
+                          binaryPath={
+                            activeAntigravityInstance?.config !== null &&
+                            typeof activeAntigravityInstance?.config === "object" &&
+                            "binaryPath" in activeAntigravityInstance.config &&
+                            typeof activeAntigravityInstance.config.binaryPath === "string"
+                              ? activeAntigravityInstance.config.binaryPath.trim()
+                              : ""
+                          }
+                          authMethod={readAntigravityAuthMethod(activeAntigravityInstance?.config)}
+                          enabled={activeAntigravityProvider?.enabled ?? true}
+                          readOnly={!canManageProviders}
+                          onEnable={() => {
+                            if (activeAntigravityProvider) {
+                              void handleTurnOnProvider(activeAntigravityProvider);
+                            }
+                          }}
+                        />
+                      </div>
+                    ) : null}
+
+                    {cliInstallCell !== null ? (
+                      <div className="mt-3 overflow-hidden rounded-xl border border-border">
+                        <ProviderCliInstallSection
+                          environmentId={environmentId}
+                          instanceId={cliInstallCell.instanceId}
+                          driver={cliInstallCell.driver}
+                          displayName={cliInstallCell.displayName}
+                          readOnly={!canManageProviders}
+                          compact
                         />
                       </div>
                     ) : null}
@@ -1065,18 +1203,30 @@ function SilanOnboardingSetupStep({
 function SilanCommonProviderStatusAction({
   environmentId,
   cell,
+  platform,
   turningOn,
   canManageProviders,
+  canOperateTerminal,
   onSignIn,
+  onInstall,
   onTurnOn,
 }: {
   readonly environmentId: EnvironmentId;
   readonly cell: SilanCommonProviderCell;
+  readonly platform: ServerConfig["environment"]["platform"]["os"];
   readonly turningOn: boolean;
   readonly canManageProviders: boolean;
+  readonly canOperateTerminal: boolean;
   readonly onSignIn: () => void;
+  readonly onInstall: () => void;
   readonly onTurnOn: () => void;
 }) {
+  const gt = useGT();
+  const { isCopied, copyToClipboard } = useCopyToClipboard();
+  const cliInstallCommand = resolveProviderCliInstallCommand(cell.driver, platform);
+  const supportsManagedInstall =
+    cell.driver === "antigravity" || cell.provider?.setup?.canInstall === true;
+
   switch (cell.status) {
     case "checking":
       return (
@@ -1086,9 +1236,9 @@ function SilanCommonProviderStatusAction({
       );
     case "ready":
       return (
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-silan-ok-foreground">
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-silan-ok-foreground">
           <span className="size-1.5 rounded-full bg-silan-ok" aria-hidden="true" />
-          <T>Signed in</T>
+          <T>Ready</T>
         </span>
       );
     case "signIn":
@@ -1134,9 +1284,69 @@ function SilanCommonProviderStatusAction({
         </span>
       );
     case "notInstalled":
+      if (supportsManagedInstall) {
+        return (
+          <button
+            type="button"
+            disabled={!canManageProviders}
+            onClick={onInstall}
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-primary ring-1 ring-inset ring-primary/45 transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
+          >
+            <DownloadIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span>
+              <T>One-click install</T>
+            </span>
+          </button>
+        );
+      }
+      if (cliInstallCommand) {
+        return (
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onInstall}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <TerminalIcon className="size-3 shrink-0" aria-hidden="true" />
+              <span>{canOperateTerminal ? <T>Terminal install</T> : <T>Install</T>}</span>
+            </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={gt("Copy {name} install command", { name: cell.displayName })}
+                    onClick={() => copyToClipboard(cliInstallCommand)}
+                    className="grid size-7 cursor-pointer place-items-center rounded-lg bg-(--silan-paper) text-muted-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    {isCopied ? (
+                      <CheckIcon className="size-3 text-silan-ok-foreground" aria-hidden="true" />
+                    ) : (
+                      <CopyIcon className="size-3" aria-hidden="true" />
+                    )}
+                  </button>
+                }
+              />
+              <TooltipPopup side="top">
+                {isCopied ? gt("Copied") : gt("Copy install command")}
+              </TooltipPopup>
+            </Tooltip>
+          </span>
+        );
+      }
       return (
-        <span className="shrink-0 text-xs text-muted-foreground">
-          <T>Not installed</T>
+        <span className="shrink-0 text-xs">
+          <InlineButton
+            tone="default"
+            render={
+              <Link
+                to="/settings/providers"
+                search={{ environmentId, instanceId: cell.instanceId }}
+              />
+            }
+          >
+            <T>Set up</T>
+          </InlineButton>
         </span>
       );
   }

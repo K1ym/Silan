@@ -26,31 +26,27 @@
     var(--silan-neutral-200)
   );
   --silan-protagonist-chip-border: color-mix(in srgb, var(--silan-ink) 8%, transparent);
+}
 
-  @variant dark {
-    --silan-protagonist-bg: color-mix(
-      in srgb,
-      var(--silan-cobalt-900) 45%,
-      var(--silan-neutral-900)
-    );
-    --silan-protagonist-border: color-mix(
-      in srgb,
-      var(--silan-cobalt-700) 52%,
-      var(--silan-neutral-800)
-    );
-    --silan-protagonist-divider: color-mix(in srgb, var(--silan-cobalt-300) 12%, transparent);
-    --silan-protagonist-field-bg: color-mix(
-      in srgb,
-      var(--silan-cobalt-950) 55%,
-      var(--silan-neutral-950)
-    );
-    --silan-protagonist-field-border: color-mix(
-      in srgb,
-      var(--silan-cobalt-800) 52%,
-      var(--silan-neutral-800)
-    );
-    --silan-protagonist-chip-border: color-mix(in srgb, var(--silan-white) 8%, transparent);
-  }
+.dark {
+  --silan-protagonist-bg: color-mix(in srgb, var(--silan-cobalt-900) 45%, var(--silan-neutral-900));
+  --silan-protagonist-border: color-mix(
+    in srgb,
+    var(--silan-cobalt-700) 52%,
+    var(--silan-neutral-800)
+  );
+  --silan-protagonist-divider: color-mix(in srgb, var(--silan-cobalt-300) 12%, transparent);
+  --silan-protagonist-field-bg: color-mix(
+    in srgb,
+    var(--silan-cobalt-950) 55%,
+    var(--silan-neutral-950)
+  );
+  --silan-protagonist-field-border: color-mix(
+    in srgb,
+    var(--silan-cobalt-800) 52%,
+    var(--silan-neutral-800)
+  );
+  --silan-protagonist-chip-border: color-mix(in srgb, var(--silan-white) 8%, transparent);
 }
 
 [data-silan-display] {

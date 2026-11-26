@@ -1,12 +1,19 @@
 import type { ReactNode } from "react";
 
 import { APP_BASE_NAME } from "../../branding";
+import { isElectron } from "../../env";
 import { SilanWordmark } from "../../silan/onboarding/SilanBrandMarks";
 
 export function StandalonePage({ children }: { readonly children: ReactNode }) {
   return (
     // The page owns scrolling because root cannot scroll; safe centering keeps oversized cards top-aligned.
-    <div className="flex h-full items-center-safe justify-center overflow-y-auto scrollbar-gutter-both bg-background px-4 py-10 text-foreground sm:px-6">
+    <div className="relative flex h-full items-center-safe justify-center overflow-y-auto scrollbar-gutter-both bg-background px-4 py-10 text-foreground sm:px-6">
+      {isElectron ? (
+        <div
+          aria-hidden="true"
+          className="drag-region fixed inset-x-0 top-0 z-10 h-11 wco:pr-(--workspace-native-controls-inset)"
+        />
+      ) : null}
       <section className="w-full max-w-xl rounded-xl border border-silan-line bg-card p-6">
         {children}
       </section>

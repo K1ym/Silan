@@ -456,3 +456,43 @@ export function setDefaultSilanModel(
     : normalizeSilanSavedModels([trimmed, ...selectedModels]);
   return { selectedModels: next, defaultModel: trimmed };
 }
+
+const NON_CHAT_MODEL_PATTERN =
+  /(embedding|whisper|tts|moderation|dall-e|audio|realtime|transcribe|rerank|babbage|davinci|sora|imagen|veo)/i;
+
+/**
+ * Picks a sensible default chat model automatically after fetching `/models`:
+ * keeps an existing valid model, else prefers the preset's suggested model, else the first chat-capable ID.
+ */
+export function pickAutoDefaultSilanModel(
+  fetchedModels: ReadonlyArray<string>,
+  presetId: SilanModelPresetId,
+  currentModel: string,
+): string {
+  const cleaned = normalizeSilanSavedModels(fetchedModels);
+  if (cleaned.length === 0) return currentModel.trim();
+  const trimmedCurrent = currentModel.trim();
+  if (trimmedCurrent && cleaned.includes(trimmedCurrent)) {
+    return trimmedCurrent;
+  }
+  const preset = SILAN_MODEL_PRESETS.find((candidate) => candidate.id === presetId);
+  if (preset?.suggestedModel && cleaned.includes(preset.suggestedModel)) {
+    return preset.suggestedModel;
+  }
+  const firstChatModel = cleaned.find((id) => !NON_CHAT_MODEL_PATTERN.test(id));
+  return firstChatModel ?? cleaned[0]!;
+}
+
+/** Formats a base URL concisely as host + optional path (e.g. `api.openai.com/v1` or `api.anecumen.com`). */
+export function formatEndpointDisplay(baseUrl: string, includePath = false): string {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (!includePath) return parsed.host || trimmed;
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return cleanPath && cleanPath !== "/" ? `${parsed.host}${cleanPath}` : parsed.host;
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  }
+}

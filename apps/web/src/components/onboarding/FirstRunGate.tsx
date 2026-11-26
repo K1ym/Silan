@@ -6,6 +6,7 @@ import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
 
+import { isElectron } from "../../env";
 import {
   ensureClientSettingsHydrated,
   useClientSettings,
@@ -195,7 +196,13 @@ function FirstRunRecovery({
   const settingsReadFailed = reason === "settings";
   const gt = useGT();
   return (
-    <main className="flex h-dvh min-h-0 items-center justify-center bg-background px-6 text-foreground">
+    <main className="relative flex h-dvh min-h-0 items-center justify-center bg-background px-6 text-foreground">
+      {isElectron ? (
+        <div
+          aria-hidden="true"
+          className="drag-region fixed inset-x-0 top-0 z-10 h-11 wco:pr-(--workspace-native-controls-inset)"
+        />
+      ) : null}
       <div className="flex max-w-sm flex-col items-center text-center">
         <h1 className="text-lg font-semibold">
           {settingsReadFailed ? gt("Could not read settings") : gt("Still connecting")}

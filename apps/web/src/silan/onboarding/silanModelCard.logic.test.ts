@@ -9,8 +9,10 @@ import {
   canReuseSavedSilanApiKey,
   createInitialSilanModelDraft,
   detectSilanModelPreset,
+  formatEndpointDisplay,
   formatSilanModelSummary,
   inferSilanModelCapabilities,
+  pickAutoDefaultSilanModel,
   resolveSilanModelDraft,
   sanitizeModelTestError,
   selectAllSilanModels,
@@ -283,5 +285,22 @@ describe("Silan model display helpers", () => {
     expect(canReuseSavedSilanApiKey(savedMulti, "https://openrouter.ai/api/v1/", false)).toBe(true);
     expect(canReuseSavedSilanApiKey(savedMulti, "https://api.openai.com/v1", false)).toBe(false);
     expect(canReuseSavedSilanApiKey(savedMulti, "https://openrouter.ai/api/v1", true)).toBe(false);
+
+    expect(
+      pickAutoDefaultSilanModel(
+        ["text-embedding-3-large", "whisper-1", "gpt-5.4", "gpt-4o"],
+        "openai",
+        "",
+      ),
+    ).toBe("gpt-5.4");
+    expect(
+      pickAutoDefaultSilanModel(["text-embedding-3-small", "gemini-4-hydrogen"], "custom", ""),
+    ).toBe("gemini-4-hydrogen");
+    expect(
+      pickAutoDefaultSilanModel(["gpt-5.4", "claude-sonnet-4-6"], "openai", "claude-sonnet-4-6"),
+    ).toBe("claude-sonnet-4-6");
+
+    expect(formatEndpointDisplay("https://api.anecumen.com/v1")).toBe("api.anecumen.com");
+    expect(formatEndpointDisplay("https://api.openai.com/v1", true)).toBe("api.openai.com/v1");
   });
 });

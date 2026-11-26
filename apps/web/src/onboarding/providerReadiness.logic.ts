@@ -56,12 +56,47 @@ const NATIVE_INSTALL_COMMANDS = {
   },
 } as const;
 
+const CLI_INSTALL_COMMANDS: Readonly<
+  Record<string, { readonly windows: string | null; readonly posix: string | null }>
+> = {
+  ...NATIVE_INSTALL_COMMANDS,
+  opencode: {
+    windows: "npm install -g @opencode/cli",
+    posix: "npm install -g @opencode/cli",
+  },
+  kiro: {
+    windows: "irm 'https://cli.kiro.dev/install.ps1' | iex",
+    posix: "curl -fsSL https://cli.kiro.dev/install | bash",
+  },
+  pi: {
+    windows: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+    posix: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+  },
+  fx: {
+    windows: null,
+    posix: "curl -fsSL https://fx.sh/setup.sh | bash",
+  },
+};
+
 export function resolveOnboardingProviderInstallCommand(
   driver: keyof typeof NATIVE_INSTALL_COMMANDS,
   platform: ExecutionEnvironmentPlatformOs,
 ): string {
   const commands = NATIVE_INSTALL_COMMANDS[driver];
   return platform === "windows" ? commands.windows : commands.posix;
+}
+
+/**
+ * Returns the official CLI installation command for a coding provider on the target machine OS,
+ * or `null` when that provider uses managed installation or does not have a one-line CLI installer.
+ */
+export function resolveProviderCliInstallCommand(
+  driver: string,
+  platform: ExecutionEnvironmentPlatformOs,
+): string | null {
+  const entry = CLI_INSTALL_COMMANDS[driver];
+  if (!entry) return null;
+  return platform === "windows" ? entry.windows : entry.posix;
 }
 
 export function resolveOnboardingProviderLoginCommand(
