@@ -562,7 +562,7 @@ export const pairCommand = Command.make("pair", {
         return yield* new IncompatibleServerProtocolError({
           serverVersion: target.descriptor.serverVersion,
           serverProtocolVersion,
-          pairCommand: `npx silan@${target.descriptor.serverVersion} pair${baseDirArgs}`,
+          pairCommand: `npx @eremion/silan@${target.descriptor.serverVersion} pair${baseDirArgs}`,
         });
       }
 

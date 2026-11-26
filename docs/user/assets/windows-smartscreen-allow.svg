@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="640" height="240" role="img" aria-label="Allow Silan on Windows SmartScreen: More info -> Run anyway">
+  <defs>
+    <style>
+      .bg { fill: #18181b; rx: 14; }
+      .card { fill: #1c3a6e; stroke: #2c5aa0; stroke-width: 1.2; rx: 10; }
+      .step-badge { fill: #c48a47; rx: 11; }
+      .step-num { fill: #141416; font: 700 12px "Segoe UI", -apple-system, sans-serif; }
+      .title { fill: #ffffff; font: 600 15px "Segoe UI", -apple-system, sans-serif; }
+      .sub { fill: #dbeafe; font: 400 12px "Segoe UI", -apple-system, sans-serif; }
+      .link { fill: #fcd34d; font: 600 12px "Segoe UI", -apple-system, sans-serif; text-decoration: underline; }
+      .btn-muted { fill: #16305c; stroke: #60a5fa; stroke-width: 1; rx: 5; }
+      .btn-accent { fill: #c48a47; rx: 5; }
+      .btn-text-light { fill: #ffffff; font: 500 11.5px "Segoe UI", -apple-system, sans-serif; }
+      .btn-text-dark { fill: #141416; font: 600 11.5px "Segoe UI", -apple-system, sans-serif; }
+      .arrow { stroke: #93c5fd; stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+  <rect class="bg" x="0" y="0" width="640" height="240" />
+
+  <!-- Step 1 -->
+  <rect class="card" x="20" y="20" width="280" height="200" />
+  <rect class="step-badge" x="36" y="34" width="22" height="22" />
+  <text class="step-num" x="47" y="49" text-anchor="middle">1</text>
+  <text class="title" x="68" y="50">Windows protected your PC</text>
+  <text class="sub" x="36" y="78">Microsoft Defender SmartScreen</text>
+  <text class="sub" x="36" y="96">prevented an unrecognized app.</text>
+  <text class="link" x="36" y="130">More info / &#x66F4;&#x591A;&#x4FE1;&#x606F;</text>
+  <rect class="btn-muted" x="192" y="176" width="92" height="28" />
+  <text class="btn-text-light" x="238" y="194" text-anchor="middle">Don't run</text>
+
+  <!-- Arrow -->
+  <path class="arrow" d="M308 120 L332 120 M326 114 L332 120 L326 126" />
+
+  <!-- Step 2 -->
+  <rect class="card" x="340" y="20" width="280" height="200" />
+  <rect class="step-badge" x="356" y="34" width="22" height="22" />
+  <text class="step-num" x="367" y="49" text-anchor="middle">2</text>
+  <text class="title" x="388" y="50">Click "Run anyway"</text>
+  <text class="sub" x="356" y="78">App: Silan-&lt;version&gt;-x64.exe</text>
+  <text class="sub" x="356" y="96">Publisher: Unknown publisher</text>
+  <text class="sub" x="356" y="122">(Shown until SignPath Foundation</text>
+  <text class="sub" x="356" y="138">code signing is enabled.)</text>
+  <rect class="btn-accent" x="356" y="176" width="140" height="28" />
+  <text class="btn-text-dark" x="426" y="194" text-anchor="middle">Run anyway / &#x4ECD;&#x8981;&#x8FD0;&#x884C;</text>
+  <rect class="btn-muted" x="506" y="176" width="98" height="28" />
+  <text class="btn-text-light" x="555" y="194" text-anchor="middle">Don't run</text>
+</svg>

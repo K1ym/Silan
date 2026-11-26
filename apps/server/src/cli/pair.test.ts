@@ -500,7 +500,7 @@ describe("silan pair", () => {
           if (Exit.isFailure(exit)) {
             assert.include(
               String(Cause.squash(exit.cause)),
-              `silan@0.0.45 pair --base-dir ${baseDir}`,
+              `@eremion/silan@0.0.45 pair --base-dir ${baseDir}`,
             );
           }
         }),

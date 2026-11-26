@@ -4,113 +4,103 @@ on:
   push:
     tags:
       - "v*.*.*"
-      - "!v*-nightly.*"
       - "!v*-preview.*"
-  schedule:
-    # Avoid minute zero, when GitHub scheduled jobs are busiest.
-    - cron: "8,38 * * * *"
   workflow_dispatch:
     inputs:
       channel:
-        description: "Release channel"
+        description: "Release channel (preview builds stay draft and never publish to npm)"
         required: false
         default: preview
         type: choice
         options:
           - preview
           - stable
-          - nightly
       version:
-        description: "Stable version override (for example 1.2.3). Defaults to the version the latest nightly previewed."
+        description: "Version override for manual stable runs (for example 1.0.0)"
         required: false
         type: string
+      targets:
+        description: "Target platforms to build (use mac-and-win-x64, mac, or win-x64 for low-cost private test runs)"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - mac-and-win-x64
+          - mac
+          - win-x64
+          - linux-x64
+          - linux-arm64
+          - win-arm64
+      skip_tests:
+        description: "Skip quality/test gates on manual preview dispatches (ignored on tag pushes)"
+        required: false
+        default: false
+        type: boolean
 
-# Serialize nightlies (scheduled and manual) so overlapping runs cannot build
-# the same commit twice or publish out of order. Stable tag releases get their
-# own group so a nightly never blocks them. Running publishers are never
-# canceled, and queue: max keeps every pending run instead of the default
-# newest-wins single slot, so a queued stable tag can never be silently
-# dropped. Automatic nightlies recheck the release gap after leaving the queue.
 concurrency:
-  group: release-${{ (github.event_name == 'schedule' || inputs.channel == 'nightly' || inputs.channel == 'preview') && 'nightly' || 'stable' }}
+  group: release-${{ inputs.channel == 'preview' && 'prerelease' || 'stable' }}
   cancel-in-progress: false
   queue: max
 
 permissions:
-  # The Windows desktop jobs read this run's artifact list to wait for the
-  # Linux CLI archive they embed (see release-desktop.yml).
   actions: read
   contents: read
   id-token: none
 
 jobs:
-  # Picks the commit every later job builds. Nightlies and tag pushes build the
-  # triggering commit. Manual stable releases build the commit of the latest
-  # published nightly, so stable only ever ships a build that nightly users
-  # have already run. Scheduled runs also decide here whether a nightly is due.
-  # The PAUSE_NIGHTLY repository variable skips scheduled runs only; every later
-  # job needs this one, so a skip here skips the whole run. `update_feed` runs
-  # without it and checks the variable itself.
   resolve_commit:
     name: Resolve release commit
-    if: github.repository == 'K1ym/Silan' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: github.repository == 'K1ym/Silan'
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       ref: ${{ steps.resolve.outputs.ref }}
-      nightly_version: ${{ steps.resolve.outputs.nightly_version }}
-      has_changes: ${{ steps.resolve.outputs.has_changes }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          sparse-checkout: .github/scripts
-
       - id: resolve
         name: Resolve release commit
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
         with:
-          # Every call here is a read; retry GitHub's transient 5xx and dropped connections.
           retries: 3
           script: |
-            const {
-              assertCommitOnDefaultBranch,
-              assertReleaseSource,
-              shouldReleaseNightly,
-              resolveLatestNightlyCommit,
-            } = require('./.github/scripts/check-nightly-release.cjs');
+            const releaseChannel = context.eventName === 'workflow_dispatch'
+              ? (process.env.DISPATCH_CHANNEL || 'preview')
+              : 'stable';
 
-            const dispatchChannel = process.env.DISPATCH_CHANNEL || 'preview';
-            const releaseChannel = context.eventName === 'schedule'
-              ? 'nightly'
-              : context.eventName === 'workflow_dispatch'
-                ? dispatchChannel
-                : 'stable';
-
-            await assertReleaseSource({ github, context, releaseChannel });
-
-            if (context.eventName === 'schedule') {
-              core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core }));
-              core.setOutput('ref', context.sha);
-            } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
-              const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
-              await assertCommitOnDefaultBranch({ github, context, sha });
-              core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
-              core.setOutput('ref', sha);
-              core.setOutput('nightly_version', version);
-            } else {
-              core.setOutput('ref', context.sha);
+            if (releaseChannel !== 'preview') {
+              if (releaseChannel !== 'stable') {
+                throw new Error(`Unsupported release channel: ${releaseChannel}`);
+              }
+              const defaultBranch = context.payload.repository?.default_branch;
+              if (!defaultBranch) {
+                throw new Error('GitHub did not provide the repository default branch.');
+              }
+              if (context.eventName === 'workflow_dispatch' && context.ref !== `refs/heads/${defaultBranch}`) {
+                throw new Error(
+                  `stable releases must be dispatched from ${defaultBranch}; selected ${context.ref}. Use the preview channel for branch builds.`,
+                );
+              }
+              const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+                ...context.repo,
+                basehead: `${context.sha}...${defaultBranch}`,
+                per_page: 1,
+              });
+              if (comparison.status !== 'ahead' && comparison.status !== 'identical') {
+                throw new Error(
+                  `Release commit ${context.sha} is not contained in ${defaultBranch} (${comparison.status}).`,
+                );
+              }
             }
+
+            core.setOutput('ref', context.sha);
 
   preflight:
     name: Preflight
     needs: [resolve_commit]
-    if: |
-      needs.resolve_commit.result == 'success' &&
-      (github.event_name != 'schedule' || needs.resolve_commit.outputs.has_changes == 'true')
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: needs.resolve_commit.result == 'success'
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       release_channel: ${{ steps.release_meta.outputs.release_channel }}
@@ -123,6 +113,15 @@ jobs:
       is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
       make_latest: ${{ steps.release_meta.outputs.make_latest }}
       ref: ${{ needs.resolve_commit.outputs.ref }}
+      run_tests: ${{ steps.targets.outputs.run_tests }}
+      run_mac: ${{ steps.targets.outputs.run_mac }}
+      run_linux_x64: ${{ steps.targets.outputs.run_linux_x64 }}
+      run_linux_arm64: ${{ steps.targets.outputs.run_linux_arm64 }}
+      run_win_x64: ${{ steps.targets.outputs.run_win_x64 }}
+      run_win_arm64: ${{ steps.targets.outputs.run_win_arm64 }}
+      embed_wsl_x64: ${{ steps.targets.outputs.embed_wsl_x64 }}
+      embed_wsl_arm64: ${{ steps.targets.outputs.embed_wsl_arm64 }}
+      full_release: ${{ steps.targets.outputs.full_release }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -139,56 +138,112 @@ jobs:
         env:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
 
+      - id: targets
+        name: Resolve target matrix
+        shell: bash
+        env:
+          DISPATCH_TARGETS: ${{ github.event.inputs.targets }}
+          DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
+          SKIP_TESTS: ${{ github.event.inputs.skip_tests }}
+        run: |
+          set -euo pipefail
+          targets="${DISPATCH_TARGETS:-all}"
+          if [[ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
+            targets="all"
+          fi
+
+          run_mac=false
+          run_linux_x64=false
+          run_linux_arm64=false
+          run_win_x64=false
+          run_win_arm64=false
+
+          case "$targets" in
+            all)
+              run_mac=true
+              run_linux_x64=true
+              run_linux_arm64=true
+              run_win_x64=true
+              run_win_arm64=true
+              ;;
+            mac-and-win-x64)
+              run_mac=true
+              run_win_x64=true
+              ;;
+            mac)
+              run_mac=true
+              ;;
+            win-x64)
+              run_win_x64=true
+              ;;
+            linux-x64)
+              run_linux_x64=true
+              ;;
+            linux-arm64)
+              run_linux_arm64=true
+              ;;
+            win-arm64)
+              run_win_arm64=true
+              ;;
+            *)
+              echo "Unsupported targets value: $targets" >&2
+              exit 1
+              ;;
+          esac
+
+          run_tests=true
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "preview" && "${SKIP_TESTS:-false}" == "true" ]]; then
+            run_tests=false
+          fi
+
+          {
+            echo "run_tests=$run_tests"
+            echo "run_mac=$run_mac"
+            echo "run_linux_x64=$run_linux_x64"
+            echo "run_linux_arm64=$run_linux_arm64"
+            echo "run_win_x64=$run_win_x64"
+            echo "run_win_arm64=$run_win_arm64"
+            echo "embed_wsl_x64=$run_linux_x64"
+            echo "embed_wsl_arm64=$run_linux_arm64"
+            echo "full_release=$([[ "$targets" == "all" ]] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
       - id: release_meta
         name: Resolve release version
         shell: bash
         env:
           DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
           DISPATCH_VERSION: ${{ github.event.inputs.version }}
-          NIGHTLY_VERSION: ${{ needs.resolve_commit.outputs.nightly_version }}
-          NIGHTLY_DATE: ${{ github.run_started_at }}
-          NIGHTLY_SHA: ${{ needs.resolve_commit.outputs.ref }}
-          NIGHTLY_RUN_NUMBER: ${{ github.run_number }}
+          PREVIEW_DATE: ${{ github.run_started_at }}
+          PREVIEW_SHA: ${{ needs.resolve_commit.outputs.ref }}
+          PREVIEW_RUN_NUMBER: ${{ github.run_number }}
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "schedule" || ( "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "nightly" ) ]]; then
-            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
-
-            node scripts/resolve-nightly-release.ts \
-              --date "$nightly_date" \
-              --run-number "$NIGHTLY_RUN_NUMBER" \
-              --sha "$NIGHTLY_SHA" \
-              --github-output
-
-            echo "release_channel=nightly" >> "$GITHUB_OUTPUT"
-            echo "cli_dist_tag=nightly" >> "$GITHUB_OUTPUT"
-            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "preview" ]]; then
-            # Manual-only test train: exercises the release flow up to a draft
-            # release for a commit end users must never receive. Never scheduled.
-            # Same versioning as nightly under its own prerelease identifier.
-            # A preview release stays a draft (see "Publish prerelease"), its
-            # desktop builds carry no update feed, no updater manifest is
-            # attached, and npm gets nothing, so no install can be offered one.
-            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
-
-            node scripts/resolve-nightly-release.ts \
-              --channel preview \
-              --date "$nightly_date" \
-              --run-number "$NIGHTLY_RUN_NUMBER" \
-              --sha "$NIGHTLY_SHA" \
-              --github-output
-
-            echo "release_channel=preview" >> "$GITHUB_OUTPUT"
-            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "preview" ]]; then
+            preview_date="$(date -u -d "$PREVIEW_DATE" +%Y%m%d)"
+            short_sha="${PREVIEW_SHA:0:12}"
+            pkg_version="$(node -p 'require("./apps/desktop/package.json").version')"
+            base_core="${pkg_version%%[-+]*}"
+            if [[ ! "$base_core" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "Invalid desktop package version: $pkg_version" >&2
+              exit 1
+            fi
+            next_patch="$((BASH_REMATCH[3] + 1))"
+            base_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${next_patch}"
+            version="${base_version}-preview.${preview_date}.${PREVIEW_RUN_NUMBER}"
+            {
+              echo "release_channel=preview"
+              echo "version=$version"
+              echo "tag=v$version"
+              echo "name=Silan Preview $version ($short_sha)"
+              echo "short_sha=$short_sha"
+              echo "cli_dist_tag=preview"
+              echo "is_prerelease=true"
+              echo "make_latest=false"
+            } >> "$GITHUB_OUTPUT"
           else
             if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-              raw="${DISPATCH_VERSION:-$NIGHTLY_VERSION}"
-              if [[ -z "$raw" ]]; then
-                echo "workflow_dispatch stable releases need a version input or a published nightly." >&2
-                exit 1
-              fi
+              raw="${DISPATCH_VERSION:-$(node -p 'require("./apps/desktop/package.json").version')}"
             else
               raw="${GITHUB_REF_NAME}"
             fi
@@ -221,7 +276,6 @@ jobs:
             --current-tag "${{ steps.release_meta.outputs.tag }}" \
             --github-output
 
-      # Share only the verification results, not the large registry metadata cache.
       - name: Upload dependency verification
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -232,9 +286,9 @@ jobs:
   quality:
     name: Release quality checks
     needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -257,14 +311,12 @@ jobs:
       - name: Typecheck
         run: vp run typecheck
 
-  # Keep tests on their own runners, using the same package split and server
-  # shards as CI (test, test_web, test_server in ci.yml). Keep the two in sync.
   test:
     name: Release tests
     needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -281,24 +333,18 @@ jobs:
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
 
-      - uses: ./.github/actions/setup-apt-mirrors
-
       - name: Install browser secret helper build libraries
-        run: |
-          sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
-          sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config build-essential
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config build-essential
 
       - name: Test
         run: vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test
 
-  # Web browser tests time out when they share a runner with the other package
-  # suites: Chromium gets too little CPU and diff workers miss their 10s start budget.
   test_web:
     name: Release web tests ${{ matrix.shard }}
     needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -342,24 +388,22 @@ jobs:
       - name: Test
         run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
-      # Browser tests run source modules; this boots the production chunk graph.
       - name: Boot the built web client
         if: matrix.shard == 1
         run: |
           vp run --filter @t3tools/web build
           node apps/web/scripts/verify-built-boot.ts
 
-  # Server test files run one at a time, so more small runners beat fewer big ones.
   test_server:
     name: Release server tests ${{ matrix.shard }}
     needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 10
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -373,29 +417,21 @@ jobs:
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
 
-      # No Electron setup here: `t3` (apps/server) has no Electron dependency
-      # and none of its tests touch the runtime. Only the non-server `test`
-      # job, which covers @t3tools/desktop, needs the download.
       - name: Install Chromium for server browser integration tests
         run: node apps/server/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
 
       - name: Test
         run: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
+  # Reads Silan Connect's public Clerk & Relay variables from GitHub Actions
+  # Variables (production environment for stable, repository variables for
+  # preview). No Cloudflare or Axiom secrets are needed here.
   relay_public_config:
     name: Resolve Silan Connect public config
-    # Consumes only the release commit, not preflight's resolved version, so it
-    # runs alongside preflight instead of after it. The condition mirrors preflight's.
     needs: [resolve_commit]
-    if: |
-      needs.resolve_commit.result == 'success' &&
-      (github.event_name != 'schedule' || needs.resolve_commit.outputs.has_changes == 'true')
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: needs.resolve_commit.result == 'success'
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # Previews build any branch, but production admits only main and v* tags.
-    # The empty name runs previews with no environment, so their Clerk and relay
-    # ids come from .env.example. Everything else matches nightly: the tracing
-    # read below needs only repository-level Cloudflare credentials.
     environment:
       name: ${{ inputs.channel != 'preview' && 'production' || '' }}
     outputs:
@@ -404,115 +440,61 @@ jobs:
       clerk_cli_oauth_client_id: ${{ steps.public_config.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ steps.public_config.outputs.relay_url }}
     env:
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      T3CODE_CLERK_PUBLISHABLE_KEY: ${{ vars.T3CODE_CLERK_PUBLISHABLE_KEY || vars.CLERK_PUBLISHABLE_KEY }}
+      T3CODE_CLERK_JWT_TEMPLATE: ${{ vars.T3CODE_CLERK_JWT_TEMPLATE || vars.CLERK_JWT_TEMPLATE }}
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID || vars.CLERK_CLI_OAUTH_CLIENT_ID }}
+      T3CODE_RELAY_URL: ${{ vars.T3CODE_RELAY_URL }}
       RELAY_DOMAIN: ${{ vars.RELAY_DOMAIN }}
       RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
-      CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
-      CLERK_JWT_TEMPLATE: ${{ vars.CLERK_JWT_TEMPLATE }}
-      CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.CLERK_CLI_OAUTH_CLIENT_ID }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.resolve_commit.outputs.ref }}
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=t3code-relay...
-
-      # The deployed stack's outputs, read from Alchemy's state store without
-      # planning or applying. Select the backend explicitly to avoid loading
-      # the stack's unrelated provider credentials; suppress informational logs
-      # and strip the credential-refresh progress prefix before parsing JSON.
-      # Redacted values are persisted as
-      # {"__redacted__": "<value>"}; the token is masked before it is written.
-      - name: Read production relay tracing config
-        shell: bash
-        working-directory: infra/relay
-        run: |
-          set -euo pipefail
-          output="$(npx alchemy state read T3CodeRelay/prod/output --backend cloudflare --log-level error --no-input | sed -n '/^{/,$p')"
-          field() {
-            jq -er --arg key "$1" '.[$key] | if type == "object" then .__redacted__ else . end | select(. != null and . != "")' <<<"$output" \
-              || { echo "Relay stack output is missing $1" >&2; exit 1; }
-          }
-          url="$(field clientTracingUrl)"
-          dataset="$(field clientTracingDataset)"
-          token="$(field clientTracingToken)"
-          echo "::add-mask::$token"
-          {
-            echo "T3CODE_RELAY_CLIENT_OTLP_TRACES_URL=$url"
-            echo "T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET=$dataset"
-            echo "T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN=$token"
-          } > "$RUNNER_TEMP/relay-client-tracing.env"
-
-      - name: Upload relay client tracing config
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: relay-client-tracing-config
-          path: ${{ runner.temp }}/relay-client-tracing.env
-          if-no-files-found: error
-          retention-days: 1
-
       - id: public_config
-        name: Resolve production relay public config
+        name: Resolve Silan Connect public config
         shell: bash
         env:
           PREVIEW: ${{ inputs.channel == 'preview' }}
         run: |
           set -euo pipefail
 
-          if [[ "$PREVIEW" == "true" ]]; then
-            env_example() { sed -n "s|^T3CODE_$1=||p" .env.example; }
-            CLERK_PUBLISHABLE_KEY="$(env_example CLERK_PUBLISHABLE_KEY)"
-            CLERK_JWT_TEMPLATE="$(env_example CLERK_JWT_TEMPLATE)"
-            CLERK_CLI_OAUTH_CLIENT_ID="$(env_example CLERK_CLI_OAUTH_CLIENT_ID)"
-            RELAY_DOMAIN="$(sed -n 's|^T3CODE_RELAY_URL=https://||p' .env.example)"
-          fi
-
-          relay_domain="${RELAY_DOMAIN:-}"
-          if [[ -z "$relay_domain" && -n "${RELAY_API_ZONE_NAME:-}" ]]; then
-            relay_domain="relay.$RELAY_API_ZONE_NAME"
-          fi
-          required=(
-            relay_domain
-            CLERK_PUBLISHABLE_KEY
-            CLERK_JWT_TEMPLATE
-            CLERK_CLI_OAUTH_CLIENT_ID
-          )
-          missing=()
-          for name in "${required[@]}"; do
-            if [[ -z "${!name:-}" ]]; then
-              missing+=("$name")
+          clerk_publishable_key="${T3CODE_CLERK_PUBLISHABLE_KEY:-}"
+          clerk_jwt_template="${T3CODE_CLERK_JWT_TEMPLATE:-silan-relay}"
+          clerk_cli_oauth_client_id="${T3CODE_CLERK_CLI_OAUTH_CLIENT_ID:-}"
+          relay_url="${T3CODE_RELAY_URL:-}"
+          if [[ -z "$relay_url" ]]; then
+            relay_domain="${RELAY_DOMAIN:-}"
+            if [[ -z "$relay_domain" && -n "${RELAY_API_ZONE_NAME:-}" ]]; then
+              relay_domain="relay.${RELAY_API_ZONE_NAME}"
             fi
-          done
-          if (( ${#missing[@]} > 0 )); then
-            printf 'Missing required relay deployment configuration: %s\n' "${missing[*]}" >&2
-            exit 1
+            if [[ -n "$relay_domain" ]]; then
+              relay_url="https://${relay_domain}"
+            fi
           fi
 
-          echo "clerk_publishable_key=$CLERK_PUBLISHABLE_KEY" >> "$GITHUB_OUTPUT"
-          echo "clerk_jwt_template=$CLERK_JWT_TEMPLATE" >> "$GITHUB_OUTPUT"
-          echo "clerk_cli_oauth_client_id=$CLERK_CLI_OAUTH_CLIENT_ID" >> "$GITHUB_OUTPUT"
-          echo "relay_url=https://$relay_domain" >> "$GITHUB_OUTPUT"
+          missing=()
+          [[ -z "$clerk_publishable_key" ]] && missing+=("T3CODE_CLERK_PUBLISHABLE_KEY")
+          [[ -z "$clerk_jwt_template" ]] && missing+=("T3CODE_CLERK_JWT_TEMPLATE")
+          [[ -z "$relay_url" ]] && missing+=("T3CODE_RELAY_URL")
 
-  # The platform-independent JS (server bundle, web client, Electron main) is
-  # built exactly once here and handed to every platform job as `js-bundle`.
-  # The relay/Clerk values are baked into the bundle, so they belong to this
-  # job rather than to the packaging jobs.
+          if (( ${#missing[@]} > 0 )); then
+            if [[ "$PREVIEW" == "true" ]]; then
+              echo "::warning::Preview build missing Silan Connect variables (${missing[*]}). Building with Silan Connect disabled."
+            else
+              printf '::error::Missing required Silan Connect variables in GitHub Actions: %s\n' "${missing[*]}" >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "clerk_publishable_key=$clerk_publishable_key"
+            echo "clerk_jwt_template=$clerk_jwt_template"
+            echo "clerk_cli_oauth_client_id=$clerk_cli_oauth_client_id"
+            echo "relay_url=$relay_url"
+          } >> "$GITHUB_OUTPUT"
+
   build_bundle:
     name: Build JS bundle
-    # Same gating as relay_public_config: only the release commit is needed, so
-    # this runs alongside preflight. See the condition comment there.
     needs: [preflight, relay_public_config]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' }}
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       npm_launcher_artifact_id: ${{ steps.npm_launcher.outputs.artifact-id }}
@@ -531,8 +513,6 @@ jobs:
             !/.repos/
           sparse-checkout-cone-mode: false
 
-      # pnpm checks the lockfile and policy before reusing this result. A missing
-      # artifact leaves the cache empty, so installation runs the checks again.
       - name: Download dependency verification
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -547,52 +527,14 @@ jobs:
         env:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
 
-      - name: Download relay client tracing config
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: relay-client-tracing-config
-          path: ${{ runner.temp }}/relay-client-tracing
-
-      - name: Load relay client tracing config
-        shell: bash
-        run: |
-          config_path="$RUNNER_TEMP/relay-client-tracing/relay-client-tracing.env"
-          tracing_token="$(sed -n 's/^T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN=//p' "$config_path")"
-          echo "::add-mask::$tracing_token"
-          cat "$config_path" >> "$GITHUB_ENV"
-
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "${{ needs.preflight.outputs.version }}"
 
-      # Older release refs lack build:desktop:bundle and use the full build,
-      # which compiles the Linux browser secret helper and needs libsecret.
-      - name: Check bundle-only build support
-        id: bundle_build
-        run: |
-          script="$(node -p "require('./package.json').scripts['build:desktop:bundle'] ? 'build:desktop:bundle' : 'build:desktop'")"
-          echo "script=$script" >> "$GITHUB_OUTPUT"
-
-      - if: steps.bundle_build.outputs.script == 'build:desktop'
-        uses: ./.github/actions/setup-apt-mirrors
-
-      - name: Install browser secret helper build libraries
-        if: steps.bundle_build.outputs.script == 'build:desktop'
-        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
-
-      # Runs t3#build (which depends on @t3tools/web#build) and the desktop
-      # bundle, so apps/server/dist holds the server bundle plus the web client
-      # and apps/desktop/dist-electron the Electron main. build:desktop:bundle
-      # skips the Linux browser secret helper, which this artifact does not
-      # carry; each Linux package job compiles its own per arch.
-      # The release channel is already stable, nightly, or preview. Builds in
-      # other repositories report "dev" telemetry.
       - name: Build JS bundle
         env:
           T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'K1ym/Silan' && needs.preflight.outputs.release_channel || 'dev' }}
-        run: vp run ${{ steps.bundle_build.outputs.script }}
+        run: vp run build:desktop:bundle
 
-      # Two paths under apps/ so the artifact root is apps/; consumers download
-      # into `apps` to restore both at their original locations.
       - name: Upload JS bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -603,14 +545,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # publish_cli publishes this exact tarball, so the trusted publisher
-      # needs no workspace checkout or install. It is version-matched here.
-      - name: Build the npm launcher
+      - name: Build the @eremion/silan npm launcher
         run: node scripts/build-npm-launcher.ts --version "${{ needs.preflight.outputs.version }}" --output-dir npm-packages
 
-      # GitHub allows a failed-jobs rerun for 30 days. publish_cli downloads
-      # this upload by its ID, which a publish_cli-only rerun keeps.
-      - name: Upload the npm launcher
+      - name: Upload the @eremion/silan npm launcher
         id: npm_launcher
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -619,18 +557,12 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # One job per platform and architecture (see release-desktop.yml), each
-  # gated only on the JS bundle. Windows targets build on Linux and run their
-  # native checks on a Windows runner of their own architecture.
-  # The Windows jobs also embed the same-arch Linux CLI archive as the WSL
-  # runtime; they wait for that artifact partway through instead of for the
-  # whole Linux job. Every job builds the desktop app; all but macOS x64 also
-  # build the CLI archive for their platform, so a target either ships fully or
-  # not at all.
-  desktop_mac_arm64:
-    name: Desktop macOS arm64
+  # Single macOS universal build (Apple Silicon + Intel) plus the darwin-arm64
+  # standalone `silan` CLI archive. Ad-hoc signed without notarization.
+  desktop_mac:
+    name: Desktop macOS universal
     needs: [preflight, relay_public_config, build_bundle]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_mac == 'true' }}
     uses: ./.github/workflows/release-desktop.yml
     secrets: inherit
     with:
@@ -641,48 +573,21 @@ jobs:
       clerk_jwt_template: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
       clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
-      label: macOS arm64
-      runner: blacksmith-12vcpu-macos-26
+      label: macOS universal
+      runner: macos-15
       platform: mac
       target: dmg
-      arch: arm64
+      arch: universal
       rust_target: aarch64-apple-darwin
       resource_key: darwin-arm64
       cli_archive: true
+      cli_arch: arm64
       launch_check: true
-      # desktop_mac_x64 saves the shared pnpm store; this job finishes last.
-      save_pnpm_store: false
-
-  desktop_mac_x64:
-    name: Desktop macOS x64
-    needs: [preflight, relay_public_config, build_bundle]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' }}
-    uses: ./.github/workflows/release-desktop.yml
-    secrets: inherit
-    with:
-      version: ${{ needs.preflight.outputs.version }}
-      ref: ${{ needs.preflight.outputs.ref }}
-      release_channel: ${{ needs.preflight.outputs.release_channel }}
-      clerk_publishable_key: ${{ needs.relay_public_config.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
-      relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
-      label: macOS x64
-      runner: blacksmith-12vcpu-macos-26
-      platform: mac
-      target: dmg
-      arch: x64
-      rust_target: x86_64-apple-darwin
-      resource_key: darwin-x64
-      # No CLI archive: Node single-executables are unsupported on x64 macOS
-      # (the SEA docs list macOS as arm64 only) and the built binary segfaults
-      # on start. The x64 desktop app is Electron and unaffected.
-      cli_archive: false
 
   desktop_linux_x64:
     name: Desktop Linux x64
     needs: [preflight, relay_public_config, build_bundle]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_linux_x64 == 'true' }}
     uses: ./.github/workflows/release-desktop.yml
     secrets: inherit
     with:
@@ -694,7 +599,7 @@ jobs:
       clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
       label: Linux x64
-      runner: blacksmith-32vcpu-ubuntu-2404
+      runner: ubuntu-24.04
       platform: linux
       target: AppImage
       arch: x64
@@ -703,12 +608,12 @@ jobs:
       cli_archive: true
       launch_check: true
 
-  # node-pty has no Linux prebuild and compiles from source, so the arm64 app
-  # and archive are built on arm64 hardware rather than cross-built.
+  # Uses GitHub's arm64 Ubuntu runner (free for public repos; on private repos
+  # without arm64 runners, fall back to the local arm64 container build).
   desktop_linux_arm64:
     name: Desktop Linux arm64
     needs: [preflight, relay_public_config, build_bundle]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_linux_arm64 == 'true' }}
     uses: ./.github/workflows/release-desktop.yml
     secrets: inherit
     with:
@@ -720,7 +625,7 @@ jobs:
       clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
       label: Linux arm64
-      runner: blacksmith-16vcpu-ubuntu-2404-arm
+      runner: ubuntu-24.04-arm
       platform: linux
       target: AppImage
       arch: arm64
@@ -728,15 +633,10 @@ jobs:
       resource_key: linux-arm64
       cli_archive: true
 
-  # The Windows jobs start with the other platforms and wait for the same-arch
-  # Linux CLI archive after their other setup. Packaging is mostly CPU and
-  # small-file work, which Linux runners do faster than Windows ones, so both
-  # Windows targets build and sign on Linux and only the native checks run on
-  # Windows.
   desktop_win_x64:
     name: Desktop Windows x64
     needs: [preflight, relay_public_config, build_bundle]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_win_x64 == 'true' }}
     uses: ./.github/workflows/release-desktop.yml
     secrets: inherit
     with:
@@ -748,7 +648,7 @@ jobs:
       clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
       label: Windows x64
-      runner: blacksmith-16vcpu-ubuntu-2404
+      runner: ubuntu-24.04
       verify_runner: windows-2025
       platform: win
       target: nsis
@@ -756,11 +656,17 @@ jobs:
       rust_target: x86_64-pc-windows-msvc
       resource_key: win32-x64
       cli_archive: true
+      embed_wsl_runtime: ${{ needs.preflight.outputs.embed_wsl_x64 == 'true' }}
+      signpath_enabled: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+      signpath_organization_id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      signpath_project_slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      signpath_signing_policy_slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+      signpath_artifact_configuration_slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
 
   desktop_win_arm64:
     name: Desktop Windows arm64
     needs: [preflight, relay_public_config, build_bundle]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_win_arm64 == 'true' }}
     uses: ./.github/workflows/release-desktop.yml
     secrets: inherit
     with:
@@ -772,7 +678,7 @@ jobs:
       clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
       label: Windows arm64
-      runner: blacksmith-16vcpu-ubuntu-2404
+      runner: ubuntu-24.04
       verify_runner: windows-11-arm
       platform: win
       target: nsis
@@ -780,6 +686,12 @@ jobs:
       rust_target: aarch64-pc-windows-msvc
       resource_key: win32-arm64
       cli_archive: true
+      embed_wsl_runtime: ${{ needs.preflight.outputs.embed_wsl_arm64 == 'true' }}
+      signpath_enabled: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+      signpath_organization_id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      signpath_project_slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      signpath_signing_policy_slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+      signpath_artifact_configuration_slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
 
   release:
     name: Publish GitHub Release
@@ -791,37 +703,41 @@ jobs:
         test,
         test_web,
         test_server,
-        desktop_mac_arm64,
-        desktop_mac_x64,
+        desktop_mac,
         desktop_linux_x64,
         desktop_linux_arm64,
         desktop_win_x64,
         desktop_win_arm64,
       ]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.desktop_mac_arm64.result == 'success' && needs.desktop_mac_x64.result == 'success' && needs.desktop_linux_x64.result == 'success' && needs.desktop_linux_arm64.result == 'success' && needs.desktop_win_x64.result == 'success' && needs.desktop_win_arm64.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    if: >-
+      always() && !cancelled() &&
+      needs.preflight.result == 'success' &&
+      needs.relay_public_config.result == 'success' &&
+      (needs.quality.result == 'success' || needs.quality.result == 'skipped') &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+      (needs.test_web.result == 'success' || needs.test_web.result == 'skipped') &&
+      (needs.test_server.result == 'success' || needs.test_server.result == 'skipped') &&
+      (needs.desktop_mac.result == 'success' || needs.desktop_mac.result == 'skipped') &&
+      (needs.desktop_linux_x64.result == 'success' || needs.desktop_linux_x64.result == 'skipped') &&
+      (needs.desktop_linux_arm64.result == 'success' || needs.desktop_linux_arm64.result == 'skipped') &&
+      (needs.desktop_win_x64.result == 'success' || needs.desktop_win_x64.result == 'skipped') &&
+      (needs.desktop_win_arm64.result == 'success' || needs.desktop_win_arm64.result == 'skipped')
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
-      # Release notes read PR bodies and authors.
       pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.preflight.outputs.ref }}
-          # Release notes need history back to the previous tag, not file contents.
           fetch-depth: 0
           filter: blob:none
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=@t3tools/scripts...
 
       - name: Download all desktop artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -837,8 +753,13 @@ jobs:
           merge-multiple: true
           path: release-assets
 
-      # Installers verify archives against this file, so it is written from the
-      # signed bytes that get uploaded, never from an earlier stage.
+      - name: Stage CLI installer scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/install.sh release-assets/install.sh
+          cp scripts/install.ps1 release-assets/install.ps1
+
       - name: Write CLI archive checksums
         shell: bash
         run: |
@@ -853,91 +774,75 @@ jobs:
           sha256sum "${archives[@]}" > SHA256SUMS
           cat SHA256SUMS
 
-      # The desktop build omits the publish config for preview versions, so
-      # electron-builder emits no updater manifests for them. Refuse to publish
-      # if one shows up anyway: a `latest*.yml` or `nightly*.yml` on a preview
-      # release is what would let a stable or nightly install update onto it.
-      - name: Refuse updater metadata on preview releases
-        if: needs.preflight.outputs.release_channel == 'preview'
+      # Auto-update is disabled in Silan 1; refuse stray updater manifests.
+      - name: Refuse updater metadata
         shell: bash
         run: |
           set -euo pipefail
           shopt -s nullglob extglob
-          # builder-debug.yml is electron-builder's config dump, not a feed.
           updater_files=(release-assets/!(builder-debug).yml release-assets/*.blockmap)
           if [[ ${#updater_files[@]} -ne 0 ]]; then
-            printf 'Preview releases must not carry updater metadata, found: %s\n' "${updater_files[*]}" >&2
+            printf 'Auto-update is disabled; unexpected updater metadata found: %s\n' "${updater_files[*]}" >&2
             exit 1
           fi
 
-      # electron-updater reads one manifest per platform and channel and picks
-      # the file entry whose name carries the running arch. Require every
-      # platform's two build jobs to have produced matching metadata before
-      # merging it, so a successful release can never strand one architecture.
-      - name: Merge desktop updater manifests
-        if: needs.preflight.outputs.release_channel != 'preview'
-        run: node scripts/merge-release-update-manifests.ts release-assets
-
-      # Updater manifests and blockmaps are what electron-updater consumes.
-      # They are only listed for channels an updater is meant to follow.
       - id: release_files
         name: Resolve release asset list
         shell: bash
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           {
             echo 'files<<EOF'
-            echo 'release-assets/*.dmg'
-            echo 'release-assets/*.zip'
-            echo 'release-assets/*.AppImage'
-            echo 'release-assets/*.deb'
-            echo 'release-assets/*.exe'
-            if [[ "${{ needs.preflight.outputs.release_channel }}" != "preview" ]]; then
-              echo 'release-assets/*.blockmap'
-              echo 'release-assets/*.yml'
-            fi
-            echo 'release-assets/*.tar.gz'
-            echo 'release-assets/SHA256SUMS'
+            for pattern in \
+              'release-assets/*.dmg' \
+              'release-assets/*.zip' \
+              'release-assets/*.AppImage' \
+              'release-assets/*.deb' \
+              'release-assets/*.exe' \
+              'release-assets/*.tar.gz' \
+              'release-assets/install.sh' \
+              'release-assets/install.ps1' \
+              'release-assets/SHA256SUMS'; do
+              for f in $pattern; do
+                echo "$f"
+              done
+            done
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
-      # A short model summary over GitHub's full list. Without a notes file, the
-      # release falls back to GitHub's generated notes.
       - name: Write release notes
-        if: needs.preflight.outputs.release_channel != 'preview' && needs.preflight.outputs.previous_tag != ''
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          node scripts/generate-release-notes.ts \
-            --repository "${{ github.repository }}" \
-            --tag "${{ needs.preflight.outputs.tag }}" \
-            --ref "${{ needs.preflight.outputs.ref }}" \
-            --previous-tag "${{ needs.preflight.outputs.previous_tag }}" \
-            --version "${{ needs.preflight.outputs.version }}" \
-            --output release-notes.md
-          if [[ -f release-notes.md ]]; then
-            cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      # A preview release gets a warning instead of generated notes. Generated
-      # notes would list every commit since the previous preview, which is
-      # unmerged branch history no one should read as a changelog, and would
-      # make the release look like any other build to someone browsing the
-      # releases page.
-      - name: Write preview release notes
-        if: needs.preflight.outputs.release_channel == 'preview'
         shell: bash
+        env:
+          CHANNEL: ${{ needs.preflight.outputs.release_channel }}
+          REF_SHA: ${{ needs.preflight.outputs.ref }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
         run: |
-          cat > release-notes.md <<'EOF'
+          if [[ "$CHANNEL" == "preview" ]]; then
+            cat > release-notes.md <<EOF
           > [!WARNING]
-          > **This is a preview build. Do not install it unless you know exactly why you are here.**
+          > **This is a maintainer preview build (${VERSION}).**
           >
-          > Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, are never offered as updates, and are not supported. If you want Silan, install the [latest release](https://github.com/K1ym/Silan/releases/latest) or a nightly instead.
+          > Preview builds stay as drafts and are intended to verify the release pipeline.
 
-          Built from `${{ needs.preflight.outputs.ref }}`.
+          Built from \`${REF_SHA}\`.
           EOF
+          else
+            cat > release-notes.md <<EOF
+          ## Download & install
+
+          - **macOS (Universal — Apple Silicon & Intel):** Open \`Silan-${VERSION}-universal.dmg\` and drag **Silan** into Applications. Builds are ad-hoc signed without Apple notarization: on **macOS 15+**, open Silan once, click **Done**, then allow it in **System Settings → Privacy & Security → Open Anyway** (系统设置 → 隐私与安全性 → 仍要打开).
+          - **Windows (\`x64\` & \`arm64\`):** Run \`Silan-${VERSION}-x64.exe\` (or \`arm64.exe\`).$([[ "$SIGNPATH_ENABLED" != "true" ]] && printf ' Builds are currently unsigned: on the SmartScreen prompt click **More info → Run anyway** (更多信息 → 仍要运行).')
+          - **Linux (\`x86_64\` & \`arm64\`, \`glibc >= 2.39\`):** Install \`.deb\` (\`sudo apt install ./Silan-*.deb\`) or run \`.AppImage\` (\`chmod +x ./Silan-*.AppImage && ./Silan-*.AppImage\`).
+          - **Server / CLI (\`silan\`):**
+            - macOS / Linux: \`curl -fsSL https://github.com/K1ym/Silan/releases/latest/download/install.sh | sh\`
+            - Windows PowerShell: \`irm https://github.com/K1ym/Silan/releases/latest/download/install.ps1 | iex\`
+            - npm: \`npm install -g @eremion/silan\`
+
+          See the [Install & first launch guide](https://github.com/K1ym/Silan/blob/main/docs/user/install.md) for illustrated Gatekeeper & SmartScreen walkthroughs.
+          EOF
+          fi
 
       - name: Publish release
         if: needs.preflight.outputs.previous_tag != ''
@@ -946,8 +851,8 @@ jobs:
           tag_name: ${{ needs.preflight.outputs.tag }}
           target_commitish: ${{ needs.preflight.outputs.ref }}
           name: ${{ needs.preflight.outputs.release_name }}
-          generate_release_notes: ${{ hashFiles('release-notes.md') == '' }}
-          body_path: ${{ hashFiles('release-notes.md') != '' && 'release-notes.md' || '' }}
+          generate_release_notes: ${{ needs.preflight.outputs.release_channel != 'preview' }}
+          body_path: release-notes.md
           previous_tag: ${{ needs.preflight.outputs.previous_tag }}
           prerelease: ${{ needs.preflight.outputs.is_prerelease }}
           draft: ${{ needs.preflight.outputs.is_prerelease }}
@@ -964,7 +869,7 @@ jobs:
           target_commitish: ${{ needs.preflight.outputs.ref }}
           name: ${{ needs.preflight.outputs.release_name }}
           generate_release_notes: ${{ needs.preflight.outputs.release_channel != 'preview' }}
-          body_path: ${{ needs.preflight.outputs.release_channel == 'preview' && 'release-notes.md' || '' }}
+          body_path: release-notes.md
           prerelease: ${{ needs.preflight.outputs.is_prerelease }}
           draft: ${{ needs.preflight.outputs.is_prerelease }}
           make_latest: ${{ needs.preflight.outputs.make_latest }}
@@ -972,11 +877,6 @@ jobs:
           fail_on_unmatched_files: true
           token: ${{ github.token }}
 
-      # The action keeps a stable release a draft until its assets finish uploading, but publishes a
-      # prerelease first. Desktop clients update connected servers from the CLI archives as soon as
-      # they see the release, so a prerelease also goes public only once every asset is attached.
-      # Previews stay drafts, because a draft has no git tag. releases.atom lists the 10 newest tags,
-      # a day's `preview` tags can sort above its `nightly` ones, and older updaters find nightlies only there.
       - name: Publish prerelease
         if: needs.preflight.outputs.is_prerelease == 'true' && needs.preflight.outputs.release_channel != 'preview'
         env:
@@ -985,90 +885,20 @@ jobs:
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: gh release edit "$RELEASE_TAG" --draft=false
 
-  # A nightly install finds updates in releases.atom, which holds the 10 newest git tags of any
-  # kind, so a burst of other tags hides every nightly. The `update-feed` release is the fixed URL
-  # newer installs also read. Every unpaused scheduled tick and every nightly repairs it, then fails when
-  # the feed's first nightly is not the newest one. See docs/operations/release.md#update-feed.
-  update_feed:
-    name: Check the update feed
-    needs: [preflight, release]
-    if: ${{ !cancelled() && github.repository == 'K1ym/Silan' && ((github.event_name == 'schedule' && vars.PAUSE_NIGHTLY != 'true') || needs.preflight.outputs.release_channel == 'nightly') }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          sparse-checkout: .github/scripts
-
-      - id: feed
-        name: Read the update feed
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        with:
-          retries: 3
-          script: |
-            const { readNightlyUpdateFeed } = require('./.github/scripts/check-nightly-release.cjs');
-            const { tag, pointerTag, feedNightly, feedTags } = await readNightlyUpdateFeed({ github, context });
-            if (!tag) return;
-            core.info(`Newest nightly: ${tag}. Pointer: ${pointerTag}. Feed: ${feedTags?.join(', ')}.`);
-            core.setOutput('tag', tag);
-            core.setOutput('pointer_stale', pointerTag !== tag);
-            core.setOutput('feed', feedTags === undefined ? 'unreadable' : feedNightly === tag ? 'ok' : 'hidden');
-
-      - name: Point the update feed at the newest nightly
-        if: steps.feed.outputs.pointer_stale == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.feed.outputs.tag }}
-        run: |
-          gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq '{tag_name, name, body}' > nightly.json
-          gh release view update-feed > /dev/null 2>&1 ||
-            gh release create update-feed --prerelease --latest=false --title "Update feed" \
-              --notes "The desktop updater reads this release to find the newest nightly. Do not delete it. See docs/operations/release.md."
-          gh release upload update-feed nightly.json --clobber
-
-      # Every run, because the pointer can be current while the release's flags are wrong. A draft's
-      # files are not public, and a release marked "latest" is the one stable installs update to.
-      - name: Keep the update feed release public and never latest
-        if: steps.feed.outputs.tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh release edit update-feed --draft=false --prerelease --latest=false
-
-      # An unreadable feed says nothing about its tags and the next tick reads it again, so only a
-      # feed that was read and names another nightly first fails the run.
-      - name: Fail when the feed hides the newest nightly
-        if: steps.feed.outputs.tag != '' && steps.feed.outputs.feed != 'ok'
-        env:
-          RELEASE_TAG: ${{ steps.feed.outputs.tag }}
-          FEED: ${{ steps.feed.outputs.feed }}
-        run: |
-          if [[ "$FEED" == "unreadable" ]]; then
-            echo "::warning::releases.atom could not be read, so this run did not check it."
-            exit 0
-          fi
-          echo "::error::The first nightly in releases.atom is not $RELEASE_TAG. Nightly installs older than 0.1.10-nightly.20261112.4603 cannot reach it, and neither can later builds that do not read the pointer when the feed names an older nightly. A preview from a branch not rebased onto main is the usual cause. See docs/operations/release.md#update-feed."
-          exit 1
-
-  # The `t3` npm package is a launcher that downloads this version's CLI
-  # archive from the GitHub Release, so it publishes only once that release
-  # exists. A preview release stays a draft, whose files are not public, so
-  # a preview never publishes the launcher.
+  # Publishes `@eremion/silan` (CLI command `silan`) once the GitHub Release
+  # archives exist. Skipped for preview and partial-target test runs.
   publish_cli:
-    name: Publish CLI to npm
+    name: Publish @eremion/silan to npm
     needs: [preflight, build_bundle, release]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.release.result == 'success' && needs.preflight.outputs.release_channel != 'preview' }}
-    runs-on: ubuntu-24.04 # blacksmith-8vcpu-ubuntu-2404
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.release.result == 'success' && needs.preflight.outputs.release_channel != 'preview' && needs.preflight.outputs.full_release == 'true' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment:
+      name: production
     permissions:
       contents: read
       id-token: write
     steps:
-      # Only what setup-ci-deps reads to install the project's Node and npm.
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1084,9 +914,6 @@ jobs:
         with:
           install: "false"
 
-      # Bind to build_bundle's exact upload: a name lookup takes the newest
-      # same-name artifact, and an empty ID downloads every artifact in the
-      # run. A later same-name upload hides this ID, so the download fails.
       - name: Check the npm launcher artifact ID
         env:
           ARTIFACT_ID: ${{ needs.build_bundle.outputs.npm_launcher_artifact_id }}
@@ -1103,181 +930,51 @@ jobs:
           path: npm-packages
           digest-mismatch: error
 
-      - name: Check the npm launcher version
+      - name: Check the npm launcher manifest
         env:
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
+          pkg_name="$(tar -xzOf npm-packages/silan.tgz package/package.json | jq -r .name)"
           built="$(tar -xzOf npm-packages/silan.tgz package/package.json | jq -r .version)"
+          if [[ "$pkg_name" != "@eremion/silan" ]]; then
+            echo "::error::npm-launcher holds package '$pkg_name', expected '@eremion/silan'." >&2
+            exit 1
+          fi
           if [[ "$built" != "$RELEASE_VERSION" ]]; then
-            echo "::error::npm-launcher holds silan@$built, expected silan@$RELEASE_VERSION." >&2
+            echo "::error::npm-launcher holds @eremion/silan@$built, expected @eremion/silan@$RELEASE_VERSION." >&2
             exit 1
           fi
 
-      - name: Publish the npm launcher
+      - name: Publish @eremion/silan to npm
         env:
           DIST_TAG: ${{ needs.preflight.outputs.cli_dist_tag }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
+          RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
         run: |
-          # The ./ keeps npm from reading the path as a GitHub owner/repo spec.
-          if ! npm publish --access public --tag "$DIST_TAG" --provenance ./npm-packages/silan.tgz; then
-            echo "::error::npm publish failed. Make sure package silan has a trusted publisher registered for .github/workflows/release.yml (see docs/operations/release.md)." >&2
-            exit 1
-          fi
-
-  finalize:
-    name: Finalize release
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.release.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
-    needs: [preflight, release]
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
-    steps:
-      - id: app_token
-        name: Mint release app token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: main
-          fetch-depth: 0
-          token: ${{ steps.app_token.outputs.token }}
-          persist-credentials: true
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-
-      - id: app_bot
-        name: Resolve GitHub App bot identity
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          APP_SLUG: ${{ steps.app_token.outputs.app-slug }}
-        run: |
-          user_id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
-          echo "name=${APP_SLUG}[bot]" >> "$GITHUB_OUTPUT"
-          echo "email=${user_id}+${APP_SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code...
-
-      - id: update_versions
-        name: Update version strings
-        env:
-          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
-        run: node scripts/update-release-package-versions.ts "$RELEASE_VERSION" --github-output
-
-      - name: Format package.json files
-        if: steps.update_versions.outputs.changed == 'true'
-        run: vp fmt apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json
-
-      - name: Refresh lockfile
-        if: steps.update_versions.outputs.changed == 'true'
-        run: vp install --lockfile-only --ignore-scripts
-
-      - name: Commit and push version bump
-        if: steps.update_versions.outputs.changed == 'true'
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-        run: |
-          if git diff --quiet -- apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json pnpm-lock.yaml; then
-            echo "No version changes to commit."
+          set -euo pipefail
+          if [[ -z "${NPM_TOKEN:-}" ]]; then
+            if [[ "$RELEASE_CHANNEL" == "stable" ]]; then
+              echo "::error::NPM_TOKEN secret is not configured in the 'production' environment." >&2
+              exit 1
+            fi
+            echo "::warning::NPM_TOKEN secret is not configured; skipping npm publish for $RELEASE_CHANNEL."
             exit 0
           fi
 
-          git config user.name "${{ steps.app_bot.outputs.name }}"
-          git config user.email "${{ steps.app_bot.outputs.email }}"
+          npmrc="$RUNNER_TEMP/.npmrc"
+          trap 'rm -f "$npmrc"' EXIT
+          printf '//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n' "$NPM_TOKEN" > "$npmrc"
+          chmod 600 "$npmrc"
 
-          git add apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json pnpm-lock.yaml
-          git commit --no-verify -m "chore(release): prepare $RELEASE_TAG"
-
-          # main moves while this job runs, so a rejected push rebases and retries.
-          for attempt in 1 2 3 4 5; do
-            if git push origin HEAD:main; then
-              exit 0
-            fi
-            echo "Push rejected (attempt $attempt). Rebasing onto latest main."
-            git pull --rebase origin main
-          done
-
-          echo "Could not push the version bump after 5 attempts." >&2
-          exit 1
-
-  announce_discord:
-    name: Announce release on Discord
-    if: |
-      always() && !cancelled() &&
-      needs.preflight.result == 'success' &&
-      needs.preflight.outputs.release_channel != 'preview' &&
-      needs.relay_public_config.result == 'success' &&
-      needs.release.result == 'success' &&
-      (needs.finalize.result == 'success' || needs.finalize.result == 'skipped')
-    needs: [preflight, relay_public_config, release, finalize]
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=@t3tools/scripts...
-
-      - name: Read published release notes
-        if: needs.preflight.outputs.is_prerelease == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-          RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
-        run: |
-          if [ "$RELEASE_CHANNEL" = 'nightly' ]; then
-            if ! gh release view "$RELEASE_TAG" --json body --jq '.body // ""' > "$RUNNER_TEMP/discord-release-notes.md"; then
-              : > "$RUNNER_TEMP/discord-release-notes.md"
-              echo '::warning::Could not read published release notes; announcing without a changelog.'
-            fi
-          else
-            : > "$RUNNER_TEMP/discord-release-notes.md"
+          extra_args=()
+          if [[ "$IS_PRIVATE_REPO" == "false" ]]; then
+            extra_args+=(--provenance)
           fi
 
-      - name: Announce prerelease on Discord
-        if: needs.preflight.outputs.is_prerelease == 'true'
-        continue-on-error: true
-        env:
-          DISCORD_MENTION_ROLE_ID: ${{ secrets.DISCORD_RELEASE_NIGHTLY_ROLE_ID }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
-        run: |
-          node scripts/notify-discord-release.ts prerelease \
-            --role-id "$DISCORD_MENTION_ROLE_ID" \
-            --release-name "${{ needs.preflight.outputs.release_name }}" \
-            --release-version "${{ needs.preflight.outputs.version }}" \
-            --tag "${{ needs.preflight.outputs.tag }}" \
-            --release-url "https://github.com/${{ github.repository }}/releases/tag/${{ needs.preflight.outputs.tag }}" \
-            --release-notes-file "$RUNNER_TEMP/discord-release-notes.md"
-
-      - name: Announce latest release on Discord
-        if: needs.preflight.outputs.make_latest == 'true'
-        continue-on-error: true
-        env:
-          DISCORD_MENTION_ROLE_ID: ${{ secrets.DISCORD_RELEASE_LATEST_ROLE_ID }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
-        run: |
-          node scripts/notify-discord-release.ts latest \
-            --role-id "$DISCORD_MENTION_ROLE_ID" \
-            --release-name "${{ needs.preflight.outputs.release_name }}" \
-            --release-version "${{ needs.preflight.outputs.version }}" \
-            --tag "${{ needs.preflight.outputs.tag }}" \
-            --release-url "https://github.com/${{ github.repository }}/releases/tag/${{ needs.preflight.outputs.tag }}"
+          npm publish \
+            --userconfig "$npmrc" \
+            --access public \
+            --tag "$DIST_TAG" \
+            "${extra_args[@]}" \
+            ./npm-packages/silan.tgz

@@ -40,13 +40,13 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
 
   it.effect("keeps a user-installed Node reachable when the command runs under sudo", () =>
     Effect.gen(function* () {
-      const npx = "/home/theo/.npm/_npx/abc/node_modules/silan/dist/bin.mjs";
+      const npx = "/home/theo/.npm/_npx/abc/node_modules/@eremion/silan/dist/bin.mjs";
       expect(yield* rootCommand({ node: "/usr/bin/node", entry: npx })).toBe(
-        "sudo npx silan browser setup",
+        "sudo npx @eremion/silan browser setup",
       );
       expect(
         yield* rootCommand({ node: "/home/theo/.nvm/versions/node/v24/bin/node", entry: npx }),
-      ).toBe('sudo env "PATH=$PATH" npx silan browser setup');
+      ).toBe('sudo env "PATH=$PATH" npx @eremion/silan browser setup');
       expect(
         yield* rootCommand({
           node: "/home/theo/.local/node/bin/node",
@@ -271,7 +271,7 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped();
       const prefix = path.join(root, "bunx-tools");
-      const packageRoot = path.join(prefix, "lib/node_modules/silan");
+      const packageRoot = path.join(prefix, "lib/node_modules/@eremion/silan");
       const launcher = path.join(packageRoot, "bin/silan.mjs");
       const executable = path.join(root, ".t3/runtime/versions/1.0.0/silan");
       yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
@@ -293,7 +293,7 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       ] as const) {
         yield* fs.writeFileString(
           path.join(packageRoot, "package.json"),
-          `{"name":"silan","version":"${version}","bin":{"silan":"./bin/silan.mjs"}}`,
+          `{"name":"@eremion/silan","version":"${version}","bin":{"silan":"./bin/silan.mjs"}}`,
         );
         expect(yield* resolve).toEqual(expected);
       }

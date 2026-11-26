@@ -127,7 +127,7 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         const manifest = yield* decodeManifest(
           yield* fs.readFileString(path.join(output.packageDir, "package.json")),
         );
-        assert.equal(manifest.name, "silan");
+        assert.equal(manifest.name, "@eremion/silan");
         assert.equal(manifest.version, VERSION);
         assert.deepStrictEqual(manifest.bin, { silan: "./bin/silan.mjs" });
         assert.isUndefined(manifest.dependencies);

@@ -38,11 +38,19 @@
 Silan 1 内置简体中文与英文界面，提供 **macOS、Windows、Linux 桌面版**与 **`silan`** 服务版 / CLI：
 
 - **桌面端（macOS / Windows / Linux）：** 前往 [GitHub Releases](https://github.com/K1ym/Silan/releases) 或 [silan.io/download](https://silan.io/download) 下载安装包。
+  - **macOS（Universal 通用包，支持 Apple Silicon 与 Intel）：** 打开 `Silan-*-universal.dmg` 并拖入「应用程序」。首个版本采用 ad-hoc 签名、未做 Apple 公证；macOS 15 及以上首次打开被拦截后，前往 **系统设置 → 隐私与安全性 → 仍要打开** 即可放行。
+  - **Windows（`x64` / `arm64`）：** 运行 `Silan-*-x64.exe`（或 `arm64.exe`）。在 SignPath Foundation 代码签名生效前，遇到 SmartScreen 提示时点击 **更多信息 → 仍要运行**。
   - **Linux（`x86_64` / `arm64`，要求 `glibc >= 2.39`）：** 安装 `.deb`（`sudo apt install ./Silan-*.deb && silan`）或直接运行 `.AppImage`（`chmod +x ./Silan-*.AppImage && ./Silan-*.AppImage`）。
-  - **macOS 与 Windows：** macOS 首个版本暂未进行公证签名；Windows 版本在代码签名到位前亦为未签名构建。
-- **服务版 / CLI（`@eremion/silan`）：**
+- **服务版 / CLI（`@eremion/silan`，命令仍为 `silan`）：**
 
 ```bash
+# macOS / Linux（独立二进制，无需 Node.js）
+curl -fsSL https://github.com/K1ym/Silan/releases/latest/download/install.sh | sh
+
+# Windows（PowerShell）
+irm https://github.com/K1ym/Silan/releases/latest/download/install.ps1 | iex
+
+# 或通过 npm 安装
 npm install -g @eremion/silan
 silan
 ```

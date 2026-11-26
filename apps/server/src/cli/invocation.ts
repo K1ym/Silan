@@ -64,7 +64,9 @@ export const resolveEntryPath = Effect.gen(function* () {
       .pipe(Effect.flatMap(decodeInstallManifest), Effect.option);
     if (
       Option.isSome(manifest) &&
-      (manifest.value.name === "silan" || manifest.value.name === "t3") &&
+      (manifest.value.name === "@eremion/silan" ||
+        manifest.value.name === "silan" ||
+        manifest.value.name === "t3") &&
       manifest.value.version === packageJson.version
     ) {
       return npmLauncher;
@@ -106,7 +108,9 @@ export const resolveServerInstallation = Effect.gen(function* () {
     } satisfies ServerInstallation;
   }
   const match =
-    /^(.*)\/lib\/node_modules\/(silan|t3)\/(?:dist\/bin\.mjs|bin\/(?:silan|t3)\.mjs)$/.exec(entry);
+    /^(.*)\/lib\/node_modules\/(@eremion\/silan|silan|t3)\/(?:dist\/bin\.mjs|bin\/(?:silan|t3)\.mjs)$/.exec(
+      entry,
+    );
   if (!match) {
     const runner = detectCliRunner(entry);
     return runner === null
@@ -127,7 +131,11 @@ export const resolveServerInstallation = Effect.gen(function* () {
   const manifest = yield* fs
     .readFileString(path.join(packageRoot, "package.json"))
     .pipe(Effect.flatMap(decodeInstallManifest));
-  if ((manifest.name !== "silan" && manifest.name !== "t3") || !manifest.bin) return null;
+  if (
+    (manifest.name !== "@eremion/silan" && manifest.name !== "silan" && manifest.name !== "t3") ||
+    !manifest.bin
+  )
+    return null;
   const binEntry = manifest.bin.silan ?? manifest.bin.t3;
   const binName = manifest.bin.silan !== undefined ? "silan" : "t3";
   if (!binEntry) return null;
@@ -140,7 +148,7 @@ export const resolveServerInstallation = Effect.gen(function* () {
 /** The original package spec is unavailable at startup; infer its channel from the version. */
 function suggestedPackageSpec(version: string): string {
   const channel = /^[^-+]+-(nightly|preview)\./.exec(version)?.[1];
-  return channel === undefined ? "silan" : `silan@${channel}`;
+  return channel === undefined ? "@eremion/silan" : `@eremion/silan@${channel}`;
 }
 
 function formatCliCommand(input: {

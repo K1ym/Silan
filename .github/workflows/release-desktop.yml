@@ -1,14 +1,18 @@
 name: Release desktop build
 
-# One desktop platform/arch build, called once per target from release.yml so
-# each target is its own job with its own `needs`. The JS bundle (server, web
-# client, Electron main) comes from the `js-bundle` artifact that build_bundle
-# produced; this job only packages it, builds the native helpers, and, where
-# `cli_archive` is set, the self-contained CLI archive for its platform.
+# One desktop platform/arch build, called once per target from release.yml.
+# The JS bundle (server, web client, Electron main) comes from the `js-bundle`
+# artifact that build_bundle produced; this job packages it, builds native
+# helpers, and (when `cli_archive` is set) builds the self-contained `silan`
+# CLI archive for its platform.
 
 on:
   workflow_call:
     secrets:
+      # Optional SignPath Foundation token for Windows Authenticode signing.
+      SIGNPATH_API_TOKEN:
+        required: false
+      # Optional Apple Developer signing secrets (unused while macOS ships ad-hoc signed).
       CSC_LINK:
         required: false
       CSC_KEY_PASSWORD:
@@ -20,20 +24,6 @@ on:
       APPLE_API_ISSUER:
         required: false
       MACOS_PROVISIONING_PROFILE:
-        required: false
-      AZURE_TENANT_ID:
-        required: false
-      AZURE_CLIENT_ID:
-        required: false
-      AZURE_CLIENT_SECRET:
-        required: false
-      AZURE_TRUSTED_SIGNING_ENDPOINT:
-        required: false
-      AZURE_TRUSTED_SIGNING_ACCOUNT_NAME:
-        required: false
-      AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME:
-        required: false
-      AZURE_TRUSTED_SIGNING_PUBLISHER_NAME:
         required: false
     inputs:
       label:
@@ -57,34 +47,34 @@ on:
       resource_key:
         required: true
         type: string
-      # Whether the job also builds the self-contained CLI archive for its own
-      # platform/arch, on this runner, and smoke-tests it here. Every archive
-      # is built on hardware of its own architecture.
+      # Build the self-contained `silan` CLI archive on this runner.
       cli_archive:
         required: false
         default: false
         type: boolean
-      # Whether the job opens the packaged app against a seeded database and
-      # opens a thread before uploading it. Linux AppImage or macOS DMG.
+      # Arch for the CLI archive when it differs from the desktop arch
+      # (e.g. universal macOS desktop + darwin-arm64 CLI archive).
+      cli_arch:
+        required: false
+        default: ""
+        type: string
+      # Whether a Windows desktop build waits for and embeds the same-arch Linux
+      # CLI archive as its WSL runtime. Set false for standalone Windows test runs.
+      embed_wsl_runtime:
+        required: false
+        default: true
+        type: boolean
+      # Open the packaged app against a seeded database before uploading.
       launch_check:
         required: false
         default: false
         type: boolean
-      # Whether the JS bundle came from a pull request. This job holds the
-      # signing secrets, so packaging then skips every step that runs the bundle.
-      untrusted_bundle:
-        required: false
-        default: false
-        type: boolean
-      # A runner of the target's own platform and architecture, for a `runner`
-      # that cannot execute the target. The build job skips everything that
-      # runs the packaged binaries, and a second job runs it there.
+      # A runner of the target's own platform and architecture for native checks
+      # when `runner` cross-builds (Windows builds on Linux, verifies on Windows).
       verify_runner:
         required: false
         default: ""
         type: string
-      # Whether this job saves the workspace pnpm store. Release's two Macs
-      # install the same store on the same runner type, so only one saves it.
       save_pnpm_store:
         required: false
         default: true
@@ -98,29 +88,49 @@ on:
       release_channel:
         required: true
         type: string
-      # Whether a `relay-client-tracing-config` artifact from the production
-      # relay state is expected. PR previews carry no tracing config.
-      relay_client_tracing:
-        required: false
-        default: true
-        type: boolean
       clerk_publishable_key:
-        required: true
+        required: false
+        default: ""
         type: string
       clerk_jwt_template:
-        required: true
+        required: false
+        default: ""
         type: string
       clerk_cli_oauth_client_id:
-        required: true
+        required: false
+        default: ""
         type: string
       relay_url:
-        required: true
+        required: false
+        default: ""
+        type: string
+      # Reserved SignPath Foundation switch for Windows signing (default off).
+      signpath_enabled:
+        required: false
+        default: false
+        type: boolean
+      signpath_organization_id:
+        required: false
+        default: ""
+        type: string
+      signpath_project_slug:
+        required: false
+        default: ""
+        type: string
+      signpath_signing_policy_slug:
+        required: false
+        default: ""
+        type: string
+      signpath_artifact_configuration_slug:
+        required: false
+        default: ""
         type: string
 
-# electron-builder leaves the default arch (x64) out of the unpacked app's
-# directory name.
+# electron-builder omits x64 from the unpacked directory name (mac-unpacked,
+# win-unpacked) and includes arm64 / universal (mac-arm64-unpacked, mac-universal).
 env:
-  UNPACKED_DIR: ${{ inputs.platform }}-${{ inputs.arch != 'x64' && format('{0}-', inputs.arch) || '' }}unpacked
+  UNPACKED_DIR: ${{ inputs.platform == 'mac' && inputs.arch == 'universal' && 'mac-universal' || format('{0}-{1}unpacked', inputs.platform, inputs.arch != 'x64' && format('{0}-', inputs.arch) || '') }}
+  CLI_ARCH: ${{ inputs.cli_arch != '' && inputs.cli_arch || inputs.arch }}
 
 permissions:
   # Windows builds read this run's artifact list to wait for the Linux CLI archive.
@@ -131,44 +141,22 @@ jobs:
   build:
     name: Build ${{ inputs.label }}
     runs-on: ${{ inputs.runner }}
-    # Windows waits for the Linux CLI archive inside its own budget (see
-    # "Wait for Linux CLI archive"), so it gets that wait on top of the usual 30.
-    timeout-minutes: ${{ inputs.platform == 'win' && 70 || 30 }}
+    timeout-minutes: ${{ inputs.platform == 'win' && 70 || 45 }}
     env:
       T3CODE_CLERK_PUBLISHABLE_KEY: ${{ inputs.clerk_publishable_key }}
       T3CODE_CLERK_JWT_TEMPLATE: ${{ inputs.clerk_jwt_template }}
       T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ inputs.clerk_cli_oauth_client_id }}
       T3CODE_RELAY_URL: ${{ inputs.relay_url }}
     steps:
-      # The launch check and the CLI archive smoke test both run the bundle.
-      - name: Reject running an untrusted bundle
-        if: inputs.untrusted_bundle && (inputs.launch_check || inputs.cli_archive)
-        shell: bash
-        run: |
-          echo "::error::untrusted_bundle cannot be combined with launch_check or cli_archive, which run the bundle."
-          exit 1
-
-      # This repository is public, so Git needs no credentials. checkout's
-      # credential cleanup runs submodule foreach even with submodules disabled,
-      # which fails on the orphaned gitlinks in our vendored .repos tree.
-      # checkout.workers=0 writes the files on every core. Alternating both ways
-      # in one job on the Windows runners, it wrote the files about 10s faster
-      # (about 40% on arm64).
       - name: Checkout
-        shell: bash
-        env:
-          CHECKOUT_REF: ${{ inputs.ref }}
-          GIT_TERMINAL_PROMPT: "0"
-        run: |
-          set -euo pipefail
-          git init .
-          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "$CHECKOUT_REF"
-          git sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
 
-      # pnpm checks the lockfile and policy before reusing this result. A missing
-      # artifact leaves the cache empty, so installation runs the checks again.
       - name: Download dependency verification
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -184,10 +172,6 @@ jobs:
         env:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
 
-      # The CLI archive and the staged app install without a lockfile, so they
-      # ask the registry about every package and fetch platform packages the
-      # workspace store lacks. They share this registry metadata and store. A
-      # new week starts cold, which bounds how stale cached ranges can get.
       - name: Resolve staged install cache
         id: stage_pnpm
         shell: bash
@@ -211,8 +195,10 @@ jobs:
         id: resource_monitor_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: native/resource-monitor/target/${{ inputs.rust_target }}/release/t3-resource-monitor${{ inputs.platform == 'win' && '.exe' || '' }}
-          key: resource-monitor-${{ inputs.rust_target }}-${{ hashFiles('native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
+          path: |
+            native/resource-monitor/target/${{ inputs.rust_target }}/release/t3-resource-monitor${{ inputs.platform == 'win' && '.exe' || '' }}
+            native/resource-monitor/target/x86_64-apple-darwin/release/t3-resource-monitor
+          key: resource-monitor-${{ inputs.arch }}-${{ inputs.rust_target }}-${{ hashFiles('native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
 
       - name: Cache Linux capture helpers
         if: inputs.platform == 'linux'
@@ -224,10 +210,6 @@ jobs:
             native/hyprland-snap-shot/target/${{ inputs.rust_target }}/release/t3-hyprland-snap-shot
           key: linux-capture-helpers-${{ inputs.rust_target }}-${{ hashFiles('native/kde-snap-shot/Cargo.lock', 'native/kde-snap-shot/Cargo.toml', 'native/kde-snap-shot/src/**', 'native/hyprland-snap-shot/Cargo.lock', 'native/hyprland-snap-shot/Cargo.toml', 'native/hyprland-snap-shot/src/**', 'native/hyprland-snap-shot/protocols/**') }}
 
-      # Every Linux build makes electron-builder fetch the AppImage runtime, FPM
-      # for the deb, and the 7-Zip that unpacks FPM from GitHub releases. It
-      # checks an archive found here against the SHA-256 pinned in those toolset
-      # files and downloads again on a mismatch, so only raw archives are cached.
       - name: Cache Linux packaging tool archives
         if: inputs.platform == 'linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -238,8 +220,8 @@ jobs:
             ~/.cache/electron-builder/7zip@*/7zip-linux-*.tar.gz
           key: electron-builder-linux-tools-${{ inputs.arch }}-${{ hashFiles('node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/linux.js', 'node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/7zip.js') }}
 
-      - name: Ensure Rosetta for macOS x64 bytecode generation
-        if: inputs.platform == 'mac' && inputs.arch == 'x64'
+      - name: Ensure Rosetta for macOS x64 / universal builds
+        if: inputs.platform == 'mac' && (inputs.arch == 'x64' || inputs.arch == 'universal')
         shell: bash
         run: |
           if [[ "$(uname -m)" == "arm64" ]] && ! /usr/bin/arch -x86_64 /usr/bin/true; then
@@ -251,30 +233,11 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
-          targets: ${{ inputs.rust_target }}
-
-      - name: Download relay client tracing config
-        if: inputs.relay_client_tracing
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: relay-client-tracing-config
-          path: ${{ runner.temp }}/relay-client-tracing
-
-      - name: Load relay client tracing config
-        if: inputs.relay_client_tracing
-        shell: bash
-        run: |
-          config_path="$RUNNER_TEMP/relay-client-tracing/relay-client-tracing.env"
-          tracing_token="$(sed -n 's/^T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN=//p' "$config_path")"
-          echo "::add-mask::$tracing_token"
-          cat "$config_path" >> "$GITHUB_ENV"
+          targets: ${{ inputs.platform == 'mac' && inputs.arch == 'universal' && 'aarch64-apple-darwin,x86_64-apple-darwin' || inputs.rust_target }}
 
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
 
-      # The artifact root is `apps/` (upload-artifact keeps the least common
-      # ancestor of its paths), so extracting into `apps` restores
-      # apps/server/dist and apps/desktop/dist-electron at their build paths.
       - name: Download JS bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -287,31 +250,18 @@ jobs:
         with:
           tool: cargo-xwin@0.23.1
 
-      # Built here rather than inside the desktop build so the CLI archive,
-      # which bundles the same binary, can be built and uploaded first.
       - name: Build resource monitor
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
         shell: bash
-        run: cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ inputs.rust_target }}"
-
-      # Off Windows, scripts/lib/windows-jsign.ts signs through jsign instead of
-      # the TrustedSigning PowerShell module.
-      - name: Install jsign
-        if: inputs.platform == 'win'
-        shell: bash
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/jsign"
-          mkdir -p "$dir"
-          curl -fsSL --retry 3 -o "$dir/jsign.jar" https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar
-          echo "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5  $dir/jsign.jar" | sha256sum -c -
-          printf '#!/bin/sh\nexec java -jar "%s" "$@"\n' "$dir/jsign.jar" > "$dir/jsign"
-          chmod +x "$dir/jsign"
-          echo "T3CODE_JSIGN=$dir/jsign" >> "$GITHUB_ENV"
+          if [[ "${{ inputs.platform }}" == "mac" && "${{ inputs.arch }}" == "universal" ]]; then
+            cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+            cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-apple-darwin
+          else
+            cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ inputs.rust_target }}"
+          fi
 
-      # The desktop build applies the same branding to apps/server/dist/client
-      # (resolveDesktopWebAssetBrand in scripts/build-desktop-artifact.ts); the
-      # CLI archive below ships that client and is now built first.
       - name: Apply web client branding
         if: inputs.cli_archive
         shell: bash
@@ -326,20 +276,14 @@ jobs:
         shell: bash
         run: echo "version=$(node -p 'require("./package.json").engines.node')" >> "$GITHUB_OUTPUT"
 
-      # The download only changes with engines.node, so a cached copy keeps
-      # releases off nodejs.org, which stalls on the runners some days.
       - name: Restore target Node.js for the CLI executable
         id: target_node_cache
         if: inputs.cli_archive && inputs.platform == 'win'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/node-download
-          key: node-download-v${{ steps.target_node.outputs.version }}-win-${{ inputs.arch }}
+          key: node-download-v${{ steps.target_node.outputs.version }}-win-${{ env.CLI_ARCH }}
 
-      # tsdown downloads the target Node with one fetch and no retry, and
-      # nodejs.org drops that download often enough to fail releases. Seed
-      # tsdown's cache with a retried, checksum-verified copy instead. A transfer
-      # under 100 KB/s for 30s counts as failed, so a stall retries.
       - name: Download target Node.js for the CLI executable
         if: inputs.cli_archive && inputs.platform == 'win' && steps.target_node_cache.outputs.cache-hit != 'true'
         shell: bash
@@ -347,7 +291,7 @@ jobs:
           VERSION: ${{ steps.target_node.outputs.version }}
         run: |
           set -euo pipefail
-          name="node-v$VERSION-win-${{ inputs.arch }}"
+          name="node-v$VERSION-win-${{ env.CLI_ARCH }}"
           dir="$RUNNER_TEMP/node-download"
           mkdir -p "$dir"
           fetch=(curl -fsSL --retry 5 --retry-all-errors --connect-timeout 10 --speed-limit 102400 --speed-time 30)
@@ -355,7 +299,6 @@ jobs:
           "${fetch[@]}" -o "$dir/SHASUMS256.txt" "https://nodejs.org/dist/v$VERSION/SHASUMS256.txt"
           (cd "$dir" && grep " $name.zip\$" SHASUMS256.txt | sha256sum -c -)
 
-      # Saved right away so a later failure in this job still keeps the download.
       - name: Save target Node.js for the CLI executable
         if: inputs.cli_archive && inputs.platform == 'win' && steps.target_node_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -370,55 +313,19 @@ jobs:
           VERSION: ${{ steps.target_node.outputs.version }}
         run: |
           set -euo pipefail
-          name="node-v$VERSION-win-${{ inputs.arch }}"
+          name="node-v$VERSION-win-${{ env.CLI_ARCH }}"
           dir="$RUNNER_TEMP/node-download"
-          dest="${XDG_CACHE_HOME:-$HOME/.cache}/tsdown/node/v$VERSION/win-${{ inputs.arch }}"
+          dest="${XDG_CACHE_HOME:-$HOME/.cache}/tsdown/node/v$VERSION/win-${{ env.CLI_ARCH }}"
           mkdir -p "$dest"
           (cd "$dir" && grep " $name.zip\$" SHASUMS256.txt | sha256sum -c -)
           unzip -p "$dir/$name.zip" "$name/node.exe" > "$dest/node.exe"
 
-      # Setup Vite+ selects the exact engines.node version from package.json.
-      # Native builds embed that executable; cross-target builds download the
-      # same version for their target.
       - name: Build CLI single-executable
         if: inputs.cli_archive
         shell: bash
         env:
-          # The executable bundles the server again, so it needs the same stamp
-          # as release.yml's JS bundle.
           T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'K1ym/Silan' && inputs.release_channel || 'dev' }}
-        run: node apps/server/scripts/cli.ts build-exe --verbose ${{ inputs.platform == 'win' && format('--target win-{0}', inputs.arch) || '' }}
-
-      - name: Import macOS signing certificate for the CLI archive
-        if: inputs.cli_archive && inputs.platform == 'mac'
-        shell: bash
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$CSC_LINK" || -z "$CSC_KEY_PASSWORD" ]]; then
-            echo "macOS CLI signing disabled (missing CSC_LINK); the archive is signed ad hoc."
-            exit 0
-          fi
-          keychain="$RUNNER_TEMP/t3-cli-signing.keychain-db"
-          keychain_password="$(openssl rand -hex 16)"
-          cert_path="$RUNNER_TEMP/t3-cli-signing.p12"
-          printf '%s' "$CSC_LINK" | base64 --decode > "$cert_path"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$cert_path" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
-          if [[ -z "$identity" ]]; then
-            echo "No Developer ID Application identity found in CSC_LINK." >&2
-            exit 1
-          fi
-          echo "::add-mask::$keychain_password"
-          echo "T3CODE_CLI_MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-          echo "macOS CLI signing enabled."
+        run: node apps/server/scripts/cli.ts build-exe --verbose ${{ inputs.platform == 'win' && format('--target win-{0}', env.CLI_ARCH) || '' }}
 
       - name: Stage resource monitor for the CLI archive
         if: inputs.cli_archive
@@ -433,72 +340,40 @@ jobs:
           mkdir -p "$target_dir"
           cp "native/resource-monitor/target/${{ inputs.rust_target }}/release/${binary_name}" "$target_dir/$binary_name"
 
-      - uses: ./.github/actions/setup-apt-mirrors
-        if: inputs.platform == 'linux'
-
-      # The Linux archive ships libatomic.so.1 and points t3's RUNPATH at it.
+      # The Linux archive ships libatomic.so.1 and points silan's RUNPATH at it.
       - name: Install patchelf
         if: inputs.cli_archive && inputs.platform == 'linux'
         shell: bash
         run: command -v patchelf || { sudo apt-get update && sudo apt-get install -y patchelf; }
 
       - name: Build CLI archive
-        id: build_cli
         if: inputs.cli_archive
         shell: bash
         env:
           pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
           pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
           pnpm_config_prefer_offline: "true"
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
-          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
-          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
         run: |
           set -euo pipefail
-          extra_args=()
-          if [[ "${{ inputs.platform }}" == "mac" ]]; then
-            if [[ -n "${APPLE_API_KEY:-}" ]]; then
-              key_dir="$(mktemp -d "$RUNNER_TEMP/t3-cli-notary.XXXXXXXX")"
-              trap 'rm -rf "$key_dir"' EXIT
-              key_path="$key_dir/AuthKey.p8"
-              (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
-              export APPLE_API_KEY="$key_path"
-            fi
-            # Older release refs lack deferred notarization and still wait here.
-            cli_help="$(node scripts/build-cli-archive.ts --help)"
-            if [[ "$cli_help" == *--notary-submission-file* ]]; then
-              extra_args=(--notary-submission-file "$RUNNER_TEMP/t3-cli-notary-submission")
-              echo "deferred_notarization=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
           node scripts/build-cli-archive.ts \
             --platform "${{ inputs.platform }}" \
-            --arch "${{ inputs.arch }}" \
+            --arch "${{ env.CLI_ARCH }}" \
             --version "${{ inputs.version }}" \
             --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
-            --output-dir release-cli \
-            ${extra_args[@]+"${extra_args[@]}"}
+            --output-dir release-cli
 
       - name: Smoke-test CLI archive
         if: inputs.cli_archive && inputs.verify_runner == ''
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
 
-      # macOS uploads its archive after "Await CLI notarization" instead.
       - name: Upload CLI archive
-        if: inputs.cli_archive && inputs.platform != 'mac'
+        if: inputs.cli_archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cli-${{ inputs.platform }}-${{ inputs.arch }}
+          name: cli-${{ inputs.platform }}-${{ env.CLI_ARCH }}
           path: release-cli/*
           if-no-files-found: error
-          # The archive is already gzip or zip; deflating it again saves under 2%.
           compression-level: 0
 
       - name: Install Linux desktop build libraries
@@ -508,23 +383,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1
           if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
-              sudo apt-get install -y imagemagick
+            sudo apt-get install -y imagemagick
           fi
 
-          if command -v magick >/dev/null 2>&1; then
-              magick -version
-          else
-              convert -version
-          fi
-
-      # The WSL backend runs the Linux CLI archive inside the distro, so the
-      # Windows desktop embeds the same-arch archive the release attaches.
-      # This job starts alongside that Linux job instead of after it, and the
-      # Linux job uploads the archive partway through, so the wait is placed
-      # after all other setup. It stops early if the Linux job ended without
-      # uploading the archive.
       - name: Wait for Linux CLI archive
-        if: inputs.platform == 'win'
+        if: inputs.platform == 'win' && inputs.embed_wsl_runtime
         shell: pwsh
         timeout-minutes: 40
         env:
@@ -547,8 +410,6 @@ jobs:
               $jobs = Invoke-RestMethod -Headers $headers -Uri "$run/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
               $linux = $jobs.jobs | Where-Object { $_.name.EndsWith($env:LINUX_JOB) } | Select-Object -First 1
               if (-not $linux) {
-                # Both jobs start together, so a Linux job still missing after a
-                # few minutes means a renamed or skipped job, not a slow one.
                 if (-not $missingSince) {
                   $missingSince = Get-Date
                 } elseif (((Get-Date) - $missingSince).TotalMinutes -ge 5) {
@@ -556,7 +417,6 @@ jobs:
                   exit 1
                 }
               } elseif ($linux.conclusion) {
-                # The upload may have landed between the two requests above.
                 if (Test-Archive) {
                   Write-Host "$env:ARTIFACT is ready."
                   exit 0
@@ -572,7 +432,7 @@ jobs:
           }
 
       - name: Download Linux CLI archive for WSL
-        if: inputs.platform == 'win'
+        if: inputs.platform == 'win' && inputs.embed_wsl_runtime
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli-linux-${{ inputs.arch }}
@@ -581,13 +441,11 @@ jobs:
       - name: Build desktop artifact
         shell: bash
         env:
-          # pnpm only goes to the registry for packages or versions the cache lacks.
           pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
           pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
           pnpm_config_prefer_offline: "true"
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: true
           T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
-          T3CODE_DESKTOP_UNTRUSTED_BUNDLE: ${{ inputs.untrusted_bundle }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -595,15 +453,11 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
-          T3CODE_CLERK_PASSKEY_RP_DOMAINS: ${{ vars.CLERK_PASSKEY_RP_DOMAINS }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
-          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
-          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
-          AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}
         run: |
+          set -euo pipefail
+          # Auto-update remains disabled in Silan 1.
+          unset SILAN_DESKTOP_UPDATE_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
+
           args=(
             --platform "${{ inputs.platform }}"
             --target "${{ inputs.target }}"
@@ -626,84 +480,114 @@ jobs:
           }
 
           if [[ "${{ inputs.platform }}" == "mac" ]]; then
-            if has_all "$CSC_LINK" "$CSC_KEY_PASSWORD" "$APPLE_API_KEY" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER"; then
-              if ! has_all "$APPLE_TEAM_ID" "$MACOS_PROVISIONING_PROFILE"; then
-                echo "macOS signing is configured, but APPLE_TEAM_ID or MACOS_PROVISIONING_PROFILE is missing." >&2
-                exit 1
-              fi
-
+            if has_all "$CSC_LINK" "$CSC_KEY_PASSWORD" "$APPLE_API_KEY" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER" "$APPLE_TEAM_ID" "$MACOS_PROVISIONING_PROFILE"; then
               key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
               printf '%s' "$APPLE_API_KEY" > "$key_path"
               export APPLE_API_KEY="$key_path"
 
-              profile_path="$RUNNER_TEMP/t3code.provisionprofile"
+              profile_path="$RUNNER_TEMP/silan.provisionprofile"
               printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 -D > "$profile_path"
               security cms -D -i "$profile_path" >/dev/null
               export T3CODE_APPLE_TEAM_ID="$APPLE_TEAM_ID"
               export T3CODE_MACOS_PROVISIONING_PROFILE="$profile_path"
 
-              echo "macOS signing enabled."
+              echo "macOS Developer ID signing enabled."
               args+=(--signed)
             else
-              echo "macOS signing disabled (missing one or more Apple signing secrets)."
+              echo "macOS Developer ID signing disabled; Silan.app will be ad-hoc signed without notarization."
             fi
           elif [[ "${{ inputs.platform }}" == "win" ]]; then
-            # Embed the Linux CLI archive built by the same-arch Linux job as
-            # the WSL runtime. Required for a working WSL backend on Windows.
-            args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/silan-*-linux-${{ inputs.arch }}.tar.gz)
-            if has_all \
-              "$AZURE_TENANT_ID" \
-              "$AZURE_CLIENT_ID" \
-              "$AZURE_CLIENT_SECRET" \
-              "$AZURE_TRUSTED_SIGNING_ENDPOINT" \
-              "$AZURE_TRUSTED_SIGNING_ACCOUNT_NAME" \
-              "$AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME" \
-              "$AZURE_TRUSTED_SIGNING_PUBLISHER_NAME"; then
-              echo "Windows signing enabled (Azure Trusted Signing)."
-              args+=(--signed)
+            if [[ "${{ inputs.embed_wsl_runtime }}" == "true" ]]; then
+              args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/silan-*-linux-${{ inputs.arch }}.tar.gz)
             else
-              echo "Windows signing disabled (missing one or more Azure Trusted Signing secrets)."
+              echo "Skipping WSL Linux runtime embedding (standalone Windows build)."
             fi
+            echo "Building unsigned Windows installer (SignPath signing runs as a post-build step when enabled)."
           else
             echo "Signing disabled for ${{ inputs.platform }}."
           fi
 
           vp run dist:desktop:artifact "${args[@]}"
 
-      # The CLI was submitted without waiting so Apple reviews it while the
-      # desktop builds. Notarization does not change the archive bytes, but
-      # nothing uploads them, so nothing publishes them, until Apple accepts.
-      # With signing configured, a missing submission id fails this step.
-      - name: Await CLI notarization
-        if: inputs.cli_archive && inputs.platform == 'mac' && steps.build_cli.outputs.deferred_notarization == 'true'
+      # Reserved SignPath Foundation signing step for Windows.
+      # Remains a no-op until the repository is public, SignPath Foundation approves
+      # the project, and SIGNPATH_ENABLED=true plus the SignPath variables/secret are set.
+      - name: Sign Windows installer via SignPath Foundation
+        if: inputs.platform == 'win'
         shell: bash
         env:
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SIGNPATH_ENABLED: ${{ inputs.signpath_enabled }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ inputs.signpath_organization_id }}
+          SIGNPATH_PROJECT_SLUG: ${{ inputs.signpath_project_slug }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ inputs.signpath_signing_policy_slug }}
+          SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ inputs.signpath_artifact_configuration_slug }}
         run: |
           set -euo pipefail
-          if [[ -n "${APPLE_API_KEY:-}" ]]; then
-            key_dir="$(mktemp -d "$RUNNER_TEMP/t3-cli-notary.XXXXXXXX")"
-            trap 'rm -rf "$key_dir"' EXIT
-            key_path="$key_dir/AuthKey.p8"
-            (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
-            export APPLE_API_KEY="$key_path"
+          if [[ "$SIGNPATH_ENABLED" != "true" ]]; then
+            echo "Windows signing disabled (SIGNPATH_ENABLED is not 'true'); shipping unsigned installer."
+            exit 0
           fi
-          node scripts/build-cli-archive.ts await-notarization \
-            --submission-file "$RUNNER_TEMP/t3-cli-notary-submission"
 
-      - name: Upload notarized CLI archive
-        if: inputs.cli_archive && inputs.platform == 'mac'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cli-${{ inputs.platform }}-${{ inputs.arch }}
-          path: release-cli/*
-          if-no-files-found: error
-          # The archive is already gzip or zip; deflating it again saves under 2%.
-          compression-level: 0
+          for var_name in SIGNPATH_API_TOKEN SIGNPATH_ORGANIZATION_ID SIGNPATH_PROJECT_SLUG SIGNPATH_SIGNING_POLICY_SLUG; do
+            if [[ -z "${!var_name:-}" ]]; then
+              echo "::error::SIGNPATH_ENABLED=true but $var_name is missing." >&2
+              exit 1
+            fi
+          done
 
-      # Warm installs only touch the store index, so new content means a fetch.
+          shopt -s nullglob
+          installers=(release/*.exe)
+          if [[ ${#installers[@]} -eq 0 ]]; then
+            echo "::error::No Windows .exe installer found in release/ to submit to SignPath." >&2
+            exit 1
+          fi
+
+          api_base="https://app.signpath.io/API/v1/${SIGNPATH_ORGANIZATION_ID}"
+          for exe in "${installers[@]}"; do
+            echo "Submitting $exe to SignPath Foundation (${SIGNPATH_PROJECT_SLUG}/${SIGNPATH_SIGNING_POLICY_SLUG})..."
+            form_args=(
+              -F "Artifact=@${exe}"
+              -F "ProjectSlug=${SIGNPATH_PROJECT_SLUG}"
+              -F "SigningPolicySlug=${SIGNPATH_SIGNING_POLICY_SLUG}"
+              -F "Description=Silan ${{ inputs.version }} (${{ inputs.label }})"
+            )
+            if [[ -n "${SIGNPATH_ARTIFACT_CONFIGURATION_SLUG:-}" ]]; then
+              form_args+=(-F "ArtifactConfigurationSlug=${SIGNPATH_ARTIFACT_CONFIGURATION_SLUG}")
+            fi
+            headers_file="$RUNNER_TEMP/signpath-submit.headers"
+            curl -fsS -D "$headers_file" -X POST \
+              -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" \
+              "${form_args[@]}" \
+              "${api_base}/SigningRequests" >/dev/null
+            request_url="$(awk 'tolower($1)=="location:" {gsub(/\r/,"",$2); print $2}' "$headers_file" | tail -n 1)"
+            if [[ -z "$request_url" ]]; then
+              echo "::error::SignPath did not return a Location header for $exe." >&2
+              exit 1
+            fi
+            echo "SignPath signing request submitted: $request_url"
+            for attempt in $(seq 1 60); do
+              status_json="$(curl -fsS -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" "$request_url")"
+              status="$(jq -r '.status // ""' <<<"$status_json")"
+              echo "SignPath status ($attempt/60): $status"
+              if [[ "$status" == "Completed" ]]; then
+                signed_url="$(jq -r '.signedArtifactLink // ""' <<<"$status_json")"
+                curl -fsSL -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" -o "${exe}.signed" "$signed_url"
+                mv "${exe}.signed" "$exe"
+                echo "Signed $exe via SignPath Foundation."
+                break
+              elif [[ "$status" == "Failed" || "$status" == "Canceled" || "$status" == "Denied" ]]; then
+                echo "::error::SignPath signing ended with status '$status'." >&2
+                exit 1
+              fi
+              if [[ "$attempt" -eq 60 ]]; then
+                echo "::error::Timed out waiting for SignPath signing request." >&2
+                exit 1
+              fi
+              sleep 10
+            done
+          done
+
       - name: Check staged install cache for new content
         id: stage_pnpm_changed
         shell: bash
@@ -720,9 +604,6 @@ jobs:
           path: ${{ steps.stage_pnpm.outputs.dir }}
           key: ${{ steps.stage_pnpm_cache.outputs.cache-primary-key }}
 
-      # A build can package fine and still not open (a missing module in the
-      # backend or the bundle). This launches the app from the shipped
-      # AppImage or DMG.
       - name: Launch check
         if: inputs.launch_check
         shell: bash
@@ -734,6 +615,7 @@ jobs:
             hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$(ls "$GITHUB_WORKSPACE"/release/*.dmg)"
             trap 'hdiutil detach "$mount" -force >/dev/null || true' EXIT
             app=$(ls -d "$mount"/*.app)
+            codesign --verify --deep --strict "$app"
             executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
             "${check[@]}" --executable "$app/Contents/MacOS/$executable"
           else
@@ -741,7 +623,7 @@ jobs:
             appimage=$(ls "$GITHUB_WORKSPACE"/release/*.AppImage)
             chmod +x "$appimage"
             (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
-            xvfb-run -a "${check[@]}" --executable "$RUNNER_TEMP/squashfs-root/t3code"
+            xvfb-run -a "${check[@]}" --executable "$RUNNER_TEMP/squashfs-root/silan"
           fi
 
       - name: Upload launch check output
@@ -752,8 +634,6 @@ jobs:
           path: ${{ runner.temp }}/desktop-launch-check
           if-no-files-found: ignore
 
-      # The verify job runs what this host could not: the packaged natives and
-      # the CLI. Its scripts are bundled so that job needs no install.
       - name: Stage verification inputs
         if: inputs.verify_runner != ''
         shell: bash
@@ -764,8 +644,6 @@ jobs:
           tar -C "$(dirname "$unpacked")" -cf verify/unpacked.tar "$(basename "$unpacked")"
           esbuild=scripts/node_modules/.bin/esbuild
           banner="import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);"
-          # build-desktop-artifact.ts's own import.meta.main guard must not run
-          # its CLI inside the verify bundle.
           "$esbuild" scripts/verify-windows-desktop-artifact.ts --bundle --platform=node --format=esm \
             --target=node24 --define:import.meta.main=false --banner:js="$banner" \
             --outfile=verify/verify-windows-desktop-artifact.mjs
@@ -787,7 +665,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-publish
-
           shopt -s nullglob
           patterns=(
             "release/*.dmg"
@@ -796,49 +673,11 @@ jobs:
             "release/*.deb"
             "release/*.exe"
           )
-          # Preview builds have no publish config, so electron-builder writes
-          # no feed manifest for them, but it still emits blockmaps beside the
-          # installers. Neither belongs on a release no updater may follow.
-          if [[ "${{ inputs.release_channel }}" != "preview" ]]; then
-            patterns+=("release/*.blockmap" "release/*.yml")
-          fi
           for pattern in "${patterns[@]}"; do
             for file in $pattern; do
               cp "$file" release-publish/
             done
           done
-
-          if [[ "${{ inputs.platform }}" == "mac" && "${{ inputs.arch }}" != "arm64" ]]; then
-            shopt -s nullglob
-            for manifest in release-publish/*-mac.yml; do
-              mv "$manifest" "${manifest%.yml}-${{ inputs.arch }}.yml"
-            done
-          fi
-
-          # Windows updater metadata is channel-specific (for example
-          # "latest.yml" or "nightly.yml") and carries no arch, so the x64 and
-          # arm64 jobs would upload the same name. Suffix each per-arch copy;
-          # the release job merges them back into one manifest per channel.
-          # builder-debug.yml is electron-builder's config dump, not a feed.
-          if [[ "${{ inputs.platform }}" == "win" ]]; then
-            for manifest in release-publish/*.yml; do
-              [[ "$manifest" == */builder-debug.yml ]] && continue
-              mv "$manifest" "${manifest%.yml}-win-${{ inputs.arch }}.yml"
-            done
-          fi
-
-      - name: Collect resource monitor
-        shell: bash
-        run: |
-          set -euo pipefail
-          binary_name="t3-resource-monitor"
-          if [[ "${{ inputs.platform }}" == "win" ]]; then
-            binary_name="${binary_name}.exe"
-          fi
-          source_path="native/resource-monitor/target/${{ inputs.rust_target }}/release/${binary_name}"
-          target_dir="resource-monitor-publish/${{ inputs.resource_key }}"
-          mkdir -p "$target_dir"
-          cp "$source_path" "$target_dir/$binary_name"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -846,15 +685,7 @@ jobs:
           name: desktop-${{ inputs.platform }}-${{ inputs.arch }}
           path: release-publish/*
           if-no-files-found: error
-          # Installers, zips and blockmaps are already compressed; deflating them again saves under 0.3%.
           compression-level: 0
-
-      - name: Upload resource monitor
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: resource-monitor-${{ inputs.resource_key }}
-          path: resource-monitor-publish/${{ inputs.resource_key }}/*
-          if-no-files-found: error
 
   verify:
     name: Verify
@@ -873,7 +704,7 @@ jobs:
         if: inputs.cli_archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: cli-${{ inputs.platform }}-${{ inputs.arch }}
+          name: cli-${{ inputs.platform }}-${{ env.CLI_ARCH }}
           path: release-cli
 
       - name: Verify packaged natives
@@ -890,10 +721,6 @@ jobs:
         shell: bash
         run: node verify/smoke-cli-archive.mjs --archive release-cli/* --expect-version "${{ inputs.version }}"
 
-      # cargo-xwin links this binary on Linux, and nothing else runs it before users do.
-      # Node rather than pwsh: PowerShell on Windows ARM crashes intermittently
-      # (https://github.com/dotnet/runtime/issues/131636), which is why this
-      # target stopped building on Windows.
       - name: Smoke-test resource monitor
         shell: bash
         env:

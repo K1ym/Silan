@@ -38,11 +38,19 @@
 Silan 1 ships with **English** and **Simplified Chinese** interfaces across **macOS, Windows, and Linux** desktop apps plus the **`silan`** server/CLI:
 
 - **Desktop apps (macOS, Windows, Linux):** Download the latest release from [GitHub Releases](https://github.com/K1ym/Silan/releases) or [silan.io/en/download](https://silan.io/en/download).
+  - **macOS (Universal — Apple Silicon & Intel):** Open `Silan-*-universal.dmg` and drag **Silan** to Applications. Builds are ad-hoc signed without Apple notarization—on macOS 15+, open **System Settings → Privacy & Security → Open Anyway** after the first launch prompt.
+  - **Windows (`x64` & `arm64`):** Run `Silan-*-x64.exe` (or `arm64.exe`). Until SignPath Foundation code signing is enabled, click **More info → Run anyway** on the SmartScreen prompt.
   - **Linux (`x86_64` & `arm64`, `glibc >= 2.39`):** Install `.deb` (`sudo apt install ./Silan-*.deb && silan`) or run `.AppImage` (`chmod +x ./Silan-*.AppImage && ./Silan-*.AppImage`).
-  - **macOS & Windows:** Initial macOS 1.0 builds are unsigned; Windows builds are unsigned until code signing is finalized.
-- **Server / CLI (`@eremion/silan`):**
+- **Server / CLI (`@eremion/silan`, command `silan`):**
 
 ```bash
+# macOS / Linux (standalone binary, no Node.js required)
+curl -fsSL https://github.com/K1ym/Silan/releases/latest/download/install.sh | sh
+
+# Windows (PowerShell)
+irm https://github.com/K1ym/Silan/releases/latest/download/install.ps1 | iex
+
+# Or install via npm
 npm install -g @eremion/silan
 silan
 ```
