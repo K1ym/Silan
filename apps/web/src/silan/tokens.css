@@ -489,6 +489,10 @@ html[data-theme-id="silan-white"] {
   --workspace-gutter-end: 8px;
 }
 
+[data-silan-nested-shell] [data-testid="silan-notes-topbar"] {
+  height: var(--workspace-topbar-height);
+}
+
 /* Windows/Linux titleBarOverlay (Option b): only the rightmost card reserves clearance for native window controls. */
 .wco [data-silan-nested-shell] {
   --silan-wco-right-inset: max(
@@ -499,6 +503,10 @@ html[data-theme-id="silan-white"] {
     )
   );
   --workspace-header-wco-inset: var(--silan-wco-right-inset);
+}
+
+.wco [data-silan-nested-shell] [data-testid="silan-notes-topbar"] {
+  padding-inline-end: var(--workspace-header-wco-inset);
 }
 
 .wco
