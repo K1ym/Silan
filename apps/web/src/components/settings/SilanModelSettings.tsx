@@ -166,9 +166,7 @@ function SilanModelSettingsCard({
         </p>
       ) : model === null ? (
         <p className="px-1 text-xs text-muted-foreground">
-          {gt(
-            "Using this machine''s text generation model until you save a dedicated Silan model.",
-          )}
+          {gt("Falling back to the text generation model.")}
         </p>
       ) : null}
     </div>

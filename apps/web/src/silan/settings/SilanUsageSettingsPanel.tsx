@@ -556,16 +556,13 @@ function EnvironmentUnifiedUsageSettings({
     <div id={setting("silan-usage").id} className="flex flex-col gap-6 pb-8">
       {/* Header row: title + period switch + multi-machine selector (only when >1 machines) + refresh */}
       <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0">
           <h1
             data-silan-settings-display=""
             className="text-xl leading-7 font-medium tracking-tight text-foreground"
           >
             <T>Usage</T>
           </h1>
-          <p className="text-xs text-muted-foreground">
-            <T>Unified summary across Silan conversations, Bot tasks, and local coding providers</T>
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -650,12 +647,6 @@ function EnvironmentUnifiedUsageSettings({
           <h2 data-silan-settings-display="" className="text-base font-medium text-foreground">
             {gt("No usage recorded in the {period}", { period: periodLabel })}
           </h2>
-          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted-foreground">
-            <T>
-              Chat with Silan, delegate a Bot task, or run a local coding CLI and your tokens and
-              estimated spend will appear here automatically.
-            </T>
-          </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             <Button size="sm" render={<Link to="/silan" />}>
               <T>Back to chat</T>
@@ -675,13 +666,6 @@ function EnvironmentUnifiedUsageSettings({
               <h2 className="text-sm font-medium text-foreground">
                 {summary.mode === "token-only" ? <T>Usage overview</T> : <T>Spend overview</T>}
               </h2>
-              <span className="text-xs text-muted-foreground">
-                {summary.mode === "token-only" ? (
-                  <T>Shows actual token usage without fabricating $0.00</T>
-                ) : (
-                  <T>Scrub or click bars to inspect breakdown</T>
-                )}
-              </span>
             </div>
 
             <div className="rounded-xl bg-silan-mist p-4 ring-1 ring-inset ring-border">

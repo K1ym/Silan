@@ -351,12 +351,7 @@ function SilanMcpServersBody({ environmentId }: { readonly environmentId: Enviro
             }
           />
         ) : catalog.value.servers.length === 0 ? (
-          <SettingsRow
-            title={gt("No MCP servers connected yet")}
-            description={gt(
-              "Connect HTTP or Stdio MCP servers and grant tool permissions as read only, read & write, or disabled.",
-            )}
-          />
+          <SettingsRow title={gt("No MCP servers")} />
         ) : (
           catalog.value.servers.map((server) => {
             const counts = summarizeMcpServerTools(server.tools);

@@ -588,10 +588,7 @@ export function SilanModelCard({
         <span className="min-w-0 break-words">{fetchError}</span>
       </div>
       <p className="text-xs leading-4.5 text-muted-foreground">
-        <T>
-          Some personal endpoints do not expose <span data-silan-mono="">/models</span>. Enter a
-          model ID directly to verify and start using it:
-        </T>
+        <T>Enter a model ID to verify:</T>
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor={`${id}-fallback-model`} className="sr-only">
@@ -654,24 +651,21 @@ export function SilanModelCard({
                   </>
                 ))}
             </div>
-            <div className="mt-0.5 truncate text-xs leading-4.5 text-muted-foreground">
-              {subtitle ??
-                (isFirstTimeView ? (
-                  <T>Pick a source and paste your key to start. Extra options expand as needed.</T>
-                ) : (
-                  <>
-                    {saving || autoSaveStatus === "saving"
-                      ? gt("Saving…")
-                      : gt("Saved automatically")}{" "}
-                    ·{" "}
-                    {gt(
-                      "{count, plural, one {{count} model ready in composer} other {{count} models ready in composer}}",
-                      { count: effectiveImportedCount },
-                    )}{" "}
-                    · {gt("Thinking: {level}", { level: efforts[draft.effort] })}
-                  </>
-                ))}
-            </div>
+            {subtitle !== undefined ? (
+              <div className="mt-0.5 truncate text-xs leading-4.5 text-muted-foreground">
+                {subtitle}
+              </div>
+            ) : !isFirstTimeView ? (
+              <div className="mt-0.5 truncate text-xs leading-4.5 text-muted-foreground">
+                {saving || autoSaveStatus === "saving" ? gt("Saving…") : gt("Saved automatically")}{" "}
+                ·{" "}
+                {gt(
+                  "{count, plural, one {{count} model ready in composer} other {{count} models ready in composer}}",
+                  { count: effectiveImportedCount },
+                )}{" "}
+                · {gt("Thinking: {level}", { level: efforts[draft.effort] })}
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -780,9 +774,7 @@ export function SilanModelCard({
                 autoComplete="off"
                 disabled={!canEdit || saving}
                 aria-invalid={validationError === "missingApiKey" ? true : undefined}
-                placeholder={
-                  keyOptional ? gt("Optional for local server") : gt("Paste your sk-... key")
-                }
+                placeholder={keyOptional ? gt("Optional for local server") : "sk-..."}
                 value={draft.keyDraft}
                 onChange={(event) =>
                   updateDraft({ keyDraft: event.currentTarget.value, clearKey: false })
@@ -856,11 +848,8 @@ export function SilanModelCard({
             </div>
           ) : null}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs leading-4.5 text-muted-foreground">
-            <span>
-              <T>A default model is selected and saved automatically once connected.</T>
-            </span>
-            {!manualInputOpen ? (
+          {!manualInputOpen ? (
+            <div className="flex items-center justify-end text-xs leading-4.5">
               <InlineButton
                 tone="default"
                 disabled={!canEdit || saving}
@@ -871,8 +860,8 @@ export function SilanModelCard({
               >
                 <T>+ Enter model ID directly</T>
               </InlineButton>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
         </div>
       ) : (
         <>
@@ -1198,16 +1187,13 @@ export function SilanModelCard({
                 ) : null}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-silan-mist px-3 py-2 text-xs text-muted-foreground">
-                  <span>
-                    <T>Changes save automatically</T> ·{" "}
-                    <InlineButton
-                      tone="default"
-                      disabled={!canEdit || saving}
-                      onClick={() => setManualInputOpen((open) => !open)}
-                    >
-                      <T>+ Enter model ID</T>
-                    </InlineButton>
-                  </span>
+                  <InlineButton
+                    tone="default"
+                    disabled={!canEdit || saving}
+                    onClick={() => setManualInputOpen((open) => !open)}
+                  >
+                    <T>+ Enter model ID</T>
+                  </InlineButton>
                   {onSaveSettings && !onAutoSave ? (
                     <Button
                       type="button"
@@ -1217,27 +1203,15 @@ export function SilanModelCard({
                     >
                       {saving ? <T>Saving…</T> : <T>Save</T>}
                     </Button>
-                  ) : (
-                    <span className="text-muted-foreground/85">
-                      <T>Effort appears in composer for recognized models</T>
-                    </span>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
               {/* Default thinking effort (Settings mode Layer 2 — NO "Auto" level, defaults to Model default) */}
               {isSettingsMode ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm leading-5 font-medium text-foreground">
-                      <T>Default thinking effort</T>
-                    </div>
-                    <p className="text-xs leading-4.5 text-muted-foreground">
-                      <T>
-                        Keep “Model default” for broad endpoint compatibility; override only when
-                        you want a fixed depth.
-                      </T>
-                    </p>
+                  <div className="min-w-0 flex-1 text-sm leading-5 font-medium text-foreground">
+                    <T>Default thinking effort</T>
                   </div>
                   <Select
                     items={efforts}
@@ -1323,13 +1297,8 @@ export function SilanModelCard({
                 >
                   {resolvedShowProtocol ? (
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm leading-5 font-medium text-foreground">
-                          <T>Protocol</T>
-                        </div>
-                        <p className="text-xs leading-4.5 text-muted-foreground">
-                          <T>Keep Chat Completions for most OpenAI-compatible endpoints.</T>
-                        </p>
+                      <div className="min-w-0 flex-1 text-sm leading-5 font-medium text-foreground">
+                        <T>Protocol</T>
                       </div>
                       <div
                         role="group"
@@ -1406,7 +1375,7 @@ export function SilanModelCard({
                         <T>Context window</T>
                       </label>
                       <p className="text-xs leading-4.5 text-muted-foreground">
-                        <T>Leave blank to use the model default (tokens).</T>
+                        <T>In tokens; blank uses model default.</T>
                       </p>
                     </div>
                     <input

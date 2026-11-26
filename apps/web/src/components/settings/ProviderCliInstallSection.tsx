@@ -77,20 +77,8 @@ export function ProviderCliInstallSection({
       }
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="text-sm leading-5 font-medium text-foreground">
-            {gt("Install {name}", { name: displayName })}
-          </div>
-          <p className="text-xs leading-4.5 text-muted-foreground">
-            {canOperateTerminal && !readOnly ? (
-              <T>
-                Run the official installer in the built-in terminal, or copy the command to run
-                yourself. Status refreshes automatically when finished.
-              </T>
-            ) : (
-              <T>Copy the official install command to run on this machine, then check again.</T>
-            )}
-          </p>
+        <div className="min-w-0 flex-1 text-sm leading-5 font-medium text-foreground">
+          {gt("Install {name}", { name: displayName })}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {canOperateTerminal && !readOnly && serverConfig !== null ? (

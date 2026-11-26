@@ -797,10 +797,7 @@ function SilanOnboardingSetupStep({
           <div className="flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
             <ShieldIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <p>
-              <T>
-                Keys and chats stay on this computer. Works in full without signing in, and you can
-                change anything anytime in Settings.
-              </T>
+              <T>Keys and chats stay on this computer.</T>
             </p>
           </div>
           <button
@@ -864,12 +861,6 @@ function SilanOnboardingSetupStep({
                 >
                   <T>Set up her model</T>
                 </h1>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground sm:text-sm">
-                  <T>
-                    Pick a provider to fetch models and choose a default, or browse first and
-                    configure later.
-                  </T>
-                </p>
               </div>
 
               {/* Protagonist Card: Her Model (reuses W-19 SilanModelCard picker mode) */}
@@ -897,21 +888,6 @@ function SilanOnboardingSetupStep({
                     onAutoSave={handleAutoSaveModel}
                   />
                 )}
-
-                {!setupState.isModelReady && savedModel === null ? (
-                  <div className="rounded-xl bg-background px-3.5 py-2.5 ring-1 ring-inset ring-border">
-                    <div className="text-xs font-medium text-foreground">
-                      <T>No API key handy right now?</T>
-                    </div>
-                    <p className="mt-0.5 text-xs leading-4.5 text-muted-foreground">
-                      <T>
-                        Click “Browse first” below to start spaces or write notes right away. She
-                        won't be able to reply until a model is added, and you can set one up
-                        anytime.
-                      </T>
-                    </p>
-                  </div>
-                ) : null}
               </div>
 
               {/* Middle Optional Strip: Connect Your Other Computers (No Login Wall) */}
@@ -928,10 +904,7 @@ function SilanOnboardingSetupStep({
                       <T>Connect your other computers (optional)</T>
                     </div>
                     <p className="text-xs leading-4.5 text-muted-foreground">
-                      <T>
-                        Sign in with the same account to find your other computers automatically
-                        with email code, GitHub, or Google, or set it up later.
-                      </T>
+                      <T>Sign in with the same account to find other devices.</T>
                     </p>
                   </div>
                 </div>
@@ -954,23 +927,17 @@ function SilanOnboardingSetupStep({
                     <div className="text-sm leading-5 font-medium text-foreground">
                       <T>Coding & task tools (optional)</T>
                     </div>
-                    <p className="text-xs leading-4.5 text-muted-foreground">
-                      {providers == null ? (
-                        <T>Checking coding tools on this computer…</T>
-                      ) : readyProviders.length > 0 ? (
-                        gt(
-                          "Detected {names} signed in on this computer. Other tools can be enabled anytime in Settings > Coding providers.",
-                          {
-                            names: readyProviders.map((entry) => entry.displayName).join(" · "),
-                          },
-                        )
-                      ) : (
-                        <T>
-                          Used when bots write code or run tasks. Enable anytime in Settings &gt;
-                          Coding providers.
-                        </T>
-                      )}
-                    </p>
+                    {providers == null ? (
+                      <p className="text-xs leading-4.5 text-muted-foreground">
+                        <T>Checking…</T>
+                      </p>
+                    ) : readyProviders.length > 0 ? (
+                      <p className="text-xs leading-4.5 text-muted-foreground">
+                        {gt("Ready: {names}", {
+                          names: readyProviders.map((entry) => entry.displayName).join(" · "),
+                        })}
+                      </p>
+                    ) : null}
                   </div>
                   <button
                     type="button"
@@ -1148,11 +1115,8 @@ function SilanOnboardingSetupStep({
           </ScrollArea>
 
           {/* Sticky Unblocked Dual-Path Footer */}
-          <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-(--silan-paper) px-4 py-3 sm:px-8 lg:h-16 lg:px-14.5">
-            <span className="hidden text-xs text-muted-foreground sm:inline">
-              <T>Everything here can be changed anytime in Settings</T>
-            </span>
-            <div className="grid w-full grid-cols-2 items-center gap-2.5 sm:ms-auto sm:flex sm:w-auto">
+          <footer className="flex shrink-0 items-center justify-end gap-3 border-t border-border bg-(--silan-paper) px-4 py-3 sm:px-8 lg:h-16 lg:px-14.5">
+            <div className="grid w-full grid-cols-2 items-center gap-2.5 sm:flex sm:w-auto">
               <button
                 type="button"
                 disabled={saving}

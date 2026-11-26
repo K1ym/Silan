@@ -83,12 +83,6 @@ function EnvironmentSilanModelRoute({
           >
             <T>Her model</T>
           </h1>
-          <p className="mt-1 text-xs leading-4.5 text-muted-foreground">
-            <T>
-              Configure the API source and default model you chat with Silan on (separate from
-              Coding providers; changes save automatically).
-            </T>
-          </p>
         </div>
         <SettingsEnvironmentScopePill />
       </div>
@@ -118,9 +112,7 @@ function EnvironmentSilanModelRoute({
                       "{count, plural, one {{count} generator configured} other {{count} generators configured}}",
                       { count: textGeneratorCount },
                     )
-                  : gt(
-                      "Reuses her model by default for conversation titles, commit messages, and other short text.",
-                    )}
+                  : gt("Titles and commit messages")}
               </span>
             </span>
             <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap text-primary">

@@ -233,10 +233,7 @@ function EnvironmentDelegationSettings({
   return (
     <>
       <p className="-mt-4 px-3 text-sm leading-relaxed text-muted-foreground sm:px-4">
-        <T>
-          When she hands tasks to bots and providers, she follows the boundaries here. The
-          three-level autonomy switch in Remembers is a shortcut to these rules.
-        </T>
+        <T>Silan and bots follow these boundaries when running tasks.</T>
       </p>
 
       <SettingsSection
@@ -311,7 +308,6 @@ function EnvironmentDelegationSettings({
           serverScoped
           settingKeys={["silanDelegation"]}
           title={gt("Allowed providers")}
-          description={gt("Lit providers can be called by her and her bots.")}
           resetAction={
             delegation.executors !== undefined && canWrite ? (
               <SettingResetButton
@@ -651,15 +647,7 @@ function EnvironmentDelegationSettings({
         ) : null}
       </SettingsSection>
 
-      <SettingsSection
-        id={setting("silan-task-limits").id}
-        title={gt("Task limits & auto-holds")}
-        headerAction={
-          <span className="text-xs text-muted-foreground">
-            <T>Drag horizontally or press ↑↓ to adjust (hold ⇧ for ×10)</T>
-          </span>
-        }
-      >
+      <SettingsSection id={setting("silan-task-limits").id} title={gt("Task limits & auto-holds")}>
         <SettingsRow
           serverScoped
           settingKeys={["silanDelegation"]}

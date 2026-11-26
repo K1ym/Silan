@@ -78,7 +78,6 @@ function InterfaceFontRow({ preview }: { preview?: ReactNode }) {
     <FontFamilySettingsRow
       {...searchableSetting("interface-font")}
       resetLabel={gt("Reset interface font to default")}
-      description={gt("Everything outside code blocks and the terminal.")}
       defaultFamily={defaults.sans}
       defaultValue={DEFAULT_UNIFIED_SETTINGS.fontFamilySans}
       value={settings.fontFamilySans}
@@ -112,7 +111,6 @@ function PromptFontRow() {
     <FontFamilySettingsRow
       {...searchableSetting("prompt-font")}
       resetLabel={gt("Reset prompt font to default")}
-      description={gt("Only the box you write prompts in. Mono works well here.")}
       defaultFamily={defaults.interfaceFamily}
       defaultValue={DEFAULT_UNIFIED_SETTINGS.fontFamilyComposer}
       value={settings.fontFamilyComposer}
@@ -157,7 +155,7 @@ function CodeFontRow({
       {...searchableSetting("code-font")}
       {...(title !== undefined ? { title } : {})}
       resetLabel={resetLabel ?? gt("Reset code font to default")}
-      description={description ?? gt("Code blocks, diffs, and file previews.")}
+      {...(description !== undefined ? { description } : {})}
       defaultFamily={defaults.code}
       defaultValue={DEFAULT_UNIFIED_SETTINGS.fontFamilyCode}
       value={settings.fontFamilyCode}
@@ -192,7 +190,6 @@ function TerminalFontRow() {
     <FontFamilySettingsRow
       {...searchableSetting("terminal-font")}
       resetLabel={gt("Reset terminal font to default")}
-      description={gt("Terminal output, independent from code blocks and diffs.")}
       defaultFamily={defaults.code}
       defaultValue={DEFAULT_UNIFIED_SETTINGS.fontFamilyTerminal}
       value={settings.fontFamilyTerminal}
@@ -331,7 +328,6 @@ function SimpleFontRows() {
       <CodeFontRow
         title={gt("Monospace font")}
         resetLabel={gt("Reset monospace font to default")}
-        description={gt("Code blocks, diffs, file previews, and the terminal.")}
         preview={
           <>
             <CodeFontPreview />
@@ -403,7 +399,7 @@ function FontFamilySettingsRow({
   id?: string;
   title: string;
   resetLabel: string;
-  description: string;
+  description?: string;
   defaultFamily: string;
   defaultValue: string;
   preview?: ReactNode;
@@ -565,7 +561,7 @@ function FontFamilySettingsRow({
     <SettingsRow
       {...(id !== undefined ? { id } : {})}
       title={title}
-      description={description}
+      {...(description !== undefined ? { description } : {})}
       resetAction={resetAction}
       control={control}
     >
