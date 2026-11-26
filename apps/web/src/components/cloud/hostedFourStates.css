@@ -189,16 +189,19 @@
   max-width: 360px;
 }
 
-/* Ensure Clerk's inline form sits flat on the paper panel without modal card chrome. */
+/* Ensure Clerk's inline form sits flat on the paper panel without clipping button/input borders. */
 [data-silan-hosted-signin-clerk] .cl-rootBox,
-[data-silan-hosted-signin-clerk] .cl-signIn-root {
+[data-silan-hosted-signin-clerk] .cl-signIn-root,
+[data-silan-hosted-signin-clerk] .cl-main {
   width: 100%;
   max-width: 100%;
+  overflow: visible;
 }
 
 [data-silan-hosted-signin-clerk] .cl-cardBox {
   width: 100%;
   max-width: 100%;
+  overflow: visible;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -206,10 +209,22 @@
 }
 
 [data-silan-hosted-signin-clerk] .cl-card {
-  padding: 0;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  overflow: visible;
+  padding: 2px;
   border: 0;
   background: transparent;
   box-shadow: none;
+}
+
+[data-silan-hosted-signin-clerk] .cl-socialButtonsBlockButton,
+[data-silan-hosted-signin-clerk] .cl-formFieldInput,
+[data-silan-hosted-signin-clerk] .cl-formButtonPrimary {
+  box-sizing: border-box;
+  width: 100%;
+  margin-inline: 0;
 }
 
 [data-silan-hosted-signin-clerk] .cl-headerTitle {
@@ -219,6 +234,7 @@
 
 [data-silan-hosted-signin-clerk] .cl-footer {
   margin-top: 8px;
+  overflow: visible;
   border: 0;
   background: transparent;
   box-shadow: none;

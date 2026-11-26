@@ -44,13 +44,13 @@ function SilanStatusCardFrame({
         <span aria-hidden className="shrink-0">
           {icon}
         </span>
-        <span className="min-w-0 truncate">{title}</span>
+        <span className="min-w-0 leading-snug wrap-break-word">{title}</span>
       </div>
       <div className="flex flex-1 flex-col gap-2 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
         {children}
       </div>
       {footerLeading || footerTrailing ? (
-        <div className="flex items-center justify-between gap-2 border-t border-silan-line bg-silan-mist/60 px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-silan-line bg-silan-mist/60 px-3.5 py-2.5">
           <div className="flex items-center gap-2">{footerLeading}</div>
           <div className="flex items-center gap-2">{footerTrailing}</div>
         </div>

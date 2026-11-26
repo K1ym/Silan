@@ -91,10 +91,10 @@ function ConfiguredSilanUnconnectedSidebarFooter({
           <span className="inline-grid size-5.5 shrink-0 place-items-center rounded-full bg-silan-accent-surface text-2xs font-medium text-primary">
             {userInitial(accountLabel)}
           </span>
-          <span className="truncate">{accountLabel}</span>
+          <span className="min-w-0 leading-snug break-all">{accountLabel}</span>
         </span>
       ) : (
-        <span className="truncate text-muted-foreground">
+        <span className="leading-snug wrap-break-word text-muted-foreground">
           {gt("Not signed in", { $context: "silan unconnected sidebar footer" })}
         </span>
       )}
@@ -134,10 +134,10 @@ function ConfiguredSilanMobileDrawerAccountBar({
         <button
           type="button"
           onClick={retryClerkLoad}
-          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-error-foreground transition-colors hover:opacity-80"
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-error-foreground transition-colors hover:opacity-80"
         >
           <AlertCircleIcon aria-hidden className="size-3.5 shrink-0" />
-          <span className="truncate">
+          <span className="leading-snug wrap-break-word">
             <T>Can't reach sign-in service</T>
           </span>
         </button>
@@ -154,16 +154,18 @@ function ConfiguredSilanMobileDrawerAccountBar({
               className="absolute -right-px -bottom-px size-2 rounded-full bg-silan-ok ring-2 ring-silan-mist"
             />
           </span>
-          <span className="truncate text-foreground">{accountLabel ?? gt("Account")}</span>
+          <span className="min-w-0 leading-snug break-all text-foreground">
+            {accountLabel ?? gt("Account")}
+          </span>
         </span>
       ) : (
         <button
           type="button"
           onClick={() => openAuthPrompt()}
-          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-muted-foreground transition-colors hover:text-foreground"
         >
           <UserIcon aria-hidden className="size-3.5 shrink-0" />
-          <span className="truncate">
+          <span className="leading-snug wrap-break-word">
             <T>Sign in (use across devices)</T>
           </span>
         </button>
@@ -213,10 +215,12 @@ function ConfiguredT3ConnectSidebarAvatar() {
           />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-xs font-medium text-foreground">{accountLabel}</span>
+          <span className="block leading-snug font-medium break-all text-foreground">
+            {accountLabel}
+          </span>
           <span className="mt-0.5 flex items-center gap-1 text-2xs text-silan-ok-foreground">
             <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-silan-ok" />
-            <span className="truncate">
+            <span className="leading-snug wrap-break-word">
               {gt("Online · {count} devices", {
                 count: deviceCount,
                 $context: "settings sidebar signed-in account status",
@@ -246,7 +250,7 @@ function ConfiguredT3ConnectSidebarSignIn() {
       >
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <AlertCircleIcon aria-hidden className="size-3.5 shrink-0" />
-          <span className="truncate">
+          <span className="leading-snug wrap-break-word">
             <T>Can't reach sign-in service</T>
           </span>
         </span>
@@ -267,7 +271,7 @@ function ConfiguredT3ConnectSidebarSignIn() {
     >
       <span className="inline-flex min-w-0 items-center gap-2">
         <UserIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="truncate">
+        <span className="leading-snug wrap-break-word">
           <T>Sign in (use across devices)</T>
         </span>
       </span>

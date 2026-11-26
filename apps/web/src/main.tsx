@@ -8,7 +8,7 @@ import { hasCloudPublicConfig } from "./cloud/publicConfig";
 import { isElectron } from "./env";
 import { startAppServices } from "./appInit";
 import { AppRoot } from "./AppRoot";
-import { whenLocaleReady } from "./i18n/runtime";
+import { getI18nSnapshot, whenLocaleReady } from "./i18n/runtime";
 import { reloadOnceForChunkLoadError } from "./lib/chunkReloadGuard";
 
 const router = startAppServices();
@@ -33,10 +33,17 @@ const managedAuthShellModule =
       : import("./components/clerk/BrowserManagedAuthShell")
     : null;
 
+const localeReady = router.load().then(whenLocaleReady);
+
 export const startup = Promise.all([
   managedAuthShellModule?.then((module) => module.default) ?? null,
-  // Chained so settings have usually hydrated; English resolves without a chunk load.
-  router.load().then(whenLocaleReady),
+  // Preload Clerk's zh-CN bundle only when managed auth is active and the resolved locale is Chinese.
+  localeReady.then(async () => {
+    if (!managedAuthShellModule) return;
+    if (!getI18nSnapshot().locale.toLowerCase().startsWith("zh")) return;
+    const { loadClerkZhCNLocalization } = await import("./components/clerk/clerkLocalization");
+    await loadClerkZhCNLocalization();
+  }),
 ])
   .then(([ManagedAuthShell]) => {
     // Route chunk failures resolve router.load() and surface later through the error boundary.
