@@ -21,6 +21,7 @@ import {
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
+import { bundledCjkFontsPlugin, resolveBundledCjkFontAssetFileName } from "./vite/cjkFonts";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
@@ -319,6 +320,7 @@ export default defineConfig(({ command }) => {
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [
+      bundledCjkFontsPlugin(),
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       chunkCycleGuardPlugin(),
@@ -433,11 +435,18 @@ export default defineConfig(({ command }) => {
       ...(builtDev ? { watch: { exclude: rolldownWatchExclude } } : {}),
       rolldownOptions: {
         output: {
-          // PDF.js resolves decoder modules and ICC data relative to wasmUrl.
-          assetFileNames: (asset) =>
-            asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))
-              ? `assets/pdfjs-${pdfjsPkg.version}/[name][extname]`
-              : "assets/[name]-[hash][extname]",
+          // PDF.js resolves decoder modules and ICC data relative to wasmUrl; desktop packaging filters CJK fonts by directory.
+          assetFileNames: (asset) => {
+            if (
+              asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))
+            ) {
+              return `assets/pdfjs-${pdfjsPkg.version}/[name][extname]`;
+            }
+            return (
+              resolveBundledCjkFontAssetFileName(asset.originalFileNames) ??
+              "assets/[name]-[hash][extname]"
+            );
+          },
         },
       },
     },

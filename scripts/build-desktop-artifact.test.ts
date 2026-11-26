@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { createPackageWithOptions, extractFile } from "@electron/asar";
+import { createPackageWithOptions, extractFile, listPackage } from "@electron/asar";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
@@ -49,6 +49,7 @@ import {
   stageWslRuntimeArchive,
   ancestorNodeModulesPaths,
   copyDirectoryPreservingSymlinks,
+  LINUX_FILE_EXCLUSIONS,
   LinuxBrowserSecretHostError,
   LinuxPackagedAppMissingError,
   MacPackagedAppMissingError,
@@ -861,6 +862,53 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }
   });
 
+  it("splits bundled CJK font slices per desktop platform", () => {
+    const sansSlice =
+      "apps/server/dist/client/assets/fonts/noto-sans-sc/noto-sans-sc-118-wght-normal-abc123.woff2";
+    const serifSlice =
+      "apps/server/dist/client/assets/fonts/noto-serif-sc/noto-serif-sc-118-wght-normal-def456.woff2";
+
+    const cases = [
+      {
+        platform: "linux",
+        exclusions: LINUX_FILE_EXCLUSIONS,
+        expectSansExcluded: false,
+        expectSerifExcluded: false,
+      },
+      {
+        platform: "win-x64",
+        exclusions: resolveWindowsFileExclusions("x64"),
+        expectSansExcluded: true,
+        expectSerifExcluded: false,
+      },
+      {
+        platform: "win-arm64",
+        exclusions: resolveWindowsFileExclusions("arm64"),
+        expectSansExcluded: true,
+        expectSerifExcluded: false,
+      },
+      {
+        platform: "mac-arm64",
+        exclusions: resolveMacFileExclusions("arm64"),
+        expectSansExcluded: true,
+        expectSerifExcluded: true,
+      },
+      {
+        platform: "mac-universal",
+        exclusions: resolveMacFileExclusions("universal"),
+        expectSansExcluded: true,
+        expectSerifExcluded: true,
+      },
+    ] as const;
+
+    for (const row of cases) {
+      const isExcluded = (file: string) =>
+        row.exclusions.some((glob) => NodePath.matchesGlob(file, glob.slice(1)));
+      assert.equal(isExcluded(sansSlice), row.expectSansExcluded, `${row.platform}: sans`);
+      assert.equal(isExcluded(serifSlice), row.expectSerifExcluded, `${row.platform}: serif`);
+    }
+  });
+
   it.effect("unpacks target Windows natives while excluding the other architecture", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -880,6 +928,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "node_modules/@yuuang/ffi-rs-win32-x64-msvc/ffi-rs.win32-x64-msvc.node",
           "node_modules/@yuuang/ffi-rs-win32-ia32-msvc/ffi-rs.win32-ia32-msvc.node",
           "node_modules/@yuuang/ffi-rs-win32-arm64-msvc/ffi-rs.win32-arm64-msvc.node",
+          "apps/server/dist/client/assets/fonts/noto-sans-sc/noto-sans-sc-118-wght-normal-abc123.woff2",
+          "apps/server/dist/client/assets/fonts/noto-serif-sc/noto-serif-sc-118-wght-normal-def456.woff2",
         ];
 
         for (const nativeFile of nativeFiles) {
@@ -936,6 +986,18 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         );
         assert.isFalse(
           yield* fs.exists(path.join(unpackedRoot, "node_modules/@yuuang/ffi-rs-win32-arm64-msvc")),
+        );
+
+        const packedEntries = listPackage(asarPath, { isPack: false }).map((entry) =>
+          entry.replaceAll("\\", "/"),
+        );
+        assert.isFalse(
+          packedEntries.some((entry) => entry.includes("assets/fonts/noto-sans-sc/")),
+          "Windows server.asar should exclude Noto Sans SC slices",
+        );
+        assert.isTrue(
+          packedEntries.some((entry) => entry.includes("assets/fonts/noto-serif-sc/")),
+          "Windows server.asar should retain Noto Serif SC slices",
         );
 
         const excludesAppFile = (arch: "arm64" | "x64", file: string) =>

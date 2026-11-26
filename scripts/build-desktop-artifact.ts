@@ -1005,14 +1005,27 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/gnome-extension",
   "!apps/desktop/gnome-extension/**/*",
 ] as const;
-// Windows terminal helpers cannot run on macOS and slow signing and notarization.
-export const MAC_FILE_EXCLUSIONS = [
+// Windows terminal helpers cannot run on macOS or Linux and slow signing and notarization.
+const WINDOWS_NODE_PTY_EXCLUSIONS = [
   "!**/node_modules/node-pty/prebuilds/win32-*/**/*",
   "!**/node_modules/node-pty/third_party/conpty/**/*",
 ] as const;
-// Linux builds node-pty from source; its prebuilds target other platforms.
+
+// Fixed asset subdirectories emitted by Vite for bundled CJK webfont slices.
+const BUNDLED_NOTO_SANS_SC_DIR = "apps/server/dist/client/assets/fonts/noto-sans-sc";
+const BUNDLED_NOTO_SERIF_SC_DIR = "apps/server/dist/client/assets/fonts/noto-serif-sc";
+
+// macOS ships PingFang SC and Songti SC, so desktop builds omit both bundled CJK font families.
+export const MAC_FILE_EXCLUSIONS = [
+  ...WINDOWS_NODE_PTY_EXCLUSIONS,
+  `!${BUNDLED_NOTO_SANS_SC_DIR}`,
+  `!${BUNDLED_NOTO_SANS_SC_DIR}/**/*`,
+  `!${BUNDLED_NOTO_SERIF_SC_DIR}`,
+  `!${BUNDLED_NOTO_SERIF_SC_DIR}/**/*`,
+] as const;
+// Linux builds node-pty from source and keeps both bundled CJK font families.
 export const LINUX_FILE_EXCLUSIONS = [
-  ...MAC_FILE_EXCLUSIONS,
+  ...WINDOWS_NODE_PTY_EXCLUSIONS,
   "!**/node_modules/node-pty/prebuilds/darwin-*/**/*",
 ] as const;
 
@@ -1028,6 +1041,7 @@ export function resolveMacFileExclusions(arch?: typeof BuildArch.Type) {
 }
 
 // Silan ships 64-bit Windows builds only; optional packages such as @yuuang/ffi-rs-win32-ia32-msvc declare cpu: [x64, ia32].
+// Windows ships Microsoft YaHei for sans-serif UI text and bundles only Noto Serif SC to replace SimSun.
 export function resolveWindowsFileExclusions(arch?: typeof BuildArch.Type) {
   const unusedArchs =
     arch === "arm64"
@@ -1035,10 +1049,14 @@ export function resolveWindowsFileExclusions(arch?: typeof BuildArch.Type) {
       : arch === "x64"
         ? (["arm64", "ia32"] as const)
         : (["ia32"] as const);
-  return unusedArchs.flatMap((unusedArch) => [
-    `!**/node_modules/**/prebuilds/win32-${unusedArch}/**/*`,
-    `!**/node_modules/**/*-win32-${unusedArch}*/**/*`,
-  ]);
+  return [
+    `!${BUNDLED_NOTO_SANS_SC_DIR}`,
+    `!${BUNDLED_NOTO_SANS_SC_DIR}/**/*`,
+    ...unusedArchs.flatMap((unusedArch) => [
+      `!**/node_modules/**/prebuilds/win32-${unusedArch}/**/*`,
+      `!**/node_modules/**/*-win32-${unusedArch}*/**/*`,
+    ]),
+  ];
 }
 // Large ASAR sidecars avoid NSIS extracting thousands of loose files during installs and updates.
 export const WINDOWS_SERVER_ASAR_RESOURCE = "server.asar";
@@ -1060,6 +1078,8 @@ export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
   "**/node_modules/@anthropic-ai/claude-agent-sdk-*/**",
   "**/node_modules/.bin",
   "**/node_modules/.bin/**",
+  BUNDLED_NOTO_SANS_SC_DIR,
+  `${BUNDLED_NOTO_SANS_SC_DIR}/**`,
   "**/*.map",
 ] as const;
 

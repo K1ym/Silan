@@ -119,7 +119,9 @@
   --t-slow: 220ms;
 
   --notes-font-sans: var(--font-sans, system-ui, sans-serif);
-  --notes-font-serif: ui-serif, Georgia, "Noto Serif CJK SC", "Songti SC", SimSun, serif;
+  --notes-font-serif:
+    ui-serif, Georgia, "Noto Serif CJK SC", "Songti SC", "STSong", "Noto Serif SC Variable", SimSun,
+    serif;
   --notes-font-mono: var(--font-mono, ui-monospace, monospace);
 
   color: var(--ink);
