@@ -148,6 +148,19 @@ vi.mock("../../components/ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
 
+vi.mock("../../state/query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/query")>();
+  return {
+    ...actual,
+    useEnvironmentQuery: () => ({
+      data: null,
+      isPending: false,
+      error: null,
+      refresh: () => undefined,
+    }),
+  };
+});
+
 vi.mock("../shell/silanShellState", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../shell/silanShellState")>();
   const { Atom: EffectAtom } = await import("effect/reactivity");
@@ -438,11 +451,11 @@ const SAMPLE_PROVIDER_ENTRIES = [
 ];
 
 describe("SilanBotFlows browser interactions", () => {
-  it("creates a Bot in one step from a template, validates blank mode without placeholders, preserves initialSpaceId, and hides category for temporary Bots", async () => {
+  it("creates a Bot in one step from a template and preserves initialSpaceId", async () => {
     await setup();
     const onCreated = vi.fn();
 
-    await using screen = await render(
+    await using _screen = await render(
       <CreateBotDialog
         open
         onOpenChange={() => {}}
@@ -455,7 +468,6 @@ describe("SilanBotFlows browser interactions", () => {
       { router: "/bots" },
     );
 
-    // 1. Default mode is template-first with 10 templates and one-step enable.
     await expect.element(page.getByTestId("bot-template-grid")).toBeVisible();
     await userEvent.click(page.getByTestId("bot-template-card-code-reviewer"));
     await userEvent.click(page.getByRole("button", { name: "Enable this Bot" }));
@@ -473,13 +485,14 @@ describe("SilanBotFlows browser interactions", () => {
         spaceMemberships: [{ spaceId: SPACE_SILAN, role: "reviewer", access: "readOnly" }],
       },
     });
+  });
 
-    // 2. Switch to Blank mode, verify validation, no placeholders, 0-mount research space, and temporary hides category.
-    mockState.calls = [];
-    onCreated.mockClear();
-    await screen.rerender(
+  it("validates blank mode without placeholders, adds a 0-mount research space without duplicates, and hides category for temporary Bots", async () => {
+    await setup();
+    const onCreated = vi.fn();
+
+    await using _screen = await render(
       <CreateBotDialog
-        key="blank-pass"
         open
         onOpenChange={() => {}}
         environmentId={ENV_ID}
@@ -489,6 +502,7 @@ describe("SilanBotFlows browser interactions", () => {
         initialSpaceId={SPACE_SILAN}
         onCreated={onCreated}
       />,
+      { router: "/bots" },
     );
 
     const createButton = page.getByRole("button", { name: "Create Bot" });
@@ -502,8 +516,8 @@ describe("SilanBotFlows browser interactions", () => {
     expect((specialtyInput.element() as HTMLInputElement).placeholder).toBe("");
 
     await userEvent.click(page.getByRole("button", { name: "Shuffle" }));
-    await userEvent.type(nameInput, "Schema Guard");
-    await userEvent.type(specialtyInput, "Audits SQLite migrations and rollback safety");
+    await userEvent.fill(nameInput, "Schema Guard");
+    await userEvent.fill(specialtyInput, "Audits SQLite migrations and rollback safety");
 
     // Expand Tier 2 Spaces & add second space (`AI Hardware Weekly`, 0-mount pure research space).
     await userEvent.click(page.getByRole("button", { name: "Spaces & permissions" }));
@@ -577,8 +591,7 @@ describe("SilanBotFlows browser interactions", () => {
     await expect.element(card).toBeVisible();
     await userEvent.click(card.getByRole("button", { name: "Frontend" }));
     const nameInput = card.getByLabelText("Name");
-    await userEvent.clear(nameInput);
-    await userEvent.type(nameInput, "Design Critic");
+    await userEvent.fill(nameInput, "Design Critic");
     await userEvent.click(card.getByRole("button", { name: "Enable this Bot" }));
 
     await vi.waitFor(() => {
