@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { makeSilanPendingMessage } from "@t3tools/client-runtime/operations/silan";
+import {
+  makeSilanPendingMessage,
+  resolveSilanClientTimeZone,
+} from "@t3tools/client-runtime/operations/silan";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { hasSilanErrorTag } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts";
@@ -15,11 +18,14 @@ import {
   type SilanBotThreadRole,
   type SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
-import type {
-  SilanConversationId,
-  SilanConversationMessage,
-  SilanMessageId,
-  SilanSpaceId,
+import {
+  SilanQueuedMessageId,
+  SilanRevision,
+  type SilanConversationId,
+  type SilanConversationMessage,
+  type SilanMessageId,
+  type SilanQueuedMessage as ContractSilanQueuedMessage,
+  type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -33,9 +39,10 @@ import {
   InfoIcon,
   PanelRightIcon,
   PlusIcon,
+  SquareIcon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { createChatCanvasStore, resolveChatCanvasModel } from "../../components/chat/canvasStore";
@@ -58,6 +65,17 @@ import {
   type SilanComposerOverrideState,
 } from "../../components/silan/silanComposerPill.logic";
 import { SilanGroupDetailsCard } from "../../components/silan/SilanGroupDetailsCard";
+import { SilanQueueCloud } from "../../components/silan/SilanQueueCloud";
+import {
+  INITIAL_SILAN_QUEUE_CLOUD_STATE,
+  SILAN_QUEUE_MAX_ITEMS,
+  computeReorderBeforeQueuedMessageId,
+  extractSilanQueueFailureMessage,
+  formatSilanQueueErrorMessage,
+  fromServerQueuedMessage,
+  type SilanQueueTargetMention,
+} from "../../components/silan/silanQueueCloud.logic";
+import { selectSilanQueueState, useSilanQueueStore } from "../../components/silan/silanQueueStore";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
 import { Button } from "../../components/ui/button";
 import {
@@ -144,6 +162,8 @@ const emptyConfigAtom = Atom.make(null);
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
 const emptyStreamErrorAtom = Atom.make<"access-denied" | "failed" | null>(null);
 const emptyReadinessAtom = Atom.make<{ readonly status: "loading" }>({ status: "loading" });
+const emptyBoolAtom = Atom.make(false);
+const emptyQueuedMessagesAtom = Atom.make<ReadonlyArray<ContractSilanQueuedMessage>>([]);
 
 function isThreadShellRunning(status: string): boolean {
   return (
@@ -167,13 +187,19 @@ function formatGroupRoleTag(
 function GroupUserBubble({
   text,
   knownNames,
+  landed,
 }: {
   readonly text: string;
   readonly knownNames: ReadonlyArray<string>;
+  readonly landed?: boolean | undefined;
 }) {
   const tokens = tokenizeGroupMentionText(text, knownNames);
   return (
-    <div data-silan-grp-ubub="" className="whitespace-pre-wrap wrap-anywhere">
+    <div
+      data-silan-grp-ubub=""
+      data-silan-cloud-landed={landed ? "true" : undefined}
+      className="whitespace-pre-wrap wrap-anywhere"
+    >
       {tokens.map((token) =>
         token.kind === "mention" ? (
           <span key={token.offset} data-silan-mention-chip="" className="me-0.5">
@@ -1455,12 +1481,19 @@ export function SilanGroupPage({
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
+  const interruptThreadTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
   const createSilanConversation = useAtomCommand(silan.createConversation, {
     reportFailure: false,
   });
   const appendSilanMessage = useAtomCommand(silan.appendUserMessage, {
     reportFailure: false,
   });
+  const stopSilanRun = useAtomCommand(silan.stopRun, { reportFailure: false });
+  const mutateQueue = useAtomCommand(silan.mutateQueue, { reportFailure: false });
+  const listQueue = useAtomCommand(silan.listQueue, { reportFailure: false });
+  const [stoppingGroup, setStoppingGroup] = useState(false);
 
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
   const [canvasStore] = useState(() => createChatCanvasStore());
@@ -1541,8 +1574,399 @@ export function SilanGroupPage({
       ? silan.runs(environmentId)(group.conversationId)
       : emptyRunsAtom,
   );
+  const groupServerQueueEnabled = useAtomValue(
+    environmentId !== null ? silan.queueCapability(environmentId) : emptyBoolAtom,
+  );
+  const serverGroupQueuedMessages = useAtomValue(
+    environmentId !== null && group?.conversationId
+      ? silan.queuedMessages(environmentId)(group.conversationId)
+      : emptyQueuedMessagesAtom,
+  );
   const conversationDetail =
     group?.conversationId && silanState ? silanState.details.get(group.conversationId) : undefined;
+
+  const groupQueueScopeKey = environmentId !== null ? `group:${environmentId}:${groupId}` : null;
+  const groupQueueState = useSilanQueueStore((s) =>
+    groupQueueScopeKey
+      ? selectSilanQueueState(s.byScope, groupQueueScopeKey)
+      : INITIAL_SILAN_QUEUE_CLOUD_STATE,
+  );
+  const lastLandedGroupContent = useSilanQueueStore((s) =>
+    groupQueueScopeKey ? (s.lastLandedContentByScope[groupQueueScopeKey] ?? null) : null,
+  );
+
+  const activeSilanRunInGroup =
+    Array.from(runsState.values()).find((run) => run.status === "running") ?? null;
+  const earlyRunningThreadIds = new Set<ThreadId>();
+  if (environmentId !== null) {
+    for (const shell of threadShells) {
+      if (
+        shell.environmentId === environmentId &&
+        shell.latestRun &&
+        isThreadShellRunning(shell.latestRun.status)
+      ) {
+        earlyRunningThreadIds.add(shell.id);
+      }
+    }
+  }
+  const earlyBotsById = new Map((roster?.bots ?? []).map((bot) => [bot.id, bot] as const));
+  const earlyActiveGroupAssignments = group
+    ? summarizeGroupActiveWork({
+        groupId: group.id,
+        threadAssignments: roster?.threadAssignments ?? [],
+        botsById: earlyBotsById,
+        runningThreadIds: earlyRunningThreadIds,
+      })
+    : null;
+  const groupReplying =
+    Boolean(activeSilanRunInGroup) || (earlyActiveGroupAssignments?.activeCount ?? 0) > 0;
+
+  const prevGroupReplyingRef = useRef<boolean>(groupReplying);
+  const groupManualStoppedRef = useRef<boolean>(false);
+  const groupDrainTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const groupDispatchRef = useRef<((text: string) => Promise<unknown>) | null>(null);
+
+  const savedModel = serverConfig?.settings.silanModel ?? null;
+  const modelChoices = buildSilanComposerModelChoices(savedModel);
+  const resolvedComposerModel = resolveEffectiveComposerSelection({
+    state: composerOverrides,
+    savedModel,
+    choices: modelChoices,
+  });
+
+  const appendGroupNotice = (
+    notice: Omit<GroupInlineNotice, "id" | "groupId" | "createdAt" | "sortMs">,
+  ) => {
+    if (!group) return;
+    setGroupNotices((prev) => [...prev, createGroupInlineNotice(group.id, notice)]);
+  };
+
+  const dispatchGroupMessage = async (trimmed: string): Promise<boolean> => {
+    if (!group || !environmentId || trimmed.length === 0 || sending) return false;
+
+    setSending(true);
+    setActionError(null);
+
+    const earlyProviderEntries = deriveProviderInstanceEntries(rawProviders);
+    const earlyProviderLabelsByInstanceId = new Map(
+      earlyProviderEntries.map((entry) => [String(entry.instanceId), entry.displayName] as const),
+    );
+    const target = extractLeadingGroupMentionTarget(trimmed, group, earlyBotsById);
+    const currentGroupAssignments = (roster?.threadAssignments ?? []).filter(
+      (assignment) => assignment.groupId === group.id,
+    );
+
+    if (target.kind === "bot") {
+      const targetBotId = target.botId;
+      const targetBot = earlyBotsById.get(targetBotId);
+      const memberEntry = group.members.find((m) => m.botId === targetBotId);
+      const roleInTask: SilanBotThreadRole =
+        group.lead.kind === "bot" && group.lead.botId === targetBotId
+          ? "lead"
+          : memberEntry?.role === "reviewer"
+            ? "reviewer"
+            : "helper";
+      const effectiveRunner = targetBot
+        ? resolveEffectiveBotRunner({
+            bot: targetBot,
+            runnerOverrides: roster?.runnerOverrides,
+            groupId: group.id,
+            conversationId: group.conversationId,
+          }).runner
+        : undefined;
+      const runnerAvailability = targetBot
+        ? diagnoseBotRunnerAvailability(
+            targetBot,
+            rawProviders,
+            earlyProviderLabelsByInstanceId,
+            effectiveRunner,
+          )
+        : null;
+
+      if (targetBot && runnerAvailability && runnerAvailability.kind !== "ready") {
+        appendGroupNotice({
+          userText: trimmed,
+          speakerKind: "bot",
+          botName: targetBot.name,
+          avatarSeed: targetBot.avatar.seed,
+          role: roleInTask,
+          reason: runnerAvailability.kind,
+          providerLabel: runnerAvailability.providerLabel,
+        });
+        setSending(false);
+        return true;
+      }
+
+      const existingAssignment = currentGroupAssignments.find((a) => a.botId === targetBotId);
+      if (existingAssignment) {
+        const turnRes = await startThreadTurn({
+          environmentId,
+          input: {
+            threadId: existingAssignment.threadId,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text: trimmed,
+              attachments: [],
+            },
+            ...(effectiveRunner ? { modelSelection: effectiveRunner } : {}),
+            runtimeMode:
+              existingAssignment.effectiveAccess === "readOnly"
+                ? "approval-required"
+                : "auto-accept-edits",
+            interactionMode: "default",
+          },
+        });
+        setSending(false);
+        const turnErr = extractBotCommandErrorMessage(turnRes, gt);
+        if (turnErr !== null) {
+          appendGroupNotice({
+            userText: trimmed,
+            speakerKind: "bot",
+            botName: targetBot?.name ?? String(targetBotId),
+            ...(targetBot ? { avatarSeed: targetBot.avatar.seed } : {}),
+            role: roleInTask,
+            reason: "failed",
+            detail: turnErr,
+          });
+          return true;
+        }
+        return true;
+      }
+
+      const dispatchTarget = resolveGroupDispatchTarget({
+        group,
+        spaces: spacesView.spaces,
+      });
+
+      const launchRes = await launchBotThread({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          botId: targetBotId,
+          ...(dispatchTarget.kind === "spaceMount"
+            ? {
+                spaceId: dispatchTarget.spaceId,
+                mountId: dispatchTarget.mountId,
+                projectId: dispatchTarget.projectId,
+              }
+            : dispatchTarget.kind === "pureResearchSpace" ||
+                dispatchTarget.kind === "spaceMountMissing"
+              ? {
+                  spaceId: dispatchTarget.spaceId,
+                }
+              : dispatchTarget.kind === "legacyProject"
+                ? {
+                    projectId: dispatchTarget.projectId,
+                  }
+                : {}),
+          groupId: group.id,
+          roleInTask,
+          autoJoinRole: roleInTask === "reviewer" ? "reviewer" : "member",
+          title: `${group.title}: ${trimmed.slice(0, 64)}`,
+          initialMessage: trimmed,
+          ...(group.conversationId ? { conversationId: group.conversationId } : {}),
+        },
+      });
+      setSending(false);
+      const err = extractBotCommandErrorMessage(launchRes, gt);
+      if (err !== null) {
+        if (targetBot) {
+          const failure = AsyncResult.isFailure(launchRes)
+            ? squashAtomCommandFailure(launchRes)
+            : null;
+          const isProviderErr =
+            failure !== null &&
+            typeof failure === "object" &&
+            "_tag" in failure &&
+            failure._tag === "SilanBotError" &&
+            "reason" in failure &&
+            failure.reason === "providerUnavailable";
+          appendGroupNotice({
+            userText: trimmed,
+            speakerKind: "bot",
+            botName: targetBot.name,
+            avatarSeed: targetBot.avatar.seed,
+            role: roleInTask,
+            reason: isProviderErr ? "unavailable" : "failed",
+            ...(isProviderErr
+              ? {
+                  providerLabel:
+                    runnerAvailability?.providerLabel ??
+                    earlyProviderLabelsByInstanceId.get(
+                      String((effectiveRunner ?? targetBot.defaultRunner).instanceId),
+                    ) ??
+                    String((effectiveRunner ?? targetBot.defaultRunner).instanceId),
+                }
+              : { detail: err }),
+          });
+          return true;
+        }
+        setActionError(err);
+        return false;
+      }
+      return true;
+    }
+
+    // Send to Silan in this Group's conversation
+    const silanModelExplicitlyUnconfigured =
+      (serverConfig !== null && serverConfig.silanRuns?.modelConfigured === false) ||
+      (silanReadiness.status === "ready" && !silanReadiness.modelConfigured);
+    if (silanModelExplicitlyUnconfigured) {
+      appendGroupNotice({
+        userText: trimmed,
+        speakerKind: "silan",
+        ...(group.lead.kind === "silan" ? { role: "lead" as const } : {}),
+        reason: "silanUnconfigured",
+      });
+      setSending(false);
+      return true;
+    }
+
+    const currentConv = conversationDetail?.conversation ?? null;
+    if (group.conversationId !== null && currentConv === null) {
+      setSending(false);
+      setActionError(gt("Group conversation is still loading. Try again in a moment."));
+      return false;
+    }
+
+    const runOverrides = buildSilanRunRequestOverrides({
+      selection: resolvedComposerModel,
+      savedModel,
+    });
+    const runRequest = buildGroupSilanRunRequest({
+      modelConfigured: true,
+      overrides: runOverrides,
+    });
+    const pending = makeSilanPendingMessage({
+      conversation: currentConv ? { id: currentConv.id, revision: currentConv.revision } : null,
+      text: trimmed,
+      surface: isElectron ? "desktop" : "web",
+      commandId: CommandId.make(randomUUID()),
+      ...(currentConv === null && group.spaceId ? { spaceId: group.spaceId } : {}),
+      ...(runRequest ? { runRequest } : {}),
+    });
+    if (!pending) {
+      setSending(false);
+      return false;
+    }
+    const sendResult =
+      pending._tag === "Append"
+        ? await appendSilanMessage({ environmentId, input: pending.input })
+        : await createSilanConversation({ environmentId, input: pending.input });
+
+    if (AsyncResult.isFailure(sendResult)) {
+      const failure = squashAtomCommandFailure(sendResult);
+      if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) {
+        detailQuery.refresh();
+        setSending(false);
+        setActionError(gt("The conversation changed. Try sending again."));
+        return false;
+      }
+      const sendErr = extractBotCommandErrorMessage(sendResult, gt);
+      setSending(false);
+      setActionError(sendErr ?? gt("Couldn't send this message to Silan. Please try again."));
+      return false;
+    }
+
+    if (pending._tag === "Create" && group.conversationId === null) {
+      await mutateBotGroup({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          change: {
+            action: "update",
+            groupId: group.id,
+            expectedRevision: group.revision,
+            conversationId: sendResult.value.conversation.id,
+          },
+        },
+      });
+    }
+
+    setComposerOverrides((prev) => resetOnceComposerOverrides(prev));
+    setSending(false);
+    return true;
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest group message dispatcher reachable from drain timer callbacks
+  useEffect(() => {
+    groupDispatchRef.current = dispatchGroupMessage;
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates local group queue and syncs server-backed @Silan queued messages into the unified cloud store
+  useEffect(() => {
+    if (!groupQueueScopeKey) return;
+    useSilanQueueStore.getState().hydrateScope(groupQueueScopeKey);
+    if (groupServerQueueEnabled && group) {
+      const botsMap = new Map((roster?.bots ?? []).map((bot) => [bot.id, bot] as const));
+      const mapped = serverGroupQueuedMessages.map((msg) => {
+        const target = extractLeadingGroupMentionTarget(msg.content, group, botsMap);
+        const mention: SilanQueueTargetMention =
+          target.kind === "bot"
+            ? {
+                kind: "bot",
+                label: `@${botsMap.get(target.botId)?.name ?? target.botId}`,
+                name: botsMap.get(target.botId)?.name ?? target.botId,
+                botId: target.botId,
+                avatarSeed: botsMap.get(target.botId)?.avatar.seed ?? "eng",
+              }
+            : { kind: "silan", label: "@Silan", name: "Silan" };
+        return fromServerQueuedMessage(msg, mention);
+      });
+      useSilanQueueStore.getState().mergeServerItemsPreservingLocal(groupQueueScopeKey, mapped);
+    }
+    return () => {
+      for (const timer of groupDrainTimersRef.current) clearTimeout(timer);
+      groupDrainTimersRef.current = [];
+    };
+  }, [group, groupQueueScopeKey, groupServerQueueEnabled, roster?.bots, serverGroupQueuedMessages]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-drains the next group cloud once the current speaker finishes
+  useEffect(() => {
+    const prevReplying = prevGroupReplyingRef.current;
+    prevGroupReplyingRef.current = groupReplying;
+    if (groupReplying) {
+      groupManualStoppedRef.current = false;
+      return;
+    }
+    if (!groupQueueScopeKey || !prevReplying || groupManualStoppedRef.current) return;
+    if (groupQueueState.items.length === 0 || groupQueueState.editingId !== null || sending) return;
+
+    const head = groupQueueState.items[0];
+    if (!head || head.status !== "queued" || head.source === "server") return;
+
+    const dispatchHead = (id: string) => {
+      const removed = useSilanQueueStore.getState().dequeue(groupQueueScopeKey, id);
+      if (!removed) return;
+      useSilanQueueStore.getState().markLandedContent(groupQueueScopeKey, removed.content);
+      void groupDispatchRef.current?.(removed.content);
+    };
+
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+
+    if (reducedMotion) {
+      dispatchHead(head.id);
+      return;
+    }
+
+    useSilanQueueStore.getState().markStatus(groupQueueScopeKey, head.id, "sending");
+    const t1 = setTimeout(() => {
+      useSilanQueueStore.getState().markStatus(groupQueueScopeKey, head.id, "leaving");
+    }, 150);
+    const t2 = setTimeout(() => {
+      dispatchHead(head.id);
+    }, 300);
+    groupDrainTimersRef.current = [t1, t2];
+  }, [
+    groupQueueScopeKey,
+    groupQueueState.editingId,
+    groupQueueState.items,
+    groupReplying,
+    sending,
+  ]);
 
   if (selection.status === "select-environment" || environmentId === null) {
     return (
@@ -1713,14 +2137,7 @@ export function SilanGroupPage({
     store.show(hostRef);
   };
 
-  // Direction B composer model & effort state
-  const savedModel = serverConfig?.settings.silanModel ?? null;
-  const modelChoices = buildSilanComposerModelChoices(savedModel);
-  const resolvedComposerModel = resolveEffectiveComposerSelection({
-    state: composerOverrides,
-    savedModel,
-    choices: modelChoices,
-  });
+  // Direction B composer expanded state
   const composerExpanded = isSilanComposerExpanded({
     text: composerText,
     hasAttachments: false,
@@ -1822,258 +2239,288 @@ export function SilanGroupPage({
     });
   };
 
-  const appendGroupNotice = (
-    notice: Omit<GroupInlineNotice, "id" | "groupId" | "createdAt" | "sortMs">,
-  ) => {
-    setGroupNotices((prev) => [...prev, createGroupInlineNotice(group.id, notice)]);
+  const resolveGroupQueueTarget = (text: string): SilanQueueTargetMention => {
+    const target = extractLeadingGroupMentionTarget(text, group, botsById);
+    if (target.kind === "bot") {
+      const targetBot = botsById.get(target.botId);
+      const name = targetBot?.name ?? target.botId;
+      return {
+        kind: "bot",
+        label: `@${name}`,
+        name,
+        botId: target.botId,
+        avatarSeed: targetBot?.avatar.seed ?? "eng",
+      };
+    }
+    return {
+      kind: "silan",
+      label: "@Silan",
+      name: "Silan",
+    };
+  };
+
+  const handleStopGroupActive = async () => {
+    if (stoppingGroup) return;
+    setStoppingGroup(true);
+    groupManualStoppedRef.current = true;
+    const tasks: Array<Promise<unknown>> = [];
+    if (activeSilanRunInGroup && group.conversationId) {
+      tasks.push(
+        stopSilanRun({
+          environmentId,
+          input: {
+            conversationId: group.conversationId,
+            runId: activeSilanRunInGroup.id,
+            commandId: CommandId.make(randomUUID()),
+          },
+        }),
+      );
+    }
+    for (const assignment of activeWorkSummary.activeAssignments) {
+      tasks.push(
+        interruptThreadTurn({
+          environmentId,
+          input: { threadId: assignment.threadId },
+        }),
+      );
+    }
+    await Promise.allSettled(tasks);
+    setStoppingGroup(false);
+  };
+
+  const serverSilanItemIds = new Set(serverGroupQueuedMessages.map((msg) => String(msg.id)));
+  const serverSilanCloudItems = groupQueueState.items.filter((item) => item.source === "server");
+  const displayGroupQueueItems = groupQueueState.items;
+
+  const handleGroupQueueMutationFailure = (failure: unknown) => {
+    if (hasSilanErrorTag(failure, "SilanRevisionConflictError") && group.conversationId) {
+      void listQueue({ environmentId, input: { conversationId: group.conversationId } });
+    }
+    setActionError(
+      extractSilanQueueFailureMessage(failure, gt) ?? gt("Could not update the queue. Try again."),
+    );
+  };
+
+  const handleSendGroupQueuedNow = async (id: string) => {
+    if (!groupQueueScopeKey) return;
+    for (const timer of groupDrainTimersRef.current) clearTimeout(timer);
+    groupDrainTimersRef.current = [];
+    if (groupServerQueueEnabled && group.conversationId && serverSilanItemIds.has(id)) {
+      const targetItem = serverSilanCloudItems.find((item) => item.id === id);
+      if (targetItem) {
+        useSilanQueueStore.getState().markLandedContent(groupQueueScopeKey, targetItem.content);
+      }
+      if (activeWorkSummary.activeAssignments.length > 0) {
+        await Promise.allSettled(
+          activeWorkSummary.activeAssignments.map((assignment) =>
+            interruptThreadTurn({
+              environmentId,
+              input: { threadId: assignment.threadId },
+            }),
+          ),
+        );
+      }
+      setActionError(null);
+      const res = await mutateQueue({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          conversationId: group.conversationId,
+          change: {
+            action: "sendNow",
+            queuedMessageId: SilanQueuedMessageId.make(id),
+          },
+        },
+      });
+      if (res._tag === "Failure") {
+        handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
+      }
+      return;
+    }
+    const removed = useSilanQueueStore.getState().dequeue(groupQueueScopeKey, id);
+    if (!removed) return;
+    if (groupReplying) {
+      await handleStopGroupActive();
+    }
+    useSilanQueueStore.getState().markLandedContent(groupQueueScopeKey, removed.content);
+    await dispatchGroupMessage(removed.content);
+  };
+
+  const handleSaveGroupQueuedEdit = async () => {
+    if (!groupQueueScopeKey) return;
+    const editingId = groupQueueState.editingId;
+    const trimmed = groupQueueState.editDraft.trim();
+    if (!editingId || trimmed.length === 0) return;
+    if (groupServerQueueEnabled && group.conversationId && serverSilanItemIds.has(editingId)) {
+      const targetItem = serverSilanCloudItems.find((item) => item.id === editingId);
+      if (!targetItem) {
+        useSilanQueueStore.getState().cancelEdit(groupQueueScopeKey);
+        return;
+      }
+      setActionError(null);
+      const res = await mutateQueue({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          conversationId: group.conversationId,
+          change: {
+            action: "edit",
+            queuedMessageId: SilanQueuedMessageId.make(targetItem.id),
+            expectedRevision: SilanRevision.make(targetItem.revision),
+            content: trimmed,
+          },
+        },
+      });
+      if (res._tag === "Failure") {
+        handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
+        return;
+      }
+      useSilanQueueStore.getState().cancelEdit(groupQueueScopeKey);
+      return;
+    }
+    useSilanQueueStore.getState().saveEdit(groupQueueScopeKey, resolveGroupQueueTarget);
+  };
+
+  const handleWithdrawGroupQueued = async (id: string) => {
+    if (!groupQueueScopeKey) return;
+    if (groupServerQueueEnabled && group.conversationId && serverSilanItemIds.has(id)) {
+      setActionError(null);
+      const res = await mutateQueue({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          conversationId: group.conversationId,
+          change: {
+            action: "cancel",
+            queuedMessageId: SilanQueuedMessageId.make(id),
+          },
+        },
+      });
+      if (res._tag === "Failure") {
+        handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
+      }
+      return;
+    }
+    useSilanQueueStore.getState().withdraw(groupQueueScopeKey, id);
+  };
+
+  const handleReorderGroupQueued = async (id: string, direction: "up" | "down") => {
+    if (!groupQueueScopeKey) return;
+    if (groupServerQueueEnabled && group.conversationId && serverSilanItemIds.has(id)) {
+      const beforeId = computeReorderBeforeQueuedMessageId(serverSilanCloudItems, id, direction);
+      if (beforeId === undefined) return;
+      setActionError(null);
+      const res = await mutateQueue({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          conversationId: group.conversationId,
+          change: {
+            action: "reorder",
+            queuedMessageId: SilanQueuedMessageId.make(id),
+            beforeQueuedMessageId: beforeId === null ? null : SilanQueuedMessageId.make(beforeId),
+          },
+        },
+      });
+      if (res._tag === "Failure") {
+        handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
+      }
+      return;
+    }
+    useSilanQueueStore.getState().reorder(groupQueueScopeKey, id, direction);
+  };
+
+  const handleMergeGroupQueued = async () => {
+    if (!groupQueueScopeKey) return;
+    if (
+      groupServerQueueEnabled &&
+      group.conversationId &&
+      serverSilanCloudItems.length >= 2 &&
+      groupQueueState.items.every((item) => item.source === "server")
+    ) {
+      setActionError(null);
+      const res = await mutateQueue({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          conversationId: group.conversationId,
+          change: { action: "merge" },
+        },
+      });
+      if (res._tag === "Failure") {
+        handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
+        return;
+      }
+      useSilanQueueStore.getState().toggleExpanded(groupQueueScopeKey, false);
+      return;
+    }
+    useSilanQueueStore
+      .getState()
+      .mergeAll(groupQueueScopeKey, randomUUID(), new Date().toISOString());
   };
 
   const handleSendGroupMessage = async () => {
     const trimmed = composerText.trim();
     if (trimmed.length === 0 || sending) return;
 
-    setSending(true);
-    setActionError(null);
-
-    const target = extractLeadingGroupMentionTarget(trimmed, group, botsById);
-
-    if (target.kind === "bot") {
-      const targetBotId = target.botId;
-      const targetBot = botsById.get(targetBotId);
-      const memberEntry = group.members.find((m) => m.botId === targetBotId);
-      const roleInTask: SilanBotThreadRole =
-        group.lead.kind === "bot" && group.lead.botId === targetBotId
-          ? "lead"
-          : memberEntry?.role === "reviewer"
-            ? "reviewer"
-            : "helper";
-      const effectiveRunner = targetBot
-        ? resolveEffectiveBotRunner({
-            bot: targetBot,
-            runnerOverrides: roster?.runnerOverrides,
-            groupId: group.id,
-            conversationId: group.conversationId,
-          }).runner
-        : undefined;
-      const runnerAvailability = targetBot
-        ? diagnoseBotRunnerAvailability(
-            targetBot,
-            rawProviders,
-            providerLabelsByInstanceId,
-            effectiveRunner,
-          )
-        : null;
-
-      if (targetBot && runnerAvailability && runnerAvailability.kind !== "ready") {
-        appendGroupNotice({
-          userText: trimmed,
-          speakerKind: "bot",
-          botName: targetBot.name,
-          avatarSeed: targetBot.avatar.seed,
-          role: roleInTask,
-          reason: runnerAvailability.kind,
-          providerLabel: runnerAvailability.providerLabel,
-        });
-        setSending(false);
-        setComposerText("");
+    if ((groupReplying || displayGroupQueueItems.length > 0) && groupQueueScopeKey) {
+      if (displayGroupQueueItems.length >= SILAN_QUEUE_MAX_ITEMS) {
+        setActionError(formatSilanQueueErrorMessage("queueFull", gt));
         return;
       }
-
-      const existingAssignment = groupAssignments.find((a) => a.botId === targetBotId);
-      if (existingAssignment) {
-        const turnRes = await startThreadTurn({
+      const targetMention = resolveGroupQueueTarget(trimmed);
+      if (targetMention.kind === "silan" && groupServerQueueEnabled && group.conversationId) {
+        const timeZone = resolveSilanClientTimeZone();
+        const runOverrides = buildSilanRunRequestOverrides({
+          selection: resolvedComposerModel,
+          savedModel,
+        });
+        const runRequest = buildGroupSilanRunRequest({
+          modelConfigured: true,
+          overrides: runOverrides,
+        });
+        setSending(true);
+        setActionError(null);
+        const res = await mutateQueue({
           environmentId,
           input: {
-            threadId: existingAssignment.threadId,
-            message: {
-              messageId: newMessageId(),
-              role: "user",
-              text: trimmed,
-              attachments: [],
+            commandId: SilanCommandId.make(randomUUID()),
+            conversationId: group.conversationId,
+            change: {
+              action: "enqueue",
+              content: trimmed,
+              clientMetadata: {
+                surface: isElectron ? "desktop" : "web",
+                ...(timeZone === undefined ? {} : { timeZone }),
+              },
+              ...(runRequest ? { runRequest } : {}),
+              mode: "queue",
             },
-            ...(effectiveRunner ? { modelSelection: effectiveRunner } : {}),
-            runtimeMode:
-              existingAssignment.effectiveAccess === "readOnly"
-                ? "approval-required"
-                : "auto-accept-edits",
-            interactionMode: "default",
           },
         });
         setSending(false);
-        const turnErr = extractBotCommandErrorMessage(turnRes, gt);
-        if (turnErr !== null) {
-          appendGroupNotice({
-            userText: trimmed,
-            speakerKind: "bot",
-            botName: targetBot?.name ?? String(targetBotId),
-            ...(targetBot ? { avatarSeed: targetBot.avatar.seed } : {}),
-            role: roleInTask,
-            reason: "failed",
-            detail: turnErr,
-          });
-          setComposerText("");
+        if (res._tag === "Failure") {
+          handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
           return;
         }
+        setComposerOverrides((prev) => resetOnceComposerOverrides(prev));
         setComposerText("");
         return;
       }
-
-      const dispatchTarget = resolveGroupDispatchTarget({
-        group,
-        spaces: spacesView.spaces,
+      useSilanQueueStore.getState().enqueue(groupQueueScopeKey, {
+        id: randomUUID(),
+        content: trimmed,
+        target: targetMention,
       });
-
-      const launchRes = await launchBotThread({
-        environmentId,
-        input: {
-          commandId: SilanCommandId.make(randomUUID()),
-          botId: targetBotId,
-          ...(dispatchTarget.kind === "spaceMount"
-            ? {
-                spaceId: dispatchTarget.spaceId,
-                mountId: dispatchTarget.mountId,
-                projectId: dispatchTarget.projectId,
-              }
-            : dispatchTarget.kind === "pureResearchSpace" ||
-                dispatchTarget.kind === "spaceMountMissing"
-              ? {
-                  spaceId: dispatchTarget.spaceId,
-                }
-              : dispatchTarget.kind === "legacyProject"
-                ? {
-                    projectId: dispatchTarget.projectId,
-                  }
-                : {}),
-          groupId: group.id,
-          roleInTask,
-          autoJoinRole: roleInTask === "reviewer" ? "reviewer" : "member",
-          title: `${group.title}: ${trimmed.slice(0, 64)}`,
-          initialMessage: trimmed,
-          ...(group.conversationId ? { conversationId: group.conversationId } : {}),
-        },
-      });
-      setSending(false);
-      const err = extractBotCommandErrorMessage(launchRes, gt);
-      if (err !== null) {
-        if (targetBot) {
-          const failure = AsyncResult.isFailure(launchRes)
-            ? squashAtomCommandFailure(launchRes)
-            : null;
-          const isProviderErr =
-            failure !== null &&
-            typeof failure === "object" &&
-            "_tag" in failure &&
-            failure._tag === "SilanBotError" &&
-            "reason" in failure &&
-            failure.reason === "providerUnavailable";
-          appendGroupNotice({
-            userText: trimmed,
-            speakerKind: "bot",
-            botName: targetBot.name,
-            avatarSeed: targetBot.avatar.seed,
-            role: roleInTask,
-            reason: isProviderErr ? "unavailable" : "failed",
-            ...(isProviderErr
-              ? {
-                  providerLabel:
-                    runnerAvailability?.providerLabel ??
-                    providerLabelsByInstanceId.get(
-                      String((effectiveRunner ?? targetBot.defaultRunner).instanceId),
-                    ) ??
-                    String((effectiveRunner ?? targetBot.defaultRunner).instanceId),
-                }
-              : { detail: err }),
-          });
-          setComposerText("");
-        } else {
-          setActionError(err);
-        }
-        return;
-      }
       setComposerText("");
+      setActionError(null);
       return;
     }
 
-    // Send to Silan in this Group's conversation
-    const silanModelExplicitlyUnconfigured =
-      (serverConfig !== null && serverConfig.silanRuns?.modelConfigured === false) ||
-      (silanReadiness.status === "ready" && !silanReadiness.modelConfigured);
-    if (silanModelExplicitlyUnconfigured) {
-      appendGroupNotice({
-        userText: trimmed,
-        speakerKind: "silan",
-        ...(group.lead.kind === "silan" ? { role: "lead" as const } : {}),
-        reason: "silanUnconfigured",
-      });
-      setSending(false);
+    const cleared = await dispatchGroupMessage(trimmed);
+    if (cleared) {
       setComposerText("");
-      return;
     }
-
-    const currentConv = conversationDetail?.conversation ?? null;
-    if (group.conversationId !== null && currentConv === null) {
-      setSending(false);
-      setActionError(gt("Group conversation is still loading. Try again in a moment."));
-      return;
-    }
-
-    const runOverrides = buildSilanRunRequestOverrides({
-      selection: resolvedComposerModel,
-      savedModel,
-    });
-    const runRequest = buildGroupSilanRunRequest({
-      modelConfigured: true,
-      overrides: runOverrides,
-    });
-    const pending = makeSilanPendingMessage({
-      conversation: currentConv ? { id: currentConv.id, revision: currentConv.revision } : null,
-      text: trimmed,
-      surface: isElectron ? "desktop" : "web",
-      commandId: CommandId.make(randomUUID()),
-      ...(currentConv === null && group.spaceId ? { spaceId: group.spaceId } : {}),
-      ...(runRequest ? { runRequest } : {}),
-    });
-    if (!pending) {
-      setSending(false);
-      return;
-    }
-    const sendResult =
-      pending._tag === "Append"
-        ? await appendSilanMessage({ environmentId, input: pending.input })
-        : await createSilanConversation({ environmentId, input: pending.input });
-
-    if (AsyncResult.isFailure(sendResult)) {
-      const failure = squashAtomCommandFailure(sendResult);
-      if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) {
-        detailQuery.refresh();
-        setSending(false);
-        setActionError(gt("The conversation changed. Try sending again."));
-        return;
-      }
-      const sendErr = extractBotCommandErrorMessage(sendResult, gt);
-      setSending(false);
-      setActionError(sendErr ?? gt("Couldn't send this message to Silan. Please try again."));
-      return;
-    }
-
-    if (pending._tag === "Create" && group.conversationId === null) {
-      await mutateBotGroup({
-        environmentId,
-        input: {
-          commandId: SilanCommandId.make(randomUUID()),
-          change: {
-            action: "update",
-            groupId: group.id,
-            expectedRevision: group.revision,
-            conversationId: sendResult.value.conversation.id,
-          },
-        },
-      });
-    }
-
-    setComposerOverrides((prev) => resetOnceComposerOverrides(prev));
-    setSending(false);
-    setComposerText("");
   };
 
   const silanMessages: ReadonlyArray<SilanConversationMessage> = conversationDetail?.messages ?? [];
@@ -2089,8 +2536,13 @@ export function SilanGroupPage({
     .slice(0, 2)
     .map((m) => botsById.get(m.botId)?.name)
     .filter((name): name is string => Boolean(name));
-  const composerPlaceholder =
-    memberNamesForPlaceholder.length >= 2
+  const activeSpeakerName =
+    activeWorkSummary.primaryBotName ?? (activeSilanRunInGroup ? "Silan" : null);
+  const composerPlaceholder = groupReplying
+    ? activeSpeakerName
+      ? gt("{name} is replying, @ a member to float above…", { name: activeSpeakerName })
+      : gt("Someone is replying, @ a member to float above…")
+    : memberNamesForPlaceholder.length >= 2
       ? gt("Message the group, or type @ to address @{first} / @{second}…", {
           first: memberNamesForPlaceholder[0]!,
           second: memberNamesForPlaceholder[1]!,
@@ -2329,13 +2781,17 @@ export function SilanGroupPage({
                       />
                     ))}
 
-                    {timelineItems.map((entry) => {
+                    {timelineItems.map((entry, entryIndex) => {
                       if (entry.kind === "silanUser") {
                         return (
                           <GroupUserBubble
                             key={entry.key}
                             text={entry.message.content}
                             knownNames={knownMentionNames}
+                            landed={
+                              entryIndex === timelineItems.length - 1 &&
+                              lastLandedGroupContent === entry.message.content
+                            }
                           />
                         );
                       }
@@ -2507,8 +2963,66 @@ export function SilanGroupPage({
                       </div>
                     ) : null}
 
-                    {/* Direction B Sculpted Pill Composer */}
+                    {/* Floating Cloud Queue above Direction B Sculpted Pill Composer */}
                     <div data-silan-composer-root="">
+                      {groupQueueScopeKey && displayGroupQueueItems.length > 0 ? (
+                        <SilanQueueCloud
+                          mode="group"
+                          items={displayGroupQueueItems}
+                          expanded={groupQueueState.expanded}
+                          selectedId={groupQueueState.selectedId}
+                          editingId={groupQueueState.editingId}
+                          editDraft={groupQueueState.editDraft}
+                          replying={groupReplying}
+                          canUndoMerge={groupQueueState.mergedUndoSnapshot !== null}
+                          knownMentionNames={knownMentionNames}
+                          renderTargetAvatar={(target) =>
+                            target.kind === "bot" ? (
+                              <SilanBotAvatar
+                                seed={target.avatarSeed ?? "eng"}
+                                state="idle"
+                                size={16}
+                              />
+                            ) : (
+                              <SilanMonogramAvatar size={16} />
+                            )
+                          }
+                          onToggleExpanded={(next) =>
+                            useSilanQueueStore.getState().toggleExpanded(groupQueueScopeKey, next)
+                          }
+                          onSelectItem={(id) =>
+                            useSilanQueueStore.getState().selectItem(groupQueueScopeKey, id)
+                          }
+                          onSendNow={(id) => void handleSendGroupQueuedNow(id)}
+                          onBeginEdit={(id) => {
+                            const targetItem = displayGroupQueueItems.find(
+                              (item) => item.id === id,
+                            );
+                            if (!targetItem) return;
+                            useSilanQueueStore.getState().beginEdit(groupQueueScopeKey, id);
+                            useSilanQueueStore
+                              .getState()
+                              .updateEditDraft(groupQueueScopeKey, targetItem.content);
+                          }}
+                          onChangeEditDraft={(nextDraft) =>
+                            useSilanQueueStore
+                              .getState()
+                              .updateEditDraft(groupQueueScopeKey, nextDraft)
+                          }
+                          onCancelEdit={() =>
+                            useSilanQueueStore.getState().cancelEdit(groupQueueScopeKey)
+                          }
+                          onSaveEdit={() => void handleSaveGroupQueuedEdit()}
+                          onWithdraw={(id) => void handleWithdrawGroupQueued(id)}
+                          onReorder={(id, direction) =>
+                            void handleReorderGroupQueued(id, direction)
+                          }
+                          onMergeAll={() => void handleMergeGroupQueued()}
+                          onUndoMerge={() =>
+                            useSilanQueueStore.getState().undoMerge(groupQueueScopeKey)
+                          }
+                        />
+                      ) : null}
                       <form
                         ref={composerFormRef}
                         data-silan-composer=""
@@ -2625,18 +3139,33 @@ export function SilanGroupPage({
                               )
                             }
                           />
-                          <button
-                            type="submit"
-                            data-silan-pill-send=""
-                            data-state={
-                              sending || composerText.trim().length === 0 ? "disabled" : "ready"
-                            }
-                            aria-label={gt("Send Group message")}
-                            aria-busy={sending}
-                            disabled={sending || composerText.trim().length === 0}
-                          >
-                            <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
-                          </button>
+                          {groupReplying && composerText.trim().length === 0 ? (
+                            <button
+                              type="button"
+                              data-silan-pill-send=""
+                              data-state="stop"
+                              aria-label={gt("Stop")}
+                              disabled={stoppingGroup}
+                              onClick={() => void handleStopGroupActive()}
+                            >
+                              <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+                            </button>
+                          ) : (
+                            <button
+                              type="submit"
+                              data-silan-pill-send=""
+                              data-state={
+                                sending || composerText.trim().length === 0 ? "disabled" : "ready"
+                              }
+                              aria-label={
+                                groupReplying ? gt("Add to queue") : gt("Send Group message")
+                              }
+                              aria-busy={sending}
+                              disabled={sending || composerText.trim().length === 0}
+                            >
+                              <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
+                            </button>
+                          )}
                         </div>
                       </form>
                     </div>

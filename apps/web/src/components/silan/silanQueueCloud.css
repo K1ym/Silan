@@ -1,0 +1,547 @@
+/* Floating Cloud Bubbles ("浮云气泡") queue zone above the sculpted pill composer.
+   All colors derive from theme/Silan tokens (zero bare hex/rgb).
+   Zero continuous animations; 150ms/180ms calm landing transitions; instant under reduced motion.
+   Explicit user rule: NO cobalt focus ring/box around the inline editing cloud or textarea. */
+
+:root {
+  --silan-cloud-bg: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--silan-cobalt-50) 68%, var(--silan-paper)) 0%,
+    color-mix(in srgb, var(--silan-cobalt-100) 58%, var(--silan-paper)) 100%
+  );
+  --silan-cloud-bg-sel: linear-gradient(
+    180deg,
+    var(--silan-cobalt-50) 0%,
+    color-mix(in srgb, var(--silan-cobalt-100) 78%, var(--silan-paper)) 100%
+  );
+  --silan-cloud-bg-edit: color-mix(in srgb, var(--silan-cobalt-50) 54%, var(--silan-paper));
+  --silan-cloud-back-1: color-mix(in srgb, var(--silan-cobalt-100) 76%, var(--silan-paper));
+  --silan-cloud-back-2: color-mix(in srgb, var(--silan-cobalt-50) 94%, var(--silan-cobalt-100));
+  --silan-cloud-ink: color-mix(in srgb, var(--silan-cobalt-900) 48%, var(--silan-ink));
+  --silan-cloud-sub: color-mix(in srgb, var(--silan-cobalt-600) 24%, var(--muted-foreground));
+  --silan-cloud-shadow:
+    0 12px 32px color-mix(in srgb, var(--silan-cobalt-600) 9.5%, transparent),
+    0 2px 8px color-mix(in srgb, var(--silan-ink) 3%, transparent);
+  --silan-cloud-shadow-soft:
+    0 8px 22px color-mix(in srgb, var(--silan-cobalt-600) 7%, transparent),
+    0 1px 4px color-mix(in srgb, var(--silan-ink) 2%, transparent);
+  --silan-cloud-shadow-edit:
+    0 10px 30px color-mix(in srgb, var(--silan-cobalt-600) 13%, transparent),
+    0 2px 8px color-mix(in srgb, var(--silan-ink) 3%, transparent);
+  --silan-cloud-act-shadow:
+    0 8px 24px color-mix(in srgb, var(--silan-ink) 8%, transparent),
+    0 1px 4px color-mix(in srgb, var(--silan-ink) 3%, transparent);
+}
+
+.dark {
+  --silan-cloud-bg: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--silan-cobalt-800) 36%, var(--silan-paper)) 0%,
+    color-mix(in srgb, var(--silan-cobalt-900) 34%, var(--silan-paper)) 100%
+  );
+  --silan-cloud-bg-sel: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--silan-cobalt-700) 38%, var(--silan-paper)) 0%,
+    color-mix(in srgb, var(--silan-cobalt-800) 34%, var(--silan-paper)) 100%
+  );
+  --silan-cloud-bg-edit: color-mix(in srgb, var(--silan-cobalt-800) 32%, var(--silan-paper));
+  --silan-cloud-back-1: color-mix(in srgb, var(--silan-cobalt-800) 42%, var(--silan-paper));
+  --silan-cloud-back-2: color-mix(in srgb, var(--silan-cobalt-900) 38%, var(--silan-paper));
+  --silan-cloud-ink: color-mix(in srgb, var(--silan-cobalt-100) 86%, var(--silan-white));
+  --silan-cloud-sub: color-mix(in srgb, var(--silan-cobalt-300) 34%, var(--muted-foreground));
+  --silan-cloud-shadow:
+    0 14px 36px color-mix(in srgb, black 44%, transparent),
+    0 2px 10px color-mix(in srgb, black 24%, transparent);
+  --silan-cloud-shadow-soft: 0 10px 26px color-mix(in srgb, black 34%, transparent);
+  --silan-cloud-shadow-edit: 0 12px 32px color-mix(in srgb, black 46%, transparent);
+  --silan-cloud-act-shadow:
+    0 10px 28px color-mix(in srgb, black 48%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--silan-white) 7%, transparent);
+}
+
+[data-silan-cloud-zone] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding-inline-end: 6px;
+  margin-bottom: 14px;
+}
+
+[data-silan-cloud-stack] {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: min(446px, 100%);
+}
+
+[data-silan-cloud-ghost="2"] {
+  width: 68%;
+  height: 22px;
+  margin-inline-end: 18px;
+  margin-bottom: -12px;
+  border-radius: 20px 20px 8px 20px;
+  background: var(--silan-cloud-back-2);
+  opacity: 0.84;
+  box-shadow: var(--silan-cloud-shadow-soft);
+  pointer-events: none;
+}
+
+[data-silan-cloud-ghost="1"] {
+  width: 84%;
+  height: 26px;
+  margin-inline-end: 8px;
+  margin-bottom: -14px;
+  border-radius: 22px 22px 8px 22px;
+  background: var(--silan-cloud-back-1);
+  opacity: 0.94;
+  box-shadow: var(--silan-cloud-shadow-soft);
+  pointer-events: none;
+}
+
+[data-silan-cloud-column] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 11px;
+  width: 100%;
+}
+
+[data-silan-cloud-entry] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 100%;
+}
+
+[data-silan-cloud-bubble] {
+  position: relative;
+  z-index: 2;
+  max-width: min(446px, 100%);
+  padding: 12px 18px;
+  border: 0;
+  border-radius: 24px 24px 7px 24px;
+  background: var(--silan-cloud-bg);
+  box-shadow: var(--silan-cloud-shadow);
+  color: var(--silan-cloud-ink);
+  font-size: 14.5px;
+  line-height: 1.58;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  outline: none;
+  transition:
+    transform 150ms ease-out,
+    box-shadow 150ms ease-out,
+    opacity 150ms ease-out;
+}
+
+[data-silan-cloud-bubble]:hover:not([data-editing="true"]):not([data-status="leaving"]) {
+  transform: translateY(-1px);
+}
+
+[data-silan-cloud-bubble][data-selected="true"] {
+  background: var(--silan-cloud-bg-sel);
+}
+
+[data-silan-cloud-bubble][data-dimmed="true"] {
+  opacity: 0.78;
+}
+
+[data-silan-cloud-bubble][data-editing="true"] {
+  background: var(--silan-cloud-bg-edit);
+  box-shadow: var(--silan-cloud-shadow-edit);
+  cursor: text;
+  min-width: min(340px, 100%);
+  width: min(446px, 100%);
+}
+
+[data-silan-cloud-bubble][data-status="sending"] {
+  opacity: 0.72;
+  cursor: default;
+}
+
+[data-silan-cloud-bubble][data-status="leaving"] {
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+}
+
+/* Explicit user rule: no focus ring, outline, or border box while editing in the cloud. */
+[data-silan-cloud-editor] {
+  display: block;
+  width: 100%;
+  resize: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: var(--silan-cloud-ink);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  field-sizing: content;
+  min-height: 24px;
+  max-height: 180px;
+  outline: none;
+  box-shadow: none;
+  caret-color: var(--primary);
+}
+
+[data-silan-cloud-editor]:focus,
+[data-silan-cloud-editor]:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border: 0;
+}
+
+[data-silan-cloud-at] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px 0 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 500;
+  margin-inline-end: 6px;
+  vertical-align: 1px;
+}
+
+[data-silan-cloud-foot] {
+  margin-top: 8px;
+  padding-inline-end: 4px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--silan-cloud-sub);
+}
+
+[data-silan-cloud-foot][data-expanded="true"] {
+  margin-top: 10px;
+}
+
+[data-silan-cloud-foot-btn] {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 6px;
+  color: var(--silan-cloud-sub);
+  font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  outline: none;
+}
+
+[data-silan-cloud-foot-btn]:hover {
+  color: var(--foreground);
+  background: var(--color-silan-mist);
+}
+
+[data-silan-cloud-foot-btn][data-tone="primary"] {
+  color: var(--primary);
+  font-weight: 500;
+}
+
+[data-silan-cloud-foot-btn][data-tone="emphasis"] {
+  color: var(--muted-foreground);
+}
+
+[data-silan-cloud-dot] {
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--silan-cloud-sub);
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+
+[data-silan-cloud-trail] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+[data-silan-cloud-trail-dot="1"] {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--primary);
+  opacity: 0.24;
+}
+
+[data-silan-cloud-trail-dot="2"] {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--primary);
+  opacity: 0.16;
+}
+
+[data-silan-cloud-acts] {
+  margin-top: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--silan-paper);
+  box-shadow: var(--silan-cloud-act-shadow);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+[data-silan-cloud-act] {
+  border: 0;
+  background: transparent;
+  padding: 3px 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  outline: none;
+}
+
+[data-silan-cloud-act]:hover {
+  color: var(--foreground);
+}
+
+[data-silan-cloud-act][data-tone="primary"] {
+  color: var(--primary);
+}
+
+[data-silan-cloud-act][data-tone="danger"] {
+  color: var(--muted-foreground);
+}
+
+[data-silan-cloud-act][data-tone="danger"]:hover {
+  color: var(--destructive);
+}
+
+[data-silan-cloud-sep] {
+  width: 1px;
+  height: 11px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+[data-silan-cloud-ord] {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  outline: none;
+}
+
+[data-silan-cloud-ord]:hover:not(:disabled) {
+  background: var(--color-silan-row);
+  color: var(--foreground);
+}
+
+[data-silan-cloud-ord]:disabled {
+  opacity: 0.28;
+  pointer-events: none;
+}
+
+[data-silan-cloud-edit-bar] {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--silan-cloud-sub);
+}
+
+[data-silan-cloud-save-btn] {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--silan-action);
+  color: var(--silan-action-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  outline: none;
+}
+
+[data-silan-cloud-save-btn]:hover:not(:disabled) {
+  background: var(--silan-action-hover);
+}
+
+[data-silan-cloud-save-btn]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+[data-silan-cloud-cancel-btn] {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--color-silan-mist);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  outline: none;
+}
+
+[data-silan-cloud-cancel-btn]:hover {
+  background: var(--color-silan-row);
+  color: var(--foreground);
+}
+
+/* State 05: Neutral interrupted pill (not brick red) + muted interrupted partial reply */
+[data-silan-int-tag] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--color-silan-mist);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+[data-silan-int-tag] strong {
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+[data-silan-reply][data-interrupted="true"] {
+  color: var(--muted-foreground);
+}
+
+/* State 06: Single-shot 180ms calm landing transition on freshly landed user bubble */
+@keyframes silan-cloud-land-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+[data-silan-cloud-landed="true"] {
+  animation: silan-cloud-land-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* State 08: Tablet Portrait (640px – 959px) — right-floating cloud with left breathing room */
+@media (min-width: 640px) and (max-width: 959px) {
+  [data-silan-cloud-zone] {
+    padding-inline-end: 2px;
+  }
+
+  [data-silan-cloud-stack] {
+    max-width: 78%;
+  }
+
+  [data-silan-cloud-bubble] {
+    max-width: 78%;
+    padding: 11px 16px;
+    font-size: 14px;
+  }
+
+  [data-silan-cloud-stack] [data-silan-cloud-bubble] {
+    max-width: 100%;
+  }
+}
+
+/* State 08: Phone (< 640px, e.g. 390px) — capped expanded height (<= 46dvh), compact action bar */
+@media (max-width: 639px) {
+  [data-silan-cloud-zone] {
+    padding-inline-end: 0;
+    margin-bottom: 10px;
+  }
+
+  [data-silan-cloud-stack] {
+    max-width: 88%;
+  }
+
+  [data-silan-cloud-ghost="2"] {
+    display: none;
+  }
+
+  [data-silan-cloud-ghost="1"] {
+    height: 20px;
+    margin-bottom: -11px;
+  }
+
+  [data-silan-cloud-column] {
+    max-height: min(46dvh, 256px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    gap: 9px;
+    padding: 6px 2px 4px;
+  }
+
+  [data-silan-cloud-bubble] {
+    max-width: 88%;
+    padding: 10px 14px;
+    border-radius: 20px 20px 6px 20px;
+    font-size: 13.5px;
+    line-height: 1.52;
+  }
+
+  [data-silan-cloud-stack] [data-silan-cloud-bubble] {
+    max-width: 100%;
+  }
+
+  [data-silan-cloud-bubble][data-editing="true"] {
+    min-width: min(280px, 100%);
+    width: 100%;
+    max-width: 100%;
+  }
+
+  [data-silan-cloud-acts] {
+    padding: 3px 10px;
+    gap: 8px;
+  }
+
+  [data-silan-cloud-act] {
+    font-size: 11.5px;
+  }
+
+  [data-silan-cloud-foot] {
+    font-size: 11.5px;
+    margin-top: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-cloud-bubble] {
+    transition: none;
+  }
+
+  [data-silan-cloud-landed="true"] {
+    animation: none;
+  }
+}

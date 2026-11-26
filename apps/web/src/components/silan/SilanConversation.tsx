@@ -24,19 +24,26 @@ import {
 } from "@t3tools/client-runtime/state/silan";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
-import type {
-  SilanConversation as Conversation,
-  SilanConversationId,
-  SilanConversationMessage,
-  SilanMemory,
-  SilanMessageId,
-  SilanRunId,
-  SilanSpaceId,
-  SilanUnderstanding,
-  SilanWorkObjectId,
+import {
+  SilanQueuedMessageId,
+  SilanRevision,
+  type SilanConversation as Conversation,
+  type SilanConversationId,
+  type SilanConversationMessage,
+  type SilanMemory,
+  type SilanMessageId,
+  type SilanQueuedMessage as ContractSilanQueuedMessage,
+  type SilanRunId,
+  type SilanSpaceId,
+  type SilanUnderstanding,
+  type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
-import { isSilanRunRetryable, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
+import {
+  SilanCommandId,
+  isSilanRunRetryable,
+  type SilanRunSummary,
+} from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -55,6 +62,7 @@ import {
   ListChecksIcon,
   NotebookPenIcon,
   PanelRightIcon,
+  PauseIcon,
   PlusIcon,
   RotateCcwIcon,
   SlashIcon,
@@ -165,6 +173,18 @@ import {
   type SilanComposerAttachmentItem,
   type SilanComposerOverrideState,
 } from "./silanComposerPill.logic";
+import { SilanQueueCloud } from "./SilanQueueCloud";
+import {
+  INITIAL_SILAN_QUEUE_CLOUD_STATE,
+  SILAN_QUEUE_MAX_ITEMS,
+  computeReorderBeforeQueuedMessageId,
+  extractSilanQueueFailureMessage,
+  formatSilanQueueErrorMessage,
+  fromServerQueuedMessage,
+  shouldAutoDrainQueueOnRunTransition,
+  type SilanQueuedMessage,
+} from "./silanQueueCloud.logic";
+import { selectSilanQueueState, useSilanQueueStore } from "./silanQueueStore";
 import {
   describeSilanRunFailure,
   detectSilanComposerTrigger,
@@ -1666,6 +1686,11 @@ export function SilanTimeline({
     }
   }
 
+  const timelineQueueScopeKey = conversationId ? `conv:${environmentId}:${conversationId}` : null;
+  const lastLandedContent = useSilanQueueStore((s) =>
+    timelineQueueScopeKey ? (s.lastLandedContentByScope[timelineQueueScopeKey] ?? null) : null,
+  );
+
   return (
     <div
       {...workspaceAreaProps("conversation", 1, gt("Conversation"))}
@@ -1816,6 +1841,9 @@ export function SilanTimeline({
                         {message.content.trim().length > 0 ? (
                           <div
                             dir="auto"
+                            data-silan-cloud-landed={
+                              isLatest && lastLandedContent === message.content ? "true" : undefined
+                            }
                             className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
                           >
                             {message.content}
@@ -1896,6 +1924,11 @@ export function SilanTimeline({
                     {visibleOptimisticMessage.content.trim().length > 0 ? (
                       <div
                         dir="auto"
+                        data-silan-cloud-landed={
+                          lastLandedContent === visibleOptimisticMessage.content
+                            ? "true"
+                            : undefined
+                        }
                         className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
                       >
                         {visibleOptimisticMessage.content}
@@ -2717,6 +2750,7 @@ function SilanResponse({
         <SilanResponseText
           text={displayedText}
           streaming={runActive || isDraining}
+          interrupted={run.status === "interrupted"}
           modelBadge={
             run.model && savedDefaultModel && run.model !== savedDefaultModel
               ? formatSilanComposerModelLabel(run.model)
@@ -2751,6 +2785,7 @@ function SilanResponse({
 const emptyRunText = Atom.make("");
 const emptyLiveReasoning = Atom.make<SilanLiveReasoning | undefined>(undefined);
 const emptyActiveTools = Atom.make<ReadonlyArray<SilanActiveTool>>([]);
+const emptyQueuedMessagesAtom = Atom.make<ReadonlyArray<ContractSilanQueuedMessage>>([]);
 
 function SilanRunFailureNotice({
   failure,
@@ -2841,9 +2876,11 @@ function SilanRunFailureNotice({
         className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
         role="status"
       >
-        <span className="font-medium text-foreground">{headline}</span>
-        <span>·</span>
-        <span>{reason}</span>
+        <span data-silan-int-tag="">
+          <PauseIcon aria-hidden="true" className="size-3 shrink-0" strokeWidth={1.8} />
+          <strong>{gt("Interrupted", { $context: "silan status" })}</strong>
+          <span>· {gt("kept what was written")}</span>
+        </span>
         {failure.actions.includes("continue") ? (
           <InlineButton tone="default" disabled={busy} onClick={() => onAction("continue")}>
             {actionLabels.continue}
@@ -2918,16 +2955,18 @@ function SilanRunFailureNotice({
 function SilanResponseText({
   text,
   streaming,
+  interrupted = false,
   modelBadge,
   fork,
 }: {
   readonly text: string;
   readonly streaming: boolean;
+  readonly interrupted?: boolean | undefined;
   readonly modelBadge?: string | undefined;
   readonly fork?: ReactNode;
 }) {
   return (
-    <div data-silan-reply="">
+    <div data-silan-reply="" data-interrupted={interrupted ? "true" : undefined}>
       <ChatMarkdown
         text={text}
         cwd={undefined}
@@ -3163,6 +3202,12 @@ export function SilanComposer({
   const [stopping, setStopping] = useState(false);
   const createConversation = useAtomCommand(silan.createConversation, { reportFailure: false });
   const appendUserMessage = useAtomCommand(silan.appendUserMessage, { reportFailure: false });
+  const mutateQueue = useAtomCommand(silan.mutateQueue, { reportFailure: false });
+  const listQueue = useAtomCommand(silan.listQueue, { reportFailure: false });
+  const serverQueueEnabled = useAtomValue(silan.queueCapability(environmentId));
+  const serverQueuedMessages = useAtomValue(
+    conversationId ? silan.queuedMessages(environmentId)(conversationId) : emptyQueuedMessagesAtom,
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [caretOffset, setCaretOffset] = useState(0);
@@ -3175,6 +3220,57 @@ export function SilanComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const isSaving = useRef(false);
+  const queueScopeKey = conversationId ? `conv:${environmentId}:${conversationId}` : null;
+  const queueState = useSilanQueueStore((s) =>
+    queueScopeKey
+      ? selectSilanQueueState(s.byScope, queueScopeKey)
+      : INITIAL_SILAN_QUEUE_CLOUD_STATE,
+  );
+  const pendingPromotedRef = useRef<SilanQueuedMessage | null>(null);
+  const prevActiveRunRef = useRef<boolean>(Boolean(activeRun));
+  const activeRunRef = useRef(activeRun);
+  const drainTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const latestConversationRef = useRef(conversation);
+  const prevServerQueueRef = useRef<ReadonlyArray<ContractSilanQueuedMessage>>([]);
+  const localCancelIdRef = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest run and conversation snapshot accessible inside drain timers without restarting them
+  useEffect(() => {
+    activeRunRef.current = activeRun;
+    latestConversationRef.current = conversation;
+  }, [activeRun, conversation]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors server-authoritative queuedMessages atom into cloud view store or hydrates fallback session queue
+  useEffect(() => {
+    if (!queueScopeKey) return;
+    if (!serverQueueEnabled) {
+      useSilanQueueStore.getState().hydrateScope(queueScopeKey);
+      return () => {
+        for (const timer of drainTimersRef.current) clearTimeout(timer);
+        drainTimersRef.current = [];
+      };
+    }
+    const prev = prevServerQueueRef.current;
+    prevServerQueueRef.current = serverQueuedMessages;
+    if (prev.length > 0 && serverQueuedMessages.length < prev.length) {
+      const prevHead = prev[0];
+      const stillPresent = prevHead
+        ? serverQueuedMessages.some((item) => item.id === prevHead.id)
+        : true;
+      if (prevHead && !stillPresent && localCancelIdRef.current !== prevHead.id) {
+        useSilanQueueStore.getState().markLandedContent(queueScopeKey, prevHead.content);
+      }
+    }
+    localCancelIdRef.current = null;
+    useSilanQueueStore.getState().replaceItemsFromServer(
+      queueScopeKey,
+      serverQueuedMessages.map((msg) => fromServerQueuedMessage(msg)),
+    );
+    return () => {
+      for (const timer of drainTimersRef.current) clearTimeout(timer);
+      drainTimersRef.current = [];
+    };
+  }, [queueScopeKey, serverQueueEnabled, serverQueuedMessages]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts in-flight uploads and revokes browser object URLs on unmount
   useEffect(() => {
@@ -3799,9 +3895,494 @@ export function SilanComposer({
     }
   }
 
+  const dispatchQueuedItem = useStableCallback(async (item: SilanQueuedMessage) => {
+    const activeConv = latestConversationRef.current;
+    if (!activeConv || !queueScopeKey || isSaving.current) return;
+    const pending = makeSilanPendingMessage({
+      conversation: activeConv,
+      text: item.content,
+      ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+      surface: isElectron ? "desktop" : "web",
+      commandId: randomUUID(),
+      ...(item.noteReference ? { noteReference: item.noteReference } : {}),
+      ...(modelConfigured
+        ? {
+            runRequest: {
+              materials: item.materials ?? [],
+              ...(item.runOverrides?.model !== undefined ? { model: item.runOverrides.model } : {}),
+              ...(item.runOverrides?.reasoningEffort !== undefined
+                ? { reasoningEffort: item.runOverrides.reasoningEffort }
+                : {}),
+            },
+          }
+        : {}),
+    });
+    if (!pending || pending._tag !== "Append") return;
+    const sent = "content" in pending.input ? pending.input : undefined;
+    useSilanQueueStore.getState().markLandedContent(queueScopeKey, item.content);
+    if (sent && (sent.content.trim().length > 0 || (sent.attachments?.length ?? 0) > 0)) {
+      onOptimisticMessageChange?.({
+        commandId: pending.input.commandId,
+        environmentId,
+        conversationId: activeConv.id,
+        baseMessageCount: messageCount,
+        content: sent.content,
+        ...(sent.attachments?.length ? { attachments: sent.attachments } : {}),
+      });
+    }
+    isSaving.current = true;
+    setSaving(true);
+    setError(null);
+    const result = await appendUserMessage({ environmentId, input: pending.input });
+    isSaving.current = false;
+    setSaving(false);
+    onOptimisticMessageChange?.(null);
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      if (isSilanAccessDenied(failure)) {
+        onDenied();
+        return;
+      }
+      if (
+        hasSilanErrorTag(failure, "SilanRunRequestError") &&
+        failure &&
+        typeof failure === "object" &&
+        "reason" in failure &&
+        failure.reason === "busy"
+      ) {
+        pendingPromotedRef.current = item;
+        return;
+      }
+      useSilanQueueStore.getState().enqueue(queueScopeKey, {
+        id: item.id,
+        content: item.content,
+        createdAt: item.createdAt,
+        ...(item.attachments ? { attachments: item.attachments } : {}),
+        ...(item.materials ? { materials: item.materials } : {}),
+        ...(item.noteReference ? { noteReference: item.noteReference } : {}),
+        ...(item.runOverrides ? { runOverrides: item.runOverrides } : {}),
+      });
+      if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) {
+        onConflict();
+        setError(gt("The conversation changed. Try saving again."));
+      } else {
+        setError(gt("Could not send the queued message. It is still waiting above."));
+      }
+    }
+  });
+
+  const handleQueueMutationFailure = useStableCallback(
+    (failure: unknown, fallbackMessage: string) => {
+      if (isSilanAccessDenied(failure)) {
+        onDenied();
+        return;
+      }
+      if (hasSilanErrorTag(failure, "SilanRevisionConflictError") && conversationId) {
+        void listQueue({ environmentId, input: { conversationId } });
+      }
+      setError(extractSilanQueueFailureMessage(failure, gt) ?? fallbackMessage);
+    },
+  );
+
+  const handleSendQueuedNow = useStableCallback(async (id: string) => {
+    if (!queueScopeKey || !conversationId) return;
+    if (serverQueueEnabled) {
+      const targetItem = queueState.items.find((item) => item.id === id);
+      if (targetItem) {
+        useSilanQueueStore.getState().markLandedContent(queueScopeKey, targetItem.content);
+      }
+      setError(null);
+      const result = await mutateQueue({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          conversationId,
+          change: {
+            action: "sendNow",
+            queuedMessageId: SilanQueuedMessageId.make(id),
+          },
+        },
+      });
+      if (result._tag === "Failure") {
+        handleQueueMutationFailure(
+          squashAtomCommandFailure(result),
+          gt("Could not send the queued message. It is still waiting above."),
+        );
+      }
+      return;
+    }
+    for (const timer of drainTimersRef.current) clearTimeout(timer);
+    drainTimersRef.current = [];
+    const removed = useSilanQueueStore.getState().dequeue(queueScopeKey, id);
+    if (!removed) return;
+    if (activeRun && canStop) {
+      pendingPromotedRef.current = removed;
+      setStopping(true);
+      const stopResult = await stopRun({
+        environmentId,
+        input: { conversationId, runId: activeRun.id, commandId: CommandId.make(randomUUID()) },
+      });
+      setStopping(false);
+      if (stopResult._tag === "Failure") {
+        if (isSilanAccessDenied(squashAtomCommandFailure(stopResult))) {
+          onDenied();
+          return;
+        }
+      }
+      // If activeRun already cleared while awaiting stopRun, dispatch immediately; otherwise the run-transition effect will fire it.
+      if (!activeRunRef.current) {
+        const nextItem = pendingPromotedRef.current;
+        pendingPromotedRef.current = null;
+        if (nextItem) void dispatchQueuedItem(nextItem);
+      }
+      return;
+    }
+    void dispatchQueuedItem(removed);
+  });
+
+  const handleSaveQueuedEdit = useStableCallback(async () => {
+    if (!queueScopeKey) return;
+    if (!serverQueueEnabled || !conversationId) {
+      useSilanQueueStore.getState().saveEdit(queueScopeKey);
+      return;
+    }
+    const editingId = queueState.editingId;
+    const trimmed = queueState.editDraft.trim();
+    if (!editingId || trimmed.length === 0) return;
+    const editingItem = queueState.items.find((item) => item.id === editingId);
+    if (!editingItem) {
+      useSilanQueueStore.getState().cancelEdit(queueScopeKey);
+      return;
+    }
+    setError(null);
+    const result = await mutateQueue({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        conversationId,
+        change: {
+          action: "edit",
+          queuedMessageId: SilanQueuedMessageId.make(editingItem.id),
+          expectedRevision: SilanRevision.make(editingItem.revision),
+          content: trimmed,
+        },
+      },
+    });
+    if (result._tag === "Failure") {
+      handleQueueMutationFailure(
+        squashAtomCommandFailure(result),
+        gt("Could not update the queue. Try again."),
+      );
+      return;
+    }
+    useSilanQueueStore.getState().cancelEdit(queueScopeKey);
+  });
+
+  const handleWithdrawQueued = useStableCallback(async (id: string) => {
+    if (!queueScopeKey) return;
+    if (!serverQueueEnabled || !conversationId) {
+      useSilanQueueStore.getState().withdraw(queueScopeKey, id);
+      return;
+    }
+    localCancelIdRef.current = id;
+    setError(null);
+    const result = await mutateQueue({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        conversationId,
+        change: {
+          action: "cancel",
+          queuedMessageId: SilanQueuedMessageId.make(id),
+        },
+      },
+    });
+    if (result._tag === "Failure") {
+      localCancelIdRef.current = null;
+      handleQueueMutationFailure(
+        squashAtomCommandFailure(result),
+        gt("Could not update the queue. Try again."),
+      );
+    }
+  });
+
+  const handleReorderQueued = useStableCallback(async (id: string, direction: "up" | "down") => {
+    if (!queueScopeKey) return;
+    if (!serverQueueEnabled || !conversationId) {
+      useSilanQueueStore.getState().reorder(queueScopeKey, id, direction);
+      return;
+    }
+    const beforeId = computeReorderBeforeQueuedMessageId(queueState.items, id, direction);
+    if (beforeId === undefined) return;
+    setError(null);
+    const result = await mutateQueue({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        conversationId,
+        change: {
+          action: "reorder",
+          queuedMessageId: SilanQueuedMessageId.make(id),
+          beforeQueuedMessageId: beforeId === null ? null : SilanQueuedMessageId.make(beforeId),
+        },
+      },
+    });
+    if (result._tag === "Failure") {
+      handleQueueMutationFailure(
+        squashAtomCommandFailure(result),
+        gt("Could not update the queue. Try again."),
+      );
+    }
+  });
+
+  const handleMergeQueued = useStableCallback(async () => {
+    if (!queueScopeKey) return;
+    if (!serverQueueEnabled || !conversationId) {
+      useSilanQueueStore.getState().mergeAll(queueScopeKey, randomUUID(), new Date().toISOString());
+      return;
+    }
+    const snapshot = queueState.items;
+    if (snapshot.length < 2) return;
+    setError(null);
+    const result = await mutateQueue({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        conversationId,
+        change: { action: "merge" },
+      },
+    });
+    if (result._tag === "Failure") {
+      handleQueueMutationFailure(
+        squashAtomCommandFailure(result),
+        gt("Could not update the queue. Try again."),
+      );
+      return;
+    }
+    useSilanQueueStore.getState().setMergedUndoSnapshot(queueScopeKey, snapshot);
+    useSilanQueueStore.getState().toggleExpanded(queueScopeKey, false);
+  });
+
+  const handleUndoMergeQueued = useStableCallback(async () => {
+    if (!queueScopeKey) return;
+    if (!serverQueueEnabled || !conversationId) {
+      useSilanQueueStore.getState().undoMerge(queueScopeKey);
+      return;
+    }
+    const snapshot = queueState.mergedUndoSnapshot;
+    const mergedHead = queueState.items[0];
+    if (!snapshot || snapshot.length < 2 || !mergedHead) return;
+    useSilanQueueStore.getState().setMergedUndoSnapshot(queueScopeKey, null);
+    setError(null);
+    const first = snapshot[0]!;
+    const editRes = await mutateQueue({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        conversationId,
+        change: {
+          action: "edit",
+          queuedMessageId: SilanQueuedMessageId.make(mergedHead.id),
+          expectedRevision: SilanRevision.make(mergedHead.revision),
+          content: first.content,
+          ...(first.attachments ? { attachments: first.attachments } : {}),
+        },
+      },
+    });
+    if (editRes._tag === "Failure") {
+      handleQueueMutationFailure(
+        squashAtomCommandFailure(editRes),
+        gt("Could not update the queue. Try again."),
+      );
+      return;
+    }
+    const timeZone = resolveSilanClientTimeZone();
+    for (const item of snapshot.slice(1)) {
+      const enqRes = await mutateQueue({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          conversationId,
+          change: {
+            action: "enqueue",
+            content: item.content,
+            ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+            clientMetadata: {
+              surface: isElectron ? "desktop" : "web",
+              ...(timeZone === undefined ? {} : { timeZone }),
+            },
+            mode: "queue",
+          },
+        },
+      });
+      if (enqRes._tag === "Failure") {
+        handleQueueMutationFailure(
+          squashAtomCommandFailure(enqRes),
+          gt("Could not update the queue. Try again."),
+        );
+        return;
+      }
+    }
+    useSilanQueueStore.getState().toggleExpanded(queueScopeKey, true);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drains the next floating cloud after a run completes when running against a server without durable queue support
+  useEffect(() => {
+    const prevActive = prevActiveRunRef.current;
+    const nextActive = Boolean(activeRun);
+    prevActiveRunRef.current = nextActive;
+
+    if (!queueScopeKey || serverQueueEnabled) return;
+    if (!nextActive && pendingPromotedRef.current) {
+      const promoted = pendingPromotedRef.current;
+      pendingPromotedRef.current = null;
+      void dispatchQueuedItem(promoted);
+      return;
+    }
+
+    if (
+      !shouldAutoDrainQueueOnRunTransition({
+        previousActive: prevActive,
+        nextActive,
+        latestRunStatus: latestRun?.status ?? null,
+        queuedCount: queueState.items.length,
+        isEditing: queueState.editingId !== null,
+        isSending: isSaving.current,
+      })
+    ) {
+      return;
+    }
+
+    const head = queueState.items[0];
+    if (!head || head.status !== "queued") return;
+
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+
+    if (reducedMotion) {
+      const dequeued = useSilanQueueStore.getState().dequeue(queueScopeKey, head.id);
+      if (dequeued) void dispatchQueuedItem(dequeued);
+      return;
+    }
+
+    useSilanQueueStore.getState().markStatus(queueScopeKey, head.id, "sending");
+    const t1 = setTimeout(() => {
+      useSilanQueueStore.getState().markStatus(queueScopeKey, head.id, "leaving");
+    }, 150);
+    const t2 = setTimeout(() => {
+      const dequeued = useSilanQueueStore.getState().dequeue(queueScopeKey, head.id);
+      if (dequeued) void dispatchQueuedItem(dequeued);
+    }, 300);
+    drainTimersRef.current = [t1, t2];
+  }, [
+    activeRun,
+    dispatchQueuedItem,
+    latestRun?.status,
+    queueScopeKey,
+    queueState.editingId,
+    queueState.items,
+    serverQueueEnabled,
+  ]);
+
   async function save(continueFromRunId?: SilanRunId) {
     if (!canSubmit || isSaving.current || hasBlockingAttachments) return;
     const current = registry.get(draftAtom);
+    if (
+      (replying || queueState.items.length > 0) &&
+      !continueFromRunId &&
+      conversation &&
+      queueScopeKey &&
+      current.pending === null
+    ) {
+      const trimmed = current.text.trim();
+      if (trimmed.length === 0 && readyChatAttachments.length === 0) return;
+      if (queueState.items.length >= SILAN_QUEUE_MAX_ITEMS) {
+        setError(formatSilanQueueErrorMessage("queueFull", gt));
+        return;
+      }
+      const overrides = buildSilanRunRequestOverrides({
+        selection: resolvedSelection,
+        savedModel,
+      });
+      if (serverQueueEnabled && conversationId) {
+        const timeZone = resolveSilanClientTimeZone();
+        isSaving.current = true;
+        setSaving(true);
+        setError(null);
+        const result = await mutateQueue({
+          environmentId,
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            conversationId,
+            change: {
+              action: "enqueue",
+              content: trimmed,
+              ...(readyChatAttachments.length > 0 ? { attachments: readyChatAttachments } : {}),
+              clientMetadata: {
+                surface: isElectron ? "desktop" : "web",
+                ...(timeZone === undefined ? {} : { timeZone }),
+              },
+              ...(noteReference ? { noteReference } : {}),
+              ...(modelConfigured
+                ? {
+                    runRequest: {
+                      materials: current.materials ?? [],
+                      ...(overrides.model !== undefined ? { model: overrides.model } : {}),
+                      ...(overrides.reasoningEffort !== undefined
+                        ? { reasoningEffort: overrides.reasoningEffort }
+                        : {}),
+                    },
+                  }
+                : {}),
+              mode: "queue",
+            },
+          },
+        });
+        isSaving.current = false;
+        setSaving(false);
+        if (result._tag === "Failure") {
+          handleQueueMutationFailure(
+            squashAtomCommandFailure(result),
+            gt("Could not update the queue. Try again."),
+          );
+          return;
+        }
+        if (result.value.status === "dispatched") {
+          useSilanQueueStore.getState().markLandedContent(queueScopeKey, trimmed);
+        }
+      } else {
+        useSilanQueueStore.getState().enqueue(queueScopeKey, {
+          id: randomUUID(),
+          content: trimmed,
+          ...(readyChatAttachments.length > 0 ? { attachments: readyChatAttachments } : {}),
+          ...(current.materials && current.materials.length > 0
+            ? { materials: current.materials }
+            : {}),
+          ...(noteReference ? { noteReference } : {}),
+          ...(overrides.model !== undefined || overrides.reasoningEffort !== undefined
+            ? { runOverrides: overrides }
+            : {}),
+        });
+      }
+      silanDrafts.setText(registry, environmentId, conversationId, "");
+      if (current.materials && current.materials.length > 0) {
+        silanDrafts.editMaterials(registry, environmentId, conversationId, () => []);
+      }
+      setSelectedMentions([]);
+      updateOverrideState((prev) => resetOnceComposerOverrides(prev));
+      updateLocalAttachments((prev) => {
+        for (const item of prev) {
+          if (item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+            blobUrlsRef.current.delete(item.previewUrl);
+          }
+        }
+        return [];
+      });
+      setError(null);
+      return;
+    }
     const pending =
       current.pending ??
       (continueFromRunId && conversation
@@ -4024,9 +4605,11 @@ export function SilanComposer({
         ? pendingMessage
           ? gt("Confirm previous message")
           : gt("Continue")
-        : modelConfigured
-          ? gt("Send message")
-          : gt("Save message");
+        : replying
+          ? gt("Add to queue")
+          : modelConfigured
+            ? gt("Send message")
+            : gt("Save message");
 
   const hasRetryOrContinue =
     !activeRun && latestRun && (latestRun.status === "interrupted" || canRetry) && modelConfigured;
@@ -4040,7 +4623,7 @@ export function SilanComposer({
   });
 
   const placeholderText = replying
-    ? gt("She's replying, anything you send will steer her…")
+    ? gt("She's replying, keep typing and it'll float above…")
     : placeholderOverride
       ? placeholderOverride
       : modelConfigured
@@ -4271,6 +4854,34 @@ export function SilanComposer({
         </div>
       ) : null}
 
+      {queueScopeKey && queueState.items.length > 0 ? (
+        <SilanQueueCloud
+          mode="conversation"
+          items={queueState.items}
+          expanded={queueState.expanded}
+          selectedId={queueState.selectedId}
+          editingId={queueState.editingId}
+          editDraft={queueState.editDraft}
+          replying={replying}
+          canUndoMerge={queueState.mergedUndoSnapshot !== null}
+          onToggleExpanded={(next) =>
+            useSilanQueueStore.getState().toggleExpanded(queueScopeKey, next)
+          }
+          onSelectItem={(id) => useSilanQueueStore.getState().selectItem(queueScopeKey, id)}
+          onSendNow={(id) => void handleSendQueuedNow(id)}
+          onBeginEdit={(id) => useSilanQueueStore.getState().beginEdit(queueScopeKey, id)}
+          onChangeEditDraft={(nextDraft) =>
+            useSilanQueueStore.getState().updateEditDraft(queueScopeKey, nextDraft)
+          }
+          onCancelEdit={() => useSilanQueueStore.getState().cancelEdit(queueScopeKey)}
+          onSaveEdit={() => void handleSaveQueuedEdit()}
+          onWithdraw={(id) => void handleWithdrawQueued(id)}
+          onReorder={(id, direction) => void handleReorderQueued(id, direction)}
+          onMergeAll={() => void handleMergeQueued()}
+          onUndoMerge={() => void handleUndoMergeQueued()}
+        />
+      ) : null}
+
       <form
         ref={form}
         data-silan-composer=""
@@ -4417,7 +5028,7 @@ export function SilanComposer({
                 </p>
               ) : replying ? (
                 <span className="text-xs font-medium text-primary">
-                  {gt("She's replying, send to steer")}
+                  {gt("She's replying, sends after she finishes")}
                 </span>
               ) : null}
               <span className="flex-1" />
