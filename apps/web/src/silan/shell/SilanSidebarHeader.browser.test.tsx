@@ -262,4 +262,33 @@ describe("SilanSidebarHeader", () => {
       expect(screen.router?.state.location.pathname).toBe("/settings/connections");
     });
   });
+
+  it("shows the stateless unconnected capsule, calm sentence, and disabled actions when no computer is connected", async () => {
+    setup({
+      environments: [],
+      environmentId: null,
+      status: "loading",
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanSidebarHeader />
+      </SidebarProvider>,
+      { router: "/silan" },
+    );
+
+    const pill = screen.getByRole("button", { name: "No computer connected" });
+    await expect.element(pill).toBeVisible();
+    await expect
+      .element(
+        screen.getByText(
+          "No computer connected yet. Once connected, your spaces and conversations will appear here.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "New topic" })).toBeDisabled();
+    const flower = screen.getByRole("img", { name: "Offline" });
+    expect(flower.element().querySelectorAll("path[data-rotating]")).toHaveLength(0);
+    expect(flower.element().querySelector("path")?.getAttribute("stroke-dasharray")).toBe("3 4");
+  });
 });

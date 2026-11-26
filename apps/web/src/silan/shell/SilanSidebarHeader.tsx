@@ -12,7 +12,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
-import { BookIcon, InboxIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { BookIcon, ChevronDownIcon, InboxIcon, SquarePenIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -144,6 +144,7 @@ export function SilanSidebarHeader({
   }
 
   const selectedEnvironment = environments.find((env) => env.environmentId === environmentId);
+  const noComputerConnected = environments.length === 0;
   const showEnvironmentSwitcher = environments.length > 0;
   const machineLabel = resolveSilanMachineDisplayLabel(
     selectedEnvironment?.label,
@@ -189,6 +190,12 @@ export function SilanSidebarHeader({
   const countText = (count: number) => (isChinese ? formatSilanChineseCount(count) : String(count));
 
   const sentenceText = (() => {
+    if (noComputerConnected) {
+      return gt(
+        "No computer connected yet. Once connected, your spaces and conversations will appear here.",
+        { $context: "silan header no computer connected sentence" },
+      );
+    }
     const { sentence } = headerState;
     switch (sentence.kind) {
       case "offline": {
@@ -365,7 +372,20 @@ export function SilanSidebarHeader({
   const remembersLabel = gt("Remembers", { $context: "silan sidebar header button" });
   const newTopicLabel = gt("New topic");
   const closeSidebarLabel = gt("Close sidebar");
-  const panelReady = environmentId !== null && selection.status === "ready";
+  const panelReady = !noComputerConnected && environmentId !== null && selection.status === "ready";
+  const effectiveFlowerKind: SilanHeaderState["kind"] = noComputerConnected
+    ? "off"
+    : headerState.kind;
+  const effectiveFlowerLayers: ReadonlyArray<SilanHeaderFlowerLayer> = noComputerConnected
+    ? [
+        {
+          tone: "idleGrey",
+          strokeWidth: 1.1,
+          opacity: 0.78,
+          dashed: true,
+        },
+      ]
+    : headerState.flower.layers;
 
   // Mod+Shift+I toggles the "Needs you" (/inbox) page (copy.md §7).
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches a window keydown listener for the Mod+Shift+I Needs-you page shortcut while mounted.
@@ -405,7 +425,27 @@ export function SilanSidebarHeader({
           void navigate({ to: "/settings/connections" });
         }}
       />
-    ) : null;
+    ) : (
+      <button
+        type="button"
+        data-silan-machine-pill="unconnected"
+        onClick={() => {
+          closeMobile();
+          void navigate({ to: "/settings/connections" });
+        }}
+        className={cn(
+          "[-webkit-app-region:no-drag] inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-silan-row px-2.5 font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:bg-silan-row-on hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          isMobile ? "h-6 text-2xs" : "h-6 text-xs",
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full border border-muted-foreground/80"
+        />
+        <span>{gt("No computer connected", { $context: "silan unconnected capsule" })}</span>
+        <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0" />
+      </button>
+    );
 
   if (isMobile) {
     return (
@@ -416,16 +456,16 @@ export function SilanSidebarHeader({
         className={cn("relative shrink-0 px-4 pt-3.5 pb-2.5", isElectron && "drag-region")}
       >
         <svg
-          key={`flower-${fadeState.signature}`}
+          key={`flower-${noComputerConnected ? "unconnected" : fadeState.signature}`}
           data-silan-header-flower=""
-          data-flower-state={headerState.kind}
-          data-silan-header-fade={fadeState.faded ? "" : undefined}
+          data-flower-state={effectiveFlowerKind}
+          data-silan-header-fade={!noComputerConnected && fadeState.faded ? "" : undefined}
           role="img"
-          aria-label={flowerStatusLabels[headerState.kind]}
+          aria-label={flowerStatusLabels[effectiveFlowerKind]}
           viewBox="-1 -1 2 2"
           className="pointer-events-none absolute overflow-visible"
         >
-          {headerState.flower.layers.map(renderFlowerLayer)}
+          {effectiveFlowerLayers.map(renderFlowerLayer)}
         </svg>
 
         <div className="relative z-10 flex min-w-0 items-center gap-1.5">
@@ -466,6 +506,7 @@ export function SilanSidebarHeader({
                 size="icon-xs"
                 variant="ghost-muted"
                 aria-label={newTopicLabel}
+                disabled={noComputerConnected}
                 onClick={startNewTopic}
               >
                 <SquarePenIcon strokeWidth={1.5} />
@@ -508,16 +549,16 @@ export function SilanSidebarHeader({
       )}
     >
       <svg
-        key={`flower-${fadeState.signature}`}
+        key={`flower-${noComputerConnected ? "unconnected" : fadeState.signature}`}
         data-silan-header-flower=""
-        data-flower-state={headerState.kind}
-        data-silan-header-fade={fadeState.faded ? "" : undefined}
+        data-flower-state={effectiveFlowerKind}
+        data-silan-header-fade={!noComputerConnected && fadeState.faded ? "" : undefined}
         role="img"
-        aria-label={flowerStatusLabels[headerState.kind]}
+        aria-label={flowerStatusLabels[effectiveFlowerKind]}
         viewBox="-1 -1 2 2"
         className="pointer-events-none absolute overflow-visible"
       >
-        {headerState.flower.layers.map(renderFlowerLayer)}
+        {effectiveFlowerLayers.map(renderFlowerLayer)}
       </svg>
 
       <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-2 pr-10">
@@ -532,18 +573,25 @@ export function SilanSidebarHeader({
 
       <p className="relative z-10 mt-2 text-xs leading-4 text-muted-foreground">{dayLine}</p>
       <p
-        key={`sentence-${fadeState.signature}`}
+        key={`sentence-${noComputerConnected ? "unconnected" : fadeState.signature}`}
         data-silan-header-sentence=""
-        data-silan-header-fade={fadeState.faded ? "" : undefined}
+        data-silan-header-fade={!noComputerConnected && fadeState.faded ? "" : undefined}
         className={cn(
           "relative z-10 mt-1 pr-9 text-sm leading-5.5",
-          headerState.kind === "off" ? "text-muted-foreground" : "text-foreground",
+          noComputerConnected || headerState.kind === "off"
+            ? "text-muted-foreground"
+            : "text-foreground",
         )}
       >
         {sentenceText}
       </p>
 
-      <div className="[-webkit-app-region:no-drag] relative z-10 mt-1.5 -ms-1.5 flex items-center gap-0.5">
+      <div
+        className={cn(
+          "[-webkit-app-region:no-drag] relative z-10 mt-1.5 -ms-1.5 flex items-center gap-0.5",
+          noComputerConnected && "opacity-35",
+        )}
+      >
         <HeaderIconTooltip label={needsYouLabel}>
           <Button
             size="icon-sm"
@@ -573,6 +621,7 @@ export function SilanSidebarHeader({
             size="icon-sm"
             variant="ghost-muted"
             aria-label={newTopicLabel}
+            disabled={noComputerConnected}
             onClick={startNewTopic}
           >
             <SquarePenIcon strokeWidth={1.5} />

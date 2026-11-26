@@ -22,6 +22,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { isElectron } from "../../env";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn, isMacPlatform } from "../../lib/utils";
+import { useEnvironments } from "../../state/environments";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { SilanCompanionAvatar } from "../silanAvatars";
 import { SilanNotesSidebar } from "../notes/SilanNotesSidebar";
@@ -37,6 +38,12 @@ import { rememberSilanRouteSelection, useSilanShellEnvironmentState } from "./si
 const SilanMobileDrawerAccountBar = lazy(() =>
   import("../../components/clerk/T3ConnectSidebarSignIn").then((module) => ({
     default: module.SilanMobileDrawerAccountBar,
+  })),
+);
+
+const SilanUnconnectedSidebarFooter = lazy(() =>
+  import("../../components/clerk/T3ConnectSidebarSignIn").then((module) => ({
+    default: module.SilanUnconnectedSidebarFooter,
   })),
 );
 
@@ -352,6 +359,8 @@ function SilanSidebarPanel({
   readonly mobileDrawerFooter?: ReactNode;
 } = {}) {
   const { isMobile, setOpenMobile } = useSidebar();
+  const { environments } = useEnvironments();
+  const noComputerConnected = environments.length === 0;
   const pathname = useLocation({ select: (location) => location.pathname });
   const isNotesRoute = pathname === "/notes";
   const isSettingsRoute = isSettingsPath(pathname);
@@ -365,6 +374,22 @@ function SilanSidebarPanel({
         <div className="min-h-0 flex-1 overflow-hidden">
           <SettingsSidebarNav pathname={pathname} />
         </div>
+      ) : noComputerConnected ? (
+        <>
+          <SilanSidebarHeader {...(machineSlot !== undefined ? { machineSlot } : {})} />
+          <div className="min-h-0 flex-1" data-silan-sidebar-empty="" />
+          {mobileDrawerFooter && isMobile ? (
+            mobileDrawerFooter
+          ) : (
+            <Suspense fallback={null}>
+              <SilanUnconnectedSidebarFooter
+                onNavigatePairing={() => {
+                  if (isMobile) setOpenMobile(false);
+                }}
+              />
+            </Suspense>
+          )}
+        </>
       ) : (
         <>
           <SilanSidebarHeader {...(machineSlot !== undefined ? { machineSlot } : {})} />

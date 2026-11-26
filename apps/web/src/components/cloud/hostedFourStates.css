@@ -1,0 +1,309 @@
+/* Hosted four-state surfaces: loading screen, full-page sign-in, stateless sidebar, and empty page. */
+
+[data-silan-hosted-loading] {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100dvh;
+  padding: var(--silan-shell-pad);
+  background: var(--silan-tray);
+  color: var(--foreground);
+}
+
+[data-silan-hosted-load-frame] {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--silan-panel-radius);
+  background: var(--silan-paper);
+  box-shadow:
+    inset 0 0 0 1px var(--silan-paper-border),
+    var(--silan-paper-lift);
+}
+
+[data-silan-hosted-bg-flower] {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+[data-silan-hosted-bg-flower-wash] {
+  fill: var(--silan-empty-wash);
+}
+
+[data-silan-hosted-bg-flower-outline] {
+  fill: none;
+  stroke: var(--silan-ochre-400);
+  stroke-width: 0.011;
+  opacity: 0.5;
+}
+
+@keyframes silan-hosted-mark-rot {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(72deg);
+  }
+}
+
+@keyframes silan-hosted-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+[data-silan-hosted-mark-live] [data-silan-plate="white"],
+[data-silan-hosted-mark-live] [data-silan-plate="colour"] {
+  transform-origin: 0px 0px;
+}
+
+[data-silan-hosted-mark-live] [data-silan-plate="white"] {
+  animation: silan-hosted-mark-rot 0.9s linear infinite;
+}
+
+[data-silan-hosted-mark-live] [data-silan-plate="colour"] {
+  animation: silan-hosted-mark-rot 0.9s linear infinite;
+  animation-delay: -0.78s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-hosted-mark-live] [data-silan-plate="white"] {
+    animation: none;
+    transform: none;
+  }
+
+  [data-silan-hosted-mark-live] [data-silan-plate="colour"] {
+    animation: none;
+    transform: translate(0.035px, 0.035px);
+  }
+
+  [data-silan-hosted-load-stack] {
+    animation: silan-hosted-fade-in 280ms ease-out 1 both;
+  }
+}
+
+/* State 2: Hosted unauthenticated full-page sign-in */
+[data-silan-hosted-signin] {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: 10px;
+  width: 100%;
+  height: 100dvh;
+  min-height: 0;
+  padding: 10px;
+  background: var(--silan-tray);
+  color: var(--foreground);
+}
+
+[data-silan-hosted-signin-art] {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--silan-side-panel);
+}
+
+[data-silan-hosted-signin-img] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 64% 50%;
+}
+
+[data-silan-hosted-plate-tag] {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  z-index: 2;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: color-mix(in srgb, var(--silan-white) 70%, transparent);
+  text-shadow: 0 1px 4px color-mix(in srgb, var(--silan-ink) 35%, transparent);
+}
+
+[data-silan-hosted-signin-paper] {
+  position: relative;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 26px 34px 24px;
+  border-radius: 14px;
+  background: var(--silan-paper);
+  box-shadow:
+    inset 0 0 0 1px var(--silan-paper-border),
+    var(--silan-paper-lift);
+}
+
+[data-silan-hosted-lang] {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--silan-mist-surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: 12px;
+}
+
+[data-silan-hosted-lang-btn] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color 120ms ease-out;
+}
+
+[data-silan-hosted-lang-btn]:hover {
+  color: var(--foreground);
+}
+
+[data-silan-hosted-lang-btn][aria-pressed="true"] {
+  background: var(--silan-paper);
+  color: var(--foreground);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--silan-ink) 8%, transparent),
+    inset 0 0 0 1px var(--border);
+}
+
+[data-silan-hosted-signin-clerk] {
+  width: 100%;
+  max-width: 360px;
+}
+
+/* Ensure Clerk's root container fills the 360px column cleanly without card chrome. */
+[data-silan-hosted-signin-clerk] .cl-rootBox,
+[data-silan-hosted-signin-clerk] .cl-signIn-root,
+[data-silan-hosted-signin-clerk] .cl-cardBox {
+  width: 100%;
+  max-width: 100%;
+}
+
+[data-silan-hosted-err-box] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--silan-mist-surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+/* Tablet (640px - 959px) & Phone (< 640px): artwork on top, paper sheet rises cleanly over it. */
+@media (max-width: 959px) {
+  [data-silan-hosted-loading] {
+    padding: 0;
+    background: var(--silan-paper);
+  }
+
+  [data-silan-hosted-load-frame] {
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  [data-silan-hosted-signin] {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+    height: auto;
+    min-height: 100dvh;
+    background: var(--silan-paper);
+  }
+
+  [data-silan-hosted-signin-art] {
+    flex-shrink: 0;
+    height: 400px;
+    border-radius: 0;
+  }
+
+  [data-silan-hosted-signin-img] {
+    object-position: 60% 45%;
+  }
+
+  [data-silan-hosted-signin-paper] {
+    position: relative;
+    z-index: 2;
+    flex: 1;
+    margin-top: -26px;
+    padding: 26px 40px 26px;
+    border-radius: 24px 24px 0 0;
+    box-shadow: 0 -1px 0 var(--silan-paper-border);
+    overflow: visible;
+  }
+}
+
+@media (max-width: 639px) {
+  [data-silan-hosted-signin-art] {
+    height: 260px;
+  }
+
+  [data-silan-hosted-signin-img] {
+    object-position: 64% 45%;
+  }
+
+  [data-silan-hosted-signin-paper] {
+    padding: 22px 22px 20px;
+  }
+}
+
+/* State 4: Hosted empty ("No computer connected yet") checklist card */
+[data-silan-hosted-checklist] {
+  width: 100%;
+  border-radius: 12px;
+  background: var(--silan-paper);
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    var(--silan-paper-lift);
+  text-align: left;
+}
+
+[data-silan-hosted-checklist-row] {
+  display: flex;
+  gap: 14px;
+  padding: 14px 18px;
+  align-items: flex-start;
+}
+
+[data-silan-hosted-checklist-row] + [data-silan-hosted-checklist-row] {
+  border-top: 1px solid var(--border);
+}
+
+[data-silan-hosted-cmd-chip] {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 9px;
+  margin-top: 7px;
+  border-radius: 6px;
+  background: var(--silan-mist-surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--foreground);
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+[data-silan-hosted-cmd-chip]:hover {
+  background: var(--color-silan-row);
+}

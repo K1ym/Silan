@@ -46,3 +46,37 @@ export const clerkAppearance = {
   signIn: { elements: authFlowElements },
   signUp: { elements: authFlowElements },
 } satisfies NonNullable<ClerkProviderProps["appearance"]>;
+
+/** Inline hosted sign-in appearance: frameless on paper, with Silan OTP digit boxes. */
+export const hostedInlineClerkAppearance = {
+  ...clerkAppearance,
+  elements: {
+    ...clerkAppearance.elements,
+    rootBox: "w-full",
+    cardBox: "w-full max-w-none rounded-none border-0 bg-transparent shadow-none",
+    card: "w-full gap-5 border-0 bg-transparent p-0 shadow-none",
+    header: "items-start gap-1.5 text-start",
+    headerTitle:
+      "font-[family-name:var(--font-silan-display)] text-[26px] font-medium tracking-tight leading-tight text-foreground",
+    headerSubtitle: "text-sm leading-relaxed text-muted-foreground",
+    formFieldInput:
+      "h-[42px] rounded-lg border border-input bg-background px-3 text-sm text-foreground shadow-none focus:border-primary focus:ring-2 focus:ring-inset focus:ring-primary/20",
+    formFieldAction: "text-xs font-normal text-primary hover:underline",
+    formButtonPrimary:
+      "h-[42px] rounded-lg border-0 bg-primary bg-none text-sm font-medium text-primary-foreground shadow-none hover:bg-primary/92 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    socialButtons: "grid grid-cols-2 gap-2.5",
+    socialButtonsBlockButton:
+      "h-[40px] rounded-lg border border-input bg-background text-sm font-medium text-foreground shadow-none hover:bg-silan-row",
+    socialButtonsBlockButtonText: "text-[13.5px] font-medium text-foreground",
+    dividerLine: "bg-border",
+    dividerText: "text-xs text-muted-foreground",
+    identityPreview: "h-[38px] rounded-lg border border-border bg-silan-mist px-3 shadow-none",
+    identityPreviewText: "text-[13.5px] text-foreground",
+    identityPreviewEditButton: "text-xs font-medium text-primary hover:underline",
+    otpCodeFieldInputs: "gap-2",
+    otpCodeFieldInput:
+      "h-[52px] max-sm:h-[40px] rounded-lg border border-input bg-background font-mono text-xl max-sm:text-base text-foreground shadow-none focus:border-primary focus:ring-2 focus:ring-inset focus:ring-primary/20",
+    footer: "border-0 bg-transparent bg-none pt-1 shadow-none",
+    footerAction: "bg-transparent",
+  },
+} satisfies NonNullable<ClerkProviderProps["appearance"]>;

@@ -419,42 +419,209 @@
       }
 
       #boot-shell {
+        --boot-tray: #f2f2f2;
+        --boot-paper: #ffffff;
+        --boot-paper-border: rgba(27, 27, 27, 0.075);
+        --boot-paper-lift: 0 1px 2px rgba(27, 27, 27, 0.03), 0 4px 14px rgba(27, 27, 27, 0.025);
+        --boot-ink: #1b1b1b;
+        --boot-ink-3: #8c8c8c;
+        --boot-fan-wash: #edf4ff;
+        --boot-ochre: #c8963e;
         position: relative;
         overflow: hidden;
         display: flex;
+        box-sizing: border-box;
+        width: 100%;
+        height: 100%;
         min-height: 100%;
+        padding: 10px;
         align-items: center;
         justify-content: center;
-        background: inherit;
-        color: inherit;
+        background: var(--boot-tray);
+        color: var(--boot-ink);
+      }
+
+      html.dark #boot-shell {
+        --boot-tray: #111111;
+        --boot-paper: #1b1b1b;
+        --boot-paper-border: rgba(255, 255, 255, 0.08);
+        --boot-paper-lift: 0 2px 10px rgba(0, 0, 0, 0.28);
+        --boot-ink: #f0f0f0;
+        --boot-ink-3: #8e8e8e;
+        --boot-fan-wash: #1f2735;
+        --boot-ochre: #c8963e;
       }
 
       html[data-theme-selected="true"] #boot-shell {
+        --boot-paper: var(--boot-background);
+        --boot-ink: var(--boot-foreground);
         background: var(--boot-background);
         color: var(--boot-foreground);
+      }
+
+      #boot-shell-frame {
+        position: relative;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+        border-radius: 14px;
+        background: var(--boot-paper);
+        box-shadow:
+          inset 0 0 0 1px var(--boot-paper-border),
+          var(--boot-paper-lift);
       }
 
       #boot-shell-card {
         position: relative;
         z-index: 1;
         display: flex;
+        flex-direction: column;
         align-items: center;
         justify-content: center;
-        width: 96px;
-        height: 96px;
       }
 
-      #boot-shell-logo {
+      #boot-shell-mark {
+        display: block;
         width: 64px;
         height: 64px;
-        object-fit: contain;
+      }
+
+      #boot-shell-mark .boot-plate-white,
+      #boot-shell-mark .boot-plate-colour {
+        transform-origin: 0px 0px;
+      }
+
+      #boot-shell-mark .boot-plate-white {
+        animation: silan-boot-rot 0.9s linear infinite;
+      }
+
+      #boot-shell-mark .boot-plate-colour {
+        animation: silan-boot-rot 0.9s linear infinite;
+        animation-delay: -0.78s;
+      }
+
+      @keyframes silan-boot-rot {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(72deg);
+        }
+      }
+
+      @keyframes silan-boot-fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #boot-shell-mark .boot-plate-white {
+          animation: none;
+          transform: none;
+        }
+        #boot-shell-mark .boot-plate-colour {
+          animation: none;
+          transform: translate(0.035px, 0.035px);
+        }
+        #boot-shell-card {
+          animation: silan-boot-fade 280ms ease-out 1 both;
+        }
+      }
+
+      #boot-shell-wordmark {
+        margin-top: 16px;
+        font-family:
+          "Source Han Serif SC", "Noto Serif SC", "Songti SC", Georgia, "Times New Roman", serif;
+        font-size: 22px;
+        font-weight: 400;
+        line-height: 1;
+        letter-spacing: -0.015em;
+        color: var(--boot-ink);
+      }
+
+      #boot-shell-status {
+        margin-top: 8px;
+        font-size: 12.5px;
+        line-height: 1.4;
+        color: var(--boot-ink-3);
+      }
+
+      #boot-shell-host {
+        position: absolute;
+        bottom: 26px;
+        font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        font-size: 11px;
+        color: var(--boot-ink-3);
+        opacity: 0.72;
+      }
+
+      #boot-shell-host:empty {
+        display: none;
+      }
+
+      #boot-shell-bg-flower {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        width: 260px;
+        height: 260px;
+        pointer-events: none;
+      }
+
+      @media (max-width: 959px) {
+        #boot-shell {
+          padding: 0;
+          background: var(--boot-paper);
+        }
+        #boot-shell-frame {
+          border-radius: 0;
+          box-shadow: none;
+        }
+        #boot-shell-mark {
+          width: 60px;
+          height: 60px;
+        }
+        #boot-shell-wordmark {
+          font-size: 21px;
+        }
+        #boot-shell-bg-flower {
+          width: 200px;
+          height: 200px;
+        }
+      }
+
+      @media (max-width: 639px) {
+        #boot-shell-mark {
+          width: 52px;
+          height: 52px;
+        }
+        #boot-shell-wordmark {
+          font-size: 19px;
+        }
+        #boot-shell-host {
+          bottom: 22px;
+        }
+        #boot-shell-bg-flower {
+          width: 140px;
+          height: 140px;
+        }
       }
 
       /* App CSS locks body and #root scrolling once main loads, so the error screen scrolls itself. */
       #boot-shell:has(> #boot-error) {
         height: 100%;
+        padding: 0;
         overflow-x: hidden;
         overflow-y: auto;
+        background: var(--boot-paper);
       }
 
       #boot-error {
@@ -691,11 +858,89 @@
   <body>
     <div id="root">
       <div id="boot-shell">
-        <div id="boot-shell-card" aria-label="Silan splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="Silan" />
+        <div id="boot-shell-frame">
+          <svg id="boot-shell-bg-flower" viewBox="-1.08 -1.08 1.08 1.08" aria-hidden="true">
+            <path
+              d="M-0.4261 -0.5864C-0.4315 -0.6224 -0.4329 -0.6576 -0.4295 -0.6913C-0.4235 -0.7518 -0.4017 -0.8073 -0.3641 -0.8536C-0.3265 -0.8998 -0.2732 -0.9369 -0.2098 -0.9619C-0.1688 -0.9782 -0.1236 -0.9893 -0.0769 -0.9952C-0.0554 -0.9794 -0.0288 -0.97 0 -0.97L0 -0.2C-0.1105 -0.2 -0.2 -0.1105 -0.2 0L-0.9623 0C-0.9717 -0.0305 -0.9776 -0.0634 -0.9797 -0.0977C-0.9824 -0.1418 -0.9791 -0.1882 -0.9703 -0.2344C-0.9375 -0.258 -0.9162 -0.2964 -0.9162 -0.3399C-0.9162 -0.3542 -0.9185 -0.3679 -0.9227 -0.3807C-0.9027 -0.4233 -0.8781 -0.4628 -0.85 -0.4968C-0.8066 -0.5493 -0.7549 -0.5886 -0.6993 -0.61C-0.6436 -0.6315 -0.5842 -0.6351 -0.5248 -0.6222C-0.4917 -0.615 -0.4586 -0.6027 -0.4261 -0.5864Z"
+              fill="var(--boot-fan-wash)"
+            />
+            <path
+              d="M-0.4261 -0.5864C-0.4315 -0.6224 -0.4329 -0.6576 -0.4295 -0.6913C-0.4235 -0.7518 -0.4017 -0.8073 -0.3641 -0.8536C-0.3265 -0.8998 -0.2732 -0.9369 -0.2098 -0.9619C-0.1688 -0.9782 -0.1236 -0.9893 -0.0769 -0.9952C-0.0554 -0.9794 -0.0288 -0.97 0 -0.97L0 -0.2C-0.1105 -0.2 -0.2 -0.1105 -0.2 0L-0.9623 0C-0.9717 -0.0305 -0.9776 -0.0634 -0.9797 -0.0977C-0.9824 -0.1418 -0.9791 -0.1882 -0.9703 -0.2344C-0.9375 -0.258 -0.9162 -0.2964 -0.9162 -0.3399C-0.9162 -0.3542 -0.9185 -0.3679 -0.9227 -0.3807C-0.9027 -0.4233 -0.8781 -0.4628 -0.85 -0.4968C-0.8066 -0.5493 -0.7549 -0.5886 -0.6993 -0.61C-0.6436 -0.6315 -0.5842 -0.6351 -0.5248 -0.6222C-0.4917 -0.615 -0.4586 -0.6027 -0.4261 -0.5864Z"
+              transform="translate(-0.032 -0.032)"
+              fill="none"
+              stroke="var(--boot-ochre)"
+              stroke-width="0.011"
+              opacity="0.5"
+            />
+          </svg>
+          <div id="boot-shell-card" aria-label="Silan splash screen">
+            <svg id="boot-shell-mark" viewBox="0 0 1024 1024" aria-hidden="true">
+              <defs>
+                <clipPath id="boot-mark-tile">
+                  <rect width="1024" height="1024" rx="225.28" />
+                </clipPath>
+                <clipPath id="boot-mark-quad">
+                  <rect width="880.64" height="880.64" />
+                </clipPath>
+              </defs>
+              <g clip-path="url(#boot-mark-tile)">
+                <rect width="1024" height="1024" fill="#2F5FA8" />
+                <g clip-path="url(#boot-mark-quad)">
+                  <g transform="translate(880.64 880.64) scale(409.6)">
+                    <g class="boot-plate-colour">
+                      <path
+                        d="M-0.4261 -0.5864C-0.4315 -0.6224 -0.4329 -0.6576 -0.4295 -0.6913C-0.4235 -0.7518 -0.4017 -0.8073 -0.3641 -0.8536C-0.3265 -0.8998 -0.2732 -0.9369 -0.2098 -0.9619C-0.1688 -0.9782 -0.1236 -0.9893 -0.0769 -0.9952C-0.0554 -0.9794 -0.0288 -0.97 0 -0.97C0.0288 -0.97 0.0554 -0.9794 0.0769 -0.9952C0.1236 -0.9893 0.1688 -0.9782 0.2098 -0.9619C0.2732 -0.9369 0.3265 -0.8998 0.3641 -0.8536C0.4017 -0.8073 0.4235 -0.7518 0.4295 -0.6913C0.4329 -0.6576 0.4315 -0.6224 0.4261 -0.5864C0.4586 -0.6027 0.4917 -0.615 0.5248 -0.6222C0.5842 -0.6351 0.6436 -0.6315 0.6993 -0.61C0.7549 -0.5886 0.8066 -0.5493 0.85 -0.4968C0.8781 -0.4628 0.9027 -0.4233 0.9227 -0.3807C0.9185 -0.3679 0.9162 -0.3542 0.9162 -0.3399C0.9162 -0.2964 0.9375 -0.258 0.9703 -0.2344C0.9791 -0.1882 0.9824 -0.1418 0.9797 -0.0977C0.9755 -0.0297 0.9567 0.0325 0.9243 0.0825C0.8919 0.1325 0.8459 0.1704 0.7902 0.1949C0.7592 0.2085 0.7252 0.2181 0.6894 0.224C0.7149 0.2499 0.7368 0.2776 0.7539 0.3068C0.7845 0.3593 0.7995 0.417 0.7963 0.4765C0.7931 0.5361 0.7717 0.5974 0.7352 0.6549C0.7115 0.6922 0.6815 0.7278 0.6472 0.7599C0.647 0.7599 0.6468 0.7599 0.6466 0.7599C0.5886 0.7599 0.5394 0.7979 0.5227 0.8504C0.4815 0.8731 0.4384 0.8906 0.3957 0.9016C0.3297 0.9185 0.2648 0.9199 0.2072 0.9045C0.1495 0.8892 0.0993 0.8571 0.0589 0.8118C0.0363 0.7865 0.0167 0.7571 0 0.7248C-0.0167 0.7571 -0.0363 0.7865 -0.0589 0.8118C-0.0993 0.8571 -0.1495 0.8892 -0.2072 0.9045C-0.2648 0.9199 -0.3297 0.9185 -0.3957 0.9016C-0.4384 0.8906 -0.4815 0.8731 -0.5227 0.8504C-0.5394 0.7979 -0.5886 0.7599 -0.6466 0.7599C-0.6468 0.7599 -0.647 0.7599 -0.6472 0.7599C-0.6815 0.7278 -0.7115 0.6922 -0.7352 0.6549C-0.7717 0.5974 -0.7931 0.5361 -0.7963 0.4765C-0.7995 0.417 -0.7845 0.3593 -0.7539 0.3068C-0.7368 0.2776 -0.7149 0.2499 -0.6894 0.224C-0.7252 0.2181 -0.7592 0.2085 -0.7902 0.1949C-0.8459 0.1704 -0.8919 0.1325 -0.9243 0.0825C-0.9567 0.0325 -0.9755 -0.0297 -0.9797 -0.0977C-0.9824 -0.1418 -0.9791 -0.1882 -0.9703 -0.2344C-0.9375 -0.258 -0.9162 -0.2964 -0.9162 -0.3399C-0.9162 -0.3542 -0.9185 -0.3679 -0.9227 -0.3807C-0.9027 -0.4233 -0.8781 -0.4628 -0.85 -0.4968C-0.8066 -0.5493 -0.7549 -0.5886 -0.6993 -0.61C-0.6436 -0.6315 -0.5842 -0.6351 -0.5248 -0.6222C-0.4917 -0.615 -0.4586 -0.6027 -0.4261 -0.5864ZM0 -0.2C-0.1105 -0.2 -0.2 -0.1105 -0.2 0C-0.2 0.1105 -0.1105 0.2 0 0.2C0.1105 0.2 0.2 0.1105 0.2 0C0.2 -0.1105 0.1105 -0.2 0 -0.2Z"
+                        fill="#C8963E"
+                      />
+                    </g>
+                    <g class="boot-plate-white">
+                      <path
+                        d="M-0.4261 -0.5864C-0.4315 -0.6224 -0.4329 -0.6576 -0.4295 -0.6913C-0.4235 -0.7518 -0.4017 -0.8073 -0.3641 -0.8536C-0.3265 -0.8998 -0.2732 -0.9369 -0.2098 -0.9619C-0.1688 -0.9782 -0.1236 -0.9893 -0.0769 -0.9952C-0.0554 -0.9794 -0.0288 -0.97 0 -0.97C0.0288 -0.97 0.0554 -0.9794 0.0769 -0.9952C0.1236 -0.9893 0.1688 -0.9782 0.2098 -0.9619C0.2732 -0.9369 0.3265 -0.8998 0.3641 -0.8536C0.4017 -0.8073 0.4235 -0.7518 0.4295 -0.6913C0.4329 -0.6576 0.4315 -0.6224 0.4261 -0.5864C0.4586 -0.6027 0.4917 -0.615 0.5248 -0.6222C0.5842 -0.6351 0.6436 -0.6315 0.6993 -0.61C0.7549 -0.5886 0.8066 -0.5493 0.85 -0.4968C0.8781 -0.4628 0.9027 -0.4233 0.9227 -0.3807C0.9185 -0.3679 0.9162 -0.3542 0.9162 -0.3399C0.9162 -0.2964 0.9375 -0.258 0.9703 -0.2344C0.9791 -0.1882 0.9824 -0.1418 0.9797 -0.0977C0.9755 -0.0297 0.9567 0.0325 0.9243 0.0825C0.8919 0.1325 0.8459 0.1704 0.7902 0.1949C0.7592 0.2085 0.7252 0.2181 0.6894 0.224C0.7149 0.2499 0.7368 0.2776 0.7539 0.3068C0.7845 0.3593 0.7995 0.417 0.7963 0.4765C0.7931 0.5361 0.7717 0.5974 0.7352 0.6549C0.7115 0.6922 0.6815 0.7278 0.6472 0.7599C0.647 0.7599 0.6468 0.7599 0.6466 0.7599C0.5886 0.7599 0.5394 0.7979 0.5227 0.8504C0.4815 0.8731 0.4384 0.8906 0.3957 0.9016C0.3297 0.9185 0.2648 0.9199 0.2072 0.9045C0.1495 0.8892 0.0993 0.8571 0.0589 0.8118C0.0363 0.7865 0.0167 0.7571 0 0.7248C-0.0167 0.7571 -0.0363 0.7865 -0.0589 0.8118C-0.0993 0.8571 -0.1495 0.8892 -0.2072 0.9045C-0.2648 0.9199 -0.3297 0.9185 -0.3957 0.9016C-0.4384 0.8906 -0.4815 0.8731 -0.5227 0.8504C-0.5394 0.7979 -0.5886 0.7599 -0.6466 0.7599C-0.6468 0.7599 -0.647 0.7599 -0.6472 0.7599C-0.6815 0.7278 -0.7115 0.6922 -0.7352 0.6549C-0.7717 0.5974 -0.7931 0.5361 -0.7963 0.4765C-0.7995 0.417 -0.7845 0.3593 -0.7539 0.3068C-0.7368 0.2776 -0.7149 0.2499 -0.6894 0.224C-0.7252 0.2181 -0.7592 0.2085 -0.7902 0.1949C-0.8459 0.1704 -0.8919 0.1325 -0.9243 0.0825C-0.9567 0.0325 -0.9755 -0.0297 -0.9797 -0.0977C-0.9824 -0.1418 -0.9791 -0.1882 -0.9703 -0.2344C-0.9375 -0.258 -0.9162 -0.2964 -0.9162 -0.3399C-0.9162 -0.3542 -0.9185 -0.3679 -0.9227 -0.3807C-0.9027 -0.4233 -0.8781 -0.4628 -0.85 -0.4968C-0.8066 -0.5493 -0.7549 -0.5886 -0.6993 -0.61C-0.6436 -0.6315 -0.5842 -0.6351 -0.5248 -0.6222C-0.4917 -0.615 -0.4586 -0.6027 -0.4261 -0.5864ZM0 -0.2C-0.1105 -0.2 -0.2 -0.1105 -0.2 0C-0.2 0.1105 -0.1105 0.2 0 0.2C0.1105 0.2 0.2 0.1105 0.2 0C0.2 -0.1105 0.1105 -0.2 0 -0.2Z"
+                        fill="#FFFFFF"
+                        stroke="#FFFFFF"
+                        stroke-width=".004"
+                      />
+                    </g>
+                  </g>
+                </g>
+              </g>
+            </svg>
+            <div id="boot-shell-wordmark">Silan</div>
+            <div id="boot-shell-status">Opening…</div>
+          </div>
+          <div id="boot-shell-host"></div>
         </div>
       </div>
     </div>
+    <script>
+      (function () {
+        try {
+          var statusEl = document.getElementById("boot-shell-status");
+          var storedSettings = JSON.parse(
+            window.localStorage.getItem("t3code:client-settings") || "null",
+          );
+          var lang =
+            (storedSettings &&
+              typeof storedSettings.language === "string" &&
+              storedSettings.language) ||
+            (navigator.languages && navigator.languages[0]) ||
+            navigator.language ||
+            "";
+          if (statusEl && /^zh\b/i.test(lang)) {
+            statusEl.textContent = "\u6b63\u5728\u6253\u5f00\u2026";
+          }
+          var hostEl = document.getElementById("boot-shell-host");
+          if (
+            hostEl &&
+            !window.desktopBridge &&
+            window.location.host &&
+            !/^(?:localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname)
+          ) {
+            hostEl.textContent = window.location.host;
+          }
+        } catch {}
+      })();
+    </script>
     <script type="module" src="/src/bootstrap.ts"></script>
   </body>
 </html>

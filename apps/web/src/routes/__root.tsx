@@ -11,9 +11,10 @@ import {
 } from "@tanstack/react-router";
 import { msg, T, useGT, Var } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
+import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { silanAppShell } from "../silan/shell/SilanShell";
 import { CommandPalette } from "../components/CommandPalette";
@@ -61,6 +62,8 @@ import { readProject } from "../state/entities";
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
 import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
+
+const HostedSignInGate = lazy(() => import("../components/cloud/HostedSignInGate"));
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
@@ -215,7 +218,13 @@ function RootRouteBranch() {
     </CommandPalette>
   );
 
-  return (
+  const isHostedCloudWeb =
+    authGateState.status === "hosted-static" &&
+    !isElectron &&
+    isHostedStaticApp() &&
+    hasCloudPublicConfig();
+
+  const mainBranch = (
     <>
       <ChatGptWelcomeCoordinator />
       {isWelcome ? (
@@ -235,6 +244,16 @@ function RootRouteBranch() {
       )}
     </>
   );
+
+  if (isHostedCloudWeb) {
+    return (
+      <Suspense fallback={null}>
+        <HostedSignInGate>{mainBranch}</HostedSignInGate>
+      </Suspense>
+    );
+  }
+
+  return mainBranch;
 }
 
 function RootRouteErrorView({ error }: ErrorComponentProps) {
