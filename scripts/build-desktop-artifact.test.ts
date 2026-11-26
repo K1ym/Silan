@@ -39,6 +39,7 @@ import {
   preflightWindowsDesktopBuild,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
+  resolveWindowsFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
   resolveDesktopBuildIconAssets,
@@ -876,6 +877,9 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "node_modules/node-pty/third_party/conpty/1.0.0/win10-arm64/OpenConsole.exe",
           "node_modules/node-pty/prebuilds/win32-x64/pty.node",
           "node_modules/node-pty/prebuilds/linux-x64/pty.node",
+          "node_modules/@yuuang/ffi-rs-win32-x64-msvc/ffi-rs.win32-x64-msvc.node",
+          "node_modules/@yuuang/ffi-rs-win32-ia32-msvc/ffi-rs.win32-ia32-msvc.node",
+          "node_modules/@yuuang/ffi-rs-win32-arm64-msvc/ffi-rs.win32-arm64-msvc.node",
         ];
 
         for (const nativeFile of nativeFiles) {
@@ -901,6 +905,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             path.join(unpackedRoot, "node_modules/node-pty/prebuilds/win32-x64/pty.node"),
           ),
         );
+        assert.isTrue(
+          yield* fs.exists(
+            path.join(
+              unpackedRoot,
+              "node_modules/@yuuang/ffi-rs-win32-x64-msvc/ffi-rs.win32-x64-msvc.node",
+            ),
+          ),
+        );
         assert.isFalse(
           yield* fs.exists(path.join(unpackedRoot, "node_modules/node-pty/prebuilds/linux-x64")),
         );
@@ -917,6 +929,41 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.isFalse(
           yield* fs.exists(
             path.join(unpackedRoot, "node_modules/node-pty/third_party/conpty/1.0.0/win10-arm64"),
+          ),
+        );
+        assert.isFalse(
+          yield* fs.exists(path.join(unpackedRoot, "node_modules/@yuuang/ffi-rs-win32-ia32-msvc")),
+        );
+        assert.isFalse(
+          yield* fs.exists(path.join(unpackedRoot, "node_modules/@yuuang/ffi-rs-win32-arm64-msvc")),
+        );
+
+        const excludesAppFile = (arch: "arm64" | "x64", file: string) =>
+          resolveWindowsFileExclusions(arch).some((glob) =>
+            NodePath.matchesGlob(file, glob.slice(1)),
+          );
+        assert.isTrue(
+          excludesAppFile(
+            "x64",
+            "node_modules/@yuuang/ffi-rs-win32-ia32-msvc/ffi-rs.win32-ia32-msvc.node",
+          ),
+        );
+        assert.isTrue(
+          excludesAppFile(
+            "arm64",
+            "node_modules/@yuuang/ffi-rs-win32-ia32-msvc/ffi-rs.win32-ia32-msvc.node",
+          ),
+        );
+        assert.isFalse(
+          excludesAppFile(
+            "x64",
+            "node_modules/@yuuang/ffi-rs-win32-x64-msvc/ffi-rs.win32-x64-msvc.node",
+          ),
+        );
+        assert.isTrue(
+          excludesAppFile(
+            "x64",
+            "node_modules/@yuuang/ffi-rs-win32-arm64-msvc/ffi-rs.win32-arm64-msvc.node",
           ),
         );
       }),

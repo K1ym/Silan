@@ -1026,6 +1026,20 @@ export function resolveMacFileExclusions(arch?: typeof BuildArch.Type) {
   const unusedArch = arch === "arm64" ? "x64" : "arm64";
   return [...MAC_FILE_EXCLUSIONS, `!**/node_modules/**/prebuilds/darwin-${unusedArch}/**/*`];
 }
+
+// Silan ships 64-bit Windows builds only; optional packages such as @yuuang/ffi-rs-win32-ia32-msvc declare cpu: [x64, ia32].
+export function resolveWindowsFileExclusions(arch?: typeof BuildArch.Type) {
+  const unusedArchs =
+    arch === "arm64"
+      ? (["x64", "ia32"] as const)
+      : arch === "x64"
+        ? (["arm64", "ia32"] as const)
+        : (["ia32"] as const);
+  return unusedArchs.flatMap((unusedArch) => [
+    `!**/node_modules/**/prebuilds/win32-${unusedArch}/**/*`,
+    `!**/node_modules/**/*-win32-${unusedArch}*/**/*`,
+  ]);
+}
 // Large ASAR sidecars avoid NSIS extracting thousands of loose files during installs and updates.
 export const WINDOWS_SERVER_ASAR_RESOURCE = "server.asar";
 // Native modules and executables need real paths, so place them in ASAR's .unpacked sibling.
@@ -1050,16 +1064,23 @@ export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
 ] as const;
 
 export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type) {
-  const unusedArch = arch === "arm64" ? "x64" : "arm64";
-  const unusedPrebuild = `**/node_modules/node-pty/prebuilds/win32-${unusedArch}`;
-  const unusedConpty = `**/node_modules/node-pty/third_party/conpty/*/win10-${unusedArch}`;
+  const unusedArchs = arch === "arm64" ? (["x64", "ia32"] as const) : (["arm64", "ia32"] as const);
 
   return [
     ...WINDOWS_SERVER_ASAR_IGNORE_GLOBS,
-    unusedPrebuild,
-    `${unusedPrebuild}/**`,
-    unusedConpty,
-    `${unusedConpty}/**`,
+    ...unusedArchs.flatMap((unusedArch) => {
+      const unusedPrebuild = `**/node_modules/node-pty/prebuilds/win32-${unusedArch}`;
+      const unusedConpty = `**/node_modules/node-pty/third_party/conpty/*/win10-${unusedArch}`;
+      const unusedNativePackage = `**/node_modules/**/*-win32-${unusedArch}*`;
+      return [
+        unusedPrebuild,
+        `${unusedPrebuild}/**`,
+        unusedConpty,
+        `${unusedConpty}/**`,
+        unusedNativePackage,
+        `${unusedNativePackage}/**`,
+      ];
+    }),
   ];
 }
 
@@ -2801,7 +2822,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         ? resolveMacFileExclusions(arch)
         : platform === "linux"
           ? LINUX_FILE_EXCLUSIONS
-          : []),
+          : resolveWindowsFileExclusions(arch)),
     ],
     directories: {
       buildResources: "apps/desktop/resources",
