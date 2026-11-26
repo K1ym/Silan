@@ -63,11 +63,11 @@ export const hostedInlineClerkAppearance = {
       "h-[42px] rounded-lg border border-input bg-background px-3 text-sm text-foreground shadow-none focus:border-primary focus:ring-2 focus:ring-inset focus:ring-primary/20",
     formFieldAction: "text-xs font-normal text-primary hover:underline",
     formButtonPrimary:
-      "h-[42px] rounded-lg border-0 bg-primary bg-none text-sm font-medium text-primary-foreground shadow-none hover:bg-primary/92 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-    socialButtons: "grid grid-cols-2 gap-2.5",
+      "h-[42px] rounded-lg border-0 bg-silan-action bg-none text-sm font-medium text-silan-action-foreground shadow-none hover:bg-silan-action-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    socialButtons: "flex flex-col gap-2.5",
     socialButtonsBlockButton:
-      "h-[40px] rounded-lg border border-input bg-background text-sm font-medium text-foreground shadow-none hover:bg-silan-row",
-    socialButtonsBlockButtonText: "text-[13.5px] font-medium text-foreground",
+      "h-[40px] w-full rounded-lg border border-input bg-background px-3 text-sm font-medium text-foreground shadow-none hover:bg-silan-row",
+    socialButtonsBlockButtonText: "text-sm font-medium text-foreground",
     dividerLine: "bg-border",
     dividerText: "text-xs text-muted-foreground",
     identityPreview: "h-[38px] rounded-lg border border-border bg-silan-mist px-3 shadow-none",

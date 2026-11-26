@@ -189,12 +189,43 @@
   max-width: 360px;
 }
 
-/* Ensure Clerk's root container fills the 360px column cleanly without card chrome. */
+/* Ensure Clerk's inline form sits flat on the paper panel without modal card chrome. */
 [data-silan-hosted-signin-clerk] .cl-rootBox,
-[data-silan-hosted-signin-clerk] .cl-signIn-root,
+[data-silan-hosted-signin-clerk] .cl-signIn-root {
+  width: 100%;
+  max-width: 100%;
+}
+
 [data-silan-hosted-signin-clerk] .cl-cardBox {
   width: 100%;
   max-width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-silan-hosted-signin-clerk] .cl-card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-silan-hosted-signin-clerk] .cl-headerTitle {
+  font-family: var(--font-silan-display);
+  font-weight: 500;
+}
+
+[data-silan-hosted-signin-clerk] .cl-footer {
+  margin-top: 8px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-silan-hosted-signin-clerk] .cl-footerAction {
+  padding-inline: 0;
 }
 
 [data-silan-hosted-err-box] {
