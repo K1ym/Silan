@@ -4,7 +4,6 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";
 import * as Config from "effect/Config";
 import * as Cause from "effect/Cause";
-import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -43,6 +42,7 @@ import * as EnvironmentLinks from "./environments/EnvironmentLinks.ts";
 import * as ManagedEndpointAllocations from "./environments/ManagedEndpointAllocations.ts";
 import * as LiveActivities from "./agentActivity/LiveActivities.ts";
 import * as RelayDb from "./db.ts";
+import * as CronTasks from "./cronTasks.ts";
 import { apnsEnabledConfig } from "./dbConfig.ts";
 import {
   RelayApnsDeliveryDeadLetterQueue,
@@ -514,56 +514,15 @@ export const layer = Api.make(
       );
     }
 
-    yield* Cloudflare.Workers.cron("*/5 * * * *", () =>
-      Effect.all(
-        [
-          DpopProofs.DpopProofReplay.pipe(
-            Effect.flatMap((dpopProofs) => dpopProofs.pruneExpired),
-            Effect.andThen(
-              Effect.all([AgentActivityRows.AgentActivityRows, DateTime.now]).pipe(
-                Effect.flatMap(([activityRows, now]) =>
-                  activityRows.pruneTerminal({
-                    updatedBefore: DateTime.formatIso(DateTime.subtract(now, { minutes: 30 })),
-                  }),
-                ),
-              ),
-            ),
-            Effect.andThen(
-              DeliveryAttempts.DeliveryAttempts.pipe(
-                Effect.flatMap((attempts) => attempts.pruneExpired),
-              ),
-            ),
-            Effect.catchCause((cause) =>
-              Cause.hasInterrupts(cause)
-                ? Effect.interrupt
-                : Effect.logWarning("Failed to prune expired relay state", { cause }),
-            ),
-          ),
-          ManagedEndpointReaper.ManagedEndpointReaper.pipe(
-            Effect.flatMap((reaper) => reaper.sweep.pipe(Effect.timeout("2 minutes"))),
-            Effect.tap((result) =>
-              result.scanned > 0
-                ? Effect.logInfo("Finished managed tunnel cleanup", result)
-                : Effect.void,
-            ),
-            Effect.catchCause((cause) =>
-              Cause.hasInterrupts(cause)
-                ? Effect.interrupt
-                : Effect.logWarning("Failed to clean up inactive managed tunnels", { cause }),
-            ),
-          ),
-          AgentActivityPublisher.AgentActivityPublisher.pipe(
-            Effect.flatMap((publisher) => publisher.endIdleLiveActivities),
-            Effect.catchCause((cause) =>
-              Cause.hasInterrupts(cause)
-                ? Effect.interrupt
-                : Effect.logWarning("Failed to end idle Live Activities", { cause }),
-            ),
-          ),
-        ],
-        { concurrency: 3, discard: true },
-      ).pipe(
-        Effect.withSpan("relay.cron.prune_expired_state"),
+    yield* Cloudflare.Workers.cron(CronTasks.RELAY_TUNNEL_SWEEP_CRON, () =>
+      CronTasks.runTunnelSweepCron({ apnsEnabled }).pipe(
+        Observability.withSchemaErrorSpanAttributes,
+        Effect.provide(layerRuntime),
+      ),
+    );
+
+    yield* Cloudflare.Workers.cron(CronTasks.RELAY_PRUNE_EXPIRED_STATE_CRON, () =>
+      CronTasks.runDailyPruneCron.pipe(
         Observability.withSchemaErrorSpanAttributes,
         Effect.provide(layerRuntime),
       ),

@@ -245,9 +245,17 @@ const make = Effect.gen(function* () {
     }
 
     const collected = [...new Map(expired.map((entry) => [entry.tunnel.id, entry])).values()];
+    if (collected.length === 0) {
+      return {
+        ...emptyResult(mode, legacyMode),
+        listRequests,
+        totalDown: totals.down,
+        totalInactive: totals.inactive,
+        truncated,
+      };
+    }
     // Rotate the start offset so repeatedly failing candidates cannot starve later ones.
-    const offset =
-      collected.length === 0 ? 0 : (slot * MANAGED_ENDPOINT_SWEEP_ATTEMPT_LIMIT) % collected.length;
+    const offset = (slot * MANAGED_ENDPOINT_SWEEP_ATTEMPT_LIMIT) % collected.length;
     const uniqueExpired = [...collected.slice(offset), ...collected.slice(0, offset)];
     const recorded = yield* allocations.listByTunnelNames(
       uniqueExpired.map(({ tunnel }) => tunnel.name),

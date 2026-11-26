@@ -16,7 +16,7 @@ Cloudflare Tunnel hostname. See [Silan Connect architecture](../../docs/internal
 
 - [`alchemy.run.ts`](./alchemy.run.ts) — Alchemy deployment stack (Cloudflare Worker, Hyperdrive, Durable Objects, Queues, DNS/Tunnels, optional Axiom/R2/PlanetScale).
 - [`src/dbConfig.ts`](./src/dbConfig.ts) & [`src/db.ts`](./src/db.ts) — Direct `DATABASE_URL` Hyperdrive origin parsing (with optional PlanetScale fallback) and optional integration flags.
-- [`src/worker.ts`](./src/worker.ts) — Cloudflare Worker bindings, cron reaper (`*/5 * * * *`), and HTTP router.
+- [`src/worker.ts`](./src/worker.ts) — Cloudflare Worker bindings, 5-minute idle-safe tunnel reaper (`*/5 * * * *`), daily expired-state prune (`0 3 * * *`), and HTTP router.
 - [`src/http/Api.ts`](./src/http/Api.ts) — Relay HTTP handlers and authentication boundaries.
 - [`src/environments`](./src/environments) — Environment linking, credential minting, tunnel provisioning, and idle tunnel cleanup.
 - [`src/hooks`](./src/hooks) — Webhook forwarding and opt-in offline webhook holding (`HookInboxObject` SQLite Durable Object).

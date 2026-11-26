@@ -81,6 +81,7 @@ function harness(input?: {
 }) {
   const listRequests: ManagedEndpointProvider.ManagedEndpointTunnelListRequest[] = [];
   const deleted: string[] = [];
+  let allocationLookups = 0;
   const releases: Array<
     Parameters<ManagedEndpointProvider.ManagedEndpointProvider["Service"]["release"]>[0]
   > = [];
@@ -183,7 +184,10 @@ function harness(input?: {
     markReady: () => Effect.die("unused"),
     enableRecovery: () => Effect.die("unused"),
     listByTunnelNames: (tunnelNames) =>
-      Effect.succeed(recorded.filter((entry) => tunnelNames.includes(entry.tunnelName))),
+      Effect.sync(() => {
+        allocationLookups += 1;
+        return recorded.filter((entry) => tunnelNames.includes(entry.tunnelName));
+      }),
     claimRelease: () => Effect.die("unused"),
     withClaimedTunnel: () => Effect.die("unused"),
     claimDeprovision: () => Effect.die("unused"),
@@ -248,6 +252,9 @@ function harness(input?: {
     listRequests,
     deleted,
     releases,
+    get allocationLookups() {
+      return allocationLookups;
+    },
     layer: ManagedEndpointReaper.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -730,6 +737,37 @@ describe("ManagedEndpointReaper", () => {
       yield* reaper.sweep;
       expect(state.deleted).toHaveLength(limit);
       expect(state.deleted.every((id) => !id.startsWith(`${firstStatus}-`))).toBe(true);
+    }).pipe(Effect.provide(state.layer));
+  });
+
+  it.effect("does not query allocations when Cloudflare reports no expired tunnels", () => {
+    const state = harness({
+      tunnels: [
+        tunnel({
+          id: "healthy-1",
+          suffix: "aaaaaaaaaaaaaaaa",
+          status: "healthy",
+        }),
+        tunnel({
+          id: "recent-down",
+          suffix: "bbbbbbbbbbbbbbbb",
+          status: "down",
+          timestamp: "2026-08-25T11:58:00.000Z",
+        }),
+      ],
+    });
+
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MILLIS);
+      const reaper = yield* ManagedEndpointReaper.ManagedEndpointReaper;
+      expect(yield* reaper.sweep).toMatchObject({
+        mode: "enabled",
+        listRequests: 2,
+        scanned: 0,
+        attempted: 0,
+        deleted: 0,
+      });
+      expect(state.allocationLookups).toBe(0);
     }).pipe(Effect.provide(state.layer));
   });
 });
