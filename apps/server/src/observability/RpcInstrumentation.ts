@@ -51,6 +51,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.silanSubscribe]: "silan",
   [WS_METHODS.silanSubscribeRuns]: "silan",
   [WS_METHODS.silanGetBotRoster]: "silan",
+  [WS_METHODS.silanListBotTemplates]: "silan",
+  [WS_METHODS.silanCreateBotFromTemplate]: "silan",
   [WS_METHODS.silanMutateBot]: "silan",
   [WS_METHODS.silanMutateBotCategory]: "silan",
   [WS_METHODS.silanSetProjectGovernance]: "silan",

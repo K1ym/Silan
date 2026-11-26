@@ -30,12 +30,15 @@ import type {
   SilanBotProjectRole,
   SilanBotRpcError,
   SilanBotTenancy,
+  SilanCreateBotFromTemplateInput,
+  SilanCreateBotFromTemplateResult,
   SilanDecideBotRequestInput,
   SilanDecideBotRequestResult,
   SilanGetBotRosterInput,
   SilanGetBotRosterResult,
   SilanLaunchBotThreadInput,
   SilanLaunchBotThreadResult,
+  SilanListBotTemplatesResult,
   SilanMutateBotCategoryInput,
   SilanMutateBotCategoryResult,
   SilanMutateBotGroupInput,
@@ -251,6 +254,13 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input?: SilanGetBotRosterInput,
     ) => Effect.Effect<SilanGetBotRosterResult, SilanAccessDeniedError>;
+    readonly listBotTemplates: (
+      caller: SilanStore.SilanCaller,
+    ) => Effect.Effect<SilanListBotTemplatesResult, SilanAccessDeniedError>;
+    readonly createBotFromTemplate: (
+      caller: SilanStore.SilanCaller,
+      input: SilanCreateBotFromTemplateInput,
+    ) => Effect.Effect<SilanCreateBotFromTemplateResult, SilanBotRpcError>;
     readonly mutateBot: (
       caller: SilanStore.SilanCaller,
       input: SilanMutateBotInput,
@@ -1662,6 +1672,14 @@ const make = Effect.gen(function* () {
     ),
     getBotRoster: Effect.fn("SilanService.getBotRoster")((caller, input) =>
       bots.getRoster(actions.authorizeClient(caller), input),
+    ),
+    listBotTemplates: Effect.fn("SilanService.listBotTemplates")((caller) =>
+      bots.listTemplates(actions.authorizeClient(caller)),
+    ),
+    createBotFromTemplate: Effect.fn("SilanService.createBotFromTemplate")(
+      (caller, input) =>
+        bots.createFromTemplate(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
     mutateBot: Effect.fn("SilanService.mutateBot")(
       (caller, input) => bots.mutateBot(actions.authorizeClient(caller), input, publishLiveEvent),

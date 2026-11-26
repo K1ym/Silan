@@ -1,8 +1,95 @@
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { SILAN_OWNER_CLIENT_SCOPES } from "./silan/protocol.ts";
 import { clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
 import { WS_METHODS } from "./rpc.ts";
+import { isBotExecutionProviderReady, type ServerProvider } from "./server.ts";
+
+function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    availability: "available",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-11-26T00:00:00.000Z",
+    slashCommands: [],
+    skills: [],
+    models: [{ slug: "gpt-5", name: "GPT-5", isCustom: false, capabilities: null }],
+    ...overrides,
+  };
+}
+
+describe("isBotExecutionProviderReady", () => {
+  it("rejects auth.status unknown when setup.canAuthenticate is true", () => {
+    expect(
+      isBotExecutionProviderReady(
+        makeProvider({
+          status: "ready",
+          auth: { status: "unknown" },
+          setup: { canAuthenticate: true, canInstall: false },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("allows auth.status unknown when provider does not require auth setup", () => {
+    expect(
+      isBotExecutionProviderReady(
+        makeProvider({
+          status: "ready",
+          auth: { status: "unknown" },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("requires authenticated and non-empty models for warning status", () => {
+    expect(
+      isBotExecutionProviderReady(
+        makeProvider({
+          status: "warning",
+          auth: { status: "authenticated" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isBotExecutionProviderReady(
+        makeProvider({
+          status: "warning",
+          auth: { status: "unknown" },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isBotExecutionProviderReady(
+        makeProvider({
+          status: "warning",
+          auth: { status: "authenticated" },
+          models: [],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("rejects devReplay and unauthenticated providers", () => {
+    expect(
+      isBotExecutionProviderReady(
+        makeProvider({
+          instanceId: ProviderInstanceId.make("devReplay"),
+          driver: ProviderDriverKind.make("devReplay"),
+        }),
+      ),
+    ).toBe(false);
+    expect(isBotExecutionProviderReady(makeProvider({ auth: { status: "unauthenticated" } }))).toBe(
+      false,
+    );
+  });
+});
 
 it.each([
   WS_METHODS.silanCreateConversation,
@@ -29,6 +116,8 @@ it.each([
   WS_METHODS.silanMutateNotes,
   WS_METHODS.silanMutateUnderstanding,
   WS_METHODS.silanGetBotRoster,
+  WS_METHODS.silanListBotTemplates,
+  WS_METHODS.silanCreateBotFromTemplate,
   WS_METHODS.silanMutateBot,
   WS_METHODS.silanMutateBotCategory,
   WS_METHODS.silanSetProjectGovernance,

@@ -9,10 +9,11 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
-import { ProviderInstanceId } from "../providerInstance.ts";
 import { SilanWorkActions, SilanWorkId } from "./delegation.ts";
 import {
+  SilanBotAccessLevel,
   SilanBotActivityState,
+  SilanBotAvatar,
   SilanBotCategoryId,
   SilanBotDecision,
   SilanBotDecisionId,
@@ -21,6 +22,16 @@ import {
   SilanBotGroupId,
   SilanBotId,
   SilanBotLiveActivity,
+  SilanBotProjectRole,
+  SilanBotProposalDraft,
+  SilanBotRunner,
+  SilanBotSuggestedMembership,
+  SilanBotSuggestedSpaceMembership,
+  SilanBotTemplateId,
+  SilanBotTenancy,
+  SilanCodingProviderInstallMethod,
+  SilanCodingProviderSetupCard,
+  SilanCodingProviderSetupOption,
   SilanConversationId,
   SilanLifecycle,
   SilanNoteChange,
@@ -41,7 +52,9 @@ import {
 } from "./protocol.ts";
 
 export {
+  SilanBotAccessLevel,
   SilanBotActivityState,
+  SilanBotAvatar,
   SilanBotCategoryId,
   SilanBotDecision,
   SilanBotDecisionId,
@@ -50,6 +63,16 @@ export {
   SilanBotGroupId,
   SilanBotId,
   SilanBotLiveActivity,
+  SilanBotProjectRole,
+  SilanBotProposalDraft,
+  SilanBotRunner,
+  SilanBotSuggestedMembership,
+  SilanBotSuggestedSpaceMembership,
+  SilanBotTemplateId,
+  SilanBotTenancy,
+  SilanCodingProviderInstallMethod,
+  SilanCodingProviderSetupCard,
+  SilanCodingProviderSetupOption,
 };
 
 const wellFormed = Schema.makeFilter<string>(
@@ -68,9 +91,6 @@ export type SilanBotLifecycle = typeof SilanBotLifecycle.Type;
 
 export const SilanBotSource = Schema.Literals(["ownerCreated", "silanRecruited", "external"]);
 export type SilanBotSource = typeof SilanBotSource.Type;
-
-export const SilanBotTenancy = Schema.Literals(["permanent", "temporary"]);
-export type SilanBotTenancy = typeof SilanBotTenancy.Type;
 
 export const SilanBotHoldReason = Schema.Literals([
   "manual",
@@ -117,17 +137,51 @@ export const SILAN_BOT_AVATAR_IDS = [
 ] as const;
 export type SilanBotAvatarId = (typeof SILAN_BOT_AVATAR_IDS)[number];
 
-export const SilanBotAvatar = Schema.Struct({
-  seed: boundedTrimmed(64),
-  variant: Schema.optionalKey(boundedTrimmed(32)),
-});
-export type SilanBotAvatar = typeof SilanBotAvatar.Type;
+export const SilanBotTemplateCategory = Schema.Literals([
+  "engineeringAndProduct",
+  "contentAndDesign",
+  "dailyCollaboration",
+]);
+export type SilanBotTemplateCategory = typeof SilanBotTemplateCategory.Type;
 
-export const SilanBotRunner = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  model: boundedTrimmed(256),
+export const SilanBotLocalizedText = Schema.Struct({
+  en: boundedTrimmed(240),
+  zh: boundedTrimmed(240),
 });
-export type SilanBotRunner = typeof SilanBotRunner.Type;
+export type SilanBotLocalizedText = typeof SilanBotLocalizedText.Type;
+
+export const SilanBotLocalizedInstructions = Schema.Struct({
+  en: Schema.String.check(wellFormed, Schema.isMaxLength(8_000)),
+  zh: Schema.String.check(wellFormed, Schema.isMaxLength(8_000)),
+});
+export type SilanBotLocalizedInstructions = typeof SilanBotLocalizedInstructions.Type;
+
+export const SilanBotRunnerPreference = Schema.Struct({
+  drivers: Schema.Array(boundedTrimmed(64)).check(Schema.isMaxLength(8)),
+});
+export type SilanBotRunnerPreference = typeof SilanBotRunnerPreference.Type;
+
+export const SilanBotTemplate = Schema.Struct({
+  id: SilanBotTemplateId,
+  name: SilanBotLocalizedText,
+  summary: SilanBotLocalizedText,
+  instructions: SilanBotLocalizedInstructions,
+  avatarPresetId: boundedTrimmed(64),
+  defaultAccess: SilanBotAccessLevel,
+  defaultRole: SilanBotProjectRole,
+  defaultTenancy: SilanBotTenancy,
+  runnerPreference: SilanBotRunnerPreference,
+  category: SilanBotTemplateCategory,
+});
+export type SilanBotTemplate = typeof SilanBotTemplate.Type;
+
+export const SilanListBotTemplatesInput = Schema.Struct({});
+export type SilanListBotTemplatesInput = typeof SilanListBotTemplatesInput.Type;
+
+export const SilanListBotTemplatesResult = Schema.Struct({
+  templates: Schema.Array(SilanBotTemplate),
+});
+export type SilanListBotTemplatesResult = typeof SilanListBotTemplatesResult.Type;
 
 export const SilanBotBudgetPolicy = Schema.Struct({
   maxConsecutiveFailures: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })),
@@ -142,35 +196,14 @@ export const SilanProjectLead = Schema.Union([
 ]);
 export type SilanProjectLead = typeof SilanProjectLead.Type;
 
-export const SilanBotProjectRole = Schema.Literals(["lead", "member", "reviewer"]);
-export type SilanBotProjectRole = typeof SilanBotProjectRole.Type;
-
-export const SilanBotAccessLevel = Schema.Literals(["readOnly", "workspaceWrite", "full"]);
-export type SilanBotAccessLevel = typeof SilanBotAccessLevel.Type;
-
 export const SilanBotAssignAuthority = Schema.Literals(["silanOnly", "projectLead", "spaceLead"]);
 export type SilanBotAssignAuthority = typeof SilanBotAssignAuthority.Type;
-
-export const SilanBotSuggestedMembership = Schema.Struct({
-  projectId: ProjectId,
-  role: SilanBotProjectRole,
-  access: SilanBotAccessLevel,
-  maxHelpers: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SILAN_BOT_MAX_HELPERS })),
-});
-export type SilanBotSuggestedMembership = typeof SilanBotSuggestedMembership.Type;
-
-export const SilanBotSuggestedSpaceMembership = Schema.Struct({
-  spaceId: SilanSpaceId,
-  role: SilanBotProjectRole,
-  access: SilanBotAccessLevel,
-  maxHelpers: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SILAN_BOT_MAX_HELPERS })),
-});
-export type SilanBotSuggestedSpaceMembership = typeof SilanBotSuggestedSpaceMembership.Type;
 
 export const SilanBotProposalMeta = Schema.Struct({
   rationale: boundedTrimmed(400),
   sourceConversationId: Schema.optionalKey(SilanConversationId),
   sourceRunId: Schema.optionalKey(SilanRunId),
+  templateId: Schema.optionalKey(Schema.NullOr(SilanBotTemplateId)),
   trialDays: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 }))),
   suggestedMemberships: Schema.Array(SilanBotSuggestedMembership).check(Schema.isMaxLength(16)),
   suggestedSpaceMemberships: Schema.optionalKey(
@@ -194,6 +227,7 @@ export const SilanBot = Schema.Struct({
   tenancy: SilanBotTenancy,
   /** Bound Space for a Space-scoped temporary Bot; null for global permanent Bots. */
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  templateId: Schema.optionalKey(Schema.NullOr(SilanBotTemplateId)),
   originText: Schema.NullOr(boundedTrimmed(160)),
   leaveAt: Schema.NullOr(IsoDateTime),
   lifecycle: SilanBotLifecycle,
@@ -432,6 +466,8 @@ export const SilanBotChange = Schema.Union([
     action: Schema.Literal("create"),
     botId: Schema.optionalKey(SilanBotId),
     ...botProfileInputFields,
+    defaultRunner: Schema.optionalKey(SilanBotRunner),
+    templateId: Schema.optionalKey(Schema.NullOr(SilanBotTemplateId)),
     tenancy: Schema.optionalKey(SilanBotTenancy),
     spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
     originText: Schema.optionalKey(Schema.NullOr(boundedTrimmed(160))),
@@ -446,6 +482,7 @@ export const SilanBotChange = Schema.Union([
     action: Schema.Literal("propose"),
     botId: Schema.optionalKey(SilanBotId),
     ...botProfileInputFields,
+    templateId: Schema.optionalKey(Schema.NullOr(SilanBotTemplateId)),
     tenancy: Schema.optionalKey(SilanBotTenancy),
     spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
     originText: Schema.optionalKey(Schema.NullOr(boundedTrimmed(160))),
@@ -455,6 +492,7 @@ export const SilanBotChange = Schema.Union([
     action: Schema.Literal("acceptProposal"),
     ...botTarget,
     name: Schema.optionalKey(boundedTrimmed(80)),
+    avatar: Schema.optionalKey(SilanBotAvatar),
     summary: Schema.optionalKey(boundedTrimmed(240)),
     instructions: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(8_000))),
     defaultRunner: Schema.optionalKey(SilanBotRunner),
@@ -530,6 +568,32 @@ export const SilanMutateBotResult = Schema.Struct({
   receipt: SilanReceipt,
 });
 export type SilanMutateBotResult = typeof SilanMutateBotResult.Type;
+
+export const SilanCreateBotFromTemplateInput = Schema.Struct({
+  commandId: SilanCommandId,
+  templateId: SilanBotTemplateId,
+  botId: Schema.optionalKey(SilanBotId),
+  locale: Schema.optionalKey(Schema.Literals(["en", "zh"])),
+  name: Schema.optionalKey(boundedTrimmed(80)),
+  avatar: Schema.optionalKey(SilanBotAvatar),
+  summary: Schema.optionalKey(boundedTrimmed(240)),
+  instructions: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(8_000))),
+  defaultRunner: Schema.optionalKey(SilanBotRunner),
+  tenancy: Schema.optionalKey(SilanBotTenancy),
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  categoryId: Schema.optionalKey(Schema.NullOr(SilanBotCategoryId)),
+  createSkillNote: Schema.optionalKey(Schema.Boolean),
+  memberships: Schema.optionalKey(
+    Schema.Array(SilanBotMembershipPatch).check(Schema.isMaxLength(16)),
+  ),
+  spaceMemberships: Schema.optionalKey(
+    Schema.Array(SilanBotSpaceMembershipPatch).check(Schema.isMaxLength(16)),
+  ),
+});
+export type SilanCreateBotFromTemplateInput = typeof SilanCreateBotFromTemplateInput.Type;
+
+export const SilanCreateBotFromTemplateResult = SilanMutateBotResult;
+export type SilanCreateBotFromTemplateResult = SilanMutateBotResult;
 
 export const SilanBotCategoryChange = Schema.Union([
   Schema.Struct({
@@ -772,10 +836,12 @@ export type SilanAppendBotSkillNoteResult = typeof SilanAppendBotSkillNoteResult
 export class SilanBotError extends Schema.TaggedError<SilanBotError>()("SilanBotError", {
   reason: Schema.Literals([
     "notFound",
+    "templateNotFound",
     "categoryNotFound",
     "groupNotFound",
     "projectNotFound",
     "spaceNotFound",
+    "duplicateSpaceMembership",
     "decisionNotFound",
     "noteNotFound",
     "revisionConflict",
@@ -800,6 +866,10 @@ export class SilanBotError extends Schema.TaggedError<SilanBotError>()("SilanBot
 }) {
   override get message(): string {
     switch (this.reason) {
+      case "templateNotFound":
+        return "The selected Bot template could not be found.";
+      case "duplicateSpaceMembership":
+        return "A Bot cannot hold duplicate memberships in the same Space.";
       case "botNotActive":
         return "This Bot is not active and cannot accept work.";
       case "botPaused":

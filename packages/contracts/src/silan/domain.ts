@@ -14,6 +14,7 @@ import {
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
 import { ChatAttachment, PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "../chatAttachment.ts";
+import { ProviderInstanceId } from "../providerInstance.ts";
 
 const LONE_SURROGATE_PATTERN = /[\uD800-\uDFFF]/u;
 
@@ -144,6 +145,9 @@ export const SilanMessageInputMetadata = Schema.Struct({
   surface: Schema.optionalKey(Schema.Literals(["web", "desktop", "mobile"])),
   timeZone: Schema.optionalKey(
     TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(64)),
+  ),
+  uiLocale: Schema.optionalKey(
+    TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(32)),
   ),
 });
 
@@ -409,3 +413,101 @@ export const SilanBotLiveActivity = Schema.Struct({
   pendingDecisionId: Schema.optionalKey(SilanBotDecisionId),
 });
 export type SilanBotLiveActivity = typeof SilanBotLiveActivity.Type;
+
+const boundedBotText = (max: number) =>
+  TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(max));
+
+export const SilanBotTemplateId = boundedBotText(64).pipe(Schema.brand("SilanBotTemplateId"));
+export type SilanBotTemplateId = typeof SilanBotTemplateId.Type;
+
+export const SilanBotTenancy = Schema.Literals(["permanent", "temporary"]);
+export type SilanBotTenancy = typeof SilanBotTenancy.Type;
+
+export const SilanBotAvatar = Schema.Struct({
+  seed: boundedBotText(64),
+  variant: Schema.optionalKey(boundedBotText(32)),
+});
+export type SilanBotAvatar = typeof SilanBotAvatar.Type;
+
+export const SilanBotRunner = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  model: boundedBotText(256),
+});
+export type SilanBotRunner = typeof SilanBotRunner.Type;
+
+export const SilanBotProjectRole = Schema.Literals(["lead", "member", "reviewer"]);
+export type SilanBotProjectRole = typeof SilanBotProjectRole.Type;
+
+export const SilanBotAccessLevel = Schema.Literals(["readOnly", "workspaceWrite", "full"]);
+export type SilanBotAccessLevel = typeof SilanBotAccessLevel.Type;
+
+export const SilanBotSuggestedMembership = Schema.Struct({
+  projectId: ProjectId,
+  role: SilanBotProjectRole,
+  access: SilanBotAccessLevel,
+  maxHelpers: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 })),
+});
+export type SilanBotSuggestedMembership = typeof SilanBotSuggestedMembership.Type;
+
+export const SilanBotSuggestedSpaceMembership = Schema.Struct({
+  spaceId: SilanSpaceId,
+  role: SilanBotProjectRole,
+  access: SilanBotAccessLevel,
+  maxHelpers: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 })),
+});
+export type SilanBotSuggestedSpaceMembership = typeof SilanBotSuggestedSpaceMembership.Type;
+
+export const SilanBotProposalDraft = Schema.Struct({
+  botId: SilanBotId,
+  revision: SilanRevision,
+  name: boundedBotText(80),
+  avatar: SilanBotAvatar,
+  summary: boundedBotText(240),
+  instructions: Schema.String.check(wellFormedUnicode, Schema.isMaxLength(8_000)),
+  rationale: boundedBotText(400),
+  tenancy: SilanBotTenancy,
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  templateId: Schema.optionalKey(Schema.NullOr(SilanBotTemplateId)),
+  defaultRunner: SilanBotRunner,
+  suggestedMemberships: Schema.Array(SilanBotSuggestedMembership).check(Schema.isMaxLength(16)),
+  suggestedSpaceMemberships: Schema.optionalKey(
+    Schema.Array(SilanBotSuggestedSpaceMembership).check(Schema.isMaxLength(16)),
+  ),
+});
+export type SilanBotProposalDraft = typeof SilanBotProposalDraft.Type;
+
+export const SilanCodingProviderInstallMethod = Schema.Literals([
+  "managed",
+  "terminal",
+  "settingsOnly",
+]);
+export type SilanCodingProviderInstallMethod = typeof SilanCodingProviderInstallMethod.Type;
+
+export const SilanCodingProviderSetupOption = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: boundedBotText(64),
+  displayName: boundedBotText(80),
+  installed: Schema.Boolean,
+  authenticated: Schema.Boolean,
+  installMethod: SilanCodingProviderInstallMethod,
+  terminalCommand: Schema.optionalKey(Schema.NullOr(boundedBotText(512))),
+  settingsPath: boundedBotText(256),
+  settingsSearch: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: Schema.optionalKey(EnvironmentId),
+      instanceId: Schema.optionalKey(ProviderInstanceId),
+    }),
+  ),
+});
+export type SilanCodingProviderSetupOption = typeof SilanCodingProviderSetupOption.Type;
+
+export const SilanCodingProviderSetupCard = Schema.Struct({
+  reason: Schema.Literal("needsCodingProvider"),
+  environmentId: EnvironmentId,
+  platformOs: Schema.Literals(["darwin", "linux", "windows", "unknown"]),
+  requestedBotName: Schema.optionalKey(boundedBotText(80)),
+  requestedTemplateId: Schema.optionalKey(SilanBotTemplateId),
+  settingsPath: boundedBotText(256),
+  options: Schema.Array(SilanCodingProviderSetupOption).check(Schema.isMaxLength(16)),
+});
+export type SilanCodingProviderSetupCard = typeof SilanCodingProviderSetupCard.Type;

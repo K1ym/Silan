@@ -37,6 +37,8 @@ import {
   SilanBotDecision,
   SilanBotId,
   SilanBotLiveActivity,
+  SilanBotProposalDraft,
+  SilanCodingProviderSetupCard,
   SilanConversation,
   SilanExperience,
   SilanExperienceRef,
@@ -115,6 +117,8 @@ export const SILAN_WS_METHODS = {
   silanListUnderstanding: "silan.listUnderstanding",
   silanMutateUnderstanding: "silan.mutateUnderstanding",
   silanGetBotRoster: "silan.getBotRoster",
+  silanListBotTemplates: "silan.listBotTemplates",
+  silanCreateBotFromTemplate: "silan.createBotFromTemplate",
   silanMutateBot: "silan.mutateBot",
   silanMutateBotCategory: "silan.mutateBotCategory",
   silanSetProjectGovernance: "silan.setProjectGovernance",
@@ -364,6 +368,13 @@ export const SilanRunActivity = Schema.Union([
     action: Schema.Literal("propose"),
     botId: SilanBotId,
     name: Schema.String,
+    draft: Schema.optionalKey(SilanBotProposalDraft),
+    durationMs: Schema.optionalKey(NonNegativeInt),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("providerSetup"),
+    reason: Schema.Literal("needsCodingProvider"),
+    card: SilanCodingProviderSetupCard,
     durationMs: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
@@ -426,6 +437,7 @@ export const SILAN_RETRY_SAFE_ACTIVITY_KINDS = [
   "budget",
   "subtask",
   "reasoning",
+  "providerSetup",
 ] as const satisfies ReadonlyArray<SilanRunActivity["kind"]>;
 
 /**
@@ -667,6 +679,7 @@ export const SilanOperation = Schema.Literals([
   "acceptWork",
   "rejectWork",
   "mutateBot",
+  "createBotFromTemplate",
   "mutateBotCategory",
   "setProjectGovernance",
   "setSpaceGovernance",

@@ -2027,6 +2027,9 @@ export const layerWsRpc = (
         [WS_METHODS.silanAcceptWork]: (input) => silan.acceptWork(currentSession, input),
         [WS_METHODS.silanRejectWork]: (input) => silan.rejectWork(currentSession, input),
         [WS_METHODS.silanGetBotRoster]: (input) => silan.getBotRoster(currentSession, input),
+        [WS_METHODS.silanListBotTemplates]: () => silan.listBotTemplates(currentSession),
+        [WS_METHODS.silanCreateBotFromTemplate]: (input) =>
+          silan.createBotFromTemplate(currentSession, input),
         [WS_METHODS.silanMutateBot]: (input) => silan.mutateBot(currentSession, input),
         [WS_METHODS.silanMutateBotCategory]: (input) =>
           silan.mutateBotCategory(currentSession, input),

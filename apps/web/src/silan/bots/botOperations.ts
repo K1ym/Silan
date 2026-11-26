@@ -14,6 +14,7 @@ import type {
   SilanBotRpcError,
   SilanGetBotRosterInput,
   SilanGetBotRosterResult,
+  SilanListBotTemplatesResult,
 } from "@t3tools/contracts/silan/bots";
 import type { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import * as Effect from "effect/Effect";
@@ -120,6 +121,51 @@ const skillNoteQueryAtom = createEnvironmentRpcQueryAtomFamily(connectionAtomRun
       const manual = get(manualNoteRevisionAtom(JSON.stringify([environmentId, input.objectId])));
       const rosterBump = get(manualRosterRevisionAtom(environmentId));
       return `${manual}:${rosterBump}`;
+    }),
+});
+
+const listTemplatesRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-list-bot-templates",
+  tag: WS_METHODS.silanListBotTemplates,
+});
+
+const templatesQueryAtom = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:silan:bot-templates",
+  staleTimeMs: 10 * 60_000,
+  idleTtlMs: 30 * 60_000,
+  execute: Effect.fn("SilanBots.listTemplates")(function* (
+    environmentId: EnvironmentId,
+  ): Effect.fn.Return<
+    SilanListBotTemplatesResult,
+    SilanBotRpcError | Error,
+    AtomRegistry.AtomRegistry
+  > {
+    const registry = yield* AtomRegistry.AtomRegistry;
+    const res = yield* Effect.promise(() =>
+      runAtomCommand(
+        registry,
+        listTemplatesRpcCommand,
+        { environmentId, input: {} },
+        { reportFailure: false },
+      ),
+    );
+    if (AsyncResult.isSuccess(res)) {
+      return res.value;
+    }
+    return yield* Effect.failCause(res.cause);
+  }),
+});
+
+const createBotFromTemplate = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-create-bot-from-template",
+  tag: WS_METHODS.silanCreateBotFromTemplate,
+  onSuccess: ({ environmentId }, registry) =>
+    Effect.sync(() => {
+      bumpRosterRevision(
+        environmentId,
+        (atom, val) => registry.set(atom, val),
+        (atom) => registry.get(atom),
+      );
     }),
 });
 
@@ -262,7 +308,9 @@ const appendBotSkillNote = createEnvironmentRpcCommand(connectionAtomRuntime, {
 export const silanBots = {
   rosterQueryAtom,
   skillNoteQueryAtom,
+  templatesQueryAtom,
   botStreamAtom,
+  createBotFromTemplate,
   mutateBot,
   mutateBotCategory,
   setProjectGovernance,
@@ -348,6 +396,10 @@ export function extractBotCommandErrorMessage(
     if (failure._tag === "SilanBotError" && "reason" in failure) {
       const reason = (failure as SilanBotError).reason;
       switch (reason) {
+        case "templateNotFound":
+          return gt("The selected Bot template could not be found.");
+        case "duplicateSpaceMembership":
+          return gt("This Bot cannot be added to the same space more than once.");
         case "botNotActive":
           return gt("This Bot is not active right now and cannot accept new work.");
         case "botPaused":

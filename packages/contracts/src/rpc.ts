@@ -3,12 +3,16 @@ import {
   SilanAppendBotSkillNoteInput,
   SilanAppendBotSkillNoteResult,
   SilanBotRpcError,
+  SilanCreateBotFromTemplateInput,
+  SilanCreateBotFromTemplateResult,
   SilanDecideBotRequestInput,
   SilanDecideBotRequestResult,
   SilanGetBotRosterInput,
   SilanGetBotRosterResult,
   SilanLaunchBotThreadInput,
   SilanLaunchBotThreadResult,
+  SilanListBotTemplatesInput,
+  SilanListBotTemplatesResult,
   SilanMutateBotCategoryInput,
   SilanMutateBotCategoryResult,
   SilanMutateBotGroupInput,
@@ -2622,6 +2626,18 @@ const WsSilanGetBotRosterRpc = Rpc.make(WS_METHODS.silanGetBotRoster, {
   error: SilanAccessDeniedError,
 });
 
+const WsSilanListBotTemplatesRpc = Rpc.make(WS_METHODS.silanListBotTemplates, {
+  payload: SilanListBotTemplatesInput,
+  success: SilanListBotTemplatesResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanCreateBotFromTemplateRpc = Rpc.make(WS_METHODS.silanCreateBotFromTemplate, {
+  payload: SilanCreateBotFromTemplateInput,
+  success: SilanCreateBotFromTemplateResult,
+  error: SilanBotRpcError,
+});
+
 const WsSilanMutateBotRpc = Rpc.make(WS_METHODS.silanMutateBot, {
   payload: SilanMutateBotInput,
   success: SilanMutateBotResult,
@@ -2720,6 +2736,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanListUnderstandingRpc,
   WsSilanMutateUnderstandingRpc,
   WsSilanGetBotRosterRpc,
+  WsSilanListBotTemplatesRpc,
+  WsSilanCreateBotFromTemplateRpc,
   WsSilanMutateBotRpc,
   WsSilanMutateBotCategoryRpc,
   WsSilanSetProjectGovernanceRpc,

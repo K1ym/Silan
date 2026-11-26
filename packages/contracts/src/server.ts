@@ -361,6 +361,25 @@ export type ServerProviders = typeof ServerProviders.Type;
 export const isProviderAvailable = (snapshot: ServerProvider): boolean =>
   snapshot.availability !== "unavailable";
 
+/**
+ * Shared Bot execution readiness rule used by both server and clients.
+ * Providers that support authentication (or report `warning`) must confirm
+ * `auth.status === "authenticated"` rather than treating `"unknown"` as ready.
+ */
+export const isBotExecutionProviderReady = (snapshot: ServerProvider): boolean => {
+  if (snapshot.instanceId === "devReplay" || snapshot.driver === "devReplay") return false;
+  if (!isProviderAvailable(snapshot)) return false;
+  if (!snapshot.enabled || !snapshot.installed) return false;
+  if (snapshot.auth.status === "unauthenticated") return false;
+  if (snapshot.status === "ready") {
+    return !(snapshot.setup?.canAuthenticate && snapshot.auth.status !== "authenticated");
+  }
+  if (snapshot.status === "warning") {
+    return snapshot.auth.status === "authenticated" && snapshot.models.length > 0;
+  }
+  return false;
+};
+
 /** Legacy producers omit this field and support text generation. */
 export const isProviderTextGenerationCapable = (snapshot: ServerProvider): boolean =>
   snapshot.supportsTextGeneration !== false;

@@ -1,7 +1,7 @@
 import "./silanBots.css";
 
 import { SILAN_FLOWER_PATH } from "@t3tools/client-runtime/state/silan";
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import { isBotExecutionProviderReady, type ProviderInstanceId } from "@t3tools/contracts";
 import type {
   SilanBotGroupMember,
   SilanBotId,
@@ -193,12 +193,11 @@ export interface RunnerOptionItem {
 }
 
 function isSilanRunnerProviderReady(entry: ProviderInstanceEntry): boolean {
+  if (entry.snapshot) {
+    return isBotExecutionProviderReady(entry.snapshot);
+  }
   if (entry.instanceId === "devReplay" || entry.driverKind === "devReplay") return false;
   if (!entry.installed) return false;
-  if (entry.snapshot?.auth?.status === "unauthenticated") return false;
-  if (entry.snapshot?.setup?.canAuthenticate && entry.snapshot?.auth?.status !== "authenticated") {
-    return false;
-  }
   return isProviderInstancePickerReady(entry);
 }
 

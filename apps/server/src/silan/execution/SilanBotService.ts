@@ -1,7 +1,7 @@
 import {
   CommandId,
   DEFAULT_MODEL_BY_PROVIDER,
-  isProviderAvailable,
+  isBotExecutionProviderReady,
   type OrchestrationV2StoredEvent,
   ProjectId,
   ProviderInstanceId,
@@ -46,15 +46,19 @@ import {
   type SilanBotMembershipPatch,
   type SilanBotProjectRole,
   type SilanBotRosterEntry,
+  type SilanBotRpcError,
   type SilanBotRunner,
   type SilanBotRunnerOverride,
   type SilanBotSpaceMembershipPatch,
   type SilanBotTenancy,
   type SilanBotThreadRole,
+  type SilanCreateBotFromTemplateInput,
+  type SilanCreateBotFromTemplateResult,
   type SilanDecideBotRequestInput,
   type SilanGetBotRosterInput,
   type SilanGetBotRosterResult,
   type SilanLaunchBotThreadInput,
+  type SilanListBotTemplatesResult,
   type SilanMutateBotCategoryInput,
   type SilanMutateBotGroupInput,
   type SilanMutateBotInput,
@@ -130,6 +134,7 @@ import {
   type TrackedBotThreadState,
 } from "./SilanBotGovernance.ts";
 import { executorAllowed } from "./SilanDelegationScope.ts";
+import { SILAN_BOT_TEMPLATES, findSilanBotTemplate } from "./SilanBotTemplates.ts";
 import { isLiveWorkRun } from "./SilanRecovery.ts";
 import { SilanWorkerScheduler } from "./SilanWorkerScheduler.ts";
 
@@ -248,16 +253,6 @@ function formatBotGuidancePrompt(input: {
   return sections.join("\n\n");
 }
 
-function isReadyBotProvider(provider: ServerProvider): boolean {
-  return (
-    isProviderAvailable(provider) &&
-    provider.enabled &&
-    provider.installed &&
-    (provider.status === "ready" || provider.status === "warning") &&
-    provider.auth.status !== "unauthenticated"
-  );
-}
-
 function resolveDefaultProviderModel(provider: ServerProvider): string | undefined {
   const model =
     provider.models.find((candidate) => candidate.isDefault && !candidate.isCustom)?.slug ??
@@ -356,7 +351,7 @@ const make = Effect.gen(function* () {
       );
       if (
         !providerSnapshot ||
-        !isReadyBotProvider(providerSnapshot) ||
+        !isBotExecutionProviderReady(providerSnapshot) ||
         !isModelAdvertised(providerSnapshot, runner.model)
       ) {
         return yield* fail("providerUnavailable");
@@ -366,6 +361,81 @@ const make = Effect.gen(function* () {
       }
     }
     return driver;
+  });
+
+  const selectDefaultBotRunner = Effect.fn("SilanBotService.selectDefaultBotRunner")(function* (
+    preferredDrivers?: ReadonlyArray<string>,
+  ): Effect.fn.Return<SilanBotRunner | undefined, SilanBotError> {
+    if (!registry && !providerRegistry) return undefined;
+    const delSettings = yield* delegationSettings();
+    const registeredIds = registry
+      ? yield* registry.list().pipe(Effect.map((ids) => [...ids]))
+      : undefined;
+    const registeredSet = registeredIds ? new Set<string>(registeredIds) : undefined;
+    const driverRank = (driver: string): number => {
+      if (!preferredDrivers || preferredDrivers.length === 0) return 0;
+      const idx = preferredDrivers.indexOf(driver);
+      return idx === -1 ? preferredDrivers.length : idx;
+    };
+
+    if (providerRegistry) {
+      const providers = yield* providerRegistry.getProviders;
+      const readyProviders = providers.filter(
+        (provider) =>
+          isBotExecutionProviderReady(provider) &&
+          (!registeredSet || registeredSet.has(provider.instanceId)) &&
+          executorAllowed(
+            delSettings,
+            provider.instanceId,
+            registeredIds ?? providers.map((item) => item.instanceId),
+          ),
+      );
+      const baseOrdered =
+        delSettings.executors && delSettings.executors.length > 0
+          ? delSettings.executors.flatMap((executorId) =>
+              readyProviders.filter((provider) => provider.instanceId === executorId),
+            )
+          : readyProviders;
+      const orderedProviders =
+        preferredDrivers && preferredDrivers.length > 0
+          ? baseOrdered.toSorted((a, b) => driverRank(a.driver) - driverRank(b.driver))
+          : baseOrdered;
+      for (const provider of orderedProviders) {
+        const model = resolveDefaultProviderModel(provider);
+        if (model !== undefined) {
+          return { instanceId: provider.instanceId, model };
+        }
+      }
+      return undefined;
+    }
+
+    if (registry && registeredIds) {
+      const candidateIds =
+        delSettings.executors && delSettings.executors.length > 0
+          ? delSettings.executors.filter((id) => registeredSet?.has(id))
+          : registeredIds;
+      const candidates: Array<{
+        readonly instanceId: ProviderInstanceId;
+        readonly driver: string;
+        readonly model: string;
+      }> = [];
+      for (const id of candidateIds) {
+        const adapter = yield* registry.get(id).pipe(Effect.option);
+        if (Option.isNone(adapter)) continue;
+        const model = DEFAULT_MODEL_BY_PROVIDER[adapter.value.driver]?.trim();
+        if (model) {
+          candidates.push({ instanceId: id, driver: adapter.value.driver, model });
+        }
+      }
+      const ordered =
+        preferredDrivers && preferredDrivers.length > 0
+          ? candidates.toSorted((a, b) => driverRank(a.driver) - driverRank(b.driver))
+          : candidates;
+      const picked = ordered[0];
+      return picked ? { instanceId: picked.instanceId, model: picked.model } : undefined;
+    }
+
+    return undefined;
   });
 
   const readAllRunnerOverrides = Effect.fn("SilanBotService.readAllRunnerOverrides")(function* (
@@ -1087,16 +1157,29 @@ const make = Effect.gen(function* () {
       .pipe(Effect.catchTags({ SqlError: Effect.die }));
   });
 
+  const listTemplates = Effect.fn("SilanBotService.listTemplates")(function* (
+    authorize: Authorize,
+  ): Effect.fn.Return<SilanListBotTemplatesResult, SilanAccessDeniedError> {
+    yield* authorize;
+    return { templates: SILAN_BOT_TEMPLATES };
+  });
+
   const mutateBot = Effect.fn("SilanBotService.mutateBot")(
     function* (authorize: Authorize, input: SilanMutateBotInput, notify: PublishBotEvent) {
       const prepare = Effect.gen(function* (): Effect.fn.Return<
-        void,
+        SilanBotRunner | undefined,
         SilanBotError | SilanAccessDeniedError
       > {
         const owner = yield* authorize;
         const { change } = input;
         if (change.action === "create") {
-          yield* validateReadyRunner(change.defaultRunner);
+          if (change.defaultRunner !== undefined) {
+            yield* validateReadyRunner(change.defaultRunner);
+            return change.defaultRunner;
+          }
+          const picked = yield* selectDefaultBotRunner();
+          if (!picked) return yield* fail("providerUnavailable");
+          return picked;
         } else if (change.action === "acceptProposal") {
           const currentRow = yield* readBotRow(owner, change.botId).pipe(
             Effect.catchTags({ SqlError: sqlFailed }),
@@ -1116,6 +1199,7 @@ const make = Effect.gen(function* () {
             yield* validateReadyRunner(change.defaultRunner);
           }
         }
+        return undefined;
       });
 
       const switchedIdleThreads: Array<{
@@ -1133,7 +1217,7 @@ const make = Effect.gen(function* () {
         prepare,
         mutate: Effect.fn("SilanBotService.mutateBot.apply")(
           function* (owner, now, preparedEffect) {
-            yield* preparedEffect;
+            const preparedRunner = yield* preparedEffect;
             yield* ensureScopeState(owner, now);
             const { change } = input;
 
@@ -1143,12 +1227,25 @@ const make = Effect.gen(function* () {
                 SilanBotId.make(`bot_${(yield* random.uuidV4()).replaceAll("-", "").slice(0, 16)}`);
               const existing = yield* readBotRow(owner, id);
               if (existing) return yield* fail("invalidTransition");
-              if (change.categoryId) {
+              const tenancy = change.tenancy ?? "permanent";
+              const boundSpaceId = change.spaceId ?? null;
+              if (tenancy === "permanent" && boundSpaceId !== null) {
+                return yield* fail("invalidTransition");
+              }
+              if (boundSpaceId !== null) {
+                yield* requireSpaceExists(owner, boundSpaceId);
+              }
+              if (tenancy !== "temporary" && change.categoryId) {
                 const cats = yield* readCategories(owner);
                 if (!cats.some((cat) => cat.id === change.categoryId)) {
                   return yield* fail("categoryNotFound");
                 }
               }
+              const resolvedRunner =
+                change.action === "create"
+                  ? (change.defaultRunner ?? preparedRunner)
+                  : change.defaultRunner;
+              if (!resolvedRunner) return yield* fail("providerUnavailable");
               const botsMap = yield* readBotsMap(owner);
               const reportsTo = change.reportsTo ?? { kind: "silan" as const };
               if (!evaluateOrgChain({ id, reportsTo }, botsMap).healthy) {
@@ -1177,14 +1274,6 @@ const make = Effect.gen(function* () {
                 if (pinned === undefined) return yield* fail("noteNotFound");
               }
 
-              const tenancy = change.tenancy ?? "permanent";
-              const boundSpaceId = change.spaceId ?? null;
-              if (tenancy === "permanent" && boundSpaceId !== null) {
-                return yield* fail("invalidTransition");
-              }
-              if (boundSpaceId !== null) {
-                yield* requireSpaceExists(owner, boundSpaceId);
-              }
               const defaultSeed = pickDefaultBotAvatarSeed({
                 name: change.name,
                 summary: change.summary,
@@ -1202,12 +1291,13 @@ const make = Effect.gen(function* () {
                 source: change.action === "propose" ? "silanRecruited" : "ownerCreated",
                 tenancy,
                 spaceId: boundSpaceId,
+                ...(change.templateId === undefined ? {} : { templateId: change.templateId }),
                 originText: change.originText ?? null,
                 leaveAt: null,
                 lifecycle: change.action === "propose" ? "proposed" : "active",
                 holds: [],
                 reportsTo,
-                defaultRunner: change.defaultRunner,
+                defaultRunner: resolvedRunner,
                 budgetPolicy: change.budgetPolicy ?? {
                   maxConsecutiveFailures: SILAN_BOT_DEFAULT_MAX_FAILURES,
                 },
@@ -1231,6 +1321,9 @@ const make = Effect.gen(function* () {
                 }
                 const grantedSpaces = new Set<SilanSpaceId>();
                 for (const patch of change.spaceMemberships ?? []) {
+                  if (grantedSpaces.has(patch.spaceId)) {
+                    return yield* fail("duplicateSpaceMembership");
+                  }
                   if (boundSpaceId !== null && patch.spaceId !== boundSpaceId) {
                     return yield* fail("crossSpaceForbidden");
                   }
@@ -1288,6 +1381,12 @@ const make = Effect.gen(function* () {
                 if (boundSpaceId !== null) {
                   yield* requireSpaceExists(owner, boundSpaceId);
                 }
+                if (tenancy !== "temporary" && change.categoryId) {
+                  const cats = yield* readCategories(owner);
+                  if (!cats.some((cat) => cat.id === change.categoryId)) {
+                    return yield* fail("categoryNotFound");
+                  }
+                }
                 const name = change.name ?? current.name;
                 const summary = change.summary ?? current.summary;
                 const instructions = change.instructions ?? current.instructions;
@@ -1306,6 +1405,7 @@ const make = Effect.gen(function* () {
                   ...current,
                   revision: nextRevision(current.revision),
                   name,
+                  avatar: change.avatar ?? current.avatar,
                   summary,
                   instructions,
                   defaultRunner: change.defaultRunner ?? current.defaultRunner,
@@ -1352,6 +1452,9 @@ const make = Effect.gen(function* () {
                 const spaceMemberships: SilanBotSpaceMembership[] = [];
                 const grantedSpaces = new Set<SilanSpaceId>();
                 for (const patch of spacePatches) {
+                  if (grantedSpaces.has(patch.spaceId)) {
+                    return yield* fail("duplicateSpaceMembership");
+                  }
                   if (boundSpaceId !== null && patch.spaceId !== boundSpaceId) {
                     return yield* fail("crossSpaceForbidden");
                   }
@@ -4780,60 +4883,7 @@ const make = Effect.gen(function* () {
         yield* requireSpaceExists(owner, spaceId).pipe(Effect.catchTags({ SqlError: sqlFailed }));
       }
     }
-    const delSettings = yield* delegationSettings();
-    if (!registry && !providerRegistry) return yield* fail("providerUnavailable");
-    const registeredIds = registry
-      ? yield* registry.list().pipe(Effect.map((ids) => [...ids]))
-      : undefined;
-    const registeredSet = registeredIds ? new Set<string>(registeredIds) : undefined;
-
-    let defaultRunner:
-      | {
-          readonly instanceId: SilanBot["defaultRunner"]["instanceId"];
-          readonly model: string;
-        }
-      | undefined;
-    if (providerRegistry) {
-      const providers = yield* providerRegistry.getProviders;
-      const readyProviders = providers.filter(
-        (provider) =>
-          isReadyBotProvider(provider) &&
-          (!registeredSet || registeredSet.has(provider.instanceId)) &&
-          executorAllowed(
-            delSettings,
-            provider.instanceId,
-            registeredIds ?? providers.map((item) => item.instanceId),
-          ),
-      );
-      const orderedProviders =
-        delSettings.executors && delSettings.executors.length > 0
-          ? delSettings.executors.flatMap((executorId) =>
-              readyProviders.filter((provider) => provider.instanceId === executorId),
-            )
-          : readyProviders;
-      for (const provider of orderedProviders) {
-        const model = resolveDefaultProviderModel(provider);
-        if (model !== undefined) {
-          defaultRunner = { instanceId: provider.instanceId, model };
-          break;
-        }
-      }
-    } else if (registry && registeredIds) {
-      const candidateIds =
-        delSettings.executors && delSettings.executors.length > 0
-          ? delSettings.executors.filter((id) => registeredSet?.has(id))
-          : registeredIds;
-      for (const id of candidateIds) {
-        const adapter = yield* registry.get(id).pipe(Effect.option);
-        if (Option.isNone(adapter)) continue;
-        const model = DEFAULT_MODEL_BY_PROVIDER[adapter.value.driver]?.trim();
-        if (model) {
-          defaultRunner = { instanceId: id, model };
-          break;
-        }
-      }
-    }
-
+    const defaultRunner = yield* selectDefaultBotRunner();
     if (!defaultRunner) return yield* fail("providerUnavailable");
     const suggestedSpaceMemberships = (input.suggestedSpaces ?? []).map(({ spaceId, role }) => ({
       spaceId,
@@ -4882,8 +4932,170 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const createFromTemplate = Effect.fn("SilanBotService.createFromTemplate")(function* (
+    authorize: Authorize,
+    input: SilanCreateBotFromTemplateInput,
+    notify: PublishBotEvent,
+  ): Effect.fn.Return<SilanCreateBotFromTemplateResult, SilanBotRpcError> {
+    const template = findSilanBotTemplate(input.templateId);
+    if (!template) return yield* fail("templateNotFound");
+    const locale = input.locale ?? "zh";
+    const name = input.name ?? template.name[locale];
+    const summary = input.summary ?? template.summary[locale];
+    const instructions = input.instructions ?? template.instructions[locale];
+    const avatar = input.avatar ?? { seed: template.avatarPresetId };
+    const tenancy = input.tenancy ?? template.defaultTenancy;
+    const boundSpaceId = input.spaceId ?? null;
+
+    const prepare = Effect.gen(function* (): Effect.fn.Return<
+      SilanBotRunner,
+      SilanBotError | SilanAccessDeniedError
+    > {
+      yield* authorize;
+      if (input.defaultRunner !== undefined) {
+        yield* validateReadyRunner(input.defaultRunner);
+        return input.defaultRunner;
+      }
+      const picked = yield* selectDefaultBotRunner(template.runnerPreference.drivers);
+      if (!picked) return yield* fail("providerUnavailable");
+      return picked;
+    });
+
+    const committed = yield* store.commitBotCommand({
+      authorize,
+      operation: "createBotFromTemplate",
+      commandId: input.commandId,
+      fingerprint: [stableStringify(input)],
+      codec: mutateBotReceiptCodec,
+      revisionOf: ({ bot }) => bot.revision,
+      prepare,
+      mutate: Effect.fn("SilanBotService.createFromTemplate.apply")(
+        function* (owner, now, preparedEffect) {
+          const resolvedRunner = yield* preparedEffect;
+          yield* ensureScopeState(owner, now);
+
+          const id =
+            input.botId ??
+            SilanBotId.make(`bot_${(yield* random.uuidV4()).replaceAll("-", "").slice(0, 16)}`);
+          const existing = yield* readBotRow(owner, id);
+          if (existing) return yield* fail("invalidTransition");
+          if (tenancy === "permanent" && boundSpaceId !== null) {
+            return yield* fail("invalidTransition");
+          }
+          if (boundSpaceId !== null) {
+            yield* requireSpaceExists(owner, boundSpaceId);
+          }
+          if (tenancy !== "temporary" && input.categoryId) {
+            const cats = yield* readCategories(owner);
+            if (!cats.some((cat) => cat.id === input.categoryId)) {
+              return yield* fail("categoryNotFound");
+            }
+          }
+
+          let createdSkillNoteId: SilanWorkObjectId | undefined;
+          let skillNoteId: SilanWorkObjectId | null = null;
+          if (input.createSkillNote !== false) {
+            createdSkillNoteId = yield* createLinkedNote(
+              owner,
+              `${input.commandId}:${id}:skill`,
+              `${name} · 它的本事`,
+              instructions || summary,
+            );
+            skillNoteId = createdSkillNoteId;
+          }
+
+          const bot: SilanBot = {
+            id,
+            environmentId: owner.environmentId,
+            ownerScope: owner.ownerScope,
+            revision: SilanRevision.make(1),
+            name,
+            avatar,
+            summary,
+            instructions,
+            source: "ownerCreated",
+            tenancy,
+            spaceId: boundSpaceId,
+            templateId: template.id,
+            originText: null,
+            leaveAt: null,
+            lifecycle: "active",
+            holds: [],
+            reportsTo: { kind: "silan" as const },
+            defaultRunner: resolvedRunner,
+            budgetPolicy: {
+              maxConsecutiveFailures: SILAN_BOT_DEFAULT_MAX_FAILURES,
+            },
+            skillNoteId,
+            categoryId: tenancy === "temporary" ? null : (input.categoryId ?? null),
+            pinnedAt: null,
+            sortOrder: Date.parse(now),
+            proposal: null,
+            createdAt: now,
+            updatedAt: now,
+          };
+          yield* writeBotRow(bot, 0);
+
+          const memberships: SilanBotProjectMembership[] = [];
+          for (const patch of input.memberships ?? []) {
+            memberships.push(
+              yield* upsertMembershipRow(owner, patch.projectId, bot.id, patch, "user", now),
+            );
+          }
+          const spaceMemberships: SilanBotSpaceMembership[] = [];
+          const grantedSpaces = new Set<SilanSpaceId>();
+          for (const patch of input.spaceMemberships ?? []) {
+            if (grantedSpaces.has(patch.spaceId)) {
+              return yield* fail("duplicateSpaceMembership");
+            }
+            if (boundSpaceId !== null && patch.spaceId !== boundSpaceId) {
+              return yield* fail("crossSpaceForbidden");
+            }
+            yield* requireSpaceExists(owner, patch.spaceId);
+            spaceMemberships.push(
+              yield* upsertSpaceMembershipRow(owner, patch.spaceId, bot.id, patch, "user", now),
+            );
+            grantedSpaces.add(patch.spaceId);
+          }
+          if (boundSpaceId !== null && !grantedSpaces.has(boundSpaceId)) {
+            spaceMemberships.push(
+              yield* upsertSpaceMembershipRow(
+                owner,
+                boundSpaceId,
+                bot.id,
+                { role: template.defaultRole, access: template.defaultAccess },
+                "user",
+                now,
+              ),
+            );
+          }
+
+          return {
+            bot,
+            memberships,
+            spaceMemberships,
+            ...(createdSkillNoteId === undefined ? {} : { createdSkillNoteId }),
+          };
+        },
+      ),
+    });
+
+    if (!committed.replayed) {
+      yield* notify({
+        type: "botsChanged",
+        environmentId: committed.result.receipt.environmentId,
+        ownerScope: committed.result.receipt.targetScope,
+        sequence: committed.sequence,
+        botIds: [committed.result.bot.id],
+      });
+    }
+    return committed.result;
+  });
+
   return {
     getRoster,
+    listTemplates,
+    createFromTemplate,
     mutateBot,
     mutateCategory,
     setProjectGovernance,
