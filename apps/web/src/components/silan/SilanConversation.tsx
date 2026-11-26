@@ -26,6 +26,7 @@ import type { SilanBotId, SilanBotRunnerOverride } from "@t3tools/contracts/sila
 import {
   SilanQueuedMessageId,
   SilanRevision,
+  type SilanCodingProviderSetupCard,
   type SilanConversation as Conversation,
   type SilanConversationId,
   type SilanConversationMessage,
@@ -145,6 +146,11 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { MattersPanel } from "./MattersPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { SilanCodingToolsHintStrip } from "./SilanCodingToolsHintStrip";
+import {
+  CodingProviderSetupCard,
+  extractCodingProviderSetupCard,
+  type CodingProviderSetupReadyItem,
+} from "./CodingProviderSetupCard";
 import { SILAN_COMPOSER_TEXTAREA_CLASS } from "./SilanComposerBox";
 import {
   SilanAttachmentTray,
@@ -1738,6 +1744,45 @@ export function SilanTimeline({
     }
   }
 
+  async function continueAfterCodingProviderReady(
+    runId: SilanRunId,
+    card: SilanCodingProviderSetupCard,
+    readyProviders: ReadonlyArray<CodingProviderSetupReadyItem>,
+  ) {
+    if (!conversation || !canSave || !canAppend || recoveringRunId !== null) return;
+    setRecoveringRunId(runId);
+    const timeZone = resolveSilanClientTimeZone();
+    const names = readyProviders.map((provider) => provider.displayName).join(", ");
+    const content = card.requestedBotName
+      ? gt("Coding tool is ready ({names}). Please continue creating “{name}”.", {
+          names,
+          name: card.requestedBotName,
+        })
+      : gt("Coding tool is ready ({names}). Please continue.", {
+          names,
+        });
+    const result = await appendUserMessage({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        conversationId: conversation.id,
+        expectedRevision: conversation.revision,
+        content,
+        clientMetadata: {
+          surface: isElectron ? "desktop" : "web",
+          ...(timeZone === undefined ? {} : { timeZone }),
+        },
+        runRequest: { materials: [] },
+      },
+    });
+    setRecoveringRunId(null);
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      if (isSilanAccessDenied(failure)) onDenied();
+      else if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) onConflict();
+    }
+  }
+
   const timelineQueueScopeKey = conversationId ? `conv:${environmentId}:${conversationId}` : null;
   const lastLandedContent = useSilanQueueStore((s) =>
     timelineQueueScopeKey ? (s.lastLandedContentByScope[timelineQueueScopeKey] ?? null) : null,
@@ -1923,6 +1968,9 @@ export function SilanTimeline({
                         canSubmit={canSave && canAppend}
                         onRecover={(runId, action) =>
                           void recoverRun(runId, action, message.content)
+                        }
+                        onContinueAfterProviderReady={(runId, card, readyProviders) =>
+                          void continueAfterCodingProviderReady(runId, card, readyProviders)
                         }
                         followEnd={followEnd}
                         canFork={canFork}
@@ -2403,6 +2451,7 @@ function SilanResponse({
   modelConfigured,
   canSubmit,
   onRecover,
+  onContinueAfterProviderReady,
   followEnd,
   canFork,
 }: {
@@ -2444,6 +2493,11 @@ function SilanResponse({
   readonly onRecover: (
     runId: SilanRunId,
     action: "continue" | "continueNewTurn" | "resend",
+  ) => void;
+  readonly onContinueAfterProviderReady: (
+    runId: SilanRunId,
+    card: SilanCodingProviderSetupCard,
+    readyProviders: ReadonlyArray<CodingProviderSetupReadyItem>,
   ) => void;
   readonly followEnd: (countAsUpdate?: boolean) => void;
 }) {
@@ -2505,6 +2559,7 @@ function SilanResponse({
     modelConfigured,
     canSubmit,
   });
+  const providerSetupCard = extractCodingProviderSetupCard(run.activity);
   const citations = resolveTurnCitations({
     message,
     run,
@@ -2624,6 +2679,19 @@ function SilanResponse({
             canFork && message.lifecycle === "active" ? (
               <ForkMessage environmentId={environmentId} message={message} includeReply />
             ) : undefined
+          }
+        />
+      ) : null}
+      {providerSetupCard ? (
+        <CodingProviderSetupCard
+          environmentId={environmentId}
+          variant="chat"
+          card={providerSetupCard}
+          onContinue={
+            isLatest && canSubmit && !busy
+              ? (readyProviders) =>
+                  onContinueAfterProviderReady(run.id, providerSetupCard, readyProviders)
+              : undefined
           }
         />
       ) : null}

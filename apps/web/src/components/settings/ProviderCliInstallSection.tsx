@@ -157,7 +157,7 @@ export function ProviderCliInstallSection({
   );
 }
 
-function ProviderInstallTerminal({
+export function ProviderInstallTerminal({
   environmentId,
   providerInstanceId,
   driver,

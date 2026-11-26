@@ -1,0 +1,364 @@
+import { RegistryContext } from "@effect/atom-react";
+import {
+  AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
+  AuthTerminalOperateScope,
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderInstallState,
+  type ServerProvider,
+  type SilanCodingProviderSetupCard,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { render } from "../../../test/render";
+
+const state = vi.hoisted(() => ({
+  providers: null as unknown,
+  config: null as unknown,
+  scopes: new Set<string>(),
+  installStates: new Map<string, ProviderInstallState | null>(),
+  startProviderInstall: vi.fn(),
+  cancelProviderInstall: vi.fn(),
+  refreshProviders: vi.fn(),
+  persistProviderInstance: vi.fn(),
+  onReady: vi.fn(),
+  onContinue: vi.fn(),
+}));
+
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  usePersistEnvironmentProviderInstanceMutation: (() => state.persistProviderInstance) as never,
+}));
+
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: (() => ({
+    environments: [{ environmentId: "primary", label: "workstation" }],
+    isReady: true,
+  })) as never,
+}));
+
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: ((_id: unknown, scope: string) => state.scopes.has(scope)) as never,
+  readEnvironmentScope: ((_id: unknown, scope: string) => state.scopes.has(scope)) as never,
+}));
+
+vi.mock(import("../../state/query"), async (original) => ({
+  ...(await original()),
+  useEnvironmentQuery: ((query: unknown) => {
+    const key = typeof query === "string" ? query : "";
+    return {
+      data: state.installStates.get(key) ?? null,
+      error: null,
+      isPending: false,
+      isRefreshing: false,
+      refetch: vi.fn(),
+    };
+  }) as never,
+}));
+
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      providersValueAtom: (() => state.providers) as never,
+      configValueAtom: (() => state.config) as never,
+      providerInstallState: ((target: { input: { instanceId: string } }) =>
+        `installState:${target.input.instanceId}`) as never,
+      startProviderInstall: "startProviderInstall" as never,
+      cancelProviderInstall: "cancelProviderInstall" as never,
+      refreshProviders: "refreshProviders" as never,
+    },
+  };
+});
+
+vi.mock(import("../../state/use-atom-command"), async (original) => ({
+  ...(await original()),
+  useAtomCommand: ((command: unknown) => {
+    const key = String(command);
+    if (key === "startProviderInstall") return state.startProviderInstall;
+    if (key === "cancelProviderInstall") return state.cancelProviderInstall;
+    if (key === "refreshProviders") return state.refreshProviders;
+    return vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+  }) as never,
+}));
+
+vi.mock(import("../settings/ProviderCliInstallSection"), () => ({
+  ProviderInstallTerminal: ({
+    displayName,
+    command,
+    onCommandFinished,
+  }: {
+    displayName: string;
+    command: string;
+    onCommandFinished?: () => void;
+  }) => (
+    <div data-testid="mock-install-terminal">
+      <span>{displayName}</span>
+      <code>{command}</code>
+      <button type="button" onClick={onCommandFinished}>
+        Finish terminal
+      </button>
+    </div>
+  ),
+}));
+
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { CodingProviderSetupCard } from "./CodingProviderSetupCard";
+
+const primaryId = EnvironmentId.make("primary");
+
+function makeProvider(
+  driver: "codex" | "antigravity" | "claudeAgent",
+  overrides: Partial<ServerProvider> = {},
+): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make(driver),
+    driver: ProviderDriverKind.make(driver),
+    enabled: true,
+    installed: false,
+    version: null,
+    status: "error",
+    auth: { status: "unknown" },
+    checkedAt: "2026-11-26T00:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  };
+}
+
+function setup(options?: {
+  providers?: ReadonlyArray<ServerProvider>;
+  os?: "linux" | "darwin" | "windows";
+  allowTerminal?: boolean;
+  installStates?: Record<string, ProviderInstallState | null>;
+}) {
+  const providers = options?.providers ?? [
+    makeProvider("codex"),
+    makeProvider("antigravity"),
+    makeProvider("claudeAgent"),
+  ];
+  state.providers = Atom.make<ReadonlyArray<ServerProvider>>(providers).pipe(Atom.keepAlive);
+  state.config = Atom.make({
+    cwd: "/home/dev/project",
+    environment: { environmentId: primaryId, platform: { os: options?.os ?? "windows" } },
+    keybindings: [],
+    silanModelSettings: true,
+    silanRuns: { modelConfigured: true },
+    settings: {
+      silanModel: null,
+      providerInstances: {},
+      projectSettingsOverrides: {},
+    },
+  }).pipe(Atom.keepAlive);
+  state.scopes = new Set<string>([
+    AuthOrchestrationReadScope,
+    AuthProvidersManageScope,
+    ...(options?.allowTerminal === false ? [] : [AuthTerminalOperateScope]),
+  ]);
+  state.installStates = new Map<string, ProviderInstallState | null>();
+  for (const [instanceId, value] of Object.entries(options?.installStates ?? {})) {
+    state.installStates.set(`installState:${instanceId}`, value);
+  }
+  state.startProviderInstall.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.cancelProviderInstall.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.persistProviderInstance.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.onReady.mockReset();
+  state.onContinue.mockReset();
+}
+
+it("renders chat (3a) card with one-click install, live progress bar + cancel, terminal install + OS command, and only runs on explicit click", async () => {
+  setup({
+    os: "windows",
+    installStates: {
+      antigravity: {
+        driver: ProviderDriverKind.make("antigravity"),
+        phase: "downloading",
+        operationId: "op-ag-1",
+        downloadedBytes: 64,
+        totalBytes: 100,
+        version: "1.0.0",
+        installedVersion: null,
+        source: null,
+        canRemove: false,
+        message: null,
+      },
+    },
+  });
+
+  const card: SilanCodingProviderSetupCard = {
+    reason: "needsCodingProvider",
+    environmentId: primaryId,
+    platformOs: "windows",
+    requestedBotName: "代码审查助手",
+    settingsPath: "/settings/providers",
+    options: [
+      {
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: "codex",
+        displayName: "Codex",
+        installed: false,
+        authenticated: false,
+        installMethod: "managed",
+        settingsPath: "/settings/providers",
+      },
+      {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        driver: "antigravity",
+        displayName: "Antigravity",
+        installed: false,
+        authenticated: false,
+        installMethod: "managed",
+        settingsPath: "/settings/providers",
+      },
+      {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: "claudeAgent",
+        displayName: "Claude Code",
+        installed: false,
+        authenticated: false,
+        installMethod: "terminal",
+        terminalCommand: "irm https://claude.ai/install.ps1 | iex",
+        settingsPath: "/settings/providers",
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <CodingProviderSetupCard
+        environmentId={primaryId}
+        variant="chat"
+        card={card}
+        onReady={state.onReady}
+        onContinue={state.onContinue}
+      />
+    </RegistryContext.Provider>,
+    { router: "/silan" },
+  );
+
+  await expect.element(screen.getByText("Set up a coding tool")).toBeInTheDocument();
+  await expect.element(screen.getByText("Local user action")).toBeInTheDocument();
+  await expect.element(screen.getByText("Codex")).toBeInTheDocument();
+  await expect.element(screen.getByText("Antigravity")).toBeInTheDocument();
+  await expect.element(screen.getByText("Claude Code")).toBeInTheDocument();
+  await expect.element(screen.getByText("64%")).toBeInTheDocument();
+  await expect
+    .element(screen.getByText(/PS> irm https:\/\/claude\.ai\/install\.ps1/))
+    .toBeInTheDocument();
+
+  // Security boundary: nothing runs automatically on mount.
+  expect(state.startProviderInstall).not.toHaveBeenCalled();
+  expect(state.cancelProviderInstall).not.toHaveBeenCalled();
+  expect(state.onReady).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByRole("button", { name: "One-click install" }));
+  expect(state.persistProviderInstance).toHaveBeenCalledTimes(1);
+  expect(state.startProviderInstall).toHaveBeenCalledWith({
+    environmentId: primaryId,
+    input: { instanceId: ProviderInstanceId.make("codex") },
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(state.cancelProviderInstall).toHaveBeenCalledWith({
+    environmentId: primaryId,
+    input: { instanceId: ProviderInstanceId.make("antigravity"), operationId: "op-ag-1" },
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "Terminal install" }));
+  await expect.element(screen.getByTestId("mock-install-terminal")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Finish terminal" }));
+  expect(state.refreshProviders).toHaveBeenCalled();
+});
+
+it("falls back to copy-command + Check again when terminal scope is unavailable", async () => {
+  setup({ os: "darwin", allowTerminal: false });
+
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <CodingProviderSetupCard environmentId={primaryId} variant="chat" onReady={state.onReady} />
+    </RegistryContext.Provider>,
+    { router: "/silan" },
+  );
+
+  await expect
+    .element(screen.getByText(/curl -fsSL https:\/\/claude\.ai\/install\.sh/))
+    .toBeInTheDocument();
+  expect(screen.container.querySelector("button")?.textContent).not.toContain("Terminal install");
+  await expect
+    .element(screen.getByRole("button", { name: "Terminal install" }))
+    .not.toBeInTheDocument();
+
+  const claudeRow = screen.container.querySelector('[data-silan-provider-row="claudeAgent"]');
+  expect(claudeRow).not.toBeNull();
+  const recheckInRow = claudeRow?.querySelector("button");
+  expect(recheckInRow?.textContent).toContain("Check again");
+  await userEvent.click(recheckInRow as HTMLElement);
+  expect(state.refreshProviders).toHaveBeenCalled();
+});
+
+it("renders modal (3b) variant and transitions to ready + invokes onReady and onContinue when a provider becomes ready", async () => {
+  const providersAtom = Atom.make<ReadonlyArray<ServerProvider>>([
+    makeProvider("codex"),
+    makeProvider("antigravity"),
+    makeProvider("claudeAgent"),
+  ]).pipe(Atom.keepAlive);
+
+  setup({ os: "linux" });
+  state.providers = providersAtom;
+
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <CodingProviderSetupCard
+        environmentId={primaryId}
+        variant="modal"
+        botName="代码审查助手"
+        onReady={state.onReady}
+        onContinue={state.onContinue}
+      />
+    </RegistryContext.Provider>,
+    { router: "/silan" },
+  );
+
+  await expect
+    .element(screen.getByText("A coding tool is needed to run this Bot"))
+    .toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("link", { name: /Go to Settings → Coding providers/ }))
+    .toBeInTheDocument();
+  expect(state.onReady).not.toHaveBeenCalled();
+
+  appAtomRegistry.set(providersAtom, [
+    makeProvider("codex", {
+      installed: true,
+      status: "ready",
+      auth: { status: "authenticated" },
+      version: "0.49.0",
+    }),
+    makeProvider("antigravity"),
+    makeProvider("claudeAgent"),
+  ]);
+
+  await expect.element(screen.getByText("Coding tool ready")).toBeInTheDocument();
+  expect(state.onReady).toHaveBeenCalledTimes(1);
+  expect(state.onReady).toHaveBeenCalledWith([
+    expect.objectContaining({
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+    }),
+  ]);
+
+  await userEvent.click(screen.getByRole("button", { name: /Continue creating “代码审查助手”/ }));
+  expect(state.onContinue).toHaveBeenCalledTimes(1);
+});
