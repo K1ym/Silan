@@ -1282,10 +1282,7 @@ export function SilanEnvironmentView({
                         className="size-3.5 shrink-0 text-silan-ochre"
                       />
                       <span className="min-w-0">
-                        <T>
-                          No model set up yet, so she can't reply until one is added (you can still
-                          draft ideas, start spaces, or write notes).
-                        </T>
+                        <T context="silan unconfigured model banner">No model configured</T>
                       </span>
                     </span>
                     <Link
