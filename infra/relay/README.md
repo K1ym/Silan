@@ -1,7 +1,7 @@
 # Silan Connect Relay
 
 > [!NOTE]
-> Sign in to Silan Connect from the app under **Settings > Sharing & access** (or the settings sidebar).
+> Sign in to Silan Connect from the app under **Settings > Connections & remote** (or the settings sidebar).
 
 The relay is the hosted control plane for **Silan Connect**. It links user environments to a cloud
 account, provisions managed Cloudflare Tunnel endpoints, and mints short-lived DPoP-bound bootstrap
@@ -9,7 +9,7 @@ credentials so clients can connect across NAT without manual network configurati
 
 The relay is not in the hot path for application traffic. After a client exchanges its bootstrap
 credential, HTTP and WebSocket sessions flow directly between the client and the environment's
-Cloudflare Tunnel hostname. See [T3 Connect architecture](../../docs/internals/t3-connect.md) and
+Cloudflare Tunnel hostname. See [Silan Connect architecture](../../docs/internals/t3-connect.md) and
 [Silan Connect setup](../../docs/operations/connect-setup.md).
 
 ## Code Map
@@ -40,10 +40,12 @@ vp run typecheck
    - `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and `CLERK_JWT_AUDIENCE=silan-relay`
    - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `ALCHEMY_PASSWORD` in the deployment shell environment
 2. Optional integrations are off by default (`AXIOM_ENABLED=false`, `MOBILE_SOURCEMAPS_ENABLED=false`, `APNS_ENABLED=false`, `FCM_SERVICE_ACCOUNT` unset). When APNs and FCM are disabled, no Cloudflare Queues are provisioned.
-3. Deploy the production stage:
+3. Export your Cloudflare credentials and deploy the production stage (do **not** pass `--` before `--stage`):
 
    ```sh
-   vp run --filter t3code-relay deploy -- --stage prod
+   export CLOUDFLARE_ACCOUNT_ID=...
+   export CLOUDFLARE_API_TOKEN=...
+   vp run --filter t3code-relay deploy --stage prod --yes
    ```
 
    With a `DATABASE_URL`, `deploy` first applies `migrations/postgres` (`vp run db:migrate` runs that step alone); PlanetScale applies them itself.
