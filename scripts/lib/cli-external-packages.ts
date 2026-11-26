@@ -34,15 +34,24 @@ const CURSOR_RUNTIME_DEPENDENCIES = [
   "@fastify/busboy",
 ] as const;
 
+// Staged for @cursor/sdk on disk, but also bundled for ESM consumers (such as @modelcontextprotocol/sdk) since SEA cannot import external packages.
+const BUNDLED_SHARED_RUNTIME_DEPENDENCIES = ["zod"] as const;
+
+const matchesPackageSpecifier = (id: string, name: string): boolean =>
+  id === name || id.startsWith(`${name}/`);
+
 export function isRuntimeExternalCliDependency(id: string): boolean {
   return (
     CLI_RUNTIME_EXTERNAL_PREFIXES.some((prefix) => id.startsWith(prefix)) ||
-    CURSOR_RUNTIME_DEPENDENCIES.some((name) => id === name || id.startsWith(`${name}/`))
+    CURSOR_RUNTIME_DEPENDENCIES.some((name) => matchesPackageSpecifier(id, name))
   );
 }
 
 /** Use neverBundle: false from alwaysBundle means no opinion and leaves transitive packages bundled. */
 export function isExternalCliDependency(id: string): boolean {
+  if (BUNDLED_SHARED_RUNTIME_DEPENDENCIES.some((name) => matchesPackageSpecifier(id, name))) {
+    return false;
+  }
   return isRuntimeExternalCliDependency(id);
 }
 

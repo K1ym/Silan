@@ -50,6 +50,14 @@ describe("shouldBundleCliDependency", () => {
   it("treats prefix-matched siblings as external", () => {
     assert.strictEqual(shouldBundleCliDependency("node-gyp-build-optional-packages"), false);
   });
+
+  it("bundles zod and its subpaths for bundled ESM consumers while keeping zod staged for @cursor/sdk", () => {
+    for (const id of ["zod", "zod/v3", "zod/v4", "zod/v4-mini"]) {
+      assert.strictEqual(shouldBundleCliDependency(id), true, id);
+      assert.strictEqual(isRuntimeExternalCliDependency(id), true, id);
+    }
+    assert.strictEqual(shouldBundleCliDependency("undici"), false);
+  });
 });
 
 it.layer(NodeServices.layer)("external package dependency closure", (it) => {
@@ -192,10 +200,11 @@ var x = 1;
     const source =
       region("../../node_modules/.pnpm/effect@4.0.0/node_modules/effect/dist/index.js") +
       region("../../node_modules/.pnpm/yaml@2.4.0/node_modules/yaml/dist/index.js") +
+      region("../../node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/index.js") +
       region("../../src/server/main.ts");
     const result = findInlinedExternalPackages(source);
 
-    assert.deepStrictEqual(result.inlinedPackages, ["effect", "yaml"]);
+    assert.deepStrictEqual(result.inlinedPackages, ["effect", "yaml", "zod"]);
     assert.deepStrictEqual(result.inlined, []);
   });
 
