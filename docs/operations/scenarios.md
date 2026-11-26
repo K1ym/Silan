@@ -1,8 +1,7 @@
 # Scenarios
 
 A scenario is an [e2e](https://e2e.com/docs) test that shows one behavior in the real app: a real
-server on its own T3 home, real HTTP and WebSocket, and a real browser on the web client or a
-pooled iPhone simulator running the mobile app. The
+server on its own T3 home, real HTTP and WebSocket, and a real browser on the web client. The
 dev replay agent stands in for the model, so a run is free and repeatable. Use one as the proof
 for a bug fix: it fails on the base commit and passes on the fix.
 
@@ -145,60 +144,14 @@ which:
 Each side's result is also written as it ends, to `scripts/.e2e/prove/base.json` and
 `head.json`, so a run that is cut short keeps the side it finished.
 
-It runs the scenario on one target: iOS when the file imports `t3-mobile.ts`, web otherwise.
-`--target web` or `--target ios` overrides that.
-
 The scenario and e2e always come from your checkout. Only the app comes from the commit under
 test: a temporary worktree beside your checkout, installed with `vp i` and removed afterwards (one
 left by a run that was killed is replaced). A
 commit that is your clean `HEAD` runs in place. So a new scenario can prove a fix against a base
 that predates it.
 
-## iOS
-
-An iOS scenario imports from [`t3-mobile.ts`](../../scripts/scenarios/t3-mobile.ts) and passes
-`IOS` where a web one passes `WEB`:
-
-```ts
-import { expect } from "e2e";
-
-import { IOS, test } from "./t3-mobile.ts";
-
-test(
-  "The iOS app lists a seeded thread and opens its history",
-  IOS,
-  async ({ t3, app, screen }) => {
-    const project = await t3.project("demo");
-    await t3.thread({ project, title: "Earlier work", messages: ["first", "second"] });
-    await t3.open();
-
-    const thread = screen.getByText("Earlier work", { exact: false }).first();
-    await expect(thread).toBeVisible({ timeout: 120_000 });
-    await thread.tap();
-    await expect(screen.getByText("second fixture turn complete", { exact: false })).toBeVisible();
-  },
-);
-```
-
-`t3.project` and `t3.thread` are the same. The run fetches or builds the dev client for the
-checkout's native fingerprint before it leases a device; `t3.open()` installs it, loads it from
-Metro, and pairs it with the scenario's server. `device` is
-e2e's [device fixture](https://e2e.com/docs/mobile#the-device-fixture) for system actions.
-
-The run leases an iPhone 18 Pro from the Simlock pool, so it needs `SIMLOCK_AGENT_DEVICE_URL`
-and `AGENT_DEVICE_DAEMON_AUTH_TOKEN`, as `mobile:e2e` does, and a gateway on Simlock 0.7.0 or
-later. A web-only run leases nothing. The device reaches this machine over the tailnet on ports
-13990 (server) and 8190 (Metro); set `T3_SCENARIO_SERVER_PORT` and `T3_SCENARIO_METRO_PORT` when
-another run on the machine holds them. An iOS run takes two to three minutes, most of it the
-device and the first bundle. `e2e run --target web` or `--target ios` runs one side.
-
-`scenarios:prove` works the same for an iOS scenario. Each commit gets the dev client built for
-its own native code.
-
 ## Other tiers
 
-- **Android.** Add a target with `mobile({ platform: "android", device: simlock("Pixel 9") })`
-  and open the dev client with the Android form of the Expo link. Not built.
 - **Live provider.** Point the default model in `start-app.ts` at a real provider's cheapest
   model. Assertions on exact reply text would not hold.
 
@@ -211,7 +164,7 @@ result as a pull request comment.
 
 ## What a scenario cannot cover
 
-- Desktop shell behavior (menus, windows, IPC), and Android.
+- Desktop shell behavior (menus, windows, IPC).
 - Provider-specific behavior. The replay agent speaks generic ACP.
 - State no command can create, such as a run stopped by a usage limit.
 - Timing. Replay streaming is simulated, so a scenario cannot show a performance regression.

@@ -3,7 +3,7 @@
   // Exported types are part of our contracts even before they have consumers.
   "rules": { "types": "off", "nsTypes": "off" },
   // These executables are supplied by the OS or installed separately from npm.
-  "ignoreBinaries": ["eas", "file", "mkfifo", "pkill", "pkg-config", "plutil", "sips"],
+  "ignoreBinaries": ["file", "mkfifo", "pkill", "pkg-config", "plutil", "sips"],
   "workspaces": {
     ".": {
       // Keep vendored reference repositories outside the root project.
@@ -19,17 +19,14 @@
       // Knip loads its preprocessor through a CLI option; native verification and
       // worktree setup (from t3.json) run directly. release-desktop.yml bundles the
       // Windows verify script with esbuild through a path knip does not trace,
-      // electron-builder loads the macOS signer and the Linux afterPack hook by path, and mobile-e2e.ts runs
-      // agent-device's CLI by path, and mobile-behavior.ts spawns its runner by path.
-      // release-desktop.yml runs the desktop launch check through xvfb-run, which knip
+      // electron-builder loads the macOS signer and the Linux afterPack hook by path,
+      // and release-desktop.yml runs the desktop launch check through xvfb-run, which knip
       // does not trace.
       "entry": [
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         "knip-schemas.ts",
         "linux-after-pack.ts",
-        "mobile-behavior/run.ts",
-        "mobile-native-client.ts",
         // e2e loads its config and the scenarios by path, and starts the app script.
         "e2e.config.ts",
         "prove-scenario.ts",
@@ -127,31 +124,6 @@
         "src/themePalette.ts": ["exports"],
       },
     },
-    "apps/mobile": {
-      // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
-      "entry": [
-        "index.ts!",
-        "fingerprint.config.js",
-        "plugins/*.cjs",
-        "scripts/generate-device-stream.mts",
-        "src/features/devices/device-stream.browser.ts!",
-        "src/features/browser/preview-stream.browser.ts!",
-      ],
-      // Fonts are configured as asset paths; Expo autolinks the native packages.
-      "ignoreDependencies": [
-        "@expo-google-fonts/dm-sans",
-        "@t3tools/mobile-review-diff-native",
-        "@t3tools/mobile-terminal-native",
-      ],
-    },
-    "apps/mobile/modules/t3-highlights": {
-      // Nitrogen discovers HybridObject specifications by filename.
-      "entry": ["src/*.nitro.ts!"],
-    },
-    "apps/mobile/modules/t3-source-text": {
-      // React Native codegen discovers component specifications by filename.
-      "entry": ["src/*NativeComponent.ts!"],
-    },
     "infra/relay": {
       // Alchemy loads src/worker.ts as the Worker entry and reads its default export.
       "entry": ["alchemy.run.ts!", "src/persistence/schema.ts!", "src/worker.ts!", "neon.ts"],
@@ -160,10 +132,58 @@
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
     },
+    "packages/client-runtime": {
+      "includeEntryExports": true,
+      // Upstream helpers previously imported only by apps/mobile stay exported for tests and merges.
+      "ignoreIssues": {
+        "src/issueLinks.ts": ["exports"],
+        "src/issueList.ts": ["exports"],
+        "src/locales.ts": ["exports"],
+        "src/operations/projects.ts": ["exports"],
+        "src/platform/threadCacheEncoding.ts": ["exports"],
+        "src/sourceControlClients.ts": ["exports"],
+        "src/state/attachments.ts": ["exports"],
+        "src/state/device.ts": ["exports"],
+        "src/state/models.ts": ["exports"],
+        "src/state/outdatedServerUpdate.ts": ["exports"],
+        "src/state/presentation.ts": ["exports"],
+        "src/state/projectGrouping.ts": ["exports"],
+        "src/state/projects.ts": ["exports"],
+        "src/state/pullRequests.ts": ["exports"],
+        "src/state/shell.ts": ["exports"],
+        "src/state/shellPullRequests.ts": ["exports"],
+        "src/state/terminalOutput.ts": ["exports"],
+        "src/state/terminalSession.ts": ["exports"],
+        "src/state/threadState.ts": ["exports"],
+        "src/textPaste.ts": ["exports"],
+        "src/voice-input/index.ts": ["exports"],
+        "src/zip/zipErrorMessages.ts": ["exports"],
+      },
+    },
     "packages/contracts": {
       "includeEntryExports": true,
       // Upstream T3 settings constants stay in contracts even while hidden in Silan UI.
       "ignoreIssues": { "src/settings.ts": ["exports"] },
+    },
+    "packages/shared": {
+      "includeEntryExports": true,
+      // Upstream helpers previously imported only by apps/mobile stay exported for tests and merges.
+      "ignoreIssues": {
+        "src/cliRelease.ts": ["exports"],
+        "src/fileLinks.ts": ["exports"],
+        "src/filePreview.ts": ["exports"],
+        "src/markdownLinks.ts": ["exports"],
+        "src/remote.ts": ["exports"],
+        "src/textDirection.ts": ["exports"],
+        "src/themePalettes.ts": ["exports"],
+        "src/themePreview.ts": ["exports"],
+        "src/thirdPartyLicenses.ts": ["exports"],
+      },
+    },
+    "packages/source-control-core": {
+      "includeEntryExports": true,
+      // Upstream helper previously imported only by apps/mobile stays exported for tests and merges.
+      "ignoreIssues": { "src/shared/definition.ts": ["exports"] },
     },
     "packages/effect-acp": {
       "includeEntryExports": true,
