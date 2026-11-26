@@ -131,7 +131,6 @@ import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
-import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { MattersPanel } from "./MattersPanel";
@@ -1616,15 +1615,8 @@ export function SilanTimeline({
     }
   };
 
-  const handleSkipEntityThisTime = async (entity: SilanCitationEntity) => {
-    if (entity.kind === "note") {
-      useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { reference: null });
-      return;
-    }
-    toastManager.add({
-      type: "info",
-      title: gt("Skipped for your next message"),
-    });
+  const handleClearNoteReference = () => {
+    useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { reference: null });
   };
 
   const handleRetryFailedWork = (work: SilanWork) => {
@@ -1843,7 +1835,7 @@ export function SilanTimeline({
                       onOpenNotes={onOpenNotes}
                       onOpenWorkInPanel={onOpenWorkInPanel}
                       onOpenEntity={handleOpenEntity}
-                      onSkipEntityThisTime={(entity) => void handleSkipEntityThisTime(entity)}
+                      onClearNoteReference={handleClearNoteReference}
                       onPauseEntity={(entity) => void handlePauseEntity(entity)}
                       isLatest={isLatest}
                       nextMessageCreatedAt={messages[index + 1]?.createdAt}
@@ -2495,7 +2487,7 @@ function SilanResponse({
   onOpenNotes,
   onOpenWorkInPanel,
   onOpenEntity,
-  onSkipEntityThisTime,
+  onClearNoteReference,
   onPauseEntity,
   isLatest,
   nextMessageCreatedAt,
@@ -2533,7 +2525,7 @@ function SilanResponse({
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
-  readonly onSkipEntityThisTime: (entity: SilanCitationEntity) => void;
+  readonly onClearNoteReference: (entity: Extract<SilanCitationEntity, { kind: "note" }>) => void;
   readonly onPauseEntity: (entity: SilanCitationEntity) => void;
   readonly isLatest: boolean;
   readonly nextMessageCreatedAt?: string | undefined;
@@ -2671,7 +2663,6 @@ function SilanResponse({
         onOpenNotes={onOpenNotes}
         onOpenWorkInPanel={(work) => onOpenWorkInPanel(work)}
         onOpenEntity={onOpenEntity}
-        onSkipEntityThisTime={onSkipEntityThisTime}
         onPauseEntity={onPauseEntity}
         reasoningText={liveReasoning?.text}
         liveReasoningRound={liveReasoning?.round}
@@ -2701,7 +2692,7 @@ function SilanResponse({
                   key={entity.key}
                   entity={entity}
                   onOpenEntity={onOpenEntity}
-                  onSkipThisTime={onSkipEntityThisTime}
+                  onClearNoteReference={onClearNoteReference}
                   onPauseEntity={onPauseEntity}
                 />
               ))}

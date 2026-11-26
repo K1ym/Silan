@@ -285,7 +285,11 @@ export default function SilanNoteSurfacePanel({
           </div>
         ) : null}
 
-        <div ref={viewportRef} className="min-h-0 flex-1 overflow-auto">
+        <div
+          ref={viewportRef}
+          data-notes-editor-scroller=""
+          className="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto overscroll-y-contain"
+        >
           <NotesSurface editorViewport mode="panel" className="min-h-full">
             <UiProvider
               dismissLabel={gt("Dismiss")}

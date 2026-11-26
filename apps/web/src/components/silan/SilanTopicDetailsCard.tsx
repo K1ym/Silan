@@ -738,7 +738,7 @@ export function SilanTopicDetailsCard({
                             onClick={() => void handlePauseMemory(memory)}
                             className="hidden shrink-0 cursor-pointer rounded-full bg-silan-mist px-2 py-0.5 text-2xs text-muted-foreground hover:text-foreground group-hover/mem-row:inline-flex group-focus-within/mem-row:inline-flex"
                           >
-                            {gt("Skip this time")}
+                            {gt("Pause this memory")}
                           </button>
                         ) : null}
                       </div>
@@ -966,6 +966,7 @@ export function SilanTopicDetailsCard({
           onOpenChange={setCreateGroupOpen}
           environmentId={environmentId}
           bots={activeBotsForGroup}
+          initialSpaceId={topicSpace?.id ?? null}
           initialProjectId={defaultMount?.projectId ?? null}
         />
       ) : null}

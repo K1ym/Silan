@@ -340,7 +340,8 @@ html[data-theme-id="silan-white"] {
     border-radius: 8px;
   }
 
-  [data-silan-nested-shell] [data-workspace-page-header] {
+  [data-silan-nested-shell] [data-workspace-page-header],
+  [data-silan-nested-shell] [data-testid="silan-notes-topbar"] {
     padding-inline-start: var(--workspace-titlebar-content-left);
   }
 

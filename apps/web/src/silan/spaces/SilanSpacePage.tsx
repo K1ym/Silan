@@ -389,12 +389,19 @@ export function SilanSpacePage({
       ? "idle"
       : (resolvedMounts.find((m) => m.row && m.row.ringState !== "idle")?.row?.ringState ?? "idle");
 
+  const groupConversationIds = new Set(
+    (botRoster?.groups ?? []).flatMap((g) => (g.conversationId ? [g.conversationId] : [])),
+  );
+
   const spaceTopics = silanState.conversations.filter(
-    (c) => c.lifecycle === "active" && c.spaceId === space.id,
+    (c) => c.lifecycle === "active" && c.spaceId === space.id && !groupConversationIds.has(c.id),
   );
 
   const looseTopics = silanState.conversations.filter(
-    (c) => c.lifecycle === "active" && (c.spaceId === null || c.spaceId === undefined),
+    (c) =>
+      c.lifecycle === "active" &&
+      (c.spaceId === null || c.spaceId === undefined) &&
+      !groupConversationIds.has(c.id),
   );
 
   const spaceNotes = allNotes.filter((n) => n.spaceId === space.id);

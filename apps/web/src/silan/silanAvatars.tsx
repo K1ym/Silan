@@ -206,7 +206,7 @@ function GroupSlotBadge({
   );
 }
 
-/** Stacked 28x28 dual-avatar for Bot groups; the group lead sits in front. */
+/** Stacked horizontal dual-avatar for Bot groups (ui-group-nested `.grp-av-stack`); the group lead sits in front on the left. */
 export function SilanGroupAvatar({
   front,
   back,
@@ -222,15 +222,10 @@ export function SilanGroupAvatar({
     <span
       aria-hidden="true"
       data-silan-group-avatar={state}
-      className={cn("relative inline-block size-7 shrink-0 select-none", className)}
+      className={cn("relative inline-block h-5 w-7 shrink-0 select-none", className)}
     >
-      <GroupSlotBadge slot={back} className="absolute top-0 left-0" />
-      <GroupSlotBadge
-        slot={front}
-        state={state}
-        cutout
-        className="absolute right-0 bottom-0 z-10"
-      />
+      <GroupSlotBadge slot={back} className="absolute top-px left-2.5 z-1" />
+      <GroupSlotBadge slot={front} state={state} cutout className="absolute top-px left-0 z-10" />
     </span>
   );
 }

@@ -3,11 +3,12 @@
   container: page / inline-size;
   scroll-padding-top: 8px;
 }
-.notes-editor-scope:has(> [data-silan-notes-surface]) {
+.notes-editor-scope:has([data-silan-notes-surface]) {
   display: flex;
   flex: 1;
   min-height: 0;
   flex-direction: column;
+  overflow: hidden;
 }
 :where([data-silan-notes-surface], [data-silan-notes-portal]) {
   --column: var(--silan-paper-note-width, 680px);
@@ -1615,6 +1616,7 @@
     border-radius: var(--r-xs);
     color: var(--ink-4);
     cursor: grab;
+    touch-action: none;
     opacity: 0;
     transition:
       opacity var(--t-fast) var(--e-out),
@@ -1639,9 +1641,16 @@
     opacity: 0;
     pointer-events: none;
   }
-  @media (hover: none) {
-    .block--table > .block__content > .block__handle {
+  @media (hover: none), (pointer: coarse) {
+    .block--table > .block__content > .block__handle,
+    .block:focus-within > .block__content > .block__handle,
+    .block.is-selected > .block__content > .block__handle {
       opacity: 1;
+    }
+
+    .block__handle {
+      width: 20px;
+      right: calc(100% + 3px + (var(--block-depth, 0) + var(--frames, 0)) * var(--indent));
     }
   }
   .block--table > .block__content > .block__add {

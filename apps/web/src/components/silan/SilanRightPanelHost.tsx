@@ -606,6 +606,7 @@ export function SilanRightPanelHost({
           transitionDurationMs={180}
           side="right"
           showCloseButton={false}
+          initialFocus={false}
           keepMounted
           data-silan-side-peek=""
           data-maximized={maximized ? "true" : "false"}

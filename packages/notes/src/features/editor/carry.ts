@@ -64,7 +64,7 @@ export function carry(options: CarryOptions, event: PointerEvent | MouseEvent): 
     showMarker(root, spot);
   };
   const scroll = () => {
-    const pane = root.closest<HTMLElement>(".scroller");
+    const pane = root.closest<HTMLElement>(".scroller, [data-notes-editor-scroller]");
     if (pane && !ended) {
       const box = pane.getBoundingClientRect();
       const step = pointer.y < box.top + EDGE ? -14 : pointer.y > box.bottom - EDGE ? 14 : 0;

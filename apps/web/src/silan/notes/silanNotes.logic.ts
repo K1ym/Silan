@@ -526,18 +526,37 @@ export function resolveSilanNoteAuthorship(input: {
   };
   collectOrder(null);
 
+  const isSubstantiveBlock = (block: NotePage["block_tree"]["by_id"][string] | undefined) =>
+    Boolean(
+      block &&
+      (block.kind === "divider" ||
+        block.kind === "table" ||
+        inlinePlainText(block.content).trim().length > 0),
+    );
+
+  let initialSilanRevision = 0;
+  if (input.summary?.createdBy.actor === "silan") {
+    let hasSubstantiveRev1Block = false;
+    let hasRev2SilanCreatedBlock = false;
+    for (const blockId of orderedIds) {
+      const block = input.page.block_tree.by_id[blockId];
+      const meta = input.blockAuthors.get(blockId);
+      if (!isSubstantiveBlock(block) || !meta) continue;
+      if (meta.revision === 1) hasSubstantiveRev1Block = true;
+      if (meta.revision === 2 && meta.createdBy.actor === "silan") {
+        hasRev2SilanCreatedBlock = true;
+      }
+    }
+    initialSilanRevision =
+      !hasSubstantiveRev1Block && (hasRev2SilanCreatedBlock || input.summary.revision === 2)
+        ? 2
+        : 1;
+  }
+
   for (const blockId of orderedIds) {
     const block = input.page.block_tree.by_id[blockId];
     const meta = input.blockAuthors.get(blockId);
-    if (!block || !meta) continue;
-    // Skip blank placeholder lines.
-    if (
-      block.kind !== "divider" &&
-      block.kind !== "table" &&
-      !inlinePlainText(block.content).trim()
-    ) {
-      continue;
-    }
+    if (!isSubstantiveBlock(block) || !meta) continue;
 
     if (meta.botAuthorId !== undefined) {
       const botName = input.botNamesById.get(meta.botAuthorId);
@@ -554,8 +573,12 @@ export function resolveSilanNoteAuthorship(input: {
     }
 
     if (meta.updatedBy.actor === "silan") {
+      const isInitialSilanContent =
+        initialSilanRevision > 0 &&
+        meta.createdBy.actor === "silan" &&
+        meta.revision <= initialSilanRevision;
       const reviewedRev = input.reviewedByBlockId?.[blockId] ?? 0;
-      const unreviewed = meta.revision > reviewedRev;
+      const unreviewed = !isInitialSilanContent && meta.revision > reviewedRev;
       byBlockId.set(blockId, {
         blockId,
         kind: "silan",

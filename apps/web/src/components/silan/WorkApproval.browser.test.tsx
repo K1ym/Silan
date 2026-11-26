@@ -90,7 +90,7 @@ it("approves on Enter, denies on Escape, and ignores Cmd+Enter or focused child 
 
 it("renders the 492px 3-part recovery card and opens the 2-layer citation source hover card", async () => {
   const onOpenEntity = vi.fn();
-  const onSkipThisTime = vi.fn();
+  const onPauseEntity = vi.fn();
   await using screen = await render(
     <div className="space-y-4 p-4">
       <SilanRecoveryCard
@@ -114,7 +114,7 @@ it("renders the 492px 3-part recovery card and opens the 2-layer citation source
           canPause: true,
         }}
         onOpenEntity={onOpenEntity}
-        onSkipThisTime={onSkipThisTime}
+        onPauseEntity={onPauseEntity}
       />
     </div>,
   );
@@ -128,7 +128,10 @@ it("renders the 492px 3-part recovery card and opens the 2-layer citation source
   await expect
     .element(screen.getByText("Run unit and empty-DB migration tests anytime without asking."))
     .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /Don't use this time/i }))
+    .not.toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: /Don't use this time/i }));
-  expect(onSkipThisTime).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole("button", { name: /Pause this/i }));
+  expect(onPauseEntity).toHaveBeenCalledTimes(1);
 });

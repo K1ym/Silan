@@ -70,7 +70,9 @@ function SilanHerCornerFlower({ empty }: { readonly empty: boolean }) {
       data-silan-her-flower=""
       className={cn(
         "pointer-events-none absolute overflow-visible select-none",
-        empty ? "-right-27.5 -bottom-27.5 size-55" : "-right-30 -bottom-30 size-60",
+        empty
+          ? "-top-25 -right-25 size-50 lg:-top-27.5 lg:-right-27.5 lg:size-55"
+          : "-top-26 -right-26 size-52 lg:-top-30 lg:-right-30 lg:size-60",
       )}
     >
       <path d={SILAN_FLOWER_PATH} fill="currentColor" />
@@ -80,7 +82,7 @@ function SilanHerCornerFlower({ empty }: { readonly empty: boolean }) {
         stroke="var(--color-silan-ochre)"
         strokeWidth={0.012}
         opacity={0.72}
-        transform="translate(-0.035 -0.035)"
+        transform="translate(-0.035 0.035)"
       />
     </svg>
   );
@@ -605,7 +607,7 @@ function SilanHerConnectedView({
           {/* Desktop Editorial Letterhead Hero */}
           <section
             data-silan-her-hero=""
-            className="relative shrink-0 overflow-hidden px-8 pt-8.5 pb-5.5 lg:px-14"
+            className="relative shrink-0 overflow-x-clip px-8 pt-8.5 pb-5.5 lg:px-14"
           >
             <SilanHerCornerFlower empty={view.isEmptyAll} />
             <div

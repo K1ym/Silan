@@ -217,42 +217,83 @@ export function CreateGroupDialog({
     ? spaces.find((space) => space.mounts.some((m) => m.projectId === initialProjectId))?.id
     : undefined;
 
+  const initialSelectedSpaceId = initialSpaceId ?? matchedSpaceFromProject ?? null;
+  const isBotCompatibleWithSpace = (bot: SilanBotRosterEntry, targetSpaceId: string | null) =>
+    !(bot.tenancy === "temporary" && bot.spaceId != null && bot.spaceId !== targetSpaceId);
+
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [spaceSelection, setSpaceSelection] = useState<string>(
-    initialSpaceId ?? matchedSpaceFromProject ?? spaces[0]?.id ?? NO_SPACE_SENTINEL,
+    initialSelectedSpaceId ?? NO_SPACE_SENTINEL,
   );
   const [leadSelection, setLeadSelection] = useState<string>(SILAN_LEAD_VALUE);
-  const [members, setMembers] = useState<ReadonlyArray<DraftGroupMemberRow>>(() => {
-    const preselected =
-      (initialMemberBotId ? bots.find((bot) => bot.id === initialMemberBotId) : undefined) ??
-      bots[0];
-    return preselected ? [{ rowKey: randomUUID(), botId: preselected.id, role: "helper" }] : [];
-  });
+  const [draftMembers, setDraftMembers] = useState<ReadonlyArray<DraftGroupMemberRow> | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const effectiveSpaceSelection =
-    spaceSelection !== NO_SPACE_SENTINEL && spaces.some((s) => s.id === spaceSelection)
-      ? spaceSelection
-      : initialSpaceId && spaces.some((s) => s.id === initialSpaceId)
-        ? initialSpaceId
-        : matchedSpaceFromProject
-          ? matchedSpaceFromProject
-          : spaceSelection === NO_SPACE_SENTINEL && spaces.length === 0
-            ? NO_SPACE_SENTINEL
-            : spaceSelection;
+    spaceSelection === NO_SPACE_SENTINEL
+      ? NO_SPACE_SENTINEL
+      : spaces.some((s) => s.id === spaceSelection)
+        ? spaceSelection
+        : initialSelectedSpaceId && spaces.some((s) => s.id === initialSelectedSpaceId)
+          ? initialSelectedSpaceId
+          : NO_SPACE_SENTINEL;
+  const targetSpaceIdForBots =
+    effectiveSpaceSelection === NO_SPACE_SENTINEL ? null : effectiveSpaceSelection;
+  const selectableBots = bots.filter((bot) => isBotCompatibleWithSpace(bot, targetSpaceIdForBots));
+
+  const defaultPreselectedBot =
+    (initialMemberBotId
+      ? (selectableBots.find((bot) => bot.id === initialMemberBotId) ??
+        bots.find((bot) => bot.id === initialMemberBotId))
+      : undefined) ??
+    selectableBots.find((bot) => bot.tenancy === "permanent") ??
+    selectableBots[0] ??
+    bots[0];
+  const members: ReadonlyArray<DraftGroupMemberRow> =
+    draftMembers ??
+    (defaultPreselectedBot
+      ? [{ rowKey: "default-0", botId: defaultPreselectedBot.id, role: "helper" }]
+      : []);
+  const updateMembers = (
+    updater: (prev: ReadonlyArray<DraftGroupMemberRow>) => ReadonlyArray<DraftGroupMemberRow>,
+  ) => {
+    setDraftMembers((prev) => updater(prev ?? members));
+  };
+
+  const handleSpaceSelectionChange = (next: string) => {
+    setSpaceSelection(next);
+    const nextTargetSpaceId = next === NO_SPACE_SENTINEL ? null : next;
+    const compatible = bots.filter((bot) => isBotCompatibleWithSpace(bot, nextTargetSpaceId));
+    if (leadSelection !== SILAN_LEAD_VALUE) {
+      const leadBot = bots.find((bot) => bot.id === leadSelection);
+      if (leadBot && !isBotCompatibleWithSpace(leadBot, nextTargetSpaceId)) {
+        setLeadSelection(SILAN_LEAD_VALUE);
+      }
+    }
+    updateMembers((prev) => {
+      const kept = prev.filter((row) => {
+        const found = bots.find((bot) => bot.id === row.botId);
+        return found ? isBotCompatibleWithSpace(found, nextTargetSpaceId) : false;
+      });
+      if (kept.length > 0 || compatible.length === 0) return kept;
+      const fallback = compatible.find((bot) => bot.tenancy === "permanent") ?? compatible[0]!;
+      return [{ rowKey: randomUUID(), botId: fallback.id, role: "helper" }];
+    });
+  };
 
   const handleAddMember = () => {
+    const pool = selectableBots.length > 0 ? selectableBots : bots;
     const used = new Set(members.map((item) => item.botId));
-    const candidate = bots.find((bot) => !used.has(bot.id)) ?? bots[0];
+    const candidate = pool.find((bot) => !used.has(bot.id)) ?? pool[0];
     if (!candidate) return;
-    setMembers((prev) => [
+    updateMembers((prev) => [
       ...prev,
       {
         rowKey: randomUUID(),
         botId: candidate.id,
-        role: members.length === 1 ? "reviewer" : "helper",
+        role: prev.length === 1 ? "reviewer" : "helper",
       },
     ]);
   };
@@ -340,7 +381,11 @@ export function CreateGroupDialog({
           title: derivedTitle,
           goal: goal.trim(),
           spaceId: selectedSpace ? selectedSpace.id : null,
-          projectId: defaultMount ? defaultMount.projectId : (initialProjectId ?? null),
+          projectId: selectedSpace
+            ? defaultMount
+              ? defaultMount.projectId
+              : null
+            : (initialProjectId ?? null),
           ...(conversationId ? { conversationId } : {}),
           lead,
           members: finalMembers,
@@ -369,6 +414,10 @@ export function CreateGroupDialog({
     effectiveSpaceSelection === NO_SPACE_SENTINEL
       ? null
       : (spaces.find((s) => s.id === effectiveSpaceSelection) ?? null);
+  const hasBoundRepo = Boolean(
+    (selectedSpaceEntry && selectedSpaceEntry.mounts.length > 0) ||
+    (!selectedSpaceEntry && initialProjectId),
+  );
   const selectedLeadBot =
     leadSelection === SILAN_LEAD_VALUE ? null : bots.find((b) => b.id === leadSelection);
 
@@ -407,7 +456,7 @@ export function CreateGroupDialog({
                 <Select
                   value={effectiveSpaceSelection}
                   onValueChange={(next) => {
-                    if (next) setSpaceSelection(next);
+                    if (next) handleSpaceSelectionChange(next);
                   }}
                 >
                   <SelectTrigger aria-label={gt("Space (optional)")}>
@@ -495,7 +544,7 @@ export function CreateGroupDialog({
                           <SilanMonogramAvatar size={18} />
                           <span>Silan</span>
                         </MenuItem>
-                        {bots.map((bot) => (
+                        {(selectableBots.length > 0 ? selectableBots : bots).map((bot) => (
                           <MenuItem key={bot.id} onClick={() => setLeadSelection(bot.id)}>
                             <SilanBotAvatar seed={bot.avatar.seed} size={18} />
                             <span>{bot.name}</span>
@@ -534,11 +583,11 @@ export function CreateGroupDialog({
                             <ChevronDownIcon className="size-3 text-muted-foreground" />
                           </MenuTrigger>
                           <MenuPopup align="start">
-                            {bots.map((bot) => (
+                            {(selectableBots.length > 0 ? selectableBots : bots).map((bot) => (
                               <MenuItem
                                 key={bot.id}
                                 onClick={() =>
-                                  setMembers((prev) =>
+                                  updateMembers((prev) =>
                                     prev.map((item) =>
                                       item.rowKey === row.rowKey
                                         ? { ...item, botId: bot.id }
@@ -557,7 +606,9 @@ export function CreateGroupDialog({
                         <span className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
                           {row.role === "reviewer"
                             ? gt("Strictly read-only, file edits blocked")
-                            : gt("Writes code in isolated worktree")}
+                            : hasBoundRepo
+                              ? gt("Writes code in isolated worktree")
+                              : gt("Member (notes & topics)")}
                         </span>
 
                         <Menu>
@@ -568,6 +619,7 @@ export function CreateGroupDialog({
                                 aria-label={gt("Member role")}
                                 data-silan-grp-role-sel={row.role === "reviewer" ? "ro" : undefined}
                                 data-surface={row.role === "helper" ? "paper" : undefined}
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
                               />
                             }
                           >
@@ -577,7 +629,7 @@ export function CreateGroupDialog({
                           <MenuPopup align="end">
                             <MenuItem
                               onClick={() =>
-                                setMembers((prev) =>
+                                updateMembers((prev) =>
                                   prev.map((item) =>
                                     item.rowKey === row.rowKey ? { ...item, role: "helper" } : item,
                                   ),
@@ -588,7 +640,7 @@ export function CreateGroupDialog({
                             </MenuItem>
                             <MenuItem
                               onClick={() =>
-                                setMembers((prev) =>
+                                updateMembers((prev) =>
                                   prev.map((item) =>
                                     item.rowKey === row.rowKey
                                       ? { ...item, role: "reviewer" }
@@ -607,7 +659,7 @@ export function CreateGroupDialog({
                             type="button"
                             aria-label={gt("Remove member")}
                             onClick={() =>
-                              setMembers((prev) =>
+                              updateMembers((prev) =>
                                 prev.filter((item) => item.rowKey !== row.rowKey),
                               )
                             }

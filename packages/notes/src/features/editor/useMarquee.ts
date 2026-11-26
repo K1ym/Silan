@@ -46,7 +46,7 @@ export function useMarquee({
       const article = articleRef.current;
       const target = event.target as Element;
       marqueeDragged.current = false;
-      if (readOnly || event.button !== 0 || !article) return;
+      if (readOnly || event.pointerType !== "mouse" || event.button !== 0 || !article) return;
       if (
         target !== article &&
         !target.classList.contains("doc__inner") &&

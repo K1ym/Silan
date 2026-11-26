@@ -300,6 +300,113 @@ describe("silanNotes.logic", () => {
     });
     expect(reviewed.unreviewedSilanBlockIds).toEqual([]);
     expect(reviewed.byBlockId.get("p2")?.unreviewed).toBe(false);
+
+    // Notes newly created by Silan (e.g. Bot skill note via createPage rev 1 empty _root +
+    // importMarkdown rev 2 body) must NOT treat their initial blocks as unreviewed edits.
+    const skillDoc = makeNote("skill-qa", "质量核查员 · 它的本事");
+    const emptyRootBlock = createBlock("root-skill-qa", "text", { content: [], order: 500 });
+    const skillBlocks = [
+      emptyRootBlock,
+      createBlock("s1", "text", { content: [{ text: "负责回归检查与发布前核对" }], order: 1000 }),
+      createBlock("s2", "text", { content: [{ text: "不直接改动生产配置" }], order: 2000 }),
+    ];
+    skillDoc.block_tree = {
+      by_id: Object.fromEntries(skillBlocks.map((item) => [item.id, item])),
+    };
+    type BlockAuthorEntry = Parameters<
+      typeof resolveSilanNoteAuthorship
+    >[0]["blockAuthors"] extends ReadonlyMap<string, infer V> | undefined
+      ? V
+      : never;
+    const skillAuthors = new Map<string, BlockAuthorEntry>([
+      [
+        "root-skill-qa",
+        {
+          revision: SilanRevision.make(1),
+          createdBy: { principalId: principal, actor: "silan" as const },
+          updatedBy: { principalId: principal, actor: "silan" as const },
+        },
+      ],
+      [
+        "s1",
+        {
+          revision: SilanRevision.make(2),
+          createdBy: { principalId: principal, actor: "silan" as const },
+          updatedBy: { principalId: principal, actor: "silan" as const },
+        },
+      ],
+      [
+        "s2",
+        {
+          revision: SilanRevision.make(2),
+          createdBy: { principalId: principal, actor: "silan" as const },
+          updatedBy: { principalId: principal, actor: "silan" as const },
+        },
+      ],
+    ]);
+    const skillSummary = {
+      ...summary,
+      id: SilanWorkObjectId.make("skill-qa"),
+      title: "质量核查员 · 它的本事",
+      revision: SilanRevision.make(2),
+      createdBy: { principalId: principal, actor: "silan" as const },
+      updatedBy: { principalId: principal, actor: "silan" as const },
+      participants: [{ principalId: principal, actor: "silan" as const }],
+    };
+
+    const freshSilanNote = resolveSilanNoteAuthorship({
+      page: skillDoc,
+      summary: skillSummary,
+      blockAuthors: skillAuthors,
+      reviewedByBlockId: {},
+      botNamesById: new Map(),
+    });
+    expect(freshSilanNote.unreviewedSilanBlockIds).toEqual([]);
+    expect(freshSilanNote.byBlockId.get("s1")?.unreviewed).toBe(false);
+    expect(freshSilanNote.byBlockId.get("s2")?.unreviewed).toBe(false);
+
+    // After the user edits s1 (rev 3), untouched initial block s2 (rev 2) stays reviewed,
+    // while a later Silan edit on s2 (rev 4) is flagged for review.
+    const afterUserEditAuthors = new Map(skillAuthors);
+    afterUserEditAuthors.set("s1", {
+      ...skillAuthors.get("s1")!,
+      revision: SilanRevision.make(3),
+      updatedBy: { principalId: principal, actor: "client" as const },
+    });
+    const afterUserEditSummary = {
+      ...skillSummary,
+      revision: SilanRevision.make(3),
+      updatedBy: { principalId: principal, actor: "client" as const },
+      participants: [
+        { principalId: principal, actor: "silan" as const },
+        { principalId: principal, actor: "client" as const },
+      ],
+    };
+    expect(
+      resolveSilanNoteAuthorship({
+        page: skillDoc,
+        summary: afterUserEditSummary,
+        blockAuthors: afterUserEditAuthors,
+        reviewedByBlockId: {},
+        botNamesById: new Map(),
+      }).unreviewedSilanBlockIds,
+    ).toEqual([]);
+
+    const afterLaterSilanEditAuthors = new Map(afterUserEditAuthors);
+    afterLaterSilanEditAuthors.set("s2", {
+      ...skillAuthors.get("s2")!,
+      revision: SilanRevision.make(4),
+      updatedBy: { principalId: principal, actor: "silan" as const },
+    });
+    expect(
+      resolveSilanNoteAuthorship({
+        page: skillDoc,
+        summary: { ...afterUserEditSummary, revision: SilanRevision.make(4) },
+        blockAuthors: afterLaterSilanEditAuthors,
+        reviewedByBlockId: {},
+        botNamesById: new Map(),
+      }).unreviewedSilanBlockIds,
+    ).toEqual(["s2"]);
   });
 
   it("rewrites Chinese and English selections concisely and converts to to-do lists on request", () => {

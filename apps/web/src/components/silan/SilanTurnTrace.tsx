@@ -82,7 +82,6 @@ export function SilanTurnTrace({
   onOpenNotes,
   onOpenWorkInPanel,
   onOpenEntity,
-  onSkipEntityThisTime,
   onPauseEntity,
   onSelectTopic,
   reasoningText,
@@ -121,7 +120,6 @@ export function SilanTurnTrace({
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork) => void;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
-  readonly onSkipEntityThisTime: (entity: SilanCitationEntity) => void;
   readonly onPauseEntity?: ((entity: SilanCitationEntity) => void) | undefined;
   readonly onSelectTopic?: ((conversationId: SilanConversationId) => void) | undefined;
   readonly reasoningText?: string | undefined;
@@ -644,7 +642,9 @@ export function SilanTurnTrace({
                 <blockquote className="border-s-2 border-silan-ochre ps-2 text-foreground wrap-anywhere">
                   {source.quote}
                 </blockquote>
-                {source.fromTopicTitle || spaceScope !== undefined || source.canPause ? (
+                {source.fromTopicTitle ||
+                spaceScope !== undefined ||
+                (source.canPause && onPauseEntity !== undefined) ? (
                   <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span className="min-w-0 truncate">
                       {source.fromTopicTitle
@@ -661,22 +661,11 @@ export function SilanTurnTrace({
                           ? source.dateLabel
                           : null}
                     </span>
-                    {source.canPause ? (
+                    {source.canPause && onPauseEntity ? (
                       <span className="inline-flex shrink-0 items-center gap-2.5 text-xs">
-                        <InlineButton
-                          tone="muted"
-                          onClick={() => onSkipEntityThisTime(citationEntity)}
-                        >
-                          {gt("Don't use this time")}
+                        <InlineButton tone="default" onClick={() => onPauseEntity(citationEntity)}>
+                          {gt("Pause this")}
                         </InlineButton>
-                        {onPauseEntity ? (
-                          <InlineButton
-                            tone="default"
-                            onClick={() => onPauseEntity(citationEntity)}
-                          >
-                            {gt("Pause this")}
-                          </InlineButton>
-                        ) : null}
                       </span>
                     ) : null}
                   </div>

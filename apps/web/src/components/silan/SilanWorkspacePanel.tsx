@@ -23,7 +23,11 @@ export function SilanWorkspacePanel({
         if (!open) onClose();
       }}
     >
-      <SheetPopup data-silan-paper-sheet="" className="w-[min(92vw,34rem)] max-w-[34rem]">
+      <SheetPopup
+        initialFocus={false}
+        data-silan-paper-sheet=""
+        className="w-[min(92vw,34rem)] max-w-[34rem]"
+      >
         <SheetHeader className="sr-only">
           <SheetTitle>{title}</SheetTitle>
         </SheetHeader>

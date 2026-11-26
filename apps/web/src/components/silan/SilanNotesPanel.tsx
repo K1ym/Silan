@@ -27,14 +27,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import {
-  CheckIcon,
-  ClockIcon,
-  EllipsisIcon,
-  PanelLeftIcon,
-  PlusIcon,
-  RefreshCwIcon,
-} from "lucide-react";
+import { CheckIcon, ClockIcon, EllipsisIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import {
   useContext,
   useEffect,
@@ -86,7 +79,6 @@ import {
 } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { useSidebar } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { formatShortSilanMonthDay } from "./SilanConversation.logic";
 import { NotesSurface } from "./NotesSurface";
@@ -586,7 +578,8 @@ export default function SilanNotesPanel({
 
       <div
         ref={viewportRef}
-        className="relative min-h-0 flex-1 overflow-auto scrollbar-gutter-both"
+        data-notes-editor-scroller=""
+        className="relative min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto overscroll-y-contain scrollbar-gutter-both"
       >
         <NotesSurface editorViewport mode={isSidePanel ? "panel" : "page"} className="min-h-full">
           <UiProvider
@@ -896,8 +889,6 @@ function NotesMainTopBar({
   readonly onTrash: () => void;
 }) {
   const gt = useGT();
-  const { isMobile, state: sidebarState, toggleSidebar } = useSidebar();
-  const showSidebarTrigger = isMobile || sidebarState === "collapsed";
   const silanProductLabel = "Silan";
 
   const crumbs = pageId
@@ -916,22 +907,10 @@ function NotesMainTopBar({
     <header
       data-testid="silan-notes-topbar"
       className={cn(
-        "flex h-13.5 shrink-0 items-center gap-2.5 px-5 text-xs text-muted-foreground sm:pl-7 xl:h-15",
+        "relative z-10 flex h-13.5 shrink-0 items-center gap-2.5 border-b border-border/60 bg-background px-5 text-xs text-muted-foreground sm:pl-7 xl:h-15",
         isElectron && "drag-region",
       )}
     >
-      {showSidebarTrigger ? (
-        <Button
-          size="icon-sm"
-          variant="ghost-muted"
-          aria-label={gt("Toggle main sidebar")}
-          onClick={toggleSidebar}
-          className="[-webkit-app-region:no-drag]"
-        >
-          <PanelLeftIcon strokeWidth={1.5} />
-        </Button>
-      ) : null}
-
       <nav
         aria-label={gt("Note path")}
         className="[-webkit-app-region:no-drag] flex min-w-0 items-center gap-2 text-sm"

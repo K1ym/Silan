@@ -801,6 +801,8 @@ export function DocumentEditor({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore browser focus after applying the editor transaction.
   useEffect(() => {
     if (readOnly || embed || page.title) return;
+    if (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches) return;
+    if (titleRef.current?.closest('[data-silan-paper-mode="panel"]')) return;
     const blocks = Object.values(page.block_tree.by_id);
     if (blocks.length > 1 || blocks.some((block) => inlinePlainText(block.content))) return;
     titleRef.current?.focus();
@@ -1190,8 +1192,9 @@ export function DocumentEditor({
      ourselves as soon as the pointer enters another block. */
   const beginPointerSelection = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      // Shift+click selects blocks (below), rather than starting a text drag.
-      if (event.button !== 0 || event.shiftKey) return;
+      // Shift+click selects blocks (below), rather than starting a text drag;
+      // touch swipes belong to native vertical scrolling (`touch-pan-y`).
+      if (event.pointerType === "touch" || event.button !== 0 || event.shiftKey) return;
       const root = blocksRef.current;
       const target = event.target as Element | null;
       const row = target?.closest<HTMLElement>("[data-block-id]");
@@ -2458,7 +2461,21 @@ export function DocumentEditor({
 
   /* ── Drag and drop ──────────────────────────────────────────────────── */
 
-  const blockMove = useRef<{ x: number; y: number; ids?: string[] | undefined } | null>(null);
+  const blockMove = useRef<{
+    x: number;
+    y: number;
+    pointerId: number;
+    pointerType: string;
+    ready: boolean;
+    holdTimer?: number | undefined;
+    ids?: string[] | undefined;
+  } | null>(null);
+  const clearBlockMove = () => {
+    if (blockMove.current?.holdTimer !== undefined) {
+      window.clearTimeout(blockMove.current.holdTimer);
+    }
+    blockMove.current = null;
+  };
   const beginBlockMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const target = event.target as Element | null;
     const row = target?.closest<HTMLElement>("[data-block-id]");
@@ -2472,13 +2489,37 @@ export function DocumentEditor({
     )
       return;
     if (target?.closest(".block__handle") || !selectedSet.has(id)) return;
-    blockMove.current = { x: event.clientX, y: event.clientY };
+    clearBlockMove();
+    const isTouch = event.pointerType === "touch";
+    const gesture: NonNullable<typeof blockMove.current> = {
+      x: event.clientX,
+      y: event.clientY,
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      ready: !isTouch,
+    };
+    if (isTouch) {
+      gesture.holdTimer = window.setTimeout(() => {
+        if (blockMove.current === gesture) {
+          gesture.ready = true;
+        }
+      }, 260);
+    }
+    blockMove.current = gesture;
   };
   const pressRow = (block: Block, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (readOnly || event.button !== 0) return;
+    clearBlockMove();
     const selected = moveContext.current.selectedIds;
     const ids = selected.includes(block.id) && selected.length > 1 ? [...selected] : [block.id];
-    blockMove.current = { x: event.clientX, y: event.clientY, ids };
+    blockMove.current = {
+      x: event.clientX,
+      y: event.clientY,
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      ready: true,
+      ids,
+    };
   };
   const moveContext = useRef({
     tree,
@@ -2501,13 +2542,20 @@ export function DocumentEditor({
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the editor with the rendered DOM and native selection.
   useEffect(() => {
-    const onMove = (event: MouseEvent) => {
+    const onMove = (event: PointerEvent) => {
       const gesture = blockMove.current;
       const root = blocksRef.current;
-      if (!gesture || !root || !(event.buttons & 1)) return;
-      if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 4) return;
-      blockMove.current = null;
-      event.preventDefault();
+      if (!gesture || !root || event.pointerId !== gesture.pointerId) return;
+      const isTouch = gesture.pointerType === "touch";
+      if (!isTouch && !(event.buttons & 1)) return;
+      const distance = Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y);
+      if (!gesture.ready) {
+        if (distance > 8) clearBlockMove();
+        return;
+      }
+      if (distance < (isTouch ? 6 : 4)) return;
+      clearBlockMove();
+      if (event.cancelable) event.preventDefault();
       const {
         tree: current,
         selectedIds,
@@ -2586,14 +2634,15 @@ export function DocumentEditor({
       );
     };
     const finish = () => {
-      blockMove.current = null;
+      clearBlockMove();
     };
-    document.addEventListener("mousemove", onMove, { passive: false });
+    document.addEventListener("pointermove", onMove, { passive: false });
     document.addEventListener("pointerup", finish);
     document.addEventListener("pointercancel", finish);
     window.addEventListener("blur", finish);
     return () => {
-      document.removeEventListener("mousemove", onMove);
+      clearBlockMove();
+      document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", finish);
       document.removeEventListener("pointercancel", finish);
       window.removeEventListener("blur", finish);

@@ -5,7 +5,7 @@ import {
   type SilanSidebarRingState,
 } from "@t3tools/client-runtime/state/silan";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import type { SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
+import type { SilanBotGroup, SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation,
   SilanConversationId,
@@ -294,6 +294,7 @@ export function partitionSilanSidebarSpacesAndTopics(input: {
   readonly busyConversationIds?: ReadonlySet<SilanConversationId>;
   readonly projectRows?: ReadonlyArray<SilanSidebarProjectRow>;
   readonly bots?: ReadonlyArray<SilanBotRosterEntry>;
+  readonly groups?: ReadonlyArray<Pick<SilanBotGroup, "conversationId">>;
 }): {
   readonly activeSpaces: ReadonlyArray<SilanSidebarSpaceRow>;
   readonly settledSpaces: ReadonlyArray<SilanSidebarSpaceRow>;
@@ -304,10 +305,17 @@ export function partitionSilanSidebarSpacesAndTopics(input: {
     projectRowById.set(row.id, row);
   }
 
+  const groupConversationIds = new Set<SilanConversationId>();
+  for (const grp of input.groups ?? []) {
+    if (grp.conversationId) {
+      groupConversationIds.add(grp.conversationId);
+    }
+  }
+
   const conversationsBySpaceId = new Map<SilanSpaceId, SilanConversation[]>();
   const looseConversations: SilanConversation[] = [];
   for (const conv of input.conversations) {
-    if (conv.lifecycle !== "active") continue;
+    if (conv.lifecycle !== "active" || groupConversationIds.has(conv.id)) continue;
     const spaceId = conv.spaceId ?? null;
     if (spaceId !== null) {
       const bucket = conversationsBySpaceId.get(spaceId);

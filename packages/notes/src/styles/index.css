@@ -296,9 +296,23 @@ html.dark :where([data-silan-notes-surface], [data-silan-notes-portal])[data-the
     opacity: 0.4;
   }
 
-  :focus-visible {
+  :focus-visible:not(
+    [contenteditable],
+    .block,
+    .block__content,
+    .block__editable,
+    .title-field,
+    .doc__title
+  ) {
     outline: 2px solid color-mix(in srgb, var(--blue) 57%, transparent);
     outline-offset: 1px;
+  }
+
+  :is([contenteditable], .block, .block__content, .block__editable, .title-field, .doc__title):is(
+    :focus,
+    :focus-visible
+  ) {
+    outline: none;
   }
 
   kbd {

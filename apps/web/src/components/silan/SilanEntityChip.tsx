@@ -74,12 +74,12 @@ export type SilanCitationEntity =
 export function SilanEntityChip({
   entity,
   onOpenEntity,
-  onSkipThisTime,
+  onClearNoteReference,
   onPauseEntity,
 }: {
   readonly entity: SilanCitationEntity;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
-  readonly onSkipThisTime?: (entity: SilanCitationEntity) => void;
+  readonly onClearNoteReference?: (entity: Extract<SilanCitationEntity, { kind: "note" }>) => void;
   readonly onPauseEntity?: (entity: SilanCitationEntity) => void;
 }) {
   const gt = useGT();
@@ -140,11 +140,8 @@ export function SilanEntityChip({
               ? gt("Mentioned in this turn.")
               : gt("Drafted companion for this conversation.")));
 
-  const canSkip =
-    onSkipThisTime !== undefined &&
-    ((entity.kind === "memory" && entity.canPause) ||
-      (entity.kind === "understanding" && entity.canPause) ||
-      (entity.kind === "note" && entity.canClearFromTurn));
+  const canClearNote =
+    onClearNoteReference !== undefined && entity.kind === "note" && entity.canClearFromTurn;
 
   const canPauseItem =
     onPauseEntity !== undefined &&
@@ -200,7 +197,7 @@ export function SilanEntityChip({
           (entity.kind === "understanding" && entity.fromTopicTitle) ||
           (entity.kind === "note" && entity.dateLabel) ||
           spaceScope !== undefined ||
-          canSkip ||
+          canClearNote ||
           canPauseItem ? (
             <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
               <span className="min-w-0 truncate">
@@ -222,11 +219,11 @@ export function SilanEntityChip({
                       ? entity.dateLabel
                       : null}
               </span>
-              {canSkip || canPauseItem ? (
+              {canClearNote || canPauseItem ? (
                 <span className="inline-flex shrink-0 items-center gap-2.5 text-xs">
-                  {canSkip ? (
-                    <InlineButton tone="muted" onClick={() => onSkipThisTime(entity)}>
-                      {gt("Don't use this time")}
+                  {canClearNote && entity.kind === "note" ? (
+                    <InlineButton tone="muted" onClick={() => onClearNoteReference(entity)}>
+                      {gt("Clear note reference")}
                     </InlineButton>
                   ) : null}
                   {canPauseItem ? (

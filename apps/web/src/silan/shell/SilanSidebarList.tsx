@@ -304,7 +304,7 @@ export function SilanSidebarList() {
   const mutateGroup = useAtomCommand(silan.mutateBotGroup, { reportFailure: false });
   const stopBot = useAtomCommand(silan.stopBot, { reportFailure: false });
 
-  const [expandedSpaceIds, setExpandedSpaceIds] = useState<ReadonlySet<string>>(
+  const [toggledSpaceIds, setToggledSpaceIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
@@ -387,7 +387,7 @@ export function SilanSidebarList() {
     pinnedTopicIds,
     busyConversationIds,
     projectRows,
-    ...(botRoster ? { bots: botRoster.bots } : {}),
+    ...(botRoster ? { bots: botRoster.bots, groups: botRoster.groups } : {}),
   });
 
   const mergedCategories = botRoster?.categories.map((cat) =>
@@ -414,7 +414,7 @@ export function SilanSidebarList() {
   const featuredNowBotId = resolveSilanNowFeaturedBotId(nowState);
 
   const toggleSpaceExpand = (spaceId: string) => {
-    setExpandedSpaceIds((prev) => {
+    setToggledSpaceIds((prev) => {
       const next = new Set(prev);
       if (next.has(spaceId)) next.delete(spaceId);
       else next.add(spaceId);
@@ -1023,9 +1023,24 @@ export function SilanSidebarList() {
     );
   };
 
+  const groupMetaById = new Map(
+    (botRoster?.groups ?? []).map((grp) => [
+      grp.id,
+      {
+        spaceId: grp.spaceId ?? null,
+        participantCount: grp.members.length + (grp.lead.kind === "silan" ? 1 : 0),
+      },
+    ]),
+  );
+  const groupBadgeWord = gt("Group", { $context: "silan group breadcrumb" });
+
   const renderGroupRow = (group: SilanSidebarGroupRow) => {
     const isSelected = activeCompanion?.kind === "group" && activeCompanion.groupId === group.id;
     const sub = formatGroupSubtitle(group, isChinese, gt);
+    const meta = groupMetaById.get(group.id);
+    const count =
+      meta?.participantCount ??
+      (group.subtitle.kind === "leadSummary" ? group.subtitle.memberCount : undefined);
 
     return (
       <div
@@ -1039,7 +1054,7 @@ export function SilanSidebarList() {
           type="button"
           aria-current={isSelected ? "page" : undefined}
           onClick={() => goToGroup(group.id)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <SilanGroupAvatar
             front={group.frontAvatar}
@@ -1047,13 +1062,18 @@ export function SilanSidebarList() {
             state={group.ringState}
           />
           <span className="flex min-w-0 flex-1 flex-col justify-center">
-            <span
-              className={cn(
-                "truncate text-sm leading-5 text-foreground",
-                isSelected && "font-medium",
-              )}
-            >
-              {group.title}
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={cn(
+                  "truncate text-sm leading-5 text-foreground",
+                  isSelected && "font-medium",
+                )}
+              >
+                {group.title}
+              </span>
+              <span className="shrink-0 rounded-full bg-(--color-silan-accent-surface) px-1.5 py-px text-2xs leading-4 font-medium text-primary tabular-nums">
+                {count !== undefined ? `${groupBadgeWord} · ${count}` : groupBadgeWord}
+              </span>
             </span>
             <span
               className={cn(
@@ -1211,22 +1231,41 @@ export function SilanSidebarList() {
   );
 
   const visibleSpaceRows = [...activeSpaces, ...settledSpaces];
+  const validVisibleSpaceIds = new Set<string>(visibleSpaceRows.map((s) => s.id));
+  const groupRowsFromHelping = (botSections.helpingOut?.items ?? []).flatMap((it) =>
+    it.kind === "group" ? [it.group] : [],
+  );
+  const spaceGroupsBySpaceId = new Map<string, SilanSidebarGroupRow[]>();
+  const standaloneHelpingItems = (botSections.helpingOut?.items ?? []).filter((item) => {
+    if (item.kind !== "group") return true;
+    const boundSpaceId = groupMetaById.get(item.group.id)?.spaceId ?? null;
+    if (boundSpaceId && validVisibleSpaceIds.has(boundSpaceId)) {
+      const list = spaceGroupsBySpaceId.get(boundSpaceId);
+      if (list) list.push(item.group);
+      else spaceGroupsBySpaceId.set(boundSpaceId, [item.group]);
+      return false;
+    }
+    return true;
+  });
+  const hasStandaloneHelpingOut = standaloneHelpingItems.length > 0;
   const defaultTopicLimit = isMobile ? 2 : 6;
   const shownOtherTopics = showAllOtherTopics
     ? otherTopics
     : otherTopics.slice(0, defaultTopicLimit);
-  const hasHelpingOut = botSections.helpingOut !== null;
+  const hasHelpingOut = hasStandaloneHelpingOut;
   const allSidebarBots = [
-    ...(botSections.helpingOut?.items.flatMap((it) =>
-      it.kind === "temporaryBot" ? [it.bot] : [],
-    ) ?? []),
+    ...standaloneHelpingItems.flatMap((it) => (it.kind === "temporaryBot" ? [it.bot] : [])),
     ...botSections.categories.flatMap((c) => c.bots),
   ];
   const waitingBotCount = allSidebarBots.filter(
     (b) => b.ringState === "wait" || b.ringState === "err",
   ).length;
   const showCompactMobileBotsBar =
-    isUltraNarrow && !mobileBotsExpanded && !searchOpen && allSidebarBots.length > 0;
+    isUltraNarrow &&
+    !mobileBotsExpanded &&
+    !searchOpen &&
+    allSidebarBots.length > 0 &&
+    groupRowsFromHelping.length === 0;
 
   return (
     <div data-silan-sidebar-list="" className={cn("flex flex-col", offline && "opacity-45")}>
@@ -1270,7 +1309,12 @@ export function SilanSidebarList() {
           </div>
         ) : (
           visibleSpaceRows.map((space) => {
-            const expanded = expandedSpaceIds.has(space.id);
+            const spaceGroups = spaceGroupsBySpaceId.get(space.id) ?? [];
+            const hasChildren = spaceGroups.length > 0 || space.activeChildren.length > 0;
+            const defaultExpanded = spaceGroups.length > 0;
+            const expanded = defaultExpanded
+              ? !toggledSpaceIds.has(space.id)
+              : toggledSpaceIds.has(space.id);
             const isSelected = activeSpaceId === space.id;
             const hoverSummary = formatSpaceHoverSummary(space, isChinese, gt);
             const youBadgeLabel = gt("You", {
@@ -1331,7 +1375,7 @@ export function SilanSidebarList() {
                   data-selected={isSelected ? "" : undefined}
                   className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 ps-1.5 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
                 >
-                  {space.activeChildren.length > 0 ? (
+                  {hasChildren ? (
                     <button
                       type="button"
                       aria-label={gt("Toggle items in {space}", { space: space.title })}
@@ -1400,8 +1444,51 @@ export function SilanSidebarList() {
                   </span>
                 </div>
 
-                {expanded && space.activeChildren.length > 0 ? (
+                {expanded && hasChildren ? (
                   <div data-silan-space-children={space.id} className="flex flex-col pb-1">
+                    {spaceGroups.map((spaceGroup) => {
+                      const isGroupSelected =
+                        activeCompanion?.kind === "group" &&
+                        activeCompanion.groupId === spaceGroup.id;
+                      const participantCount = groupMetaById.get(spaceGroup.id)?.participantCount;
+                      return (
+                        <div
+                          key={spaceGroup.id}
+                          data-silan-row=""
+                          data-silan-group-row={spaceGroup.id}
+                          data-selected={isGroupSelected ? "" : undefined}
+                          className="group/row relative flex h-8.5 items-center rounded-lg ps-7 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
+                        >
+                          <button
+                            type="button"
+                            aria-current={isGroupSelected ? "page" : undefined}
+                            onClick={() => goToGroup(spaceGroup.id)}
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1 text-start text-xs leading-4.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                          >
+                            <SilanGroupAvatar
+                              front={spaceGroup.frontAvatar}
+                              back={spaceGroup.backAvatar}
+                              state={spaceGroup.ringState}
+                            />
+                            <span
+                              className={cn(
+                                "min-w-0 flex-1 truncate",
+                                isGroupSelected
+                                  ? "font-medium text-foreground"
+                                  : "text-foreground/90 group-hover/row:text-foreground",
+                              )}
+                            >
+                              {spaceGroup.title}
+                            </span>
+                            <span className="shrink-0 rounded-full bg-(--color-silan-accent-surface) px-1.5 py-px text-2xs leading-4 font-medium text-primary tabular-nums">
+                              {participantCount !== undefined
+                                ? `${groupBadgeWord} · ${participantCount}`
+                                : groupBadgeWord}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
                     {space.activeChildren.map((child) => (
                       <button
                         key={child.key}
@@ -1682,7 +1769,7 @@ export function SilanSidebarList() {
         </section>
       ) : (
         <>
-          {botSections.helpingOut ? (
+          {botSections.helpingOut && hasStandaloneHelpingOut ? (
             <section aria-label={gt("Helping out")}>
               <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
                 <button
@@ -1694,7 +1781,7 @@ export function SilanSidebarList() {
                   <span className="truncate">{gt("Helping out")}</span>
                   {botSections.helpingOut.collapsed ? (
                     <span className="tabular-nums text-muted-foreground">
-                      {botSections.helpingOut.items.length}
+                      {standaloneHelpingItems.length}
                     </span>
                   ) : null}
                 </button>
@@ -1710,7 +1797,7 @@ export function SilanSidebarList() {
               {renderSearchAndCategoryCreateBanner()}
               {!botSections.helpingOut.collapsed ? (
                 <div className="flex flex-col">
-                  {botSections.helpingOut.items.map((item) =>
+                  {standaloneHelpingItems.map((item) =>
                     item.kind === "temporaryBot"
                       ? renderBotRow(item.bot)
                       : renderGroupRow(item.group),
