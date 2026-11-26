@@ -52,9 +52,14 @@ export function understandingEligibility(
         ${validSource(sql`u.supporting_experience_id`, sql`u.supporting_experience_revision`)})
     ))
     AND (${linkedSpaceId} IS NULL OR EXISTS (
-      SELECT 1 FROM silan_spaces m
-      WHERE m.environment_id = u.environment_id AND m.owner_scope = u.owner_scope
-        AND m.space_id = ${linkedSpaceId} AND ${spaceEligibility(sql, "context")}
+      SELECT 1 FROM silan_conversations c
+      JOIN silan_spaces m ON m.environment_id = c.environment_id
+        AND m.owner_scope = c.owner_scope
+        AND m.space_id = c.space_id
+      WHERE c.environment_id = u.environment_id AND c.owner_scope = u.owner_scope
+        AND c.conversation_id = ${scope.conversationId}
+        AND m.space_id = ${linkedSpaceId}
+        AND ${spaceEligibility(sql, "context")}
     ))
     AND ((u.rule_key IS NULL AND u.inference_category IS NULL) OR NOT EXISTS (
       SELECT 1 FROM silan_understanding_suppressions s

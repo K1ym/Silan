@@ -1593,7 +1593,11 @@ it.effect(
         spaceId: spaceB.id,
         initialMessage: { content: "I have been dealing with chronic migraine lately" },
       });
-      assert.ok(convA.message && convB.message);
+      const convLoose = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("her-u-conv-loose"),
+        initialMessage: { content: "Always give direct feedback first" },
+      });
+      assert.ok(convA.message && convB.message && convLoose.message);
 
       const activeA = (yield* silan.mutateUnderstanding(owner, {
         conversationId: convA.conversation.id,
@@ -1605,6 +1609,18 @@ it.effect(
           scope: "owner",
           origin: "userStated",
           spaceId: spaceA.id,
+        },
+      })).understanding;
+
+      const globalU = (yield* silan.mutateUnderstanding(owner, {
+        conversationId: convLoose.conversation.id,
+        commandId: CommandId.make("her-u-rec-global"),
+        change: {
+          action: "record",
+          sourceMessageId: convLoose.message.id,
+          text: "Prefers direct feedback first",
+          scope: "owner",
+          origin: "userStated",
         },
       })).understanding;
 
@@ -1623,6 +1639,26 @@ it.effect(
       expect(sensitiveCandidate.status).toBe("candidate");
 
       const now = DateTime.formatIso(yield* DateTime.now);
+      // Seed one space-scoped and one global active owner working rule to verify workingDefaults isolation.
+      yield* sql`
+        INSERT INTO silan_understandings (
+          environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
+          revision, text, scope, origin, status, confirmed, experience_id, experience_revision,
+          space_id, rule_key, rule_value, context_use, created_at, updated_at
+        ) VALUES
+          (
+            ${environmentId}, 'personal:local-owner', 'rule-space-a', ${convA.conversation.id}, 'silan',
+            1, 'statusDraft.format = bullets', 'owner', 'userStated', 'active', 1,
+            ${activeA.source.experienceId}, ${activeA.source.experienceRevision},
+            ${spaceA.id}, 'statusDraft.format', 'bullets', 'privateDefault', ${now}, ${now}
+          ),
+          (
+            ${environmentId}, 'personal:local-owner', 'rule-global', ${convLoose.conversation.id}, 'silan',
+            1, 'reply.format = bullets', 'owner', 'userStated', 'active', 1,
+            ${globalU.source.experienceId}, ${globalU.source.experienceRevision},
+            NULL, 'reply.format', 'bullets', 'privateDefault', ${now}, ${now}
+          )
+      `;
       yield* sql`
         INSERT INTO silan_scope_states VALUES (${environmentId}, 'personal:foreign', 'foreign', 0, 0, ${now}, ${now})
       `;
@@ -1647,43 +1683,109 @@ it.effect(
         )
       `;
 
+      // "Her page" list still returns all owner understandings across spaces (not context-isolated).
       const allListed = yield* silan.listUnderstanding(owner, {});
       expect(new Set(allListed.entries.map((entry) => entry.understanding.id))).toEqual(
-        new Set([activeA.id, sensitiveCandidate.id]),
+        new Set([activeA.id, globalU.id, sensitiveCandidate.id, "rule-space-a", "rule-global"]),
       );
       expect(
-        (yield* silan.listUnderstanding(owner, { spaceId: spaceA.id })).entries.map(
-          (entry) => entry.understanding.id,
+        new Set(
+          (yield* silan.listUnderstanding(owner, { spaceId: spaceA.id })).entries.map(
+            (entry) => entry.understanding.id,
+          ),
         ),
-      ).toEqual([activeA.id]);
+      ).toEqual(new Set([activeA.id, "rule-space-a"]));
       expect(
-        (yield* silan.listUnderstanding(owner, { spaceId: null })).entries.map(
-          (entry) => entry.understanding.id,
+        new Set(
+          (yield* silan.listUnderstanding(owner, { spaceId: null })).entries.map(
+            (entry) => entry.understanding.id,
+          ),
         ),
-      ).toEqual([sensitiveCandidate.id]);
+      ).toEqual(new Set([globalU.id, sensitiveCandidate.id, "rule-global"]));
 
-      const runScope = {
+      const ownerActor = {
+        environmentId,
+        principalId: SilanPrincipalId.make("local-owner"),
+        ownerScope: SilanScopeId.make("personal:local-owner"),
+      };
+      const runScopeA = {
+        environmentId,
+        ownerScope: SilanScopeId.make("personal:local-owner"),
+        conversationId: convA.conversation.id,
+      };
+      const runScopeB = {
         environmentId,
         ownerScope: SilanScopeId.make("personal:local-owner"),
         conversationId: convB.conversation.id,
       };
-      const forRun = yield* understandingStore.listForRun(
-        {
-          environmentId,
-          principalId: SilanPrincipalId.make("local-owner"),
-          ownerScope: SilanScopeId.make("personal:local-owner"),
-        },
-        { conversationId: convB.conversation.id },
-      );
-      expect(forRun.understandings.map((u) => u.id)).toEqual([activeA.id]);
+      const runScopeLoose = {
+        environmentId,
+        ownerScope: SilanScopeId.make("personal:local-owner"),
+        conversationId: convLoose.conversation.id,
+      };
+
+      // Space A sees Space A + global understandings and working rules.
       expect(
-        (yield* memoryIndex.retrieve(runScope, "concise architecture diagrams")).map((u) => u.id),
+        new Set((yield* memoryIndex.activeOwnerUnderstanding(runScopeA, 10)).map((u) => u.id)),
+      ).toEqual(new Set([activeA.id, globalU.id]));
+      expect(
+        (yield* memoryIndex.retrieve(runScopeA, "concise architecture diagrams")).map((u) => u.id),
       ).toEqual([activeA.id]);
-      expect((yield* memoryIndex.retrieve(runScope, "chronic migraines")).map((u) => u.id)).toEqual(
-        [],
+      expect(
+        new Set(
+          (yield* understandingStore.workingDefaults(runScopeA)).map(
+            (rule) => `${rule.artifact}.${rule.dimension}`,
+          ),
+        ),
+      ).toEqual(new Set(["statusDraft.format", "reply.format"]));
+
+      // Space B must NOT receive Space A's understanding, working rules, or listForRun entries; only global.
+      expect((yield* memoryIndex.activeOwnerUnderstanding(runScopeB, 10)).map((u) => u.id)).toEqual(
+        [globalU.id],
+      );
+      expect(
+        (yield* memoryIndex.retrieve(runScopeB, "concise architecture diagrams")).map((u) => u.id),
+      ).toEqual([]);
+      expect((yield* memoryIndex.retrieve(runScopeB, "direct feedback")).map((u) => u.id)).toEqual([
+        globalU.id,
+      ]);
+      expect(
+        (yield* memoryIndex.retrieve(runScopeB, "chronic migraines")).map((u) => u.id),
+      ).toEqual([]);
+      expect(
+        (yield* understandingStore.workingDefaults(runScopeB)).map(
+          (rule) => `${rule.artifact}.${rule.dimension}`,
+        ),
+      ).toEqual(["reply.format"]);
+      const forRunB = yield* understandingStore.listForRun(ownerActor, {
+        conversationId: convB.conversation.id,
+      });
+      expect(new Set(forRunB.understandings.map((u) => u.id))).toEqual(
+        new Set([globalU.id, "rule-global"]),
       );
 
-      // Pause excludes entry from recall; stale revision conflicts.
+      // Loose (spaceless) topic only sees global understandings and working rules.
+      expect(
+        (yield* memoryIndex.activeOwnerUnderstanding(runScopeLoose, 10)).map((u) => u.id),
+      ).toEqual([globalU.id]);
+      expect(
+        (yield* memoryIndex.retrieve(runScopeLoose, "concise architecture diagrams")).map(
+          (u) => u.id,
+        ),
+      ).toEqual([]);
+      expect(
+        (yield* understandingStore.workingDefaults(runScopeLoose)).map(
+          (rule) => `${rule.artifact}.${rule.dimension}`,
+        ),
+      ).toEqual(["reply.format"]);
+      const forRunLoose = yield* understandingStore.listForRun(ownerActor, {
+        conversationId: convLoose.conversation.id,
+      });
+      expect(new Set(forRunLoose.understandings.map((u) => u.id))).toEqual(
+        new Set([globalU.id, "rule-global"]),
+      );
+
+      // Pause excludes entry from recall in its own Space A; stale revision conflicts.
       const paused = (yield* silan.mutateUnderstanding(owner, {
         commandId: CommandId.make("her-u-pause"),
         change: {
@@ -1694,10 +1796,10 @@ it.effect(
       })).understanding;
       expect(paused.status).toBe("paused");
       expect(
-        (yield* memoryIndex.retrieve(runScope, "concise architecture diagrams")).map((u) => u.id),
+        (yield* memoryIndex.retrieve(runScopeA, "concise architecture diagrams")).map((u) => u.id),
       ).toEqual([]);
-      expect((yield* memoryIndex.activeOwnerUnderstanding(runScope, 10)).map((u) => u.id)).toEqual(
-        [],
+      expect((yield* memoryIndex.activeOwnerUnderstanding(runScopeA, 10)).map((u) => u.id)).toEqual(
+        [globalU.id],
       );
 
       const staleResume = yield* silan
@@ -1744,7 +1846,7 @@ it.effect(
       expect(movedPaused.spaceId).toBe(spaceB.id);
       expect(movedPaused.status).toBe("paused");
       expect(
-        (yield* memoryIndex.retrieve(runScope, "concise architecture diagrams")).map((u) => u.id),
+        (yield* memoryIndex.retrieve(runScopeB, "concise architecture diagrams")).map((u) => u.id),
       ).toEqual([]);
 
       const resumed = (yield* silan.mutateUnderstanding(owner, {
@@ -1757,8 +1859,16 @@ it.effect(
       })).understanding;
       expect(resumed.status).toBe("active");
       expect(
-        (yield* memoryIndex.retrieve(runScope, "concise architecture diagrams")).map((u) => u.id),
+        (yield* memoryIndex.retrieve(runScopeB, "concise architecture diagrams")).map((u) => u.id),
       ).toEqual([resumed.id]);
+      expect(
+        (yield* memoryIndex.retrieve(runScopeA, "concise architecture diagrams")).map((u) => u.id),
+      ).toEqual([]);
+      expect(
+        (yield* memoryIndex.retrieve(runScopeLoose, "concise architecture diagrams")).map(
+          (u) => u.id,
+        ),
+      ).toEqual([]);
 
       const movedGlobal = (yield* silan.mutateUnderstanding(owner, {
         commandId: CommandId.make("her-u-move-global"),
@@ -1771,12 +1881,23 @@ it.effect(
       })).understanding;
       expect(movedGlobal.spaceId).toBeUndefined();
       expect(
+        (yield* memoryIndex.retrieve(runScopeA, "concise architecture diagrams")).map((u) => u.id),
+      ).toEqual([movedGlobal.id]);
+      expect(
+        (yield* memoryIndex.retrieve(runScopeB, "concise architecture diagrams")).map((u) => u.id),
+      ).toEqual([movedGlobal.id]);
+      expect(
+        (yield* memoryIndex.retrieve(runScopeLoose, "concise architecture diagrams")).map(
+          (u) => u.id,
+        ),
+      ).toEqual([movedGlobal.id]);
+      expect(
         new Set(
           (yield* silan.listUnderstanding(owner, { spaceId: null })).entries.map(
             (entry) => entry.understanding.id,
           ),
         ),
-      ).toEqual(new Set([movedGlobal.id, sensitiveCandidate.id]));
+      ).toEqual(new Set([movedGlobal.id, globalU.id, sensitiveCandidate.id, "rule-global"]));
     }).pipe(Effect.provide(makeTestLayer())),
 );
 

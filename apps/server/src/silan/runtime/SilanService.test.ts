@@ -39,6 +39,7 @@ import {
   SilanPrincipalId,
   type SilanMatter,
   SilanScopeId,
+  SilanSpaceId,
   type SilanMemoryReference,
   SilanRevision,
   SilanWorkObjectId,
@@ -4329,6 +4330,7 @@ it.effect(
         ...createInput,
         commandId: CommandId.make("another matter conversation"),
         conversationId: SilanConversationId.make("another matter conversation"),
+        spaceId: SilanSpaceId.make(matter.id),
       });
       assert.ok(other.message);
       const scope = { ...other.conversation, conversationId: other.conversation.id };
