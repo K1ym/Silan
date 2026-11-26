@@ -2,9 +2,9 @@ import { useAuth } from "@clerk/react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { pipe } from "effect/Function";
-import { ChevronRightIcon, Link2Icon, MailIcon, PlusIcon, ShieldIcon } from "lucide-react";
+import { ChevronRightIcon, Link2Icon, PlusIcon, ShieldIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   type DesktopDiscoveredSshHost,
@@ -78,32 +78,11 @@ import {
 } from "./ConnectionsSettings.logic";
 
 const SSH_ENVIRONMENTS_ENABLED: boolean = false;
-const GITHUB_PROVIDER_NAME = "GitHub";
-const GOOGLE_PROVIDER_NAME = "Google";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
 const sshHostSuggestionValue = (target: DesktopDiscoveredSshHost) =>
   target.port === null ? target.alias : `[${target.alias}]:${target.port}`;
-
-function GitHubGlyph() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      <path d="M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.46-.15.46-.33v-1.16c-1.88.41-2.28-.91-2.28-.91-.31-.78-.75-.99-.75-.99-.62-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.61 1.04 1.59.74 1.98.57.06-.44.24-.74.43-.91-1.5-.17-3.08-.75-3.08-3.34 0-.74.26-1.34.7-1.82-.07-.17-.3-.86.07-1.79 0 0 .57-.18 1.87.7a6.5 6.5 0 0 1 3.4 0c1.3-.88 1.87-.7 1.87-.7.37.93.14 1.62.07 1.79.44.48.7 1.08.7 1.82 0 2.6-1.58 3.17-3.09 3.33.24.21.46.63.46 1.26v1.87c0 .18.12.4.47.33A6.8 6.8 0 0 0 8 1.2Z" />
-    </svg>
-  );
-}
-
-function GoogleGlyph() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      <path d="M14.5 8.15c0-.48-.04-.94-.12-1.38H8v2.62h3.65a3.12 3.12 0 0 1-1.35 2.05v1.7h2.19c1.28-1.18 2.01-2.92 2.01-4.99Z" />
-      <path d="M8 14.8c1.83 0 3.36-.6 4.49-1.66l-2.19-1.7c-.61.41-1.38.65-2.3.65-1.77 0-3.27-1.2-3.8-2.8H1.94v1.75A6.8 6.8 0 0 0 8 14.8Z" />
-      <path d="M4.2 9.29a4.08 4.08 0 0 1 0-2.58V4.96H1.94a6.8 6.8 0 0 0 0 6.08L4.2 9.29Z" />
-      <path d="M8 3.91c1 0 1.89.34 2.59 1.01l1.94-1.94A6.5 6.5 0 0 0 8 1.2 6.8 6.8 0 0 0 1.94 4.96L4.2 6.71c.53-1.6 2.03-2.8 3.8-2.8Z" />
-    </svg>
-  );
-}
 
 export function AddEnvironmentDialog({
   open,
@@ -514,7 +493,7 @@ export function AddEnvironmentDialog({
           value={savedBackendPairingCode}
           onChange={(event) => setSavedBackendPairingCode(event.target.value)}
           onKeyDown={handleRemoteFieldKeyDown}
-          placeholder={gt("6-digit pairing code (auto-filled from link)")}
+          placeholder={gt("6-digit pairing code")}
           disabled={isAddingSavedBackend}
           spellCheck={false}
         />
@@ -568,7 +547,7 @@ export function AddEnvironmentDialog({
             <AutocompleteInput
               id="saved-backend-ssh-host"
               onKeyDown={handleSavedBackendSshHostKeyDown}
-              placeholder={gt("Search hosts or type devbox")}
+              placeholder={gt("Hostname or SSH alias")}
               disabled={isAddingSavedBackend}
               spellCheck={false}
             />
@@ -722,6 +701,7 @@ export function AddEnvironmentDialog({
               <AddEnvironmentCloudSignInSection
                 savedEnvironments={savedEnvironments}
                 onUsePairingCode={expandManualPairing}
+                onBeforeSignIn={() => handleOpenChange(false)}
               />
             ) : null}
 
@@ -775,16 +755,17 @@ export function AddEnvironmentDialog({
 function AddEnvironmentCloudSignInSection({
   savedEnvironments,
   onUsePairingCode,
+  onBeforeSignIn,
 }: {
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
   readonly onUsePairingCode: () => void;
+  readonly onBeforeSignIn: () => void;
 }) {
   const gt = useGT();
   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
   const loadFailed = useClerkLoadFailed();
-  const { openAuthPrompt, openAuthPromptForEmail } = useT3ConnectAuthPrompt();
+  const { openAuthPrompt } = useT3ConnectAuthPrompt();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const [email, setEmail] = useState("");
 
   if (loadFailed) {
     return (
@@ -792,9 +773,9 @@ function AddEnvironmentCloudSignInSection({
     );
   }
 
-  const handleEmailSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    openAuthPromptForEmail(email);
+  const handleOpenSignIn = () => {
+    onBeforeSignIn();
+    openAuthPrompt();
   };
 
   return (
@@ -825,68 +806,9 @@ function AddEnvironmentCloudSignInSection({
           />
         </div>
       ) : (
-        <>
-          <form
-            onSubmit={handleEmailSubmit}
-            className="grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"
-          >
-            <div className="flex h-9 items-center gap-2 rounded-lg bg-background px-3 text-sm ring-1 ring-inset ring-input focus-within:ring-ring">
-              <MailIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              <Input
-                type="email"
-                unstyled
-                nativeInput
-                aria-label={gt("Email address")}
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder={gt("Enter email for a verification code")}
-                disabled={!isLoaded}
-                autoComplete="email"
-                className="min-w-0 flex-1"
-              />
-            </div>
-            <Button type="submit" disabled={!isLoaded} className="w-full sm:w-auto">
-              <T>Send code</T>
-            </Button>
-          </form>
-
-          <div className="flex items-center gap-2.5 text-2xs text-muted-foreground">
-            <span aria-hidden className="h-px flex-1 bg-silan-line" />
-            <span>
-              <T>or continue with</T>
-            </span>
-            <span aria-hidden className="h-px flex-1 bg-silan-line" />
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!isLoaded}
-              onClick={() => openAuthPrompt()}
-              className="w-full"
-            >
-              <GitHubGlyph />
-              <span className="max-sm:hidden">
-                <T>Continue with GitHub</T>
-              </span>
-              <span className="sm:hidden">{GITHUB_PROVIDER_NAME}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!isLoaded}
-              onClick={() => openAuthPrompt()}
-              className="w-full"
-            >
-              <GoogleGlyph />
-              <span className="max-sm:hidden">
-                <T>Continue with Google</T>
-              </span>
-              <span className="sm:hidden">{GOOGLE_PROVIDER_NAME}</span>
-            </Button>
-          </div>
-        </>
+        <Button type="button" disabled={!isLoaded} onClick={handleOpenSignIn} className="w-full">
+          <T>Sign in to Silan account</T>
+        </Button>
       )}
 
       <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">

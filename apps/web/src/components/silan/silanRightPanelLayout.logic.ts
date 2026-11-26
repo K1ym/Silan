@@ -20,11 +20,10 @@ export interface SilanRightPanelInlineBounds {
 export function estimateInitialSilanAvailableMainWidth(viewportWidth: number): number {
   const safeWidth = Math.max(320, Math.floor(viewportWidth));
   if (safeWidth < 640) return safeWidth;
-  if (safeWidth < 960) return Math.max(320, safeWidth - 18); // 6px pad * 2 + 6px gap
-  if (safeWidth < 1200) return Math.max(320, safeWidth - 52 - 256 - 8 - 12); // rail + side + pad + 2*gap
-  if (safeWidth < 1800) return Math.max(320, safeWidth - 58 - 284 - 10 - 16);
-  if (safeWidth < 2300) return Math.max(320, safeWidth - 62 - 312 - 12 - 20);
-  return Math.max(320, safeWidth - 66 - 340 - 14 - 24);
+  if (safeWidth < 960) return Math.max(320, safeWidth - 12); // 4px pad * 2 + 4px gap
+  if (safeWidth < 1800) return Math.max(320, safeWidth - 44 - 244 - 4 - 8); // rail + side + pad + 2*gap
+  if (safeWidth < 2300) return Math.max(320, safeWidth - 48 - 260 - 5 - 8);
+  return Math.max(320, safeWidth - 48 - 280 - 5 - 8);
 }
 
 /** Computes default/min/max inline right-panel widths from measured main area (1920->490, 1440->410, 1000->~309). */

@@ -2532,22 +2532,7 @@ export function SilanGroupPage({
       .filter((name): name is string => Boolean(name)),
   ];
 
-  const memberNamesForPlaceholder = group.members
-    .slice(0, 2)
-    .map((m) => botsById.get(m.botId)?.name)
-    .filter((name): name is string => Boolean(name));
-  const activeSpeakerName =
-    activeWorkSummary.primaryBotName ?? (activeSilanRunInGroup ? "Silan" : null);
-  const composerPlaceholder = groupReplying
-    ? activeSpeakerName
-      ? gt("{name} is replying, @ a member to float above…", { name: activeSpeakerName })
-      : gt("Someone is replying, @ a member to float above…")
-    : memberNamesForPlaceholder.length >= 2
-      ? gt("Message the group, or type @ to address @{first} / @{second}…", {
-          first: memberNamesForPlaceholder[0]!,
-          second: memberNamesForPlaceholder[1]!,
-        })
-      : gt("Message the group, or type @ to address someone…");
+  const composerPlaceholder = groupReplying ? gt("Send to chime in") : gt("@ to mention");
 
   // Build unified chronological stream across Silan conversation turns & Bot group threads
   type TimelineItem =
@@ -2860,7 +2845,7 @@ export function SilanGroupPage({
                       );
                     })}
 
-                    {timelineItems.length === 0 ? (
+                    {timelineItems.length === 0 && group.goal ? (
                       <div className="flex flex-col gap-2 py-8">
                         <div data-silan-grp-msg="">
                           <SilanMonogramAvatar size={28} label="Silan" />
@@ -2874,14 +2859,7 @@ export function SilanGroupPage({
                               ) : null}
                             </div>
                             <p data-silan-grp-mtx="" className="text-muted-foreground">
-                              {group.goal
-                                ? gt(
-                                    "Goal: {goal}. Message the group or type @ below to address a companion.",
-                                    { goal: group.goal },
-                                  )
-                                : gt(
-                                    "No messages yet. Message the group or type @ below to address a companion.",
-                                  )}
+                              {group.goal}
                             </p>
                           </div>
                         </div>

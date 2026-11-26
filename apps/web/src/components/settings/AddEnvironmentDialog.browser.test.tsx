@@ -58,7 +58,6 @@ vi.mock(import("../clerk/clerkLoadFailure"), async (original) => ({
 vi.mock(import("../clerk/useT3ConnectAuthPrompt"), () => ({
   useT3ConnectAuthPrompt: () => ({
     openAuthPrompt: mocks.openAuthPrompt,
-    openAuthPromptForEmail: mocks.openAuthPrompt,
   }),
 }));
 
@@ -111,12 +110,15 @@ describe("AddEnvironmentDialog", () => {
     expect(mocks.connectSshEnvironment).not.toHaveBeenCalled();
   });
 
-  it("puts sign-in on the primary path and collapses manual pairing by default", async () => {
+  it("puts single-step sign-in on the primary path and collapses manual pairing by default", async () => {
     using _bridge = setup({ hasCloudPublicConfig: true });
     await using _screen = await render(<Owner />);
 
     await userEvent.click(page.getByRole("button", { name: "Connect computer" }));
     await expect.element(page.getByText("Sign in to connect your other computers")).toBeVisible();
+    const signInButton = page.getByRole("button", { name: "Sign in to Silan account" });
+    await expect.element(signInButton).toBeVisible();
+    await expect.element(page.getByLabelText("Email address")).not.toBeInTheDocument();
     const disclosure = page.getByRole("button", {
       name: /Other ways to connect/,
     });
@@ -128,6 +130,10 @@ describe("AddEnvironmentDialog", () => {
     await userEvent.click(disclosure);
     await expect.element(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect.element(page.getByLabelText("Computer address or pairing link")).toBeVisible();
+
+    await userEvent.click(signInButton);
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    expect(mocks.openAuthPrompt).toHaveBeenCalledTimes(1);
   });
 
   it("shows the sign-in service unreachable card and expands manual pairing on fallback", async () => {

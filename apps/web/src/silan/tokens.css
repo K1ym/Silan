@@ -53,7 +53,39 @@
   --silan-rail-badge-bg: var(--silan-ochre-700);
   --silan-rail-badge-fg: var(--silan-white);
 
-  /* Nested rounded shell & 6-tier responsive geometry (390 / 768 / 1024 / 1440 / 1920 / 2560 — ui-narrow & ui-shell-nested). */
+  /* Global Type Scale v2 (16px root, binary rem values, weights 400/500 only). */
+  --silan-font-weight-regular: 400;
+  --silan-font-weight-medium: 500;
+  --silan-type-doc-title-size: 1.75rem;
+  --silan-type-doc-title-lh: 2.25rem;
+  --silan-type-doc-title-ls: -0.025em;
+  --silan-type-hero-size: 1.625rem;
+  --silan-type-hero-lh: 2.125rem;
+  --silan-type-hero-ls: -0.025em;
+  --silan-type-h1-size: 1.25rem;
+  --silan-type-h1-lh: 1.75rem;
+  --silan-type-h1-ls: -0.02em;
+  --silan-type-doc-body-size: 1rem;
+  --silan-type-doc-body-lh: 1.75rem;
+  --silan-type-prose-size: 0.9375rem;
+  --silan-type-prose-lh: 1.625rem;
+  --silan-type-h2-size: 0.875rem;
+  --silan-type-h2-lh: 1.25rem;
+  --silan-type-h2-ls: -0.01em;
+  --silan-type-input-size: 0.875rem;
+  --silan-type-input-lh: 1.375rem;
+  --silan-type-body-size: 0.8125rem;
+  --silan-type-body-lh: 1.25rem;
+  --silan-type-control-size: 0.75rem;
+  --silan-type-control-lh: 1rem;
+  --silan-type-meta-size: 0.75rem;
+  --silan-type-meta-lh: 1.125rem;
+  --silan-type-micro-size: 0.6875rem;
+  --silan-type-micro-lh: 0.9375rem;
+  --silan-type-code-size: 0.8125rem;
+  --silan-type-code-lh: 1.25rem;
+
+  /* Nested rounded shell & 6-tier responsive geometry (390 / 768 / 1024 / 1440 / 1920 / 2560 — ui-walkthrough2-shell-v3). */
   --silan-tray: var(--silan-tray-light);
   --silan-tray-hover: var(--silan-tray-hover-light);
   --silan-tray-on: var(--silan-tray-active-light);
@@ -67,29 +99,29 @@
   --silan-mist-surface: var(--silan-mist-surface-light);
   --silan-scrim: color-mix(in srgb, var(--silan-ink) 14%, transparent);
   --silan-scrim-strong: color-mix(in srgb, var(--silan-ink) 24%, transparent);
-  --silan-shell-pad: 10px;
-  --silan-shell-gap: 8px;
-  --silan-panel-radius: 14px;
-  --silan-drawer-radius: 14px;
-  --silan-side-peek-radius: 14px;
+  --silan-shell-pad: 4px;
+  --silan-shell-gap: 4px;
+  --silan-panel-radius: 10px;
+  --silan-drawer-radius: 10px;
+  --silan-side-peek-radius: 10px;
   --silan-side-peek-w: 456px;
-  --silan-rail-width: 58px;
-  --silan-rail-pt: 24px;
-  --silan-rail-btn-size: 38px;
+  --silan-rail-width: 44px;
+  --silan-rail-pt: 6px;
+  --silan-rail-btn-size: 32px;
   --silan-rail-btn-radius: 8px;
-  --silan-hdr-pt: 30px;
-  --silan-hdr-px: 22px;
-  --silan-flower-size: 156px;
-  --silan-flower-offset: -72px;
+  --silan-hdr-pt: 24px;
+  --silan-hdr-px: 18px;
+  --silan-flower-size: 144px;
+  --silan-flower-offset: -66px;
   --silan-now-min-h: 76px;
-  --silan-now-flower-size: 52px;
-  --silan-now-radius: 12px;
-  --silan-row-h: 41px;
-  --silan-row-radius: 9px;
-  --silan-popover-radius: 15px;
-  --silan-topbar-h: 54px;
+  --silan-now-flower-size: 44px;
+  --silan-now-radius: 10px;
+  --silan-row-h: 36px;
+  --silan-row-radius: 8px;
+  --silan-popover-radius: 14px;
+  --silan-topbar-h: 44px;
   --silan-stage-max-w: 740px;
-  --silan-greeting-size: 26px;
+  --silan-greeting-size: var(--silan-type-hero-size);
 
   @variant dark {
     --silan-rail: color-mix(in srgb, var(--sidebar) 82%, black);
@@ -122,10 +154,18 @@
 /* Tier 1: Ultra-narrow (< 640px, e.g. 390px) — 0px outer bezel, full-bleed paper, right-rounded drawer. */
 @media (max-width: 639px) {
   :root {
+    --silan-type-doc-title-size: 1.25rem;
+    --silan-type-doc-title-lh: 1.75rem;
+    --silan-type-hero-size: 1.25rem;
+    --silan-type-hero-lh: 1.75rem;
+    --silan-type-h1-size: 1rem;
+    --silan-type-h1-lh: 1.5rem;
+    --silan-type-prose-size: 0.875rem;
+    --silan-type-prose-lh: 1.5rem;
     --silan-shell-pad: 0px;
     --silan-shell-gap: 0px;
     --silan-panel-radius: 0px;
-    --silan-drawer-radius: 0 16px 16px 0;
+    --silan-drawer-radius: 0 14px 14px 0;
     --silan-side-peek-radius: 0px;
     --silan-side-peek-w: 100%;
     --silan-hdr-pt: 14px;
@@ -134,24 +174,24 @@
     --silan-flower-offset: -48px;
     --silan-now-min-h: 58px;
     --silan-now-flower-size: 38px;
-    --silan-now-radius: 11px;
+    --silan-now-radius: 10px;
     --silan-row-h: 34px;
     --silan-row-radius: 8px;
     --silan-popover-radius: 14px;
-    --silan-topbar-h: 46px;
+    --silan-topbar-h: 44px;
     --silan-stage-max-w: 100%;
-    --silan-greeting-size: 20px;
+    --silan-greeting-size: var(--silan-type-hero-size);
   }
 }
 
-/* Tier 2: Tablet / narrow split window (640px – 959px, e.g. 768px) — 6px outer bezel + 12px paper + 296px floating drawer. */
+/* Tier 2: Tablet / narrow split window (640px – 959px, e.g. 768px) — 4px outer bezel + 10px paper + 296px floating drawer. */
 @media (min-width: 640px) and (max-width: 959px) {
   :root {
-    --silan-shell-pad: 6px;
-    --silan-shell-gap: 6px;
-    --silan-panel-radius: 12px;
-    --silan-drawer-radius: 14px;
-    --silan-side-peek-radius: 13px;
+    --silan-shell-pad: 4px;
+    --silan-shell-gap: 4px;
+    --silan-panel-radius: 10px;
+    --silan-drawer-radius: 12px;
+    --silan-side-peek-radius: 10px;
     --silan-side-peek-w: 410px;
     --silan-hdr-pt: 14px;
     --silan-hdr-px: 16px;
@@ -159,93 +199,93 @@
     --silan-flower-offset: -48px;
     --silan-now-min-h: 58px;
     --silan-now-flower-size: 38px;
-    --silan-now-radius: 11px;
+    --silan-now-radius: 10px;
     --silan-row-h: 34px;
     --silan-row-radius: 8px;
     --silan-popover-radius: 14px;
-    --silan-topbar-h: 48px;
+    --silan-topbar-h: 44px;
     --silan-stage-max-w: 680px;
-    --silan-greeting-size: 22px;
+    --silan-greeting-size: var(--silan-type-hero-size);
   }
 }
 
-/* Tier 3: Compact laptop / half-screen split (960px – 1199px, e.g. 1024px) — 8px bezel, 6px gap, 12px radius, 52px rail, 256px docked sidebar. */
+/* Tier 3: Compact laptop / half-screen split (960px – 1199px, e.g. 1024 / 1132px). */
 @media (min-width: 960px) and (max-width: 1199px) {
   :root {
-    --silan-shell-pad: 8px;
-    --silan-shell-gap: 6px;
-    --silan-panel-radius: 12px;
-    --silan-side-peek-radius: 13px;
+    --silan-shell-pad: 4px;
+    --silan-shell-gap: 4px;
+    --silan-panel-radius: 10px;
+    --silan-side-peek-radius: 10px;
     --silan-side-peek-w: 420px;
-    --silan-rail-width: 52px;
-    --silan-rail-pt: 20px;
-    --silan-rail-btn-size: 34px;
+    --silan-rail-width: 44px;
+    --silan-rail-pt: 6px;
+    --silan-rail-btn-size: 32px;
     --silan-rail-btn-radius: 8px;
-    --silan-hdr-pt: 24px;
-    --silan-hdr-px: 18px;
+    --silan-hdr-pt: 20px;
+    --silan-hdr-px: 16px;
     --silan-flower-size: 130px;
     --silan-flower-offset: -60px;
     --silan-now-min-h: 68px;
     --silan-now-flower-size: 44px;
-    --silan-now-radius: 11px;
-    --silan-row-h: 36px;
+    --silan-now-radius: 10px;
+    --silan-row-h: 34px;
     --silan-row-radius: 8px;
     --silan-popover-radius: 14px;
-    --silan-topbar-h: 50px;
+    --silan-topbar-h: 44px;
     --silan-stage-max-w: 700px;
-    --silan-greeting-size: 24px;
+    --silan-greeting-size: var(--silan-type-hero-size);
   }
 }
 
 /* Tier 5: Large desktop (1800px – 2299px, e.g. 1920px). */
 @media (min-width: 1800px) {
   :root {
-    --silan-shell-pad: 12px;
-    --silan-shell-gap: 10px;
-    --silan-panel-radius: 16px;
-    --silan-rail-width: 62px;
-    --silan-rail-pt: 28px;
-    --silan-rail-btn-size: 40px;
+    --silan-shell-pad: 5px;
+    --silan-shell-gap: 4px;
+    --silan-panel-radius: 10px;
+    --silan-rail-width: 48px;
+    --silan-rail-pt: 6px;
+    --silan-rail-btn-size: 34px;
     --silan-rail-btn-radius: 8px;
-    --silan-hdr-pt: 34px;
-    --silan-hdr-px: 24px;
-    --silan-flower-size: 168px;
-    --silan-flower-offset: -76px;
-    --silan-now-min-h: 82px;
-    --silan-now-flower-size: 56px;
-    --silan-now-radius: 13px;
-    --silan-row-h: 44px;
-    --silan-row-radius: 10px;
-    --silan-popover-radius: 16px;
-    --silan-topbar-h: 60px;
-    --silan-stage-max-w: 820px;
-    --silan-greeting-size: 30px;
+    --silan-hdr-pt: 28px;
+    --silan-hdr-px: 20px;
+    --silan-flower-size: 156px;
+    --silan-flower-offset: -72px;
+    --silan-now-min-h: 78px;
+    --silan-now-flower-size: 48px;
+    --silan-now-radius: 10px;
+    --silan-row-h: 38px;
+    --silan-row-radius: 8px;
+    --silan-popover-radius: 14px;
+    --silan-topbar-h: 44px;
+    --silan-stage-max-w: 800px;
+    --silan-greeting-size: var(--silan-type-hero-size);
   }
 }
 
 /* Tier 6: Ultra-wide desktop (>= 2300px, e.g. 2560px). */
 @media (min-width: 2300px) {
   :root {
-    --silan-shell-pad: 14px;
-    --silan-shell-gap: 12px;
-    --silan-panel-radius: 18px;
-    --silan-rail-width: 66px;
-    --silan-rail-pt: 32px;
-    --silan-rail-btn-size: 42px;
+    --silan-shell-pad: 5px;
+    --silan-shell-gap: 4px;
+    --silan-panel-radius: 10px;
+    --silan-rail-width: 48px;
+    --silan-rail-pt: 6px;
+    --silan-rail-btn-size: 34px;
     --silan-rail-btn-radius: 8px;
-    --silan-hdr-pt: 38px;
-    --silan-hdr-px: 26px;
-    --silan-flower-size: 180px;
-    --silan-flower-offset: -80px;
-    --silan-now-min-h: 88px;
-    --silan-now-flower-size: 60px;
-    --silan-now-radius: 14px;
-    --silan-row-h: 46px;
-    --silan-row-radius: 10px;
-    --silan-popover-radius: 16px;
-    --silan-topbar-h: 66px;
-    --silan-stage-max-w: 900px;
-    --silan-greeting-size: 34px;
+    --silan-hdr-pt: 30px;
+    --silan-hdr-px: 22px;
+    --silan-flower-size: 168px;
+    --silan-flower-offset: -76px;
+    --silan-now-min-h: 82px;
+    --silan-now-flower-size: 52px;
+    --silan-now-radius: 10px;
+    --silan-row-h: 40px;
+    --silan-row-radius: 8px;
+    --silan-popover-radius: 14px;
+    --silan-topbar-h: 44px;
+    --silan-stage-max-w: 840px;
+    --silan-greeting-size: var(--silan-type-hero-size);
   }
 }
 
@@ -379,6 +419,14 @@ html[data-theme-id="silan-white"] {
     padding-bottom: 8px;
   }
 
+  .electron-mac [data-silan-nested-shell] {
+    --silan-hdr-pt: 36px;
+  }
+
+  .electron-mac [data-silan-nested-shell] > [data-silan-rail] {
+    padding-top: 38px;
+  }
+
   [data-silan-nested-shell] [data-slot="sidebar-container"] {
     top: var(--silan-shell-pad);
     bottom: var(--silan-shell-pad);
@@ -435,6 +483,38 @@ html[data-theme-id="silan-white"] {
     pointer-events: none;
     z-index: 25;
   }
+}
+
+[data-silan-nested-shell] [data-workspace-page-header] {
+  --workspace-gutter-end: 8px;
+}
+
+/* Windows/Linux titleBarOverlay (Option b): only the rightmost card reserves clearance for native window controls. */
+.wco [data-silan-nested-shell] {
+  --silan-wco-right-inset: max(
+    8px,
+    calc(
+      100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px) - var(--silan-shell-pad) +
+        8px
+    )
+  );
+  --workspace-header-wco-inset: var(--silan-wco-right-inset);
+}
+
+.wco
+  [data-silan-nested-shell]:has(> [data-silan-right-paper][data-open="true"])
+  > [data-slot="sidebar-inset"] {
+  --workspace-header-wco-inset: 8px;
+}
+
+.wco [data-silan-side-peek] [data-right-panel-tabbar] {
+  padding-inline-end: max(
+    8px,
+    calc(
+      100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px) - var(--silan-shell-pad) +
+        8px
+    )
+  );
 }
 
 /* Inline landscape right-panel paper across ALL landscape widths (ui-right-panel-nested). */
@@ -713,14 +793,14 @@ html[data-theme-id="silan-white"] {
   border-radius: 7px;
   background: transparent;
   color: var(--primary);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: var(--silan-type-body-size);
+  font-weight: var(--silan-font-weight-medium);
   cursor: pointer;
   outline: none;
 }
 
 [data-silan-peek-open-full] {
-  font-size: 11.5px;
+  font-size: var(--silan-type-control-size);
 }
 
 [data-silan-peek-back]:hover,
@@ -782,7 +862,7 @@ html[data-theme-id]:not([data-theme-id=""]):not([data-theme-id="silan-white"]) {
 [data-silan-thought-prose] h3,
 [data-silan-thought-prose] h4 {
   font-size: inherit;
-  font-weight: 600;
+  font-weight: var(--silan-font-weight-medium);
   color: color-mix(in srgb, var(--foreground) 78%, transparent);
 }
 
@@ -1223,8 +1303,8 @@ button[data-silan-trace-trigger]:focus-visible {
   padding-inline: 3px;
   border-radius: 4px;
   font-family: var(--font-silan-mono);
-  font-size: 10px;
-  font-weight: 400;
+  font-size: var(--silan-type-micro-size);
+  font-weight: var(--silan-font-weight-regular);
   line-height: 1;
 }
 
@@ -1510,9 +1590,9 @@ button[data-silan-fchip]:hover,
   height: 14px;
   padding-inline: 4px;
   border-radius: 7px;
-  font-size: 10px;
+  font-size: var(--silan-type-micro-size);
   line-height: 14px;
-  font-weight: 500;
+  font-weight: var(--silan-font-weight-medium);
   text-align: center;
   background: var(--silan-rail-badge-bg);
   color: var(--silan-rail-badge-fg);
@@ -1579,12 +1659,75 @@ button[data-silan-fchip]:hover,
   margin-top: -9px;
 }
 
+[data-silan-nt-header] {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 20px;
+}
+
+[data-silan-nt-lockup] {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+[data-silan-nt-mark] {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  color: var(--silan-header-cobalt);
+}
+
 [data-silan-nt-greeting] {
   font-family: var(--font-silan-display);
-  font-size: var(--silan-greeting-size);
-  line-height: 1.22;
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-size: var(--silan-type-hero-size);
+  line-height: var(--silan-type-hero-lh);
+  font-weight: var(--silan-font-weight-medium);
+  letter-spacing: var(--silan-type-hero-ls);
+}
+
+[data-silan-nt-header][data-compact="true"] {
+  margin-bottom: 16px;
+}
+
+[data-silan-nt-header][data-compact="true"] [data-silan-nt-lockup] {
+  gap: 7px;
+}
+
+[data-silan-nt-header][data-compact="true"] [data-silan-nt-mark] {
+  width: 18px;
+  height: 18px;
+}
+
+[data-silan-nt-header][data-compact="true"] [data-silan-nt-greeting] {
+  font-size: var(--silan-type-h1-size);
+  line-height: var(--silan-type-h1-lh);
+  letter-spacing: var(--silan-type-h1-ls);
+}
+
+@media (max-width: 639px) {
+  [data-silan-nt-header],
+  [data-silan-nt-header][data-compact="true"] {
+    margin-bottom: 16px;
+  }
+
+  [data-silan-nt-lockup],
+  [data-silan-nt-header][data-compact="true"] [data-silan-nt-lockup] {
+    gap: 7px;
+  }
+
+  [data-silan-nt-mark],
+  [data-silan-nt-header][data-compact="true"] [data-silan-nt-mark] {
+    width: 18px;
+    height: 18px;
+  }
+
+  [data-silan-nt-greeting],
+  [data-silan-nt-header][data-compact="true"] [data-silan-nt-greeting] {
+    font-size: var(--silan-type-hero-size);
+    line-height: var(--silan-type-hero-lh);
+    letter-spacing: var(--silan-type-h1-ls);
+  }
 }
 
 /* Space single-Han seal with deterministic Silan token-palette border ring & live activity overrides. */
@@ -1999,10 +2142,10 @@ button[data-silan-fchip]:hover,
 
 [data-silan-notes-hd-title] {
   font-family: var(--font-silan-display);
-  font-size: 21px;
-  line-height: 26px;
-  font-weight: 500;
-  letter-spacing: -0.015em;
+  font-size: var(--silan-type-h1-size);
+  line-height: var(--silan-type-h1-lh);
+  font-weight: var(--silan-font-weight-medium);
+  letter-spacing: var(--silan-type-h1-ls);
 }
 
 [data-silan-notes-sec-hd] {
@@ -2011,7 +2154,7 @@ button[data-silan-fchip]:hover,
 
 [data-silan-notes-search] {
   border-radius: 9px;
-  font-size: 13px;
+  font-size: var(--silan-type-body-size);
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
@@ -2023,7 +2166,7 @@ button[data-silan-fchip]:hover,
 [data-silan-notes-fchip] {
   height: 25px;
   padding-inline: 9px;
-  font-size: 11.5px;
+  font-size: var(--silan-type-control-size);
   background: transparent;
   color: var(--muted-foreground);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -2042,12 +2185,12 @@ button[data-silan-fchip]:hover,
 [data-silan-notes-fchip][data-drop-target] {
   background: var(--color-silan-accent-surface);
   color: var(--primary);
-  font-weight: 500;
+  font-weight: var(--silan-font-weight-medium);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 38%, transparent);
 }
 
 [data-silan-note-row] {
-  font-size: 13.5px;
+  font-size: var(--silan-type-body-size);
 }
 
 [data-silan-note-row][data-active="true"] {

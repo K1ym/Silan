@@ -575,18 +575,12 @@ export function SilanCommandPaletteDialog(props: {
 
   const inputPlaceholder = (() => {
     if (submode === "move") {
-      const topicName = activeConversation?.title?.trim();
-      return topicName
-        ? gt('Choose a space for "{topic}", or type a new name…', { topic: topicName })
-        : gt("Choose a space for this topic, or type a new name…");
+      return gt("Choose or create a space…");
     }
-    if (submode === "create-space") {
-      return gt("Name the new space and press Enter…");
+    if (submode === "create-space" || submode === "create-and-move") {
+      return gt("Space name");
     }
-    if (submode === "create-and-move") {
-      return gt("Name the new space to move this topic into…");
-    }
-    return gt("Search spaces, topics, notes, Bots, or settings…");
+    return gt("Search…");
   })();
 
   let runningRowIndex = -1;
@@ -692,7 +686,7 @@ export function SilanCommandPaletteDialog(props: {
                   gt('Create space "{title}"', { title: query.trim() })
                 )
               ) : (
-                <T>Type a space name above…</T>
+                <T>Space name</T>
               )}
             </span>
             <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
@@ -711,7 +705,7 @@ export function SilanCommandPaletteDialog(props: {
         >
           {groups.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-muted-foreground sm:text-sm">
-              <T>No matching spaces, topics, notes, Bots, or settings.</T>
+              <T>No matches</T>
             </div>
           ) : (
             groups.map((group) => (
@@ -778,12 +772,9 @@ export function SilanCommandPaletteDialog(props: {
           </>
         ) : (
           <>
-            <span className="truncate">
-              {submode === "move" ? (
-                <T>Moved topic joins the chosen space and leaves Other topics</T>
-              ) : (
-                <T>Press Enter to create the space</T>
-              )}
+            <span className="inline-flex items-center gap-1">
+              <kbd data-silan-palette-kbd="">↵</kbd>
+              {submode === "move" ? <T>Move</T> : <T>Create</T>}
             </span>
             <button
               type="button"

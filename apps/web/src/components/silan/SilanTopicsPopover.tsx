@@ -180,8 +180,8 @@ export function SilanTopicsPopover({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder={gt("Search titles or messages…")}
-              aria-label={gt("Search titles or messages…")}
+              placeholder={gt("Search topics")}
+              aria-label={gt("Search topics")}
               className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
             />
             {query.length > 0 ? (

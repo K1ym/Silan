@@ -320,7 +320,7 @@ describe("Silan S9 floating details, topics popover, and right-panel tabs", () =
     await expect.element(page.getByText("Pinned")).toBeVisible();
     await expect.element(page.getByText("Recent")).toBeVisible();
 
-    await userEvent.type(page.getByPlaceholder("Search titles or messages…"), "WAL");
+    await userEvent.type(page.getByPlaceholder("Search topics"), "WAL");
     await expect.element(page.getByText("SQLite WAL benchmark")).toBeVisible();
     await expect.element(page.getByText("Release preflight check")).not.toBeInTheDocument();
 

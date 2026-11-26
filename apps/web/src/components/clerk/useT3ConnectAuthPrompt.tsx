@@ -6,20 +6,13 @@ import { retryClerkLoad } from "./clerkLoadFailure";
 
 export function useT3ConnectAuthPrompt() {
   const clerk = useClerk();
-  const openAuthPromptForEmail = (emailAddress?: string) => {
+  const openAuthPrompt = () => {
     if (clerk.status === "error") {
       retryClerkLoad();
       return;
     }
-    const trimmed = emailAddress?.trim();
     const baseProps = resolveClerkSignInProps(window.location.href, isElectron);
-    clerk.openSignIn({
-      ...baseProps,
-      ...(trimmed ? { initialValues: { emailAddress: trimmed } } : {}),
-    });
+    clerk.openSignIn(baseProps);
   };
-  const openAuthPrompt = () => {
-    openAuthPromptForEmail();
-  };
-  return { openAuthPrompt, openAuthPromptForEmail };
+  return { openAuthPrompt };
 }

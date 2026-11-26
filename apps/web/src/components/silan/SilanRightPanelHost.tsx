@@ -423,7 +423,7 @@ export function SilanRightPanelHost({
   );
 
   const layoutControls = panelState.isOpen ? (
-    <div className="mr-px flex items-center gap-0.5">
+    <div className="mr-px flex items-center gap-0.5 [-webkit-app-region:no-drag]">
       {canOpenFullPage ? (
         <Tooltip>
           <TooltipTrigger

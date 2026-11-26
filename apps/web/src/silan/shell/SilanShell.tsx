@@ -47,14 +47,13 @@ const SilanUnconnectedSidebarFooter = lazy(() =>
   })),
 );
 
-const SILAN_SIDEBAR_WIDTH = 284;
+const SILAN_SIDEBAR_WIDTH = 244;
 const SILAN_MOBILE_MEDIA_QUERY = "(max-width: 959px)";
 const SILAN_SIDEBAR_WIDTH_STORAGE_KEY = "silan_sidebar_width";
 
 function resolveSilanSidebarDefaultWidth(viewportWidth: number): number {
-  if (viewportWidth < 1200) return 256;
-  if (viewportWidth >= 2300) return 340;
-  if (viewportWidth >= 1800) return 312;
+  if (viewportWidth >= 2300) return 280;
+  if (viewportWidth >= 1800) return 260;
   return SILAN_SIDEBAR_WIDTH;
 }
 

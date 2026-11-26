@@ -17,7 +17,6 @@ import {
   hasSilanErrorTag,
   isSilanAccessDenied,
   resolveSilanEnvironment,
-  SILAN_FLOWER_PATH,
   type SilanActiveTool,
   type SilanCompanionAvatarInput,
   type SilanLiveReasoning,
@@ -48,18 +47,16 @@ import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { T, useGT, useLocale } from "gt-react";
+import { T, useGT } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
   ArrowUpRightIcon,
   BookOpenIcon,
-  BotIcon,
   ChevronDownIcon,
   CornerDownLeftIcon,
   FileTextIcon,
   GitForkIcon,
-  ListChecksIcon,
   NotebookPenIcon,
   PanelRightIcon,
   PauseIcon,
@@ -1245,7 +1242,7 @@ function SilanEnvironmentView({
                   showNewTopicStage ? "max-w-(--silan-stage-max-w)" : "max-w-180",
                 )}
               >
-                {showNewTopicStage ? <NewTopicHeader /> : null}
+                {showNewTopicStage ? <NewTopicHeader compact={forceDetailsPopover} /> : null}
                 {(streamError === "failed" || runError === "failed") && status === "ready" ? (
                   <div
                     className="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground"
@@ -1314,14 +1311,6 @@ function SilanEnvironmentView({
                   pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
                   maxWidthClass={showNewTopicStage ? "max-w-none" : "max-w-180"}
                 />
-                {showNewTopicStage ? (
-                  <NewTopicStartersAndRecent
-                    environmentId={environmentId}
-                    explicitEnvironmentId={explicitEnvironmentId}
-                    notes={notes}
-                    onOpenNotes={onOpenNotes}
-                  />
-                ) : null}
               </div>
             </div>
           ) : null}
@@ -2073,214 +2062,34 @@ function startsNewDay(previous: string | undefined, current: string) {
   );
 }
 
-function NewTopicHeader() {
+// Mirrors assets/silan/symbol/silan-quarter.svg (viewBox -1 -1 1 1) so fill tracks the active theme cobalt token.
+const SILAN_QUARTER_MARK_PATH =
+  "M-0.4261 -0.5864C-0.4315 -0.6224 -0.4329 -0.6576 -0.4295 -0.6913C-0.4235 -0.7518 -0.4017 -0.8073 -0.3641 -0.8536C-0.3265 -0.8998 -0.2732 -0.9369 -0.2098 -0.9619C-0.1688 -0.9782 -0.1236 -0.9893 -0.0769 -0.9952C-0.0554 -0.9794 -0.0288 -0.97 0 -0.97L0 -0.2C-0.1105 -0.2 -0.2 -0.1105 -0.2 0L-0.9623 0C-0.9717 -0.0305 -0.9776 -0.0634 -0.9797 -0.0977C-0.9824 -0.1418 -0.9791 -0.1882 -0.9703 -0.2344C-0.9375 -0.258 -0.9162 -0.2964 -0.9162 -0.3399C-0.9162 -0.3542 -0.9185 -0.3679 -0.9227 -0.3807C-0.9027 -0.4233 -0.8781 -0.4628 -0.85 -0.4968C-0.8066 -0.5493 -0.7549 -0.5886 -0.6993 -0.61C-0.6436 -0.6315 -0.5842 -0.6351 -0.5248 -0.6222C-0.4917 -0.615 -0.4586 -0.6027 -0.4261 -0.5864Z";
+
+function NewTopicHeader({ compact = false }: { readonly compact?: boolean }) {
   const gt = useGT();
-  const locale = useLocale();
   const [now] = useState(() => new Date());
   const hour = now.getHours();
   const period: "morning" | "afternoon" | "evening" =
     hour >= 5 && hour < 12 ? "morning" : hour >= 12 && hour < 18 ? "afternoon" : "evening";
 
-  const weekday = new Intl.DateTimeFormat(locale, { weekday: "short" }).format(now);
-  const monthDay = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(now);
-  const periodWord =
-    period === "morning"
-      ? gt("morning", { $context: "silan empty stage period" })
-      : period === "afternoon"
-        ? gt("afternoon", { $context: "silan empty stage period" })
-        : gt("evening", { $context: "silan empty stage period" });
-  const isZh = locale.toLowerCase().startsWith("zh");
-  const dateEyebrow = isZh
-    ? `${weekday}${periodWord} · ${monthDay}`
-    : `${weekday} ${periodWord} · ${monthDay}`;
-
   const greeting =
     period === "morning"
-      ? gt("Good morning, where should we start?", { $context: "silan empty stage greeting" })
+      ? gt("Good morning", { $context: "silan empty stage greeting" })
       : period === "afternoon"
-        ? gt("Good afternoon, where should we start?", { $context: "silan empty stage greeting" })
-        : gt("Good evening, where should we start?", { $context: "silan empty stage greeting" });
+        ? gt("Good afternoon", { $context: "silan empty stage greeting" })
+        : gt("Good evening", { $context: "silan empty stage greeting" });
 
   return (
-    <div data-silan-nt-header="" className="mb-5 flex flex-col items-center gap-2 text-center">
-      <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
-        <svg
-          aria-hidden="true"
-          viewBox="-1.12 -1.12 2.24 2.24"
-          className="size-5.5 shrink-0 overflow-visible"
-        >
-          <g transform="translate(-0.08 0.08)">
-            <path
-              d={SILAN_FLOWER_PATH}
-              fill="none"
-              stroke="var(--color-silan-ochre)"
-              strokeWidth="1.1"
-              vectorEffect="non-scaling-stroke"
-              opacity="0.72"
-            />
-          </g>
-          <path
-            d={SILAN_FLOWER_PATH}
-            fill="none"
-            stroke="var(--primary)"
-            strokeWidth="1.35"
-            vectorEffect="non-scaling-stroke"
-          />
+    <div data-silan-nt-header="" data-compact={compact ? "true" : undefined}>
+      <div data-silan-nt-lockup="">
+        <svg viewBox="-1 -1 1 1" aria-hidden="true" data-silan-nt-mark="">
+          <path d={SILAN_QUARTER_MARK_PATH} fill="currentColor" />
         </svg>
-        <span>{dateEyebrow}</span>
+        <h1 data-silan-nt-greeting="" className="text-foreground">
+          {greeting}
+        </h1>
       </div>
-      <h1 data-silan-nt-greeting="" className="text-foreground">
-        {greeting}
-      </h1>
-    </div>
-  );
-}
-
-function NewTopicStartersAndRecent({
-  environmentId,
-  explicitEnvironmentId,
-  notes,
-  onOpenNotes,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly explicitEnvironmentId?: EnvironmentId | undefined;
-  readonly notes: ReadonlyArray<SilanNotePage>;
-  readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
-}) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const registry = useContext(RegistryContext);
-  const { spaces } = useSilanSpacesState(environmentId);
-
-  const fillPrompt = (prompt: string) => {
-    silanDrafts.setText(registry, environmentId, null, prompt);
-    focusSilanComposer();
-  };
-
-  const recentSpace = spaces.find((sp) => sp.status === "active") ?? spaces[0] ?? null;
-  const recentNote = notes[0] ?? null;
-
-  return (
-    <div data-silan-nt-below="" className="mt-4 space-y-3 sm:space-y-4">
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:gap-2.5">
-        <button
-          type="button"
-          onClick={() =>
-            fillPrompt(
-              gt("Help me sort out something I'm working on right now: ", {
-                $context: "silan starter prompt 1",
-              }),
-            )
-          }
-          className="flex cursor-pointer flex-col gap-0.5 rounded-xl border border-border/75 bg-background px-3 py-2.5 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-1 sm:px-3.5 sm:py-3"
-        >
-          <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <ListChecksIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-            <span>
-              <T>Sort out an ongoing effort</T>
-            </span>
-          </span>
-          <span className="line-clamp-1 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none">
-            <T>Unpack blockers and next steps, and open a space if it fits</T>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() =>
-            fillPrompt(
-              gt("Remember these preferences for how we work together: ", {
-                $context: "silan starter prompt 2",
-              }),
-            )
-          }
-          className="flex cursor-pointer flex-col gap-0.5 rounded-xl border border-border/75 bg-background px-3 py-2.5 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-1 sm:px-3.5 sm:py-3"
-        >
-          <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-            <span>
-              <T>Remember my habits</T>
-            </span>
-          </span>
-          <span className="line-clamp-1 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none">
-            <T>Agree on reply detail, working style, and what to ask you first</T>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() =>
-            fillPrompt(
-              gt("I want to draft a helper bot to take care of: ", {
-                $context: "silan starter prompt 3",
-              }),
-            )
-          }
-          className="flex cursor-pointer flex-col gap-0.5 rounded-xl border border-border/75 bg-background px-3 py-2.5 text-start transition-colors hover:bg-silan-row outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-1 sm:px-3.5 sm:py-3"
-        >
-          <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <BotIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-            <span>
-              <T>Draft a helper Bot</T>
-            </span>
-          </span>
-          <span className="line-clamp-1 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none">
-            <T>Tell me what it should handle, and I’ll set up its role and bounds</T>
-          </span>
-        </button>
-      </div>
-
-      {recentSpace || recentNote ? (
-        <div
-          data-silan-nt-recent=""
-          className="flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground"
-        >
-          <span>
-            <T>Pick up where you left off</T>
-          </span>
-          {recentSpace ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={() =>
-                  void navigate({
-                    to: "/spaces/$spaceId",
-                    params: { spaceId: recentSpace.id },
-                    ...(explicitEnvironmentId
-                      ? { search: { environmentId: explicitEnvironmentId } }
-                      : {}),
-                  })
-                }
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-foreground hover:bg-silan-row"
-              >
-                <SilanSpaceSeal space={recentSpace} size="xs" />
-                <span className="max-w-48 truncate">{recentSpace.title}</span>
-              </button>
-            </>
-          ) : null}
-          {recentNote ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={() => onOpenNotes(recentNote.id, recentNote.title)}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-foreground hover:bg-silan-row"
-              >
-                <FileTextIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                <span className="max-w-52 truncate">
-                  {`《${recentNote.title.trim() || gt("Untitled note")}》`}
-                </span>
-                {recentNote.updatedBy.actor === "silan" ? (
-                  <span className="text-silan-ochre-foreground">
-                    <T>edited by her</T>
-                  </span>
-                ) : null}
-              </button>
-            </>
-          ) : null}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -4673,13 +4482,7 @@ export function SilanComposer({
     hasFooterNotice: Boolean(error) || Boolean(hasRetryOrContinue),
   });
 
-  const placeholderText = replying
-    ? gt("She's replying, keep typing and it'll float above…")
-    : placeholderOverride
-      ? placeholderOverride
-      : modelConfigured
-        ? gt("Talk to her…")
-        : gt("Write a message…");
+  const placeholderText = replying ? gt("Send to chime in") : (placeholderOverride ?? "");
 
   const attachButton = modelConfigured ? (
     <button

@@ -562,11 +562,7 @@ export function SilanSpacePage({
           </div>
         </div>
 
-        {shownTopics.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border/80 px-3.5 py-4 text-xs text-muted-foreground">
-            <T>No topics in this space yet. Start talking below or move an existing topic in.</T>
-          </div>
-        ) : (
+        {shownTopics.length === 0 ? null : (
           <div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-background">
             {shownTopics.map((topic) => (
               <div
@@ -1029,7 +1025,7 @@ export function SilanSpacePage({
                       onKeyDown={(event) => {
                         if (event.key === "Escape") setEditingGoal(false);
                       }}
-                      placeholder={gt("Write a one-line goal for this space…")}
+                      placeholder={gt("Write a goal")}
                     />
                     <Button type="submit" size="xs">
                       <T>Save</T>
@@ -1044,7 +1040,7 @@ export function SilanSpacePage({
                     }}
                     className="block cursor-pointer text-start text-sm text-muted-foreground hover:text-foreground"
                   >
-                    {space.goal || gt("Add a one-line goal for this space…")}
+                    {space.goal || gt("Add a goal")}
                   </button>
                 )}
               </div>
@@ -1152,7 +1148,7 @@ export function SilanSpacePage({
                       size="sm"
                       value={nextStepDraft}
                       onChange={(event) => setNextStepDraft(event.target.value)}
-                      placeholder={gt("What to tackle next…")}
+                      placeholder={gt("Next step")}
                     />
                   </div>
                 </div>
@@ -1201,18 +1197,18 @@ export function SilanSpacePage({
                     {space.progress.blockedOn || gt("No blockers noted")}
                   </dd>
                 </div>
-                <div className="flex items-baseline gap-2.5">
-                  <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 rounded-full bg-muted-foreground/70"
-                    />
-                    <T>Next</T>
-                  </dt>
-                  <dd className="min-w-0 flex-1 text-foreground">
-                    {space.progress.nextStep || gt("Ask Silan or start a topic below")}
-                  </dd>
-                </div>
+                {space.progress.nextStep ? (
+                  <div className="flex items-baseline gap-2.5">
+                    <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 rounded-full bg-muted-foreground/70"
+                      />
+                      <T>Next</T>
+                    </dt>
+                    <dd className="min-w-0 flex-1 text-foreground">{space.progress.nextStep}</dd>
+                  </div>
+                ) : null}
               </dl>
             )}
           </section>
@@ -1293,9 +1289,6 @@ export function SilanSpacePage({
           onConflict={() => {}}
           onDenied={() => {}}
           pinEnvironment={async () => {}}
-          placeholderOverride={gt("Talk to Silan in “{space}”, or delegate a task…", {
-            space: space.title,
-          })}
           trailingStartSlot={
             delegationMountState.kind === "multiple" ? (
               <Menu>

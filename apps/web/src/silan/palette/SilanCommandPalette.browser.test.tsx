@@ -368,7 +368,7 @@ describe("SilanCommandPalette", () => {
     });
 
     openCommandPalette({});
-    const input = page.getByPlaceholder("Search spaces, topics, notes, Bots, or settings…");
+    const input = page.getByPlaceholder("Search…");
     await expect.element(input).toHaveFocus();
 
     // Tab cycles scope from All -> Spaces, Shift+Tab cycles back to All
@@ -383,12 +383,10 @@ describe("SilanCommandPalette", () => {
 
     // Enter 2nd-level Move-to-Space flow, verify Backspace returns, then move topic into ESP32 Desk Display
     await page.getByRole("option", { name: /Move current topic to space/i }).click();
-    const moveInput = page.getByPlaceholder(/Choose a space for "Pick a 27-inch monitor"/);
+    const moveInput = page.getByPlaceholder("Choose or create a space…");
     await expect.element(moveInput).toHaveFocus();
     await userEvent.keyboard("{Backspace}");
-    await expect
-      .element(page.getByPlaceholder("Search spaces, topics, notes, Bots, or settings…"))
-      .toHaveFocus();
+    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
 
     await page.getByRole("option", { name: /Move current topic to space/i }).click();
     await page.getByRole("option", { name: /ESP32 Desk Display/ }).click();
@@ -407,7 +405,7 @@ describe("SilanCommandPalette", () => {
 
     // Reopen -> filter to Notes via Tab x3 -> press Control+Enter to open Note in Right Panel
     openCommandPalette({ query: "Launch Walkthrough" });
-    const reopenInput = page.getByPlaceholder("Search spaces, topics, notes, Bots, or settings…");
+    const reopenInput = page.getByPlaceholder("Search…");
     await expect.element(reopenInput).toHaveFocus();
     await userEvent.keyboard("{Tab}{Tab}{Tab}");
     await expect
