@@ -6,6 +6,10 @@ export type SilanCompanionDestination =
   | {
       readonly kind: "botHub";
       readonly flow?: "create" | "draft" | "group";
+      readonly tab?: "template" | "blank" | "silan";
+      readonly templateId?: string;
+      readonly spaceId?: string;
+      readonly groupId?: string;
       readonly withBotId?: SilanBotId;
       readonly proposalBotId?: SilanBotId;
       readonly keepBotId?: SilanBotId;
@@ -78,6 +82,10 @@ export function navigateToSilanCompanion(
       const search = {
         ...envSearch,
         ...(destination.flow === undefined ? {} : { flow: destination.flow }),
+        ...(destination.tab === undefined ? {} : { tab: destination.tab }),
+        ...(destination.templateId === undefined ? {} : { templateId: destination.templateId }),
+        ...(destination.spaceId === undefined ? {} : { spaceId: destination.spaceId }),
+        ...(destination.groupId === undefined ? {} : { groupId: destination.groupId }),
         ...(destination.withBotId === undefined ? {} : { withBotId: destination.withBotId }),
         ...(destination.proposalBotId === undefined
           ? {}

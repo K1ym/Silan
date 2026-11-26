@@ -128,6 +128,7 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { rememberSilanThreadReturnOrigin } from "../shell/silanThreadReturn";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
+import { CreateBotDialog } from "./BotFlows";
 import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "./botOperations";
 import {
   applyGroupAtMention,
@@ -542,9 +543,31 @@ export function CreateGroupDialog({
               </div>
 
               {bots.length === 0 ? (
-                <p data-silan-bot-mist="" className="rounded-xl p-3 text-xs text-muted-foreground">
-                  {gt("Create or enable at least one Bot before starting a Group.")}
-                </p>
+                <div
+                  data-silan-bot-mist=""
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl p-3 text-xs text-muted-foreground"
+                >
+                  <span>{gt("Create or enable at least one Bot before starting a Group.")}</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      onOpenChange(false);
+                      void navigate({
+                        to: "/bots",
+                        search: {
+                          environmentId,
+                          flow: "create",
+                          ...(selectedSpaceEntry ? { spaceId: selectedSpaceEntry.id } : {}),
+                        },
+                      });
+                    }}
+                  >
+                    <PlusIcon className="size-3.5" aria-hidden="true" />
+                    <span>{gt("New Bot from template…")}</span>
+                  </Button>
+                </div>
               ) : (
                 <div data-silan-bot-mist="" className="flex flex-col rounded-xl px-3 py-1">
                   {/* Lead row */}
@@ -1504,6 +1527,7 @@ export function SilanGroupPage({
   const [dissolveDialogOpen, setDissolveDialogOpen] = useState<boolean>(
     search.dialog === "dissolve",
   );
+  const [createBotTab, setCreateBotTab] = useState<"template" | "silan" | null>(null);
   const [composerText, setComposerText] = useState<string>("");
   const [caretOffset, setCaretOffset] = useState<number>(0);
   const [activeAtIndex, setActiveAtIndex] = useState<number>(0);
@@ -3184,10 +3208,27 @@ export function SilanGroupPage({
                 runningBotIds={presence.runningBotIds}
                 waitingBotIds={presence.waitingBotIds}
                 onRequestDissolve={() => setDissolveDialogOpen(true)}
+                onRequestCreateBot={(tab) => setCreateBotTab(tab)}
               />
             ) : null}
           </ChatCanvas>
         </div>
+
+        {createBotTab !== null ? (
+          <CreateBotDialog
+            key={`group-create-bot:${group.id}:${createBotTab}`}
+            open
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setCreateBotTab(null);
+            }}
+            environmentId={environmentId}
+            categories={roster?.categories ?? []}
+            providerEntries={providerEntries}
+            initialTab={createBotTab}
+            initialSpaceId={group.spaceId ?? null}
+            autoJoinGroupId={group.id}
+          />
+        ) : null}
 
         <DissolveGroupDialog
           open={dissolveDialogOpen}

@@ -27,6 +27,8 @@ import {
 } from "../../components/ui/menu";
 import {
   Select,
+  SelectGroup,
+  SelectGroupLabel,
   SelectItem,
   SelectPopup,
   SelectTrigger,
@@ -36,6 +38,7 @@ import { cn } from "../../lib/utils";
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
 import { resolveBotAvatarRenderSpec } from "./botAssets";
 import { deriveBotAvatarRingState, type BotAvatarRingState } from "./botState.logic";
+import { groupRunnerOptionsByProvider } from "./botTemplates.logic";
 
 export const SilanBotAvatar = memo(function SilanBotAvatar(props: {
   readonly seed: string | null | undefined;
@@ -494,27 +497,37 @@ export function BotRunnerSelect({
           </SelectValue>
         </SelectTrigger>
         <SelectPopup>
-          {options.map((opt) => (
-            <SelectItem key={opt.key} value={opt.key}>
-              <span className="inline-flex items-center gap-2">
-                {opt.entry ? (
-                  <ProviderInstanceIcon
-                    driverKind={opt.entry.driverKind}
-                    displayName={opt.entry.displayName}
-                    accentColor={opt.entry.accentColor}
-                    acpRegistryIconUrl={opt.entry.acpRegistryIconUrl}
-                    size="compact"
-                    showBadge={false}
-                    className="size-3.5"
-                    iconClassName="size-3.5"
-                  />
-                ) : null}
-                <span>
-                  {opt.providerLabel} · <span data-silan-mono="">{opt.modelLabel}</span>
-                </span>
-              </span>
-            </SelectItem>
-          ))}
+          {groupRunnerOptionsByProvider(options).map((group) => {
+            const firstEntry = group.options[0]?.entry ?? null;
+            return (
+              <SelectGroup key={group.instanceId}>
+                <SelectGroupLabel>
+                  <span className="inline-flex items-center gap-1.5">
+                    {firstEntry ? (
+                      <ProviderInstanceIcon
+                        driverKind={firstEntry.driverKind}
+                        displayName={firstEntry.displayName}
+                        accentColor={firstEntry.accentColor}
+                        acpRegistryIconUrl={firstEntry.acpRegistryIconUrl}
+                        size="compact"
+                        showBadge={false}
+                        className="size-3.5"
+                        iconClassName="size-3.5"
+                      />
+                    ) : null}
+                    <span>{group.providerLabel}</span>
+                  </span>
+                </SelectGroupLabel>
+                {group.options.map((opt) => (
+                  <SelectItem key={opt.key} value={opt.key}>
+                    <span data-silan-mono="" className="truncate">
+                      {opt.modelLabel}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            );
+          })}
         </SelectPopup>
       </Select>
     </div>

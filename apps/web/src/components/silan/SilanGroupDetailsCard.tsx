@@ -12,7 +12,15 @@ import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, PencilIcon, XIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  BotIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  PencilIcon,
+  PlusIcon,
+  XIcon,
+} from "lucide-react";
 import { useState, type RefObject } from "react";
 
 import { randomUUID } from "../../lib/utils";
@@ -55,7 +63,15 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { PopoverCreateHandle } from "../ui/popover";
 import { Textarea } from "../ui/textarea";
 
@@ -81,6 +97,7 @@ export function SilanGroupDetailsCard({
   runningBotIds,
   waitingBotIds,
   onRequestDissolve,
+  onRequestCreateBot,
 }: {
   readonly hostRef: ScopedThreadRef;
   readonly anchor: RefObject<Element | null>;
@@ -97,6 +114,7 @@ export function SilanGroupDetailsCard({
   readonly runningBotIds?: ReadonlySet<SilanBotId>;
   readonly waitingBotIds?: ReadonlySet<SilanBotId>;
   readonly onRequestDissolve: () => void;
+  readonly onRequestCreateBot?: (tab: "template" | "silan") => void;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -732,7 +750,8 @@ export function SilanGroupDetailsCard({
               headingId="silan-group-members-heading"
               title={gt("Members & status · {count}", { count: group.members.length })}
               actions={
-                group.lifecycle === "active" && availableBotsToAdd.length > 0 ? (
+                group.lifecycle === "active" &&
+                (availableBotsToAdd.length > 0 || onRequestCreateBot !== undefined) ? (
                   <Menu>
                     <MenuTrigger
                       render={
@@ -748,12 +767,35 @@ export function SilanGroupDetailsCard({
                       {gt("+ Add Bot")}
                     </MenuTrigger>
                     <MenuPopup align="end">
-                      {availableBotsToAdd.map((bot) => (
-                        <MenuItem key={bot.id} onClick={() => void handleInviteBot(bot.id)}>
-                          <SilanBotAvatar seed={bot.avatar.seed} size={18} />
-                          <span className="truncate">{bot.name}</span>
-                        </MenuItem>
-                      ))}
+                      {availableBotsToAdd.length > 0 ? (
+                        <MenuGroup>
+                          <MenuGroupLabel>{gt("Existing Bots")}</MenuGroupLabel>
+                          {availableBotsToAdd.map((bot) => (
+                            <MenuItem key={bot.id} onClick={() => void handleInviteBot(bot.id)}>
+                              <SilanBotAvatar seed={bot.avatar.seed} size={18} />
+                              <span className="truncate">{bot.name}</span>
+                            </MenuItem>
+                          ))}
+                        </MenuGroup>
+                      ) : null}
+                      {onRequestCreateBot ? (
+                        <>
+                          {availableBotsToAdd.length > 0 ? <MenuSeparator /> : null}
+                          <MenuItem onClick={() => onRequestCreateBot("template")}>
+                            <PlusIcon className="size-3.5 text-primary" aria-hidden="true" />
+                            <span className="font-medium text-primary">
+                              {gt("New from template & invite…")}
+                            </span>
+                          </MenuItem>
+                          <MenuItem onClick={() => onRequestCreateBot("silan")}>
+                            <BotIcon
+                              className="size-3.5 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <span>{gt("Ask Silan to draft a member")}</span>
+                          </MenuItem>
+                        </>
+                      ) : null}
                     </MenuPopup>
                   </Menu>
                 ) : null

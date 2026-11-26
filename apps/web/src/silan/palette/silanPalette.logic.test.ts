@@ -144,6 +144,7 @@ describe("silanPalette.logic", () => {
 
     expect(groups.map((group) => group.id)).toEqual([
       "space-actions",
+      "bot-templates",
       "spaces",
       "topics-notes",
       "bots-settings",
@@ -152,6 +153,25 @@ describe("silanPalette.logic", () => {
       kind: "create-space",
       prefillTitle: "发布",
     });
+
+    const botSearchGroups = buildSilanPaletteSearchGroups({
+      scope: "bots",
+      rawQuery: "",
+      canMutateSpace: true,
+      hasMovableConversation: false,
+      spaces,
+      conversations: [],
+      notes: [],
+      bots: [],
+      settings: [],
+    });
+    expect(botSearchGroups.map((group) => group.id)).toEqual(["bot-actions", "bot-templates"]);
+    expect(botSearchGroups[0]?.rows.map((row) => row.kind)).toEqual(["create-bot", "draft-bot"]);
+    expect(botSearchGroups[1]?.rows.map((row) => row.kind)).toEqual([
+      "bot-template",
+      "bot-template",
+      "bot-template",
+    ]);
 
     const moveGroups = buildSilanPaletteMoveGroups({
       rawQuery: "",

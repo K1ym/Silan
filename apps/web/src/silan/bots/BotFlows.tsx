@@ -5,21 +5,39 @@ import {
   SilanBotCategoryId,
   type SilanBotAccessLevel,
   type SilanBotCategory,
+  type SilanBotGroupId,
   type SilanBotId,
   type SilanBotMembershipPatch,
   type SilanBotProjectRole,
   type SilanBotRosterEntry,
   type SilanBotRunner,
   type SilanBotSpaceMembershipPatch,
+  type SilanBotTemplate,
   type SilanBotTenancy,
 } from "@t3tools/contracts/silan/bots";
-import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanConversation,
+  SilanConversationId,
+  SilanSpaceId,
+} from "@t3tools/contracts/silan/domain";
 import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useGT } from "gt-react";
-import { ArrowUpRightIcon, BotIcon, PlusIcon, RefreshCwIcon, UsersIcon, XIcon } from "lucide-react";
+import { useGT, useLocale } from "gt-react";
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  BotIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  SlidersHorizontalIcon,
+  UsersIcon,
+  XIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -49,6 +67,7 @@ import { isElectron } from "../../env";
 import { cn, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../../providerInstances";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
+import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
@@ -65,8 +84,22 @@ import {
   deriveBotAvatarRingState,
   resolveBotJoinedSpaces,
   validateCreateBotDraft,
+  type BotsCreateTab,
   type BotsIndexSearch,
 } from "./botState.logic";
+import {
+  FALLBACK_SILAN_BOT_TEMPLATES,
+  filterBotTemplatesByCategory,
+  findBotTemplateById,
+  formatBotTemplateCategoryLabel,
+  localizeBotTemplate,
+  pickNextUnusedSpaceId,
+  pickPreferredRunnerForTemplate,
+  resolveAvailableSpacesForRow,
+  type SilanBotTemplateFilterCategory,
+} from "./botTemplates.logic";
+import { CodingProviderSetupCard } from "../../components/silan/CodingProviderSetupCard";
+import { InChatBotDraftCard } from "./InChatBotDraftCard";
 import {
   BotRunnerBadge,
   BotRunnerSelect,
@@ -409,6 +442,54 @@ interface DraftSpaceMembershipRow {
   readonly role: SilanBotProjectRole;
 }
 
+const TEMPLATE_CATEGORIES: ReadonlyArray<SilanBotTemplateFilterCategory> = [
+  "all",
+  "engineeringAndProduct",
+  "contentAndDesign",
+  "dailyCollaboration",
+];
+
+function buildInitialSpaceRows(input: {
+  readonly proposalBot: SilanBotRosterEntry | null | undefined;
+  readonly spaces: ReadonlyArray<SilanSpaceEntry>;
+  readonly initialSpaceId: SilanSpaceId | null | undefined;
+  readonly defaultRole: SilanBotProjectRole;
+}): ReadonlyArray<DraftSpaceMembershipRow> {
+  if (input.proposalBot) {
+    const resolved = resolveProposalSuggestedSpaces(input.proposalBot, input.spaces);
+    if (resolved.length > 0) {
+      return resolved.map((item) => ({
+        rowKey: `suggested:${item.spaceId}`,
+        spaceId: item.spaceId,
+        role: item.role,
+      }));
+    }
+    if (input.proposalBot.spaceId) {
+      return [
+        {
+          rowKey: `bound:${input.proposalBot.spaceId}`,
+          spaceId: input.proposalBot.spaceId,
+          role: "member",
+        },
+      ];
+    }
+    return [];
+  }
+  if (input.initialSpaceId) {
+    const matched = input.spaces.find((s) => s.id === input.initialSpaceId);
+    if (matched) {
+      return [
+        {
+          rowKey: `initial:${matched.id}`,
+          spaceId: matched.id,
+          role: input.defaultRole,
+        },
+      ];
+    }
+  }
+  return [];
+}
+
 export function CreateBotDialog({
   open,
   onOpenChange,
@@ -416,6 +497,11 @@ export function CreateBotDialog({
   categories,
   providerEntries,
   proposalBot,
+  initialTab,
+  initialTemplateId,
+  initialSpaceId,
+  autoJoinGroupId,
+  activeConversation,
   onCreated,
 }: {
   readonly open: boolean;
@@ -424,20 +510,66 @@ export function CreateBotDialog({
   readonly categories: ReadonlyArray<SilanBotCategory>;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly proposalBot?: SilanBotRosterEntry | null;
+  readonly initialTab?: BotsCreateTab;
+  readonly initialTemplateId?: string | null;
+  readonly initialSpaceId?: SilanSpaceId | null;
+  readonly autoJoinGroupId?: SilanBotGroupId | null;
+  readonly activeConversation?: SilanConversation | null;
   readonly onCreated?: (botId: SilanBotId) => void;
 }) {
   const gt = useGT();
+  const locale = useLocale();
+  const isChinese = locale.toLowerCase().startsWith("zh");
   const navigate = useNavigate();
   const spacesQuery = useSilanSpaces(environmentId);
   const spaces = spacesQuery.spaces;
+  const botWorkspace = useSilanBotWorkspace(environmentId);
+  const templatesQuery = useEnvironmentQuery(
+    silanBots.templatesQueryAtom({ environmentId, input: environmentId }),
+  );
+  const templates: ReadonlyArray<SilanBotTemplate> =
+    templatesQuery.data?.templates && templatesQuery.data.templates.length > 0
+      ? templatesQuery.data.templates
+      : FALLBACK_SILAN_BOT_TEMPLATES;
 
+  const createBotFromTemplate = useAtomCommand(silanBots.createBotFromTemplate, {
+    reportFailure: false,
+  });
   const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
   const mutateCategory = useAtomCommand(silanBots.mutateBotCategory, { reportFailure: false });
+  const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
   const createSilanConversation = useAtomCommand(silan.createConversation, {
+    reportFailure: false,
+  });
+  const appendUserMessage = useAtomCommand(silan.appendUserMessage, {
     reportFailure: false,
   });
 
   const readyRunnerOptions = buildRunnerOptions(providerEntries);
+  const resolvedDefaultTemplate: SilanBotTemplate =
+    findBotTemplateById(initialTemplateId, templates) ?? templates[0]!;
+  const initialMode: BotsCreateTab = proposalBot
+    ? "blank"
+    : initialTemplateId
+      ? "template"
+      : (initialTab ?? "template");
+
+  const [mode, setMode] = useState<BotsCreateTab>(initialMode);
+  const [templateCategory, setTemplateCategory] = useState<SilanBotTemplateFilterCategory>("all");
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(resolvedDefaultTemplate.id);
+  const [tier2Open, setTier2Open] = useState<boolean>(Boolean(proposalBot));
+  const [tier3Open, setTier3Open] = useState<boolean>(false);
+
+  const selectedTemplateRaw = findBotTemplateById(selectedTemplateId, templates) ?? templates[0]!;
+  const selectedTemplate = localizeBotTemplate(selectedTemplateRaw, isChinese, gt);
+
+  const preferredTemplateRunner = (() => {
+    const picked = pickPreferredRunnerForTemplate(resolvedDefaultTemplate, readyRunnerOptions);
+    return picked
+      ? { instanceId: picked.instanceId, model: picked.model }
+      : pickDefaultRunner(providerEntries);
+  })();
+
   const initialRunner = proposalBot
     ? readyRunnerOptions.some(
         (opt) =>
@@ -446,64 +578,74 @@ export function CreateBotDialog({
       )
       ? proposalBot.defaultRunner
       : pickDefaultRunner(providerEntries)
-    : pickDefaultRunner(providerEntries);
-  const [avatarSeed, setAvatarSeed] = useState<string>(proposalBot?.avatar.seed ?? "eng");
-  const [name, setName] = useState<string>(proposalBot?.name ?? "");
-  const [summary, setSummary] = useState<string>(proposalBot?.summary ?? "");
-  const [instructions, setInstructions] = useState<string>(proposalBot?.instructions ?? "");
+    : initialMode === "template"
+      ? preferredTemplateRunner
+      : pickDefaultRunner(providerEntries);
+
+  const [avatarSeed, setAvatarSeed] = useState<string>(
+    proposalBot?.avatar.seed ??
+      (initialMode === "template" ? resolvedDefaultTemplate.avatarPresetId : "eng"),
+  );
+  const [name, setName] = useState<string>(
+    proposalBot?.name ??
+      (initialMode === "template"
+        ? isChinese
+          ? resolvedDefaultTemplate.name.zh
+          : resolvedDefaultTemplate.name.en
+        : ""),
+  );
+  const [summary, setSummary] = useState<string>(
+    proposalBot?.summary ??
+      (initialMode === "template"
+        ? isChinese
+          ? resolvedDefaultTemplate.summary.zh
+          : resolvedDefaultTemplate.summary.en
+        : ""),
+  );
+  const [instructions, setInstructions] = useState<string>(
+    proposalBot?.instructions ??
+      (initialMode === "template"
+        ? isChinese
+          ? resolvedDefaultTemplate.instructions.zh
+          : resolvedDefaultTemplate.instructions.en
+        : ""),
+  );
   const [runner, setRunner] = useState<SilanBotRunner | null>(initialRunner);
   const effectiveRunner: SilanBotRunner | null =
     runner === null && readyRunnerOptions[0]
       ? { instanceId: readyRunnerOptions[0].instanceId, model: readyRunnerOptions[0].model }
       : runner;
-  const [tenancy, setTenancy] = useState<SilanBotTenancy>(proposalBot?.tenancy ?? "permanent");
+  const [tenancy, setTenancy] = useState<SilanBotTenancy>(
+    proposalBot?.tenancy ??
+      (initialMode === "template" ? resolvedDefaultTemplate.defaultTenancy : "permanent"),
+  );
   const [categorySelection, setCategorySelection] = useState<string>(
     proposalBot?.categoryId ?? UNCATEGORIZED_SENTINEL,
   );
   const [newCategoryName, setNewCategoryName] = useState<string>("");
   const [spaceRowsState, setSpaceRowsState] =
-    useState<ReadonlyArray<DraftSpaceMembershipRow> | null>(() => {
-      if (proposalBot) {
-        const initialSuggested = resolveProposalSuggestedSpaces(proposalBot, spaces);
-        if (initialSuggested.length > 0) {
-          return initialSuggested.map((item) => ({
-            rowKey: randomUUID(),
-            spaceId: item.spaceId,
-            role: item.role,
-          }));
-        }
-        if (proposalBot.spaceId) {
-          return [{ rowKey: randomUUID(), spaceId: proposalBot.spaceId, role: "member" }];
-        }
-      }
-      return null;
-    });
-  const [silanAssistPrompt, setSilanAssistPrompt] = useState<string>("");
+    useState<ReadonlyArray<DraftSpaceMembershipRow> | null>(null);
+  const [silanDraftNeed, setSilanDraftNeed] = useState<string>("");
+  const [pendingDraftConversationId, setPendingDraftConversationId] =
+    useState<SilanConversationId | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
-  const [assisting, setAssisting] = useState<boolean>(false);
+  const [drafting, setDrafting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const defaultSpaceRows: ReadonlyArray<DraftSpaceMembershipRow> = (() => {
-    if (proposalBot) {
-      const resolved = resolveProposalSuggestedSpaces(proposalBot, spaces);
-      if (resolved.length > 0) {
-        return resolved.map((item) => ({
-          rowKey: `suggested:${item.spaceId}`,
-          spaceId: item.spaceId,
-          role: item.role,
-        }));
-      }
-      if (proposalBot.spaceId) {
-        return [
-          { rowKey: `bound:${proposalBot.spaceId}`, spaceId: proposalBot.spaceId, role: "member" },
-        ];
-      }
-    }
-    const firstSpace = spaces[0];
-    return firstSpace
-      ? [{ rowKey: `default:${firstSpace.id}`, spaceId: firstSpace.id, role: "member" }]
-      : [];
-  })();
+  const generatedProposalBot = pendingDraftConversationId
+    ? ((botWorkspace.roster?.bots ?? []).find(
+        (bot) =>
+          bot.lifecycle === "proposed" &&
+          bot.proposal?.sourceConversationId === pendingDraftConversationId,
+      ) ?? null)
+    : null;
+
+  const defaultSpaceRows = buildInitialSpaceRows({
+    proposalBot,
+    spaces,
+    initialSpaceId,
+    defaultRole: mode === "template" ? selectedTemplateRaw.defaultRole : "member",
+  });
 
   const allSpaceRows = spaceRowsState ?? defaultSpaceRows;
   const visibleSpaceRows = tenancy === "temporary" ? allSpaceRows.slice(0, 1) : allSpaceRows;
@@ -514,69 +656,157 @@ export function CreateBotDialog({
     proposalBot.spaceId !== undefined &&
     proposalBot.spaceId !== null;
 
-  const handleAskSilanAssist = async () => {
-    const trimmed = silanAssistPrompt.trim();
-    const promptText =
-      trimmed.length > 0
-        ? gt("Please draft a Silan Bot proposal for this responsibility: {need}", { need: trimmed })
-        : gt("Please help me draft a new Silan Bot proposal tailored to my current spaces.");
+  const applyTemplateToForm = (template: SilanBotTemplate) => {
+    const localized = localizeBotTemplate(template, isChinese, gt);
+    const preferred = pickPreferredRunnerForTemplate(template, readyRunnerOptions);
+    setSelectedTemplateId(template.id);
+    setAvatarSeed(template.avatarPresetId);
+    setName(localized.name);
+    setSummary(localized.summary);
+    setInstructions(localized.instructions);
+    setTenancy(template.defaultTenancy);
+    if (preferred) {
+      setRunner({ instanceId: preferred.instanceId, model: preferred.model });
+    }
+    setErrorMessage(null);
+    if (spaceRowsState === null && initialSpaceId) {
+      setSpaceRowsState(null);
+    }
+  };
+
+  const handleModeChange = (nextMode: BotsCreateTab) => {
+    setMode(nextMode);
+    setErrorMessage(null);
+    if (nextMode === "template") {
+      applyTemplateToForm(selectedTemplateRaw);
+      setTier2Open(false);
+      setTier3Open(false);
+    } else if (nextMode === "blank") {
+      setAvatarSeed("eng");
+      setName("");
+      setSummary("");
+      setInstructions("");
+      setTenancy("permanent");
+      setTier2Open(false);
+      setTier3Open(false);
+    } else if (nextMode === "silan") {
+      if (!silanDraftNeed.trim() && (name.trim() || summary.trim())) {
+        setSilanDraftNeed([name.trim(), summary.trim()].filter(Boolean).join(": "));
+      }
+    }
+  };
+
+  const nextUnusedSpaceId = pickNextUnusedSpaceId(
+    spaces,
+    visibleSpaceRows.map((row) => row.spaceId),
+  );
+
+  const handleAddSpaceRow = () => {
+    if (isProposalSpaceLocked) return;
+    if (tenancy === "temporary" && visibleSpaceRows.length >= 1) return;
+    if (!nextUnusedSpaceId) return;
+    setSpaceRowsState([
+      ...visibleSpaceRows,
+      {
+        rowKey: randomUUID(),
+        spaceId: nextUnusedSpaceId,
+        role: mode === "template" ? selectedTemplateRaw.defaultRole : "member",
+      },
+    ]);
+  };
+
+  const handleAskSilanDraft = async () => {
+    if (drafting || submitting) return;
+    if (readyRunnerOptions.length === 0) {
+      setErrorMessage(gt("Install and sign in to a coding provider first."));
+      return;
+    }
+    const trimmed = silanDraftNeed.trim();
+    if (trimmed.length === 0) {
+      setErrorMessage(gt("Describe what you want this Bot to handle."));
+      return;
+    }
+
+    const spaceHint = initialSpaceId
+      ? (spaces.find((s) => s.id === initialSpaceId)?.title ?? null)
+      : null;
+    const promptText = spaceHint
+      ? gt('Please draft a Silan Bot proposal for "{space}": {need}', {
+          space: spaceHint,
+          need: trimmed,
+        })
+      : gt("Please draft a Silan Bot proposal for: {need}", { need: trimmed });
+
+    setDrafting(true);
+    setErrorMessage(null);
+
+    if (activeConversation) {
+      const pending = makeSilanPendingMessage({
+        conversation: activeConversation,
+        text: promptText,
+        surface: isElectron ? "desktop" : "web",
+        commandId: CommandId.make(randomUUID()),
+      });
+      if (!pending || pending._tag !== "Append") {
+        setDrafting(false);
+        return;
+      }
+      const res = await appendUserMessage({
+        environmentId,
+        input: pending.input,
+      });
+      setDrafting(false);
+      if (AsyncResult.isSuccess(res)) {
+        onOpenChange(false);
+      } else {
+        setErrorMessage(gt("Could not send the draft request to Silan."));
+      }
+      return;
+    }
+
     const pending = makeSilanPendingMessage({
       conversation: null,
       text: promptText,
       surface: isElectron ? "desktop" : "web",
       commandId: CommandId.make(randomUUID()),
     });
-    if (!pending || pending._tag !== "Create") return;
-    setAssisting(true);
-    setErrorMessage(null);
+    if (!pending || pending._tag !== "Create") {
+      setDrafting(false);
+      return;
+    }
     const result = await createSilanConversation({
       environmentId,
       input: pending.input,
     });
-    setAssisting(false);
+    setDrafting(false);
     if (AsyncResult.isSuccess(result)) {
-      onOpenChange(false);
-      void navigate({
-        to: "/silan",
-        search: {
-          environmentId,
-          conversationId: result.value.conversation.id,
-        },
-      });
+      setPendingDraftConversationId(result.value.conversation.id);
     } else {
-      setErrorMessage(gt("Could not send the draft request to Silan. Please try again."));
+      setErrorMessage(gt("Could not start a draft request with Silan."));
     }
-  };
-
-  const handleAddSpaceRow = () => {
-    if (tenancy === "temporary" && visibleSpaceRows.length >= 1) return;
-    const usedIds = new Set(visibleSpaceRows.map((m) => m.spaceId));
-    const available = spaces.find((space) => !usedIds.has(space.id)) ?? spaces[0];
-    if (!available) return;
-    setSpaceRowsState([
-      ...visibleSpaceRows,
-      { rowKey: randomUUID(), spaceId: available.id, role: "member" },
-    ]);
   };
 
   const handleSubmit = async () => {
     if (submitting) return;
+    if (readyRunnerOptions.length === 0 || !effectiveRunner) {
+      setTier3Open(true);
+      setErrorMessage(gt("Install and sign in to a coding provider first."));
+      return;
+    }
     const validation = validateCreateBotDraft({
       name,
       summary,
-      instanceId: effectiveRunner?.instanceId ?? "",
-      model: effectiveRunner?.model ?? "",
+      instanceId: effectiveRunner.instanceId,
+      model: effectiveRunner.model,
     });
     if (validation === "missingName") {
+      if (mode === "template") setTier2Open(true);
       setErrorMessage(gt("Enter a name for this Bot."));
       return;
     }
     if (validation === "missingSummary") {
-      setErrorMessage(gt("Enter a one-line specialty so you and Silan know what it owns."));
-      return;
-    }
-    if (validation === "missingRunner" || !effectiveRunner) {
-      setErrorMessage(gt("Select a default provider and model."));
+      if (mode === "template") setTier2Open(true);
+      setErrorMessage(gt("Enter a one-line specialty."));
       return;
     }
 
@@ -584,34 +814,37 @@ export function CreateBotDialog({
     setErrorMessage(null);
 
     let resolvedCategoryId: SilanBotCategoryId | null = null;
-    if (categorySelection === NEW_CATEGORY_SENTINEL) {
-      const trimmedCategory = newCategoryName.trim();
-      if (trimmedCategory.length === 0) {
-        setSubmitting(false);
-        setErrorMessage(gt("Enter a name for the new category or choose Uncategorized."));
-        return;
-      }
-      const createdCategoryId = SilanBotCategoryId.make(randomUUID());
-      const categoryRes = await mutateCategory({
-        environmentId,
-        input: {
-          commandId: SilanCommandId.make(randomUUID()),
-          change: {
-            action: "create",
-            categoryId: createdCategoryId,
-            name: trimmedCategory,
+    if (tenancy === "permanent") {
+      if (categorySelection === NEW_CATEGORY_SENTINEL) {
+        const trimmedCategory = newCategoryName.trim();
+        if (trimmedCategory.length === 0) {
+          setSubmitting(false);
+          setTier3Open(true);
+          setErrorMessage(gt("Enter a category name or choose Uncategorized."));
+          return;
+        }
+        const createdCategoryId = SilanBotCategoryId.make(randomUUID());
+        const categoryRes = await mutateCategory({
+          environmentId,
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            change: {
+              action: "create",
+              categoryId: createdCategoryId,
+              name: trimmedCategory,
+            },
           },
-        },
-      });
-      const catErr = extractBotCommandErrorMessage(categoryRes, gt);
-      if (catErr !== null) {
-        setSubmitting(false);
-        setErrorMessage(catErr);
-        return;
+        });
+        const catErr = extractBotCommandErrorMessage(categoryRes, gt);
+        if (catErr !== null) {
+          setSubmitting(false);
+          setErrorMessage(catErr);
+          return;
+        }
+        resolvedCategoryId = createdCategoryId;
+      } else if (categorySelection !== UNCATEGORIZED_SENTINEL) {
+        resolvedCategoryId = SilanBotCategoryId.make(categorySelection);
       }
-      resolvedCategoryId = createdCategoryId;
-    } else if (categorySelection !== UNCATEGORIZED_SENTINEL) {
-      resolvedCategoryId = SilanBotCategoryId.make(categorySelection);
     }
 
     const dedupedBySpace = new Map<SilanSpaceId, SilanBotSpaceMembershipPatch>();
@@ -628,16 +861,17 @@ export function CreateBotDialog({
 
     const normalizedSeed = normalizeBotAvatarSeed(avatarSeed);
 
-    const result = await mutateBot({
-      environmentId,
-      input: {
-        commandId: SilanCommandId.make(randomUUID()),
-        change: proposalBot
-          ? {
+    const result = proposalBot
+      ? await mutateBot({
+          environmentId,
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            change: {
               action: "acceptProposal",
               botId: proposalBot.id,
               expectedRevision: proposalBot.revision,
               name: name.trim(),
+              avatar: { seed: normalizedSeed },
               summary: summary.trim(),
               ...(instructions.trim().length > 0 ? { instructions: instructions.trim() } : {}),
               defaultRunner: effectiveRunner,
@@ -645,9 +879,16 @@ export function CreateBotDialog({
               spaceId: boundSpaceId,
               categoryId: resolvedCategoryId,
               spaceMemberships: spaceMembershipPatches,
-            }
-          : {
-              action: "create",
+            },
+          },
+        })
+      : mode === "template"
+        ? await createBotFromTemplate({
+            environmentId,
+            input: {
+              commandId: SilanCommandId.make(randomUUID()),
+              templateId: selectedTemplateRaw.id,
+              locale: isChinese ? "zh" : "en",
               name: name.trim(),
               avatar: { seed: normalizedSeed },
               summary: summary.trim(),
@@ -659,137 +900,344 @@ export function CreateBotDialog({
               createSkillNote: true,
               spaceMemberships: spaceMembershipPatches,
             },
-      },
-    });
+          })
+        : await mutateBot({
+            environmentId,
+            input: {
+              commandId: SilanCommandId.make(randomUUID()),
+              change: {
+                action: "create",
+                name: name.trim(),
+                avatar: { seed: normalizedSeed },
+                summary: summary.trim(),
+                ...(instructions.trim().length > 0 ? { instructions: instructions.trim() } : {}),
+                defaultRunner: effectiveRunner,
+                tenancy,
+                spaceId: boundSpaceId,
+                categoryId: resolvedCategoryId,
+                createSkillNote: true,
+                spaceMemberships: spaceMembershipPatches,
+              },
+            },
+          });
 
-    setSubmitting(false);
     const err = extractBotCommandErrorMessage(result, gt);
     if (err !== null) {
+      setSubmitting(false);
       setErrorMessage(err);
       return;
     }
 
     if (AsyncResult.isSuccess(result)) {
-      const createdId = result.value.bot.id;
+      const createdBot = result.value.bot;
+
+      if (autoJoinGroupId) {
+        const targetGroup = (botWorkspace.roster?.groups ?? []).find(
+          (g) => g.id === autoJoinGroupId,
+        );
+        if (targetGroup && !targetGroup.members.some((m) => m.botId === createdBot.id)) {
+          const groupMemberRole =
+            mode === "template" && selectedTemplateRaw.defaultRole === "reviewer"
+              ? ("reviewer" as const)
+              : ("helper" as const);
+          await mutateBotGroup({
+            environmentId,
+            input: {
+              commandId: SilanCommandId.make(randomUUID()),
+              change: {
+                action: "update",
+                groupId: targetGroup.id,
+                expectedRevision: targetGroup.revision,
+                members: [...targetGroup.members, { botId: createdBot.id, role: groupMemberRole }],
+              },
+            },
+          });
+        }
+      }
+
+      setSubmitting(false);
       onOpenChange(false);
       if (onCreated) {
-        onCreated(createdId);
-      } else {
+        onCreated(createdBot.id);
+      } else if (!autoJoinGroupId) {
         void navigate({
           to: "/bots/$botId",
-          params: { botId: createdId },
+          params: { botId: createdBot.id },
           search: { environmentId },
         });
       }
+      return;
     }
+
+    setSubmitting(false);
   };
 
   const canAddAnotherSpace =
     spaces.length > 0 &&
     !isProposalSpaceLocked &&
+    nextUnusedSpaceId !== null &&
     !(tenancy === "temporary" && visibleSpaceRows.length >= 1);
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup data-silan-dialog-popup="" className="max-w-140">
-        <DialogHeader>
-          <DialogTitle>
-            <span data-silan-display="">
-              {proposalBot ? gt("Customize Bot draft") : gt("Create a Bot yourself")}
-            </span>
-          </DialogTitle>
-          <DialogDescription>
-            {proposalBot
-              ? gt("Adjust name, model, or space permissions before enabling this Bot.")
-              : gt("Give it a clear specialty, default model, and bounded space permissions.")}
-          </DialogDescription>
-        </DialogHeader>
+  const visibleTemplates = filterBotTemplatesByCategory(templateCategory, templates);
+  const templateAvatarSeed = mode === "template" ? selectedTemplateRaw.avatarPresetId : null;
+  const extraAvatarSeed =
+    templateAvatarSeed && !BUILTIN_BOT_AVATAR_PRESETS.some((p) => p.id === templateAvatarSeed)
+      ? templateAvatarSeed
+      : proposalBot && !BUILTIN_BOT_AVATAR_PRESETS.some((p) => p.id === proposalBot.avatar.seed)
+        ? proposalBot.avatar.seed
+        : null;
 
-        <DialogPanel>
-          <div className="flex flex-col gap-4">
-            {!proposalBot ? (
-              <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-secondary/35 p-3">
-                <p className="text-xs text-muted-foreground">
-                  {gt(
-                    "Write one line on what it should own and let Silan draft the fields for you.",
-                  )}
-                </p>
-                <div className="flex items-center gap-2">
-                  <Input
-                    size="sm"
-                    value={silanAssistPrompt}
-                    onChange={(event) => setSilanAssistPrompt(event.target.value)}
-                    placeholder={gt("e.g. Watch desktop release smoke checks and changelog notes")}
-                  />
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={assisting || submitting}
-                    onClick={() => void handleAskSilanAssist()}
+  const renderAvatarPickerRow = () => (
+    <div className="flex flex-wrap items-center gap-2">
+      <SilanBotAvatar seed={avatarSeed} state="idle" size={34} alt={name || gt("Bot")} />
+      <div className="flex flex-wrap items-center gap-1.5">
+        {extraAvatarSeed ? (
+          <button
+            type="button"
+            onClick={() => setAvatarSeed(extraAvatarSeed)}
+            aria-label={
+              mode === "template" ? selectedTemplate.name : (proposalBot?.name ?? gt("Bot"))
+            }
+            aria-pressed={avatarSeed === extraAvatarSeed}
+            className={cn(
+              "cursor-pointer rounded-full p-0.5 outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              avatarSeed === extraAvatarSeed
+                ? "ring-2 ring-primary"
+                : "opacity-80 hover:opacity-100",
+            )}
+          >
+            <SilanBotAvatar seed={extraAvatarSeed} size={28} />
+          </button>
+        ) : null}
+        {BUILTIN_BOT_AVATAR_PRESETS.map((preset) => {
+          const selected = avatarSeed === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => setAvatarSeed(preset.id)}
+              aria-label={isChinese ? preset.labelZh : preset.labelEn}
+              aria-pressed={selected}
+              className={cn(
+                "cursor-pointer rounded-full p-0.5 outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                selected ? "ring-2 ring-primary" : "opacity-80 hover:opacity-100",
+              )}
+            >
+              <SilanBotAvatar seed={preset.id} size={28} />
+            </button>
+          );
+        })}
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => setAvatarSeed((prev) => shuffleBotPortraitSeed(prev))}
+        >
+          <RefreshCwIcon className="size-3" aria-hidden="true" />
+          <span>{gt("Shuffle")}</span>
+        </Button>
+      </div>
+    </div>
+  );
+
+  const renderSpacesSection = () => (
+    <div className="flex flex-col gap-1.5" data-testid="create-bot-spaces-section">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">{gt("Spaces & permissions")}</span>
+        {canAddAnotherSpace ? (
+          <Button type="button" size="xs" variant="ghost" onClick={handleAddSpaceRow}>
+            {gt("+ Join space")}
+          </Button>
+        ) : null}
+      </div>
+
+      {visibleSpaceRows.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+          {spaces.length === 0 ? gt("No spaces yet") : gt("None")}
+        </div>
+      ) : (
+        <div data-silan-bot-mist="" className="flex flex-col gap-1.5 rounded-xl p-2">
+          {visibleSpaceRows.map((row, rowIndex) => {
+            const availableForRow = resolveAvailableSpacesForRow(
+              spaces,
+              visibleSpaceRows,
+              row.rowKey,
+            );
+            const selectedSpace = spaces.find((s) => s.id === row.spaceId);
+            const isPureResearch = selectedSpace ? selectedSpace.mounts.length === 0 : false;
+            const spaceTitle = selectedSpace?.title ?? row.spaceId;
+
+            return (
+              <div
+                key={row.rowKey}
+                className={cn(
+                  "flex flex-wrap items-center gap-2 py-1",
+                  rowIndex > 0 && "border-t border-border pt-2",
+                )}
+              >
+                <SilanSpaceSeal space={{ id: row.spaceId, title: spaceTitle }} size="sm" />
+
+                <div className="min-w-36 flex-1">
+                  <Select
+                    value={row.spaceId}
+                    disabled={isProposalSpaceLocked}
+                    onValueChange={(nextId) => {
+                      if (!nextId) return;
+                      setSpaceRowsState(
+                        visibleSpaceRows.map((item) =>
+                          item.rowKey === row.rowKey
+                            ? { ...item, spaceId: nextId as SilanSpaceId }
+                            : item,
+                        ),
+                      );
+                    }}
                   >
-                    {assisting ? gt("Sending…") : gt("Ask Silan to draft")}
-                    <ArrowUpRightIcon className="size-3.5" />
-                  </Button>
+                    <SelectTrigger size="sm" aria-label={gt("Space")}>
+                      <SelectValue>
+                        <span className="inline-flex items-center gap-1.5 truncate">
+                          <span className="truncate">{spaceTitle}</span>
+                          {isPureResearch ? (
+                            <span className="text-2xs text-muted-foreground">
+                              {gt("· 0 mounts")}
+                            </span>
+                          ) : null}
+                        </span>
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {availableForRow.map((space) => (
+                        <SelectItem key={space.id} value={space.id}>
+                          <span className="inline-flex items-center gap-2">
+                            <SilanSpaceSeal space={space} size="xs" />
+                            <span className="truncate">{space.title}</span>
+                            {space.mounts.length === 0 ? (
+                              <span className="text-2xs text-muted-foreground">
+                                {gt("0 mounts · Research")}
+                              </span>
+                            ) : null}
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 </div>
-              </div>
-            ) : null}
 
-            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border/70 p-3">
-              <SilanBotAvatar seed={avatarSeed} state="idle" size={58} alt={name || gt("Bot")} />
-              <div className="flex min-w-0 flex-1 flex-col gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {BUILTIN_BOT_AVATAR_PRESETS.map((preset) => {
-                    const selected = avatarSeed === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => setAvatarSeed(preset.id)}
-                        aria-label={preset.labelEn}
-                        className={cn(
-                          "rounded-full p-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                          selected ? "ring-2 ring-primary" : "opacity-80 hover:opacity-100",
-                        )}
-                      >
-                        <SilanBotAvatar seed={preset.id} size={28} />
-                      </button>
-                    );
-                  })}
+                <div
+                  className="w-44 shrink-0"
+                  data-silan-bot-ro-select={row.role === "reviewer" ? "" : undefined}
+                >
+                  <Select
+                    value={row.role}
+                    onValueChange={(nextRole) => {
+                      if (nextRole === "lead" || nextRole === "member" || nextRole === "reviewer") {
+                        setSpaceRowsState(
+                          visibleSpaceRows.map((item) =>
+                            item.rowKey === row.rowKey ? { ...item, role: nextRole } : item,
+                          ),
+                        );
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt("Role")}>
+                      <SelectValue>{formatBotRoleLabel(row.role, gt, isPureResearch)}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="lead">{gt("Lead")}</SelectItem>
+                      <SelectItem value="member">
+                        {isPureResearch
+                          ? gt("Member (notes & topics)")
+                          : gt("Member (isolated worktree)")}
+                      </SelectItem>
+                      <SelectItem value="reviewer">
+                        {gt("Reviewer (strictly read-only)")}
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
                 </div>
-                <div>
+
+                {!isProposalSpaceLocked ? (
                   <Button
                     type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => setAvatarSeed((prev) => shuffleBotPortraitSeed(prev))}
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={gt("Remove space")}
+                    onClick={() =>
+                      setSpaceRowsState(
+                        visibleSpaceRows.filter((item) => item.rowKey !== row.rowKey),
+                      )
+                    }
                   >
-                    <RefreshCwIcon className="size-3" />
-                    {gt("Shuffle portrait")}
+                    <XIcon className="size-3.5" aria-hidden="true" />
                   </Button>
-                </div>
+                ) : null}
               </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderTier3Fields = (includeExecutor: boolean) => (
+    <div data-silan-tier-box="">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        {includeExecutor ? (
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>{gt("Executor")}</span>
+            {readyRunnerOptions.length > 0 ? (
+              <BotRunnerSelect
+                value={effectiveRunner}
+                entries={providerEntries}
+                ariaLabel={gt("Executor")}
+                onChange={setRunner}
+                wrapperClassName="w-full"
+              />
+            ) : (
+              <div className="rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs text-muted-foreground">
+                {gt("Waiting for coding provider")}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        <div
+          className={cn(
+            "flex flex-col gap-1 text-xs text-muted-foreground",
+            !includeExecutor && "sm:col-span-2",
+          )}
+        >
+          <span>{tenancy === "temporary" ? gt("Tenancy") : gt("Tenancy & category")}</span>
+          <div className="flex gap-2">
+            <div className="min-w-0 flex-1">
+              <Select
+                value={tenancy}
+                onValueChange={(next) => {
+                  if (next === "permanent" || next === "temporary") {
+                    setTenancy(next);
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt("Tenancy")}>
+                  <SelectValue>
+                    {tenancy === "permanent" ? gt("Permanent Bot") : gt("Helping out")}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="permanent">{gt("Permanent Bot")}</SelectItem>
+                  <SelectItem value="temporary">{gt("Helping out")}</SelectItem>
+                </SelectPopup>
+              </Select>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("Name")}</span>
-                <Input
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder={gt("e.g. Release Warden")}
-                  maxLength={80}
-                />
-              </label>
-
-              <div className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("Sidebar category")}</span>
+            {tenancy === "permanent" ? (
+              <div className="min-w-0 flex-1">
                 <Select
                   value={categorySelection}
                   onValueChange={(next) => {
                     if (next) setCategorySelection(next);
                   }}
                 >
-                  <SelectTrigger aria-label={gt("Sidebar category")}>
+                  <SelectTrigger size="sm" aria-label={gt("Category")}>
                     <SelectValue>
                       {categorySelection === UNCATEGORIZED_SENTINEL
                         ? gt("Uncategorized")
@@ -809,335 +1257,407 @@ export function CreateBotDialog({
                     <SelectItem value={NEW_CATEGORY_SENTINEL}>{gt("+ New category…")}</SelectItem>
                   </SelectPopup>
                 </Select>
-                {categorySelection === NEW_CATEGORY_SENTINEL ? (
-                  <Input
-                    size="sm"
-                    value={newCategoryName}
-                    onChange={(event) => setNewCategoryName(event.target.value)}
-                    placeholder={gt("Category name")}
-                    maxLength={64}
-                  />
-                ) : null}
               </div>
-            </div>
-
-            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-              <span>{gt("One-line specialty")}</span>
-              <Input
-                value={summary}
-                onChange={(event) => setSummary(event.target.value)}
-                placeholder={gt("What this Bot owns and checks first")}
-                maxLength={240}
-              />
-            </label>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("Default provider & model")}</span>
-                <BotRunnerSelect
-                  value={effectiveRunner}
-                  entries={providerEntries}
-                  ariaLabel={gt("Default provider & model")}
-                  onChange={setRunner}
-                  wrapperClassName="w-full"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("Tenancy")}</span>
-                <Select
-                  value={tenancy}
-                  onValueChange={(next) => {
-                    if (next === "permanent" || next === "temporary") {
-                      setTenancy(next);
-                    }
-                  }}
-                >
-                  <SelectTrigger aria-label={gt("Tenancy")}>
-                    <SelectValue>
-                      {tenancy === "permanent"
-                        ? gt("Permanent Bot")
-                        : gt("Temporary helper (single space, archive after task)")}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="permanent">{gt("Permanent Bot")}</SelectItem>
-                    <SelectItem value="temporary">
-                      {gt("Temporary helper (single space, archive after task)")}
-                    </SelectItem>
-                  </SelectPopup>
-                </Select>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2" data-testid="create-bot-spaces-section">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-foreground">
-                  {gt("Spaces & permission bounds")}
-                </span>
-                {canAddAnotherSpace ? (
-                  <Button type="button" size="xs" variant="ghost" onClick={handleAddSpaceRow}>
-                    {gt("+ Join space")}
-                  </Button>
-                ) : null}
-              </div>
-
-              {tenancy === "temporary" ? (
-                <p className="text-2xs text-muted-foreground">
-                  {gt(
-                    "Temporary helpers stay locked to one space. Keep as permanent later to unlock multi-space membership.",
-                  )}
-                </p>
-              ) : null}
-
-              {visibleSpaceRows.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-                  {spaces.length === 0
-                    ? gt("No spaces created yet. You can add space permissions later.")
-                    : gt("No space selected yet. Add a space so this Bot knows its boundary.")}
-                </p>
-              ) : (
-                <div data-silan-bot-mist="" className="flex flex-col gap-1.5 rounded-xl p-2">
-                  {visibleSpaceRows.map((row, rowIndex) => {
-                    const selectedSpace = spaces.find((s) => s.id === row.spaceId);
-                    const isPureResearch = selectedSpace
-                      ? selectedSpace.mounts.length === 0
-                      : false;
-                    const spaceTitle = selectedSpace?.title ?? row.spaceId;
-
-                    return (
-                      <div
-                        key={row.rowKey}
-                        className={cn(
-                          "flex flex-wrap items-center gap-2 py-1",
-                          rowIndex > 0 && "border-t border-border pt-2",
-                        )}
-                      >
-                        <SilanSpaceSeal space={{ id: row.spaceId, title: spaceTitle }} size="sm" />
-
-                        <div className="min-w-36 flex-1">
-                          <Select
-                            value={row.spaceId}
-                            disabled={isProposalSpaceLocked}
-                            onValueChange={(nextId) => {
-                              if (!nextId) return;
-                              setSpaceRowsState(
-                                visibleSpaceRows.map((item) =>
-                                  item.rowKey === row.rowKey
-                                    ? { ...item, spaceId: nextId as SilanSpaceId }
-                                    : item,
-                                ),
-                              );
-                            }}
-                          >
-                            <SelectTrigger size="sm" aria-label={gt("Space")}>
-                              <SelectValue>
-                                <span className="inline-flex items-center gap-1.5 truncate">
-                                  <span className="truncate">{spaceTitle}</span>
-                                  {isPureResearch ? (
-                                    <span className="text-2xs text-muted-foreground">
-                                      {gt("· 0 mounts")}
-                                    </span>
-                                  ) : null}
-                                </span>
-                              </SelectValue>
-                            </SelectTrigger>
-                            <SelectPopup>
-                              {spaces.map((space) => (
-                                <SelectItem key={space.id} value={space.id}>
-                                  <span className="inline-flex items-center gap-2">
-                                    <SilanSpaceSeal space={space} size="xs" />
-                                    <span className="truncate">{space.title}</span>
-                                    {space.mounts.length === 0 ? (
-                                      <span className="text-2xs text-muted-foreground">
-                                        {gt("0 mounts · Research")}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                </SelectItem>
-                              ))}
-                            </SelectPopup>
-                          </Select>
-                        </div>
-
-                        <div
-                          className="w-48 shrink-0"
-                          data-silan-bot-ro-select={row.role === "reviewer" ? "" : undefined}
-                        >
-                          <Select
-                            value={row.role}
-                            onValueChange={(nextRole) => {
-                              if (
-                                nextRole === "lead" ||
-                                nextRole === "member" ||
-                                nextRole === "reviewer"
-                              ) {
-                                setSpaceRowsState(
-                                  visibleSpaceRows.map((item) =>
-                                    item.rowKey === row.rowKey ? { ...item, role: nextRole } : item,
-                                  ),
-                                );
-                              }
-                            }}
-                          >
-                            <SelectTrigger size="sm" aria-label={gt("Role")}>
-                              <SelectValue>
-                                {formatBotRoleLabel(row.role, gt, isPureResearch)}
-                              </SelectValue>
-                            </SelectTrigger>
-                            <SelectPopup>
-                              <SelectItem value="lead">{gt("Lead")}</SelectItem>
-                              <SelectItem value="member">
-                                {isPureResearch
-                                  ? gt("Member (notes & topics)")
-                                  : gt("Member (isolated worktree)")}
-                              </SelectItem>
-                              <SelectItem value="reviewer">
-                                {gt("Reviewer (strictly read-only)")}
-                              </SelectItem>
-                            </SelectPopup>
-                          </Select>
-                        </div>
-
-                        {!isProposalSpaceLocked ? (
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label={gt("Remove space")}
-                            onClick={() =>
-                              setSpaceRowsState(
-                                visibleSpaceRows.filter((item) => item.rowKey !== row.rowKey),
-                              )
-                            }
-                          >
-                            <XIcon className="size-3.5" />
-                          </Button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-              <span>{gt("Working instructions (optional)")}</span>
-              <Textarea
-                rows={2}
-                value={instructions}
-                onChange={(event) => setInstructions(event.target.value)}
-                placeholder={gt("Boundaries, preferred checks, or handoff expectations")}
-              />
-            </label>
-
-            {errorMessage ? (
-              <p role="alert" className="text-xs text-destructive">
-                {errorMessage}
-              </p>
             ) : null}
           </div>
-        </DialogPanel>
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={submitting}
-            onClick={() => onOpenChange(false)}
-          >
-            {gt("Cancel")}
-          </Button>
-          <Button
-            type="button"
-            variant="default"
-            disabled={submitting || readyRunnerOptions.length === 0}
-            onClick={() => void handleSubmit()}
-          >
-            {submitting ? gt("Saving…") : proposalBot ? gt("Create & enable") : gt("Create Bot")}
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
+          {tenancy === "permanent" && categorySelection === NEW_CATEGORY_SENTINEL ? (
+            <div className="mt-1">
+              <Input
+                size="sm"
+                aria-label={gt("Category name")}
+                value={newCategoryName}
+                onChange={(event) => setNewCategoryName(event.target.value)}
+                maxLength={64}
+              />
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <span>{gt("Working instructions")}</span>
+        <Textarea
+          rows={2}
+          value={instructions}
+          onChange={(event) => setInstructions(event.target.value)}
+        />
+      </label>
+    </div>
   );
-}
 
-function AskSilanDraftDialog({
-  open,
-  onOpenChange,
-  environmentId,
-}: {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly environmentId: EnvironmentId;
-}) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const createSilanConversation = useAtomCommand(silan.createConversation, {
-    reportFailure: false,
-  });
-  const [needText, setNeedText] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const handleSubmit = async () => {
-    if (submitting) return;
-    const trimmed = needText.trim();
-    if (trimmed.length === 0) {
-      setErrorMessage(gt("Describe in a sentence what help you want Silan to recruit."));
-      return;
-    }
-    const pending = makeSilanPendingMessage({
-      conversation: null,
-      text: gt("Please draft a Silan Bot proposal for: {need}", { need: trimmed }),
-      surface: isElectron ? "desktop" : "web",
-      commandId: CommandId.make(randomUUID()),
-    });
-    if (!pending || pending._tag !== "Create") return;
-    setSubmitting(true);
-    setErrorMessage(null);
-    const result = await createSilanConversation({
-      environmentId,
-      input: pending.input,
-    });
-    setSubmitting(false);
-    if (AsyncResult.isSuccess(result)) {
-      onOpenChange(false);
-      void navigate({
-        to: "/silan",
-        search: {
-          environmentId,
-          conversationId: result.value.conversation.id,
-        },
-      });
-    } else {
-      setErrorMessage(gt("Could not start a recruitment chat with Silan."));
-    }
-  };
+  const showTemplateGrid = mode === "template" && !proposalBot && !tier2Open && !tier3Open;
+  const tier3SummaryLabel =
+    tenancy === "temporary" ? gt("Helping out") : gt("Permanent · Default executor");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup className="max-w-125">
+      <DialogPopup data-silan-dialog-popup="" className="max-w-185">
         <DialogHeader>
-          <DialogTitle>
-            <span data-silan-display="">{gt("Ask Silan to draft a Bot")}</span>
-          </DialogTitle>
-          <DialogDescription>
-            {gt(
-              "Tell Silan what responsibility is missing. She will propose a Bot card with suggested model, skill note, and space permissions for your review.",
-            )}
-          </DialogDescription>
+          <div className="flex flex-wrap items-center gap-3 pe-8">
+            <DialogTitle>
+              <span data-silan-display="">
+                {proposalBot ? gt("Customize Bot draft") : gt("New Bot")}
+              </span>
+            </DialogTitle>
+            {!proposalBot ? (
+              <div role="tablist" aria-label={gt("Creation mode")} data-silan-create-mode-tabs="">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === "template"}
+                  data-silan-create-mode-tab=""
+                  data-active={mode === "template" ? "true" : "false"}
+                  onClick={() => handleModeChange("template")}
+                >
+                  {gt("From template")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === "blank"}
+                  data-silan-create-mode-tab=""
+                  data-active={mode === "blank" ? "true" : "false"}
+                  onClick={() => handleModeChange("blank")}
+                >
+                  {gt("Blank")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === "silan"}
+                  data-silan-create-mode-tab=""
+                  data-active={mode === "silan" ? "true" : "false"}
+                  onClick={() => handleModeChange("silan")}
+                >
+                  <BotIcon className="size-3.5" aria-hidden="true" />
+                  <span>{gt("Ask Silan")}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
         </DialogHeader>
+
         <DialogPanel>
-          <div className="flex flex-col gap-3">
-            <Textarea
-              rows={3}
-              value={needText}
-              onChange={(event) => setNeedText(event.target.value)}
-              placeholder={gt(
-                "e.g. Help me guard database migrations, verify backward compatibility, and review schema diffs before merge.",
-              )}
-            />
+          <div className="flex flex-col gap-3.5">
+            {mode === "template" && !proposalBot ? (
+              <>
+                {showTemplateGrid ? (
+                  <>
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      role="tablist"
+                      aria-label={gt("Template category")}
+                    >
+                      {TEMPLATE_CATEGORIES.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          role="tab"
+                          aria-selected={templateCategory === cat}
+                          data-silan-tpl-cat-pill=""
+                          data-active={templateCategory === cat ? "true" : "false"}
+                          onClick={() => setTemplateCategory(cat)}
+                        >
+                          {formatBotTemplateCategoryLabel(cat, templates.length, gt)}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div
+                      data-testid="bot-template-grid"
+                      className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                    >
+                      {visibleTemplates.map((tpl) => {
+                        const localized = localizeBotTemplate(tpl, isChinese, gt);
+                        const isSelected = tpl.id === selectedTemplateRaw.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            data-testid={`bot-template-card-${tpl.id}`}
+                            data-silan-tpl-card=""
+                            data-selected={isSelected ? "true" : "false"}
+                            aria-pressed={isSelected}
+                            onClick={() => applyTemplateToForm(tpl)}
+                          >
+                            <SilanBotAvatar
+                              seed={tpl.avatarPresetId}
+                              size={34}
+                              alt={localized.name}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 text-sm leading-5 font-medium text-foreground">
+                                <span className="truncate">{localized.name}</span>
+                                <span data-silan-tpl-badge="">{localized.accessLabel}</span>
+                              </div>
+                              <div className="truncate text-xs leading-4.5 text-muted-foreground">
+                                {localized.summary}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : null}
+
+                <div data-silan-sel-bar="">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 sm:flex-nowrap">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <SilanBotAvatar
+                        seed={avatarSeed}
+                        size={38}
+                        alt={name || selectedTemplate.name}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm leading-5 font-medium text-foreground">
+                          {name.trim() || selectedTemplate.name}
+                        </div>
+                        <div className="truncate text-xs leading-4.5 text-muted-foreground">
+                          {summary.trim() || selectedTemplate.summary}
+                        </div>
+                      </div>
+                    </div>
+
+                    {!showTemplateGrid ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTier2Open(false);
+                          setTier3Open(false);
+                        }}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      >
+                        <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+                        <span>{gt("All {count} templates", { count: templates.length })}</span>
+                      </button>
+                    ) : effectiveRunner ? (
+                      <BotRunnerBadge
+                        runner={effectiveRunner}
+                        entries={providerEntries}
+                        className="shrink-0"
+                      />
+                    ) : null}
+                  </div>
+
+                  {readyRunnerOptions.length === 0 ? (
+                    <CodingProviderSetupCard
+                      environmentId={environmentId}
+                      variant="modal"
+                      botName={name.trim() || selectedTemplate.name}
+                      onReady={() => setErrorMessage(null)}
+                    />
+                  ) : null}
+
+                  {/* Tier 2: Name, avatar & spaces */}
+                  <button
+                    type="button"
+                    data-silan-tier-trigger=""
+                    aria-expanded={tier2Open}
+                    onClick={() => setTier2Open((prev) => !prev)}
+                  >
+                    <span className="font-medium text-foreground">
+                      {gt("Adjust name, avatar & spaces")}
+                    </span>
+                    {tier2Open ? (
+                      <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {tier2Open ? (
+                    <div data-silan-tier-box="">
+                      {renderAvatarPickerRow()}
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                          <span>{gt("Name")}</span>
+                          <Input
+                            size="sm"
+                            value={name}
+                            onChange={(event) => setName(event.target.value)}
+                            maxLength={80}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                          <span>{gt("Specialty")}</span>
+                          <Input
+                            size="sm"
+                            value={summary}
+                            onChange={(event) => setSummary(event.target.value)}
+                            maxLength={240}
+                          />
+                        </label>
+                      </div>
+                      {renderSpacesSection()}
+                    </div>
+                  ) : null}
+
+                  {/* Tier 3: Executor, tenancy & instructions */}
+                  <button
+                    type="button"
+                    data-silan-tier-trigger=""
+                    aria-expanded={tier3Open}
+                    onClick={() => setTier3Open((prev) => !prev)}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <SlidersHorizontalIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="font-medium text-foreground">
+                        {gt("Executor, tenancy & instructions")}
+                      </span>
+                      {!tier3Open ? (
+                        <span
+                          data-silan-mono=""
+                          className="hidden truncate text-xs text-muted-foreground sm:inline"
+                        >
+                          {tier3SummaryLabel}
+                        </span>
+                      ) : null}
+                    </span>
+                    {tier3Open ? (
+                      <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {tier3Open ? renderTier3Fields(true) : null}
+                </div>
+              </>
+            ) : mode === "silan" && !proposalBot ? (
+              <div data-silan-sel-bar="">
+                {generatedProposalBot ? (
+                  <InChatBotDraftCard environmentId={environmentId} bot={generatedProposalBot} />
+                ) : (
+                  <>
+                    <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                      <span>{gt("What should this Bot handle?")}</span>
+                      <Textarea
+                        rows={3}
+                        value={silanDraftNeed}
+                        onChange={(event) => setSilanDraftNeed(event.target.value)}
+                      />
+                    </label>
+
+                    {readyRunnerOptions.length === 0 ? (
+                      <CodingProviderSetupCard
+                        environmentId={environmentId}
+                        variant="modal"
+                        onReady={() => setErrorMessage(null)}
+                      />
+                    ) : null}
+
+                    {pendingDraftConversationId ? (
+                      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span role="status">{gt("Drafting with Silan…")}</span>
+                        <Link
+                          to="/silan"
+                          search={{
+                            environmentId,
+                            conversationId: pendingDraftConversationId,
+                          }}
+                          onClick={() => onOpenChange(false)}
+                          className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
+                        >
+                          <span>{gt("View in chat")}</span>
+                          <ArrowUpRightIcon className="size-3" aria-hidden="true" />
+                        </Link>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            ) : (
+              /* Blank creation & Proposal customization */
+              <div data-silan-sel-bar="">
+                {renderAvatarPickerRow()}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    <span>{gt("Name")}</span>
+                    <Input
+                      size="sm"
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      maxLength={80}
+                    />
+                  </label>
+
+                  <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    <span>{gt("Executor")}</span>
+                    {readyRunnerOptions.length > 0 ? (
+                      <BotRunnerSelect
+                        value={effectiveRunner}
+                        entries={providerEntries}
+                        ariaLabel={gt("Executor")}
+                        onChange={setRunner}
+                        wrapperClassName="w-full"
+                      />
+                    ) : (
+                      <div className="flex min-h-8 items-center rounded-lg border border-dashed border-border px-2.5 text-xs text-muted-foreground">
+                        {gt("Waiting for coding provider")}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {readyRunnerOptions.length === 0 ? (
+                  <CodingProviderSetupCard
+                    environmentId={environmentId}
+                    variant="modal"
+                    botName={name.trim() || undefined}
+                    onReady={() => setErrorMessage(null)}
+                  />
+                ) : null}
+
+                <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  <span>{gt("Specialty")}</span>
+                  <Input
+                    size="sm"
+                    value={summary}
+                    onChange={(event) => setSummary(event.target.value)}
+                    maxLength={240}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  data-silan-tier-trigger=""
+                  aria-expanded={tier2Open}
+                  onClick={() => setTier2Open((prev) => !prev)}
+                >
+                  <span className="font-medium text-foreground">{gt("Spaces & permissions")}</span>
+                  {tier2Open ? (
+                    <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                {tier2Open ? <div data-silan-tier-box="">{renderSpacesSection()}</div> : null}
+
+                <button
+                  type="button"
+                  data-silan-tier-trigger=""
+                  aria-expanded={tier3Open}
+                  onClick={() => setTier3Open((prev) => !prev)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
+                    <span className="font-medium text-foreground">
+                      {gt("Tenancy, category & instructions")}
+                    </span>
+                  </span>
+                  {tier3Open ? (
+                    <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                {tier3Open ? renderTier3Fields(false) : null}
+              </div>
+            )}
+
             {errorMessage ? (
               <p role="alert" className="text-xs text-destructive">
                 {errorMessage}
@@ -1145,23 +1665,64 @@ function AskSilanDraftDialog({
             ) : null}
           </div>
         </DialogPanel>
+
         <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={submitting}
-            onClick={() => onOpenChange(false)}
-          >
-            {gt("Cancel")}
-          </Button>
-          <Button
-            type="button"
-            variant="default"
-            disabled={submitting}
-            onClick={() => void handleSubmit()}
-          >
-            {submitting ? gt("Asking Silan…") : gt("Ask Silan to draft")}
-          </Button>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              {mode === "template" && !proposalBot
+                ? gt("Template: {name}", { name: selectedTemplate.name })
+                : autoJoinGroupId
+                  ? gt("Joins this Group once enabled")
+                  : null}
+            </span>
+            <div className="ms-auto flex items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={submitting || drafting}
+                onClick={() => onOpenChange(false)}
+              >
+                {gt("Cancel")}
+              </Button>
+              {mode === "silan" && !proposalBot ? (
+                generatedProposalBot ? null : (
+                  <Button
+                    type="button"
+                    variant="default"
+                    disabled={drafting || pendingDraftConversationId !== null}
+                    onClick={() => void handleAskSilanDraft()}
+                  >
+                    <BotIcon className="size-3.5" aria-hidden="true" />
+                    <span>
+                      {drafting || pendingDraftConversationId !== null
+                        ? gt("Drafting…")
+                        : gt("Draft with Silan")}
+                    </span>
+                  </Button>
+                )
+              ) : (
+                <Button
+                  type="button"
+                  variant="default"
+                  disabled={submitting}
+                  onClick={() => void handleSubmit()}
+                >
+                  {mode === "template" && !proposalBot ? (
+                    <CheckIcon className="size-3.5" aria-hidden="true" />
+                  ) : null}
+                  <span>
+                    {submitting
+                      ? gt("Saving…")
+                      : proposalBot
+                        ? gt("Enable this Bot")
+                        : mode === "template"
+                          ? gt("Enable this Bot")
+                          : gt("Create Bot")}
+                  </span>
+                </Button>
+              )}
+            </div>
+          </div>
         </DialogFooter>
       </DialogPopup>
     </Dialog>
@@ -1408,7 +1969,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
             <div className="flex shrink-0 items-center gap-2">
               <Button
                 size="xs"
-                variant="ghost"
+                variant="outline"
                 onClick={() =>
                   void navigate({
                     to: "/bots",
@@ -1416,21 +1977,8 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                   })
                 }
               >
-                <UsersIcon className="size-3.5" />
+                <UsersIcon className="size-3.5" aria-hidden="true" />
                 {gt("Start a Group")}
-              </Button>
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() =>
-                  void navigate({
-                    to: "/bots",
-                    search: { environmentId, flow: "create" },
-                  })
-                }
-              >
-                <PlusIcon className="size-3.5" />
-                {gt("Create a Bot…")}
               </Button>
               <Button
                 size="xs"
@@ -1438,12 +1986,12 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                 onClick={() =>
                   void navigate({
                     to: "/bots",
-                    search: { environmentId, flow: "draft" },
+                    search: { environmentId, flow: "create" },
                   })
                 }
               >
-                <BotIcon className="size-3.5" />
-                {gt("Ask Silan to draft…")}
+                <PlusIcon className="size-3.5" aria-hidden="true" />
+                {gt("New Bot")}
               </Button>
             </div>
           ) : null}
@@ -1479,13 +2027,8 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
               ) : null}
               <div className="max-w-md space-y-1.5">
                 <h2 data-silan-display="" className="text-lg font-medium text-foreground">
-                  {gt("No permanent Bots yet")}
+                  {gt("No Bots yet")}
                 </h2>
-                <p className="text-sm text-muted-foreground">
-                  {gt(
-                    "Tell Silan what extra hands you need and let her draft a proposal, or pick a model and space to create one yourself.",
-                  )}
-                </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                 <Button
@@ -1493,22 +2036,24 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                   onClick={() =>
                     void navigate({
                       to: "/bots",
-                      search: { environmentId, flow: "draft" },
+                      search: { environmentId, flow: "create" },
                     })
                   }
                 >
-                  {gt("Ask Silan to draft a Bot…")}
+                  <PlusIcon className="size-4" aria-hidden="true" />
+                  {gt("New Bot")}
                 </Button>
                 <Button
                   variant="outline"
                   onClick={() =>
                     void navigate({
                       to: "/bots",
-                      search: { environmentId, flow: "create" },
+                      search: { environmentId, flow: "draft" },
                     })
                   }
                 >
-                  {gt("Create a Bot yourself…")}
+                  <BotIcon className="size-4" aria-hidden="true" />
+                  {gt("Ask Silan")}
                 </Button>
               </div>
             </div>
@@ -1738,9 +2283,9 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
         </div>
       </ScrollArea>
 
-      {search.flow === "create" ? (
+      {search.flow === "create" || search.flow === "draft" ? (
         <CreateBotDialog
-          key={customizingProposal?.id ?? "new-bot"}
+          key={`${customizingProposal?.id ?? "new-bot"}:${search.flow}:${search.tab ?? ""}:${search.templateId ?? ""}:${search.spaceId ?? ""}:${search.groupId ?? ""}`}
           open
           onOpenChange={(nextOpen) => {
             if (!nextOpen) clearFlowSearch();
@@ -1749,16 +2294,10 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
           categories={categories}
           providerEntries={providerEntries}
           proposalBot={customizingProposal}
-        />
-      ) : null}
-
-      {search.flow === "draft" ? (
-        <AskSilanDraftDialog
-          open
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) clearFlowSearch();
-          }}
-          environmentId={environmentId}
+          initialTab={search.flow === "draft" ? "silan" : (search.tab ?? "template")}
+          initialTemplateId={search.templateId ?? null}
+          initialSpaceId={(search.spaceId as SilanSpaceId | undefined) ?? null}
+          autoJoinGroupId={(search.groupId as SilanBotGroupId | undefined) ?? null}
         />
       ) : null}
 

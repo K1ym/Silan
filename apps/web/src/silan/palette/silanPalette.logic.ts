@@ -9,6 +9,7 @@ import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 
 import type { SettingsPath } from "../../components/settings/settingsSearch";
+import { matchBotTemplatesByQuery } from "../bots/botTemplates.logic";
 
 export const SILAN_PALETTE_SCOPES = [
   "all",
@@ -125,6 +126,24 @@ export type SilanPaletteRow =
       readonly spaceTitle: string | null;
     }
   | {
+      readonly kind: "create-bot";
+      readonly key: string;
+    }
+  | {
+      readonly kind: "draft-bot";
+      readonly key: string;
+    }
+  | {
+      readonly kind: "bot-template";
+      readonly key: string;
+      readonly templateId: string;
+      readonly avatarSeed: string;
+      readonly nameEn: string;
+      readonly nameZh: string;
+      readonly summaryEn: string;
+      readonly summaryZh: string;
+    }
+  | {
       readonly kind: "bot";
       readonly key: string;
       readonly botId: SilanBotId;
@@ -158,6 +177,8 @@ export type SilanPaletteRow =
 export interface SilanPaletteGroup {
   readonly id:
     | "space-actions"
+    | "bot-actions"
+    | "bot-templates"
     | "spaces"
     | "topics-notes"
     | "bots-settings"
@@ -228,6 +249,57 @@ export function buildSilanPaletteSearchGroups(input: {
       });
     }
     groups.push({ id: "space-actions", rows: actionRows });
+  }
+
+  const botActionMatchesQuery =
+    !q ||
+    matchesQueryTerms(
+      q,
+      "new bot",
+      "create bot",
+      "bot",
+      "template",
+      "ask silan",
+      "新建 bot",
+      "创建 bot",
+      "模板",
+      "让 silan 生成",
+    );
+
+  if (input.scope === "bots" || (input.scope === "all" && q.length > 0 && botActionMatchesQuery)) {
+    groups.push({
+      id: "bot-actions",
+      rows: [
+        { kind: "create-bot", key: "act:create-bot" },
+        { kind: "draft-bot", key: "act:draft-bot" },
+      ],
+    });
+  } else if (input.scope === "all" && q.length === 0) {
+    groups.push({
+      id: "bot-actions",
+      rows: [{ kind: "create-bot", key: "act:create-bot" }],
+    });
+  }
+
+  if (input.scope === "bots" || input.scope === "all") {
+    const matchedTemplates = matchBotTemplatesByQuery(q);
+    const shouldShowTemplates = input.scope === "bots" || q.length > 0;
+    if (shouldShowTemplates && matchedTemplates.length > 0) {
+      const templateCap = input.scope === "bots" ? 10 : 3;
+      groups.push({
+        id: "bot-templates",
+        rows: matchedTemplates.slice(0, templateCap).map((tpl) => ({
+          kind: "bot-template" as const,
+          key: `bot-template:${tpl.id}`,
+          templateId: tpl.id,
+          avatarSeed: tpl.avatarPresetId,
+          nameEn: tpl.name.en,
+          nameZh: tpl.name.zh,
+          summaryEn: tpl.summary.en,
+          summaryZh: tpl.summary.zh,
+        })),
+      });
+    }
   }
 
   if (input.scope === "all" || input.scope === "spaces") {

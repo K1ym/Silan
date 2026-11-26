@@ -120,7 +120,11 @@ import { useProjects } from "../../state/entities";
 import { attachmentEnvironment } from "../../state/attachments";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { useSilanBotWorkspace } from "../../silan/bots/botOperations";
+import { CreateBotDialog } from "../../silan/bots/BotFlows";
+import { InChatBotDraftCard } from "../../silan/bots/InChatBotDraftCard";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { readPreparedConnection } from "../../state/session";
 import { silan, silanDrafts } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -1144,6 +1148,7 @@ export function SilanEnvironmentView({
   const [optimisticMessage, setOptimisticMessage] = useState<SilanOptimisticUserMessage | null>(
     null,
   );
+  const [draftBotDialogOpen, setDraftBotDialogOpen] = useState(false);
   const requestDenied = deniedSession !== undefined && deniedSession === session;
   const onDenied = () => setDeniedSession(session);
   if (
@@ -1313,6 +1318,7 @@ export function SilanEnvironmentView({
                   memories={memories}
                   onOpenNotes={onOpenNotes}
                   onNewTopic={() => void select(environmentId)}
+                  onDraftBot={() => setDraftBotDialogOpen(true)}
                   canSave={canSaveMessage}
                   onCreated={(id) => select(environmentId, id)}
                   onConflict={detail.refresh}
@@ -1389,7 +1395,45 @@ export function SilanEnvironmentView({
           onClose={closePanel}
         />
       ) : null}
+      {status === "ready" && draftBotDialogOpen ? (
+        <SilanChatDraftBotDialog
+          environmentId={environmentId}
+          activeConversation={active?.conversation ?? null}
+          initialSpaceId={active?.conversation?.spaceId ?? draftSpaceId ?? null}
+          onClose={() => setDraftBotDialogOpen(false)}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function SilanChatDraftBotDialog({
+  environmentId,
+  activeConversation,
+  initialSpaceId,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly activeConversation: Conversation | null;
+  readonly initialSpaceId: SilanSpaceId | null;
+  readonly onClose: () => void;
+}) {
+  const workspace = useSilanBotWorkspace(environmentId);
+  const rawProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const providerEntries = deriveProviderInstanceEntries(rawProviders ?? []);
+  return (
+    <CreateBotDialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+      environmentId={environmentId}
+      categories={workspace.roster?.categories ?? []}
+      providerEntries={providerEntries}
+      initialTab="silan"
+      initialSpaceId={initialSpaceId}
+      activeConversation={activeConversation}
+    />
   );
 }
 
@@ -2198,13 +2242,7 @@ function resolveTurnCitations(input: {
   readonly notes: ReadonlyArray<SilanNotePage>;
   readonly memories: ReadonlyArray<SilanMemory>;
   readonly understandings: ReadonlyArray<SilanUnderstanding>;
-  readonly bots: ReadonlyArray<{
-    readonly id: SilanBotId;
-    readonly name: string;
-    readonly summary: string;
-    readonly avatar: { readonly seed: string };
-    readonly defaultRunner: { readonly instanceId: string };
-  }>;
+  readonly bots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
   readonly turnWorks?: ReadonlyArray<Pick<SilanWork, "botId">> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
   readonly spacesById: ReadonlyMap<SilanSpaceId, { readonly title: string }>;
@@ -2465,13 +2503,7 @@ function SilanResponse({
   readonly notes: ReadonlyArray<SilanNotePage>;
   readonly memories: ReadonlyArray<SilanMemory>;
   readonly understandings: ReadonlyArray<SilanUnderstanding>;
-  readonly bots: ReadonlyArray<{
-    readonly id: SilanBotId;
-    readonly name: string;
-    readonly summary: string;
-    readonly avatar: { readonly seed: string };
-    readonly defaultRunner: { readonly instanceId: string };
-  }>;
+  readonly bots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
   readonly spacesById: ReadonlyMap<SilanSpaceId, { readonly title: string }>;
@@ -2695,6 +2727,57 @@ function SilanResponse({
           }
         />
       ) : null}
+      {(() => {
+        const draftByBotId = new Map<
+          SilanBotId,
+          {
+            readonly bot: (typeof bots)[number] | null;
+            readonly draft: Extract<
+              NonNullable<SilanRunSummary["activity"]>[number],
+              { kind: "bot"; action: "propose" }
+            >["draft"];
+          }
+        >();
+        for (const entry of run.activity ?? []) {
+          if (entry.kind === "bot" && entry.action === "propose") {
+            const matchedBot = bots.find((b) => b.id === entry.botId) ?? null;
+            if (matchedBot && matchedBot.lifecycle === "archived") continue;
+            draftByBotId.set(entry.botId, {
+              bot: matchedBot,
+              draft: entry.draft,
+            });
+          }
+        }
+        for (const bot of bots) {
+          const matchesRun =
+            bot.proposal?.sourceRunId === run.id ||
+            (isLatest &&
+              bot.proposal?.sourceConversationId === conversationId &&
+              bot.proposal.sourceRunId === undefined);
+          if (!matchesRun) continue;
+          if (
+            bot.lifecycle !== "proposed" &&
+            !(bot.lifecycle === "active" && bot.proposal?.decision === "accepted")
+          ) {
+            continue;
+          }
+          const existing = draftByBotId.get(bot.id);
+          draftByBotId.set(bot.id, {
+            bot,
+            draft: existing?.draft,
+          });
+        }
+        return [...draftByBotId.entries()]
+          .filter(([, item]) => item.bot !== null || item.draft !== undefined)
+          .map(([botId, item]) => (
+            <InChatBotDraftCard
+              key={botId}
+              environmentId={environmentId}
+              bot={item.bot}
+              draft={item.draft ?? null}
+            />
+          ));
+      })()}
       {failure ? (
         <SilanRunFailureNotice
           failure={failure}
@@ -3054,6 +3137,7 @@ export function SilanComposer({
   memories,
   onOpenNotes,
   onNewTopic,
+  onDraftBot,
   canSave,
   onCreated,
   onConflict,
@@ -3078,6 +3162,7 @@ export function SilanComposer({
   readonly memories: ReadonlyArray<SilanMemory>;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId) => void;
   readonly onNewTopic: () => void;
+  readonly onDraftBot?: (() => void) | undefined;
   readonly canSave: boolean;
   readonly onCreated: (id: SilanConversationId) => Promise<void>;
   readonly onConflict: () => void;
@@ -3411,14 +3496,23 @@ export function SilanComposer({
           onNewTopic();
           return;
         case "draft-bot":
+          if (onDraftBot) {
+            onDraftBot();
+            return;
+          }
           rememberSilanRouteSelection({
             explicitEnvironmentId,
             resolvedEnvironmentId: environmentId,
             conversationId: conversationId ?? undefined,
           });
+          const draftTargetSpaceId = conversation?.spaceId ?? draftSpaceId;
           navigateToSilanCompanion(
             router,
-            { kind: "botHub", flow: "draft" },
+            {
+              kind: "botHub",
+              flow: "draft",
+              ...(draftTargetSpaceId ? { spaceId: draftTargetSpaceId } : {}),
+            },
             explicitEnvironmentId,
           );
           return;

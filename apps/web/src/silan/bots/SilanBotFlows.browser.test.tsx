@@ -30,6 +30,7 @@ import { SidebarProvider } from "../../components/ui/sidebar";
 import { render } from "../../../test/render";
 import { silan } from "../../state/silan";
 import { CreateBotDialog } from "./BotFlows";
+import { InChatBotDraftCard } from "./InChatBotDraftCard";
 import { silanBots } from "./botOperations";
 import { buildRunnerOptions } from "./SilanBotAvatar";
 import { SilanBotPage } from "./SilanBotPage";
@@ -178,6 +179,14 @@ vi.mock("../../state/server", async (importOriginal) => {
         }
         return configAtom as never;
       },
+      providersValueAtom: () => {
+        const next = mockState.providers ?? DEFAULT_MOCK_PROVIDERS;
+        if (!Object.is(lastProviders, next)) {
+          lastProviders = next;
+          providersAtom = EffectAtom.make(next);
+        }
+        return providersAtom as never;
+      },
     },
     providersIgnoringCheckedAtAtom: () => {
       const next = mockState.providers ?? DEFAULT_MOCK_PROVIDERS;
@@ -321,9 +330,12 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { readonly label: string }) => {
     return async (value: unknown) => {
       mockState.calls.push({ label: command.label, value });
-      if (command.label === silanBots.mutateBot.label) {
+      if (
+        command.label === silanBots.mutateBot.label ||
+        command.label === silanBots.createBotFromTemplate.label
+      ) {
         return AsyncResult.success({
-          bot: { id: "bot-created" },
+          bot: { id: "bot-created", revision: 1 },
           memberships: [],
           spaceMemberships: [],
           receipt: {},
@@ -411,26 +423,72 @@ const SAMPLE_PROVIDER_ENTRIES = [
     status: "ready" as const,
     isDefault: true,
     isAvailable: true,
-    snapshot: {} as never,
+    snapshot: {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: "codex",
+      availability: "available",
+      enabled: true,
+      installed: true,
+      status: "ready",
+      auth: { status: "authenticated" },
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+    } as never,
     models: [{ slug: "gpt-5.4", name: "GPT-5.4" }] as never,
   },
 ];
 
 describe("SilanBotFlows browser interactions", () => {
-  it("validates required fields, adds a 0-mount research space, and submits spaceMemberships in CreateBotDialog", async () => {
+  it("creates a Bot in one step from a template, validates blank mode without placeholders, preserves initialSpaceId, and hides category for temporary Bots", async () => {
     await setup();
     const onCreated = vi.fn();
 
-    await using _screen = await render(
+    await using screen = await render(
       <CreateBotDialog
         open
         onOpenChange={() => {}}
         environmentId={ENV_ID}
         categories={[]}
         providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        initialSpaceId={SPACE_SILAN}
         onCreated={onCreated}
       />,
       { router: "/bots" },
+    );
+
+    // 1. Default mode is template-first with 10 templates and one-step enable.
+    await expect.element(page.getByTestId("bot-template-grid")).toBeVisible();
+    await userEvent.click(page.getByTestId("bot-template-card-code-reviewer"));
+    await userEvent.click(page.getByRole("button", { name: "Enable this Bot" }));
+
+    await vi.waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("bot-created");
+    });
+    const templateCall = mockState.calls.find(
+      (c) => c.label === silanBots.createBotFromTemplate.label,
+    );
+    expect(templateCall?.value).toMatchObject({
+      environmentId: ENV_ID,
+      input: {
+        templateId: "code-reviewer",
+        spaceMemberships: [{ spaceId: SPACE_SILAN, role: "reviewer", access: "readOnly" }],
+      },
+    });
+
+    // 2. Switch to Blank mode, verify validation, no placeholders, 0-mount research space, and temporary hides category.
+    mockState.calls = [];
+    onCreated.mockClear();
+    await screen.rerender(
+      <CreateBotDialog
+        key="blank-pass"
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        categories={[]}
+        providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        initialTab="blank"
+        initialSpaceId={SPACE_SILAN}
+        onCreated={onCreated}
+      />,
     );
 
     const createButton = page.getByRole("button", { name: "Create Bot" });
@@ -438,16 +496,33 @@ describe("SilanBotFlows browser interactions", () => {
     await expect.element(page.getByRole("alert")).toHaveTextContent("Enter a name for this Bot.");
     expect(mockState.calls).toHaveLength(0);
 
-    await userEvent.click(page.getByRole("button", { name: "Shuffle portrait" }));
-    await userEvent.type(page.getByPlaceholder("e.g. Release Warden"), "Schema Guard");
-    await userEvent.type(
-      page.getByPlaceholder("What this Bot owns and checks first"),
-      "Audits SQLite migrations and rollback safety",
-    );
+    const nameInput = page.getByLabelText("Name");
+    const specialtyInput = page.getByLabelText("Specialty");
+    expect((nameInput.element() as HTMLInputElement).placeholder).toBe("");
+    expect((specialtyInput.element() as HTMLInputElement).placeholder).toBe("");
 
-    // Add second space (`AI Hardware Weekly`, 0-mount pure research space) and verify context-aware role label.
+    await userEvent.click(page.getByRole("button", { name: "Shuffle" }));
+    await userEvent.type(nameInput, "Schema Guard");
+    await userEvent.type(specialtyInput, "Audits SQLite migrations and rollback safety");
+
+    // Expand Tier 2 Spaces & add second space (`AI Hardware Weekly`, 0-mount pure research space).
+    await userEvent.click(page.getByRole("button", { name: "Spaces & permissions" }));
     await userEvent.click(page.getByRole("button", { name: "+ Join space" }));
     await expect.element(page.getByText("Member (notes & topics)")).toBeVisible();
+    // Both spaces are now added so `+ Join space` disappears (no duplicate space rows).
+    await expect
+      .element(page.getByRole("button", { name: "+ Join space" }))
+      .not.toBeInTheDocument();
+
+    // Expand Tier 3 and verify switching to Helping out hides Category.
+    await userEvent.click(page.getByRole("button", { name: "Tenancy, category & instructions" }));
+    await expect.element(page.getByRole("combobox", { name: "Category" })).toBeVisible();
+    await userEvent.click(page.getByRole("combobox", { name: "Tenancy" }));
+    await userEvent.click(page.getByRole("option", { name: "Helping out" }));
+    await expect.element(page.getByRole("combobox", { name: "Category" })).not.toBeInTheDocument();
+    // Switch back to Permanent Bot so both spaces submit.
+    await userEvent.click(page.getByRole("combobox", { name: "Tenancy" }));
+    await userEvent.click(page.getByRole("option", { name: "Permanent Bot" }));
 
     await userEvent.click(createButton);
 
@@ -468,6 +543,59 @@ describe("SilanBotFlows browser interactions", () => {
           ],
         },
       },
+    });
+  });
+
+  it("edits avatar & name inside InChatBotDraftCard from a structured draft and submits avatar in acceptProposal", async () => {
+    await setup();
+    const draftBotId = SilanBotId.make("bot-draft-1");
+
+    await using _screen = await render(
+      <InChatBotDraftCard
+        environmentId={ENV_ID}
+        draft={{
+          botId: draftBotId,
+          revision: SilanRevision.make(1),
+          name: "Aesthetic Designer",
+          avatar: { seed: "pool-04" },
+          summary: "Visual critique and layout polish",
+          instructions: "Review hierarchy and spacing",
+          rationale: "Covers UI reviews",
+          tenancy: "permanent",
+          templateId: "aesthetic-designer" as never,
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          suggestedMemberships: [],
+          suggestedSpaceMemberships: [
+            { spaceId: SPACE_SILAN, role: "reviewer", access: "readOnly", maxHelpers: 0 },
+          ],
+        }}
+      />,
+      { router: "/silan" },
+    );
+
+    const card = page.getByTestId(`in-chat-bot-draft-${draftBotId}`);
+    await expect.element(card).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Frontend" }));
+    const nameInput = card.getByLabelText("Name");
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, "Design Critic");
+    await userEvent.click(card.getByRole("button", { name: "Enable this Bot" }));
+
+    await vi.waitFor(() => {
+      const acceptCall = mockState.calls.find((c) => c.label === silanBots.mutateBot.label);
+      expect(acceptCall?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "acceptProposal",
+            botId: draftBotId,
+            expectedRevision: 1,
+            name: "Design Critic",
+            avatar: { seed: "des" },
+            spaceMemberships: [{ spaceId: SPACE_SILAN, role: "reviewer", access: "readOnly" }],
+          },
+        },
+      });
     });
   });
 
@@ -679,6 +807,32 @@ describe("SilanBotFlows browser interactions", () => {
 
     const unreadyOnly = mixedEntries.slice(1);
     expect(buildRunnerOptions(unreadyOnly)).toEqual([]);
+    mockState.providers = [
+      {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: "claudeAgent",
+        displayName: "Claude",
+        availability: "available",
+        enabled: true,
+        installed: true,
+        status: "warning",
+        isDefault: true,
+        auth: { status: "unauthenticated" },
+        models: [{ slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", isCustom: false }],
+      },
+      {
+        instanceId: ProviderInstanceId.make("cursor"),
+        driver: "cursor",
+        displayName: "Cursor",
+        availability: "available",
+        enabled: true,
+        installed: false,
+        status: "error",
+        isDefault: true,
+        auth: { status: "unknown" },
+        models: [{ slug: "cursor-default", name: "Cursor", isCustom: false }],
+      },
+    ];
 
     await using _screen = await render(
       <CreateBotDialog
@@ -691,11 +845,11 @@ describe("SilanBotFlows browser interactions", () => {
       { router: "/bots" },
     );
 
-    await expect.element(page.getByTestId("bot-runner-empty")).toBeVisible();
+    await expect.element(page.getByRole("region", { name: "Set up a coding tool" })).toBeVisible();
     await expect
-      .element(page.getByRole("link", { name: "Sign in in Settings" }))
-      .toHaveAttribute("href", "/settings/providers");
-    await expect.element(page.getByRole("button", { name: "Create Bot" })).toBeDisabled();
+      .element(page.getByRole("link", { name: "Go to Settings → Coding providers" }))
+      .toHaveAttribute("href", "/settings/providers?environmentId=env-local");
+    await expect.element(page.getByRole("button", { name: "Enable this Bot" })).not.toBeDisabled();
   });
 
   it("renders Group bound space, presence pill, @mention popover, and dispatches via Space mount", async () => {

@@ -44,9 +44,14 @@ import { getSilanSpaceMonogram } from "../spaces/silanSpacesQuery";
 const isEnvironmentId = Schema.is(EnvironmentId);
 
 export type BotsIndexFlow = "create" | "draft" | "group";
+export type BotsCreateTab = "template" | "blank" | "silan";
 export interface BotsIndexSearch {
   readonly environmentId?: EnvironmentId;
   readonly flow?: BotsIndexFlow;
+  readonly tab?: BotsCreateTab;
+  readonly templateId?: string;
+  readonly spaceId?: string;
+  readonly groupId?: string;
   readonly withBotId?: string;
   readonly proposalBotId?: string;
   readonly keepBotId?: string;
@@ -77,12 +82,21 @@ export function validateBotsIndexSearch(raw: Record<string, unknown>): BotsIndex
   const environmentId = isEnvironmentId(raw.environmentId) ? raw.environmentId : undefined;
   const flow =
     raw.flow === "create" || raw.flow === "draft" || raw.flow === "group" ? raw.flow : undefined;
+  const tab =
+    raw.tab === "template" || raw.tab === "blank" || raw.tab === "silan" ? raw.tab : undefined;
+  const templateId = readOptionalTrimmed(raw.templateId);
+  const spaceId = readOptionalTrimmed(raw.spaceId);
+  const groupId = readOptionalTrimmed(raw.groupId);
   const withBotId = readOptionalTrimmed(raw.withBotId);
   const proposalBotId = readOptionalTrimmed(raw.proposalBotId);
   const keepBotId = readOptionalTrimmed(raw.keepBotId);
   return {
     ...(environmentId === undefined ? {} : { environmentId }),
     ...(flow === undefined ? {} : { flow }),
+    ...(tab === undefined ? {} : { tab }),
+    ...(templateId === undefined ? {} : { templateId }),
+    ...(spaceId === undefined ? {} : { spaceId }),
+    ...(groupId === undefined ? {} : { groupId }),
     ...(withBotId === undefined ? {} : { withBotId }),
     ...(proposalBotId === undefined ? {} : { proposalBotId }),
     ...(keepBotId === undefined ? {} : { keepBotId }),

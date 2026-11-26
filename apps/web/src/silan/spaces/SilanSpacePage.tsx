@@ -409,7 +409,11 @@ export function SilanSpacePage({
 
   const rosterBots = botRoster?.bots ?? [];
   const spaceBots = rosterBots.filter((b) => space.botIds.includes(b.id));
-  const availableBots = rosterBots.filter((b) => !space.botIds.includes(b.id));
+  const availableBots = rosterBots.filter(
+    (b) =>
+      !space.botIds.includes(b.id) &&
+      (b.tenancy !== "temporary" || b.spaceId === null || b.spaceId === space.id),
+  );
 
   const delegationMountState = resolveSpaceDelegationMountState(space.mountProjectIds);
   const effectiveMountId =
@@ -734,23 +738,23 @@ export function SilanSpacePage({
                 onClick={() =>
                   navigateToSilanCompanion(
                     router,
-                    { kind: "botHub", flow: "draft" },
+                    { kind: "botHub", flow: "create", spaceId: space.id },
                     search.environmentId,
                   )
                 }
               >
-                <T>Ask Silan to draft a bot…</T>
+                <T>New Bot…</T>
               </MenuItem>
               <MenuItem
                 onClick={() =>
                   navigateToSilanCompanion(
                     router,
-                    { kind: "botHub", flow: "create" },
+                    { kind: "botHub", flow: "draft", spaceId: space.id },
                     search.environmentId,
                   )
                 }
               >
-                <T>Create a bot…</T>
+                <T>Ask Silan to draft a bot…</T>
               </MenuItem>
             </MenuPopup>
           </Menu>
@@ -765,12 +769,12 @@ export function SilanSpacePage({
               onClick={() =>
                 navigateToSilanCompanion(
                   router,
-                  { kind: "botHub", flow: "draft" },
+                  { kind: "botHub", flow: "create", spaceId: space.id },
                   search.environmentId,
                 )
               }
             >
-              <T>Ask Silan to draft a bot…</T>
+              <T>New Bot…</T>
             </InlineButton>
           </div>
         ) : (

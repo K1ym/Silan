@@ -8,6 +8,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { decodeMsg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   ArrowRightIcon,
+  BotIcon,
   ChevronRightIcon,
   FileTextIcon,
   MessageCircleIcon,
@@ -34,6 +35,7 @@ import { useSilanBotWorkspace } from "../bots/botOperations";
 import { SilanBotAvatar } from "../bots/SilanBotAvatar";
 import { silanOwnerUnderstandingQueryAtom } from "../her/silanHerQueries";
 import { GlideMenu } from "../settings/GlideMenu";
+import { parseActiveSilanSpaceId } from "../shell/silanCompanionNavigation";
 import {
   rememberSilanRouteSelection,
   setSilanActivePanel,
@@ -262,6 +264,10 @@ export function SilanCommandPaletteDialog(props: {
     switch (groupId) {
       case "space-actions":
         return gt("Space actions");
+      case "bot-actions":
+        return gt("Actions");
+      case "bot-templates":
+        return gt("Create from template");
       case "spaces":
         return gt("Spaces");
       case "topics-notes":
@@ -465,6 +471,46 @@ export function SilanCommandPaletteDialog(props: {
         await navigate({
           to: "/notes",
           search: explicitEnvParam ? { environmentId: explicitEnvParam } : {},
+        });
+        return;
+      }
+      case "create-bot": {
+        const currentSpaceId = parseActiveSilanSpaceId(location.pathname);
+        props.setOpen(false);
+        await navigate({
+          to: "/bots",
+          search: {
+            ...(explicitEnvParam ? { environmentId: explicitEnvParam } : {}),
+            flow: "create",
+            ...(currentSpaceId ? { spaceId: currentSpaceId } : {}),
+          },
+        });
+        return;
+      }
+      case "draft-bot": {
+        const currentSpaceId = parseActiveSilanSpaceId(location.pathname);
+        props.setOpen(false);
+        await navigate({
+          to: "/bots",
+          search: {
+            ...(explicitEnvParam ? { environmentId: explicitEnvParam } : {}),
+            flow: "draft",
+            ...(currentSpaceId ? { spaceId: currentSpaceId } : {}),
+          },
+        });
+        return;
+      }
+      case "bot-template": {
+        const currentSpaceId = parseActiveSilanSpaceId(location.pathname);
+        props.setOpen(false);
+        await navigate({
+          to: "/bots",
+          search: {
+            ...(explicitEnvParam ? { environmentId: explicitEnvParam } : {}),
+            flow: "create",
+            templateId: row.templateId,
+            ...(currentSpaceId ? { spaceId: currentSpaceId } : {}),
+          },
         });
         return;
       }
@@ -938,6 +984,58 @@ function PaletteRowContent(input: {
               <kbd data-silan-palette-kbd="">⌘↵</kbd>
               <T>Right panel</T>
             </span>
+          </span>
+        </>
+      );
+    }
+
+    case "create-bot":
+      return (
+        <>
+          <span
+            data-silan-palette-act-icon="cobalt"
+            className="grid size-5.5 shrink-0 place-items-center rounded-md"
+          >
+            <PlusIcon className="size-3.5" aria-hidden="true" />
+          </span>
+          <span className="font-medium">
+            <T>New Bot</T>
+          </span>
+          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+            <kbd data-silan-palette-kbd="">↵</kbd>
+          </span>
+        </>
+      );
+
+    case "draft-bot":
+      return (
+        <>
+          <span className="grid size-5.5 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
+            <BotIcon className="size-3.5" aria-hidden="true" />
+          </span>
+          <span className="min-w-0 truncate">
+            <T>Ask Silan to draft a Bot…</T>
+          </span>
+          <span className="ms-auto hidden shrink-0 text-xs text-muted-foreground sm:inline">
+            <T>In-chat draft</T>
+          </span>
+        </>
+      );
+
+    case "bot-template": {
+      const templateName = isChineseLocale ? row.nameZh : row.nameEn;
+      const templateSummary = isChineseLocale ? row.summaryZh : row.summaryEn;
+      return (
+        <>
+          <SilanBotAvatar seed={row.avatarSeed} size={21} />
+          <span className="shrink-0 font-medium">
+            <HighlightedText text={templateName} query={query} />
+          </span>
+          <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
+            <HighlightedText text={templateSummary} query={query} />
+          </span>
+          <span className="ms-auto shrink-0 rounded bg-silan-mist px-1.5 py-0.5 text-2xs text-muted-foreground">
+            <T>Template</T>
           </span>
         </>
       );

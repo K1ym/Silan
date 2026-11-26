@@ -824,8 +824,8 @@ export function SilanSidebarList() {
           </MenuTrigger>
         </IconBtnTooltip>
         <MenuPopup align="end">
+          <MenuItem onClick={() => goToBotHub("create")}>{gt("New Bot…")}</MenuItem>
           <MenuItem onClick={() => goToBotHub("draft")}>{gt("Ask Silan to draft a bot…")}</MenuItem>
-          <MenuItem onClick={() => goToBotHub("create")}>{gt("Create a bot…")}</MenuItem>
           <MenuItem onClick={() => goToBotHub("group")}>{gt("Start a group…")}</MenuItem>
           {canMutateCategory ? (
             <>
