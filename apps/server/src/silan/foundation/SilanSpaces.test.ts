@@ -2537,7 +2537,6 @@ it.effect(
     return Effect.gen(function* () {
       const firstStreaming = yield* Deferred.make<void>();
       const releaseFirst = yield* Deferred.make<void>();
-      const secondCompleted = yield* Deferred.make<void>();
 
       const scriptedModelLayer = Layer.succeed(SilanModelDriver, {
         binding: Effect.succeed({
@@ -2580,16 +2579,11 @@ it.effect(
                 ),
               );
             }
-            return Stream.concat(
-              Stream.fromIterable<SilanModelStreamEvent>([
-                { type: "responseStarted", model: "gpt-test" },
-                { type: "textDelta", text: "大家好，收到你的排队消息了。" },
-                { type: "completed", finishReason: "stop" },
-              ]),
-              Stream.fromEffect(Deferred.succeed(secondCompleted, undefined)).pipe(
-                Stream.flatMap(() => Stream.empty),
-              ),
-            );
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              { type: "textDelta", text: "大家好，收到你的排队消息了。" },
+              { type: "completed", finishReason: "stop" },
+            ]);
           },
         }),
       });
@@ -2653,10 +2647,20 @@ it.effect(
         expect(turn2.runId).toBeDefined();
         expect(turn2.message.steering).toBe(true);
 
-        // Release Run 1 and verify the live foreground worker immediately drains Run 2 ("大家好").
+        // Release Run 1 and verify the live foreground worker immediately drains and commits Run 2 ("大家好").
         yield* Deferred.succeed(releaseFirst, undefined);
-        yield* Deferred.await(secondCompleted);
-        yield* runtime.drain("foreground");
+        const settledRun2 = yield* silan
+          .subscribeRuns(owner, { conversationId: groupConv.conversation.id, afterSequence: 0 })
+          .pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "runUpdated" &&
+                event.run.id === turn2.runId &&
+                event.run.status === "completed",
+            ),
+            Stream.runHead,
+          );
+        expect(Option.isSome(settledRun2)).toBe(true);
 
         const detail = yield* silan.getConversation(owner, {
           conversationId: groupConv.conversation.id,

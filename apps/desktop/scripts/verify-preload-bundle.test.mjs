@@ -5,7 +5,7 @@ import { verifyPreloadBundle } from "./verify-preload-bundle.mjs";
 const validPreload = `
   const electron = require("electron");
   const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
-  electron.contextBridge.exposeInMainWorld("__clerk_internal_electron_passkeys", {});
+  electron.contextBridge.exposeInMainWorld("__clerk_internal_electron", {});
   electron.contextBridge.exposeInMainWorld("desktopBridge", {
     getClientPlatform: () => process.platform,
     getLocalEnvironmentBootstraps: () => [],
@@ -20,10 +20,24 @@ describe("desktop preload bundle verifier", () => {
       () =>
         verifyPreloadBundle(`
           "desktopBridge getClientPlatform getLocalEnvironmentBootstraps pickFolder";
-          "__clerk_internal_electron_passkeys";
+          "__clerk_internal_electron";
           require("electron");
         `),
       /missing executable APIs/,
+    );
+  });
+
+  it("checks the passkeys bridge only when passkeys are required", () => {
+    assert.doesNotThrow(() => verifyPreloadBundle(validPreload));
+    assert.throws(
+      () => verifyPreloadBundle(validPreload, { requirePasskeys: true }),
+      /__clerk_internal_electron_passkeys exposure/,
+    );
+    assert.doesNotThrow(() =>
+      verifyPreloadBundle(
+        `${validPreload}\nelectron.contextBridge.exposeInMainWorld("__clerk_internal_electron_passkeys", {});`,
+        { requirePasskeys: true },
+      ),
     );
   });
 

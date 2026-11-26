@@ -33,11 +33,13 @@ function isSnapShotEvent(value: unknown): value is DesktopSnapShotEvent {
 
 declare const __T3CODE_BUILD_CLERK_PASSKEYS_ENABLED__: string | undefined;
 
+// Sandboxed preloads omit process.env; fall back cleanly to build-time defines.
+const preloadEnv = typeof process !== "undefined" ? process.env : undefined;
 const clerkPasskeysEnabled =
   (typeof __T3CODE_BUILD_CLERK_PASSKEYS_ENABLED__ !== "undefined" &&
     __T3CODE_BUILD_CLERK_PASSKEYS_ENABLED__ === "true") ||
-  process.env.VITE_CLERK_PASSKEYS_ENABLED === "true" ||
-  process.env.T3CODE_CLERK_PASSKEYS_ENABLED === "true";
+  preloadEnv?.VITE_CLERK_PASSKEYS_ENABLED === "true" ||
+  preloadEnv?.T3CODE_CLERK_PASSKEYS_ENABLED === "true";
 exposeClerkBridge({ passkeys: clerkPasskeysEnabled });
 
 // Runs before any app script reads localStorage. See DesktopLegacyLocalStorage.

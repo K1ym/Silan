@@ -12,6 +12,7 @@ const expectedDesktopBridgeApis = [
   "getPathForFile",
   "pickFolder",
 ];
+const clerkBridgeGlobal = "__clerk_internal_electron";
 const clerkPasskeysGlobal = "__clerk_internal_electron_passkeys";
 const preloadExecutionTimeoutMs = 1_000;
 const desktopPackage = JSON.parse(
@@ -122,7 +123,7 @@ const executeBundle = (source, sandboxModules) => {
   );
 };
 
-export const verifyPreloadBundle = (source) => {
+export const verifyPreloadBundle = (source, { requirePasskeys = false } = {}) => {
   const runtimeImports = inspectBundle(source);
   const exposedGlobals = new Map();
   const sandboxModules = createSandboxModules(exposedGlobals);
@@ -143,7 +144,10 @@ export const verifyPreloadBundle = (source) => {
     (api) => typeof desktopBridge?.[api] !== "function",
   );
   if (!exposedGlobals.has("desktopBridge")) missingApis.unshift("desktopBridge exposure");
-  if (!exposedGlobals.has(clerkPasskeysGlobal)) missingApis.push(`${clerkPasskeysGlobal} exposure`);
+  if (!exposedGlobals.has(clerkBridgeGlobal)) missingApis.push(`${clerkBridgeGlobal} exposure`);
+  if (requirePasskeys && !exposedGlobals.has(clerkPasskeysGlobal)) {
+    missingApis.push(`${clerkPasskeysGlobal} exposure`);
+  }
 
   if (missingApis.length > 0) {
     throw new Error(`Desktop preload bundle is missing executable APIs: ${missingApis.join(", ")}`);
@@ -153,5 +157,8 @@ export const verifyPreloadBundle = (source) => {
 if (process.argv[1] && NodeURL.pathToFileURL(process.argv[1]).href === import.meta.url) {
   const preloadUrl = new URL("../dist-electron/preload.cjs", import.meta.url);
   const source = await NodeFSP.readFile(preloadUrl, "utf8");
-  verifyPreloadBundle(source);
+  const requirePasskeys =
+    process.env.T3CODE_CLERK_PASSKEYS_ENABLED === "true" ||
+    process.env.VITE_CLERK_PASSKEYS_ENABLED === "true";
+  verifyPreloadBundle(source, { requirePasskeys });
 }

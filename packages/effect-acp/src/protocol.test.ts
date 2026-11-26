@@ -1,4 +1,5 @@
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as AcpError from "./errors.ts";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -1346,6 +1347,41 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       assert.instanceOf(defect.cause, AcpError.AcpProcessExitedError);
       assert.equal((defect.cause as AcpError.AcpProcessExitedError).code, 7);
     }),
+  );
+
+  it.effect(
+    "classifies an outgoing write failure with terminationError when the child exited",
+    () =>
+      Effect.gen(function* () {
+        const { input } = yield* makeInMemoryStdio();
+        const termination = yield* Deferred.make<AcpError.AcpError>();
+        const exited = new AcpError.AcpProcessExitedError({ signal: "SIGABRT", pid: 42 });
+        const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+          stdio: Stdio.make({
+            args: Effect.succeed([]),
+            stdin: Stream.fromQueue(input),
+            stdout: () =>
+              Sink.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "ChildProcess",
+                  method: "fromWritable(stdin)",
+                  cause: new Error("write EPIPE"),
+                }),
+              ),
+            stderr: () => Sink.drain,
+          }),
+          terminationError: Effect.succeed(exited),
+          serverRequestMethods: new Set(),
+          onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+        });
+
+        const requestError = yield* transport
+          .request("x/test", { hello: "world" })
+          .pipe(Effect.flip, Effect.orDie);
+        assert.strictEqual(requestError, exited);
+        assert.strictEqual(yield* Deferred.await(termination), exited);
+      }),
   );
 
   it.effect("does not treat intentional serverProtocol.end as a transport failure", () =>
