@@ -28,6 +28,25 @@ it("rejects other clients before looking at the active window", async () => {
   expect(await service.capture(":1.23")).toBe("pixels");
 });
 
+it("authorizes Silan desktop and dev bus names and rejects legacy T3 Code names", async () => {
+  for (const name of [
+    "Silan.SnapShot",
+    "Silan.Development.SnapShot",
+    "io.silan.desktop.SnapShot",
+    "io.silan.desktop.dev.SnapShot",
+  ]) {
+    const { service } = fixture({
+      getNameOwner: async (candidate) => (candidate === name ? ":1.50" : null),
+    });
+    expect(await service.capture(":1.50")).toBe("pixels");
+  }
+  const { service } = fixture({
+    getNameOwner: async (candidate) =>
+      candidate === "com.t3tools.T3Code.SnapShot" ? ":1.51" : null,
+  });
+  await expect(service.capture(":1.51")).rejects.toThrow("Only Silan");
+});
+
 it("rechecks the name owner on each capture", async () => {
   let owner = ":1.23";
   const { service } = fixture({ getNameOwner: async () => owner });

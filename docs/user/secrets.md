@@ -1,11 +1,10 @@
 # Secrets
 
+> **Not enabled by default in Silan 1:** The **Settings → Secrets** provider page is off by default in Silan 1. Private secret request cards from agents still work when an agent asks for a credential.
+
 Silan can read credentials from a secret provider, so the credential stays in your password
 manager and Silan saves only a reference to it. Agents can also ask you for a secret in a
 private card instead of in the chat.
-
-The Secrets settings page is in preview and is not in every build yet. Secret requests from agents
-work everywhere.
 
 ## Secret providers
 
@@ -39,7 +38,7 @@ credential in 1Password and refresh to use the new value.
 
 If 1Password is locked or signed out, the provider or feature that needs the secret shows an error
 naming the secret provider. Unlock 1Password on the server's machine, then select **Refresh** in
-**Settings → Providers**. Silan never replaces a saved credential it cannot read with another
+**Settings → Coding providers**. Silan never replaces a saved credential it cannot read with another
 login.
 
 ## Remove a secret provider

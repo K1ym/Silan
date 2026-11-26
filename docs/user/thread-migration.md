@@ -1,55 +1,28 @@
-# Threads from older Silan versions
+# Migrating a legacy T3 Code V1 database
 
-On your first V2 launch, Silan copies the V1 database, `state.sqlite`, into `statev2.sqlite`
-in the same data directory and migrates the copy. Your threads appear automatically, with full
-transcripts imported as needed. You do not need to run an import command.
+> **Not applicable in Silan 1:** Silan 1 starts directly on the V2 database format (`statev2.sqlite`) and has no earlier Silan V1 release. This page applies only if you are carrying over a legacy upstream **T3 Code V1** (`state.sqlite`) database.
 
-V1 continues using its original database while V2 uses the copy. The database import can run while
-V1 is open. Opening V2 again resumes your V2 history. The copy happens only once: later conversations
-and changes in either version do not sync to the other. Settings, attachments, and workspace files
-remain shared.
+On first V2 launch against a directory that has `state.sqlite` and no `statev2.sqlite`, the server copies `state.sqlite` into `statev2.sqlite` in the same data directory and migrates the copy automatically. You do not need to run an import command.
 
-The V2 desktop app uses a separate browser profile, so browser cookies and caches do not carry
-over from V1. You may need to sign in again to websites opened inside the app. On its first launch,
-the V2 desktop app copies stashed prompts, unsent drafts, layout, and theme from V1. Anything you
-change in V2 afterwards stays in V2.
+V1 continues using its original database while V2 uses the copy. The copy happens only once: later conversations and changes in either database do not sync to the other. Settings, attachments, and workspace files remain shared.
 
-The migrated thread keeps its title, project, provider and model selection, permission and
-interaction modes, branch or worktree, archive state, settlement state, snooze and pin state, and
-linked pull request. Silan also brings over user and assistant messages, their timestamps, and
-supported attachments. Large histories may appear in stages while the server imports transcripts.
+The migrated thread keeps its title, project, provider and model selection, permission and interaction modes, branch or worktree, archive state, settlement state, snooze and pin state, and linked pull request, along with user and assistant messages, timestamps, and supported attachments. Large histories may appear in stages while the server imports transcripts.
 
-The migration does not recreate the old provider's live session. It also does not convert old run
-records, checkpoints and diffs, tool activity, approval history, or proposed plan history into the
-new format. These items may be absent from a migrated timeline even though the conversation text is
-present.
+The migration does not recreate the old provider's live session, nor does it convert old run records, checkpoints and diffs, tool activity, approval history, or proposed plan history into the new format.
 
 ## Continuing a migrated thread
 
-The first new message starts a fresh provider session. Silan selects intact user and assistant
-messages using the same [handoff budget](./portable-handoffs.md) as a provider switch. Omitted text
-remains in the thread and can be retrieved by the agent. The migration retains its separate
-32,000-character recovery excerpt; neither that excerpt nor the handoff replaces the full imported
-transcript.
+The first new message starts a fresh provider session using the same [handoff budget](./portable-handoffs.md) as a provider switch. Omitted text remains in the thread and can be retrieved by the agent.
 
-Before continuing a long or important thread, read the recent transcript and include any older
-requirements the agent still needs in your next message. Starting a new thread and pasting a short
-handoff is also a good choice when the old conversation contains conflicting instructions.
+Before continuing a long or important thread, review the recent transcript and include any older requirements the agent still needs in your next message.
 
 ## Keeping a recovery copy
 
-Silan does not currently have a whole-thread export command. Before a major server update, stop
-the server and copy its `userdata` directory to a safe location. The default is
-`~/.silan/userdata` (or `<SILAN_HOME>/userdata`); a server started with `--base-dir <path>` uses `<path>/userdata`.
-
-If a migrated transcript is missing from the app, keep that copy unchanged. You can inspect the
-old transcript without starting a server against it:
+Before upgrading a legacy V1 database, stop the server and copy its `userdata` directory to a safe location. You can inspect a recovery copy read-only without starting a server against it:
 
 ```sh
 sqlite3 -readonly /path/to/recovery-copy/state.sqlite
 ```
-
-At the SQLite prompt, list recent legacy threads:
 
 ```sql
 .headers on
@@ -59,8 +32,6 @@ FROM projection_threads
 ORDER BY updated_at DESC;
 ```
 
-Then print one transcript, replacing `<thread-id>` with the value from the first query:
-
 ```sql
 SELECT role, text, created_at
 FROM projection_thread_messages
@@ -69,6 +40,4 @@ WHERE thread_id = '<thread-id>'
 ORDER BY created_at, message_id;
 ```
 
-Open only the copied database. Do not edit it or point a newer or older server at your recovery
-copy. If the affected environment is remote, make and inspect the copy on the machine that runs
-that environment.
+Open only the copied database; do not edit it or point a live server at your recovery copy.

@@ -1,45 +1,44 @@
-# FAQ
+# Frequently asked questions
 
-## How does Silan work with coding harnesses?
+## Do I need an account to use Silan?
 
-Silan combines an ongoing AI collaborator (configured with your chosen model endpoint) with a shared workspace where she and your coding harnesses can work side by side. For delegated coding tasks and direct coding threads, Silan drives existing harnesses installed on your machine: Claude Code, Codex, Cursor, Grok Build, OpenCode, Google Antigravity, Kiro, Pi, Muse Code, or fx. [Provider setup](./install.md#providers)
+No. Silan works locally on your computer without signing in. You only need an optional [Silan Connect](./silan-connect.md) account (Email verification code, GitHub, or Google) if you want your own computers to discover and connect to each other automatically across networks.
 
-## Can I use Silan with my Claude Code or Codex subscription?
+## Which platforms and languages does Silan 1 support?
 
-Yes. Install and sign in to the provider CLI on your machine, then enable it under **Settings → Providers**.
+Silan 1 ships for **Linux desktop** (`x86_64` and `arm64`) as `.AppImage` and `.deb` packages, with **English** and **Simplified Chinese** interfaces. macOS, Windows, and native mobile apps are not included in Silan 1.
 
-## How much does Silan cost?
+## Which model APIs can I use for Her model?
 
-Silan is free and open source under the MIT License (built on T3 Code). You bring your own model API keys and coding provider subscriptions, paying your providers directly. [Install](./install.md)
+Under **Settings → Her model**, Silan supports **OpenAI-compatible Chat Completions** and **OpenAI Responses** endpoints—including OpenAI, DeepSeek, OpenRouter, Moonshot / Kimi, SiliconFlow, and local servers such as Ollama, vLLM, or LM Studio.
 
-## How do I access my Silan host from another machine?
+Silan's own conversation model does not call the native Anthropic Messages API directly. To use Claude for coding work, enable **Claude Code** under **Settings → Coding providers**; to use Claude as her conversation model, connect it via an OpenAI-compatible gateway.
 
-Enable **Network access** or **Tailscale HTTPS** under **Settings → Sharing & access** on the Silan desktop host, then pair another browser or Silan desktop app on your LAN or tailnet using a one-time pairing link. [Remote access](./remote-access.md)
+## What is the difference between Her model, Bots, and Coding providers?
 
-## Can I add a bunch of accounts for one provider?
+- **Her model** (`Settings → Her model`) powers your direct conversations with Silan, her memory, note drafting, and delegation decisions.
+- **Coding providers** (`Settings → Coding providers`) are local agent CLIs such as Codex, Claude Code, Cursor, or OpenCode that execute bounded engineering runs in a workspace.
+- **Bots** ([Bots & groups](./bots-and-groups.md)) are persistent collaborators with a specialty, Space roles, access rules, and accumulated notes. Each Bot runs tasks using whichever coding provider and model you assign to it.
 
-Managing a large pool of rotating accounts inside the app is not recommended because automatic rotation risks provider terms-of-service enforcement.
+## Does a Space need a Git repository or local folder?
 
-Adding a second instance for a separate work account is supported: [Codex](./providers-codex.md#use-multiple-accounts) · [Claude](./providers-claude.md#separate-accounts-or-configurations). For a larger pool, manage it externally through a self-hosted proxy such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) and connect its pooled usage limits under [Usage](./usage.md#connect-a-cliproxyapi-hub).
+No. A [Space](./spaces.md) can exist without any mounted folder—for research, writing, planning, or ongoing decisions. You can mount one or more local folders or Git repositories whenever a Space needs code access, and unmount them anytime without deleting files on disk.
 
-## Can I use an API key or OpenRouter instead of a subscription?
+## Where does Silan store my data?
 
-Yes. Add a provider instance in **Settings → Providers** with its own API key and base URL. [OpenRouter](./providers-claude.md#openrouter) · [Provider instances](./install.md#providers)
+- **Conversations, notes, memory, settings, and logs:** `~/.silan` (or `SILAN_HOME`)
+- **Desktop window state and Chromium profile:** `~/.config/silan`
 
-## Does my code or conversation history go to external telemetry servers?
+To reclaim SQLite disk space after large deletions, open **Settings → System, archive & labs** and use **Reclaim** when offered.
 
-No. Your conversations, prompts, notes, memory, and workspace files go only to the model and coding providers you configure, never to T3's telemetry servers or Silan telemetry.
+## Does Silan send my chats or code to the cloud?
 
-Source builds without telemetry credentials send zero usage events. When an official Silan build configures Silan's own telemetry endpoint, it sends only basic anonymous operational events (such as provider, public model name, duration, and token totals) and you can turn it off anytime in **Settings** or by setting `SILAN_TELEMETRY_ENABLED=false`. [Product usage data](./telemetry.md)
+Only to the model APIs and coding providers you configure and use. Silan never sends data to upstream T3 services. When you use optional Silan Connect, chat messages, notes, code, diffs, and API keys flow directly over your computer's encrypted tunnel—never through the Silan Connect relay. See [Privacy & product usage data](./telemetry.md).
 
-## Worktrees are using disk space. How do I clean them up?
+## Can I turn off telemetry completely?
 
-Open **Settings → Worktrees → Cleanup** to turn on automatic worktree cleanup or run cleanup immediately. [Storage cleanup](./project-settings.md#storage-cleanup)
+Yes. Source and unconfigured builds have telemetry disabled by default. In official builds with telemetry configured, turn off **Anonymous usage telemetry** under **Settings → System, archive & labs**, or set `SILAN_TELEMETRY_ENABLED=false`.
 
-## What platforms does Silan 1 support?
+## How is Silan related to T3 Code?
 
-Silan 1 ships for **Linux desktop (`x86_64` and `arm64`, `.AppImage` and `.deb`)**. Download builds from [GitHub Releases](https://github.com/K1ym/Silan/releases). [Install](./install.md)
-
-## Why is my provider not showing up?
-
-Make sure the provider CLI is installed and on the `PATH` of the machine running Silan, and sign in there first (for example `codex login` or `claude auth login`). If you use a version manager, set **Binary path** explicitly in **Settings → Providers**. [Provider setup](./install.md#providers)
+Silan is built on top of open-source [T3 Code](https://github.com/pingdotgg/t3code) (MIT License) and keeps full upstream copyright and license attribution in [LICENSE](../../LICENSE).

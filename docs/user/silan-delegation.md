@@ -1,17 +1,38 @@
-# Silan delegation
+# Delegation, autonomy & Needs you
 
-Silan can run bounded Work through a provider you pick. By default she approves that Work herself when it stays inside the delegation scope you configured, and starts it without asking. Anything outside the scope — or anything she decides should be yours to decide — waits for your approval instead, with a one-line reason attached to the Work.
+Silan can run bounded tasks through a coding provider or specialist Bot you allow. Configure her autonomy, allowed providers, approval rules, and external MCP tools under **Settings → Delegation & external tools**.
 
-Every proposal records who approved it and why, so you can always see what Silan signed off on. You can stop a running attempt or revoke an approved Work at any time.
+## Autonomy & approval boundaries
 
-You can also write `askBefore` rules: a Work that matches one always waits for you, even when Silan would approve it herself. Path rules use glob patterns where `**` crosses directories and `*` stays inside one path segment; paths are normalized to forward slashes before matching, and a relative pattern anchors at any path boundary. An MCP rule names a configured server, optionally narrowed to one tool, and gates external MCP writes to it.
+Choose how often Silan checks in with you for routine actions (**Ask me more**, **Usual**, or **Ask me less**):
 
-Codex and Cursor keep a filesystem sandbox confined to the Work directory. Other executors get the Work directory as their working directory and a prompt that states the boundary, but nothing stops them technically. Overreach — a write outside the directory, an outward command such as `git push` — is detected only after the attempt finishes, from the events the provider reported, and the result is flagged instead of verified. Detection is best-effort and cannot catch indirect writes the provider did not report.
+- Within your configured scope, Silan can approve routine tasks herself and start them without interrupting you. Every self-approved task is recorded under **Decided for you** with why she signed off on it.
+- Anything outside your scope—or anything she judges should be your call—waits in **Needs you** with a short reason and files or diffs to inspect before you **Allow** or **Deny**.
+- You can stop a running task or revoke an approved task at any time.
 
-## Bots
+### Always ask first (`askBefore`) rules
 
-A Bot is a persistent collaborator with its own identity, specialty, project memberships, budget limits, and reusable skill notes. By default each Bot reports to Silan, who routes routine work and escalates sensitive decisions to you; you can also assign a Bot to lead a project or join a temporary group for a multi-part job.
+Under **Settings → Delegation & external tools**, you can require explicit approval before tasks cross specific boundaries—such as sending externally, spending money or calling billed services, touching files outside the mounted workspace, or matching custom path or MCP rules:
 
-You can add a Bot in two ways: ask Silan to draft one for the job at hand (either as a temporary helper that retires after the task finishes, or as a permanent collaborator), or create one yourself with a one-line specialty, default provider and model, and project access rules. Temporary helpers can be kept permanently at any point.
+- **Path rules** use glob patterns where `**` crosses directories and `*` stays inside one path segment; paths are normalized to forward slashes, and relative patterns anchor at any path boundary.
+- **MCP rules** name a configured external tool server (optionally narrowed to one tool) to gate external writes.
 
-A Bot is distinct from an executor (provider). Providers such as Codex, Claude, Cursor, or OpenCode are interchangeable runtime engines that execute a single run, without durable identity or project governance of their own. A Bot keeps its role, project permissions, and accumulated notes across tasks, and can switch to a different provider or model without changing who owns the work.
+### Sandbox boundaries
+
+Codex and Cursor keep a filesystem sandbox confined to the task directory. Other providers receive the task directory as their working directory and a prompt describing the boundary, without hard OS sandboxing. Overreach—such as writing outside the directory or running an outward command like `git push`—is detected on a best-effort basis from provider-reported events after the run finishes and flagged for your review rather than marked verified.
+
+## What she remembers
+
+Open **What she remembers** from the sidebar to inspect, correct, or control everything Silan carries across topics:
+
+- **About you** separates facts **You said** from inferences **She noticed** (which expire if unconfirmed), scoped either globally or to a specific [Space](./spaces.md).
+- You can **Correct** any entry in place, **Pause** an entry so it stops taking effect without deleting it, or **Resume** it later.
+- **For you to check** surfaces sensitive candidate inferences so you can confirm them or block entire categories under **Off limits**.
+- **How she writes for you** stores default style preferences for replies, notes, and summaries; **Kept for you** holds moments or facts you explicitly asked her to keep.
+- **Ongoing**, **Leads**, and **Still open** track cross-topic follow-ups and open questions alongside your Spaces.
+
+When Silan uses a memory or note in a reply, click the citation chip to see where it came from, skip it for the current topic (**Don't use this time**), or pause it immediately.
+
+## Bots & groups
+
+For persistent specialist collaborators with Space roles, worktree isolation, budget limits, and multi-Bot group coordination, see [Bots & groups](./bots-and-groups.md).
