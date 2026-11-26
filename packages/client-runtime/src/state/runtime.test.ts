@@ -341,6 +341,7 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
       includeUnderstanding: true,
       includeMemory: true,
       includeMatters: true,
+      includeSpaces: true,
     };
     const emptyPage = { entries: [], nextCursor: null };
     const references = { environmentId, ownerScope, revisions: [] };
