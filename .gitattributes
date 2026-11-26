@@ -8,5 +8,5 @@ packages/source-control-github/schema/** linguist-generated
 packages/issue-tracker-linear/schema/** linguist-generated
 apps/server/schema/** linguist-generated
 **/*.graphql.ts linguist-generated
-# Silan owns these parts; see docs/upstream.md for the one-time `git config merge.silan-ours.driver true`.
+# Silan owns these parts; configure locally with `git config merge.silan-ours.driver true`.
 apps/web/src/components/ui/** merge=silan-ours

@@ -1108,10 +1108,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("telemetry analytics diagnostics opt out privacy")],
   },
   {
-    id: "silan-built-on-t3",
-    title: msg("Built on T3 Code"),
+    id: "silan-acknowledgements",
+    title: msg("Open-source license & acknowledgements"),
     to: "/settings/about",
-    searchTerms: [msg("upstream open source mit license credits")],
+    searchTerms: [msg("open source mit license credits acknowledgements notices")],
   },
   {
     id: "provider-health-check-interval",

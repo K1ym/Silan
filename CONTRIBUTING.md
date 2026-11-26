@@ -2,7 +2,7 @@
 
 Thanks for your interest in contributing to **Silan**.
 
-Silan is maintained by a small team on top of open-source [T3 Code](https://github.com/pingdotgg/t3code). Because review bandwidth is our main bottleneck, **we accept bug-fix pull requests only**. New features must start in [GitHub Discussions](https://github.com/K1ym/Silan/discussions) and are accepted for implementation only after discussion approval.
+Silan is maintained by a small team. Because review bandwidth is our main bottleneck, **we accept bug-fix pull requests only**. New features must start in [GitHub Discussions](https://github.com/K1ym/Silan/discussions) and are accepted for implementation only after discussion approval.
 
 ## The best way to help
 
@@ -41,10 +41,6 @@ Explain how you reproduced the problem, how you verified the fix, and what you o
 - **Logic, state, or protocol fixes:** Add a focused test that fails before the fix and passes after.
 - **UI or visual changes:** Attach clear before/after screenshots (or a short recording for motion or timing changes) to the PR. Never commit PR-only screenshots into the repository.
 - Run `vp run check:changed` before pushing.
-
-## Built on T3 Code
-
-Silan is built on [T3 Code](https://github.com/pingdotgg/t3code) under the MIT License. Keep upstream copyright and license notices intact and avoid unnecessary churn that complicates upstream sync.
 
 ## Bans
 

@@ -57,8 +57,7 @@ This directory holds Silan documentation, organized by audience:
 
 ## Working on Silan
 
-Start with the [development runbook](./operations/development.md) and
-[upstream sync guide](./upstream.md).
+Start with the [development runbook](./operations/development.md).
 
 Internal notes preserve architectural decisions, constraints, and implementation traps that the
 source alone does not explain. Most code changes do not need an internal documentation update. Follow the
@@ -90,3 +89,7 @@ source alone does not explain. Most code changes do not need an internal documen
 - [Scenarios: real-app proof for a fix](./operations/scenarios.md)
 - [Release](./operations/release.md)
 - [Observability](./operations/observability.md)
+
+---
+
+- [Acknowledgements](./acknowledgements.md)

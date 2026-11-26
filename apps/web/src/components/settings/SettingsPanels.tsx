@@ -2584,17 +2584,19 @@ export function AboutSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection id="credits-licenses" title={gt("Credits & licenses")}>
+      <SettingsSection id="credits-licenses" title={gt("Open-source licenses & acknowledgements")}>
         <SettingsRow
-          id={setting("silan-built-on-t3").id}
-          title={gt("Built on T3 Code")}
-          description={gt("Silan is an open-source fork built on T3 Code under the MIT License.")}
+          id={setting("silan-acknowledgements").id}
+          title={gt("Open-source license & acknowledgements")}
+          description={gt(
+            "Silan is open-source software under the MIT License. Read the license terms and acknowledgements.",
+          )}
           control={
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 render={
                   <a
-                    href="https://github.com/pingdotgg/t3code"
+                    href="https://github.com/K1ym/Silan/blob/main/docs/acknowledgements.md"
                     target="_blank"
                     rel="noreferrer noopener"
                   />
@@ -2602,12 +2604,12 @@ export function AboutSettingsPanel() {
                 size="sm"
                 variant="outline"
               >
-                T3 Code
+                <T>Acknowledgements</T>
               </Button>
               <Button
                 render={
                   <a
-                    href="https://github.com/pingdotgg/t3code/blob/main/LICENSE"
+                    href="https://github.com/K1ym/Silan/blob/main/LICENSE"
                     target="_blank"
                     rel="noreferrer noopener"
                   />

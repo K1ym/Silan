@@ -33,12 +33,8 @@ To reclaim SQLite disk space after large deletions, open **Settings → Maintena
 
 ## Does Silan send my chats or code to the cloud?
 
-Only to the model APIs and coding providers you configure and use. Silan never sends data to upstream T3 services. When you use optional Silan Connect, chat messages, notes, code, diffs, and API keys flow directly over your computer's encrypted tunnel—never through the Silan Connect relay. See [Privacy & product usage data](./telemetry.md).
+Only to the model APIs and coding providers you configure and use. When you use optional Silan Connect, chat messages, notes, code, diffs, and API keys flow directly over your computer's encrypted tunnel—never through the Silan Connect relay. See [Privacy & product usage data](./telemetry.md).
 
 ## Can I turn off telemetry completely?
 
 Yes. Source and unconfigured builds have telemetry disabled by default. In official builds with telemetry configured, turn off **Anonymous usage telemetry** under **Settings → About Silan** (**Privacy & telemetry**), or set `SILAN_TELEMETRY_ENABLED=false`.
-
-## How is Silan related to T3 Code?
-
-Silan is built on top of open-source [T3 Code](https://github.com/pingdotgg/t3code) (MIT License) and keeps full upstream copyright and license attribution in [LICENSE](../../LICENSE).

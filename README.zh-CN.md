@@ -59,17 +59,17 @@ silan
 
 查看完整 [文档目录](./docs/README.md)：
 
-| 文档 | 内容说明 |
-| --- | --- |
-| [Install & first launch](./docs/user/install.md) | 安装包、系统要求、首次配置与本机数据目录 |
-| [Spaces & mounts](./docs/user/spaces.md) | 空间组织方式与按需挂载本地目录 / Git 仓库 |
-| [Notes](./docs/user/notes.md) | 块级笔记编辑器、赭线审阅与接管机制 |
-| [Delegation & Needs you](./docs/user/silan-delegation.md) | 授权边界、审批规则与操作留痕 |
-| [Bots & groups](./docs/user/bots-and-groups.md) | 常驻专长 Bot 与多 Bot 群组协同 |
-| [Silan Connect](./docs/user/silan-connect.md) | 可选端到端加密跨机发现与互联 |
-| [Remote access](./docs/user/remote-access.md) | 局域网、Tailscale、EasyTier 与反代直连配置 |
-| [Privacy & usage data](./docs/user/telemetry.md) | 本机主权、可选遥测关闭方式与自托管 OTLP 导出 |
-| [FAQ](./docs/user/faq.md) | 常见问题与排查 |
+| 文档                                                      | 内容说明                                     |
+| --------------------------------------------------------- | -------------------------------------------- |
+| [Install & first launch](./docs/user/install.md)          | 安装包、系统要求、首次配置与本机数据目录     |
+| [Spaces & mounts](./docs/user/spaces.md)                  | 空间组织方式与按需挂载本地目录 / Git 仓库    |
+| [Notes](./docs/user/notes.md)                             | 块级笔记编辑器、赭线审阅与接管机制           |
+| [Delegation & Needs you](./docs/user/silan-delegation.md) | 授权边界、审批规则与操作留痕                 |
+| [Bots & groups](./docs/user/bots-and-groups.md)           | 常驻专长 Bot 与多 Bot 群组协同               |
+| [Silan Connect](./docs/user/silan-connect.md)             | 可选端到端加密跨机发现与互联                 |
+| [Remote access](./docs/user/remote-access.md)             | 局域网、Tailscale、EasyTier 与反代直连配置   |
+| [Privacy & usage data](./docs/user/telemetry.md)          | 本机主权、可选遥测关闭方式与自托管 OTLP 导出 |
+| [FAQ](./docs/user/faq.md)                                 | 常见问题与排查                               |
 
 ## 本地开发与贡献
 
@@ -84,5 +84,4 @@ vp run dev
 
 ## 开源协议
 
-MIT 协议 — 详见 [LICENSE](./LICENSE)（Copyright © 2026 T3 Tools Inc. & Eremion）。  
-基于开源项目 [T3 Code](https://github.com/pingdotgg/t3code) 构建（MIT 协议）。
+MIT 协议 — 详见 [LICENSE](./LICENSE)。第三方许可与致谢见 [致谢](./docs/acknowledgements.md)。

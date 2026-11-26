@@ -32,7 +32,7 @@
 | Notes [`styles/index.css`](../vendor/notes-upstream-2026-11-17/src/styles/index.css) 有 `:root`、`body`、`#root` 和 Terminus 字体变量；[`layer.ts`](../vendor/notes-upstream-2026-11-17/src/components/layer.ts) 的 portal 可进入 `document.body` 或原生 dialog                                                                                                                                                                                                                                                     | 样式、字体、portal 容器与 top-layer 要成组适配。不能只包一个 CSS 容器却漏掉 dialog/Toast，不能把全局 Notes CSS 倒进 T3。                                                            |
 | Notes [`Model.commit`](../vendor/notes-upstream-2026-11-17/src/model/operations.ts) 同步更新内存；窗口命令另有保存/撤销处理                                                                                                                                                                                                                                                                                                                                                                                         | 服务端收集 mutation，再在事务中校验版本并落盘。内存出现内容不能当“保存成功”；人和 Agent 必须经过同一写入服务。                                                                      |
 
-Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地工程基线2026-11-17)，不在这里维护第二份环境结果。
+Notes 依赖清单和工具链实测由维护者基线文档记录，不在这里维护第二份环境结果。
 
 ## 3. 最小数据与运行契约
 
@@ -106,7 +106,7 @@ Notes 依赖清单和工具链实测统一见 [S0 记录](upstream.md#s0-本地�
 
 **2026-11-18 修订顺序**（目的一致性审查后由产品负责人确认）：先修复连续性、并发、流式落库、Notes 推送与独立模型设置（含 OpenAI Chat Completions 与 Responses 两种协议），再落地推断生效策略、姿态提示与体验类 eval（含裸模型对照），然后 S2.3a → 最小 S3.1a → S3.1b → 简化 S3.3b 先闭合“讨论 → 改材料 → 委托 → 核验 → 接续”的完整合作环；接着把 S3.2 建成对齐 Codex 级的 Silan 原生 harness；随后是在场层（移动端 Silan 对话、介入通知）与对外 Silan MCP，最后才是 S2.2c、S2.3b–d 与 S4；界面精调与去 T3 品牌化（§10.5）在合作环与 harness 稳定后单独安排。S1.4 的人工真实交互验收在姿态提示定稿后补做。下文切片正文仍是各自的验收契约。
 
-**2026-11-24 当前阶段**：Silan 1 即将**公开发布，只发 Linux，用新外壳**。前端按切片推进（品牌资产见 [`assets/silan/`](../assets/silan/README.md)，UI/UX 方向与零件、文案、头部规范见 [`docs/silan/`](silan/uiux-direction.md)，只做 Web 与桌面端、移动端暂不改动，遵守 [upstream.md 前端改动边界](upstream.md#前端改动边界)）；后端只做前端需要的部分，Bot 后端是这期间的特批例外且已合入；在场层、S2.2c、S2.3b–d 以及 S4 其余部分仍然暂停；上游合并暂停到 Silan 1 发布之后。发布前最后一步是「和 T3 分家」（数据目录、身份、自动更新与 T3 服务，方案见仓库外的 `.t3/handoff/silan-release-separation.md`）。
+**2026-11-24 当前阶段**：Silan 1 即将**公开发布，只发 Linux，用新外壳**。前端按切片推进（品牌资产见 [`assets/silan/`](../assets/silan/README.md)，UI/UX 方向与零件、文案、头部规范见 [`docs/silan/`](silan/uiux-direction.md)，只做 Web 与桌面端）；后端只做前端需要的部分，Bot 后端是这期间的特批例外且已合入；在场层、S2.2c、S2.3b–d 以及 S4 其余部分仍然暂停；上游合并暂停到 Silan 1 发布之后。发布前最后一步是完成独立身份与运行环境分离（数据目录、身份、自动更新与中继服务，方案见仓库外的 `.t3/handoff/silan-release-separation.md`）。
 
 **全量改名（2026-11-23 完成）**：用户定在手上的切片合入后，单独做一刀，把仓库里剩下的 Alice 全部改成 Silan，包括代码标识符、文件和目录名、数据库表名、协议方法名和已存数据里的值。没有在用的旧客户端，主检出的实际数据库里也没有 Alice 的表，所以不做新旧协议兼容，也不做数据迁移；各 worktree 的开发数据库改名后重建即可。做的时候其他窗口暂停开新分支。`docs/references/` 下的历史记录和 `.repos/` 下的第三方代码不改。代码标识符、目录、表（`silan_*`、`silan_migrations`）、协议方法（`silan.*`）和已存数据里的值现都用 silan；`docs/references/`、`.repos/`、`vendor/`、Git 历史和仓库名 `K1ym/Alice` 保留；各 worktree 的开发数据库需重建。
 
@@ -504,10 +504,10 @@ S3.2 把 Silan 自有运行核心建成**完整、稳健、先进、对齐 Codex
 
 > 本节将在 UI/UX 方向定稿后整节重写；下文的视觉方向（蓝色系、纸墨层次）已由品牌手册（[`assets/silan/`](../assets/silan/README.md)）取代。
 
-产品负责人 2026-11-19 确认：在合作环与原生 harness 稳定后，单独安排一轮“Silan 化”精调，把界面和用户可见的返回内容从 T3 Code 调成 Silan 的样子。视觉方向以品牌专班（蓝色系、纸墨层次、花瓣标识方向）为准。
+产品负责人 2026-11-19 确认：在合作环与原生 harness 稳定后，单独安排一轮“Silan 化”精调，把界面和用户可见的返回内容统一调成 Silan 的样子。视觉方向以品牌专班（蓝色系、纸墨层次、花瓣标识方向）为准。
 
-- **范围**：移除或替换所有用户可见的 T3 品牌资产（应用名、窗口标题如 “T3 Code (Dev)”、Logo、启动画面、favicon/应用图标、关于页、配对页文案）；重排导航与设置的信息架构和布局，让 Silan 相关设置成为一等入口，代码工作相关项退为次级；Silan 对话、面板、Work 卡片的版式与密度精调；服务端返回给用户或模型的 T3 字样（错误信息、健康检查提示、CLI 帮助、MCP 工具名与描述如 `t3_*`、通知文案）改为 Silan 语境；Web、桌面与移动端一致。
-- **约束**：保留 MIT 许可与上游归属声明；内部包名（`@t3tools/*`）、目录与协议标识不为改名而改名，品牌集中到单一品牌模块与 i18n 键，降低与 T3 上游选择性同步（见 [upstream.md](upstream.md)）的冲突；MCP 工具改名需同时提供兼容别名或明确迁移；`components/ui` 继续用 variant 管理外观，不在调用处堆样式。
+- **范围**：移除或替换所有用户可见的旧品牌资产（应用名、窗口标题、Logo、启动画面、favicon/应用图标、关于页、配对页文案）；重排导航与设置的信息架构和布局，让 Silan 相关设置成为一等入口，代码工作相关项退为次级；Silan 对话、面板、Work 卡片的版式与密度精调；服务端返回给用户或模型的旧品牌字样（错误信息、健康检查提示、CLI 帮助、通知文案）改为 Silan 语境；Web 与桌面端一致。
+- **约束**：保留 MIT 许可与致谢声明（见 [acknowledgements.md](acknowledgements.md)）；内部包名（`@t3tools/*`）、目录与协议标识不为改名而改名，品牌集中到单一品牌模块与 i18n 键；MCP 工具改名需同时提供兼容别名或明确迁移；`components/ui` 继续用 variant 管理外观，不在调用处堆样式。
 - **验收**：用户可见文本与资产扫描无 T3 残留（许可/归属除外）；设置页布局前后截图对比；三端截图；i18n 全语言通过；上游同步演练一次确认冲突面可控。
 
 ## 11. 暂不进入 S0–S4 的能力

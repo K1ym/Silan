@@ -1,6 +1,6 @@
 # Open source licenses
 
-Silan is built on [T3 Code](https://github.com/pingdotgg/t3code) (MIT License) and includes third-party open-source software and adapted assets. To read their license and attribution notices:
+Silan is distributed under the [MIT License](../../LICENSE) and includes third-party open-source software and adapted assets. See [Acknowledgements](../acknowledgements.md) for credits. To read third-party license and attribution notices:
 
 - Open **Settings → About Silan**, find **Open source licenses**, and select **View licenses**.
 

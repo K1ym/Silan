@@ -401,8 +401,8 @@ it("keeps each track's ids unique and its names on its own prefix", () => {
   );
 });
 
-// The Silan boundary: an Silan migration may create, alter, index, or reference silan_* tables
-// only (docs/upstream.md). FROM/JOIN targets are not scanned: CTE and alias names are not tables.
+// The Silan boundary: a Silan migration may create, alter, index, or reference silan_* tables
+// only. FROM/JOIN targets are not scanned: CTE and alias names are not tables.
 it.effect("Silan migration files only touch silan_* tables", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

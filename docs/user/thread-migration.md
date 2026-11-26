@@ -1,6 +1,6 @@
-# Migrating a legacy T3 Code V1 database
+# Migrating a legacy V1 database
 
-> **Not applicable in Silan 1:** Silan 1 starts directly on the V2 database format (`statev2.sqlite`) and has no earlier Silan V1 release. This page applies only if you are carrying over a legacy upstream **T3 Code V1** (`state.sqlite`) database.
+> **Not applicable in Silan 1:** Silan 1 starts directly on the V2 database format (`statev2.sqlite`) and has no earlier Silan V1 release. This page applies only if you are carrying over a legacy V1 (`state.sqlite`) database.
 
 On first V2 launch against a directory that has `state.sqlite` and no `statev2.sqlite`, the server copies `state.sqlite` into `statev2.sqlite` in the same data directory and migrates the copy automatically. You do not need to run an import command.
 

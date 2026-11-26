@@ -2,7 +2,7 @@
 
 ## First checkout
 
-T3 Code uses [Vite+](https://viteplus.dev/guide/). Install its global `vp` command:
+Silan uses [Vite+](https://viteplus.dev/guide/). Install its global `vp` command:
 
 ```sh
 curl -fsSL https://vite.plus | bash
@@ -26,22 +26,6 @@ Open the pairing URL printed by the dev runner. The bare origin does not authent
 a new browser.
 
 Prefer a container? See [Dev container](../internals/devcontainer.md) for VS Code and Codespaces setup.
-
-## Forge mirror (optional)
-
-GitHub is the source of truth. [source.tanstack.com/@pingdotgg/t3code](https://source.tanstack.com/@pingdotgg/t3code)
-is a two-way synced mirror built for many agents working at once. You never need it to contribute.
-
-```sh
-git remote set-url origin https://source.tanstack.com/@pingdotgg/t3code.git
-git remote add github https://github.com/pingdotgg/t3code.git
-src auth login --web && src auth setup-git
-```
-
-With `origin` on the mirror, use `src` (it takes `gh`'s commands and flags) and its `source` agent
-skill for PRs, issues, reviews, and CI, and leave GitHub's API alone. Pull requests into `main`
-merge on GitHub, so GitHub's required checks and reviews still apply. Numbers can differ between
-the two forges; in text that reaches GitHub, use the GitHub number.
 
 ## Choosing a dev process
 
@@ -165,7 +149,7 @@ reloads by itself. The license manifest is not generated in this mode. `--built`
 
 Use this only on a hostname where you trust every service. Browsers send cookies to all ports
 on that hostname. Any service you visit there can receive the reusable admin credential,
-including services unrelated to T3 Code. If you run untrusted services on that hostname, keep
+including services unrelated to Silan. If you run untrusted services on that hostname, keep
 normal per-environment pairing instead.
 
 To use one browser profile across web dev worktrees on the same hostname, generate one fixed

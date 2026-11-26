@@ -241,7 +241,7 @@ describe("searchSettings", () => {
       ["External tools (MCP)", "silan-mcp"],
       ["7-day usage", "silan-usage"],
       ["Anonymous usage telemetry", "silan-telemetry"],
-      ["Built on T3 Code", "silan-built-on-t3"],
+      ["Open-source license & acknowledgements", "silan-acknowledgements"],
     ] as const) {
       expect(searchSettings(title)[0]?.id, title).toBe(id);
     }

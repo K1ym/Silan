@@ -59,17 +59,17 @@ All conversations, notes, memories, and logs live locally under `~/.silan` (conf
 
 Browse the full [documentation index](./docs/README.md):
 
-| Guide | What it covers |
-| --- | --- |
-| [Install & first launch](./docs/user/install.md) | Packages, requirements, first-run setup, data directories |
-| [Spaces & mounts](./docs/user/spaces.md) | Organizing ongoing work and mounting local folders or repos |
-| [Notes](./docs/user/notes.md) | Block editor, authorship margin rules, and review workflow |
-| [Delegation & Needs you](./docs/user/silan-delegation.md) | Autonomy boundaries, approval rules, and audit trail |
-| [Bots & groups](./docs/user/bots-and-groups.md) | Persistent specialist Bots and multi-Bot coordination |
-| [Silan Connect](./docs/user/silan-connect.md) | Optional encrypted multi-machine discovery and sync |
-| [Remote access](./docs/user/remote-access.md) | Direct LAN, Tailscale, EasyTier, and reverse-proxy pairing |
-| [Privacy & usage data](./docs/user/telemetry.md) | Local storage, optional telemetry opt-out, and OTLP export |
-| [FAQ](./docs/user/faq.md) | Common questions and troubleshooting |
+| Guide                                                     | What it covers                                              |
+| --------------------------------------------------------- | ----------------------------------------------------------- |
+| [Install & first launch](./docs/user/install.md)          | Packages, requirements, first-run setup, data directories   |
+| [Spaces & mounts](./docs/user/spaces.md)                  | Organizing ongoing work and mounting local folders or repos |
+| [Notes](./docs/user/notes.md)                             | Block editor, authorship margin rules, and review workflow  |
+| [Delegation & Needs you](./docs/user/silan-delegation.md) | Autonomy boundaries, approval rules, and audit trail        |
+| [Bots & groups](./docs/user/bots-and-groups.md)           | Persistent specialist Bots and multi-Bot coordination       |
+| [Silan Connect](./docs/user/silan-connect.md)             | Optional encrypted multi-machine discovery and sync         |
+| [Remote access](./docs/user/remote-access.md)             | Direct LAN, Tailscale, EasyTier, and reverse-proxy pairing  |
+| [Privacy & usage data](./docs/user/telemetry.md)          | Local storage, optional telemetry opt-out, and OTLP export  |
+| [FAQ](./docs/user/faq.md)                                 | Common questions and troubleshooting                        |
 
 ## Local development & contributing
 
@@ -84,5 +84,4 @@ We accept **bug-fix pull requests only**; new feature proposals should start in 
 
 ## License
 
-MIT — see [LICENSE](./LICENSE) (Copyright © 2026 T3 Tools Inc. & Eremion).  
-Built on [T3 Code](https://github.com/pingdotgg/t3code), used under the MIT License.
+MIT — see [LICENSE](./LICENSE). For third-party notices and credits, see [Acknowledgements](./docs/acknowledgements.md).

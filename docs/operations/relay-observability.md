@@ -1,6 +1,6 @@
 # Relay observability
 
-> For maintainers. Using T3 Code? See [docs/user](../user/).
+> For maintainers. Using Silan? See [docs/user](../user/).
 
 The relay Alchemy stack owns a shared Axiom trace setup:
 
@@ -151,7 +151,7 @@ account limit, which Cloudflare raised to 20,000 calls per 5 minutes in October 
 was about 2,100).
 
 **Traffic dropped.** The Worker is down, a deploy broke it, or spans stopped reaching Axiom. Check
-`https://relay.t3.codes/health` first.
+`https://<your-relay-host>/health` first.
 
 **Tunnel cleanup stopped / tunnel deletions failing.** Monitors for the five-minute reaper that deletes
 idle Cloudflare tunnels. "Stopped" pages after two hours without a finished sweep, so it also fires
