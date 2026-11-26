@@ -758,12 +758,26 @@ it.effect.each([
 );
 
 it.effect(
-  "parses delta.reasoning_content and delta.reasoning without leaking thought_signature",
+  "parses delta reasoning variants without leaking signatures, encrypted blocks, or leading whitespace text",
   () =>
     Effect.gen(function* () {
       const upstream = reply(
-        chunk({ reasoning_content: "Step 1. " }) +
-          chunk({ reasoning: "Step 2." }) +
+        // Leading whitespace in content before structured reasoning must not emit a premature textDelta.
+        chunk({ content: "\n  " }) +
+          chunk({ reasoning_content: "Step 1. " }) +
+          chunk({
+            reasoning: "Step 2. ",
+            reasoning_details: [{ type: "reasoning.text", text: "Step 2. " }],
+          }) +
+          chunk({ thinking: "Step 3. " }) +
+          chunk({ thought: "Step 4. " }) +
+          chunk({
+            reasoning_details: [
+              { type: "reasoning.summary", summary: "Step 5. " },
+              { type: "reasoning.text", text: "Step 6." },
+              { type: "reasoning.encrypted", data: "ENCRYPTED_BLOB==" },
+            ],
+          }) +
           chunk({
             tool_calls: [
               {
@@ -782,16 +796,24 @@ it.effect(
       const events = yield* service
         .stream(request)
         .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(events.some((event) => event.type === "textDelta")).toBe(false);
       const reasoning = events.flatMap((event) =>
         event.type === "reasoningDelta" ? [event.text] : [],
       );
-      expect(reasoning).toEqual(["Step 1. ", "Step 2."]);
+      expect(reasoning).toEqual([
+        "Step 1. ",
+        "Step 2. ",
+        "Step 3. ",
+        "Step 4. ",
+        "Step 5. Step 6.",
+      ]);
       expect(reasoning.join("")).not.toContain("SECRET_SIG");
+      expect(reasoning.join("")).not.toContain("ENCRYPTED_BLOB");
     }),
 );
 
 it.effect(
-  "splits leading <thought> and <think> tags across chunks while preserving literal body tags",
+  "splits leading <thought>, <think>, and <thinking> tags across chunks while preserving literal body tags",
   () =>
     Effect.gen(function* () {
       const service = yield* driver();
@@ -826,6 +848,23 @@ it.effect(
       ).toEqual([
         { type: "reasoningDelta", text: "Check" },
         { type: "textDelta", text: "OK" },
+      ]);
+
+      const splitThinking = reply(
+        chunk({ content: "<THINKING>Deep " }) +
+          chunk({ content: "check</THINKING>\nReady" }) +
+          chunk({}, "stop") +
+          done,
+      );
+      const thinkingEvents = yield* service
+        .stream(request)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, splitThinking));
+      expect(
+        thinkingEvents.filter((e) => e.type === "reasoningDelta" || e.type === "textDelta"),
+      ).toEqual([
+        { type: "reasoningDelta", text: "Deep " },
+        { type: "reasoningDelta", text: "check" },
+        { type: "textDelta", text: "Ready" },
       ]);
     }),
 );

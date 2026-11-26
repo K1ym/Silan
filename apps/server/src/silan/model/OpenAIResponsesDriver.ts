@@ -44,6 +44,7 @@ const decodeEvent = Schema.decodeUnknownResult(
       item_id: Schema.optionalKey(Schema.Unknown),
       item: Schema.optionalKey(Schema.Unknown),
       delta: Schema.optionalKey(Schema.Unknown),
+      text: Schema.optionalKey(Schema.Unknown),
       arguments: Schema.optionalKey(Schema.Unknown),
       code: Schema.optionalKey(Schema.Unknown),
       message: Schema.optionalKey(Schema.Unknown),
@@ -100,17 +101,15 @@ const decodeCall = Schema.decodeUnknownResult(
   }),
 );
 const decodeReasoning = Schema.decodeUnknownResult(SilanModelReasoningItem);
+const ReasoningTextPart = Schema.Struct({
+  type: Schema.String,
+  text: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
 const decodeReasoningSummary = Schema.decodeUnknownResult(
   Schema.Struct({
     type: Schema.Literal("reasoning"),
-    summary: Schema.optionalKey(
-      Schema.Array(
-        Schema.Struct({
-          type: Schema.String,
-          text: Schema.optionalKey(Schema.String),
-        }),
-      ),
-    ),
+    summary: Schema.optionalKey(Schema.NullOr(Schema.Array(ReasoningTextPart))),
+    content: Schema.optionalKey(Schema.NullOr(Schema.Array(ReasoningTextPart))),
   }),
 );
 const decodeArguments = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.JsonObject));
@@ -165,6 +164,7 @@ function readEvents(
   const calls = new Map<number, PendingCall>();
   const reasoning = new Map<number, SilanModelReasoningItem>();
   const streamedReasoningIndexes = new Set<number>();
+  const doneReasoningIndexes = new Set<number>();
   const invalid = new SilanModelError({ reason: "protocolError" });
 
   // Item and frame decoding share the request's tracing boundary.
@@ -211,12 +211,17 @@ function readEvents(
     if (type.success.type === "reasoning" && !added) {
       const decoded = decodeReasoning({ index, item });
       if (Result.isSuccess(decoded)) reasoning.set(index, decoded.success);
-      if (!streamedReasoningIndexes.has(index)) {
+      if (!streamedReasoningIndexes.has(index) && !doneReasoningIndexes.has(index)) {
         const summaryItem = decodeReasoningSummary(item);
-        if (Result.isSuccess(summaryItem) && summaryItem.success.summary) {
-          const text = summaryItem.success.summary
+        if (Result.isSuccess(summaryItem)) {
+          const summaryText = (summaryItem.success.summary ?? [])
             .flatMap((part) => (part.type === "summary_text" && part.text ? [part.text] : []))
             .join("\n\n");
+          const text =
+            summaryText ||
+            (summaryItem.success.content ?? [])
+              .flatMap((part) => (part.type === "reasoning_text" && part.text ? [part.text] : []))
+              .join("\n\n");
           if (text) {
             streamedReasoningIndexes.add(index);
             events.push({
@@ -309,9 +314,24 @@ function readEvents(
       case "response.reasoning_text.delta":
         if (typeof event.delta !== "string") return yield* invalid;
         start();
-        if (isIndex(event.output_index)) streamedReasoningIndexes.add(event.output_index);
         if (event.delta !== "") {
+          if (isIndex(event.output_index)) streamedReasoningIndexes.add(event.output_index);
           const text = pendingSummaryBreak ? `\n\n${event.delta}` : event.delta;
+          pendingSummaryBreak = false;
+          emittedReasoning = true;
+          events.push({ type: "reasoningDelta", text });
+        }
+        break;
+      case "response.reasoning_summary_text.done":
+      case "response.reasoning_text.done":
+        if (typeof event.text !== "string") return yield* invalid;
+        start();
+        if (
+          event.text !== "" &&
+          (!isIndex(event.output_index) || !streamedReasoningIndexes.has(event.output_index))
+        ) {
+          if (isIndex(event.output_index)) doneReasoningIndexes.add(event.output_index);
+          const text = emittedReasoning ? `\n\n${event.text}` : event.text;
           pendingSummaryBreak = false;
           emittedReasoning = true;
           events.push({ type: "reasoningDelta", text });

@@ -1,6 +1,7 @@
 import { SILAN_TOOLS } from "../runtime/SilanTools.ts";
 import { defaultSilanPrompts } from "./SilanPrompts.ts";
 import {
+  SilanConversationId,
   SilanExperienceId,
   SilanMessageId,
   SilanRevision,
@@ -126,11 +127,16 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     recalled: [preferred, keywordHit],
   });
   expect(withRecall?.messages[0]).toBe(first?.messages[0]);
-  expect(JSON.parse(withRecall?.messages[1]?.content ?? "{}")).toMatchObject({
-    recalledUnderstanding: [preferred, keywordHit],
+  const { source: _preferredSource, ...preferredForModel } = preferred;
+  const { source: _keywordSource, ...keywordHitForModel } = keywordHit;
+  const withRecallDynamic = JSON.parse(withRecall?.messages[1]?.content ?? "{}");
+  expect(withRecallDynamic).toMatchObject({
+    recalledUnderstanding: [preferredForModel, keywordHitForModel],
     continuingPartialReply: true,
     ownerContextTruncated: true,
   });
+  expect(withRecall?.messages[1]?.content).not.toContain("experienceId");
+  expect(withRecall?.messages[1]?.content).not.toContain("attachedTextSnapshots");
   expect(withRecall?.messages.slice(-2)).toEqual([
     { role: "user", content: "What about the material?" },
     { role: "assistant", content: "I checked" },
@@ -401,4 +407,35 @@ it("formats local time of day safely, emits nowSurface only when present, and ap
       },
     },
   });
+
+  // Owner-stable context precedes conversation-level context, which precedes turn-volatile fields (nowSurface, userEvidence).
+  const ordered = compileSilanContext({
+    input: "你好",
+    inputMessageId: SilanMessageId.make("msg-1"),
+    conversation: {
+      conversationId: SilanConversationId.make("conv-1"),
+      title: null,
+      revision: SilanRevision.make(1),
+    },
+    workingDefaults: [
+      {
+        artifact: "reply",
+        dimension: "length",
+        value: "brief",
+        basis: "stated",
+      },
+    ],
+    nowSurface: {
+      selfState: { localTimeOfDay: "上午 09:30" },
+    },
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+  });
+  const orderedKeys = Object.keys(JSON.parse(ordered?.messages[1]?.content ?? "{}"));
+  expect(orderedKeys.indexOf("workingDefaults")).toBeLessThan(orderedKeys.indexOf("conversation"));
+  expect(orderedKeys.indexOf("conversation")).toBeLessThan(orderedKeys.indexOf("nowSurface"));
+  expect(orderedKeys.indexOf("nowSurface")).toBeLessThan(orderedKeys.indexOf("userEvidence"));
 });

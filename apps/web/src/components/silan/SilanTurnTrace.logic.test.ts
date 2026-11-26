@@ -267,6 +267,62 @@ describe("SilanTurnTrace.logic", () => {
     });
     expect(pureGreeting.isPureGreeting).toBe(true);
     expect(pureGreeting.canExpand).toBe(false);
+
+    // Hidden reasoning tokens with no thought text and no other steps: do not show an expandable drawer.
+    const hiddenOnly = projectSilanTurnTrace({
+      run: {
+        status: "completed",
+        failure: null,
+        materialNames: [],
+        activity: [],
+        usage: {
+          modelCalls: 1,
+          inputTokens: 219,
+          outputTokens: 39,
+          reasoningTokens: 26,
+          firstTokenMs: 9100,
+          durationMs: 9127,
+        },
+      },
+      hasVisibleText: true,
+      bufferDraining: false,
+    });
+    expect(hiddenOnly.hasThinking).toBe(true);
+    expect(hiddenOnly.thinkingSeconds).toBe("9.1");
+    expect(hiddenOnly.canExpand).toBe(false);
+    expect(hiddenOnly.items).toEqual([]);
+
+    // Hidden reasoning tokens + auto-title (or tools): keep expandable for the steps and prepend a plain notice,
+    // subtracting local tool duration from firstTokenMs so thinking time matches persisted reasoning duration.
+    const hiddenWithTitle = projectSilanTurnTrace({
+      run: {
+        status: "completed",
+        failure: null,
+        materialNames: [],
+        activity: [
+          { kind: "tool", tool: "readNote", target: "1232", durationMs: 500 },
+          { kind: "title", title: "新对话问候" },
+        ],
+        usage: {
+          modelCalls: 2,
+          inputTokens: 800,
+          outputTokens: 120,
+          reasoningTokens: 180,
+          firstTokenMs: 4500,
+          durationMs: 5200,
+        },
+      },
+      hasVisibleText: true,
+      bufferDraining: false,
+    });
+    expect(hiddenWithTitle.hasThinking).toBe(true);
+    expect(hiddenWithTitle.thinkingSeconds).toBe("4.0");
+    expect(hiddenWithTitle.canExpand).toBe(true);
+    expect(hiddenWithTitle.items.map((item) => item.kind)).toEqual([
+      "hiddenReasoning",
+      "step",
+      "step",
+    ]);
   });
 
   it("interleaves persisted W-28 reasoning rounds, tool targets/durations, live round deltas, and activeTools", () => {

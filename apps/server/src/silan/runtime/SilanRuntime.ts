@@ -347,6 +347,9 @@ const make = Effect.gen(function* () {
     onReasoning: (delta: string) => Effect.Effect<void, SilanRunFailure> = () => Effect.void,
   ) {
     const requestedAt = yield* Clock.currentTimeMillis;
+    let firstOutputAt: number | undefined;
+    let firstTextAt: number | undefined;
+    let reasoningChars = 0;
     let eventCount = 0;
     let text = "";
     let started = false;
@@ -357,6 +360,11 @@ const make = Effect.gen(function* () {
     const calls: SilanModelToolCall[] = [];
     const ids = new Set<string>();
     const indexes = new Set<number>();
+    const markFirstOutput = Effect.fnUntraced(function* () {
+      if (firstOutputAt !== undefined) return;
+      firstOutputAt = yield* Clock.currentTimeMillis;
+      yield* Effect.annotateCurrentSpan("silan.first_output_ms", firstOutputAt - requestedAt);
+    });
     yield* binding.stream(request, signal).pipe(
       Stream.tapError(({ reason, status, providerMessage, toolIndex }) =>
         reason === "aborted"
@@ -400,19 +408,23 @@ const make = Effect.gen(function* () {
             case "reasoningDelta":
               if (!isWellFormedUnicode(event.text))
                 return yield* Effect.fail("invalidResponse" as const);
+              yield* markFirstOutput();
+              reasoningChars += event.text.length;
               yield* onReasoning(event.text);
               break;
             case "textDelta":
               if (!isWellFormedUnicode(event.text))
                 return yield* Effect.fail("invalidResponse" as const);
-              if (text === "") {
-                const firstTextAt = yield* Clock.currentTimeMillis;
+              yield* markFirstOutput();
+              if (firstTextAt === undefined) {
+                firstTextAt = yield* Clock.currentTimeMillis;
                 yield* Effect.annotateCurrentSpan("silan.first_text_ms", firstTextAt - requestedAt);
               }
               yield* onText(event.text);
               text += event.text;
               break;
             case "toolCallDelta":
+              yield* markFirstOutput();
               break;
             case "toolCallCompleted": {
               const { type: _type, ...call } = event;
@@ -426,6 +438,7 @@ const make = Effect.gen(function* () {
                 calls.length === MAX_ROUND_CALLS
               )
                 return yield* Effect.fail("invalidResponse" as const);
+              yield* markFirstOutput();
               ids.add(call.toolCallId);
               indexes.add(call.index);
               calls.push(call);
@@ -445,6 +458,19 @@ const make = Effect.gen(function* () {
       ),
       Effect.scoped,
     );
+    const finishedAt = yield* Clock.currentTimeMillis;
+    yield* Effect.logDebug("Silan model round completed", {
+      model: request.selection.model,
+      finishReason: stop ?? null,
+      inputTokens: usage?.inputTokens ?? null,
+      cachedInputTokens: usage?.cachedInputTokens ?? null,
+      outputTokens: usage?.outputTokens ?? null,
+      reasoningTokens: usage?.reasoningTokens ?? null,
+      reasoningChars,
+      firstOutputMs: firstOutputAt === undefined ? null : Math.max(0, firstOutputAt - requestedAt),
+      firstTextMs: firstTextAt === undefined ? null : Math.max(0, firstTextAt - requestedAt),
+      durationMs: Math.max(0, finishedAt - requestedAt),
+    });
     if (stop === "length") return { text, calls: [], truncated: true, usage };
     if (!((stop === "stop" && calls.length === 0) || (stop === "tool_calls" && calls.length > 0))) {
       return yield* Effect.fail("invalidResponse" as const);
@@ -1027,7 +1053,8 @@ const make = Effect.gen(function* () {
       let roundReasoningBytes = 0;
       let roundReasoningTruncated = false;
       let roundReasoningStartedAt: number | undefined;
-      let roundReasoningFlushed = false;
+      let roundReasoningPersisted = false;
+      const roundStartedAt = yield* Clock.currentTimeMillis;
       const pushReasoning = Effect.fnUntraced(function* (delta: string) {
         if (!delta) return;
         if (roundReasoningStartedAt === undefined) {
@@ -1053,21 +1080,29 @@ const make = Effect.gen(function* () {
         yield* control.pushReasoning(text, iteration + 1, clipped, clippedBytes);
       });
       const flushRoundReasoning = Effect.fn("SilanRuntime.flushRoundReasoning")(function* () {
-        if (roundReasoningFlushed) return;
-        roundReasoningFlushed = true;
-        const durationMs =
-          roundReasoningStartedAt === undefined
-            ? undefined
-            : Math.max(0, (yield* Clock.currentTimeMillis) - roundReasoningStartedAt);
-        if (!roundReasoning.trim()) {
+        const textToPersist = roundReasoning;
+        const truncated = roundReasoningTruncated;
+        const segmentStartedAt = roundReasoningStartedAt;
+        roundReasoning = "";
+        roundReasoningTruncated = false;
+        roundReasoningStartedAt = undefined;
+        if (!textToPersist.trim()) {
           yield* control.clearLiveReasoning(text);
           return;
         }
+        // Measure the first reasoning segment from round start so persisted thinking
+        // duration matches firstTokenMs when a model thinks before streaming text.
+        const originMs = roundReasoningPersisted ? segmentStartedAt : roundStartedAt;
+        const durationMs =
+          originMs === undefined
+            ? undefined
+            : Math.max(0, (yield* Clock.currentTimeMillis) - originMs);
+        roundReasoningPersisted = true;
         const activity: SilanRunActivity = {
           kind: "reasoning",
           round: iteration + 1,
-          text: roundReasoning,
-          ...(roundReasoningTruncated ? { truncated: true as const } : {}),
+          text: textToPersist,
+          ...(truncated ? { truncated: true as const } : {}),
           ...(durationMs === undefined ? {} : { durationMs }),
         };
         yield* control.flushText(text).pipe(Effect.ignore);

@@ -181,8 +181,19 @@ type MemoryRecall = Pick<
   "id" | "revision" | "text" | "kind" | "origin" | "source" | "reference"
 >;
 
-function matterContext({ id, revision, title, summary, openQuestion, source }: SilanMatter) {
-  return { matterId: id, revision, title, summary, openQuestion, source };
+type SerializedUnderstanding = Omit<SilanRecall, "source">;
+type SerializedMemory = Omit<MemoryRecall, "source">;
+
+function understandingContext({ source: _source, ...entry }: SilanRecall): SerializedUnderstanding {
+  return entry;
+}
+
+function memoryContext({ source: _source, ...entry }: MemoryRecall): SerializedMemory {
+  return entry;
+}
+
+function matterContext({ id, revision, title, summary, openQuestion }: SilanMatter) {
+  return { matterId: id, revision, title, summary, openQuestion };
 }
 
 type NoteReferenceContext = SilanPinnedNoteReference & {
@@ -306,31 +317,33 @@ export function formatSilanLocalTimeOfDay(
   }
 }
 
+// Order keys from owner-stable to conversation-stable to turn-volatile so provider
+// prefix caches survive turn and minute changes as far into the context as possible.
 function dynamicMessage(context: {
-  readonly conversation: ConversationContext | undefined;
-  readonly currentSpace?: CurrentSpaceContext | undefined;
-  readonly currentGroup?: CurrentGroupContext | undefined;
+  readonly workingDefaults?: ReadonlyArray<SilanWorkingDefault> | undefined;
   readonly availableBots?: ReadonlyArray<AvailableBotContext> | undefined;
-  readonly nowSurface?: SilanNowSurfaceContext | undefined;
   readonly externalMcp?:
     | {
         readonly guidance: string;
         readonly tools: ReadonlyArray<ExternalMcpTool>;
       }
     | undefined;
-  readonly attachedTextSnapshots: ReadonlyArray<MaterialMetadata>;
+  readonly recalledUnderstanding?: ReadonlyArray<SerializedUnderstanding> | undefined;
+  readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
+  readonly ownerContextTruncated?: true | undefined;
+  readonly currentSpace?: CurrentSpaceContext | undefined;
+  readonly currentGroup?: CurrentGroupContext | undefined;
+  readonly conversation: ConversationContext | undefined;
+  readonly recalledMemories?: ReadonlyArray<SerializedMemory> | undefined;
+  readonly attachedTextSnapshots?: ReadonlyArray<MaterialMetadata> | undefined;
   readonly noteReference?: NoteReferenceContext | undefined;
   readonly steeringNotes?:
     | ReadonlyArray<NoteReferenceContext & { readonly inputMessageId: string }>
     | undefined;
-  readonly recalledUnderstanding?: ReadonlyArray<SilanRecall> | undefined;
-  readonly recalledMemories?: ReadonlyArray<MemoryRecall> | undefined;
-  readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
-  readonly workingDefaults?: ReadonlyArray<SilanWorkingDefault> | undefined;
+  readonly nowSurface?: SilanNowSurfaceContext | undefined;
   readonly userEvidence?:
     | { readonly current: string; readonly recent: ReadonlyArray<string> }
     | undefined;
-  readonly ownerContextTruncated?: true | undefined;
   readonly continuingPartialReply?: true | undefined;
   readonly recoveredActions?: (SilanRunRecovery & { readonly guidance: string }) | undefined;
 }) {
@@ -416,13 +429,13 @@ export function compileSilanContext(options: {
   let ownerContextTruncated: true | undefined =
     ownerUnderstanding.length || ownerMatters.length ? true : undefined;
   const matters: Array<ReturnType<typeof matterContext>> = [];
-  const dynamic = (recalled?: ReadonlyArray<SilanRecall>, memories?: ReadonlyArray<MemoryRecall>) =>
+  const dynamic = (
+    recalled?: ReadonlyArray<SerializedUnderstanding>,
+    memories?: ReadonlyArray<SerializedMemory>,
+  ) =>
     dynamicMessage({
-      conversation: options.conversation,
-      currentSpace: options.currentSpace,
-      currentGroup: options.currentGroup,
+      workingDefaults: options.workingDefaults?.length ? options.workingDefaults : undefined,
       availableBots: options.availableBots?.length ? options.availableBots : undefined,
-      nowSurface: options.nowSurface,
       externalMcp: options.externalMcpTools?.length
         ? {
             guidance:
@@ -430,13 +443,17 @@ export function compileSilanContext(options: {
             tools: options.externalMcpTools,
           }
         : undefined,
-      attachedTextSnapshots: options.materials,
+      recalledUnderstanding: recalled,
+      activeMatters: matters.length ? matters : undefined,
+      ownerContextTruncated,
+      currentSpace: options.currentSpace,
+      currentGroup: options.currentGroup,
+      conversation: options.conversation,
+      recalledMemories: memories,
+      attachedTextSnapshots: options.materials.length ? options.materials : undefined,
       noteReference: options.noteReference,
       steeringNotes: options.steeringNotes,
-      recalledUnderstanding: recalled,
-      recalledMemories: memories,
-      activeMatters: matters.length ? matters : undefined,
-      workingDefaults: options.workingDefaults?.length ? options.workingDefaults : undefined,
+      nowSurface: options.nowSurface,
       userEvidence: options.inputMessageId
         ? {
             current: options.steeringMessageIds?.at(-1) ?? options.inputMessageId,
@@ -448,7 +465,6 @@ export function compileSilanContext(options: {
             ],
           }
         : undefined,
-      ownerContextTruncated,
       continuingPartialReply,
       recoveredActions: options.recovered && {
         ...options.recovered,
@@ -491,8 +507,8 @@ export function compileSilanContext(options: {
     }
   }
 
-  const recalled: SilanRecall[] = [];
-  const memories: MemoryRecall[] = [];
+  const recalled: SerializedUnderstanding[] = [];
+  const memories: SerializedMemory[] = [];
   const refreshRecall = () =>
     dynamic(recalled.length ? recalled : undefined, memories.length ? memories : undefined);
   const available = budget - estimate([]);
@@ -512,7 +528,8 @@ export function compileSilanContext(options: {
       const matter = ownerMatters[index];
       if (moreUnderstanding) {
         moreUnderstanding =
-          understanding !== undefined && add(recalled, understanding, ownerBudget);
+          understanding !== undefined &&
+          add(recalled, understandingContext(understanding), ownerBudget);
       }
       if (moreMatters) {
         moreMatters = matter !== undefined && add(matters, matterContext(matter), ownerBudget);
@@ -538,10 +555,12 @@ export function compileSilanContext(options: {
   for (let i = 0; i < Math.max(memoryCandidates.length, understandingCandidates.length); i += 1) {
     const understanding = understandingCandidates[i];
     if (understanding && !recalledIds.has(understanding.id)) {
-      if (add(recalled, understanding, recallBudget)) recalledIds.add(understanding.id);
+      if (add(recalled, understandingContext(understanding), recallBudget)) {
+        recalledIds.add(understanding.id);
+      }
     }
     const memory = memoryCandidates[i];
-    if (memory) add(memories, memory, recallBudget);
+    if (memory) add(memories, memoryContext(memory), recallBudget);
   }
   prefix[1] = refreshRecall();
 

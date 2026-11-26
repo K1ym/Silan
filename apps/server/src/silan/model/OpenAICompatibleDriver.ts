@@ -32,6 +32,7 @@ const MAX_TOOL_CALLS = 4;
 const THOUGHT_TAG_PAIRS = [
   { open: "<thought>", close: "</thought>" },
   { open: "<think>", close: "</think>" },
+  { open: "<thinking>", close: "</thinking>" },
 ] as const;
 const utf8 = new TextEncoder();
 
@@ -57,17 +58,19 @@ function geminiThinkingLevel(effort: SilanReasoningEffort | undefined): string |
 }
 
 function suffixTagPrefixLength(text: string, tag: string): number {
-  const max = Math.min(text.length, tag.length - 1);
+  const lower = text.toLowerCase();
+  const max = Math.min(lower.length, tag.length - 1);
   for (let len = max; len > 0; len -= 1) {
-    if (text.endsWith(tag.slice(0, len))) return len;
+    if (lower.endsWith(tag.slice(0, len))) return len;
   }
   return 0;
 }
 
 /**
  * Splits a leading `<thought>...</thought>` (Google's Gemini OpenAI compat) or
- * `<think>...</think>` block inside `delta.content` into `reasoningDelta` vs
- * `textDelta`. Once ordinary content begins, tags inside the body pass through untouched.
+ * `<think>...</think>` / `<thinking>...</thinking>` block inside `delta.content`
+ * into `reasoningDelta` vs `textDelta`. Once ordinary content begins, tags inside
+ * the body pass through untouched.
  */
 function createThoughtTagSplitter() {
   let mode: "initial" | "inThought" | "body" = "initial";
@@ -92,14 +95,15 @@ function createThoughtTagSplitter() {
           }
           return;
         }
-        const matched = THOUGHT_TAG_PAIRS.find((pair) => trimmed.startsWith(pair.open));
+        const lowerTrimmed = trimmed.toLowerCase();
+        const matched = THOUGHT_TAG_PAIRS.find((pair) => lowerTrimmed.startsWith(pair.open));
         if (matched) {
           mode = "inThought";
           closeTag = matched.close;
           pending = trimmed.slice(matched.open.length);
           continue;
         }
-        if (THOUGHT_TAG_PAIRS.some((pair) => pair.open.startsWith(trimmed))) {
+        if (THOUGHT_TAG_PAIRS.some((pair) => pair.open.startsWith(lowerTrimmed))) {
           return;
         }
         mode = "body";
@@ -108,7 +112,7 @@ function createThoughtTagSplitter() {
         return;
       }
       if (mode === "inThought") {
-        const closeIndex = pending.indexOf(closeTag);
+        const closeIndex = pending.toLowerCase().indexOf(closeTag);
         if (closeIndex !== -1) {
           const thought = pending.slice(0, closeIndex);
           if (thought) events.push({ type: "reasoningDelta", text: thought });
@@ -129,7 +133,10 @@ function createThoughtTagSplitter() {
 
   const enterBody = (events: SilanModelStreamEvent[]) => {
     if (mode === "initial" && pending.length > 0) {
-      events.push({ type: "textDelta", text: pending });
+      // Drop leading whitespace placeholders so they never emit a premature textDelta ahead of reasoning.
+      if (pending.trim().length > 0) {
+        events.push({ type: "textDelta", text: pending });
+      }
       pending = "";
     }
     if (mode !== "inThought") mode = "body";
@@ -145,6 +152,51 @@ function createThoughtTagSplitter() {
   };
 
   return { push, enterBody, flush };
+}
+
+function extractReasoningDetails(
+  details: ReadonlyArray<unknown> | null | undefined,
+): string | undefined {
+  if (!details?.length) return undefined;
+  const parts: string[] = [];
+  for (const item of details) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const type = typeof record.type === "string" ? record.type.toLowerCase() : "";
+    if (type.includes("encrypted")) continue;
+    const text =
+      typeof record.summary === "string" && record.summary.length > 0
+        ? record.summary
+        : typeof record.text === "string" && record.text.length > 0
+          ? record.text
+          : typeof record.thinking === "string" && record.thinking.length > 0
+            ? record.thinking
+            : undefined;
+    if (text !== undefined) parts.push(text);
+  }
+  return parts.length > 0 ? parts.join("") : undefined;
+}
+
+function extractDeltaReasoning(
+  delta:
+    | {
+        readonly reasoning_content?: string | null;
+        readonly reasoning?: string | null;
+        readonly thinking?: string | null;
+        readonly thought?: string | null;
+        readonly reasoning_details?: ReadonlyArray<unknown> | null;
+      }
+    | undefined,
+): string | undefined {
+  if (!delta) return undefined;
+  return (
+    delta.reasoning_content ||
+    delta.reasoning ||
+    delta.thinking ||
+    delta.thought ||
+    extractReasoningDetails(delta.reasoning_details) ||
+    undefined
+  );
 }
 
 const ToolCallDelta = Schema.Struct({
@@ -172,6 +224,9 @@ const ChatChunk = Schema.fromJsonString(
             content: Schema.optionalKey(Schema.NullOr(Schema.String)),
             reasoning_content: Schema.optionalKey(Schema.NullOr(Schema.String)),
             reasoning: Schema.optionalKey(Schema.NullOr(Schema.String)),
+            thinking: Schema.optionalKey(Schema.NullOr(Schema.String)),
+            thought: Schema.optionalKey(Schema.NullOr(Schema.String)),
+            reasoning_details: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Unknown))),
             tool_calls: Schema.optionalKey(Schema.Array(ToolCallDelta)),
           }),
         ),
@@ -281,8 +336,7 @@ const readEvents = (
       if (
         choice.finish_reason != null ||
         choice.delta?.content ||
-        choice.delta?.reasoning_content ||
-        choice.delta?.reasoning ||
+        extractDeltaReasoning(choice.delta) ||
         choice.delta?.tool_calls?.length
       ) {
         return yield* new SilanModelError({ reason: "protocolError" });
@@ -291,7 +345,7 @@ const readEvents = (
     }
     finishReason = choice.finish_reason ?? undefined;
 
-    const reasoning = choice.delta?.reasoning_content || choice.delta?.reasoning || undefined;
+    const reasoning = extractDeltaReasoning(choice.delta);
     if (reasoning) {
       thoughts.enterBody(events);
       events.push({ type: "reasoningDelta", text: reasoning });

@@ -9753,6 +9753,61 @@ it.effect(
     }),
 );
 
+it.effect(
+  "persists reasoning arriving after textDelta and measures round reasoning duration from round start",
+  () =>
+    Effect.gen(function* () {
+      const driver = makeSilanLayer(() =>
+        Stream.fromEffect(TestClock.adjust("400 millis")).pipe(
+          Stream.flatMap(() =>
+            Stream.fromIterable<SilanModelStreamEvent>([
+              started,
+              { type: "textDelta", text: "Hello!" },
+              { type: "reasoningDelta", text: "Late summary from completed item." },
+              {
+                type: "completed",
+                finishReason: "stop",
+                usage: {
+                  inputTokens: 100,
+                  outputTokens: 20,
+                  totalTokens: 120,
+                  reasoningTokens: 12,
+                },
+              },
+            ]),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        yield* registerOwner();
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const created = yield* service.createConversation(owner, {
+          ...createInput,
+          conversationId: SilanConversationId.make("conv-late-reasoning"),
+          commandId: CommandId.make("create-late-reasoning"),
+          initialMessage: { content: "Hi", runRequest: { materials: [] } },
+        });
+        yield* runtime.drain("foreground");
+        const detail = yield* service.getConversation(owner, {
+          conversationId: created.conversation.id,
+          includeRuns: true,
+        });
+        const run = detail.runs?.[0];
+        assert.ok(run);
+        expect(run.text).toBe("Hello!");
+        const reasoningEntry = run.activity?.find((entry) => entry.kind === "reasoning");
+        expect(reasoningEntry).toMatchObject({
+          kind: "reasoning",
+          round: 1,
+          text: "Late summary from completed item.",
+          durationMs: 400,
+        });
+        expect(run.usage?.firstTokenMs).toBe(400);
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
 it.effect("requeue allows persisted reasoning runs but rejects mutating tool runs", () =>
   Effect.gen(function* () {
     let rounds = 0;

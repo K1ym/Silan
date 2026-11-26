@@ -575,16 +575,38 @@ it.effect("streams reasoning summaries and deltas without ever exposing encrypte
       encrypted_content: "ANOTHER_SECRET",
       summary: [{ type: "summary_text", text: "Summary from done item" }],
     } as const;
+    const contentOnly = {
+      id: "rs-content",
+      type: "reasoning",
+      encrypted_content: "THIRD_SECRET",
+      summary: [],
+      content: [{ type: "reasoning_text", text: "Raw reasoning text fallback" }],
+    } as const;
+    const doneEventOnly = {
+      id: "rs-done-event",
+      type: "reasoning",
+      encrypted_content: "FOURTH_SECRET",
+      summary: [{ type: "summary_text", text: "From done event" }],
+    } as const;
     const fixture =
       created +
       frame("response.reasoning_summary_text.delta", { output_index: 0, delta: "First " }) +
       frame("response.reasoning_summary_text.delta", { output_index: 0, delta: "step" }) +
       frame("response.reasoning_summary_part.added", { output_index: 0, summary_index: 1 }) +
       frame("response.reasoning_summary_text.delta", { output_index: 0, delta: "Second step" }) +
+      frame("response.reasoning_summary_text.done", {
+        output_index: 0,
+        text: "First step\n\nSecond step",
+      }) +
       itemEvent("done", 0, encrypted) +
+      // An empty keepalive delta must not block the done-item summary fallback.
+      frame("response.reasoning_summary_text.delta", { output_index: 1, delta: "" }) +
       itemEvent("done", 1, fallbackOnly) +
+      itemEvent("done", 2, contentOnly) +
+      frame("response.reasoning_summary_text.done", { output_index: 3, text: "From done event" }) +
+      itemEvent("done", 3, doneEventOnly) +
       text("Done.") +
-      completed([encrypted, fallbackOnly]);
+      completed([encrypted, fallbackOnly, contentOnly, doneEventOnly]);
     const events = yield* binding
       .stream({ selection: binding.selection, messages })
       .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, reply(fixture)));
@@ -596,9 +618,13 @@ it.effect("streams reasoning summaries and deltas without ever exposing encrypte
       "step",
       "\n\nSecond step",
       "\n\nSummary from done item",
+      "\n\nRaw reasoning text fallback",
+      "\n\nFrom done event",
     ]);
     expect(reasoningDeltas.join("")).not.toContain("TOP_SECRET_CIPHERTEXT");
     expect(reasoningDeltas.join("")).not.toContain("ANOTHER_SECRET");
+    expect(reasoningDeltas.join("")).not.toContain("THIRD_SECRET");
+    expect(reasoningDeltas.join("")).not.toContain("FOURTH_SECRET");
   }),
 );
 

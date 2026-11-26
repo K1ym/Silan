@@ -170,6 +170,10 @@ export type SilanTraceItem =
       readonly text: string;
     }
   | {
+      readonly kind: "hiddenReasoning";
+      readonly key: string;
+    }
+  | {
       readonly kind: "plan";
       readonly key: string;
       readonly steps: ReadonlyArray<{
@@ -571,13 +575,14 @@ export function projectSilanTurnTrace(input: {
     input.reasoningSegments.length > 0
       ? input.reasoningSegments.filter((seg) => seg.text.trim().length > 0)
       : [];
-  const reasoningTokens = input.run.usage?.reasoningTokens ?? 0;
-  const hasThinking =
+  const hasVisibleReasoning =
     persistedReasoningEntries.length > 0 ||
     hasLiveUnpersistedReasoning ||
     explicitReasoningSegments.length > 0 ||
-    reasoningTokens > 0 ||
     hasPlan;
+  const reasoningTokens = input.run.usage?.reasoningTokens ?? 0;
+  const hasHiddenReasoningOnly = reasoningTokens > 0 && !hasVisibleReasoning;
+  const hasThinking = hasVisibleReasoning || reasoningTokens > 0;
 
   let persistedReasoningDurationMs = 0;
   let hasPersistedReasoningDuration = false;
@@ -606,11 +611,32 @@ export function projectSilanTurnTrace(input: {
       ? persistedReasoningDurationMs + liveRoundMs
       : undefined;
 
+  let summedToolDurationMs = 0;
+  for (const entry of activity) {
+    if (
+      (entry.kind === "tool" ||
+        entry.kind === "inspection" ||
+        entry.kind === "note" ||
+        entry.kind === "bot" ||
+        entry.kind === "subtask") &&
+      entry.durationMs !== undefined &&
+      entry.durationMs > 0
+    ) {
+      summedToolDurationMs += entry.durationMs;
+    }
+  }
+  const fallbackFirstTokenMs =
+    input.run.usage?.firstTokenMs !== undefined
+      ? summedToolDurationMs > 0 && summedToolDurationMs < input.run.usage.firstTokenMs
+        ? input.run.usage.firstTokenMs - summedToolDurationMs
+        : input.run.usage.firstTokenMs
+      : undefined;
+
   const rawThinkingMs =
     input.thinkingDurationMs ??
     summedReasoningDurationMs ??
     (hasThinking
-      ? (input.run.usage?.firstTokenMs ??
+      ? (fallbackFirstTokenMs ??
         (input.run.usage?.durationMs !== undefined && input.run.usage.durationMs > 0
           ? Math.round(input.run.usage.durationMs * 0.45)
           : undefined))
@@ -1283,6 +1309,13 @@ export function projectSilanTurnTrace(input: {
             : mapped.verb,
       ...(pill ? { pill } : {}),
       ...(liveDuration !== null ? { durationSeconds: liveDuration } : {}),
+    });
+  }
+
+  if (stage === "settled" && hasHiddenReasoningOnly && items.length > 0) {
+    items.unshift({
+      kind: "hiddenReasoning",
+      key: "hidden-reasoning",
     });
   }
 

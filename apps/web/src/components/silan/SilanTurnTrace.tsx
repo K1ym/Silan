@@ -976,6 +976,12 @@ export function SilanTurnTrace({
     switch (item.kind) {
       case "thought":
         return <SilanThoughtMarkdown key={item.key} text={item.text} />;
+      case "hiddenReasoning":
+        return (
+          <p key={item.key} className="text-xs text-muted-foreground">
+            <T>No visible reasoning was returned for this turn.</T>
+          </p>
+        );
       case "plan": {
         const statuses = {
           pending: { icon: CircleIcon, label: gt("Pending") },
