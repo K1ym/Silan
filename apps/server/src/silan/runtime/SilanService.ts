@@ -124,6 +124,11 @@ import {
   type SilanSubscribeRunsInput,
   type SilanAppendUserMessageInput,
   type SilanAppendUserMessageResult,
+  type SilanListQueueInput,
+  type SilanListQueueResult,
+  type SilanMutateQueueInput,
+  type SilanMutateQueueResult,
+  type SilanQueueMutationError,
   type SilanCreateConversationInput,
   type SilanForkConversationInput,
   type SilanCreateConversationResult,
@@ -160,7 +165,11 @@ import { SilanMemoryStore } from "../memory/SilanMemory.ts";
 import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
 import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.ts";
 import * as ServerConfig from "../../config.ts";
-import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
+import {
+  SilanRunStore,
+  type SilanMaterial,
+  type SilanRunScope,
+} from "../foundation/SilanRunStore.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
 import type {
   AvailableBotContext,
@@ -448,6 +457,15 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanAppendUserMessageInput,
     ) => Effect.Effect<SilanAppendUserMessageResult, SilanMutationError>;
+    readonly listQueue: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListQueueInput,
+    ) => Effect.Effect<SilanListQueueResult, SilanReadError>;
+    readonly mutateQueue: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateQueueInput,
+    ) => Effect.Effect<SilanMutateQueueResult, SilanQueueMutationError>;
+    readonly dispatchNextQueued: (scope: SilanRunScope) => Effect.Effect<boolean>;
     readonly stopRun: (
       caller: SilanStore.SilanCaller,
       input: SilanStopRunInput,
@@ -695,6 +713,80 @@ const make = Effect.gen(function* () {
         yield* outbox.wake("foreground");
       }
       return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const listQueue = Effect.fn("SilanService.listQueue")(
+    (caller: SilanStore.SilanCaller, input: SilanListQueueInput) => store.listQueue(caller, input),
+  );
+
+  const mutateQueue = Effect.fn("SilanService.mutateQueue")(
+    function* (caller: SilanStore.SilanCaller, input: SilanMutateQueueInput) {
+      const { result, replayed, messageSequence, queueSequence } = yield* store.mutateQueue(
+        caller,
+        input,
+        prepareRun,
+        notes.pinReference,
+        (runCommit, getStoppedRunIds) =>
+          control.synchronizeQueueMutation(input.conversationId, runCommit, getStoppedRunIds),
+      );
+      if (!replayed) {
+        if (messageSequence > 0 && result.conversation && result.message) {
+          yield* publishLiveEvent({
+            type: "messageAppended",
+            environmentId: result.conversation.environmentId,
+            ownerScope: result.conversation.ownerScope,
+            sequence: messageSequence,
+            conversation: result.conversation,
+            message: result.message,
+          });
+        }
+        if (queueSequence > 0) {
+          yield* publishLiveEvent({
+            type: "queueUpdated",
+            environmentId: result.receipt.environmentId,
+            ownerScope: result.receipt.targetScope,
+            sequence: queueSequence,
+            conversationId: input.conversationId,
+            queuedMessages: result.queuedMessages,
+          });
+        }
+        if (result.runId) {
+          yield* runs.publish(input.conversationId);
+          yield* outbox.wake("foreground");
+        }
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const dispatchNextQueued = Effect.fn("SilanService.dispatchNextQueued")(
+    function* (scope: SilanRunScope) {
+      const dispatched = yield* store.dispatchNextQueued(scope);
+      if (!dispatched) return false;
+      yield* publishLiveEvent({
+        type: "messageAppended",
+        environmentId: dispatched.conversation.environmentId,
+        ownerScope: dispatched.conversation.ownerScope,
+        sequence: dispatched.messageSequence,
+        conversation: dispatched.conversation,
+        message: dispatched.message,
+      });
+      yield* publishLiveEvent({
+        type: "queueUpdated",
+        environmentId: dispatched.conversation.environmentId,
+        ownerScope: dispatched.conversation.ownerScope,
+        sequence: dispatched.queueSequence,
+        conversationId: scope.conversationId,
+        queuedMessages: dispatched.queuedMessages,
+      });
+      if (dispatched.runId) {
+        yield* runs.publish(scope.conversationId);
+        yield* outbox.wake("foreground");
+      }
+      return true;
     },
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
@@ -1259,6 +1351,7 @@ const make = Effect.gen(function* () {
               (event.type === "matterChanged" && !input.includeMatters) ||
               (event.type === "workChanged" && !input.includeWork) ||
               (event.type === "notesChanged" && !input.includeNotes) ||
+              (event.type === "queueUpdated" && !input.includeQueue) ||
               ((event.type === "botsChanged" || event.type === "botActivityChanged") &&
                 !input.includeBots)
             ) {
@@ -1883,6 +1976,9 @@ const make = Effect.gen(function* () {
     createConversation,
     forkConversation,
     appendUserMessage,
+    listQueue,
+    mutateQueue,
+    dispatchNextQueued,
     stopRun: Effect.fn("SilanService.stopRun")(control.stopRun, gate.withPermit),
     setConversationTitle,
     setConversationSpace,

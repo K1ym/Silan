@@ -2,6 +2,7 @@ import type { CommandId } from "@t3tools/contracts";
 import type { SilanConversationId, SilanRunId } from "@t3tools/contracts/silan/domain";
 import {
   SilanAccessDeniedError,
+  type SilanMutateQueueResult,
   type SilanRunEvent,
   type SilanRunFailure,
   type SilanRunProjection,
@@ -15,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as SilanActionGate from "../execution/SilanActionGate.ts";
 import * as SilanOutbox from "../foundation/SilanOutbox.ts";
@@ -546,6 +548,41 @@ const make = Effect.gen(function* () {
     (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
   );
 
+  const synchronizeQueueMutation = Effect.fn("SilanRunControl.synchronizeQueueMutation")(
+    function* <E>(
+      conversationId: SilanConversationId,
+      runCommit: (
+        beforeStop: Effect.Effect<void, SqlError.SqlError>,
+      ) => Effect.Effect<SilanStore.Committed<SilanMutateQueueResult>, E>,
+      getStoppedRunIds: () => ReadonlyArray<SilanRunId>,
+    ) {
+      const candidate = textByConversation.get(conversationId);
+      const committed = yield* runCommit(candidate ? persistPendingText(candidate) : Effect.void);
+      if (!committed.replayed) {
+        const stoppedRunIds = getStoppedRunIds();
+        if (stoppedRunIds.length > 0) {
+          if (candidate) {
+            if (stoppedRunIds.includes(candidate.run.id)) {
+              closeText(candidate);
+            } else {
+              clearText(candidate);
+              candidate.sequence = yield* runs.position(candidate.run).pipe(Effect.orDie);
+            }
+          }
+          for (const stoppedId of stoppedRunIds) {
+            for (const controller of active.get(stoppedId) ?? []) controller.abort();
+          }
+          yield* runs.publish(conversationId);
+        } else if (candidate && committed.result.message) {
+          clearText(candidate);
+          candidate.sequence = yield* runs.position(candidate.run).pipe(Effect.orDie);
+        }
+      }
+      return committed;
+    },
+    (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
+  );
+
   const stopRun = Effect.fn("SilanRunControl.stopRun")(
     function* (caller: SilanStore.SilanCaller, input: SilanStopRunInput) {
       const candidate = textByConversation.get(input.conversationId);
@@ -584,6 +621,7 @@ const make = Effect.gen(function* () {
     stopRun,
     synchronizeText: textGate.withPermit,
     synchronizeAppend,
+    synchronizeQueueMutation,
     openText,
     pushText,
     pushReasoning,

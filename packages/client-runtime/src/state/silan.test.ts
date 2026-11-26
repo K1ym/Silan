@@ -2,6 +2,7 @@ import { EnvironmentId, UnknownUnionMember } from "@t3tools/contracts";
 import {
   SilanConversationId,
   SilanMessageId,
+  SilanQueuedMessageId,
   SilanRunId,
   SilanPrincipalId,
   SilanRevision,
@@ -10,6 +11,7 @@ import {
   SilanScopeId,
   type SilanConversation,
   type SilanConversationMessage,
+  type SilanQueuedMessage,
 } from "@t3tools/contracts/silan/domain";
 import {
   SilanAccessDeniedError,
@@ -26,6 +28,7 @@ import {
   silanRunRetryable,
   applySilanEvent as applyEvent,
   applySilanMutation,
+  applySilanQueueMutation,
   applySilanRunEvent,
   silanSteeringStatus,
   silanRunForStop,
@@ -219,6 +222,56 @@ describe("Silan state", () => {
     const state = applySilanEvent(initial, append(4));
     expect(state).toMatchObject({ generation: 2, afterSequence: 4 });
     expect(state.conversationCursor).toBeUndefined();
+  });
+
+  it("tracks queued messages across detail hydration, queueUpdated events, and dispatch mutations", () => {
+    const queued = (position: number, content: string): SilanQueuedMessage => ({
+      id: SilanQueuedMessageId.make(`queued-${position}`),
+      environmentId,
+      ownerScope,
+      conversationId: id,
+      authorPrincipalId: SilanPrincipalId.make("owner"),
+      position,
+      revision: SilanRevision.make(1),
+      content,
+      materialNames: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    let state = applySilanEvent(emptySilanState, { ...snapshot, reset: true, sequence: 1 });
+    state = mergeSilanDetail(state, {
+      conversation: conversation(1),
+      messages: [message(1)],
+      queuedMessages: [queued(1, "First queued")],
+      nextCursor: null,
+      sequence: 1,
+    });
+    expect(state.details.get(id)?.queuedMessages.map((item) => item.content)).toEqual([
+      "First queued",
+    ]);
+
+    state = applySilanEvent(state, {
+      ...snapshot,
+      type: "queueUpdated",
+      sequence: 2,
+      conversationId: id,
+      queuedMessages: [queued(1, "First queued"), queued(2, "Second queued")],
+    });
+    expect(state.afterSequence).toBe(2);
+    expect(state.details.get(id)?.queuedMessages.map((item) => item.content)).toEqual([
+      "First queued",
+      "Second queued",
+    ]);
+
+    state = applySilanQueueMutation(state, id, {
+      conversation: conversation(2),
+      message: message(2),
+      queuedMessages: [queued(1, "Second queued")],
+    });
+    expect(state.details.get(id)?.messages.map((entry) => entry.ordinal)).toEqual([1, 2]);
+    expect(state.details.get(id)?.queuedMessages.map((item) => item.content)).toEqual([
+      "Second queued",
+    ]);
   });
 });
 

@@ -760,6 +760,34 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const stopActive = Effect.fn("SilanRunStore.stopActive")(function* (scope: SilanRunScope) {
+    const activeRows = yield* sql<{
+      readonly id: SilanRunId;
+      readonly status: SilanRunStatus;
+    }>`
+      SELECT run_id AS id, status FROM silan_runs
+      WHERE ${scoped(scope)} AND status IN ('running', 'queued') AND steering_run_id IS NULL
+      ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END, created_at ASC, rowid ASC
+    `;
+    if (activeRows.length === 0) {
+      return {
+        stoppedRunIds: [] as ReadonlyArray<SilanRunId>,
+        interruptedRun: undefined as SilanRunProjection | undefined,
+      };
+    }
+    const stoppedRunIds: SilanRunId[] = [];
+    let interruptedRun: SilanRunProjection | undefined;
+    for (const candidate of activeRows) {
+      const stopped = yield* stop(scope, candidate.id);
+      if (!stopped || !stopped.changed) continue;
+      stoppedRunIds.push(candidate.id);
+      if (interruptedRun === undefined) {
+        interruptedRun = stopped.run;
+      }
+    }
+    return { stoppedRunIds, interruptedRun };
+  });
+
   const reserveTextSequence = Effect.fn("SilanRunStore.reserveTextSequence")(function* (
     scope: SilanRunScope,
     budget: number,
@@ -1244,6 +1272,7 @@ const make = Effect.gen(function* () {
     isRunning,
     advanceContextEpoch,
     stop,
+    stopActive,
     recover,
     reserveTextSequence,
     skipText,

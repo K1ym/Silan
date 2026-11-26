@@ -1875,6 +1875,7 @@ export const layerWsRpc = (
           environment,
           silanConversations: true,
           silanConversationFork: true as const,
+          silanQueue: true as const,
           ...(silan.mcpAvailable ? { silanMcpSettings: true as const } : {}),
           silanUnderstanding: true as const,
           silanMatters: true as const,
@@ -2012,6 +2013,8 @@ export const layerWsRpc = (
           silan.createConversation(currentSession, input),
         [WS_METHODS.silanAppendUserMessage]: (input) =>
           silan.appendUserMessage(currentSession, input),
+        [WS_METHODS.silanListQueue]: (input) => silan.listQueue(currentSession, input),
+        [WS_METHODS.silanMutateQueue]: (input) => silan.mutateQueue(currentSession, input),
         [WS_METHODS.silanStopRun]: (input) => silan.stopRun(currentSession, input),
         [WS_METHODS.silanSetConversationTitle]: (input) =>
           silan.setConversationTitle(currentSession, input),

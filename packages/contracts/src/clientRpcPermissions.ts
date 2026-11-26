@@ -22,6 +22,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanForkConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanCreateConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanAppendUserMessage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanListQueue]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanMutateQueue]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanStopRun]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanSetConversationTitle]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanSetConversationSpace]: AuthOrchestrationOperateScope,
@@ -142,6 +144,8 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanForkConversation ||
     method === WS_METHODS.silanConfigureMcp ||
     method === WS_METHODS.silanAppendUserMessage ||
+    method === WS_METHODS.silanListQueue ||
+    method === WS_METHODS.silanMutateQueue ||
     method === WS_METHODS.silanStopRun ||
     method === WS_METHODS.silanSetConversationTitle ||
     method === WS_METHODS.silanSetConversationSpace ||

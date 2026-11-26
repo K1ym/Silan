@@ -65,6 +65,8 @@ import {
   SilanMessageInputMetadata,
   SilanObjectRef,
   SilanMessageId,
+  SilanQueuedMessage,
+  SilanQueuedMessageId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
@@ -80,6 +82,8 @@ export const SILAN_WS_METHODS = {
   silanForkConversation: "silan.forkConversation",
   silanConfigureMcp: "silan.configureMcp",
   silanAppendUserMessage: "silan.appendUserMessage",
+  silanListQueue: "silan.listQueue",
+  silanMutateQueue: "silan.mutateQueue",
   silanStopRun: "silan.stopRun",
   silanSetConversationTitle: "silan.setConversationTitle",
   silanSetConversationSpace: "silan.setConversationSpace",
@@ -142,7 +146,8 @@ export const SILAN_OWNER_CLIENT_SCOPES = [
 ] as const satisfies ReadonlyArray<AuthEnvironmentScope>;
 
 export const SILAN_MATERIAL_MAX_BYTES = 32_768;
-const SILAN_MATERIAL_MAX_COUNT = 2;
+export const SILAN_MATERIAL_MAX_COUNT = 2;
+export const SILAN_QUEUE_MAX_ITEMS = 8;
 const utf8 = new TextEncoder();
 
 export const SilanMaterialInput = Schema.Struct({
@@ -641,6 +646,7 @@ export const SilanOperation = Schema.Literals([
   "createConversation",
   "forkConversation",
   "appendUserMessage",
+  "mutateQueue",
   "stopRun",
   "setConversationTitle",
   "setConversationSpace",
@@ -918,6 +924,81 @@ export const SilanAppendUserMessageResult = Schema.Struct({
 });
 export type SilanAppendUserMessageResult = typeof SilanAppendUserMessageResult.Type;
 
+export const SilanListQueueInput = Schema.Struct({
+  conversationId: SilanConversationId,
+});
+export type SilanListQueueInput = typeof SilanListQueueInput.Type;
+
+export const SilanListQueueResult = Schema.Struct({
+  queuedMessages: Schema.Array(SilanQueuedMessage),
+});
+export type SilanListQueueResult = typeof SilanListQueueResult.Type;
+
+export const SilanQueueChange = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("enqueue"),
+    ...userMessageFields,
+    /**
+     * `"queue"` (default): queue when Silan is replying or items are already queued; dispatch immediately when idle and queue is empty.
+     * `"interrupt"`: interrupt the active reply (preserving partial output as `interrupted`) and dispatch this message immediately without touching existing queued items.
+     */
+    mode: Schema.optionalKey(Schema.Literals(["queue", "interrupt"])),
+  }).check(hasUserMessageBody),
+  Schema.Struct({
+    action: Schema.Literal("edit"),
+    queuedMessageId: SilanQueuedMessageId,
+    expectedRevision: SilanRevision,
+    content: SilanMessageContentOrEmpty,
+    /** Omitted preserves existing attachments; an explicit array replaces them. */
+    attachments: Schema.optionalKey(SilanMessageAttachments),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("cancel"),
+    queuedMessageId: SilanQueuedMessageId,
+    expectedRevision: Schema.optionalKey(SilanRevision),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("reorder"),
+    queuedMessageId: SilanQueuedMessageId,
+    /** Move before this item; `null` moves the item to the end of the queue. */
+    beforeQueuedMessageId: Schema.NullOr(SilanQueuedMessageId),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("merge"),
+    /** Omitted merges all currently queued items in order. */
+    queuedMessageIds: Schema.optionalKey(
+      Schema.Array(SilanQueuedMessageId).check(Schema.isMinLength(2)),
+    ),
+    /** Omitted joins non-empty contents with `"\n\n"`. */
+    content: Schema.optionalKey(SilanMessageContentOrEmpty),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("sendNow"),
+    /** Omitted sends the head queued item immediately (also resumes a paused queue). */
+    queuedMessageId: Schema.optionalKey(SilanQueuedMessageId),
+  }),
+]);
+export type SilanQueueChange = typeof SilanQueueChange.Type;
+
+export const SilanMutateQueueInput = Schema.Struct({
+  commandId: SilanCommandId,
+  conversationId: SilanConversationId,
+  change: SilanQueueChange,
+});
+export type SilanMutateQueueInput = typeof SilanMutateQueueInput.Type;
+
+export const SilanMutateQueueResult = Schema.Struct({
+  status: Schema.Literals(["queued", "dispatched", "updated"]),
+  queuedMessages: Schema.Array(SilanQueuedMessage),
+  queuedMessage: Schema.optionalKey(SilanQueuedMessage),
+  conversation: Schema.optionalKey(SilanConversation),
+  message: Schema.optionalKey(SilanConversationMessage),
+  runId: Schema.optionalKey(SilanRunId),
+  interruptedRun: Schema.optionalKey(SilanRunProjection),
+  receipt: SilanReceipt,
+});
+export type SilanMutateQueueResult = typeof SilanMutateQueueResult.Type;
+
 export const SilanStopRunResult = Schema.Struct({
   conversation: SilanConversation,
   receipt: SilanReceipt,
@@ -993,12 +1074,16 @@ export const SilanListMessagesResult = Schema.Struct({
 });
 export type SilanListMessagesResult = typeof SilanListMessagesResult.Type;
 
-export const SilanGetConversationInput = SilanListMessagesInput;
+export const SilanGetConversationInput = Schema.Struct({
+  ...SilanListMessagesInput.fields,
+  includeQueue: Schema.optionalKey(Schema.Boolean),
+});
 export type SilanGetConversationInput = typeof SilanGetConversationInput.Type;
 
 export const SilanGetConversationResult = Schema.Struct({
   conversation: SilanConversation,
   ...SilanListMessagesResult.fields,
+  queuedMessages: Schema.optionalKey(Schema.Array(SilanQueuedMessage)),
   sequence: NonNegativeInt,
 });
 export type SilanGetConversationResult = typeof SilanGetConversationResult.Type;
@@ -1012,6 +1097,7 @@ export const SilanSubscribeInput = Schema.Struct({
   includeWork: Schema.optionalKey(Schema.Boolean),
   includeNotes: Schema.optionalKey(Schema.Boolean),
   includeBots: Schema.optionalKey(Schema.Boolean),
+  includeQueue: Schema.optionalKey(Schema.Boolean),
 });
 export type SilanSubscribeInput = typeof SilanSubscribeInput.Type;
 
@@ -1083,6 +1169,12 @@ export const SilanStreamEvent = Schema.Union([
     ...streamPosition,
     conversation: SilanConversation,
     message: SilanConversationMessage,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("queueUpdated"),
+    ...streamPosition,
+    conversationId: SilanConversationId,
+    queuedMessages: Schema.Array(SilanQueuedMessage),
   }),
 ]);
 export type SilanStreamEvent = typeof SilanStreamEvent.Type;
@@ -1226,6 +1318,40 @@ export const SilanMutationError = Schema.Union([
   SilanRunRequestError,
 ]);
 export type SilanMutationError = typeof SilanMutationError.Type;
+
+export class SilanQueueError extends Schema.TaggedError<SilanQueueError>()("SilanQueueError", {
+  reason: Schema.Literals([
+    "itemNotFound",
+    "queueFull",
+    "cannotMerge",
+    "tooManyAttachments",
+    "tooManyMaterials",
+    "invalidChange",
+  ]),
+}) {
+  override get message() {
+    switch (this.reason) {
+      case "itemNotFound":
+        return "The queued message was not found.";
+      case "queueFull":
+        return "The conversation queue is full.";
+      case "cannotMerge":
+        return "At least two queued messages are required to merge.";
+      case "tooManyAttachments":
+        return "The merged message exceeds the maximum attachment count.";
+      case "tooManyMaterials":
+        return "The merged message exceeds the maximum material count.";
+      case "invalidChange":
+        return "The queue mutation is not valid for the current queue state.";
+    }
+  }
+}
+
+export const SilanQueueMutationError = Schema.Union([
+  ...SilanMutationError.members,
+  SilanQueueError,
+]);
+export type SilanQueueMutationError = typeof SilanQueueMutationError.Type;
 
 import { TrimmedNonEmptyString } from "../baseSchemas.ts";
 import { ProviderInstanceId } from "../providerInstance.ts";

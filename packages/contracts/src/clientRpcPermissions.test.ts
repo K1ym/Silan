@@ -9,6 +9,8 @@ it.each([
   WS_METHODS.silanForkConversation,
   WS_METHODS.silanConfigureMcp,
   WS_METHODS.silanAppendUserMessage,
+  WS_METHODS.silanListQueue,
+  WS_METHODS.silanMutateQueue,
   WS_METHODS.silanStopRun,
   WS_METHODS.silanSetConversationTitle,
   WS_METHODS.silanListUnderstanding,

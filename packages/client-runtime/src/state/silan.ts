@@ -4,6 +4,7 @@ import type {
   SilanConversationId,
   SilanConversationMessage,
   SilanMessageId,
+  SilanQueuedMessage,
   SilanRunId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanWork, SilanWorkId, SilanWorkProgress } from "@t3tools/contracts/silan/work";
@@ -11,6 +12,7 @@ import {
   isSilanRunRetryable,
   SilanAppendUserMessageInput,
   SilanCreateConversationInput,
+  type SilanMutateQueueResult,
   type SilanRunEvent,
   type SilanRunSummary,
   type SilanRunProjection,
@@ -107,6 +109,7 @@ export function resolveSilanEnvironment(input: {
 interface SilanDetail {
   readonly conversation: SilanConversation | null;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
+  readonly queuedMessages: ReadonlyArray<SilanQueuedMessage>;
   readonly cursor: SilanListMessagesResult["nextCursor"] | undefined;
 }
 
@@ -138,7 +141,12 @@ export const emptySilanState: SilanState = {
   details: new Map(),
 };
 
-const emptyDetail: SilanDetail = { conversation: null, messages: [], cursor: undefined };
+const emptyDetail: SilanDetail = {
+  conversation: null,
+  messages: [],
+  queuedMessages: [],
+  cursor: undefined,
+};
 
 function mergeByRevision<A extends { readonly id: string; readonly revision: number }>(
   current: ReadonlyArray<A>,
@@ -199,6 +207,7 @@ export function mergeSilanDetail(
     return setDetail(state, result.conversation.id, {
       conversation: result.conversation,
       messages: [...result.messages].sort(messageOrder),
+      queuedMessages: result.queuedMessages ?? [],
       cursor: result.nextCursor,
     });
   }
@@ -216,6 +225,7 @@ export function mergeSilanDetail(
         ? detail.conversation
         : result.conversation,
     messages: mergeByRevision(baseMessages, result.messages, messageOrder),
+    queuedMessages: result.queuedMessages ?? detail.queuedMessages,
     cursor: resetMode === "gap" || detail.cursor === undefined ? result.nextCursor : detail.cursor,
   });
 }
@@ -247,6 +257,29 @@ export function applySilanMutation(
     conversation: current && current.revision >= conversation.revision ? current : conversation,
     messages: message ? mergeByRevision(detail.messages, [message], messageOrder) : detail.messages,
   });
+}
+
+export function applySilanQueueUpdate(
+  state: SilanState,
+  conversationId: SilanConversationId,
+  queuedMessages: ReadonlyArray<SilanQueuedMessage>,
+): SilanState {
+  const detail = state.details.get(conversationId) ?? emptyDetail;
+  return setDetail(state, conversationId, { ...detail, queuedMessages });
+}
+
+export function applySilanQueueMutation(
+  state: SilanState,
+  conversationId: SilanConversationId,
+  result: Pick<SilanMutateQueueResult, "conversation" | "message" | "queuedMessages">,
+): SilanState {
+  const withConversation = result.conversation
+    ? applySilanMutation(state, {
+        conversation: result.conversation,
+        ...(result.message ? { message: result.message } : {}),
+      })
+    : state;
+  return applySilanQueueUpdate(withConversation, conversationId, result.queuedMessages);
 }
 
 export function applySilanEvent(
@@ -285,6 +318,12 @@ export function applySilanEvent(
   }
   if (event.type === "understandingChanged") {
     return { ...next, afterSequence: event.sequence, understandingSequence: event.sequence };
+  }
+  if (event.type === "queueUpdated") {
+    return {
+      ...applySilanQueueUpdate(next, event.conversationId, event.queuedMessages),
+      afterSequence: event.sequence,
+    };
   }
   const updated = applySilanMutation(next, {
     conversation: event.conversation,

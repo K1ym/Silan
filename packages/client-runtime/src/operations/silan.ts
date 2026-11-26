@@ -13,6 +13,7 @@ import {
   type SilanRevision,
   type SilanMemoryId,
   type SilanMessageId,
+  type SilanQueuedMessage,
   type SilanRunId,
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
@@ -49,6 +50,8 @@ import {
   mergeSilanRunsPage,
   seedSilanWorkProgress,
   applySilanMutation,
+  applySilanQueueMutation,
+  applySilanQueueUpdate,
   beginSilanDetail,
   emptySilanState,
   isSilanAccessDenied,
@@ -322,6 +325,19 @@ export function createSilanOperations<R, E>(
   const memoryCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.silanMemory === true),
   );
+  const queueCapability = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => get(options.configAtom(id))?.silanQueue === true),
+  );
+  const emptyQueuedMessages: ReadonlyArray<SilanQueuedMessage> = [];
+  const queuedMessagesFamily = Atom.family((key: string) => {
+    const [id, conversationId] = JSON.parse(key) as [EnvironmentId, SilanConversationId];
+    return Atom.map(
+      stateAtom(id),
+      (state) => state.details.get(conversationId)?.queuedMessages ?? emptyQueuedMessages,
+    );
+  });
+  const queuedMessages = (id: EnvironmentId) => (conversationId: SilanConversationId) =>
+    queuedMessagesFamily(conversationKey(id, conversationId));
   const sessions = createEnvironmentSessionAtoms(runtime);
   function update(
     registry: AtomRegistry.AtomRegistry,
@@ -392,6 +408,42 @@ export function createSilanOperations<R, E>(
     tag: WS_METHODS.silanAppendUserMessage,
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanAppendUserMessage, input),
     onSuccess: onMutation,
+  });
+
+  const listQueue = createEnvironmentRpcCommand(runtime, {
+    label: "silan-list-queue",
+    tag: WS_METHODS.silanListQueue,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanListQueue, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        update(registry, target.environmentId, (state) =>
+          applySilanQueueUpdate(state, target.input.conversationId, result.queuedMessages),
+        );
+      }),
+  });
+
+  const mutateQueue = createEnvironmentRpcCommand(runtime, {
+    label: "silan-mutate-queue",
+    tag: WS_METHODS.silanMutateQueue,
+    onStart: ({ environmentId, input }, registry) =>
+      registry.get(runsFor(environmentId)(input.conversationId)).generation,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateQueue, input),
+    onSuccess: (target, registry, result, generation) =>
+      Effect.sync(() => {
+        update(registry, target.environmentId, (state) =>
+          applySilanQueueMutation(state, target.input.conversationId, result),
+        );
+        if (result.interruptedRun === undefined || generation === undefined) return;
+        const atom = runsFor(target.environmentId)(target.input.conversationId);
+        registry.update(atom, (state) =>
+          mergeSilanRunsPage(
+            state,
+            { runs: [result.interruptedRun!], runSequence: result.interruptedRun!.sequence },
+            generation,
+            false,
+          ),
+        );
+      }),
   });
 
   const setConversationTitle = createEnvironmentRpcCommand(runtime, {
@@ -658,6 +710,7 @@ export function createSilanOperations<R, E>(
                 ...(get.registry.get(options.configAtom(id))?.silanNotes === true
                   ? { includeNotes: true }
                   : {}),
+                ...(get.registry.get(queueCapability(id)) ? { includeQueue: true } : {}),
                 ...(afterSequence === undefined ? {} : { afterSequence }),
               };
             }),
@@ -782,6 +835,7 @@ export function createSilanOperations<R, E>(
     return runtime.atom((get) => {
       const generation = get(generationAtom(id));
       const includeRuns = get(runCapability(id));
+      const includeQueue = get(queueCapability(id));
       if (includeRuns) get.mount(runUpdatesFamily(key));
       const runAtom = runsFor(id)(conversationId);
       const runGen = get(runGeneration(id)(conversationId));
@@ -793,6 +847,7 @@ export function createSilanOperations<R, E>(
           const result = yield* requestSilan(id, WS_METHODS.silanGetConversation, {
             conversationId,
             ...(includeRuns ? { includeRuns: true } : {}),
+            ...(includeQueue ? { includeQueue: true } : {}),
           });
           const current = get.registry.get(runAtom);
           if (get.registry.get(stateAtom(id)).generation !== generation) return;
@@ -1132,6 +1187,10 @@ export function createSilanOperations<R, E>(
     configureMcp,
     mcpSettingsAtom,
     canFork,
+    queueCapability,
+    queuedMessages,
+    listQueue,
+    mutateQueue,
     appendUserMessage,
     setConversationTitle,
     stopRun,

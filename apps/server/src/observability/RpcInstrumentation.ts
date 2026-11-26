@@ -16,6 +16,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.silanForkConversation]: "silan",
   [WS_METHODS.silanCreateConversation]: "silan",
   [WS_METHODS.silanAppendUserMessage]: "silan",
+  [WS_METHODS.silanListQueue]: "silan",
+  [WS_METHODS.silanMutateQueue]: "silan",
   [WS_METHODS.silanStopRun]: "silan",
   [WS_METHODS.silanSetConversationTitle]: "silan",
   [WS_METHODS.silanSetConversationSpace]: "silan",

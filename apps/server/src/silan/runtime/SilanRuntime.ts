@@ -1853,6 +1853,7 @@ const make = Effect.gen(function* () {
     const { job, run, text, status, failure, outcome } = terminal;
     const usage = usageByRun.get(run.id);
     let enqueueTitle = false;
+    let settledCompleted = false;
     yield* control.synchronizeText(
       Effect.gen(function* () {
         yield* outbox.transaction(
@@ -1881,6 +1882,7 @@ const make = Effect.gen(function* () {
               authorized ? outcome : undefined,
             );
             if (authorized && status === "completed") {
+              settledCompleted = true;
               enqueueTitle = yield* store.shouldAutoTitle(run);
             }
             yield* outbox.finish(job);
@@ -1903,6 +1905,7 @@ const make = Effect.gen(function* () {
       }),
     );
     yield* hooks.emit({ phase: "runEnd", runId: run.id, status: terminal.status });
+    return settledCompleted;
   }, Effect.uninterruptible);
 
   const claim = Effect.fn("SilanRuntime.claim")(function* (channel: SilanChannel) {
@@ -1931,8 +1934,8 @@ const make = Effect.gen(function* () {
     }
     const terminal = pending.values().next().value;
     if (!terminal) return false;
-    yield* commitTerminal(terminal);
-    return true;
+    const completed = yield* commitTerminal(terminal);
+    return { channel: "settled" as const, run: terminal.run, completed };
   }, claimGate.withPermit);
 
   const executeForeground = Effect.fn("SilanRuntime.executeForeground")(
@@ -1941,6 +1944,13 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const next = yield* nextForeground();
           if (typeof next === "boolean") return next;
+          if (next.channel === "settled") {
+            if (next.completed) {
+              yield* service.dispatchNextQueued(next.run);
+            }
+            yield* outbox.wake("foreground");
+            return true;
+          }
           const { job, run, sequence } = next;
           const text = yield* control.openText(job, run, sequence);
           yield* runs.publish(run.conversationId);
@@ -2024,13 +2034,17 @@ const make = Effect.gen(function* () {
             failure,
             ...(Exit.isSuccess(exit) ? { outcome: exit.value } : {}),
           };
-          yield* claimGate.withPermit(
+          const settledCompleted = yield* claimGate.withPermit(
             Effect.gen(function* () {
               executing.delete(run.conversationId);
               pending.set(job.lease, terminal);
-              yield* commitTerminal(terminal);
+              return yield* commitTerminal(terminal);
             }),
           );
+          if (settledCompleted) {
+            yield* service.dispatchNextQueued(run);
+          }
+          yield* outbox.wake("foreground");
           return true;
         }),
       ),

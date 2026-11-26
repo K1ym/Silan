@@ -1,5 +1,6 @@
 import { SilanInferenceCategory, SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
 import { SilanWorkId } from "./delegation.ts";
+import { SilanReasoningEffort } from "../settings.ts";
 import * as Schema from "effect/Schema";
 
 import {
@@ -50,6 +51,8 @@ export const SilanWorkObjectId = Schema.String.check(
 export type SilanWorkObjectId = typeof SilanWorkObjectId.Type;
 export const SilanMessageId = SilanId.pipe(Schema.brand("SilanMessageId"));
 export type SilanMessageId = typeof SilanMessageId.Type;
+export const SilanQueuedMessageId = SilanId.pipe(Schema.brand("SilanQueuedMessageId"));
+export type SilanQueuedMessageId = typeof SilanQueuedMessageId.Type;
 export const SilanRunId = SilanId.pipe(Schema.brand("SilanRunId"));
 export type SilanRunId = typeof SilanRunId.Type;
 export const SilanRevision = PositiveInt.pipe(Schema.brand("SilanRevision"));
@@ -169,6 +172,32 @@ export const SilanConversationMessage = Schema.Struct({
   ),
 );
 export type SilanConversationMessage = typeof SilanConversationMessage.Type;
+
+export const SilanQueuedMessage = Schema.Struct({
+  id: SilanQueuedMessageId,
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  conversationId: SilanConversationId,
+  authorPrincipalId: SilanPrincipalId,
+  position: PositiveInt,
+  revision: SilanRevision,
+  content: SilanMessageContentOrEmpty,
+  attachments: Schema.optionalKey(SilanMessageAttachments),
+  clientMetadata: Schema.optionalKey(SilanMessageClientMetadata),
+  materialNames: Schema.Array(Schema.String),
+  model: Schema.optionalKey(TrimmedNonEmptyString),
+  reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+}).check(
+  Schema.makeFilter(
+    ({ content, attachments }) =>
+      /\S/u.test(content) ||
+      (attachments !== undefined && attachments.length > 0) ||
+      "Queued message content or attachments are required",
+  ),
+);
+export type SilanQueuedMessage = typeof SilanQueuedMessage.Type;
 
 export const SilanExperienceId = SilanId.pipe(Schema.brand("SilanExperienceId"));
 export type SilanExperienceId = typeof SilanExperienceId.Type;
