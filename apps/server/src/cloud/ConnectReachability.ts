@@ -84,14 +84,14 @@ export function classifyReachability(
     fix: string,
     hint: string | null = null,
   ): Unreachable => ({ status: "unreachable", checkedAt, cause, reason, hint, fix });
-  const restart = "Restart Silan. If it stays, run `t3 connect` again.";
+  const restart = "Restart Silan. If it stays, run `silan connect` again.";
 
   if (!facts.managedTunnelConfigured) {
-    // A running server reads the link `t3 connect` stores only at startup.
+    // A running server reads the link `silan connect` stores only at startup.
     return fail(
       "not_linked",
       "The server has not set up a Silan Connect tunnel.",
-      "Run `t3 connect`, then restart Silan so it applies the link.",
+      "Run `silan connect`, then restart Silan so it applies the link.",
     );
   }
   if (connector === null) {
@@ -130,7 +130,7 @@ export function classifyReachability(
   if (status === 502) {
     return fail(
       "origin_unreachable",
-      "The tunnel is up, but it cannot reach the T3 server on this machine.",
+      "The tunnel is up, but it cannot reach the Silan server on this machine.",
       "Restart Silan so the tunnel uses the port the server listens on.",
     );
   }
@@ -155,7 +155,7 @@ export function classifyReachability(
     return fail(
       "dns_failed",
       "The Silan Connect address no longer points to this machine's tunnel (Cloudflare error 1016). Silan Connect may have removed this environment.",
-      "Link this environment again. Turn Silan Connect off and on in Settings > Sharing & access, or run `t3 connect link` and then restart Silan.",
+      "Link this environment again. Turn Silan Connect off and on in Settings > Devices, remote access & account, or run `silan connect link` and then restart Silan.",
     );
   }
   if (status !== null) {

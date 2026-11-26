@@ -385,7 +385,7 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
                   onChange={(event) => setPairingCode(event.target.value)}
                   placeholder={
                     machine === null
-                      ? gt("From Sharing & access there, or t3 pair")
+                      ? gt("From Devices, remote access & account there, or silan pair")
                       : gt("Paste the code")
                   }
                   disabled={busy}

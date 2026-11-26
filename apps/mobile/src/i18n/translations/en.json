@@ -375,13 +375,11 @@
   "2fcf8c6e122c3268": "Silan Connect could not reach {host}'s tunnel",
   "df2f9ee2f6fd6a12": "Silan on {host} did not accept this device",
   "c968403b6cef3ddc": "Silan on {host} did not answer",
-  "5d11910833c27d35": "On {host}, check Settings > Sharing & access or run `t3 connect status`.",
   "6174f4eeaa20b5dc": "Connect this device to the internet. Silan reconnects on its own.",
   "4c5450854911c85e": "Wait a moment. Silan retries on its own.",
   "4f0f47d79d6444ca": "If it keeps waiting, reload or restart Silan on this device.",
   "570aaeb32dc600a7": "On a device already connected to {host}, open Settings > Sharing & access and approve the device showing {code}.",
   "08a2d57d02f30799": "On a device already connected to {host}, open Settings > Sharing & access and approve this device.",
-  "9cc57bb41f513f35": "Or run `t3 auth connect-device approve {code}` on {host}.",
   "ccfd57b2720216d4": "Update Silan on {host}.",
   "3c35e0980e06bfa6": "Turn on automatic date and time on this device and on {host}, then retry.",
   "2fd47ff9125b2846": "Check that this device is signed in to the same Silan Connect account as the host.",
@@ -5305,5 +5303,7 @@
   "ad208e3e32c85029": "Hide all",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+  "1e6373fd9061ce87": "On {host}, check Settings > Devices, remote access & account or run `silan connect status`.",
+  "fa42073c91fd30c7": "Or run `silan auth connect-device approve {code}` on {host}."
 }

@@ -20,11 +20,6 @@
   "cf037d9984c61925": "本次启动 Silan 将使用 Windows 后端，并在下次启动应用时重试 WSL。",
   "b5435aa5b470bafd": "WSL 后端无法启动",
   "6b1a4b762506393b": "正在回退到 Windows 后端，以便打开 Silan。修复 WSL 发行版后，请在“设置 > 共享与访问”中重新启用 WSL 后端。",
-  "57403ef7f99125a8": "另一个 Silan 服务器（例如后台服务）正在使用此数据目录，或此目录已配置旧版后台服务。请停止该服务器，或尝试 `t3 update`。如果旧版启动器无法更新，请运行 `t3 service uninstall`，并可使用当前 CLI 运行 `t3 service install` 重新安装。如果 `t3` 缺失或过旧，请使用 `npx t3@latest`，并在每条命令中通过 `--base-dir` 指定该服务的 Silan 主目录。然后重新打开 Silan。你也可以设置单独的 SILAN_HOME，并与正在运行的服务器配对。",
-  "5e88ba313298693f": "Silan 后台服务正在使用此 Silan 主目录（PID {pid}，端口 {port}，版本 {version}）。请使用 `t3 service uninstall` 停止它，并通过 `--base-dir` 传入此 Silan 主目录，然后重新打开 Silan。你也可以设置单独的 SILAN_HOME 并与正在运行的服务器配对。",
-  "be99023aaffe6b81": "Silan 后台服务正在使用此 Silan 主目录（PID {pid}，端口 {port}）。请使用 `t3 service uninstall` 停止它，并通过 `--base-dir` 传入此 Silan 主目录，然后重新打开 Silan。你也可以设置单独的 SILAN_HOME 并与正在运行的服务器配对。",
-  "22110da1c8bf349c": "另一个 Silan 服务器（例如 `t3 serve`，或通过 SSH 启动的服务器）正在使用此 Silan 主目录（PID {pid}，端口 {port}，版本 {version}）。如果是另一台机器上的 Silan 应用通过 SSH 启动了它，该应用会重新启动它：请在那里移除或断开该 SSH 环境，或退出该应用。然后停止该服务器，并重新打开 Silan。你也可以设置单独的 SILAN_HOME 并与正在运行的服务器配对。",
-  "6a4687cbd69c821a": "另一个 Silan 服务器（例如 `t3 serve`，或通过 SSH 启动的服务器）正在使用此 Silan 主目录（PID {pid}，端口 {port}）。如果是另一台机器上的 Silan 应用通过 SSH 启动了它，该应用会重新启动它：请在那里移除或断开该 SSH 环境，或退出该应用。然后停止该服务器，并重新打开 Silan。你也可以设置单独的 SILAN_HOME 并与正在运行的服务器配对。",
   "6574442caf8bfd15": "设置屏幕录制",
   "a8210440c691b062": "设置辅助功能",
   "0cbbbd8abd25f9d4": "设置完全磁盘访问权限",
@@ -120,5 +115,10 @@
   "8af79268f2349f4c": "复制邮箱地址",
   "a9f9254d458e49fe": "复制图片",
   "9c1b20fbc881de5d": "桌面配置",
-  "1b14230874f19eb9": "图片"
+  "1b14230874f19eb9": "图片",
+  "41526584748f8f42": "另一个 Silan 服务器（例如 `silan serve`，或通过 SSH 启动的服务器）正在使用此 Silan 主目录（PID {pid}，端口 {port}，版本 {version}）。如果是另一台机器上的 Silan 应用通过 SSH 启动了它，该应用会重新启动它：请在那里移除或断开该 SSH 环境，或退出该应用。然后停止该服务器，并重新打开 Silan。你也可以设置单独的 SILAN_HOME 并与正在运行的服务器配对。",
+  "595a1c86d0f2be24": "Silan 后台服务正在使用此 Silan 主目录（PID {pid}，端口 {port}，版本 {version}）。请使用 `silan service uninstall` 停止它，并通过 `--base-dir` 传入此 Silan 主目录，然后重新打开 Silan。你也可以设置单独的 SILAN_HOME 并与正在运行的服务器配对。",
+  "8518f99b885d5e24": "Silan 后台服务正在使用此 Silan 主目录（PID {pid}，端口 {port}）。请使用 `silan service uninstall` 停止它，并通过 `--base-dir` 传入此 Silan 主目录，然后重新打开 Silan。你也可以设置单独的 SILAN_HOME 并与正在运行的服务器配对。",
+  "c46993b3caa614c1": "另一个 Silan 服务器（例如 `silan serve`，或通过 SSH 启动的服务器）正在使用此 Silan 主目录（PID {pid}，端口 {port}）。如果是另一台机器上的 Silan 应用通过 SSH 启动了它，该应用会重新启动它：请在那里移除或断开该 SSH 环境，或退出该应用。然后停止该服务器，并重新打开 Silan。你也可以设置单独的 SILAN_HOME 并与正在运行的服务器配对。",
+  "fb2cc3af395bdabe": "另一个 Silan 服务器（例如后台服务）正在使用此数据目录，或此目录已配置旧版后台服务。请停止该服务器，或尝试 `silan update`。如果旧版启动器无法更新，请运行 `silan service uninstall`，并可使用当前 CLI 运行 `silan service install` 重新安装。如果 `silan` 缺失或过旧，请使用 `npx silan@latest`，并在每条命令中通过 `--base-dir` 指定该服务的 Silan 主目录。然后重新打开 Silan。你也可以设置单独的 SILAN_HOME，并与正在运行的服务器配对。"
 }

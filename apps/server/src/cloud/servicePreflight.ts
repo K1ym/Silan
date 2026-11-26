@@ -54,13 +54,13 @@ export function runServicePreflight(input: {
     return {
       status: "blocked",
       version,
-      // A stale `t3` earlier on PATH (an old npm/nvm global) makes `t3 service install`
+      // A stale `silan` earlier on PATH (an old npm/nvm global) makes `silan service install`
       // reinstall itself and report success, so name the exact install and the path check.
       reason: [
-        `The installed service launcher speaks protocol ${launcherProtocol}, but t3@${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
+        `The installed service launcher speaks protocol ${launcherProtocol}, but silan@${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
         `On the server machine, install Silan ${version} from ${SILAN_RELEASES_URL}.`,
-        `Check that \`t3 --version\` prints ${version} and that \`which -a t3\` lists no older t3 (such as an npm or nvm install) first, then run \`~/.local/bin/t3 service install\` (the installer's default path).`,
-        "Updating the desktop app does not update this CLI, and `t3 service update` only repairs the service with whichever CLI runs it.",
+        `Check that \`silan --version\` prints ${version} and that \`which -a silan\` lists no older silan (such as an npm or nvm install) first, then run \`~/.local/bin/silan service install\` (the installer's default path).`,
+        "Updating the desktop app does not update this CLI, and `silan service update` only repairs the service with whichever CLI runs it.",
       ].join(" "),
     };
   }
@@ -71,15 +71,15 @@ export function runServicePreflight(input: {
     return {
       status: "blocked",
       version,
-      reason: `Could not read this database to confirm t3@${version} supports it.`,
+      reason: `Could not read this database to confirm silan@${version} supports it.`,
     };
   }
   const unknownMigrations = (rows: ReadonlyArray<{ readonly id: number; readonly name: string }>) =>
-    `This database has migrations that t3@${version} does not know: ${rows
+    `This database has migrations that silan@${version} does not know: ${rows
       .map(({ id, name }) => `${id}_${name}`)
       .join(
         ", ",
-      )}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`;
+      )}. A newer build wrote them, and running silan@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`;
   const newerSilan = recordedSilan.filter(({ id }) => id > SILAN_BUILD_MIGRATION_HEAD);
   if (newerSilan.length > 0) {
     return { status: "blocked", version, reason: unknownMigrations(newerSilan) };

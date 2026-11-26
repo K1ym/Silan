@@ -20,11 +20,6 @@
   "cf037d9984c61925": "Silan will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "b5435aa5b470bafd": "WSL backend couldn't start",
   "6b1a4b762506393b": "Falling back to the Windows backend so Silan can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.",
-  "57403ef7f99125a8": "Another Silan server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's Silan home to each command. Then reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
-  "5e88ba313298693f": "The Silan background service is using this Silan home (PID {pid}, port {port}, version {version}). Stop it with `t3 service uninstall`, passing `--base-dir` with this Silan home, and reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
-  "be99023aaffe6b81": "The Silan background service is using this Silan home (PID {pid}, port {port}). Stop it with `t3 service uninstall`, passing `--base-dir` with this Silan home, and reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
-  "22110da1c8bf349c": "Another Silan server (for example `t3 serve`, or one started over SSH) is using this Silan home (PID {pid}, port {port}, version {version}). If a Silan app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
-  "6a4687cbd69c821a": "Another Silan server (for example `t3 serve`, or one started over SSH) is using this Silan home (PID {pid}, port {port}). If a Silan app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
   "6574442caf8bfd15": "Set up Screen Recording",
   "a8210440c691b062": "Set up Accessibility",
   "0cbbbd8abd25f9d4": "Set up Full Disk Access",
@@ -120,5 +115,10 @@
   "8af79268f2349f4c": "Copy Email Address",
   "a9f9254d458e49fe": "Copy Image",
   "9c1b20fbc881de5d": "Desktop config",
-  "1b14230874f19eb9": "Images"
+  "1b14230874f19eb9": "Images",
+  "41526584748f8f42": "Another Silan server (for example `silan serve`, or one started over SSH) is using this Silan home (PID {pid}, port {port}, version {version}). If a Silan app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
+  "595a1c86d0f2be24": "The Silan background service is using this Silan home (PID {pid}, port {port}, version {version}). Stop it with `silan service uninstall`, passing `--base-dir` with this Silan home, and reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
+  "8518f99b885d5e24": "The Silan background service is using this Silan home (PID {pid}, port {port}). Stop it with `silan service uninstall`, passing `--base-dir` with this Silan home, and reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
+  "c46993b3caa614c1": "Another Silan server (for example `silan serve`, or one started over SSH) is using this Silan home (PID {pid}, port {port}). If a Silan app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Silan. You can also set a separate SILAN_HOME and pair with the running server.",
+  "fb2cc3af395bdabe": "Another Silan server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `silan update`. If the older launcher cannot update, run `silan service uninstall` and optionally reinstall with `silan service install` from a current CLI. Use `npx silan@latest` if `silan` is missing or outdated, and pass `--base-dir` with the service's Silan home to each command. Then reopen Silan. You can also set a separate SILAN_HOME and pair with the running server."
 }

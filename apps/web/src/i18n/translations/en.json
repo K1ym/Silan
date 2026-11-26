@@ -375,13 +375,11 @@
   "2fcf8c6e122c3268": "Silan Connect could not reach {host}'s tunnel",
   "df2f9ee2f6fd6a12": "Silan on {host} did not accept this device",
   "c968403b6cef3ddc": "Silan on {host} did not answer",
-  "5d11910833c27d35": "On {host}, check Settings > Sharing & access or run `t3 connect status`.",
   "6174f4eeaa20b5dc": "Connect this device to the internet. Silan reconnects on its own.",
   "4c5450854911c85e": "Wait a moment. Silan retries on its own.",
   "4f0f47d79d6444ca": "If it keeps waiting, reload or restart Silan on this device.",
   "570aaeb32dc600a7": "On a device already connected to {host}, open Settings > Sharing & access and approve the device showing {code}.",
   "08a2d57d02f30799": "On a device already connected to {host}, open Settings > Sharing & access and approve this device.",
-  "9cc57bb41f513f35": "Or run `t3 auth connect-device approve {code}` on {host}.",
   "ccfd57b2720216d4": "Update Silan on {host}.",
   "3c35e0980e06bfa6": "Turn on automatic date and time on this device and on {host}, then retry.",
   "2fd47ff9125b2846": "Check that this device is signed in to the same Silan Connect account as the host.",
@@ -3102,16 +3100,6 @@
   ],
   "c54cc9c75db9dc58": "Only approve a sign-in you just started.",
   "e9f4b93c4ec30453": "Sign-in code",
-  "38fb3f8fcd06eba0": [
-    "Get one from Use Silan in another app (MCP), Settings → Sharing & access, or",
-    " ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "t3 auth pairing create"
-    },
-    " on this machine."
-  ],
   "49e3cf16b3ac3e5f": "Access",
   "9699d255b374e215": "What it may do",
   "86f5769278f5fa4d": "Beyond read only, it can start, message and stop threads, and none of them can run with more than the mode you pick.",
@@ -4893,7 +4881,6 @@
   "111a44209dc6e701": "Remove",
   "b0c1beb79a87d97b": "Authorization request",
   "0311d7ed2b7eb2f6": "This connect link is incomplete",
-  "09e69d04f7e588eb": "The link is missing its authorization request. Re-run `t3 connect` in your terminal and open the freshly printed URL.",
   "55ee748307f0cd6a": "Browser authorization",
   "1ccae6b48df9cf15": "Connecting your terminal",
   "37c6606656b0c7d1": "Redirecting to authorize Silan Connect for your CLI…",
@@ -8592,7 +8579,6 @@
   "e1789f863205ad5a": "Could not link the environment",
   "40cde51afa218290": "Linked {label}",
   "eefe994332120d82": "Link",
-  "fb71127e5746a6bc": "From Sharing & access there, or t3 pair",
   "130e51beb6cf5aad": "Link an environment",
   "122c3e355699e69d": "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that environment's Sharing & access, where it can be revoked.",
   "dc9a0b68d101e904": "Already linked. Linking again renews it with the access you pick.",
@@ -13716,5 +13702,20 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "0e94fbd6bee06b1b": [
+    "Get one from Use Silan in another app (MCP), Settings → Sharing & access, or",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "silan auth pairing create"
+    },
+    " on this machine."
+  ],
+  "1e6373fd9061ce87": "On {host}, check Settings > Devices, remote access & account or run `silan connect status`.",
+  "2e143ec9625901be": "From Devices, remote access & account there, or silan pair",
+  "ef52dd62597e83c1": "The link is missing its authorization request. Re-run `silan connect` in your terminal and open the freshly printed URL.",
+  "f1bcc8bba71a10f5": "[Group: {title}] Goal: {goal}",
+  "fa42073c91fd30c7": "Or run `silan auth connect-device approve {code}` on {host}."
 }
