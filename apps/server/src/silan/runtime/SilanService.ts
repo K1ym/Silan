@@ -29,6 +29,7 @@ import type {
   SilanAppendBotSkillNoteResult,
   SilanBotProjectRole,
   SilanBotRpcError,
+  SilanBotTemplateId,
   SilanBotTenancy,
   SilanCreateBotFromTemplateInput,
   SilanCreateBotFromTemplateResult,
@@ -69,7 +70,11 @@ import {
   type SilanSpaceMutationError,
   type SilanSpaceReadError,
 } from "@t3tools/contracts/silan/spaces";
-import { SilanBotService } from "../execution/SilanBotService.ts";
+import {
+  SilanBotService,
+  type SilanCreateFromTemplateRunResult,
+  type SilanProposeFromRunResult,
+} from "../execution/SilanBotService.ts";
 import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
@@ -360,6 +365,7 @@ export class SilanService extends Context.Service<
         readonly nowMs: number;
         readonly previousUserMessageAt?: string;
         readonly timeZone?: string;
+        readonly uiLocale?: string;
       },
     ) => Effect.Effect<SilanNowSurfaceContext | undefined, SilanAccessDeniedError>;
     readonly getRunSpace: (
@@ -371,11 +377,37 @@ export class SilanService extends Context.Service<
       job: SilanJob,
       run: NoteRun,
     ) => Effect.Effect<SilanListMountableProjectsResult, SilanAccessDeniedError>;
+    readonly listRunBotTemplates: (
+      job: SilanJob,
+      run: NoteRun,
+    ) => Effect.Effect<SilanListBotTemplatesResult, SilanAccessDeniedError>;
+    readonly createRunBotFromTemplate: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: {
+        readonly templateId: SilanBotTemplateId;
+        readonly locale?: "en" | "zh" | undefined;
+        readonly name?: string | undefined;
+        readonly avatarPresetId?: string | undefined;
+        readonly summary?: string | undefined;
+        readonly instructions?: string | undefined;
+        readonly tenancy?: SilanBotTenancy | undefined;
+        readonly suggestedSpaces?:
+          | ReadonlyArray<{
+              readonly spaceId: SilanSpaceId;
+              readonly role: SilanBotProjectRole;
+            }>
+          | undefined;
+      },
+    ) => Effect.Effect<SilanCreateFromTemplateRunResult, SilanBotRpcError>;
     readonly proposeRunBot: (
       job: SilanJob,
       run: NoteRun,
       commandId: CommandId,
       input: {
+        readonly templateId?: SilanBotTemplateId | undefined;
+        readonly avatarPresetId?: string | undefined;
         readonly name: string;
         readonly summary: string;
         readonly instructions?: string | undefined;
@@ -394,7 +426,7 @@ export class SilanService extends Context.Service<
             }>
           | undefined;
       },
-    ) => Effect.Effect<SilanMutateBotResult, SilanBotRpcError>;
+    ) => Effect.Effect<SilanProposeFromRunResult, SilanBotRpcError>;
     readonly listNotes: SilanNotes.SilanNotes["Service"]["list"];
     readonly getNote: SilanNotes.SilanNotes["Service"]["get"];
     readonly listNoteHistory: SilanNotes.SilanNotes["Service"]["listHistory"];
@@ -1895,6 +1927,48 @@ const make = Effect.gen(function* () {
       authorizeNoteRun(job, run).pipe(
         Effect.flatMap((owner) => bots.readNowSurface(owner, options)),
       ),
+    ),
+    listRunBotTemplates: Effect.fn("SilanService.listRunBotTemplates")((job, run) =>
+      bots.listTemplates(authorizeNoteRun(job, run)),
+    ),
+    createRunBotFromTemplate: Effect.fn("SilanService.createRunBotFromTemplate")(
+      function* (job, run, commandId, input) {
+        const authorize = authorizeNoteRun(job, run);
+        const owner = yield* authorize;
+        const conversation = yield* store
+          .readConversation(owner, run.conversationId)
+          .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+        const boundSpaceId = input.tenancy === "temporary" ? (conversation.spaceId ?? null) : null;
+        return yield* bots.createFromTemplateRun(
+          authorize,
+          {
+            commandId,
+            templateId: input.templateId,
+            ...(input.locale === undefined ? {} : { locale: input.locale }),
+            ...(input.name === undefined ? {} : { name: input.name }),
+            ...(input.avatarPresetId === undefined
+              ? {}
+              : { avatar: { seed: input.avatarPresetId } }),
+            ...(input.summary === undefined ? {} : { summary: input.summary }),
+            ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+            ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
+            ...(boundSpaceId === null ? {} : { spaceId: boundSpaceId }),
+            ...(input.suggestedSpaces === undefined
+              ? {}
+              : {
+                  spaceMemberships: input.suggestedSpaces.map(({ spaceId, role }) => ({
+                    spaceId,
+                    role,
+                    access:
+                      role === "reviewer" ? ("readOnly" as const) : ("workspaceWrite" as const),
+                    maxHelpers: role === "lead" ? 2 : 0,
+                  })),
+                }),
+          },
+          publishLiveEvent,
+        );
+      },
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
     proposeRunBot: Effect.fn("SilanService.proposeRunBot")(
       function* (job, run, commandId, input) {

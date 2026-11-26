@@ -26,7 +26,11 @@ import {
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_SILAN_DELEGATION_SETTINGS,
 } from "@t3tools/contracts/settings";
-import { SilanBotCategoryId } from "@t3tools/contracts/silan/bots";
+import {
+  SILAN_BOT_AVATAR_IDS,
+  SilanBotCategoryId,
+  SilanBotTemplateId,
+} from "@t3tools/contracts/silan/bots";
 import { SilanConversationId, SilanRevision } from "@t3tools/contracts/silan/domain";
 import { SilanNoteBlockId } from "@t3tools/contracts/silan/notes";
 import {
@@ -1508,25 +1512,56 @@ it.effect(
           model: "claude-opus-4-6",
         });
 
-        // Accept the proposed Bot and add it to the project.
+        // Turn 1 tool result & run activity must carry the structured inline draft card.
+        const draftToolResult = JSON.parse(seenToolResults[0]!) as {
+          readonly botId?: string;
+          readonly draft?: {
+            readonly botId: string;
+            readonly name: string;
+            readonly defaultRunner: { readonly instanceId: string; readonly model: string };
+          };
+        };
+        expect(draftToolResult.draft?.botId).toBe(proposed?.id);
+        expect(draftToolResult.draft?.name).toBe("代码审查助手");
+        expect(draftToolResult.draft?.defaultRunner).toEqual({
+          instanceId: claudeInstance,
+          model: "claude-opus-4-6",
+        });
+        const msgsAfterTurn1 = yield* silan.listMessages(owner, {
+          conversationId: convId,
+          includeRuns: true,
+        });
+        const draftActivity = (msgsAfterTurn1.runs ?? [])
+          .flatMap((run) => run.activity ?? [])
+          .find((entry) => entry.kind === "bot" && entry.action === "propose");
+        expect(draftActivity?.kind).toBe("bot");
+        if (draftActivity?.kind === "bot") {
+          expect(draftActivity.draft?.botId).toBe(proposed?.id);
+        }
+
+        // Accept the proposed Bot with an updated avatar and add it to the project.
         const { bot: activeBot } = yield* silan.mutateBot(owner, {
           commandId: CommandId.make("cmd-w21-accept"),
           change: {
             action: "acceptProposal",
             botId: proposed!.id,
             expectedRevision: proposed!.revision,
+            avatar: { seed: "pool-07" },
             memberships: [{ projectId, role: "reviewer" }],
           },
         });
+        expect(activeBot.avatar).toEqual({ seed: "pool-07" });
 
-        // 2. Now make ALL providers unready: proposeBot must fail with providerUnavailable,
+        // 2. Now make ALL providers unready (including auth.status === "unknown" with canAuthenticate: true):
+        // proposeBot must return a structured needsCodingProvider setup card + providerSetup activity,
         // and launchBotThread must reject in preflight without calling launch or tripping holds.
         currentProviders = [
           unreadyCodexSnapshot,
           {
             ...readyClaudeSnapshot,
-            status: "error",
-            auth: { status: "unauthenticated" },
+            status: "ready",
+            auth: { status: "unknown" },
+            setup: { canAuthenticate: true, canInstall: false },
           },
         ];
 
@@ -1539,7 +1574,44 @@ it.effect(
         });
         yield* runtime.drain("foreground");
 
-        expect(seenToolResults.at(-1)).toContain('"error":"providerUnavailable"');
+        const setupToolResult = JSON.parse(seenToolResults.at(-1)!) as {
+          readonly status?: string;
+          readonly reason?: string;
+          readonly card?: {
+            readonly requestedBotName?: string;
+            readonly options: ReadonlyArray<{
+              readonly instanceId: string;
+              readonly installMethod: string;
+              readonly settingsPath: string;
+            }>;
+          };
+        };
+        expect(setupToolResult.status).toBe("needsCodingProvider");
+        expect(setupToolResult.reason).toBe("providerUnavailable");
+        expect(setupToolResult.card?.requestedBotName).toBe("无可用执行器时的助手");
+        expect(setupToolResult.card?.options.length).toBeGreaterThanOrEqual(2);
+        expect(
+          setupToolResult.card?.options.some(
+            (opt) => opt.instanceId === runnerInstance && opt.installMethod === "managed",
+          ),
+        ).toBe(true);
+        expect(
+          setupToolResult.card?.options.every((opt) => opt.settingsPath === "/settings/providers"),
+        ).toBe(true);
+
+        const msgsAfterTurn2 = yield* silan.listMessages(owner, {
+          conversationId: convId,
+          includeRuns: true,
+        });
+        const setupActivity = (msgsAfterTurn2.runs ?? [])
+          .flatMap((run) => run.activity ?? [])
+          .find((entry) => entry.kind === "providerSetup");
+        expect(setupActivity?.kind).toBe("providerSetup");
+        if (setupActivity?.kind === "providerSetup") {
+          expect(setupActivity.reason).toBe("needsCodingProvider");
+          expect(setupActivity.card.requestedBotName).toBe("无可用执行器时的助手");
+        }
+
         const rosterAfterNoneReady = yield* silan.getBotRoster(owner);
         expect(
           rosterAfterNoneReady.bots.find((b) => b.name === "无可用执行器时的助手"),
@@ -1795,7 +1867,7 @@ it.effect(
           conversationId: convId,
           expectedRevision: t1.conversation.revision,
           content: "刚才你做了什么？",
-          clientMetadata: { surface: "web", timeZone: "Asia/Shanghai" },
+          clientMetadata: { surface: "web", timeZone: "Asia/Shanghai", uiLocale: "zh-CN" },
           runRequest: { materials: [] },
         });
         yield* runtime.drain("foreground");
@@ -1806,7 +1878,11 @@ it.effect(
           nowSurface?: {
             attention?: ReadonlyArray<Record<string, unknown>>;
             recentUserDecisions?: ReadonlyArray<Record<string, unknown>>;
-            selfState?: { localTimeOfDay?: string; bots?: Record<string, number> };
+            selfState?: {
+              localTimeOfDay?: string;
+              uiLocale?: string;
+              bots?: Record<string, number>;
+            };
           };
         };
         expect(dyn2Text).not.toContain("外部租户助手");
@@ -1820,6 +1896,7 @@ it.effect(
         expect(dyn2.nowSurface?.recentUserDecisions).toBeUndefined();
         expect(dyn2.nowSurface?.selfState).toEqual({
           localTimeOfDay: "上午 09:31",
+          uiLocale: "zh-CN",
           bots: { permanent: 0, temporary: 0, proposed: 4, paused: 0 },
         });
         const assistantHistory = req2.messages
@@ -2869,6 +2946,350 @@ it.effect(
             modelSelection: { instanceId: codexId, model: "gpt-5.4" },
           }),
         );
+      }).pipe(Effect.provide(testLayer));
+    }),
+);
+
+it.effect(
+  "lists built-in Bot templates, creates Bots from templates via RPC and Silan tools, rejects duplicate space memberships, and ignores categoryId for temporary Bots",
+  () =>
+    Effect.gen(function* () {
+      const codexInstance = ProviderInstanceId.make("codex");
+      const claudeInstance = ProviderInstanceId.make("claudeAgent");
+      const codexAdapter: ProviderAdapterV2["Service"] = {
+        instanceId: codexInstance,
+        driver: ProviderDriverKind.make("codex"),
+        getCapabilities: () => Effect.die("unused in test"),
+        planSelectionTransition: () => Effect.die("unused in test"),
+        openSession: () => Effect.die("unused in test"),
+      };
+      const claudeAdapter: ProviderAdapterV2["Service"] = {
+        instanceId: claudeInstance,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        getCapabilities: () => Effect.die("unused in test"),
+        planSelectionTransition: () => Effect.die("unused in test"),
+        openSession: () => Effect.die("unused in test"),
+      };
+
+      const readyCodex: ServerProvider = {
+        instanceId: codexInstance,
+        driver: ProviderDriverKind.make("codex"),
+        availability: "available",
+        enabled: true,
+        installed: true,
+        version: "0.2.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-26T00:00:00.000Z",
+        slashCommands: [],
+        skills: [],
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      };
+      const readyClaude: ServerProvider = {
+        instanceId: claudeInstance,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        availability: "available",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-26T00:00:00.000Z",
+        slashCommands: [],
+        skills: [],
+        models: [
+          {
+            slug: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      };
+
+      let currentProviders: ReadonlyArray<ServerProvider> = [readyCodex, readyClaude];
+      const seenToolResults: string[] = [];
+      let round = 0;
+
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: {
+            instanceId: ProviderInstanceId.make("silan-model"),
+            model: "gemini-4-pro",
+          },
+          stream: (request: SilanModelRequest) => {
+            const toolMsg = [...request.messages].toReversed().find((m) => m.role === "tool");
+            if (toolMsg && typeof toolMsg.content === "string") {
+              seenToolResults.push(toolMsg.content);
+            }
+            round += 1;
+            if (round === 1) {
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: "tc-tpl-list",
+                  toolName: "listBotTemplates",
+                  arguments: {},
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            if (round === 2) {
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: "tc-tpl-create",
+                  toolName: "createBotFromTemplate",
+                  arguments: {
+                    templateId: "aesthetic-designer",
+                    locale: "zh",
+                    name: "页面审美把关",
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            if (round === 4) {
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: "tc-tpl-setup",
+                  toolName: "createBotFromTemplate",
+                  arguments: {
+                    templateId: "code-reviewer",
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gemini-4-pro" },
+              { type: "textDelta", text: "完成。" },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          },
+        }),
+      });
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([codexAdapter, claudeAdapter]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => currentProviders),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+      );
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner;
+
+        // 1. listBotTemplates returns 10 built-in templates mapped to valid avatar presets.
+        const { templates } = yield* silan.listBotTemplates(owner);
+        expect(templates).toHaveLength(10);
+        const avatarSet = new Set<string>(SILAN_BOT_AVATAR_IDS);
+        const usedPresets = new Set<string>();
+        for (const template of templates) {
+          expect(avatarSet.has(template.avatarPresetId)).toBe(true);
+          usedPresets.add(template.avatarPresetId);
+        }
+        expect(usedPresets.size).toBe(10);
+
+        // Create a space to test spaceMemberships & temporary tenancy.
+        const { space } = yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-tpl-space"),
+          change: { action: "create", title: "测试空间", goal: "验证模板与空间归属" },
+        });
+
+        // 2. createBotFromTemplate honors runnerPreference (aesthetic-designer prefers claudeAgent; code-reviewer prefers codex).
+        const reviewer = yield* silan.createBotFromTemplate(owner, {
+          commandId: CommandId.make("cmd-tpl-reviewer"),
+          templateId: SilanBotTemplateId.make("code-reviewer"),
+          locale: "en",
+          spaceMemberships: [{ spaceId: space.id, role: "reviewer" }],
+        });
+        expect(reviewer.bot.name).toBe("Code Reviewer");
+        expect(reviewer.bot.templateId).toBe("code-reviewer");
+        expect(reviewer.bot.avatar).toEqual({ seed: "qa" });
+        expect(reviewer.bot.defaultRunner).toEqual({
+          instanceId: codexInstance,
+          model: "gpt-5.4",
+        });
+        expect(reviewer.bot.skillNoteId).not.toBeNull();
+
+        // 3. Unknown templateId fails with templateNotFound.
+        const missingTemplate = yield* silan
+          .createBotFromTemplate(owner, {
+            commandId: CommandId.make("cmd-tpl-missing"),
+            templateId: SilanBotTemplateId.make("nonexistent-template"),
+          })
+          .pipe(Effect.flip);
+        expect(missingTemplate).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "templateNotFound",
+        });
+
+        // 4. Duplicate spaceMemberships fail with duplicateSpaceMembership (both createBotFromTemplate and mutateBot).
+        const dupTemplate = yield* silan
+          .createBotFromTemplate(owner, {
+            commandId: CommandId.make("cmd-tpl-dup-space"),
+            templateId: SilanBotTemplateId.make("researcher"),
+            spaceMemberships: [
+              { spaceId: space.id, role: "reviewer" },
+              { spaceId: space.id, role: "member" },
+            ],
+          })
+          .pipe(Effect.flip);
+        expect(dupTemplate).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "duplicateSpaceMembership",
+        });
+
+        const dupManual = yield* silan
+          .mutateBot(owner, {
+            commandId: CommandId.make("cmd-manual-dup-space"),
+            change: {
+              action: "create",
+              name: "重复空间测试",
+              summary: "测试重复空间校验",
+              spaceMemberships: [
+                { spaceId: space.id, role: "member" },
+                { spaceId: space.id, role: "reviewer" },
+              ],
+            },
+          })
+          .pipe(Effect.flip);
+        expect(dupManual).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "duplicateSpaceMembership",
+        });
+
+        // 5. mutateBot("create") with omitted defaultRunner auto-picks ready runner,
+        // and temporary Bot ignores a nonexistent categoryId (forcing categoryId: null).
+        const tempBot = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-temp-ignore-cat"),
+          change: {
+            action: "create",
+            name: "临时帮手",
+            summary: "只帮这一次",
+            tenancy: "temporary",
+            spaceId: space.id,
+            categoryId: SilanBotCategoryId.make("nonexistent-category"),
+          },
+        });
+        expect(tempBot.bot.tenancy).toBe("temporary");
+        expect(tempBot.bot.categoryId).toBeNull();
+        expect(tempBot.bot.defaultRunner).toEqual({
+          instanceId: codexInstance,
+          model: "gpt-5.4",
+        });
+
+        // 6. Silan tools listBotTemplates + createBotFromTemplate work end-to-end.
+        const convId = SilanConversationId.make("conv-tpl-tools");
+        const createdConv = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-tpl-conv"),
+          conversationId: convId,
+          initialMessage: {
+            content: "帮我从模板创建一个审美设计师 Bot",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+
+        const listedFromTool = JSON.parse(seenToolResults[0]!) as {
+          readonly templates: ReadonlyArray<{ readonly id: string }>;
+        };
+        expect(listedFromTool.templates).toHaveLength(10);
+
+        const createdFromTool = JSON.parse(seenToolResults[1]!) as {
+          readonly name: string;
+          readonly templateId: string;
+          readonly status: string;
+        };
+        expect(createdFromTool).toMatchObject({
+          name: "页面审美把关",
+          templateId: "aesthetic-designer",
+          status: "active",
+        });
+        const rosterAfterTool = yield* silan.getBotRoster(owner);
+        const designer = rosterAfterTool.bots.find((b) => b.name === "页面审美把关");
+        expect(designer?.defaultRunner).toEqual({
+          instanceId: claudeInstance,
+          model: "claude-opus-4-6",
+        });
+
+        // 7. When 0 coding providers are ready, createBotFromTemplate tool returns needsCodingProvider setup card.
+        currentProviders = [
+          {
+            ...readyCodex,
+            installed: false,
+            status: "error",
+            auth: { status: "unauthenticated" },
+            setup: { canAuthenticate: true, canInstall: true },
+          },
+          {
+            ...readyClaude,
+            installed: false,
+            status: "error",
+            auth: { status: "unauthenticated" },
+            setup: { canAuthenticate: true, canInstall: false },
+          },
+        ];
+        yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-tpl-conv-2"),
+          conversationId: convId,
+          expectedRevision: createdConv.conversation.revision,
+          content: "再从模板建一个代码审查 Bot",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const setupResult = JSON.parse(seenToolResults.at(-1)!) as {
+          readonly status?: string;
+          readonly card?: {
+            readonly requestedTemplateId?: string;
+            readonly options: ReadonlyArray<{
+              readonly instanceId: string;
+              readonly installMethod: string;
+              readonly terminalCommand?: string;
+            }>;
+          };
+        };
+        expect(setupResult.status).toBe("needsCodingProvider");
+        expect(setupResult.card?.requestedTemplateId).toBe("code-reviewer");
+        expect(
+          setupResult.card?.options.find((opt) => opt.instanceId === codexInstance)?.installMethod,
+        ).toBe("managed");
+        expect(
+          setupResult.card?.options.find((opt) => opt.instanceId === claudeInstance)?.installMethod,
+        ).toBe("terminal");
+        expect(
+          setupResult.card?.options.find((opt) => opt.instanceId === claudeInstance)
+            ?.terminalCommand,
+        ).toContain("claude.ai/install");
       }).pipe(Effect.provide(testLayer));
     }),
 );

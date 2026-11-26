@@ -6,10 +6,15 @@ import * as NodePath from "node:path";
 import { ProjectId } from "@t3tools/contracts";
 import {
   SilanBotProjectRole,
+  SilanBotTemplateId,
   SilanBotTenancy,
   type SilanBotRpcError,
-  type SilanMutateBotResult,
+  type SilanListBotTemplatesResult,
 } from "@t3tools/contracts/silan/bots";
+import type {
+  SilanCreateFromTemplateRunResult,
+  SilanProposeFromRunResult,
+} from "../execution/SilanBotService.ts";
 import {
   SilanConversationId,
   SilanSpaceId,
@@ -433,13 +438,77 @@ const toolInventory = [
     },
   },
   {
-    name: "proposeBot",
+    name: "listBotTemplates",
+    access: "readOnly",
+    description:
+      "List the built-in Bot templates (id, localized name/summary, avatar preset, default role/access, category) before recruiting or creating a Bot from a template.",
+    parameters: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "createBotFromTemplate",
     access: "write",
     description:
-      "Propose recruiting a new Bot collaborator; surfaces an Allow / No card in Now (此刻) and on the Bot page. Never claim the Bot is active until enabled.",
+      "Create and immediately enable a Bot from one of the built-in templates when the user explicitly asks to create a Bot from a template. If no coding provider is ready yet, returns a structured setup card instead of creating the Bot.",
     parameters: {
       type: "object",
       properties: {
+        templateId: { type: "string", minLength: 1, maxLength: 64 },
+        locale: { enum: ["en", "zh"] },
+        name: { type: "string", minLength: 1, maxLength: 80 },
+        avatarPresetId: { type: "string", minLength: 1, maxLength: 64 },
+        summary: { type: "string", minLength: 1, maxLength: 240 },
+        instructions: { type: "string", maxLength: 4_000 },
+        tenancy: {
+          enum: ["permanent", "temporary"],
+          description: "permanent = 常驻; temporary = 临时来帮忙.",
+        },
+        suggestedSpaces: {
+          type: "array",
+          maxItems: 8,
+          description: "Spaces (空间) and roles to join immediately.",
+          items: {
+            type: "object",
+            properties: {
+              spaceId: { type: "string" },
+              role: {
+                enum: ["lead", "member", "reviewer"],
+                description: "lead = 主责; member = 成员; reviewer = 审查.",
+              },
+            },
+            required: ["spaceId", "role"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["templateId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "proposeBot",
+    access: "write",
+    description:
+      "Propose recruiting a new Bot collaborator; renders an inline editable draft card in chat and in Now (此刻) waiting for the user to adjust and enable it. If no coding provider is ready, returns a setup card instead. Never claim the Bot is active until enabled.",
+    parameters: {
+      type: "object",
+      properties: {
+        templateId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          description: "Optional built-in template id from listBotTemplates.",
+        },
+        avatarPresetId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          description:
+            "Optional avatar preset id (for example eng, qa, des, res, doc, tr, sec, ops).",
+        },
         name: { type: "string", minLength: 1, maxLength: 80 },
         summary: { type: "string", minLength: 1, maxLength: 240 },
         instructions: { type: "string", maxLength: 4_000 },
@@ -881,7 +950,36 @@ const formatChangeIssue = SchemaIssue.makeFormatterStandardSchemaV1({
   },
   checkHook: () => "has an invalid value",
 });
+const CreateBotFromTemplateArguments = Schema.Struct({
+  templateId: SilanBotTemplateId,
+  locale: Schema.optionalKey(Schema.Literals(["en", "zh"])),
+  name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
+  avatarPresetId: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  ),
+  summary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
+  instructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
+  tenancy: Schema.optionalKey(SilanBotTenancy),
+  suggestedSpaces: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        spaceId: SilanSpaceId,
+        role: SilanBotProjectRole,
+      }),
+    ).check(Schema.isMaxLength(8)),
+  ),
+});
+const decodeCreateBotFromTemplate = Schema.decodeUnknownResult(CreateBotFromTemplateArguments, {
+  onExcessProperty: "error",
+});
+const decodeListBotTemplates = Schema.decodeUnknownResult(Schema.Struct({}), {
+  onExcessProperty: "error",
+});
 const ProposeBotArguments = Schema.Struct({
+  templateId: Schema.optionalKey(SilanBotTemplateId),
+  avatarPresetId: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  ),
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
   summary: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   instructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
@@ -1190,6 +1288,8 @@ export function writeCallTarget(call: SilanModelToolCall) {
       return [args.matterId, args.title];
     case "proposeBot":
       return [args.name];
+    case "createBotFromTemplate":
+      return [args.templateId, args.name];
     case "startWork":
       return [args.workId];
     case "cancelWork":
@@ -1312,9 +1412,13 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       SilanListMountableProjectsResult,
       SilanReadError
     >;
+    readonly listBotTemplates?: () => Effect.Effect<SilanListBotTemplatesResult, SilanReadError>;
+    readonly createBotFromTemplate?: (
+      input: typeof CreateBotFromTemplateArguments.Type,
+    ) => Effect.Effect<SilanCreateFromTemplateRunResult, SilanBotRpcError>;
     readonly proposeBot: (
       input: typeof ProposeBotArguments.Type,
-    ) => Effect.Effect<SilanMutateBotResult, SilanBotRpcError>;
+    ) => Effect.Effect<SilanProposeFromRunResult, SilanBotRpcError>;
     readonly startWork: (
       input: typeof WorkStartArguments.Type,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
@@ -1565,6 +1669,72 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       },
     );
   }
+  if (call.toolName === "listBotTemplates") {
+    const input = decodeListBotTemplates(call.arguments);
+    if (Result.isFailure(input)) return respond({ error: "invalidArguments" });
+    if (!actions.listBotTemplates) return respond({ error: "unavailable" });
+    const result = yield* Effect.result(actions.listBotTemplates());
+    if (Result.isFailure(result)) {
+      return respond({ error: result.failure._tag });
+    }
+    return respond(
+      {
+        templates: result.success.templates.map((template) => ({
+          id: template.id,
+          name: template.name,
+          summary: template.summary,
+          avatarPresetId: template.avatarPresetId,
+          defaultAccess: template.defaultAccess,
+          defaultRole: template.defaultRole,
+          defaultTenancy: template.defaultTenancy,
+          category: template.category,
+        })),
+      },
+      { kind: "tool", tool: "listBotTemplates" },
+    );
+  }
+  if (call.toolName === "createBotFromTemplate") {
+    const input = decodeCreateBotFromTemplate(call.arguments);
+    if (Result.isFailure(input)) return respond({ error: "invalidArguments" });
+    if (!actions.createBotFromTemplate) return respond({ error: "unavailable" });
+    const result = yield* Effect.result(actions.createBotFromTemplate(input.success));
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      if (error._tag === "SilanBotError" && error.reason === "providerUnavailable") {
+        return respond({
+          error: error.reason,
+          message:
+            "No ready coding provider is available right now. Tell the user plainly to install or sign in to one in Settings → Coding providers (设置 → 编码 Provider), and do not claim a Bot was created.",
+        });
+      }
+      return respond({ error: error._tag === "SilanBotError" ? error.reason : error._tag });
+    }
+    if (result.success.kind === "needsCodingProvider") {
+      const { card } = result.success;
+      return respond(
+        {
+          status: "needsCodingProvider",
+          reason: "providerUnavailable",
+          card,
+          message:
+            "No ready coding provider is available right now. A setup card has been shown inline in chat so the user can install or sign in to a coding provider (or open Settings → Coding providers / 设置 → 编码 Provider). Do not claim a Bot was created, and never ask the user to paste credentials into chat.",
+        },
+        { kind: "providerSetup", reason: "needsCodingProvider", card },
+      );
+    }
+    const { bot } = result.success.result;
+    return respond(
+      {
+        botId: bot.id,
+        name: bot.name,
+        status: bot.lifecycle,
+        ...(bot.templateId ? { templateId: bot.templateId } : {}),
+        message:
+          "Bot created and enabled from the selected template. Describe its role plainly without raw enum names.",
+      },
+      { kind: "tool", tool: "createBotFromTemplate", target: bot.name, mutating: true },
+    );
+  }
   if (call.toolName === "proposeBot") {
     const input = decodeProposeBot(call.arguments);
     if (Result.isFailure(input)) return respond({ error: "invalidArguments" });
@@ -1575,21 +1745,38 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         return respond({
           error: error.reason,
           message:
-            "No ready execution provider is available right now. Tell the user plainly to sign in or enable one in Settings → Model & providers (设置 → 模型与 Provider), and do not claim a Bot was proposed.",
+            "No ready coding provider is available right now. Tell the user plainly to install or sign in to one in Settings → Coding providers (设置 → 编码 Provider), and do not claim a Bot was proposed.",
         });
       }
       return respond({ error: error._tag === "SilanBotError" ? error.reason : error._tag });
     }
-    const { bot } = result.success;
+    if (result.success.kind === "needsCodingProvider") {
+      const { card } = result.success;
+      return respond(
+        {
+          status: "needsCodingProvider",
+          reason: "providerUnavailable",
+          card,
+          message:
+            "No ready coding provider is available right now. A setup card has been shown inline in chat so the user can install or sign in to a coding provider (or open Settings → Coding providers / 设置 → 编码 Provider). Do not claim a Bot was proposed, and never ask the user to paste credentials into chat.",
+        },
+        { kind: "providerSetup", reason: "needsCodingProvider", card },
+      );
+    }
+    const {
+      result: { bot },
+      draft,
+    } = result.success;
     return respond(
       {
         botId: bot.id,
         name: bot.name,
         status: bot.lifecycle,
+        draft,
         message:
-          "Proposal card shown in Now (「此刻」) and on the Bot page, waiting for the user to allow/enable it. Describe its role and whether it is permanent (常驻) or temporary (临时来帮忙) in plain words without raw enum names, and wait for acceptance before delegating Work to it.",
+          "Editable Bot draft card shown inline in chat (and in Now / 「此刻」), waiting for the user to review, adjust, and enable it. Describe its role and whether it is permanent (常驻) or temporary (临时来帮忙) in plain words without raw enum names, and wait for acceptance before delegating Work to it.",
       },
-      { kind: "bot", action: "propose", botId: bot.id, name: bot.name },
+      { kind: "bot", action: "propose", botId: bot.id, name: bot.name, draft },
     );
   }
   if (

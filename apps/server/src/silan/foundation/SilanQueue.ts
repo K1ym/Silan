@@ -379,6 +379,7 @@ export const mergeQueuedRows = Effect.fn("SilanQueue.mergeQueuedRows")(function*
             : {}),
           ...(baseMetadata?.surface ? { surface: baseMetadata.surface } : {}),
           ...(baseMetadata?.timeZone ? { timeZone: baseMetadata.timeZone } : {}),
+          ...(baseMetadata?.uiLocale ? { uiLocale: baseMetadata.uiLocale } : {}),
           ...(firstNoteReference ? { noteReference: firstNoteReference } : {}),
         }
       : undefined;

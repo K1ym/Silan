@@ -21,7 +21,11 @@ import {
 import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
 import { AtomRegistry } from "effect/reactivity";
-import { makeSilanPendingMessage, resolveSilanClientTimeZone } from "../operations/silan.ts";
+import {
+  makeSilanPendingMessage,
+  resolveSilanClientTimeZone,
+  resolveSilanClientUiLocale,
+} from "../operations/silan.ts";
 
 import {
   silanModelConfigured,
@@ -426,6 +430,11 @@ it("attaches valid client timeZone to pending Silan messages and omits invalid v
   expect(resolveSilanClientTimeZone("   ")).toBeUndefined();
   expect(resolveSilanClientTimeZone("A".repeat(65))).toBeUndefined();
   expect(resolveSilanClientTimeZone(null)).toBeUndefined();
+  expect(resolveSilanClientUiLocale("zh-CN")).toBe("zh-CN");
+  expect(resolveSilanClientUiLocale("  en  ")).toBe("en");
+  expect(resolveSilanClientUiLocale("")).toBeUndefined();
+  expect(resolveSilanClientUiLocale("A".repeat(33))).toBeUndefined();
+  expect(resolveSilanClientUiLocale(null)).toBeUndefined();
 
   const withZone = makeSilanPendingMessage({
     conversation: null,
@@ -433,12 +442,14 @@ it("attaches valid client timeZone to pending Silan messages and omits invalid v
     surface: "web",
     commandId: "tz-1",
     timeZone: "Asia/Shanghai",
+    uiLocale: "zh-CN",
   });
   expect(withZone?._tag).toBe("Create");
   if (withZone?._tag === "Create") {
     expect(withZone.input.initialMessage?.clientMetadata).toEqual({
       surface: "web",
       timeZone: "Asia/Shanghai",
+      uiLocale: "zh-CN",
     });
   }
 
@@ -448,11 +459,13 @@ it("attaches valid client timeZone to pending Silan messages and omits invalid v
     surface: "desktop",
     commandId: "tz-2",
     timeZone: "X".repeat(65),
+    uiLocale: "X".repeat(33),
   });
   expect(withoutZone?._tag).toBe("Append");
   if (withoutZone?._tag === "Append" && "clientMetadata" in withoutZone.input) {
     expect(withoutZone.input.clientMetadata).toEqual({ surface: "desktop" });
     expect("timeZone" in (withoutZone.input.clientMetadata ?? {})).toBe(false);
+    expect("uiLocale" in (withoutZone.input.clientMetadata ?? {})).toBe(false);
   }
 
   const imageOnly = makeSilanPendingMessage({

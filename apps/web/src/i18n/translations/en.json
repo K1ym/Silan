@@ -45,7 +45,7 @@
   "94168222df47e6a3": "Install the GitHub command-line tool ({cli}) via {url} or your package manager (for example {command}).",
   "6ff697b80a1714c7": "Install the GitLab command-line tool ({cli}) from {url} or your package manager (for example {command}).",
   "929a11e234f6e5d9": "Install the Azure command-line tools ({cli}), then enable Azure DevOps support with {command}.",
-  "ad599e9de33538dd": "Add a Bitbucket token in Settings → Source control & issues.",
+  "27b3bf0f3b8e92b8": "Add a Bitbucket token in Settings → Code & Git.",
   "d810ecd91e8cf9d0": "Install the Origin CLI with {install}, then run {login}.",
   "eb0f60ef4f92ab7d": "Install {fj} 0.6 or later from {fjUrl} and run {fjLogin}, or install {tea} 0.16 or later from {teaUrl} and run {teaLogin} for each Forgejo or Gitea server.",
   "d026a85e2e50e675": "Install the GitCafe CLI with {install}, then run {login}, save a token in Settings, or set {variable} on the server.",
@@ -1746,7 +1746,7 @@
   "298a89c7f047146f": "{source} repository",
   "31ee8679b5c7b22b": "Clone from a remote URL",
   "7d16bbddb4ffae49": "Clone {source} {hint}",
-  "942bd0edd477156d": "Open Settings -> Source control & issues to configure this provider.",
+  "7553721d7ec7c9ea": "Open Settings → Code & Git to configure this provider.",
   "9b716cd83af188fb": "Sources",
   "81a3f8580a37f609": "Environment unavailable",
   "59e45b02b09e183d": "{environment} is not connected.",
@@ -2041,8 +2041,8 @@
   "e5032445ef2250ec": "This action will push local commits and create a {term, select, mr {merge request} cr {change request} other {pull request}} on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
   "28037ad2b89449f0": "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}.",
   "e08efa9a4aa14c9e": "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}.",
-  "aa7e0308a397c6bc": "Provider status unavailable. Open Settings -> Source control & issues and rescan.",
-  "4cc8b8150c559ddf": "{provider} is not authenticated. Open Settings -> Source control & issues for setup guidance.",
+  "53a440d0ee8a4e95": "Provider status unavailable. Open Settings → Code & Git and rescan.",
+  "99c0b9c7edb9fe2a": "{provider} is not authenticated. Open Settings → Code & Git for setup guidance.",
   "3724ff240986c6da": "Commit changes",
   "a0c6333a5f373fb9": "Review and confirm your commit. Leave the message blank to auto-generate one.",
   "441bfc4afe4b5760": "Provider",
@@ -2987,8 +2987,8 @@
   "796d021a0c3eed9d": "Microphone processing failed.",
   "4b24a4bcfeebbee0": "The microphone disconnected.",
   "8c0223d264d9dc17": "Microphone capture did not stop.",
-  "43692a5af811085a": "Voice transcription failed. Check the destination in Settings → Voice.",
-  "7e047168a2832c65": "Choose an OpenRouter model in Settings → Voice.",
+  "0998ed2a012d76f0": "Voice transcription failed. Check the destination in Settings → Interaction & notifications (Voice).",
+  "cc14fd89aa4d042e": "Choose an OpenRouter model in Settings → Interaction & notifications (Voice).",
   "14ff185a0153700e": "No model matches your language. Choose a model or change the language in Voice settings.",
   "ff4cf071e91f7617": "Could not load transcription models. Check the connection and try again.",
   "4094c385ce0a6493": "Could not start voice input",
@@ -3135,8 +3135,8 @@
   ],
   "c54cc9c75db9dc58": "Only approve a sign-in you just started.",
   "e9f4b93c4ec30453": "Sign-in code",
-  "0e94fbd6bee06b1b": [
-    "Get one from Use Silan in another app (MCP), Settings → Sharing & access, or",
+  "166436e6dbb22f42": [
+    "Get one from Use Silan in another app (MCP), Settings → Machines, remote & secrets, or",
     " ",
     {
       "t": "code",
@@ -3601,24 +3601,24 @@
     " that another machine can reach. Enter its https or Tailscale address."
   ],
   "7ebb23e6bf9b19e8": "Pairing code",
-  "e8235ebb43ad7228": "Create a link on a machine: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
-  "a974e6c3c613e452": [
+  "9bbde165c2cf7616": "Create a link on a machine: Settings → Machines, remote & secrets → Authorized clients → Create link, then paste its code here.",
+  "3eb64a57923d492e": [
     "Create a link on ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ": Settings → Sharing & access → Authorized clients → Create link, then paste its code here."
+    ": Settings → Machines, remote & secrets → Authorized clients → Create link, then paste its code here."
   ],
-  "c205277bd4ab61d2": [
+  "c534650f99908526": [
     "This environment is already linked to ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ". The agent can use that link as it is; change its access in Settings → Environments."
+    ". The agent can use that link as it is; change its access in Settings → Machines, remote & secrets."
   ],
   "000b0df227182d39": "Another address…",
   "eb6e0584cf4a2a1d": "Language: {language}",
@@ -5890,7 +5890,7 @@
   "2f64454670fb8856": "In Instinct, open Settings, then MCP connections, if your account has it.",
   "9432b465cb835588": "Open the Control UI, then + and Plugins, and choose Add MCP server.",
   "3191819eb8f1e73e": "Paste the URL, and choose Streamable HTTP and OAuth.",
-  "afd8b403adb19284": "Select Sign in for it under Settings → MCP.",
+  "94284f2fe364f30f": "Select Sign in for it under Settings → Delegation & external tools.",
   "f33f702bef05fdc5": "Add silan under mcp_servers in ~/.hermes/config.yaml, with the URL and auth: oauth.",
   "886ea3d1e19f2b70": "Run hermes mcp login silan.",
   "147c7a52c9157e52": "On a remote host, paste the final URL back when asked.",
@@ -6672,7 +6672,7 @@
   "4e50ba4cf49db170": "Loading {term, select, mr {merge request} cr {change request} other {pull request}} conversation",
   "17d60a07476eb42f": "Reviewers",
   "ab8222ce9132da09": "Description",
-  "f0317add16046282": "Check the review guide model in Settings → Source control & issues.",
+  "af889b7c401c43a8": "Check the review guide model in Settings → Code & Git.",
   "d6695ad018acf06f": "Reading the change...",
   "df06e4551efa7020": "Writing a review guide",
   "a38f0b48f07411c7": "No review guide yet",
@@ -6681,7 +6681,7 @@
   "eb93c69bcbae2652": "A guide is a tour of the change: stops through the code in reading order, with the calls only a maintainer can make.",
   "90c28ce0920474aa": "Rewriting this guide. You will be told when the new one is ready.",
   "79b1bde2e6fba654": "Written before the latest push.",
-  "d4557debeb8ef0de": "Could not rewrite this guide. Check the review guide model in Settings → Source control.",
+  "4edf38c8bef32ac6": "Could not rewrite this guide. Check the review guide model in Settings → Code & Git.",
   "3f96f0de0f2fd2d0": "Rewrite",
   "d3edde099bff30e7": "Could not put {names} on",
   "d511672030b423b4": "Could not take {names} off",
@@ -12074,6 +12074,8 @@
   "c3d1f3b9ccea50e8": "From “{topic}”",
   "614cd5b69084b8c6": "Clear note reference",
   "c711a3c1e07a500b": "Pause this",
+  "d0e0ce022a880db1": "The selected Bot template could not be found.",
+  "6c06bf353eb78487": "This Bot cannot be added to the same space more than once.",
   "edf155c6a35e2cca": "This Bot is not active right now and cannot accept new work.",
   "5820ae340d230bc4": "This Bot is paused by a hold. Resume it before assigning work.",
   "abd9466bcaeb6591": "Add this Bot to the target space before assigning work there.",

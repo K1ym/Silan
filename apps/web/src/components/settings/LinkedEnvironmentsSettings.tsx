@@ -396,8 +396,8 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
                 {machine !== null ? (
                   <span className="block text-xs text-muted-foreground">
                     <T>
-                      Create a link on <Var>{machine.label}</Var>: Settings → Sharing & access →
-                      Authorized clients → Create link, then paste its code here.
+                      Create a link on <Var>{machine.label}</Var>: Settings → Machines, remote &
+                      secrets → Authorized clients → Create link, then paste its code here.
                     </T>
                   </span>
                 ) : null}

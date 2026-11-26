@@ -1045,6 +1045,9 @@ const make = Effect.gen(function* () {
         case "bot":
           if (entry.action === "propose") push(`拟了 Bot 草案「${entry.name}」`);
           break;
+        case "providerSetup":
+          push("提示先准备编程执行器");
+          break;
         case "note":
           if (entry.tool === "createNote") {
             push(entry.title ? `创建了笔记《${entry.title}》` : "创建了笔记");

@@ -97,6 +97,7 @@ const requestSilan = Effect.fn("SilanClient.request")(function* <T extends Silan
 const isMessageContentOrEmpty = Schema.is(SilanMessageContentOrEmpty);
 const isObjectRef = Schema.is(SilanObjectRef);
 const SILAN_CLIENT_TIME_ZONE_MAX_LENGTH = 64;
+const SILAN_CLIENT_UI_LOCALE_MAX_LENGTH = 32;
 
 export function resolveSilanClientTimeZone(override?: string | null): string | undefined {
   let raw: string | undefined;
@@ -121,6 +122,32 @@ export function resolveSilanClientTimeZone(override?: string | null): string | u
   return trimmed;
 }
 
+export function resolveSilanClientUiLocale(override?: string | null): string | undefined {
+  let raw: string | undefined;
+  if (override !== undefined) {
+    raw = override ?? undefined;
+  } else {
+    try {
+      raw =
+        (typeof document !== "undefined" ? document.documentElement?.lang : undefined) ||
+        (typeof navigator !== "undefined" ? navigator.language : undefined) ||
+        Intl.DateTimeFormat().resolvedOptions().locale;
+    } catch {
+      raw = undefined;
+    }
+  }
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > SILAN_CLIENT_UI_LOCALE_MAX_LENGTH ||
+    !isWellFormedUnicode(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 export function makeSilanPendingMessage(input: {
   readonly conversation: {
     readonly id: SilanConversationId;
@@ -131,6 +158,7 @@ export function makeSilanPendingMessage(input: {
   readonly surface: "web" | "desktop" | "mobile";
   readonly commandId: string;
   readonly timeZone?: string | null;
+  readonly uiLocale?: string | null;
   readonly spaceId?: SilanSpaceId | null | undefined;
   readonly runRequest?: SilanRunRequest;
   readonly noteReference?: SilanObjectRef;
@@ -140,12 +168,14 @@ export function makeSilanPendingMessage(input: {
   if (!/\S/u.test(input.text) && !hasAttachments) return null;
   const commandId = CommandId.make(input.commandId);
   const timeZone = resolveSilanClientTimeZone(input.timeZone);
+  const uiLocale = resolveSilanClientUiLocale(input.uiLocale);
   const message = {
     content: input.text,
     ...(hasAttachments ? { attachments: input.attachments } : {}),
     clientMetadata: {
       surface: input.surface,
       ...(timeZone === undefined ? {} : { timeZone }),
+      ...(uiLocale === undefined ? {} : { uiLocale }),
     },
     ...(input.runRequest ? { runRequest: input.runRequest } : {}),
     ...(isObjectRef(input.noteReference) ? { noteReference: input.noteReference } : {}),

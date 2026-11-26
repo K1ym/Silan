@@ -72,7 +72,11 @@ export function createBrowserVoiceInputPlatform(input: {
         if (isVoiceTranscriptionError(cause)) throw cause;
         throw new VoiceTranscriptionError({
           code: "transcription-failed",
-          message: m(msg("Voice transcription failed. Check the destination in Settings → Voice.")),
+          message: m(
+            msg(
+              "Voice transcription failed. Check the destination in Settings → Interaction & notifications (Voice).",
+            ),
+          ),
           cause,
         });
       }
@@ -81,7 +85,9 @@ export function createBrowserVoiceInputPlatform(input: {
       if (input.cloudProvider === "openrouter" && !input.cloudModel)
         throw new VoiceTranscriptionError({
           code: "unavailable",
-          message: m(msg("Choose an OpenRouter model in Settings → Voice.")),
+          message: m(
+            msg("Choose an OpenRouter model in Settings → Interaction & notifications (Voice)."),
+          ),
         });
       await runEnvironmentSpeech(
         requireCloudSpeechKey(input.prepared, input.cloudProvider),

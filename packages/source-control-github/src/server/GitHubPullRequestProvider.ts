@@ -66,7 +66,7 @@ const UNAVAILABLE_REQUIREMENT = {
   missing:
     "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.",
   unauthenticated:
-    "GitHub has no working credential for this host. Run `gh auth login`, or check the account and hosts in Settings → Source control & issues.",
+    "GitHub has no working credential for this host. Run `gh auth login`, or check the account and hosts in Settings → Code & Git.",
 };
 
 /**
@@ -144,9 +144,9 @@ function gitHubProviderFailure(
 
 const REPOSITORY_ACCESS_HINTS: Record<Exclude<GitHubCredentialSource, "app">, string> = {
   settings:
-    "Your saved GitHub token can't see it. Give it access, or change it in Settings → Source control & issues.",
+    "Your saved GitHub token can't see it. Give it access, or change it in Settings → Code & Git.",
   env: "The server's environment token can't see it. Give it access, or unset it.",
-  gh: "Your gh login can't see it. Give it access, or save a token in Settings → Source control & issues.",
+  gh: "Your gh login can't see it. Give it access, or save a token in Settings → Code & Git.",
 };
 
 function withAvatar(

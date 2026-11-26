@@ -38,10 +38,9 @@ const CAPABILITIES: PullRequestCapabilities = {
 };
 
 const UNAVAILABLE_REQUIREMENT = {
-  missing:
-    "Bitbucket needs API credentials on the server. Add them in Settings → Source control & issues.",
+  missing: "Bitbucket needs API credentials on the server. Add them in Settings → Code & Git.",
   unauthenticated:
-    "Bitbucket rejected the configured credentials. Check them in Settings → Source control & issues.",
+    "Bitbucket rejected the configured credentials. Check them in Settings → Code & Git.",
 };
 
 /**

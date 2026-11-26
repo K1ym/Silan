@@ -252,6 +252,7 @@ function attachActivityDuration(
     case "inspection":
     case "subtask":
     case "bot":
+    case "providerSetup":
       return { ...activity, durationMs };
     default:
       return activity;
@@ -514,6 +515,7 @@ const make = Effect.gen(function* () {
       ...(runInput.attachments ? { attachments: runInput.attachments } : {}),
       ...(noteReference ? { noteReference } : {}),
       ...(runInput.timeZone ? { timeZone: runInput.timeZone } : {}),
+      ...(runInput.uiLocale ? { uiLocale: runInput.uiLocale } : {}),
       ...(runInput.previousUserMessageAt
         ? { previousUserMessageAt: runInput.previousUserMessageAt }
         : {}),
@@ -897,6 +899,7 @@ const make = Effect.gen(function* () {
                 ? {}
                 : { previousUserMessageAt: contextBasis.previousUserMessageAt }),
               ...(contextBasis.timeZone === undefined ? {} : { timeZone: contextBasis.timeZone }),
+              ...(contextBasis.uiLocale === undefined ? {} : { uiLocale: contextBasis.uiLocale }),
             }),
             conversation.spaceId
               ? service.getRunSpace(job, run, conversation.spaceId)
@@ -1332,6 +1335,9 @@ const make = Effect.gen(function* () {
           if (call.toolName === "proposeBot") {
             return summarizeSilanToolTarget(call.arguments.name);
           }
+          if (call.toolName === "createBotFromTemplate") {
+            return summarizeSilanToolTarget(call.arguments.name ?? call.arguments.templateId);
+          }
           if (call.toolName === "readWorkFile") {
             return summarizeSilanToolTarget(call.arguments.path);
           }
@@ -1438,6 +1444,9 @@ const make = Effect.gen(function* () {
           proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
           currentSpace,
           listMountableProjects: () => service.listRunMountableProjects(job, run),
+          listBotTemplates: () => service.listRunBotTemplates(job, run),
+          createBotFromTemplate: (input) =>
+            service.createRunBotFromTemplate(job, run, commandId, input),
           proposeBot: (input) => service.proposeRunBot(job, run, commandId, input),
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),

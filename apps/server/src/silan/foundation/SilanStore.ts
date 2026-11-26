@@ -514,6 +514,7 @@ export class SilanStore extends Context.Service<
           readonly attachments?: ReadonlyArray<ChatAttachment>;
           readonly noteReference?: SilanPinnedNoteReference;
           readonly timeZone?: string;
+          readonly uiLocale?: string;
           readonly previousUserMessageAt?: string;
         }
       | undefined
@@ -762,6 +763,7 @@ const make = Effect.gen(function* () {
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(metadata?.noteReference ? { noteReference: metadata.noteReference } : {}),
       ...(metadata?.timeZone ? { timeZone: metadata.timeZone } : {}),
+      ...(metadata?.uiLocale ? { uiLocale: metadata.uiLocale } : {}),
       ...(row.previousUserMessageAt ? { previousUserMessageAt: row.previousUserMessageAt } : {}),
     };
   });
@@ -1104,6 +1106,7 @@ const make = Effect.gen(function* () {
             : {}),
           ...(input.clientMetadata?.surface ? { surface: input.clientMetadata.surface } : {}),
           ...(input.clientMetadata?.timeZone ? { timeZone: input.clientMetadata.timeZone } : {}),
+          ...(input.clientMetadata?.uiLocale ? { uiLocale: input.clientMetadata.uiLocale } : {}),
           ...(reference && revision ? { noteReference: { ...reference, revision } } : {}),
         }
       : undefined;
@@ -2049,6 +2052,7 @@ const make = Effect.gen(function* () {
           change.content,
           change.clientMetadata?.clientMessageId,
           change.clientMetadata?.timeZone,
+          change.clientMetadata?.uiLocale,
         );
       } else if (change.action === "edit") {
         unicodeValues.push(change.queuedMessageId, change.content);

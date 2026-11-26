@@ -3,6 +3,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   makeSilanPendingMessage,
   resolveSilanClientTimeZone,
+  resolveSilanClientUiLocale,
 } from "@t3tools/client-runtime/operations/silan";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { hasSilanErrorTag } from "@t3tools/client-runtime/state/silan";
@@ -2471,6 +2472,7 @@ export function SilanGroupPage({
       const targetMention = resolveGroupQueueTarget(trimmed);
       if (targetMention.kind === "silan" && groupServerQueueEnabled && group.conversationId) {
         const timeZone = resolveSilanClientTimeZone();
+        const uiLocale = resolveSilanClientUiLocale();
         const runOverrides = buildSilanRunRequestOverrides({
           selection: resolvedComposerModel,
           savedModel,
@@ -2492,6 +2494,7 @@ export function SilanGroupPage({
               clientMetadata: {
                 surface: isElectron ? "desktop" : "web",
                 ...(timeZone === undefined ? {} : { timeZone }),
+                ...(uiLocale === undefined ? {} : { uiLocale }),
               },
               ...(runRequest ? { runRequest } : {}),
               mode: "queue",

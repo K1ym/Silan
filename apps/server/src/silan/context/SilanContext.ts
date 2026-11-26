@@ -265,6 +265,7 @@ export interface SilanNowSurfaceRecentDecision {
 
 interface SilanNowSurfaceSelfState {
   readonly localTimeOfDay?: string;
+  readonly uiLocale?: string;
   readonly bots?: {
     readonly permanent: number;
     readonly temporary: number;

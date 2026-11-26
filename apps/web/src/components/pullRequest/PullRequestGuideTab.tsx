@@ -149,7 +149,7 @@ export function PullRequestGuideTab({
           ) : (
             <>
               {gt(
-                "Could not rewrite this guide. Check the review guide model in Settings → Source control.",
+                "Could not rewrite this guide. Check the review guide model in Settings → Code & Git.",
               )}
               <FailureDetails detail={failure} />
             </>
@@ -185,7 +185,7 @@ export function PullRequestGuideTab({
   );
 }
 
-const FAILURE_HINT = msg("Check the review guide model in Settings → Source control & issues.");
+const FAILURE_HINT = msg("Check the review guide model in Settings → Code & Git.");
 
 function FailureDetails({ detail }: { detail: string }) {
   return (

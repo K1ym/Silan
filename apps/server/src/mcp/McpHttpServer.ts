@@ -269,7 +269,8 @@ const withSenderThread = (
 const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   {
     error: "linked_environments_off",
-    message: "Linked environments is off on this machine. Turn it on in its Settings → Labs.",
+    message:
+      "Linked environments is off on this machine. Turn it on in its Settings → Maintenance & diagnostics (Labs).",
   },
   { status: 403, headers: { "cache-control": "no-store" } },
 );

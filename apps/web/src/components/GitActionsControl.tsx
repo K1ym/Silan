@@ -220,9 +220,7 @@ function getPublishProviderReadiness(
   if (!discovered) {
     return {
       ready: false,
-      hint: resolve(
-        msg("Provider status unavailable. Open Settings -> Source control & issues and rescan."),
-      ),
+      hint: resolve(msg("Provider status unavailable. Open Settings → Code & Git and rescan.")),
     };
   }
   if (discovered.status !== "available") {
@@ -234,12 +232,9 @@ function getPublishProviderReadiness(
       hint:
         Option.getOrNull(discovered.auth.detail) ??
         resolve(
-          msg(
-            "{provider} is not authenticated. Open Settings -> Source control & issues for setup guidance.",
-            {
-              provider: discovered.label,
-            },
-          ),
+          msg("{provider} is not authenticated. Open Settings → Code & Git for setup guidance.", {
+            provider: discovered.label,
+          }),
         ),
     };
   }
@@ -657,9 +652,7 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                         />
                         <TooltipPopup side="top" align="end">
                           {readiness.hint ??
-                            gt(
-                              "Open Settings -> Source control & issues to configure this provider.",
-                            )}
+                            gt("Open Settings → Code & Git to configure this provider.")}
                         </TooltipPopup>
                       </Tooltip>
                     </div>

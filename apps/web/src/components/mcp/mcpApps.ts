@@ -155,7 +155,7 @@ export const MCP_APPS: readonly McpApp[] = [
     steps: [
       msg("Open the Control UI, then + and Plugins, and choose Add MCP server."),
       msg("Paste the URL, and choose Streamable HTTP and OAuth."),
-      msg("Select Sign in for it under Settings → MCP."),
+      msg("Select Sign in for it under Settings → Delegation & external tools."),
     ],
     docs: "https://docs.openclaw.ai/tools/mcp",
   },
