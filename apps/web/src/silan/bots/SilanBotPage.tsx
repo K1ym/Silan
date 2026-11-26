@@ -93,6 +93,7 @@ import {
 } from "./BotFlows";
 import {
   extractBotCommandErrorMessage,
+  isBotProviderUnavailableFailure,
   silanBots,
   useBotSkillNote,
   useSilanBotWorkspace,
@@ -107,7 +108,14 @@ import {
   type BotDetailTab,
   type ResolvedBotJoinedSpace,
 } from "./botState.logic";
-import { BotRunnerSelect, SilanBotAvatar } from "./SilanBotAvatar";
+import {
+  BotProviderUnavailableAlert,
+  BotRunnerSelect,
+  describeBotRunnerUnavailable,
+  formatBotRunnerLabel,
+  SilanBotAvatar,
+  type BotRunnerUnavailableNotice,
+} from "./SilanBotAvatar";
 import { CreateGroupDialog } from "./SilanGroupPage";
 
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
@@ -686,6 +694,9 @@ function BotSpacesAndPermissionsTab({
   spaces,
   joinedSpaces,
   providerEntries,
+  updatingRunner,
+  runnerNotice,
+  runnerUnavailableError,
   onUpdateRunner,
   onResumeBot,
   onPauseBot,
@@ -696,6 +707,9 @@ function BotSpacesAndPermissionsTab({
   readonly spaces: ReadonlyArray<SilanSpaceEntry>;
   readonly joinedSpaces: ReadonlyArray<ResolvedBotJoinedSpace>;
   readonly providerEntries: ReturnType<typeof deriveProviderInstanceEntries>;
+  readonly updatingRunner: boolean;
+  readonly runnerNotice: string | null;
+  readonly runnerUnavailableError: BotRunnerUnavailableNotice | null;
   readonly onUpdateRunner: (runner: SilanBotRunner) => Promise<void>;
   readonly onResumeBot: () => Promise<void>;
   readonly onPauseBot: () => Promise<void>;
@@ -1014,12 +1028,25 @@ function BotSpacesAndPermissionsTab({
             <BotRunnerSelect
               value={bot.defaultRunner}
               entries={providerEntries}
+              disabled={updatingRunner}
               ariaLabel={gt("Default provider & model")}
               onChange={(nextRunner) => {
                 void onUpdateRunner(nextRunner);
               }}
             />
           </div>
+          {runnerNotice ? (
+            <p
+              role="status"
+              data-testid="bot-runner-switched-notice"
+              className="pb-3 text-xs text-primary"
+            >
+              {runnerNotice}
+            </p>
+          ) : null}
+          {runnerUnavailableError ? (
+            <BotProviderUnavailableAlert notice={runnerUnavailableError} className="pb-3" />
+          ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3">
             <div className="min-w-0 flex-1">
@@ -1136,6 +1163,10 @@ export function SilanBotPage({
   const [preferredSpaceId, setPreferredSpaceId] = useState<SilanSpaceId | null>(null);
   const [composerText, setComposerText] = useState<string>("");
   const [sending, setSending] = useState<boolean>(false);
+  const [updatingRunner, setUpdatingRunner] = useState<boolean>(false);
+  const [runnerNotice, setRunnerNotice] = useState<string | null>(null);
+  const [runnerUnavailableError, setRunnerUnavailableError] =
+    useState<BotRunnerUnavailableNotice | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
   const [groupDialogOpen, setGroupDialogOpen] = useState<boolean>(false);
   const [keepDialogOpen, setKeepDialogOpen] = useState<boolean>(search.dialog === "keep");
@@ -1304,7 +1335,17 @@ export function SilanBotPage({
   };
 
   const handleUpdateRunner = async (nextRunner: SilanBotRunner) => {
+    if (updatingRunner) return;
+    if (
+      nextRunner.instanceId === bot.defaultRunner.instanceId &&
+      nextRunner.model === bot.defaultRunner.model
+    ) {
+      return;
+    }
+    setUpdatingRunner(true);
     setPageError(null);
+    setRunnerNotice(null);
+    setRunnerUnavailableError(null);
     const res = await mutateBot({
       environmentId,
       input: {
@@ -1317,8 +1358,22 @@ export function SilanBotPage({
         },
       },
     });
+    setUpdatingRunner(false);
+    if (isBotProviderUnavailableFailure(res)) {
+      setRunnerUnavailableError(describeBotRunnerUnavailable(nextRunner, providerEntries, gt));
+      return;
+    }
     const err = extractBotCommandErrorMessage(res, gt);
-    if (err !== null) setPageError(err);
+    if (err !== null) {
+      setPageError(err);
+      return;
+    }
+    const { fullLabel } = formatBotRunnerLabel(nextRunner, providerEntries);
+    setRunnerNotice(
+      gt("Switched to {runner}. Running tasks will finish this turn before switching.", {
+        runner: fullLabel,
+      }),
+    );
   };
 
   const handlePauseBot = async () => {
@@ -1676,6 +1731,7 @@ export function SilanBotPage({
                         <BotRunnerSelect
                           value={bot.defaultRunner}
                           entries={providerEntries}
+                          disabled={updatingRunner}
                           ariaLabel={gt("Switch Bot runner")}
                           onChange={(nextRunner) => {
                             void handleUpdateRunner(nextRunner);
@@ -1693,6 +1749,18 @@ export function SilanBotPage({
                           {formatBotActivityShort(bot, gt)}
                         </span>
                       </div>
+                      {runnerNotice ? (
+                        <p
+                          role="status"
+                          data-testid="bot-masthead-runner-notice"
+                          className="text-xs text-primary"
+                        >
+                          {runnerNotice}
+                        </p>
+                      ) : null}
+                      {runnerUnavailableError ? (
+                        <BotProviderUnavailableAlert notice={runnerUnavailableError} />
+                      ) : null}
                     </div>
                   </div>
 
@@ -2249,6 +2317,9 @@ export function SilanBotPage({
                   spaces={spaces}
                   joinedSpaces={joinedSpaces}
                   providerEntries={providerEntries}
+                  updatingRunner={updatingRunner}
+                  runnerNotice={runnerNotice}
+                  runnerUnavailableError={runnerUnavailableError}
                   onUpdateRunner={handleUpdateRunner}
                   onResumeBot={handleResumeBot}
                   onPauseBot={handlePauseBot}

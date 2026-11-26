@@ -3,6 +3,9 @@ import {
   SilanBotId,
   type SilanBotGroup,
   type SilanBotRosterEntry,
+  type SilanBotRunner,
+  type SilanBotRunnerOverride,
+  type SilanBotRunnerScope,
   type SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
 import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
@@ -13,15 +16,28 @@ import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, PencilIcon, XIcon } from 
 import { useState, type RefObject } from "react";
 
 import { randomUUID } from "../../lib/utils";
+import type { ProviderInstanceEntry } from "../../providerInstances";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { extractBotCommandErrorMessage, silanBots } from "../../silan/bots/botOperations";
+import {
+  extractBotCommandErrorMessage,
+  isBotProviderUnavailableFailure,
+  silanBots,
+} from "../../silan/bots/botOperations";
 import {
   deriveBotAvatarRingState,
   planGroupSpaceSwitch,
+  resolveEffectiveBotRunner,
   type BotAvatarRingState,
   type GroupSpaceSwitchPlan,
 } from "../../silan/bots/botState.logic";
-import { SilanBotAvatar, SilanMonogramAvatar } from "../../silan/bots/SilanBotAvatar";
+import {
+  BotProviderUnavailableAlert,
+  BotRunnerOverrideControl,
+  describeBotRunnerUnavailable,
+  SilanBotAvatar,
+  SilanMonogramAvatar,
+  type BotRunnerUnavailableNotice,
+} from "../../silan/bots/SilanBotAvatar";
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 
 export type GroupSpaceTileState = "idle" | "working" | "needsYou";
@@ -59,6 +75,8 @@ export function SilanGroupDetailsCard({
   spaces = [],
   boundSpace = null,
   spaceTileState = "idle",
+  providerEntries = [],
+  runnerOverrides,
   providerLabelsByInstanceId,
   runningBotIds,
   waitingBotIds,
@@ -73,6 +91,8 @@ export function SilanGroupDetailsCard({
   readonly spaces?: ReadonlyArray<GroupBoundSpaceSummary>;
   readonly boundSpace?: GroupBoundSpaceSummary | null;
   readonly spaceTileState?: GroupSpaceTileState;
+  readonly providerEntries?: ReadonlyArray<ProviderInstanceEntry>;
+  readonly runnerOverrides?: ReadonlyArray<SilanBotRunnerOverride> | undefined;
   readonly providerLabelsByInstanceId?: ReadonlyMap<string, string>;
   readonly runningBotIds?: ReadonlySet<SilanBotId>;
   readonly waitingBotIds?: ReadonlySet<SilanBotId>;
@@ -82,12 +102,16 @@ export function SilanGroupDetailsCard({
   const navigate = useNavigate();
   const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
   const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
+  const setBotRunnerOverride = useAtomCommand(silanBots.setBotRunnerOverride, {
+    reportFailure: false,
+  });
 
   const [editingMeta, setEditingMeta] = useState(false);
   const [draftTitle, setDraftTitle] = useState(group.title);
   const [draftGoal, setDraftGoal] = useState(group.goal ?? "");
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [unavailableError, setUnavailableError] = useState<BotRunnerUnavailableNotice | null>(null);
   const [spaceConflictPlan, setSpaceConflictPlan] = useState<Extract<
     GroupSpaceSwitchPlan,
     { readonly kind: "conflict" }
@@ -302,6 +326,35 @@ export function SilanGroupDetailsCard({
     setSpaceConflictPlan(null);
   };
 
+  const handleSetMemberRunnerOverride = async (
+    botId: SilanBotId,
+    scope: SilanBotRunnerScope,
+    nextRunner: SilanBotRunner | null,
+  ) => {
+    if (busy) return;
+    setBusy(true);
+    setErrorMessage(null);
+    setUnavailableError(null);
+    const result = await setBotRunnerOverride({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        scope,
+        botId,
+        runner: nextRunner,
+      },
+    });
+    setBusy(false);
+    if (nextRunner !== null && isBotProviderUnavailableFailure(result)) {
+      setUnavailableError(describeBotRunnerUnavailable(nextRunner, providerEntries, gt));
+      return;
+    }
+    const err = extractBotCommandErrorMessage(result, gt);
+    if (err !== null) {
+      setErrorMessage(err);
+    }
+  };
+
   const handleCloseCard = () => {
     const store = useRightPanelStore.getState();
     store.setThreadPanelOpen(hostRef, "inline", false);
@@ -355,6 +408,17 @@ export function SilanGroupDetailsCard({
     return instanceId;
   };
 
+  const groupOverrideSignature = (runnerOverrides ?? [])
+    .filter(
+      (item) =>
+        (item.scope.kind === "group" && item.scope.groupId === group.id) ||
+        (group.conversationId !== null &&
+          item.scope.kind === "conversation" &&
+          item.scope.conversationId === group.conversationId),
+    )
+    .map((item) => `${item.botId}:${item.runner.instanceId}:${item.runner.model}`)
+    .join(",");
+
   const contentKey = [
     group.id,
     group.revision,
@@ -364,6 +428,7 @@ export function SilanGroupDetailsCard({
     spaces.length,
     runningBotIds?.size ?? 0,
     waitingBotIds?.size ?? 0,
+    groupOverrideSignature,
   ].join(":");
 
   const activeBotsForLead = bots.filter((bot) => bot.lifecycle === "active");
@@ -700,6 +765,14 @@ export function SilanGroupDetailsCard({
                   const botName = bot?.name ?? member.botId;
                   const ring = resolveMemberRing(member.botId, bot);
                   const statusBadge = resolveMemberStatusBadge(ring);
+                  const effective = bot
+                    ? resolveEffectiveBotRunner({
+                        bot,
+                        runnerOverrides,
+                        groupId: group.id,
+                        conversationId: group.conversationId,
+                      })
+                    : null;
                   const runnerName = resolveRunnerShortName(bot);
                   const boundaryShort =
                     member.role === "reviewer"
@@ -709,90 +782,126 @@ export function SilanGroupDetailsCard({
                   return (
                     <div
                       key={member.botId}
-                      className="group/member-row flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1 text-xs hover:bg-silan-row"
+                      data-testid={`group-member-row-${member.botId}`}
+                      className="group/member-row flex flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-xs hover:bg-silan-row"
                     >
-                      <Link
-                        to="/bots/$botId"
-                        params={{ botId: member.botId }}
-                        search={{ environmentId }}
-                        className="flex min-w-0 flex-1 items-center gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                      >
-                        <SilanBotAvatar
-                          seed={bot?.avatar.seed ?? "eng"}
-                          state={ring}
-                          size={24}
-                          alt={botName}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <Link
+                          to="/bots/$botId"
+                          params={{ botId: member.botId }}
+                          search={{ environmentId }}
+                          className="flex min-w-0 flex-1 items-center gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        >
+                          <SilanBotAvatar
+                            seed={bot?.avatar.seed ?? "eng"}
+                            state={ring}
+                            size={24}
+                            alt={botName}
+                          />
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
                             <span className="truncate font-medium text-foreground">{botName}</span>
                             {statusBadge ? (
                               <span className={statusBadge.className}>{statusBadge.label}</span>
                             ) : null}
                           </div>
+                        </Link>
+
+                        {group.lifecycle === "active" ? (
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  aria-label={gt("Role for {name}", { name: botName })}
+                                  data-silan-grp-role-sel={member.role === "reviewer" ? "ro" : ""}
+                                />
+                              }
+                            >
+                              <span>
+                                {member.role === "reviewer" ? gt("Reviewing") : gt("Helping")}
+                              </span>
+                              <ChevronDownIcon className="size-3 opacity-75" strokeWidth={1.7} />
+                            </MenuTrigger>
+                            <MenuPopup align="end">
+                              <MenuItem
+                                onClick={() => void handleSetMemberRole(member.botId, "helper")}
+                              >
+                                <span className="flex-1">{gt("Helping · Isolated worktree")}</span>
+                                {member.role === "helper" ? (
+                                  <CheckIcon className="size-3.5" />
+                                ) : null}
+                              </MenuItem>
+                              <MenuItem
+                                onClick={() => void handleSetMemberRole(member.botId, "reviewer")}
+                              >
+                                <span className="flex-1">
+                                  {gt("Reviewing · Strictly read-only")}
+                                </span>
+                                {member.role === "reviewer" ? (
+                                  <CheckIcon className="size-3.5" />
+                                ) : null}
+                              </MenuItem>
+                              {group.members.length > 1 ? (
+                                <>
+                                  <MenuSeparator />
+                                  <MenuItem
+                                    variant="destructive"
+                                    onClick={() => void handleRemoveMember(member.botId)}
+                                  >
+                                    {gt("Remove from Group")}
+                                  </MenuItem>
+                                </>
+                              ) : null}
+                            </MenuPopup>
+                          </Menu>
+                        ) : (
+                          <span data-silan-grp-role-sel={member.role === "reviewer" ? "ro" : ""}>
+                            {member.role === "reviewer" ? gt("Reviewing") : gt("Helping")}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="ps-8">
+                        {bot && effective && group.lifecycle === "active" ? (
+                          <BotRunnerOverrideControl
+                            bot={bot}
+                            effectiveRunner={effective.runner}
+                            isOverride={effective.isOverride}
+                            entries={providerEntries}
+                            disabled={busy}
+                            scopeLabel={gt("Use for this Group")}
+                            subtitleSuffix={boundaryShort}
+                            onSelectRunner={(nextRunner) =>
+                              void handleSetMemberRunnerOverride(
+                                bot.id,
+                                { kind: "group", groupId: group.id },
+                                nextRunner,
+                              )
+                            }
+                            onResetDefault={() =>
+                              void handleSetMemberRunnerOverride(
+                                bot.id,
+                                effective.overrideScope ?? { kind: "group", groupId: group.id },
+                                null,
+                              )
+                            }
+                          />
+                        ) : (
                           <div className="truncate text-2xs text-muted-foreground">
                             {runnerName} · {boundaryShort}
                           </div>
-                        </div>
-                      </Link>
-
-                      {group.lifecycle === "active" ? (
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <button
-                                type="button"
-                                disabled={busy}
-                                aria-label={gt("Role for {name}", { name: botName })}
-                                data-silan-grp-role-sel={member.role === "reviewer" ? "ro" : ""}
-                              />
-                            }
-                          >
-                            <span>
-                              {member.role === "reviewer" ? gt("Reviewing") : gt("Helping")}
-                            </span>
-                            <ChevronDownIcon className="size-3 opacity-75" strokeWidth={1.7} />
-                          </MenuTrigger>
-                          <MenuPopup align="end">
-                            <MenuItem
-                              onClick={() => void handleSetMemberRole(member.botId, "helper")}
-                            >
-                              <span className="flex-1">{gt("Helping · Isolated worktree")}</span>
-                              {member.role === "helper" ? <CheckIcon className="size-3.5" /> : null}
-                            </MenuItem>
-                            <MenuItem
-                              onClick={() => void handleSetMemberRole(member.botId, "reviewer")}
-                            >
-                              <span className="flex-1">{gt("Reviewing · Strictly read-only")}</span>
-                              {member.role === "reviewer" ? (
-                                <CheckIcon className="size-3.5" />
-                              ) : null}
-                            </MenuItem>
-                            {group.members.length > 1 ? (
-                              <>
-                                <MenuSeparator />
-                                <MenuItem
-                                  variant="destructive"
-                                  onClick={() => void handleRemoveMember(member.botId)}
-                                >
-                                  {gt("Remove from Group")}
-                                </MenuItem>
-                              </>
-                            ) : null}
-                          </MenuPopup>
-                        </Menu>
-                      ) : (
-                        <span data-silan-grp-role-sel={member.role === "reviewer" ? "ro" : ""}>
-                          {member.role === "reviewer" ? gt("Reviewing") : gt("Helping")}
-                        </span>
-                      )}
+                        )}
+                      </div>
                     </div>
                   );
                 })}
               </div>
             </ThreadDetailsSection>
 
-            {errorMessage ? (
+            {unavailableError ? (
+              <BotProviderUnavailableAlert notice={unavailableError} className="px-4 pb-2" />
+            ) : errorMessage ? (
               <p role="alert" className="px-4 pb-2 text-xs text-destructive">
                 {errorMessage}
               </p>

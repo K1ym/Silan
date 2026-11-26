@@ -323,6 +323,21 @@ export function useBotSkillNote(
   );
 }
 
+export function isBotProviderUnavailableFailure(
+  result: AtomCommandResult<unknown, unknown>,
+): boolean {
+  if (AsyncResult.isSuccess(result)) return false;
+  const failure = squashAtomCommandFailure(result);
+  return (
+    failure !== null &&
+    typeof failure === "object" &&
+    "_tag" in failure &&
+    failure._tag === "SilanBotError" &&
+    "reason" in failure &&
+    (failure as SilanBotError).reason === "providerUnavailable"
+  );
+}
+
 export function extractBotCommandErrorMessage(
   result: AtomCommandResult<unknown, unknown>,
   gt: (text: string) => string,

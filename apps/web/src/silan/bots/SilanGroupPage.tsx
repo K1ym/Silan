@@ -3197,6 +3197,8 @@ export function SilanGroupPage({
                     : null
                 }
                 spaceTileState={presence.spaceTileState}
+                providerEntries={providerEntries}
+                runnerOverrides={roster?.runnerOverrides}
                 providerLabelsByInstanceId={providerLabelsByInstanceId}
                 runningBotIds={presence.runningBotIds}
                 waitingBotIds={presence.waitingBotIds}

@@ -2,7 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SilanCompanionAvatarInput } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
-import type { SilanBotGroup, SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
+import type {
+  SilanBotGroup,
+  SilanBotId,
+  SilanBotRosterEntry,
+  SilanBotRunner,
+  SilanBotRunnerOverride,
+  SilanBotRunnerScope,
+} from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversationId,
   SilanConversationMessage,
@@ -12,7 +19,7 @@ import type {
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
-import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
+import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
@@ -33,7 +40,20 @@ import { useState, type MouseEvent, type RefObject } from "react";
 import { useDiffPanelStore } from "../../diffPanelStore";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { randomUUID } from "../../lib/utils";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { useRightPanelStore } from "../../rightPanelStore";
+import {
+  extractBotCommandErrorMessage,
+  isBotProviderUnavailableFailure,
+  silanBots,
+} from "../../silan/bots/botOperations";
+import { resolveEffectiveBotRunner } from "../../silan/bots/botState.logic";
+import {
+  BotProviderUnavailableAlert,
+  BotRunnerOverrideControl,
+  describeBotRunnerUnavailable,
+  type BotRunnerUnavailableNotice,
+} from "../../silan/bots/SilanBotAvatar";
 import { CreateGroupDialog } from "../../silan/bots/SilanGroupPage";
 import {
   formatSilanCacheHitRate,
@@ -47,7 +67,11 @@ import {
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { SilanCreateSpaceDialog, SilanSpaceSeal, useSilanSpacesState } from "../../silan/spaces";
 import { useEnvironmentQuery } from "../../state/query";
-import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import {
+  primaryServerKeybindingsAtom,
+  providersIgnoringCheckedAtAtom,
+  serverEnvironment,
+} from "../../state/server";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vcsEnvironment } from "../../state/vcs";
@@ -133,6 +157,7 @@ export function SilanTopicDetailsCard({
   pinnedNoteId,
   topicBots,
   allBots,
+  runnerOverrides,
   activeGroup,
   understandingSupported,
   onOpenNoteInPanel,
@@ -155,6 +180,7 @@ export function SilanTopicDetailsCard({
   readonly pinnedNoteId: SilanWorkObjectId | null;
   readonly topicBots: ReadonlyArray<TopicBotSummary>;
   readonly allBots: ReadonlyArray<SilanBotRosterEntry>;
+  readonly runnerOverrides?: ReadonlyArray<SilanBotRunnerOverride> | undefined;
   readonly activeGroup: SilanBotGroup | null;
   readonly understandingSupported: boolean;
   readonly onOpenNoteInPanel: (pageId: SilanWorkObjectId, title?: string) => void;
@@ -164,6 +190,15 @@ export function SilanTopicDetailsCard({
   const navigate = useNavigate();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const rawProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const providerEntries = deriveProviderInstanceEntries(rawProviders);
+  const setBotRunnerOverride = useAtomCommand(silanBots.setBotRunnerOverride, {
+    reportFailure: false,
+  });
+  const [updatingBotRunnerId, setUpdatingBotRunnerId] = useState<SilanBotId | null>(null);
+  const [botRunnerError, setBotRunnerError] = useState<string | null>(null);
+  const [botRunnerUnavailableError, setBotRunnerUnavailableError] =
+    useState<BotRunnerUnavailableNotice | null>(null);
   const availableEditors = serverConfig?.availableEditors ?? [];
   const { spaces, mountableProjects, mountSharingMap, assignConversationToSpace, createSpace } =
     useSilanSpacesState(environmentId);
@@ -382,6 +417,47 @@ export function SilanTopicDetailsCard({
     usage: gt("Context & usage"),
   };
 
+  const handleSetTopicBotRunnerOverride = async (
+    botId: SilanBotId,
+    scope: SilanBotRunnerScope,
+    nextRunner: SilanBotRunner | null,
+  ) => {
+    if (updatingBotRunnerId !== null) return;
+    setUpdatingBotRunnerId(botId);
+    setBotRunnerError(null);
+    setBotRunnerUnavailableError(null);
+    const result = await setBotRunnerOverride({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        scope,
+        botId,
+        runner: nextRunner,
+      },
+    });
+    setUpdatingBotRunnerId(null);
+    if (nextRunner !== null && isBotProviderUnavailableFailure(result)) {
+      setBotRunnerUnavailableError(describeBotRunnerUnavailable(nextRunner, providerEntries, gt));
+      return;
+    }
+    const err = extractBotCommandErrorMessage(result, gt);
+    if (err !== null) {
+      setBotRunnerError(err);
+    }
+  };
+
+  const allBotsById = new Map(allBots.map((bot) => [bot.id, bot] as const));
+  const topicOverrideSignature = (runnerOverrides ?? [])
+    .filter(
+      (item) =>
+        (item.scope.kind === "conversation" && item.scope.conversationId === conversationId) ||
+        (activeGroup !== null &&
+          item.scope.kind === "group" &&
+          item.scope.groupId === activeGroup.id),
+    )
+    .map((item) => `${item.botId}:${item.runner.instanceId}:${item.runner.model}`)
+    .join(",");
+
   const contentKey = [
     conversationId,
     topicSpace?.id ?? "loose",
@@ -391,6 +467,7 @@ export function SilanTopicDetailsCard({
     topicNotes.length,
     topicBots.length,
     usageSummary.totalRuns,
+    topicOverrideSignature,
     Object.values(visibility).map(Number).join(""),
   ].join(":");
 
@@ -825,34 +902,90 @@ export function SilanTopicDetailsCard({
                   ) : null}
 
                   {topicBots.length > 0 ? (
-                    topicBots.map((bot) => (
-                      <ThreadDetailsControl
-                        key={bot.botId}
-                        render={
+                    topicBots.map((bot) => {
+                      const botEntry = allBotsById.get(bot.botId);
+                      const effective = botEntry
+                        ? resolveEffectiveBotRunner({
+                            bot: botEntry,
+                            runnerOverrides,
+                            groupId: activeGroup?.id ?? null,
+                            conversationId,
+                          })
+                        : null;
+                      const writeScope: SilanBotRunnerScope = activeGroup
+                        ? { kind: "group", groupId: activeGroup.id }
+                        : { kind: "conversation", conversationId };
+
+                      return (
+                        <div
+                          key={bot.botId}
+                          data-testid={`topic-bot-row-${bot.botId}`}
+                          className="flex flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-xs hover:bg-silan-row"
+                        >
                           <Link
                             to="/bots/$botId"
                             params={{ botId: bot.botId }}
                             search={{ environmentId }}
                             onClick={rememberSelection}
-                          />
-                        }
-                      >
-                        <SilanCompanionAvatar
-                          avatar={bot.avatar}
-                          state={bot.state}
-                          diameterPx={18}
-                        />
-                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                          {bot.name}
-                        </span>
-                        <span className="max-w-24 shrink-0 truncate text-2xs text-muted-foreground">
-                          {bot.headline}
-                        </span>
-                      </ThreadDetailsControl>
-                    ))
+                            className="flex min-w-0 items-center gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                          >
+                            <SilanCompanionAvatar
+                              avatar={bot.avatar}
+                              state={bot.state}
+                              diameterPx={18}
+                            />
+                            <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                              {bot.name}
+                            </span>
+                            <span className="max-w-24 shrink-0 truncate text-2xs text-muted-foreground">
+                              {bot.headline}
+                            </span>
+                          </Link>
+
+                          {botEntry && effective ? (
+                            <div className="ps-6.5">
+                              <BotRunnerOverrideControl
+                                bot={botEntry}
+                                effectiveRunner={effective.runner}
+                                isOverride={effective.isOverride}
+                                entries={providerEntries}
+                                disabled={updatingBotRunnerId !== null}
+                                scopeLabel={
+                                  activeGroup ? gt("Use for this Group") : gt("Use for this topic")
+                                }
+                                onSelectRunner={(nextRunner) =>
+                                  void handleSetTopicBotRunnerOverride(
+                                    botEntry.id,
+                                    writeScope,
+                                    nextRunner,
+                                  )
+                                }
+                                onResetDefault={() =>
+                                  void handleSetTopicBotRunnerOverride(
+                                    botEntry.id,
+                                    effective.overrideScope ?? writeScope,
+                                    null,
+                                  )
+                                }
+                              />
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })
                   ) : !activeGroup ? (
                     <p className="px-2.5 py-0.5 text-xs text-muted-foreground">
                       <T>Just Silan right now.</T>
+                    </p>
+                  ) : null}
+                  {botRunnerUnavailableError ? (
+                    <BotProviderUnavailableAlert
+                      notice={botRunnerUnavailableError}
+                      className="px-2.5 pt-1"
+                    />
+                  ) : botRunnerError ? (
+                    <p role="alert" className="px-2.5 pt-1 text-xs text-destructive">
+                      {botRunnerError}
                     </p>
                   ) : null}
                 </div>

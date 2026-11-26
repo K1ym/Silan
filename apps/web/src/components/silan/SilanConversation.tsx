@@ -23,7 +23,7 @@ import {
   type SilanLiveReasoning,
 } from "@t3tools/client-runtime/state/silan";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import type { SilanBotId, SilanBotRunnerOverride } from "@t3tools/contracts/silan/bots";
 import {
   SilanQueuedMessageId,
   SilanRevision,
@@ -98,7 +98,10 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { navigateToSilanCompanion } from "../../silan/shell/silanCompanionNavigation";
-import { isInternalGroupSeedMessage } from "../../silan/bots/botState.logic";
+import {
+  isInternalGroupSeedMessage,
+  resolveEffectiveBotRunner,
+} from "../../silan/bots/botState.logic";
 import {
   focusSilanComposer,
   rememberSilanRouteSelection,
@@ -522,6 +525,12 @@ export function SilanConversation({
             : classified.surface.kind === "row"
               ? classified.surface.avatar
               : "idle";
+      const effective = resolveEffectiveBotRunner({
+        bot: entry,
+        runnerOverrides: botRoster.runnerOverrides,
+        groupId: activeGroup?.id ?? null,
+        conversationId: search.conversationId,
+      });
       items.push({
         botId: entry.id,
         name: entry.name,
@@ -531,7 +540,7 @@ export function SilanConversation({
           seed: entry.avatar.seed,
           title: entry.name,
           summary: entry.summary,
-          runnerInstanceId: entry.defaultRunner.instanceId,
+          runnerInstanceId: effective.runner.instanceId,
         },
       });
     }
@@ -550,6 +559,12 @@ export function SilanConversation({
             : entry.activity.state === "failed"
               ? "err"
               : "idle";
+      const effective = resolveEffectiveBotRunner({
+        bot: entry,
+        runnerOverrides: botRoster.runnerOverrides,
+        groupId: activeGroup?.id ?? null,
+        conversationId: search.conversationId,
+      });
       items.push({
         botId: entry.id,
         name: entry.name,
@@ -559,7 +574,39 @@ export function SilanConversation({
           seed: entry.avatar.seed,
           title: entry.name,
           summary: entry.summary,
-          runnerInstanceId: entry.defaultRunner.instanceId,
+          runnerInstanceId: effective.runner.instanceId,
+        },
+      });
+    }
+    for (const override of botRoster.runnerOverrides ?? []) {
+      const matchesConversation =
+        override.scope.kind === "conversation" &&
+        override.scope.conversationId === search.conversationId;
+      const matchesGroup =
+        activeGroup !== null &&
+        override.scope.kind === "group" &&
+        override.scope.groupId === activeGroup.id;
+      if ((!matchesConversation && !matchesGroup) || seen.has(override.botId)) continue;
+      const entry = botRoster.bots.find((bot) => bot.id === override.botId);
+      if (!entry) continue;
+      seen.add(entry.id);
+      items.push({
+        botId: entry.id,
+        name: entry.name,
+        headline: entry.activity.headline ?? entry.summary,
+        state:
+          entry.activity.state === "needsYou"
+            ? "wait"
+            : entry.activity.state === "working" || entry.activity.state === "thinking"
+              ? "work"
+              : entry.activity.state === "failed"
+                ? "err"
+                : "idle",
+        avatar: {
+          seed: entry.avatar.seed,
+          title: entry.name,
+          summary: entry.summary,
+          runnerInstanceId: override.runner.instanceId,
         },
       });
     }
@@ -806,6 +853,7 @@ export function SilanConversation({
               onOpenWorkInPanel={openWorkInPanel}
               topicBots={topicBots}
               allBots={botRoster?.bots ?? []}
+              runnerOverrides={botRoster?.runnerOverrides}
               activeGroup={activeGroup}
             />
           )}
@@ -1019,6 +1067,7 @@ function SilanEnvironmentView({
   onOpenWorkInPanel,
   topicBots,
   allBots,
+  runnerOverrides,
   activeGroup,
 }: {
   readonly selection: EnvironmentSelection;
@@ -1045,6 +1094,7 @@ function SilanEnvironmentView({
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
   readonly topicBots: ReadonlyArray<TopicBotSummary>;
   readonly allBots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
+  readonly runnerOverrides?: ReadonlyArray<SilanBotRunnerOverride> | undefined;
   readonly activeGroup: import("@t3tools/contracts/silan/bots").SilanBotGroup | null;
 }) {
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
@@ -1296,6 +1346,7 @@ function SilanEnvironmentView({
             pinnedNoteId={pinnedNoteId}
             topicBots={topicBots}
             allBots={allBots}
+            runnerOverrides={runnerOverrides}
             activeGroup={activeGroup}
             understandingSupported={understandingSupported}
             onOpenNoteInPanel={(pageId, title) => onOpenNotes(pageId, title)}
