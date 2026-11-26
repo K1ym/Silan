@@ -12846,8 +12846,6 @@
   "b5a1aab2ec6bf4cc": "Read-only review",
   "b91a428d8cf63059": "Group lead · final call & merge to main",
   "9c607c58ae43ac3c": "Coordinates context & notes",
-  "e1350a9d366177f1": "Space \"{space}\" has no code repository mounted yet. Mount a repository on the space page first, or message @Silan directly.",
-  "b1f055301b7b272a": "Mount a code repository in this space before dispatching a Bot task, or message @Silan directly.",
   "df567d8acce4e237": "Group conversation is still loading. Try again in a moment.",
   "88152eea7d59125a": "The conversation changed. Try sending again.",
   "4d850a2efa3680d7": "Couldn't send this message to Silan. Please try again.",

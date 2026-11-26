@@ -3,7 +3,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   isProviderAvailable,
   type OrchestrationV2StoredEvent,
-  type ProjectId,
+  ProjectId,
   type ProviderRequestKind,
   type RunId,
   type RuntimeRequestId,
@@ -78,8 +78,10 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -87,6 +89,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+import { ServerConfig } from "../../config.ts";
 import { GitWorkflowService } from "../../git/GitWorkflowService.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -134,6 +137,8 @@ export type PublishBotEvent = (event: SilanBotPublishEvent) => Effect.Effect<voi
 
 const TEMPORARY_BOT_RETENTION_MS = 24 * 60 * 60 * 1_000;
 const CONTEXT_EXCERPT_BYTES = 3_072;
+const GROUP_DISCUSSION_PROJECT_TITLE = "Silan Group Discussions";
+const GROUP_DISCUSSION_DIR_SEGMENTS = ["silan", "group-discussions"] as const;
 
 const botJson = Schema.fromJsonString(SilanBot);
 const encodeBot = Schema.encodeSync(botJson);
@@ -194,6 +199,9 @@ const isLiveThreadStatus = (status: ThreadStatus): boolean =>
 function formatBotGuidancePrompt(input: {
   readonly bot: Pick<SilanBot, "name" | "summary" | "instructions">;
   readonly roleInTask: SilanBotThreadRole;
+  readonly discussionOnly?: boolean | undefined;
+  readonly groupTitle?: string | undefined;
+  readonly groupGoal?: string | null | undefined;
   readonly skillNoteMarkdown?: string | undefined;
   readonly projectRulesMarkdown?: string | undefined;
   readonly userText?: string | undefined;
@@ -204,6 +212,16 @@ function formatBotGuidancePrompt(input: {
   ];
   if (input.bot.instructions.trim().length > 0) {
     sections.push(`Operating guidance:\n${input.bot.instructions.trim()}`);
+  }
+  if (input.discussionOnly) {
+    const groupLines = [
+      input.groupTitle ? `Group: ${input.groupTitle}` : null,
+      input.groupGoal && input.groupGoal.trim().length > 0
+        ? `Goal: ${input.groupGoal.trim()}`
+        : null,
+      "Discussion boundary: This Group has no mounted code repository. Stay in this isolated read-only discussion workspace and do not inspect or modify repositories elsewhere on the machine; focus on answering, reasoning, and coordinating with the Group.",
+    ].filter((line): line is string => line !== null);
+    sections.push(groupLines.join("\n"));
   }
   if (input.roleInTask === "reviewer") {
     sections.push(
@@ -274,6 +292,9 @@ const make = Effect.gen(function* () {
   const providerRegistry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderRegistry));
   const git = Option.getOrUndefined(yield* Effect.serviceOption(GitWorkflowService));
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
+  const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
+  const fs = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
 
   const followingThreads = new Set<string>();
   const encoder = new TextEncoder();
@@ -2606,6 +2627,90 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const readActiveGroup = Effect.fn("SilanBotService.readActiveGroup")(function* (
+    owner: SilanOwner,
+    groupId: SilanBotGroupId,
+  ) {
+    const [row] = yield* sql<{ readonly json: string }>`
+      SELECT group_json AS json FROM silan_bot_groups
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND group_id = ${groupId}
+        AND lifecycle = 'active'
+      LIMIT 1
+    `;
+    return row ? decodeGroup(row.json) : undefined;
+  });
+
+  const ensureGroupDiscussionWorkspace = Effect.fn(
+    "SilanBotService.ensureGroupDiscussionWorkspace",
+  )(function* (owner: SilanOwner, groupId: SilanBotGroupId) {
+    if (!config || !fs || !path || !projects) return yield* fail("launchFailed");
+    const discussionsRoot = yield* Effect.gen(function* () {
+      let directory = yield* fs.realPath(config.baseDir);
+      for (const segment of GROUP_DISCUSSION_DIR_SEGMENTS) {
+        directory = path.join(directory, segment);
+        yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+        const stat = yield* fs.lstat(directory);
+        if (stat.type !== "Directory" || (yield* fs.realPath(directory)) !== directory) {
+          return yield* fail("launchFailed");
+        }
+      }
+      return directory;
+    }).pipe(Effect.mapError(() => fail("launchFailed")));
+
+    const groupHash = yield* digest.digestHex(
+      Digest.sha256,
+      encoder.encode(`${owner.environmentId}:${owner.ownerScope}:${groupId}`),
+    );
+    const groupDirectory = yield* Effect.gen(function* () {
+      const candidate = path.join(discussionsRoot, `group-${groupHash.slice(0, 24)}`);
+      yield* fs.makeDirectory(candidate, { recursive: true, mode: 0o700 });
+      const stat = yield* fs.lstat(candidate);
+      if (stat.type !== "Directory" || (yield* fs.realPath(candidate)) !== candidate) {
+        return yield* fail("launchFailed");
+      }
+      return candidate;
+    }).pipe(Effect.mapError(() => fail("launchFailed")));
+
+    const internalProjectId = ProjectId.make(`silan-group-discuss:${owner.environmentId}`);
+    const bootstrapped = yield* projects
+      .bootstrap({
+        commandId: CommandId.make(`silan-group-discuss:project:${owner.environmentId}`),
+        projectId: internalProjectId,
+        title: GROUP_DISCUSSION_PROJECT_TITLE,
+        workspaceRoot: discussionsRoot,
+      })
+      .pipe(
+        Effect.catchTags({
+          ProjectConflictError: (conflict) =>
+            Effect.succeed({
+              project: { id: conflict.conflictingProjectId, archivedAt: null as string | null },
+              created: false,
+            }),
+        }),
+        Effect.mapError(() => fail("launchFailed")),
+      );
+
+    if (
+      bootstrapped.created ||
+      ("archivedAt" in bootstrapped.project && bootstrapped.project.archivedAt === null)
+    ) {
+      yield* projects
+        .update({
+          commandId: CommandId.make(`silan-group-discuss:archive:${bootstrapped.project.id}`),
+          projectId: bootstrapped.project.id,
+          archived: true,
+        })
+        .pipe(Effect.ignore);
+    }
+
+    return {
+      projectId: bootstrapped.project.id,
+      directory: groupDirectory,
+    };
+  });
+
   const launchBotThread = Effect.fn("SilanBotService.launchBotThread")(
     function* (authorize: Authorize, input: SilanLaunchBotThreadInput, notify: PublishBotEvent) {
       if (!projects || !launch) return yield* fail("providerUnavailable");
@@ -2614,6 +2719,7 @@ const make = Effect.gen(function* () {
         readonly resolvedProjectId: ProjectId;
         readonly resolvedSpaceId: SilanSpaceId | null;
         readonly resolvedMountId: SilanSpaceMountId | null;
+        readonly discussionOnly: boolean;
         readonly plan: ApprovedBotLaunchPlan;
         readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
         readonly guidanceText: string | undefined;
@@ -2632,8 +2738,9 @@ const make = Effect.gen(function* () {
         const { bot } = botRow;
 
         const targetSpaceId = input.spaceId ?? null;
-        let resolvedProjectId: ProjectId;
+        let resolvedProjectId: ProjectId | undefined;
         let resolvedMountId: SilanSpaceMountId | null = null;
+        let discussionOnly = false;
 
         if (targetSpaceId !== null) {
           yield* requireSpaceExists(owner, targetSpaceId).pipe(
@@ -2654,36 +2761,86 @@ const make = Effect.gen(function* () {
             projectId: input.projectId,
           });
           if (!resolved.ok) {
-            switch (resolved.reason) {
-              case "mountRequired":
-                return yield* fail("mountRequired");
-              case "ambiguousMount":
-                return yield* fail("ambiguousMount");
-              case "mountMissing":
-                return yield* fail("mountMissing");
-              case "crossSpaceForbidden":
-                return yield* fail("crossSpaceForbidden");
-              default:
-                return yield* fail("projectNotFound");
+            if (
+              resolved.reason === "mountRequired" &&
+              input.groupId !== undefined &&
+              input.mountId === undefined &&
+              input.projectId === undefined
+            ) {
+              discussionOnly = true;
+            } else {
+              switch (resolved.reason) {
+                case "mountRequired":
+                  return yield* fail("mountRequired");
+                case "ambiguousMount":
+                  return yield* fail("ambiguousMount");
+                case "mountMissing":
+                  return yield* fail("mountMissing");
+                case "crossSpaceForbidden":
+                  return yield* fail("crossSpaceForbidden");
+                default:
+                  return yield* fail("projectNotFound");
+              }
             }
+          } else {
+            resolvedProjectId = resolved.mount.projectId;
+            resolvedMountId = resolved.mount.id;
           }
-          resolvedProjectId = resolved.mount.projectId;
-          resolvedMountId = resolved.mount.id;
         } else {
           if (input.mountId !== undefined) return yield* fail("crossSpaceForbidden");
           if (bot.tenancy === "temporary" && bot.spaceId !== undefined && bot.spaceId !== null) {
             return yield* fail("crossSpaceForbidden");
           }
-          if (input.projectId === undefined) return yield* fail("projectNotFound");
-          resolvedProjectId = input.projectId;
+          if (input.projectId === undefined) {
+            if (input.groupId !== undefined) {
+              discussionOnly = true;
+            } else {
+              return yield* fail("projectNotFound");
+            }
+          } else {
+            resolvedProjectId = input.projectId;
+          }
         }
 
-        const projectOption = yield* projects
-          .getById(resolvedProjectId)
-          .pipe(Effect.mapError(() => fail("projectNotFound")));
-        const project = Option.getOrUndefined(projectOption);
-        if (!project || project.deletedAt !== null) {
-          return yield* fail(targetSpaceId !== null ? "mountMissing" : "projectNotFound");
+        let discussionGroup: SilanBotGroup | undefined;
+        let discussionGroupMemberRole: "lead" | "member" | "reviewer" | undefined;
+        if (discussionOnly) {
+          if (input.groupId === undefined) return yield* fail("groupNotFound");
+          discussionGroup = yield* readActiveGroup(owner, input.groupId).pipe(
+            Effect.catchTags({ SqlError: sqlFailed }),
+          );
+          if (!discussionGroup) return yield* fail("groupNotFound");
+          if ((discussionGroup.spaceId ?? null) !== targetSpaceId) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          const isGroupLead =
+            discussionGroup.lead.kind === "bot" && discussionGroup.lead.botId === bot.id;
+          const groupMember = discussionGroup.members.find((m) => m.botId === bot.id);
+          if (!isGroupLead && !groupMember) {
+            return yield* fail(targetSpaceId !== null ? "notSpaceMember" : "notProjectMember");
+          }
+          discussionGroupMemberRole = isGroupLead
+            ? "lead"
+            : groupMember?.role === "reviewer"
+              ? "reviewer"
+              : "member";
+        }
+
+        let projectTitle = discussionGroup?.title ?? GROUP_DISCUSSION_PROJECT_TITLE;
+        let projectWorkspaceRoot: string | undefined;
+        if (!discussionOnly) {
+          if (resolvedProjectId === undefined) {
+            return yield* fail(targetSpaceId !== null ? "mountMissing" : "projectNotFound");
+          }
+          const projectOption = yield* projects
+            .getById(resolvedProjectId)
+            .pipe(Effect.mapError(() => fail("projectNotFound")));
+          const project = Option.getOrUndefined(projectOption);
+          if (!project || project.deletedAt !== null) {
+            return yield* fail(targetSpaceId !== null ? "mountMissing" : "projectNotFound");
+          }
+          projectTitle = project.title;
+          projectWorkspaceRoot = project.workspaceRoot;
         }
 
         if (!registry && !providerRegistry) return yield* fail("providerUnavailable");
@@ -2711,10 +2868,11 @@ const make = Effect.gen(function* () {
           }
         }
 
-        const repoRoot = git
-          ? yield* git.repositoryRoot(project.workspaceRoot).pipe(Effect.orElseSucceed(() => null))
-          : null;
-        const isGitRepository = repoRoot !== null;
+        const repoRoot =
+          !discussionOnly && git && projectWorkspaceRoot !== undefined
+            ? yield* git.repositoryRoot(projectWorkspaceRoot).pipe(Effect.orElseSucceed(() => null))
+            : null;
+        const isGitRepository = !discussionOnly && repoRoot !== null;
 
         const botsMap = yield* readBotsMap(owner).pipe(Effect.catchTags({ SqlError: sqlFailed }));
         let membership:
@@ -2727,9 +2885,14 @@ const make = Effect.gen(function* () {
             ? yield* readSpaceMembership(owner, targetSpaceId, bot.id).pipe(
                 Effect.catchTags({ SqlError: sqlFailed }),
               )
-            : yield* readMembership(owner, resolvedProjectId, bot.id).pipe(
-                Effect.catchTags({ SqlError: sqlFailed }),
-              );
+            : discussionOnly
+              ? normalizeMembershipPatch({
+                  role: discussionGroupMemberRole ?? "member",
+                  access: "readOnly",
+                })
+              : yield* readMembership(owner, resolvedProjectId!, bot.id).pipe(
+                  Effect.catchTags({ SqlError: sqlFailed }),
+                );
         if (!membership && input.autoJoinRole && input.parentThreadId === undefined) {
           membership = normalizeMembershipPatch({
             role: input.autoJoinRole,
@@ -2757,9 +2920,23 @@ const make = Effect.gen(function* () {
               ? yield* readSpaceMembership(owner, targetSpaceId, parent.botId).pipe(
                   Effect.catchTags({ SqlError: sqlFailed }),
                 )
-              : yield* readMembership(owner, resolvedProjectId, parent.botId).pipe(
-                  Effect.catchTags({ SqlError: sqlFailed }),
-                );
+              : discussionOnly
+                ? discussionGroup &&
+                  ((discussionGroup.lead.kind === "bot" &&
+                    discussionGroup.lead.botId === parent.botId) ||
+                    discussionGroup.members.some((m) => m.botId === parent.botId))
+                  ? normalizeMembershipPatch({
+                      role:
+                        discussionGroup.lead.kind === "bot" &&
+                        discussionGroup.lead.botId === parent.botId
+                          ? "lead"
+                          : "member",
+                      access: "readOnly",
+                    })
+                  : undefined
+                : yield* readMembership(owner, resolvedProjectId!, parent.botId).pipe(
+                    Effect.catchTags({ SqlError: sqlFailed }),
+                  );
           if (!parentMembership) {
             return yield* fail(targetSpaceId !== null ? "notSpaceMember" : "notProjectMember");
           }
@@ -2792,14 +2969,19 @@ const make = Effect.gen(function* () {
           caller,
           driver,
           isGitRepository,
+          discussionOnly,
           delegationSettings: settings,
         });
         if (!verdict.ok) return yield* verdict.error;
 
         let workspaceStrategy: ThreadLaunchWorkspaceStrategy = { type: "root" };
-        if (verdict.plan.requiresIsolatedWorktree && git) {
+        if (discussionOnly) {
+          const workspace = yield* ensureGroupDiscussionWorkspace(owner, input.groupId!);
+          resolvedProjectId = workspace.projectId;
+          workspaceStrategy = { type: "existing_worktree", worktreePath: workspace.directory };
+        } else if (verdict.plan.requiresIsolatedWorktree && git && projectWorkspaceRoot) {
           const currentBranch = yield* git
-            .currentBranch(project.workspaceRoot)
+            .currentBranch(projectWorkspaceRoot)
             .pipe(Effect.orElseSucceed(() => null));
           const baseRef = input.baseRef ?? currentBranch ?? "HEAD";
           workspaceStrategy = {
@@ -2818,12 +3000,14 @@ const make = Effect.gen(function* () {
                   AND owner_scope = ${owner.ownerScope}
                   AND space_id = ${targetSpaceId}
               `.pipe(Effect.catchTags({ SqlError: sqlFailed }))
-            : yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
-                SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
-                WHERE environment_id = ${owner.environmentId}
-                  AND owner_scope = ${owner.ownerScope}
-                  AND project_id = ${resolvedProjectId}
-              `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+            : discussionOnly
+              ? [undefined]
+              : yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+                  SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND project_id = ${resolvedProjectId!}
+                `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
 
         const [skillMd, rulesMd] = yield* Effect.all([
           exportBoundedNote(owner, bot.skillNoteId),
@@ -2836,17 +3020,21 @@ const make = Effect.gen(function* () {
             : formatBotGuidancePrompt({
                 bot,
                 roleInTask: verdict.plan.roleInTask,
+                discussionOnly,
+                groupTitle: discussionGroup?.title,
+                groupGoal: discussionGroup?.goal,
                 skillNoteMarkdown: skillMd,
                 projectRulesMarkdown: rulesMd,
                 userText: input.initialMessage,
               });
 
-        const threadTitle = input.title ?? `${bot.name} · ${project.title}`;
+        const threadTitle = input.title ?? `${bot.name} · ${projectTitle}`;
         return {
           bot,
-          resolvedProjectId,
+          resolvedProjectId: resolvedProjectId!,
           resolvedSpaceId: targetSpaceId,
           resolvedMountId,
+          discussionOnly,
           plan: verdict.plan,
           workspaceStrategy,
           guidanceText,
@@ -2904,7 +3092,7 @@ const make = Effect.gen(function* () {
                   now,
                 );
               }
-            } else {
+            } else if (!prepared.discussionOnly) {
               const existingMembership = yield* readMembership(
                 owner,
                 prepared.resolvedProjectId,

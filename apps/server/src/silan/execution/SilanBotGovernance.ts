@@ -228,6 +228,7 @@ export interface EvaluateBotLaunchInput {
   readonly caller: BotLaunchCaller;
   readonly driver: string;
   readonly isGitRepository: boolean;
+  readonly discussionOnly?: boolean | undefined;
   readonly delegationSettings: SilanDelegationSettings;
 }
 
@@ -296,8 +297,12 @@ export function evaluateBotLaunch(
     effectiveActions = intersectActions(caller.parentAllowedActions, effectiveActions);
   }
 
-  const isReadOnly = roleInTask === "reviewer" || effectiveAccess === "readOnly";
-  const interactionMode: ProviderInteractionMode = isReadOnly ? "plan" : "default";
+  const discussionOnly = input.discussionOnly === true;
+  const isReadOnly = discussionOnly || roleInTask === "reviewer" || effectiveAccess === "readOnly";
+  const interactionMode: ProviderInteractionMode =
+    roleInTask === "reviewer" || (!discussionOnly && effectiveAccess === "readOnly")
+      ? "plan"
+      : "default";
   const runtimeMode: RuntimeMode = isReadOnly
     ? "approval-required"
     : input.delegationSettings.approval === "user"

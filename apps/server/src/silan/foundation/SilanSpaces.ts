@@ -59,6 +59,8 @@ function isReservedSilanWorkProject(projectId: ProjectId, environmentId: Environ
   return (
     projectId === `silan-work:${environmentId}` ||
     projectId.startsWith("silan-work:") ||
+    projectId === `silan-group-discuss:${environmentId}` ||
+    projectId.startsWith("silan-group-discuss:") ||
     projectId === "silan-work-sandbox"
   );
 }

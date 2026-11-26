@@ -457,6 +457,11 @@ describe("botState.logic", () => {
       spaceId: spaceResearchId,
       spaceTitle: "AI 硬件周报与竞品研究",
     });
+    expect(
+      resolveGroupDispatchTarget({ group: { spaceId: null, projectId: null }, spaces }),
+    ).toEqual({
+      kind: "discussionOnly",
+    });
 
     const qaBot = makeBot(BOT_B, "测试", {
       activity: { state: "needsYou", headline: "等你拍板" },

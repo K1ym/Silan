@@ -2,6 +2,7 @@ import "../../index.css";
 
 import { EnvironmentId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import {
+  SilanBotError,
   SilanBotGroupId,
   SilanBotId,
   type SilanBotGroup,
@@ -129,6 +130,7 @@ const mockState = vi.hoisted(() => ({
   silanRuns: new Map<string, SilanRunSummary>(),
   silanRunTexts: new Map<string, string>(),
   serverConfig: null as Record<string, unknown> | null,
+  launchFailure: null as unknown,
   reset() {
     mockState.calls = [];
     mockState.roster = null;
@@ -137,6 +139,7 @@ const mockState = vi.hoisted(() => ({
     mockState.silanRuns = new Map();
     mockState.silanRunTexts = new Map();
     mockState.serverConfig = null;
+    mockState.launchFailure = null;
   },
 }));
 
@@ -346,6 +349,9 @@ vi.mock("../../state/use-atom-command", () => ({
         });
       }
       if (command.label === silanBots.launchBotThread.label) {
+        if (mockState.launchFailure !== null) {
+          return AsyncResult.fail(mockState.launchFailure);
+        }
         return AsyncResult.success({
           threadId: "thread-launched",
           assignment: {},
@@ -1277,5 +1283,179 @@ describe("SilanBotFlows browser interactions", () => {
     await expect.element(screen.getByText("Silan will read this next.")).toBeVisible();
     // Only the actively running run3 shows "Thinking…"; queued steering run4 must not duplicate it.
     expect(screen.container.querySelectorAll('[data-testid^="group-silan-run-"]')).toHaveLength(2);
+  });
+
+  it("dispatches @Bot in a mountless discussion group without hijacking unrelated repos and surfaces errors inline", async () => {
+    await setup();
+    await page.viewport(1440, 900);
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Discusses ideas.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [
+        {
+          ...makeGroup(),
+          title: "Pure Discussion",
+          spaceId: null,
+          projectId: null,
+          lead: { kind: "silan" },
+          members: [{ botId: BOT_A, role: "helper" }],
+        },
+      ],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
+
+    const composer = screen.container.querySelector(
+      "textarea[data-silan-composer-input]",
+    ) as HTMLTextAreaElement;
+    expect(composer).not.toBeNull();
+
+    // Even though mockState.projects contains PROJ_EREMION, a standalone mountless group must NOT attach projectId.
+    await userEvent.click(composer);
+    await userEvent.type(composer, "@Engineer Let's brainstorm{Enter}");
+
+    await vi.waitFor(() => {
+      const launchCall = mockState.calls.find((c) => c.label === silanBots.launchBotThread.label);
+      expect(launchCall).toBeDefined();
+      const input = (launchCall?.value as { input?: Record<string, unknown> })?.input;
+      expect(input).toMatchObject({
+        botId: BOT_A,
+        groupId: GROUP_ID,
+        roleInTask: "helper",
+        initialMessage: "@Engineer Let's brainstorm",
+      });
+      expect(input?.projectId).toBeUndefined();
+      expect(input?.spaceId).toBeUndefined();
+      expect(input?.mountId).toBeUndefined();
+    });
+
+    // If launchBotThread fails in a mountless group, show an explicit inline notice in the group lane.
+    mockState.calls = [];
+    mockState.launchFailure = new SilanBotError({ reason: "launchFailed" });
+    await userEvent.type(composer, "@Engineer Retry please{Enter}");
+    await expect.element(screen.getByTestId("group-inline-notice")).toBeVisible();
+  });
+
+  it("dispatches @Bot in a 0-mount pure research space group with spaceId and no projectId", async () => {
+    await setup();
+    await page.viewport(1440, 900);
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Discusses research.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [
+        {
+          ...makeGroup(),
+          title: "Research Discussion",
+          spaceId: SPACE_RESEARCH,
+          projectId: null,
+          lead: { kind: "silan" },
+          members: [{ botId: BOT_A, role: "helper" }],
+        },
+      ],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
+
+    const composer = screen.container.querySelector(
+      "textarea[data-silan-composer-input]",
+    ) as HTMLTextAreaElement;
+    await userEvent.click(composer);
+    await userEvent.type(composer, "@Engineer Compare benchmarks{Enter}");
+
+    await vi.waitFor(() => {
+      const launchCall = mockState.calls.find((c) => c.label === silanBots.launchBotThread.label);
+      expect(launchCall).toBeDefined();
+      const input = (launchCall?.value as { input?: Record<string, unknown> })?.input;
+      expect(input).toMatchObject({
+        botId: BOT_A,
+        spaceId: SPACE_RESEARCH,
+        groupId: GROUP_ID,
+        initialMessage: "@Engineer Compare benchmarks",
+      });
+      expect(input?.projectId).toBeUndefined();
+      expect(input?.mountId).toBeUndefined();
+    });
   });
 });

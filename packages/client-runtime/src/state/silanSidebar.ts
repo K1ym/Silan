@@ -222,7 +222,11 @@ export function resolveSilanSidebarProjects(input: {
   const offline = input.offline === true;
 
   const visibleProjects = input.projects.filter(
-    (project) => !project.archivedAt && project.isScratch !== true,
+    (project) =>
+      !project.archivedAt &&
+      project.isScratch !== true &&
+      !project.id.startsWith("silan-group-discuss:") &&
+      !project.id.startsWith("silan-work:"),
   );
   if (visibleProjects.length === 0) return [];
 

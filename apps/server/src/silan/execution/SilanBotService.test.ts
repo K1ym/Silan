@@ -42,6 +42,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -1944,5 +1945,464 @@ it.effect(
         };
         expect(dyn5.nowSurface?.recentUserDecisions).toBeUndefined();
       }).pipe(Effect.provide(testLayer));
+    }),
+);
+
+it.effect(
+  "launches read-only Bot threads in an isolated managed discussion folder for mountless groups without touching user repositories",
+  () =>
+    Effect.gen(function* () {
+      const realRepoProjectId = ProjectId.make("proj-user-real-repo");
+      const nowIso = "2026-11-26T01:00:00.000Z";
+      const projectStore = new Map<ProjectId, Project>([
+        [
+          realRepoProjectId,
+          {
+            id: realRepoProjectId,
+            title: "User Real Repo",
+            workspaceRoot: "/tmp/user-real-repo-do-not-touch",
+            defaultModelSelection: null,
+            scripts: [],
+            archivedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            deletedAt: null,
+          },
+        ],
+      ]);
+      const launchedInputs: ThreadLaunchInput[] = [];
+      const dispatchedQueue = yield* Queue.unbounded<Record<string, unknown>>();
+      const projections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+      const threadEventQueues = new Map<ThreadId, Queue.Queue<OrchestrationV2StoredEvent>>();
+      const readyCodex: ServerProvider = {
+        instanceId: runnerInstance,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: nowIso,
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      const projectLayer = Layer.succeed(ProjectService, {
+        create: (input) =>
+          Effect.sync(() => {
+            const record: Project = {
+              id: input.projectId,
+              title: input.title,
+              workspaceRoot: input.workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              archivedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            projectStore.set(record.id, record);
+            return record;
+          }),
+        bootstrap: (input) =>
+          Effect.sync(() => {
+            const existing = [...projectStore.values()].find(
+              (project) =>
+                project.deletedAt === null && project.workspaceRoot === input.workspaceRoot,
+            );
+            if (existing) return { project: existing, created: false };
+            const record: Project = {
+              id: input.projectId,
+              title: input.title,
+              workspaceRoot: input.workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              archivedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            projectStore.set(record.id, record);
+            return { project: record, created: true };
+          }),
+        update: (input) =>
+          Effect.gen(function* () {
+            const current = projectStore.get(input.projectId);
+            if (!current) {
+              return yield* new ProjectNotFoundError({ projectId: input.projectId });
+            }
+            const next: Project = {
+              ...current,
+              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(input.archived === undefined
+                ? {}
+                : { archivedAt: input.archived ? nowIso : null }),
+              updatedAt: nowIso,
+            };
+            projectStore.set(next.id, next);
+            return next;
+          }),
+        delete: (input) => Effect.fail(new ProjectNotFoundError({ projectId: input.projectId })),
+        getById: (id) => Effect.sync(() => Option.fromUndefinedOr(projectStore.get(id))),
+        getByWorkspaceRoot: (workspaceRoot) =>
+          Effect.sync(() =>
+            Option.fromUndefinedOr(
+              [...projectStore.values()].find((project) => project.workspaceRoot === workspaceRoot),
+            ),
+          ),
+        workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+        snapshot: Effect.sync(() => ({
+          updatedAt: nowIso,
+          projects: [...projectStore.values()],
+        })),
+        listPage: () =>
+          Effect.sync(() => ({
+            projects: [...projectStore.values()],
+            nextCursor: null,
+          })),
+        getShell: () => Effect.succeedNone,
+        listShells: () => Effect.succeed([]),
+      });
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([mockAdapter]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([readyCodex]),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            silanDelegation: {
+              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+              approval: "silan",
+            },
+          }),
+        }),
+        projectLayer,
+        Layer.mock(GitWorkflowService)({
+          repositoryRoot: (cwd) =>
+            cwd === "/tmp/user-real-repo-do-not-touch" ? Effect.succeed(cwd) : Effect.succeed(null),
+          currentBranch: () => Effect.succeed("main"),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              launchedInputs.push(input);
+              const tid = input.threadId ?? ThreadId.make("fallback-discussion-thread");
+              if (!threadEventQueues.has(tid)) {
+                threadEventQueues.set(tid, yield* Queue.unbounded<OrchestrationV2StoredEvent>());
+              }
+              const now = yield* DateTime.now;
+              const built = buildThreadProjection(input, now);
+              projections.set(tid, built.projection);
+              return {
+                threadId: tid,
+                projection: built.projection,
+                resumed: false,
+              };
+            }),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: (opts) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const threadId = opts?.threadId ?? ThreadId.make("fallback-discussion-thread");
+                let q = threadEventQueues.get(threadId);
+                if (!q) {
+                  q = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+                  threadEventQueues.set(threadId, q);
+                }
+                return Stream.fromQueue(q);
+              }),
+            ),
+          getThreadRecords: (threadId) => {
+            const found = projections.get(threadId);
+            return found
+              ? Effect.succeed(found)
+              : Effect.fail(
+                  new OrchestratorProjectionError({
+                    threadId,
+                    cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                  }),
+                );
+          },
+          dispatch: (command) =>
+            Queue.offer(dispatchedQueue, command as unknown as Record<string, unknown>).pipe(
+              Effect.as({ sequence: 1, storedEvents: [] }),
+            ),
+        }),
+      );
+
+      const base = Layer.mergeAll(
+        SqlitePersistence.layerMemory,
+        identityLayer,
+        ServerConfig.layerTest(process.cwd(), { prefix: "silan-group-discuss-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
+        NodeServices.layer,
+        NodeCrypto.layer,
+      );
+      const auth = AuthSessions.layer.pipe(Layer.provide(base));
+      const silanLayer = Silan.layerServices.pipe(
+        Layer.provide(unconfiguredModelLayer),
+        Layer.provideMerge(Layer.mergeAll(base, auth, deps)),
+      );
+
+      return yield* Effect.gen(function* () {
+        yield* registerOwner;
+        const silan = yield* SilanService.SilanService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+
+        const bot = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-discuss-bot"),
+          change: {
+            action: "create",
+            name: "讨论搭档",
+            summary: "帮忙梳理想法与方案",
+            tenancy: "permanent",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          },
+        })).bot;
+        const outsiderBot = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-discuss-outsider"),
+          change: {
+            action: "create",
+            name: "群外助手",
+            summary: "未入群的助手",
+            tenancy: "permanent",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          },
+        })).bot;
+
+        const researchSpace = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-discuss-space"),
+          change: {
+            action: "create",
+            title: "纯研究空间",
+            goal: "无挂载研究讨论",
+          },
+        })).space;
+        const otherSpace = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-discuss-other-space"),
+          change: {
+            action: "create",
+            title: "其他空间",
+            goal: "隔离测试目标",
+          },
+        })).space;
+        const tempBot = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-discuss-temp-bot"),
+          change: {
+            action: "create",
+            name: "空间临时工",
+            summary: "仅限其他空间",
+            tenancy: "temporary",
+            spaceId: otherSpace.id,
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          },
+        })).bot;
+
+        const standaloneGroup = (yield* silan.mutateBotGroup(owner, {
+          commandId: CommandId.make("cmd-discuss-grp-standalone"),
+          change: {
+            action: "create",
+            title: "不知道",
+            goal: "纯聊天讨论",
+            spaceId: null,
+            projectId: null,
+            members: [{ botId: bot.id, role: "helper" }],
+          },
+        })).group;
+        const researchGroup = (yield* silan.mutateBotGroup(owner, {
+          commandId: CommandId.make("cmd-discuss-grp-research"),
+          change: {
+            action: "create",
+            title: "研究讨论群",
+            goal: "梳理竞品结论",
+            spaceId: researchSpace.id,
+            projectId: null,
+            members: [{ botId: bot.id, role: "helper" }],
+          },
+        })).group;
+
+        // 1. Standalone pure discussion group (0 mounts, no space, no project) launches cleanly.
+        const standaloneLaunch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-discuss-launch-standalone"),
+          botId: bot.id,
+          groupId: standaloneGroup.id,
+          roleInTask: "helper",
+          autoJoinRole: "member",
+          initialMessage: "@讨论搭档 你好",
+        });
+        expect(standaloneLaunch.assignment.projectId).not.toBe(realRepoProjectId);
+        expect(standaloneLaunch.assignment.spaceId).toBeNull();
+        expect(standaloneLaunch.assignment.mountId).toBeNull();
+        expect(standaloneLaunch.assignment.effectiveAccess).toBe("readOnly");
+
+        const launch1 = launchedInputs[0];
+        expect(launch1).toBeDefined();
+        expect(launch1?.projectId).toBe(ProjectId.make(`silan-group-discuss:${environmentId}`));
+        expect(launch1?.runtimeMode).toBe("approval-required");
+        expect(launch1?.interactionMode).toBe("default");
+        expect(launch1?.workspaceStrategy.type).toBe("existing_worktree");
+        const dir1 =
+          launch1?.workspaceStrategy.type === "existing_worktree"
+            ? launch1.workspaceStrategy.worktreePath
+            : "";
+        expect(dir1).toContain("group-discussions");
+        expect(dir1).not.toContain("user-real-repo-do-not-touch");
+        expect(yield* fs.exists(dir1)).toBe(true);
+        const baseReal = yield* fs.realPath(config.baseDir);
+        expect(dir1.startsWith(baseReal)).toBe(true);
+        expect(launch1?.initialMessage?.text).toContain("no mounted code repository");
+
+        // Internal discussion project is archived and excluded from mountable projects.
+        const internalProj = projectStore.get(
+          ProjectId.make(`silan-group-discuss:${environmentId}`),
+        );
+        expect(internalProj?.archivedAt).not.toBeNull();
+        const mountables = yield* silan.listMountableProjects(owner, {});
+        expect(mountables.projects.map((p) => p.projectId)).toEqual([realRepoProjectId]);
+
+        // Read-only governance auto-declines mutating file-change requests on the discussion thread.
+        const now = yield* DateTime.now;
+        const discussProj = projections.get(standaloneLaunch.threadId)!;
+        const discussRun = discussProj.runs[0]!;
+        const discussReqId = RuntimeRequestId.make("req-discuss-write");
+        projections.set(standaloneLaunch.threadId, {
+          ...discussProj,
+          turnItems: [
+            {
+              type: "approval_request",
+              requestId: discussReqId,
+              requestKind: "file-change",
+              prompt: "Write file outside discussion",
+            } as never,
+          ],
+        });
+        yield* Queue.offer(threadEventQueues.get(standaloneLaunch.threadId)!, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-discuss-req"),
+            threadId: standaloneLaunch.threadId,
+            runId: discussRun.id,
+            occurredAt: now,
+            type: "runtime-request.updated",
+            payload: {
+              id: discussReqId,
+              nodeId: discussRun.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "file-change",
+              status: "pending",
+              createdAt: now,
+              resolvedAt: null,
+              responseCapability: { type: "approval" },
+            } as never,
+          },
+        });
+        const denyCmd = yield* Queue.take(dispatchedQueue);
+        expect(denyCmd).toMatchObject({
+          type: "runtime-request.respond",
+          requestId: discussReqId,
+          decision: "decline",
+        });
+
+        // 2. Pure research space group (spaceId set, 0 mounts) launches in its own group folder.
+        const researchLaunch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-discuss-launch-research"),
+          botId: bot.id,
+          spaceId: researchSpace.id,
+          groupId: researchGroup.id,
+          roleInTask: "helper",
+          autoJoinRole: "member",
+          initialMessage: "@讨论搭档 帮我看下",
+        });
+        expect(researchLaunch.assignment.spaceId).toBe(researchSpace.id);
+        expect(researchLaunch.assignment.mountId).toBeNull();
+        expect(researchLaunch.assignment.effectiveAccess).toBe("readOnly");
+        const launch2 = launchedInputs[1];
+        expect(launch2?.workspaceStrategy.type).toBe("existing_worktree");
+        const dir2 =
+          launch2?.workspaceStrategy.type === "existing_worktree"
+            ? launch2.workspaceStrategy.worktreePath
+            : "";
+        expect(dir2).not.toBe(dir1);
+        expect(yield* fs.exists(dir2)).toBe(true);
+
+        // 3. Invariants: non-group launches still require mount/project; outsiders and cross-space still blocked.
+        const noGroupSpaceErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-nogrp-space"),
+            botId: bot.id,
+            spaceId: researchSpace.id,
+            initialMessage: "非群聊在0挂载空间直接拉起",
+          })
+          .pipe(Effect.flip);
+        expect(noGroupSpaceErr).toMatchObject({ _tag: "SilanBotError", reason: "mountRequired" });
+
+        const noGroupStandaloneErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-nogrp-none"),
+            botId: bot.id,
+            initialMessage: "非群聊无项目直接拉起",
+          })
+          .pipe(Effect.flip);
+        expect(noGroupStandaloneErr).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "projectNotFound",
+        });
+
+        const outsiderErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-outsider-err"),
+            botId: outsiderBot.id,
+            groupId: standaloneGroup.id,
+            autoJoinRole: "member",
+            initialMessage: "未入群尝试发消息",
+          })
+          .pipe(Effect.flip);
+        expect(outsiderErr).toMatchObject({ _tag: "SilanBotError", reason: "notProjectMember" });
+
+        const crossSpaceGroupErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-cross-space"),
+            botId: bot.id,
+            spaceId: otherSpace.id,
+            groupId: researchGroup.id,
+            autoJoinRole: "member",
+            initialMessage: "跨空间伪造 groupId",
+          })
+          .pipe(Effect.flip);
+        expect(crossSpaceGroupErr).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "crossSpaceForbidden",
+        });
+
+        const tempLockedErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-temp-locked"),
+            botId: tempBot.id,
+            groupId: standaloneGroup.id,
+            autoJoinRole: "member",
+            initialMessage: "临时Bot越界到独立群",
+          })
+          .pipe(Effect.flip);
+        expect(tempLockedErr).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "crossSpaceForbidden",
+        });
+      }).pipe(Effect.provide(silanLayer));
     }),
 );

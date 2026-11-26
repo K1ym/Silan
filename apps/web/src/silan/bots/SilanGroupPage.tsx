@@ -1619,7 +1619,6 @@ export function SilanGroupPage({
     : group.projectId
       ? (envProjects.find((p) => p.id === group.projectId) ?? null)
       : null;
-  const fallbackProjectId = boundProject?.id ?? group.projectId ?? envProjects[0]?.id ?? null;
 
   const shellsByThreadId = new Map<ThreadId, (typeof threadShells)[number]>();
   const runningThreadIds = new Set<ThreadId>();
@@ -1900,27 +1899,7 @@ export function SilanGroupPage({
       const dispatchTarget = resolveGroupDispatchTarget({
         group,
         spaces: spacesView.spaces,
-        fallbackProjectId,
       });
-      if (dispatchTarget.kind === "pureResearchSpace") {
-        setSending(false);
-        setActionError(
-          gt(
-            'Space "{space}" has no code repository mounted yet. Mount a repository on the space page first, or message @Silan directly.',
-            { space: dispatchTarget.spaceTitle },
-          ),
-        );
-        return;
-      }
-      if (dispatchTarget.kind === "none") {
-        setSending(false);
-        setActionError(
-          gt(
-            "Mount a code repository in this space before dispatching a Bot task, or message @Silan directly.",
-          ),
-        );
-        return;
-      }
 
       const launchRes = await launchBotThread({
         environmentId,
@@ -1933,9 +1912,16 @@ export function SilanGroupPage({
                 mountId: dispatchTarget.mountId,
                 projectId: dispatchTarget.projectId,
               }
-            : {
-                projectId: dispatchTarget.projectId,
-              }),
+            : dispatchTarget.kind === "pureResearchSpace" ||
+                dispatchTarget.kind === "spaceMountMissing"
+              ? {
+                  spaceId: dispatchTarget.spaceId,
+                }
+              : dispatchTarget.kind === "legacyProject"
+                ? {
+                    projectId: dispatchTarget.projectId,
+                  }
+                : {}),
           groupId: group.id,
           roleInTask,
           autoJoinRole: roleInTask === "reviewer" ? "reviewer" : "member",

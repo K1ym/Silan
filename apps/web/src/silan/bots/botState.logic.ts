@@ -673,17 +673,21 @@ export type ResolvedGroupDispatchTarget =
       readonly spaceTitle: string;
     }
   | {
+      readonly kind: "spaceMountMissing";
+      readonly spaceId: SilanSpaceId;
+      readonly spaceTitle: string;
+    }
+  | {
       readonly kind: "legacyProject";
       readonly projectId: ProjectId;
     }
   | {
-      readonly kind: "none";
+      readonly kind: "discussionOnly";
     };
 
 export function resolveGroupDispatchTarget(input: {
   readonly group: Pick<SilanBotGroup, "spaceId" | "projectId">;
   readonly spaces: ReadonlyArray<SilanSpaceEntry>;
-  readonly fallbackProjectId?: ProjectId | null;
 }): ResolvedGroupDispatchTarget {
   const bound = resolveGroupBoundSpace(input.group, input.spaces);
   if (bound) {
@@ -705,13 +709,17 @@ export function resolveGroupDispatchTarget(input: {
         spaceTitle: bound.space.title,
       };
     }
+    return {
+      kind: "spaceMountMissing",
+      spaceId: bound.space.id,
+      spaceTitle: bound.space.title,
+    };
   }
 
-  const projectId = input.group.projectId ?? input.fallbackProjectId ?? null;
-  if (projectId) {
-    return { kind: "legacyProject", projectId };
+  if (input.group.projectId) {
+    return { kind: "legacyProject", projectId: input.group.projectId };
   }
-  return { kind: "none" };
+  return { kind: "discussionOnly" };
 }
 
 export interface GroupMemberPresenceSummary {
