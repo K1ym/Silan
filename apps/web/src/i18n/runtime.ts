@@ -7,7 +7,7 @@ import {
   updateClientSettings,
 } from "../hooks/useSettings";
 import { initializeI18n } from "./initializeI18n";
-import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
+import { DEFAULT_LOCALE, preferredUiLanguages, SUPPORTED_LOCALES } from "./locales";
 import { setActiveLocale } from "./messages";
 
 type LocaleTranslations = Awaited<ReturnType<typeof getTranslationsSnapshot>>;
@@ -53,10 +53,9 @@ function activateLocale(locale: string): void {
 }
 
 function applyLanguageSetting(): void {
-  // Not desktopBridge.getSystemLocale(): that is the regional/time locale, not the UI language.
   requestedLocale = resolveLocale(
     getClientSettings().language,
-    navigator.languages,
+    preferredUiLanguages(),
     SUPPORTED_LOCALES,
     DEFAULT_LOCALE,
   );
