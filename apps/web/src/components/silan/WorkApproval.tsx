@@ -572,7 +572,6 @@ export function WorkAskBlock({
       {/* Part 1: 35px warm paper top bar */}
       <div data-silan-card-bar="ask" className="flex items-center gap-1.5 px-3.5 py-1 text-xs">
         <SilanCompanionAvatar avatar={avatarInput} state="wait" diameterPx={18} />
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name, never translated */}
         <span className="min-w-0 truncate font-medium text-foreground">{actorName ?? "Silan"}</span>
         <span aria-hidden="true" className="text-muted-foreground">
           ·
