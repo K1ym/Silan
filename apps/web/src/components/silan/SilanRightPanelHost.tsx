@@ -14,16 +14,24 @@ import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { ArrowUpRightIcon, ChevronLeftIcon, XIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import {
+  ArrowUpRightIcon,
+  ChevronLeftIcon,
+  Maximize2Icon,
+  Minimize2Icon,
+  XIcon,
+} from "lucide-react";
+import { type CSSProperties, useEffect, useEffectEvent, useLayoutEffect, useState } from "react";
 
 import { isElectron } from "../../env";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
+import type { PreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
+import { useResizableWidth } from "../../hooks/useResizableWidth";
 import { useRightPanelSurfaceClose } from "../../hooks/useRightPanelSurfaceClose";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { resolveShortcutCommand } from "../../keybindings";
 import { isEditableFocused } from "../../lib/editableFocus";
+import { observeResize } from "../../lib/observeResize";
 import { isPreviewFocused } from "../../lib/previewFocus";
 import {
   focusActivePanelTerminal,
@@ -45,7 +53,6 @@ import { useEnvironmentScope } from "../../state/session";
 import { useKnownTerminalSessions } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openDeviceSetupDialog } from "../chat/ChatOverlayHosts";
-import { RightPanelMaximizeControl } from "../chat/PanelLayoutControls";
 import { RightPanelSurfaceContent } from "../chat/RightPanelSurfaceContent";
 import { addBrowserSurface } from "../preview/addBrowserSurface";
 import { RightPanelTabs } from "../RightPanelTabs";
@@ -53,20 +60,87 @@ import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
 import { Button } from "../ui/button";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import {
+  estimateInitialSilanAvailableMainWidth,
+  resolveSilanRightPanelInlineBounds,
+  SILAN_RIGHT_PANEL_PORTRAIT_MEDIA_QUERY,
+} from "./silanRightPanelLayout.logic";
 
-/**
- * Below 1680px (including 1440×900 desktop and narrow viewports), Silan's right
- * panel renders as an isomorphic SidePeek rounded overlay so the main chat column
- * never gets squeezed; on 1680px+ (1920 / 2560) it sits inline on `--silan-tray`
- * as its own standalone rounded paper card (`ui-right-panel-nested`).
- */
-const SILAN_RIGHT_PANEL_SIDE_PEEK_MEDIA_QUERY = "(max-width: 1679px)";
-const SILAN_RIGHT_PANEL_DEFAULT_WIDTH = 490;
+function measureSilanAvailableMainWidth(shell: HTMLElement): number {
+  const cs = getComputedStyle(shell);
+  const padLeft = Number.parseFloat(cs.paddingLeft) || 0;
+  const padRight = Number.parseFloat(cs.paddingRight) || 0;
+  const gap = Number.parseFloat(cs.getPropertyValue("--silan-shell-gap")) || 0;
+  const rail = shell.querySelector<HTMLElement>(":scope > [data-silan-rail]");
+  const sidebar = shell.querySelector<HTMLElement>(":scope > [data-slot='sidebar']");
+  const railWidth = rail ? rail.getBoundingClientRect().width : 0;
+  const sidebarWidth = sidebar ? sidebar.getBoundingClientRect().width : 0;
+  const sidebarGap = sidebarWidth > 0 ? gap : 0;
+  const panelGap = gap;
+  return Math.max(
+    0,
+    Math.floor(
+      shell.clientWidth - padLeft - padRight - railWidth - sidebarWidth - sidebarGap - panelGap,
+    ),
+  );
+}
+
+function useSilanRightPanelInlineSize({
+  enabled,
+  widthStorageKey,
+}: {
+  readonly enabled: boolean;
+  readonly widthStorageKey: string;
+}): { readonly inlineSize: PreviewPanelInlineSize; readonly defaultWidth: number } {
+  const [availableWidth, setAvailableWidth] = useState(() =>
+    estimateInitialSilanAvailableMainWidth(
+      typeof window === "undefined" ? 1440 : window.innerWidth,
+    ),
+  );
+  const bounds = resolveSilanRightPanelInlineBounds(availableWidth);
+  const { width, handlers } = useResizableWidth({
+    storageKey: widthStorageKey,
+    defaultWidth: bounds.defaultWidth,
+    minWidth: bounds.minWidth,
+    maxWidth: bounds.maxWidth,
+    edge: "left",
+  });
+
+  const observeRow = (host: HTMLElement) => {
+    const shell = host.closest<HTMLElement>("[data-silan-nested-shell]");
+    const sidebar = shell?.querySelector<HTMLElement>(":scope > [data-slot='sidebar']") ?? null;
+    const measure = () => {
+      const next = shell
+        ? measureSilanAvailableMainWidth(shell)
+        : estimateInitialSilanAvailableMainWidth(window.innerWidth);
+      setAvailableWidth((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    let frame = 0;
+    const onResize = () => {
+      if (frame !== 0) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
+    window.addEventListener("resize", onResize);
+    const stopShell = enabled && shell ? observeResize(shell, measure) : undefined;
+    const stopSidebar = enabled && sidebar ? observeResize(sidebar, measure) : undefined;
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      stopShell?.();
+      stopSidebar?.();
+    };
+  };
+
+  return { inlineSize: { width, handlers, observeRow }, defaultWidth: bounds.defaultWidth };
+}
 
 export function SilanRightPanelHost({
   hostRef,
   environmentId,
-  workspaceLayoutElement,
   project,
   onAddSilanWork,
   silanWorkAvailable,
@@ -76,7 +150,6 @@ export function SilanRightPanelHost({
 }: {
   readonly hostRef: ScopedThreadRef;
   readonly environmentId: EnvironmentId;
-  readonly workspaceLayoutElement?: HTMLElement | null | undefined;
   readonly project: {
     readonly id: ProjectId;
     readonly title: string;
@@ -91,7 +164,7 @@ export function SilanRightPanelHost({
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
-  const sidePeek = useMediaQuery(SILAN_RIGHT_PANEL_SIDE_PEEK_MEDIA_QUERY);
+  const isPortrait = useMediaQuery(SILAN_RIGHT_PANEL_PORTRAIT_MEDIA_QUERY);
   const isUltraNarrow = useMediaQuery("(max-width: 639px)");
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -111,13 +184,33 @@ export function SilanRightPanelHost({
   const terminalActions = useThreadTerminalActions(hostRef);
 
   const widthStorageKey = `t3code:preview-panel-width:${scopedThreadKey(hostRef)}`;
-  const maximized = !sidePeek && (panelState.maximized ?? false);
-  const inlineSize = usePreviewPanelInlineSize({
-    enabled: !sidePeek && !maximized,
-    container: workspaceLayoutElement,
+  const maximized = panelState.maximized ?? false;
+  const { inlineSize, defaultWidth } = useSilanRightPanelInlineSize({
+    enabled: !isPortrait && !maximized,
     widthStorageKey,
-    defaultWidth: SILAN_RIGHT_PANEL_DEFAULT_WIDTH,
   });
+
+  // In portrait maximized mode, track the live main-content width (`[data-slot="sidebar-inset"]`)
+  // so maximizing fills the main area while preserving the docked sidebar & icon rail when present.
+  const [measuredPortraitMainWidth, setMeasuredPortraitMainWidth] = useState<number | null>(null);
+  const portraitMainWidth =
+    isPortrait && maximized && panelState.isOpen ? measuredPortraitMainWidth : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes ResizeObserver on sibling main-paper width while portrait SidePeek is maximized
+  useLayoutEffect(() => {
+    if (!isPortrait || !maximized || !panelState.isOpen) {
+      return;
+    }
+    const mainPaper = document.querySelector<HTMLElement>(
+      '[data-silan-nested-shell] > [data-slot="sidebar-inset"]',
+    );
+    if (!mainPaper) {
+      return;
+    }
+    return observeResize(mainPaper, () => {
+      const next = Math.round(mainPaper.getBoundingClientRect().width);
+      setMeasuredPortraitMainWidth((prev) => (prev === next ? prev : next));
+    });
+  }, [isPortrait, maximized, panelState.isOpen]);
 
   const knownTerminalSessions = useKnownTerminalSessions({
     environmentId,
@@ -176,7 +269,7 @@ export function SilanRightPanelHost({
       }
       return;
     }
-    if (command === "rightPanel.toggleMaximized" && panelState.isOpen && !sidePeek) {
+    if (command === "rightPanel.toggleMaximized" && panelState.isOpen) {
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) {
@@ -304,6 +397,31 @@ export function SilanRightPanelHost({
     }
   };
 
+  const maximizeLabel = maximized ? gt("Restore panel size") : gt("Maximize panel");
+  const maximizeControl = (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="icon-xs"
+            variant={maximized ? "secondary" : "ghost-muted"}
+            aria-label={maximizeLabel}
+            aria-pressed={maximized}
+            data-silan-right-panel-maximize=""
+            onClick={toggleMaximized}
+          >
+            {maximized ? (
+              <Minimize2Icon className="size-3.5" />
+            ) : (
+              <Maximize2Icon className="size-3.5" />
+            )}
+          </Button>
+        }
+      />
+      <TooltipPopup side="bottom">{maximizeLabel}</TooltipPopup>
+    </Tooltip>
+  );
+
   const layoutControls = panelState.isOpen ? (
     <div className="mr-px flex items-center gap-0.5">
       {canOpenFullPage ? (
@@ -323,9 +441,7 @@ export function SilanRightPanelHost({
           <TooltipPopup side="bottom">{gt("Open full page")}</TooltipPopup>
         </Tooltip>
       ) : null}
-      {!sidePeek ? (
-        <RightPanelMaximizeControl maximized={maximized} onToggle={toggleMaximized} />
-      ) : null}
+      {maximizeControl}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -427,9 +543,9 @@ export function SilanRightPanelHost({
     keybindings,
     getShortcutContext,
     widthStorageKey,
-    defaultWidth: SILAN_RIGHT_PANEL_DEFAULT_WIDTH,
+    defaultWidth,
     inlineSize,
-    layoutControls: sidePeek && isUltraNarrow ? null : layoutControls,
+    layoutControls: isPortrait && isUltraNarrow ? null : layoutControls,
     surfaces: panelState.surfaces,
     environmentId,
     activeSurfaceId: activeSurface?.id ?? null,
@@ -474,7 +590,11 @@ export function SilanRightPanelHost({
     deviceAvailable: true,
   };
 
-  if (sidePeek) {
+  if (isPortrait) {
+    const sidePeekStyle =
+      maximized && portraitMainWidth !== null
+        ? ({ "--silan-side-peek-max-w": `${portraitMainWidth}px` } as CSSProperties)
+        : undefined;
     return (
       <Sheet
         open={panelState.isOpen}
@@ -488,6 +608,8 @@ export function SilanRightPanelHost({
           showCloseButton={false}
           keepMounted
           data-silan-side-peek=""
+          data-maximized={maximized ? "true" : "false"}
+          style={sidePeekStyle}
         >
           <SheetHeader className="sr-only">
             <SheetTitle>
@@ -500,16 +622,19 @@ export function SilanRightPanelHost({
                 <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.7} />
                 <span>{gt("Back to chat")}</span>
               </button>
-              {canOpenFullPage ? (
-                <button type="button" data-silan-peek-open-full="" onClick={handleOpenFullPage}>
-                  <span>
-                    {activeSurface?.kind === "silan-note"
-                      ? gt("Open in Notes")
-                      : gt("Open full page")}
-                  </span>
-                  <ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                </button>
-              ) : null}
+              <div className="flex items-center gap-1.5">
+                {canOpenFullPage ? (
+                  <button type="button" data-silan-peek-open-full="" onClick={handleOpenFullPage}>
+                    <span>
+                      {activeSurface?.kind === "silan-note"
+                        ? gt("Open in Notes")
+                        : gt("Open full page")}
+                    </span>
+                    <ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                  </button>
+                ) : null}
+                {maximizeControl}
+              </div>
             </div>
           ) : null}
           <div className="min-h-0 flex-1 overflow-hidden">
