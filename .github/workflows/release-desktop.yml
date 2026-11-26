@@ -446,6 +446,7 @@ jobs:
           pnpm_config_prefer_offline: "true"
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: true
           T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
+          SILAN_DESKTOP_UPDATE_REPOSITORY: ${{ inputs.release_channel != 'preview' && 'K1ym/Silan' || '' }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -455,8 +456,7 @@ jobs:
           MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
         run: |
           set -euo pipefail
-          # Auto-update remains disabled in Silan 1.
-          unset SILAN_DESKTOP_UPDATE_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
+          unset T3CODE_DESKTOP_UPDATE_REPOSITORY
 
           args=(
             --platform "${{ inputs.platform }}"
@@ -574,6 +574,27 @@ jobs:
                 signed_url="$(jq -r '.signedArtifactLink // ""' <<<"$status_json")"
                 curl -fsSL -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" -o "${exe}.signed" "$signed_url"
                 mv "${exe}.signed" "$exe"
+                rm -f "${exe}.blockmap"
+                node --input-type=module -e '
+                  import crypto from "node:crypto";
+                  import fs from "node:fs";
+                  import path from "node:path";
+                  const exePath = process.argv[1];
+                  const fileName = path.basename(exePath);
+                  const bytes = fs.readFileSync(exePath);
+                  const sha512 = crypto.createHash("sha512").update(bytes).digest("base64");
+                  const size = bytes.length;
+                  for (const entry of fs.readdirSync("release")) {
+                    if (!entry.endsWith(".yml") || entry === "builder-debug.yml") continue;
+                    const ymlPath = path.join("release", entry);
+                    const raw = fs.readFileSync(ymlPath, "utf8");
+                    if (!raw.includes(fileName)) continue;
+                    const updated = raw
+                      .replace(/(-\s+url:\s*[^\n]*\n\s+sha512:\s*)[^\n]+(\n\s+size:\s*)\d+/u, `$1${sha512}$2${size}`)
+                      .replace(/^(sha512:\s*)[^\n]+$/mu, `$1${sha512}`);
+                    fs.writeFileSync(ymlPath, updated);
+                  }
+                ' "$exe"
                 echo "Signed $exe via SignPath Foundation."
                 break
               elif [[ "$status" == "Failed" || "$status" == "Canceled" || "$status" == "Denied" ]]; then
@@ -673,11 +694,27 @@ jobs:
             "release/*.deb"
             "release/*.exe"
           )
+          if [[ "${{ inputs.release_channel }}" != "preview" ]]; then
+            patterns+=("release/*.blockmap" "release/*.yml")
+          fi
           for pattern in "${patterns[@]}"; do
             for file in $pattern; do
+              if [[ "$(basename "$file")" == "builder-debug.yml" ]]; then
+                continue
+              fi
               cp "$file" release-publish/
             done
           done
+
+          # Windows x64 and arm64 both emit <channel>.yml; keep them distinct until release.yml merges them.
+          if [[ "${{ inputs.platform }}" == "win" && "${{ inputs.release_channel }}" != "preview" ]]; then
+            for manifest in release-publish/*.yml; do
+              base="$(basename "$manifest" .yml)"
+              if [[ "$base" != *-win-x64 && "$base" != *-win-arm64 ]]; then
+                mv "$manifest" "release-publish/${base}-win-${{ inputs.arch }}.yml"
+              fi
+            done
+          fi
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

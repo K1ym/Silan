@@ -93,6 +93,23 @@ describe("desktop update button state", () => {
     };
     expect(resolveDesktopUpdateButtonAction(state)).toBe("none");
   });
+
+  it("opens GitHub Releases instead of downloading on manualDownloadOnly builds", () => {
+    const state: DesktopUpdateState = {
+      ...baseState,
+      status: "available",
+      availableVersion: "1.1.0",
+      manualDownloadOnly: true,
+    };
+    expect(resolveDesktopUpdateButtonAction(state)).toBe("open-release");
+    expect(getDesktopUpdateButtonTooltip(state)).toBe(
+      "Update 1.1.0 is available. Click to download from GitHub Releases.",
+    );
+    expect(getDesktopUpdateReleaseUrl(state.availableVersion, "K1ym/Silan")).toBe(
+      "https://github.com/K1ym/Silan/releases/tag/v1.1.0",
+    );
+    expect(resolveDesktopUpdateButtonAction({ ...state, status: "idle" })).toBe("none");
+  });
 });
 
 describe("desktop update UI helpers", () => {

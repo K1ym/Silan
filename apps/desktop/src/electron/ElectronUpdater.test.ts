@@ -26,7 +26,7 @@ vi.hoisted(() => {
   electronModule.exports = {
     app: {
       getVersion: () => "1.0.0",
-      getName: () => "T3 Code",
+      getName: () => "Silan",
       isPackaged: true,
       quit: () => undefined,
       once: () => undefined,
@@ -54,8 +54,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-appimage-install-" });
-        const appImagePath = path.join(dir, "T3-Code.AppImage");
-        const stagedPath = path.join(dir, "T3-Code-1.0.1.AppImage");
+        const appImagePath = path.join(dir, "Silan.AppImage");
+        const stagedPath = path.join(dir, "Silan-1.0.1.AppImage");
         const fdReportPath = path.join(dir, "relaunched-fds.txt");
         yield* fileSystem.writeFileString(appImagePath, "old AppImage");
         yield* fileSystem.writeFileString(
@@ -116,3 +116,54 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     );
   },
 );
+
+describe("ElectronUpdater feed configuration", () => {
+  it.effect.each([
+    {
+      name: "configures a GitHub Releases latest feed when a repository is provided",
+      feed: {
+        provider: "github" as const,
+        owner: "K1ym",
+        repo: "Silan",
+        releaseType: "release" as const,
+      },
+      checkError: undefined,
+    },
+    {
+      name: "wraps checkForUpdates errors when no update feed is configured",
+      feed: undefined,
+      checkError: new Error("No update feed configured"),
+    },
+  ])("$name", ({ feed, checkError }) =>
+    Effect.gen(function* () {
+      const setFeedSpy = vi.spyOn(autoUpdater, "setFeedURL").mockImplementation(() => undefined);
+      const checkSpy = vi
+        .spyOn(autoUpdater, "checkForUpdates")
+        .mockImplementation(() =>
+          checkError ? Promise.reject(checkError) : Promise.resolve(null),
+        );
+      try {
+        const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+        yield* electronUpdater.setChannel("latest");
+        yield* electronUpdater.setAllowPrerelease(false);
+        if (feed) {
+          yield* electronUpdater.setFeedURL(feed);
+          assert.equal(setFeedSpy.mock.calls.length, 1);
+          assert.deepEqual(setFeedSpy.mock.calls[0]?.[0], feed);
+        }
+
+        if (checkError) {
+          const failure = yield* electronUpdater.checkForUpdates.pipe(Effect.flip);
+          assert.equal(failure._tag, "ElectronUpdaterCheckForUpdatesError");
+          assert.equal(failure.channel, "latest");
+        } else {
+          yield* electronUpdater.checkForUpdates;
+        }
+        assert.equal(checkSpy.mock.calls.length, 1);
+      } finally {
+        setFeedSpy.mockRestore();
+        checkSpy.mockRestore();
+      }
+    }).pipe(Effect.provide(ElectronUpdater.layer)),
+  );
+});

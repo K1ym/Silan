@@ -7,11 +7,13 @@ import * as Schema from "effect/Schema";
 
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
+import { SILAN_RELEASES_URL } from "@t3tools/shared/silanBrand";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
@@ -40,7 +42,8 @@ export class DesktopApplicationMenu extends Context.Service<
 type DesktopApplicationMenuRuntimeServices =
   | DesktopUpdates.DesktopUpdates
   | DesktopWindow.DesktopWindow
-  | ElectronDialog.ElectronDialog;
+  | ElectronDialog.ElectronDialog
+  | ElectronShell.ElectronShell;
 
 const { logInfo: logUpdaterInfo } = makeComponentLogger("desktop-updater");
 
@@ -72,6 +75,7 @@ const runMainContentsCommand = Effect.fn("desktop.menu.runMainContentsCommand")(
 const checkForUpdatesFromMenu = Effect.gen(function* () {
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
+  const electronShell = yield* ElectronShell.ElectronShell;
   const result = yield* updates.check("menu");
   const updateState = result.state;
 
@@ -84,6 +88,29 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       }),
       buttons: [m(msg("OK"))],
     });
+  } else if (updateState.status === "available" && updateState.manualDownloadOnly) {
+    const releaseUrl =
+      updateState.availableVersion === null
+        ? SILAN_RELEASES_URL
+        : `${SILAN_RELEASES_URL}/tag/v${encodeURIComponent(updateState.availableVersion)}`;
+    const { response } = yield* electronDialog.showMessageBox({
+      type: "info",
+      title: m(msg("Update available")),
+      message:
+        updateState.availableVersion === null
+          ? m(msg("A new version of Silan is available."))
+          : m(msg("Silan {version} is available."), { version: updateState.availableVersion }),
+      detail: m(
+        msg(
+          "You're running Silan {version}. Download the latest release from GitHub Releases to update.",
+        ),
+        { version: updateState.currentVersion },
+      ),
+      buttons: [m(msg("Download from GitHub")), m(msg("Later"))],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) yield* electronShell.openExternal(releaseUrl);
   } else if (updateState.status === "available") {
     const { response } = yield* electronDialog.showMessageBox({
       type: "info",

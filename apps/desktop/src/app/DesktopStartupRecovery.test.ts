@@ -39,6 +39,15 @@ describe("resolveStartupRecoveryOffer", () => {
     ).toEqual({ _tag: "Update", version: "0.1.4" });
   });
 
+  it("offers a manual download link instead of in-app update on manualDownloadOnly builds", () => {
+    expect(
+      resolveStartupRecoveryOffer(
+        updateState({ status: "available", availableVersion: "0.1.4", manualDownloadOnly: true }),
+        "0.1.2",
+      ),
+    ).toEqual({ _tag: "ManualUpdate", version: "0.1.4" });
+  });
+
   it("offers a retained download after a later check fails", () => {
     expect(
       resolveStartupRecoveryOffer(

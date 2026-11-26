@@ -16,6 +16,7 @@ vi.mock("electron", () => ({
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as DesktopApplicationMenu from "./DesktopApplicationMenu.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -37,7 +38,7 @@ const environmentInput = {
 
 const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
   metadata: Effect.die("unexpected metadata read"),
-  name: Effect.succeed("T3 Code"),
+  name: Effect.succeed("Silan"),
   systemLocale: Effect.succeed("en-US"),
   preferredSystemLanguages: Effect.succeed(["en-US"]),
   whenReady: Effect.void,
@@ -62,18 +63,36 @@ const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
 interface MenuServices {
   readonly checkResult?: DesktopUpdateCheckResult;
   readonly shownMessageBox?: Deferred.Deferred<Electron.MessageBoxOptions>;
+  readonly messageBoxResponse?: number;
+  readonly openedExternalUrls?: Array<string>;
 }
 
-const layerElectronDialog = ({ shownMessageBox }: MenuServices) =>
+const layerElectronDialog = ({ shownMessageBox, messageBoxResponse }: MenuServices) =>
   Layer.succeed(ElectronDialog.ElectronDialog, {
     pickFolder: () => Effect.succeedNone,
     pickFiles: () => Effect.succeed([]),
     showMessageBox: (options) =>
       (shownMessageBox ? Deferred.succeed(shownMessageBox, options) : Effect.void).pipe(
-        Effect.as({ response: options.cancelId ?? 0, checkboxChecked: false }),
+        Effect.as({
+          response: messageBoxResponse ?? options.cancelId ?? 0,
+          checkboxChecked: false,
+        }),
       ),
     showErrorBox: () => Effect.void,
   } satisfies ElectronDialog.ElectronDialog["Service"]);
+
+const layerElectronShell = ({ openedExternalUrls }: MenuServices) =>
+  Layer.succeed(ElectronShell.ElectronShell, {
+    openExternal: (url) =>
+      Effect.sync(() => {
+        if (typeof url === "string") {
+          openedExternalUrls?.push(url);
+        }
+        return true;
+      }),
+    openSystemSettings: () => Effect.succeed(false),
+    copyText: () => Effect.void,
+  } satisfies ElectronShell.ElectronShell["Service"]);
 
 const layerDesktopUpdates = ({ checkResult }: MenuServices) =>
   Layer.succeed(DesktopUpdates.DesktopUpdates, {
@@ -138,6 +157,7 @@ const configureMenu = (
         Layer.provideMerge(layerDesktopWindow(selectedAction)),
         Layer.provideMerge(layerDesktopUpdates(services)),
         Layer.provideMerge(layerElectronDialog(services)),
+        Layer.provideMerge(layerElectronShell(services)),
         Layer.provideMerge(layerElectronApp),
         Layer.provideMerge(
           DesktopEnvironment.layer({ ...environmentInput, ...environment }).pipe(
@@ -148,7 +168,13 @@ const configureMenu = (
     ),
   );
 
-const checkForUpdatesFromMacMenu = (state: Partial<DesktopUpdateState>) =>
+const checkForUpdatesFromMacMenu = (
+  state: Partial<DesktopUpdateState>,
+  options: {
+    readonly messageBoxResponse?: number;
+    readonly openedExternalUrls?: Array<string>;
+  } = {},
+) =>
   Effect.gen(function* () {
     const applicationMenuTemplate =
       yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
@@ -171,6 +197,12 @@ const checkForUpdatesFromMacMenu = (state: Partial<DesktopUpdateState>) =>
           },
         },
         shownMessageBox,
+        ...(options.messageBoxResponse !== undefined
+          ? { messageBoxResponse: options.messageBoxResponse }
+          : {}),
+        ...(options.openedExternalUrls !== undefined
+          ? { openedExternalUrls: options.openedExternalUrls }
+          : {}),
       },
     );
 
@@ -354,6 +386,25 @@ describe("DesktopApplicationMenu", () => {
         availableVersion: "0.1.7",
       });
       assert.include(`${dialog.title ?? ""} ${dialog.message} ${dialog.detail ?? ""}`, "0.1.7");
+    }),
+  );
+
+  it.effect("opens GitHub Releases instead of downloading on manualDownloadOnly macOS builds", () =>
+    Effect.gen(function* () {
+      const openedExternalUrls: Array<string> = [];
+      const dialog = yield* checkForUpdatesFromMacMenu(
+        {
+          status: "available",
+          availableVersion: "0.1.7",
+          manualDownloadOnly: true,
+        },
+        { messageBoxResponse: 0, openedExternalUrls },
+      );
+      assert.include(`${dialog.title ?? ""} ${dialog.message} ${dialog.detail ?? ""}`, "0.1.7");
+      assert.equal(dialog.buttons?.[0], "Download from GitHub");
+      assert.deepStrictEqual(openedExternalUrls, [
+        "https://github.com/K1ym/Silan/releases/tag/v0.1.7",
+      ]);
     }),
   );
 

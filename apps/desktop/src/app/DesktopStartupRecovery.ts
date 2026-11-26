@@ -34,6 +34,7 @@ const { logInfo, logWarning } = DesktopObservability.makeComponentLogger(
 export type StartupRecoveryOffer =
   | { readonly _tag: "Checking" }
   | { readonly _tag: "Update"; readonly version: string }
+  | { readonly _tag: "ManualUpdate"; readonly version: string }
   | { readonly _tag: "Downloading"; readonly version: string; readonly percent: number | null }
   | { readonly _tag: "Reinstall"; readonly version: string }
   | { readonly _tag: "Releases" }
@@ -59,7 +60,9 @@ export function resolveStartupRecoveryOffer(
     update.downloadedVersion ?? (update.status === "available" ? update.availableVersion : null);
   // A version that already failed to apply here would loop through install and relaunch.
   if (updateVersion !== null && updateVersion !== update.notAppliedVersion) {
-    return { _tag: "Update", version: updateVersion };
+    return update.manualDownloadOnly
+      ? { _tag: "ManualUpdate", version: updateVersion }
+      : { _tag: "Update", version: updateVersion };
   }
   // A newer release can know a key this one refuses; an older one or the releases page cannot help.
   if (managedPolicy) return { _tag: "ManagedPolicy" };
@@ -94,6 +97,18 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
         action: actionLink(
           "update",
           m(msg("Update to {version}"), { version: offer.version }),
+          true,
+        ),
+      };
+    case "ManualUpdate":
+      return {
+        text: m(
+          msg("Version {version} is available. Download it from GitHub Releases to update."),
+          { version: offer.version },
+        ),
+        action: actionLink(
+          "update",
+          m(msg("Download {version}"), { version: offer.version }),
           true,
         ),
       };
@@ -245,6 +260,12 @@ export const listen: Effect.Effect<
     const current = yield* offer;
     switch (action) {
       case "update": {
+        if (current._tag === "ManualUpdate") {
+          yield* electronShell.openExternal(
+            `${RELEASES_URL}/tag/v${encodeURIComponent(current.version)}`,
+          );
+          return;
+        }
         if (current._tag !== "Update") return;
         let { downloadedVersion } = yield* updates.getState;
         if (downloadedVersion === null) {

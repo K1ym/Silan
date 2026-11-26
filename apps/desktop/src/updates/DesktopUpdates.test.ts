@@ -41,16 +41,14 @@ const { parseXml } = requireFromUpdater("builder-util-runtime") as {
 const semver = requireFromUpdater("semver") as { parse: (version: string) => RunningVersion };
 
 const releaseTitle = (version: string) =>
-  version.includes("-nightly.")
-    ? `T3 Code Nightly ${version} (0123456789ab)`
-    : `T3 Code v${version}`;
+  version.includes("-nightly.") ? `Silan Nightly ${version} (0123456789ab)` : `Silan v${version}`;
 
 const releaseFeed = (...versions: ReadonlyArray<string>) =>
   parseXml(
     `<feed xmlns="http://www.w3.org/2005/Atom">${versions
       .map(
         (version) =>
-          `<entry><link rel="alternate" type="text/html" href="https://github.com/pingdotgg/t3code/releases/tag/v${version}"/><title>${releaseTitle(version)}</title><content type="html">&lt;ul&gt;&lt;li&gt;${version} change&lt;/li&gt;&lt;/ul&gt;</content></entry>`,
+          `<entry><link rel="alternate" type="text/html" href="https://github.com/K1ym/Silan/releases/tag/v${version}"/><title>${releaseTitle(version)}</title><content type="html">&lt;ul&gt;&lt;li&gt;${version} change&lt;/li&gt;&lt;/ul&gt;</content></entry>`,
       )
       .join("")}</feed>`,
   );
@@ -79,7 +77,149 @@ const stableUpdateInfo = (
   };
 };
 
+const GITHUB_APP_UPDATE_YML = "provider: github\nowner: K1ym\nrepo: Silan\nreleaseType: release\n";
+
 describe("DesktopUpdates", () => {
+  it.effect.each([
+    {
+      name: "prompts without downloading or installing on ad-hoc macOS with a GitHub repo",
+      platform: "darwin" as const,
+      appUpdateYml: GITHUB_APP_UPDATE_YML,
+      env: undefined,
+      packageType: undefined,
+      enabled: true,
+      manualDownloadOnly: true as true | undefined,
+      canInstallUpdates: false,
+      downloadAccepted: false,
+    },
+    {
+      name: "downloads and installs on Windows NSIS with a GitHub repo",
+      platform: "win32" as const,
+      appUpdateYml: GITHUB_APP_UPDATE_YML,
+      env: undefined,
+      packageType: undefined,
+      enabled: true,
+      manualDownloadOnly: undefined,
+      canInstallUpdates: true,
+      downloadAccepted: true,
+    },
+    {
+      name: "downloads and installs on Linux AppImage with a GitHub repo",
+      platform: "linux" as const,
+      appUpdateYml: GITHUB_APP_UPDATE_YML,
+      env: { APPIMAGE: "/opt/Silan-x86_64.AppImage" },
+      packageType: undefined,
+      enabled: true,
+      manualDownloadOnly: undefined,
+      canInstallUpdates: true,
+      downloadAccepted: true,
+    },
+    {
+      name: "downloads and installs on Linux .deb with a GitHub repo",
+      platform: "linux" as const,
+      appUpdateYml: GITHUB_APP_UPDATE_YML,
+      env: undefined,
+      packageType: "deb\n",
+      enabled: true,
+      manualDownloadOnly: undefined,
+      canInstallUpdates: true,
+      downloadAccepted: true,
+    },
+    {
+      name: "stays disabled on macOS when no update repo is configured",
+      platform: "darwin" as const,
+      appUpdateYml: undefined,
+      env: undefined,
+      packageType: undefined,
+      enabled: false,
+      manualDownloadOnly: undefined,
+      canInstallUpdates: false,
+      downloadAccepted: false,
+    },
+    {
+      name: "stays disabled on Windows when no update repo is configured",
+      platform: "win32" as const,
+      appUpdateYml: undefined,
+      env: undefined,
+      packageType: undefined,
+      enabled: false,
+      manualDownloadOnly: undefined,
+      canInstallUpdates: false,
+      downloadAccepted: false,
+    },
+    {
+      name: "stays disabled on Linux AppImage when no update repo is configured",
+      platform: "linux" as const,
+      appUpdateYml: undefined,
+      env: { APPIMAGE: "/opt/Silan-x86_64.AppImage" },
+      packageType: undefined,
+      enabled: false,
+      manualDownloadOnly: undefined,
+      canInstallUpdates: false,
+      downloadAccepted: false,
+    },
+  ])(
+    "$name",
+    ({
+      platform,
+      appUpdateYml,
+      env,
+      packageType,
+      enabled,
+      manualDownloadOnly,
+      canInstallUpdates,
+      downloadAccepted,
+    }) => {
+      const harness = makeHarness({
+        platform,
+        appUpdateYml,
+        mockUpdates: false,
+        packageType,
+        ...(env ? { env } : {}),
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          const desktopState = yield* DesktopState.DesktopState;
+          yield* updates.configure;
+
+          const configured = yield* updates.getState;
+          assert.equal(configured.enabled, enabled);
+          assert.equal(configured.status, enabled ? "idle" : "disabled");
+          assert.equal(configured.manualDownloadOnly, manualDownloadOnly);
+          assert.equal(yield* Ref.get(desktopState.canInstallUpdates), canInstallUpdates);
+
+          if (!enabled) {
+            const checked = yield* updates.check("menu");
+            assert.isFalse(checked.checked);
+            assert.equal(harness.checkCount(), 0);
+            return;
+          }
+
+          harness.emit("update-available", { version: "1.2.4" });
+          yield* flushCallbacks;
+          const offered = yield* updates.getState;
+          assert.equal(offered.status, "available");
+          assert.equal(offered.availableVersion, "1.2.4");
+          assert.equal(offered.manualDownloadOnly, manualDownloadOnly);
+
+          const downloaded = yield* updates.download;
+          assert.equal(downloaded.accepted, downloadAccepted);
+          assert.equal(harness.downloadCount(), downloadAccepted ? 1 : 0);
+
+          if (manualDownloadOnly) {
+            const installed = yield* updates.install;
+            assert.isFalse(installed.accepted);
+            const prepared = yield* updates.installPrepared("1.2.4");
+            assert.isFalse(prepared.accepted);
+            assert.equal(harness.quitAndInstalls(), 0);
+          }
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
   it.effect("updates Linux .deb installs and leaves other non-AppImage installs off", () =>
     Effect.gen(function* () {
       const linuxState = (packageType: string | undefined) =>
@@ -1360,7 +1500,7 @@ describe("DesktopUpdates under a managed policy", () => {
     const harness = makeHarness({
       // Any user can set the mock flag; it must not redirect a managed feed.
       env: { T3CODE_DESKTOP_MOCK_UPDATES: "true" },
-      policy: managed({ feedUrl: "https://updates.example.com/t3code" }),
+      policy: managed({ feedUrl: "https://updates.example.com/silan" }),
     });
 
     return Effect.scoped(
@@ -1369,7 +1509,7 @@ describe("DesktopUpdates under a managed policy", () => {
         yield* updates.configure;
         assert.equal((yield* updates.getState).status, "idle");
         assert.deepEqual(harness.feedUrls(), [
-          { provider: "generic", url: "https://updates.example.com/t3code" },
+          { provider: "generic", url: "https://updates.example.com/silan" },
         ]);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
@@ -1393,7 +1533,7 @@ describe("DesktopUpdates under a managed policy", () => {
     const harness = makeHarness({
       appVersion: "1.2.3-nightly.20261028.1",
       env: { T3CODE_DISABLE_AUTO_UPDATE: "true" },
-      policy: managed({ allowNightly: false, feedUrl: "https://updates.example.com/t3code" }),
+      policy: managed({ allowNightly: false, feedUrl: "https://updates.example.com/silan" }),
     });
 
     return Effect.scoped(
@@ -1411,7 +1551,7 @@ describe("DesktopUpdates under a managed policy", () => {
     const harness = makeHarness({
       appVersion: "1.2.3-nightly.20261028.1",
       // A managed app ignores the mock feed, so give it a real one.
-      policy: managed({ allowNightly: false, feedUrl: "https://updates.example.com/t3code" }),
+      policy: managed({ allowNightly: false, feedUrl: "https://updates.example.com/silan" }),
     });
 
     return Effect.scoped(

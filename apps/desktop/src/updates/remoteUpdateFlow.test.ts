@@ -64,6 +64,19 @@ describe("nextRemoteDesktopUpdateStep", () => {
     });
   });
 
+  it("fails immediately without downloading on manualDownloadOnly platforms", () => {
+    const step = nextRemoteDesktopUpdateStep(
+      makeState({ status: "available", availableVersion: "1.2.4", manualDownloadOnly: true }),
+      NO_ATTEMPTS,
+      null,
+    );
+    assert.equal(step.action, "done");
+    if (step.action === "done") {
+      assert.equal(step.outcome, "failed");
+      assert.include(step.reason ?? "", "GitHub Releases");
+    }
+  });
+
   it("installs only from the downloaded status the updater will accept", () => {
     assert.deepEqual(
       nextRemoteDesktopUpdateStep(

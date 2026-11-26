@@ -262,6 +262,9 @@ function AboutFooterVersionRow({
   const updateState = useDesktopUpdateState();
   const statusLabel = (() => {
     if (!isElectron || !updateState) return null;
+    if (updateState.status === "available" && updateState.manualDownloadOnly) {
+      return <T>Update available</T>;
+    }
     if (updateState.status === "available" || updateState.status === "downloaded") {
       return <T>Update ready</T>;
     }

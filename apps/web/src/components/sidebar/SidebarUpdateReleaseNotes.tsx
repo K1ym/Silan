@@ -81,13 +81,18 @@ export function SidebarUpdateReleaseNotes({
         {state.status === "available" ? (
           <div>
             <div className="whitespace-nowrap text-sm leading-5 font-medium">
-              <T>Update ready to download</T>
+              {state.manualDownloadOnly ? <T>Update available</T> : <T>Update ready to download</T>}
             </div>
             {state.availableVersion ? (
               <div className="mt-0.5 text-xs leading-4 text-muted-foreground">
                 {releasedAt
                   ? `${state.availableVersion} · ${formatReleaseAge(releasedAt, m)}`
                   : state.availableVersion}
+              </div>
+            ) : null}
+            {state.manualDownloadOnly ? (
+              <div className="mt-1 text-xs leading-4 text-muted-foreground">
+                <T>Download the latest release from GitHub Releases to update.</T>
               </div>
             ) : null}
           </div>

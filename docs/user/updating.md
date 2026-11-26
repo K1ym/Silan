@@ -1,17 +1,18 @@
 # Updating Silan
 
-Silan 1 does not enable automatic background app updates and does not use a Nightly release track.
+Silan checks [GitHub Releases](https://github.com/K1ym/Silan/releases) (`latest` channel) for new desktop versions automatically shortly after launch and every four hours. You can also check manually from **Settings → About** or **Check for Updates...** in the application menu.
 
 ## Update the desktop app
 
-Download the latest `.AppImage` or `.deb` release for your architecture (`x86_64` or `arm64`) from [GitHub Releases](https://github.com/K1ym/Silan/releases):
+How an available update installs depends on your platform:
 
-- **`.deb` install:** quit Silan, run `sudo apt install ./Silan-*.deb`, and launch Silan again.
-- **AppImage:** quit Silan, make the new `.AppImage` executable (`chmod +x ./Silan-*.AppImage`), and launch it.
+- **Windows (NSIS) and Linux (`.AppImage`):** Click **Download** when an update is found, then **Install** (or **Restart**) to apply the update and relaunch Silan.
+- **Linux (`.deb`):** Silan downloads the new `.deb` and installs it via `dpkg` (prompting for administrator authorization through polkit/`sudo`), then relaunches. You can also update manually with `sudo apt install ./Silan-*.deb`.
+- **macOS:** Because macOS builds are currently ad-hoc signed rather than Apple-notarized, macOS cannot install updates in place. Silan notifies you when a newer version is available and opens the [GitHub Releases](https://github.com/K1ym/Silan/releases) page so you can download the new `.dmg` and drag **Silan.app** into Applications.
 
-Your conversations, notes, memory, Spaces, threads, and settings in `~/.silan` (or `SILAN_HOME`) and `~/.config/silan` remain intact across upgrades.
+Your conversations, notes, memory, Spaces, threads, and settings in `~/.silan` (or `SILAN_HOME`) remain intact across upgrades.
 
-Only one Silan instance can own a `~/.silan` data directory at a time. Quit the running app before launching the updated build against the same directory.
+Only one Silan instance can own a `~/.silan` data directory at a time. When updating manually, quit the running app before launching the new build against the same directory.
 
 ## Before you update
 
@@ -30,7 +31,7 @@ Install the matching Silan release from [GitHub Releases](https://github.com/K1y
 
 ## If the desktop app does not start
 
-If the embedded server fails repeatedly at startup, Silan opens a startup recovery window with error details. You can copy the diagnostic summary with **Copy details** or open [GitHub Releases](https://github.com/K1ym/Silan/releases) to reinstall a working release.
+If the embedded server fails repeatedly at startup, Silan opens a startup recovery window with error details. You can copy the diagnostic summary with **Copy details**, install an available update (or open [GitHub Releases](https://github.com/K1ym/Silan/releases) on macOS) to restore a working release.
 
 ## Update coding providers
 

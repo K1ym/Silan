@@ -513,15 +513,16 @@ switch in Settings reads that tag and refuses an older desktop build.
   - The desktop UI shows a rocket update button when an update is available; click once to download, click again after download to restart/install.
 - Provider: GitHub Releases (`provider: github`) configured at build time.
 - Repository slug source:
-  - `T3CODE_DESKTOP_UPDATE_REPOSITORY` (format `owner/repo`), if set.
-  - otherwise `GITHUB_REPOSITORY` from GitHub Actions.
+  - `SILAN_DESKTOP_UPDATE_REPOSITORY` (format `owner/repo`), set to `K1ym/Silan` on non-preview release builds; unset on preview builds so they carry no update feed.
+- Platform install behavior:
+  - Windows (NSIS), Linux AppImage, and Linux `.deb` download and install in-app via `electron-updater`.
+  - macOS builds are currently ad-hoc signed, so `DesktopUpdates` marks them `manualDownloadOnly`: they check `latest-mac.yml` and prompt with a link to GitHub Releases without invoking Squirrel.Mac download/install.
 - Required release assets for updater:
-  - platform installers (`.exe`, `.dmg`, `.AppImage`, `.deb`, plus macOS `.zip` for Squirrel.Mac update payloads)
-  - channel metadata: `latest*.yml` for stable releases, `nightly*.yml` for nightly releases
+  - platform installers (`.exe`, `.dmg`, `.AppImage`, `.deb`, plus macOS `.zip`)
+  - channel metadata: `latest*.yml` for stable releases
   - `*.blockmap` files (used for differential downloads)
-- macOS metadata note:
-  - `electron-updater` reads `latest-mac.yml` on stable and `nightly-mac.yml` on nightly, for both Intel and Apple Silicon.
-  - The workflow merges the per-arch mac manifests into one channel-specific mac manifest before publishing the GitHub Release.
+- Multi-arch manifest note:
+  - macOS ships a single universal build (`latest-mac.yml`); Linux emits per-arch manifests (`latest-linux.yml`, `latest-linux-arm64.yml`); Windows x64 and arm64 each emit `latest.yml`, renamed to `latest-win-{x64,arm64}.yml` during build and merged into `latest.yml` by `scripts/merge-release-update-manifests.ts` before publishing.
 
 ### Windows payload topology and update validation
 

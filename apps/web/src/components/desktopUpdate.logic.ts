@@ -6,7 +6,7 @@ import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { channelSwitchLabel } from "./sidebar/updateEverything.logic";
 
-export type DesktopUpdateButtonAction = "download" | "install" | "none";
+export type DesktopUpdateButtonAction = "download" | "install" | "open-release" | "none";
 
 const DEFAULT_DESKTOP_RELEASE_REPOSITORY = SILAN_GITHUB_REPOSITORY;
 const GITHUB_REPOSITORY_SEGMENT = /^[A-Za-z0-9._-]+$/u;
@@ -50,6 +50,9 @@ export function getDesktopUpdateReleaseHistoryUrl(
 export function resolveDesktopUpdateButtonAction(
   state: DesktopUpdateState,
 ): DesktopUpdateButtonAction {
+  if (state.manualDownloadOnly) {
+    return state.status === "available" ? "open-release" : "none";
+  }
   if (
     state.downloadedVersion &&
     (state.status === "downloaded" ||
@@ -86,6 +89,13 @@ export function getArm64IntelBuildWarningDescription(
   }
 
   const action = resolveDesktopUpdateButtonAction(state);
+  if (action === "open-release") {
+    return resolve(
+      msg(
+        "This Mac has Apple Silicon, but Silan is still running the Intel build under Rosetta. Download the latest Universal release from GitHub Releases to switch to Apple Silicon.",
+      ),
+    );
+  }
   if (action === "download") {
     return resolve(
       msg(
@@ -130,6 +140,15 @@ export function getDesktopUpdateButtonTooltip(
     );
   }
   if (state.status === "available") {
+    if (state.manualDownloadOnly) {
+      return state.availableVersion === null
+        ? resolve(msg("Update available. Click to download from GitHub Releases."))
+        : resolve(
+            msg("Update {version} is available. Click to download from GitHub Releases.", {
+              version: state.availableVersion,
+            }),
+          );
+    }
     return state.availableVersion === null
       ? resolve(msg("Update available ready to download"))
       : resolve(msg("Update {version} ready to download", { version: state.availableVersion }));

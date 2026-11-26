@@ -557,28 +557,70 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
   it.effect("keeps auto-update unconfigured unless SILAN_DESKTOP_UPDATE_REPOSITORY is set", () =>
     Effect.gen(function* () {
-      const config = yield* createBuildConfig(
-        "linux",
-        "AppImage",
-        "0.1.0",
-        false,
-        false,
-        undefined,
-        undefined,
-      );
-      assert.isNull(config.publish);
+      for (const [platform, target] of [
+        ["mac", "dmg"],
+        ["win", "nsis"],
+        ["linux", "AppImage"],
+      ] as const) {
+        const config = yield* createBuildConfig(
+          platform,
+          target,
+          "0.1.0",
+          false,
+          false,
+          undefined,
+          undefined,
+        );
+        assert.isNull(config.publish);
+      }
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
           ConfigProvider.fromEnv({
             env: {
               GITHUB_REPOSITORY: "K1ym/Silan",
-              T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code",
+              T3CODE_DESKTOP_UPDATE_REPOSITORY: "example/legacy-repo",
             },
           }),
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "configures GitHub latest release publish for all desktop platforms when repo is set",
+    () =>
+      Effect.gen(function* () {
+        for (const [platform, target] of [
+          ["mac", "dmg"],
+          ["win", "nsis"],
+          ["linux", "AppImage"],
+        ] as const) {
+          const config = yield* createBuildConfig(
+            platform,
+            target,
+            "1.0.0",
+            false,
+            false,
+            undefined,
+            undefined,
+          );
+          assert.deepStrictEqual(config.publish, [
+            {
+              provider: "github",
+              owner: "K1ym",
+              repo: "Silan",
+              releaseType: "release",
+            },
+          ]);
+        }
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { SILAN_DESKTOP_UPDATE_REPOSITORY: "K1ym/Silan" } }),
+          ),
+        ),
+      ),
   );
 
   it.effect("names the Electron window class in the Linux desktop entry", () =>

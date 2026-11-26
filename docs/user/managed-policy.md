@@ -90,7 +90,7 @@ Each key under `settings` is a setting's path in `~/.silan/userdata/settings.jso
 
 - `providers.allowedDrivers` restricts which provider drivers may run (`codex`, `claudeAgent`, `cursor`, `grok`, `opencode`, `antigravity`, `fx`, `kiro`, `pi`, `muse`, `acpRegistry`).
 - `providers.instances` pins or defaults fields across every instance of a provider.
-- `updates`: set `{ "mode": "off" }` on managed machines (automatic updates are already off by default in Silan 1).
+- `updates`: set `{ "mode": "off" }` on managed machines to disable automatic update checks and installs.
 
 ## What a policy does not cover
 
