@@ -34,6 +34,9 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
+// Mount the thread sidebar that this drag test exercises instead of the Silan shell override.
+vi.mock("~/silan/shell/SilanShell", () => ({ silanAppShell: undefined }));
+
 it("shows the titled preview inside and outside search results from a collapsed folder", async () => {
   await page.viewport(1400, 900);
   const [first, second] = [threadWithHistory("visible", 1), threadWithHistory("search-target", 1)];

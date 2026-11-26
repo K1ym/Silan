@@ -80,8 +80,8 @@ describe("applyAppearanceFontVariables", () => {
       }
     };
     try {
-      // `0. ` in a 14px monospace font is about 25px, past the 20px default.
-      expect(gutter("monospace")).toBeGreaterThan(24);
+      // `0. ` in 14px monospace exceeds the 20px default (21px halfwidth CJK, ~25px Latin).
+      expect(gutter("monospace")).toBeGreaterThan(20);
       expect(gutter("sans-serif")).toBe(20);
     } finally {
       if (style === null) root.removeAttribute("style");

@@ -34,6 +34,9 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
+// Mount the thread sidebar whose keyboard shortcuts this test exercises instead of the Silan shell.
+vi.mock("~/silan/shell/SilanShell", () => ({ silanAppShell: undefined }));
+
 vi.mock(import("~/state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");

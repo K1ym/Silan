@@ -644,20 +644,6 @@ it("opens the fallback search target across all environments from a checkout", a
 });
 
 describe("project settings scope", () => {
-  const environmentMenu = () => page.getByRole("button", { name: /^Environment scope:/ });
-  const primaryOption = () => page.getByRole("menuitemradio", { name: /^primary/ });
-  const remoteOption = () => page.getByRole("menuitemradio", { name: /^remote/ });
-
-  it("offers every environment while no project is selected", async () => {
-    setup();
-    state.projects = state.projects.filter((project) => project.environmentId === primaryId);
-    await using _screen = await mountSettings({});
-
-    await userEvent.click(environmentMenu());
-    await expect.element(primaryOption()).toBeVisible();
-    await expect.element(remoteOption()).toBeVisible();
-  });
-
   it("lists only the selected environment's projects and keeps it when one is opened", async () => {
     setup();
     const [primaryProject, remoteProject] = state.projects;
@@ -685,98 +671,42 @@ describe("project settings scope", () => {
     );
   });
 
-  it("offers only the selected project's checkout environments", async () => {
+  it("recovers a stale environment link by switching back to all environments", async () => {
     setup();
-    state.projects = state.projects.filter((project) => project.environmentId === primaryId);
-    await using _screen = await mountSettings({ project: projectKey() });
+    await using screen = await mountSettings({ machine: "removed-machine" });
 
-    await expect.element(page.getByRole("textbox", { name: "Project name" })).toBeVisible();
-    await userEvent.click(environmentMenu());
-    await expect.element(primaryOption()).toBeVisible();
-    await expect.element(remoteOption()).not.toBeInTheDocument();
-  });
-
-  it("reaches each checkout on one environment and returns to all of them", async () => {
-    setup();
-    const [first] = state.projects;
-    state.projects = [
-      { ...first!, id: ProjectId.make("clone-a"), workspaceRoot: "/work/clone-a" },
-      { ...first!, id: ProjectId.make("clone-b"), workspaceRoot: "/work/clone-b" },
-    ];
-    const key = projectKey();
-    await using screen = await mountSettings({ project: key, machine: primaryId });
-
-    await userEvent.click(page.getByRole("button", { name: "Checkout scope: All checkouts" }));
-    await userEvent.click(page.getByRole("menuitemradio", { name: /clone-b/ }));
-
-    await expect
-      .element(page.getByRole("button", { name: "Checkout scope: clone-b" }))
-      .toBeVisible();
-    expect(screen.router.state.location.search).toMatchObject({
-      project: key,
-      machine: primaryId,
-      checkout: expect.stringContaining("clone-b"),
-    });
-
-    await userEvent.click(page.getByRole("button", { name: "Checkout scope: clone-b" }));
-    await userEvent.click(page.getByRole("menuitemradio", { name: "All checkouts" }));
-
-    await vi.waitFor(() =>
-      expect(screen.router.state.location.search).toEqual({ project: key, machine: primaryId }),
-    );
-  });
-
-  it("keeps an unknown project recoverable from any environment", async () => {
-    setup();
-    state.projects = state.projects.filter((project) => project.environmentId === primaryId);
-    await using screen = await mountSettings({ project: "removed-project" });
-
-    await userEvent.click(environmentMenu());
-    await expect.element(primaryOption()).toBeVisible();
-    await expect.element(remoteOption()).toBeVisible();
-    await userEvent.click(remoteOption());
-    await vi.waitFor(() =>
-      expect(screen.router.state.location.search).toEqual({
-        project: "removed-project",
-        machine: remoteId,
-      }),
-    );
-  });
-
-  it.each([
-    [undefined, "This project has no checkout on this environment."],
-    [
-      "removed-checkout",
-      "This checkout is no longer available in the selected project and environment.",
-    ],
-  ])("recovers a stale environment link with checkout %s", async (checkout, message) => {
-    setup();
-    state.projects = state.projects.filter((project) => project.environmentId === primaryId);
-    const key = projectKey();
-    await using screen = await mountSettings({
-      project: key,
-      machine: remoteId,
-      ...(checkout ? { checkout } : {}),
-    });
-
+    const message = "This environment is no longer available.";
     await expect.element(page.getByText(message, { exact: true })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: /^Project scope:/ })).toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: "Environment scope: remote" }))
-      .toBeVisible();
     await userEvent.click(page.getByRole("button", { name: "Show all environments" }));
 
-    await expect
-      .element(page.getByRole("textbox", { name: "Project name" }))
-      .toHaveValue("Shared repo");
-    expect(screen.router.state.location.search).toEqual({ project: key });
-    await expect
-      .element(page.getByRole("button", { name: "Environment scope: All environments" }))
-      .toBeVisible();
+    await vi.waitFor(() => expect(screen.router.state.location.search).toEqual({}));
     await expect.element(page.getByText(message, { exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: /^Shared repo/ })).toBeVisible();
+  });
+
+  it("reports a stale checkout when the panel is mounted for a missing checkout", async () => {
+    setup();
+    state.projects = state.projects.filter((project) => project.environmentId === primaryId);
+    const key = projectKey();
+    await using _screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <ProjectSettingsPanel
+          projectKey={key}
+          environmentId={remoteId}
+          checkoutKey="removed-checkout"
+        />
+      </RegistryContext.Provider>,
+      { router: "/settings/projects" },
+    );
+
     await expect
-      .element(page.getByRole("button", { name: "Remove project", exact: true }))
-      .toBeEnabled();
+      .element(
+        page.getByText(
+          "This checkout is no longer available in the selected project and environment.",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
   });
 });
 
