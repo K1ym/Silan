@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { makeSilanPendingMessage } from "@t3tools/client-runtime/operations/silan";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { hasSilanErrorTag } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import {
   SilanBotGroupId,
@@ -17,7 +19,6 @@ import type {
   SilanConversationId,
   SilanConversationMessage,
   SilanMessageId,
-  SilanRunId,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
@@ -111,10 +112,12 @@ import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "./botOperations";
 import {
   applyGroupAtMention,
+  buildGroupSilanRunRequest,
+  buildGroupSilanTimelineEntries,
   deriveBotAvatarRingState,
   detectGroupAtTrigger,
+  diagnoseBotRunnerAvailability,
   extractLeadingGroupMentionTarget,
-  isInternalGroupSeedMessage,
   resolveGroupBoundSpace,
   resolveGroupDispatchTarget,
   stripBotGuidancePrefix,
@@ -124,6 +127,7 @@ import {
   validateCreateGroupDraft,
   type BotAvatarRingState,
   type BotGroupSearch,
+  type GroupSilanTimelineEntry,
 } from "./botState.logic";
 import { SilanBotAvatar, SilanGroupAvatar, SilanMonogramAvatar } from "./SilanBotAvatar";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
@@ -137,6 +141,8 @@ const emptySilanStateAtom = Atom.make(null);
 const emptyRunsAtom = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
 const emptyConfigAtom = Atom.make(null);
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
+const emptyStreamErrorAtom = Atom.make<"access-denied" | "failed" | null>(null);
+const emptyReadinessAtom = Atom.make<{ readonly status: "loading" }>({ status: "loading" });
 
 function isThreadShellRunning(status: string): boolean {
   return (
@@ -341,25 +347,6 @@ export function CreateGroupDialog({
             .join("")
             .trim() || gt("Untitled Group");
 
-    let conversationId = undefined;
-    if (lead.kind === "silan") {
-      const pending = makeSilanPendingMessage({
-        conversation: null,
-        text: gt("[Group: {title}] Goal: {goal}", { title: derivedTitle, goal: goal.trim() }),
-        surface: isElectron ? "desktop" : "web",
-        commandId: CommandId.make(randomUUID()),
-      });
-      if (pending && pending._tag === "Create") {
-        const convRes = await createSilanConversation({
-          environmentId,
-          input: pending.input,
-        });
-        if (AsyncResult.isSuccess(convRes)) {
-          conversationId = convRes.value.conversation.id;
-        }
-      }
-    }
-
     const selectedSpace =
       effectiveSpaceSelection === NO_SPACE_SENTINEL
         ? null
@@ -369,6 +356,19 @@ export function CreateGroupDialog({
       selectedSpace?.mounts.find((m) => m.status === "ready" && !m.missing) ??
       selectedSpace?.mounts[0] ??
       null;
+
+    let conversationId = undefined;
+    const convRes = await createSilanConversation({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        title: derivedTitle,
+        ...(selectedSpace ? { spaceId: selectedSpace.id } : {}),
+      },
+    });
+    if (AsyncResult.isSuccess(convRes)) {
+      conversationId = convRes.value.conversation.id;
+    }
 
     const groupId = SilanBotGroupId.make(randomUUID());
     const result = await mutateBotGroup({
@@ -904,27 +904,233 @@ export function DissolveGroupDialog({
   );
 }
 
+interface GroupInlineNotice {
+  readonly id: string;
+  readonly groupId: SilanBotGroupId;
+  readonly createdAt: string;
+  readonly sortMs: number;
+  readonly userText: string;
+  readonly speakerKind: "bot" | "silan";
+  readonly botName?: string;
+  readonly avatarSeed?: string;
+  readonly role?: SilanBotThreadRole | "helper" | "reviewer";
+  readonly reason:
+    | "unauthenticated"
+    | "notInstalled"
+    | "disabled"
+    | "unavailable"
+    | "silanUnconfigured"
+    | "failed";
+  readonly providerLabel?: string;
+  readonly detail?: string;
+}
+
+function createGroupInlineNotice(
+  groupId: SilanBotGroupId,
+  notice: Omit<GroupInlineNotice, "id" | "groupId" | "createdAt" | "sortMs">,
+): GroupInlineNotice {
+  const nowMs = Date.now();
+  return {
+    ...notice,
+    id: randomUUID(),
+    groupId,
+    createdAt: new Date(nowMs).toISOString(),
+    sortMs: nowMs,
+  };
+}
+
+function GroupInlineNoticeRow({
+  environmentId,
+  notice,
+  knownMentionNames,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly notice: GroupInlineNotice;
+  readonly knownMentionNames: ReadonlyArray<string>;
+}) {
+  const gt = useGT();
+  const timestampFormat = useEnvironmentSettings(environmentId, (s) => s.timestampFormat);
+  const roleTag = notice.role ? formatGroupRoleTag(notice.role, gt) : null;
+  const speakerName = notice.speakerKind === "silan" ? "Silan" : (notice.botName ?? gt("Bot"));
+  const provider = notice.providerLabel ?? gt("provider");
+
+  const body = (() => {
+    switch (notice.reason) {
+      case "unauthenticated":
+        return {
+          text: gt("{bot} hasn't signed in to {provider} yet and can't reply.", {
+            bot: speakerName,
+            provider,
+          }),
+          linkLabel: gt("Sign in in Settings"),
+        };
+      case "notInstalled":
+        return {
+          text: gt("{bot} can't reply because {provider} isn't installed on this computer.", {
+            bot: speakerName,
+            provider,
+          }),
+          linkLabel: gt("Open Settings"),
+        };
+      case "disabled":
+        return {
+          text: gt("{bot} can't reply because {provider} is turned off in Settings.", {
+            bot: speakerName,
+            provider,
+          }),
+          linkLabel: gt("Open Settings"),
+        };
+      case "unavailable":
+        return {
+          text: gt("{bot} can't reply because {provider} is currently unavailable.", {
+            bot: speakerName,
+            provider,
+          }),
+          linkLabel: gt("Open Settings"),
+        };
+      case "silanUnconfigured":
+        return {
+          text: gt("Silan doesn't have a model configured yet and can't reply."),
+          linkLabel: gt("Open Settings"),
+        };
+      case "failed":
+        return {
+          text: notice.detail ?? gt("Couldn't send this message. Please try again."),
+          linkLabel: null,
+        };
+    }
+  })();
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="group-inline-notice">
+      <GroupUserBubble text={notice.userText} knownNames={knownMentionNames} />
+      <div data-silan-grp-msg="" role="alert">
+        {notice.speakerKind === "silan" ? (
+          <SilanMonogramAvatar size={28} label="Silan" />
+        ) : (
+          <SilanBotAvatar
+            seed={notice.avatarSeed ?? "eng"}
+            state="failed"
+            size={28}
+            alt={speakerName}
+          />
+        )}
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-medium text-foreground">{speakerName}</span>
+            {roleTag ? (
+              <span data-silan-grp-role-tag={roleTag.variant}>{roleTag.label}</span>
+            ) : null}
+            <span data-silan-grp-status="wait">{gt("Can't reply")}</span>
+            <span data-silan-mono="" className="text-2xs text-muted-foreground">
+              {formatDayAwareTimestamp(notice.createdAt, timestampFormat)}
+            </span>
+          </div>
+          <div
+            data-silan-grp-mtx=""
+            className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-muted-foreground"
+          >
+            <span>{body.text}</span>
+            {body.linkLabel ? (
+              <Link
+                to="/settings/providers"
+                data-silan-txt-act=""
+                className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
+              >
+                <span>{body.linkLabel}</span>
+                <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+              </Link>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function GroupSilanAssistantRow({
   environmentId,
   conversationId,
-  runId,
+  run,
   createdAt,
   showLeadTag,
   cwd,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversationId: SilanConversationId;
-  readonly runId: SilanRunId;
+  readonly run: SilanRunSummary;
   readonly createdAt: string;
   readonly showLeadTag: boolean;
   readonly cwd: string | undefined;
 }) {
   const gt = useGT();
   const timestampFormat = useEnvironmentSettings(environmentId, (s) => s.timestampFormat);
-  const text = useAtomValue(silan.runText(environmentId)(conversationId)(runId));
-  if (text.trim().length === 0) return null;
+  const text = useAtomValue(silan.runText(environmentId)(conversationId)(run.id));
+  const hasText = text.trim().length > 0;
+  const isQueued = run.status === "queued";
+  const isRunning = run.status === "running";
+  const isInFlight = isQueued || isRunning;
+  const isFailed = run.status === "failed";
+  const isInterrupted = run.status === "interrupted";
+
+  if (!hasText && !isInFlight && !isFailed && !isInterrupted) return null;
+
+  const failureNote = (() => {
+    if (isInterrupted) {
+      return {
+        text: gt("Silan stopped before finishing this reply."),
+        showSettings: false,
+      };
+    }
+    if (!isFailed) return null;
+    switch (run.failure) {
+      case "modelTimeout":
+        return {
+          text: gt(
+            "Silan's model timed out before replying. Check your model settings or try again.",
+          ),
+          showSettings: true,
+        };
+      case "rateLimited":
+        return {
+          text: gt("Silan's model provider hit a rate limit or quota limit."),
+          showSettings: true,
+        };
+      case "modelUnavailable":
+        return {
+          text: gt("Silan's selected model is currently unavailable."),
+          showSettings: true,
+        };
+      case "visionUnsupported":
+        return {
+          text: gt("Silan's selected model doesn't support images. Switch models in Settings."),
+          showSettings: true,
+        };
+      case "budgetExceeded":
+        return {
+          text: gt("Silan stopped after reaching the run limit."),
+          showSettings: true,
+        };
+      case "invalidResponse":
+        return {
+          text: gt("Silan received an unreadable response from the model provider."),
+          showSettings: false,
+        };
+      case "accessChanged":
+        return {
+          text: gt("Permissions or settings changed while Silan was replying."),
+          showSettings: true,
+        };
+      default:
+        return {
+          text: gt("Silan's model provider returned an error and couldn't reply."),
+          showSettings: true,
+        };
+    }
+  })();
+
   return (
-    <div data-silan-grp-msg="">
+    <div data-silan-grp-msg="" data-testid={`group-silan-run-${run.id}`}>
       <SilanMonogramAvatar size={28} label="Silan" />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -934,13 +1140,42 @@ function GroupSilanAssistantRow({
               {gt("Lead", { $context: "silan group lead badge" })}
             </span>
           ) : null}
+          {isRunning ? <span data-silan-grp-status="">{gt("Replying…")}</span> : null}
+          {isQueued ? <span data-silan-grp-status="">{gt("Queued")}</span> : null}
+          {failureNote ? <span data-silan-grp-status="wait">{gt("Didn’t work")}</span> : null}
           <span data-silan-mono="" className="text-2xs text-muted-foreground">
             {formatDayAwareTimestamp(createdAt, timestampFormat)}
           </span>
         </div>
-        <div data-silan-grp-mtx="">
-          <ChatMarkdown text={text} cwd={cwd} />
-        </div>
+        {hasText ? (
+          <div data-silan-grp-mtx="">
+            <ChatMarkdown text={text} cwd={cwd} />
+          </div>
+        ) : isRunning ? (
+          <p className="text-sm text-muted-foreground">{gt("Thinking…")}</p>
+        ) : isQueued ? (
+          <p className="text-sm text-muted-foreground">
+            {gt("Waiting for the current reply to finish…")}
+          </p>
+        ) : null}
+        {failureNote ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-muted-foreground"
+          >
+            <span>{failureNote.text}</span>
+            {failureNote.showSettings ? (
+              <Link
+                to="/settings/providers"
+                data-silan-txt-act=""
+                className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
+              >
+                <span>{gt("Open Settings")}</span>
+                <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -1215,6 +1450,7 @@ export function SilanGroupPage({
   );
 
   const launchBotThread = useAtomCommand(silanBots.launchBotThread, { reportFailure: false });
+  const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -1243,6 +1479,7 @@ export function SilanGroupPage({
   );
   const [sending, setSending] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [groupNotices, setGroupNotices] = useState<ReadonlyArray<GroupInlineNotice>>([]);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const composerFormRef = useRef<HTMLFormElement | null>(null);
 
@@ -1277,10 +1514,23 @@ export function SilanGroupPage({
   const roster = workspace.roster;
   const group = roster?.groups.find((candidate) => candidate.id === groupId) ?? null;
 
+  // Keep the Silan scope stream & run stream active while viewing a Group so
+  // detailAtom hydrates and Silan's replies stream live even on direct reload.
+  useAtomValue(
+    environmentId !== null ? silan.streamErrorAtom(environmentId) : emptyStreamErrorAtom,
+  );
+  useAtomValue(
+    environmentId !== null && group?.conversationId
+      ? silan.runStreamError(environmentId)(group.conversationId)
+      : emptyStreamErrorAtom,
+  );
+  const silanReadiness = useAtomValue(
+    environmentId !== null ? silan.readinessAtom(environmentId) : emptyReadinessAtom,
+  );
   const silanState = useAtomValue(
     environmentId !== null ? silan.stateAtom(environmentId) : emptySilanStateAtom,
   );
-  useEnvironmentQuery(
+  const detailQuery = useEnvironmentQuery(
     environmentId !== null && group?.conversationId
       ? silan.detailAtom(environmentId, group.conversationId)
       : null,
@@ -1492,14 +1742,25 @@ export function SilanGroupPage({
         : bot.activity.headline?.trim()
           ? `${member.role === "reviewer" ? gt("Read-only review") : roleWord} · ${bot.activity.headline.trim()}`
           : bot.summary || roleWord;
+      const runnerAvailability = diagnoseBotRunnerAvailability(
+        bot,
+        rawProviders,
+        providerLabelsByInstanceId,
+      );
       const statusTone: "work" | "wait" | null =
-        ring === "needsYou" ? "wait" : ring === "working" || ring === "thinking" ? "work" : null;
-      const statusLabel =
-        statusTone === "wait"
-          ? gt("Waiting on you")
-          : statusTone === "work"
-            ? gt("Working", { $context: "silan group member status" })
+        ring === "needsYou" || runnerAvailability.kind === "unauthenticated"
+          ? "wait"
+          : ring === "working" || ring === "thinking"
+            ? "work"
             : null;
+      const statusLabel =
+        ring === "needsYou"
+          ? gt("Waiting on you")
+          : runnerAvailability.kind === "unauthenticated"
+            ? gt("Not signed in")
+            : statusTone === "work"
+              ? gt("Working", { $context: "silan group member status" })
+              : null;
       return [
         {
           id: `bot:${bot.id}`,
@@ -1554,6 +1815,12 @@ export function SilanGroupPage({
     });
   };
 
+  const appendGroupNotice = (
+    notice: Omit<GroupInlineNotice, "id" | "groupId" | "createdAt" | "sortMs">,
+  ) => {
+    setGroupNotices((prev) => [...prev, createGroupInlineNotice(group.id, notice)]);
+  };
+
   const handleSendGroupMessage = async () => {
     const trimmed = composerText.trim();
     if (trimmed.length === 0 || sending) return;
@@ -1565,9 +1832,36 @@ export function SilanGroupPage({
 
     if (target.kind === "bot") {
       const targetBotId = target.botId;
+      const targetBot = botsById.get(targetBotId);
+      const memberEntry = group.members.find((m) => m.botId === targetBotId);
+      const roleInTask: SilanBotThreadRole =
+        group.lead.kind === "bot" && group.lead.botId === targetBotId
+          ? "lead"
+          : memberEntry?.role === "reviewer"
+            ? "reviewer"
+            : "helper";
+      const runnerAvailability = targetBot
+        ? diagnoseBotRunnerAvailability(targetBot, rawProviders, providerLabelsByInstanceId)
+        : null;
+
+      if (targetBot && runnerAvailability && runnerAvailability.kind !== "ready") {
+        appendGroupNotice({
+          userText: trimmed,
+          speakerKind: "bot",
+          botName: targetBot.name,
+          avatarSeed: targetBot.avatar.seed,
+          role: roleInTask,
+          reason: runnerAvailability.kind,
+          providerLabel: runnerAvailability.providerLabel,
+        });
+        setSending(false);
+        setComposerText("");
+        return;
+      }
+
       const existingAssignment = groupAssignments.find((a) => a.botId === targetBotId);
       if (existingAssignment) {
-        await startThreadTurn({
+        const turnRes = await startThreadTurn({
           environmentId,
           input: {
             threadId: existingAssignment.threadId,
@@ -1585,6 +1879,20 @@ export function SilanGroupPage({
           },
         });
         setSending(false);
+        const turnErr = extractBotCommandErrorMessage(turnRes, gt);
+        if (turnErr !== null) {
+          appendGroupNotice({
+            userText: trimmed,
+            speakerKind: "bot",
+            botName: targetBot?.name ?? String(targetBotId),
+            ...(targetBot ? { avatarSeed: targetBot.avatar.seed } : {}),
+            role: roleInTask,
+            reason: "failed",
+            detail: turnErr,
+          });
+          setComposerText("");
+          return;
+        }
         setComposerText("");
         return;
       }
@@ -1614,14 +1922,6 @@ export function SilanGroupPage({
         return;
       }
 
-      const memberEntry = group.members.find((m) => m.botId === targetBotId);
-      const roleInTask: SilanBotThreadRole =
-        group.lead.kind === "bot" && group.lead.botId === targetBotId
-          ? "lead"
-          : memberEntry?.role === "reviewer"
-            ? "reviewer"
-            : "helper";
-
       const launchRes = await launchBotThread({
         environmentId,
         input: {
@@ -1647,7 +1947,37 @@ export function SilanGroupPage({
       setSending(false);
       const err = extractBotCommandErrorMessage(launchRes, gt);
       if (err !== null) {
-        setActionError(err);
+        if (targetBot) {
+          const failure = AsyncResult.isFailure(launchRes)
+            ? squashAtomCommandFailure(launchRes)
+            : null;
+          const isProviderErr =
+            failure !== null &&
+            typeof failure === "object" &&
+            "_tag" in failure &&
+            failure._tag === "SilanBotError" &&
+            "reason" in failure &&
+            failure.reason === "providerUnavailable";
+          appendGroupNotice({
+            userText: trimmed,
+            speakerKind: "bot",
+            botName: targetBot.name,
+            avatarSeed: targetBot.avatar.seed,
+            role: roleInTask,
+            reason: isProviderErr ? "unavailable" : "failed",
+            ...(isProviderErr
+              ? {
+                  providerLabel:
+                    runnerAvailability?.providerLabel ??
+                    providerLabelsByInstanceId.get(String(targetBot.defaultRunner.instanceId)) ??
+                    String(targetBot.defaultRunner.instanceId),
+                }
+              : { detail: err }),
+          });
+          setComposerText("");
+        } else {
+          setActionError(err);
+        }
         return;
       }
       setComposerText("");
@@ -1655,29 +1985,82 @@ export function SilanGroupPage({
     }
 
     // Send to Silan in this Group's conversation
+    const silanModelExplicitlyUnconfigured =
+      (serverConfig !== null && serverConfig.silanRuns?.modelConfigured === false) ||
+      (silanReadiness.status === "ready" && !silanReadiness.modelConfigured);
+    if (silanModelExplicitlyUnconfigured) {
+      appendGroupNotice({
+        userText: trimmed,
+        speakerKind: "silan",
+        ...(group.lead.kind === "silan" ? { role: "lead" as const } : {}),
+        reason: "silanUnconfigured",
+      });
+      setSending(false);
+      setComposerText("");
+      return;
+    }
+
     const currentConv = conversationDetail?.conversation ?? null;
+    if (group.conversationId !== null && currentConv === null) {
+      setSending(false);
+      setActionError(gt("Group conversation is still loading. Try again in a moment."));
+      return;
+    }
+
     const runOverrides = buildSilanRunRequestOverrides({
       selection: resolvedComposerModel,
       savedModel,
     });
-    const hasRunOverrides =
-      runOverrides.model !== undefined || runOverrides.reasoningEffort !== undefined;
+    const runRequest = buildGroupSilanRunRequest({
+      modelConfigured: true,
+      overrides: runOverrides,
+    });
     const pending = makeSilanPendingMessage({
       conversation: currentConv ? { id: currentConv.id, revision: currentConv.revision } : null,
       text: trimmed,
       surface: isElectron ? "desktop" : "web",
       commandId: CommandId.make(randomUUID()),
-      ...(hasRunOverrides ? { runRequest: { materials: [], ...runOverrides } } : {}),
+      ...(currentConv === null && group.spaceId ? { spaceId: group.spaceId } : {}),
+      ...(runRequest ? { runRequest } : {}),
     });
     if (!pending) {
       setSending(false);
       return;
     }
-    if (pending._tag === "Append") {
-      await appendSilanMessage({ environmentId, input: pending.input });
-    } else {
-      await createSilanConversation({ environmentId, input: pending.input });
+    const sendResult =
+      pending._tag === "Append"
+        ? await appendSilanMessage({ environmentId, input: pending.input })
+        : await createSilanConversation({ environmentId, input: pending.input });
+
+    if (AsyncResult.isFailure(sendResult)) {
+      const failure = squashAtomCommandFailure(sendResult);
+      if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) {
+        detailQuery.refresh();
+        setSending(false);
+        setActionError(gt("The conversation changed. Try sending again."));
+        return;
+      }
+      const sendErr = extractBotCommandErrorMessage(sendResult, gt);
+      setSending(false);
+      setActionError(sendErr ?? gt("Couldn't send this message to Silan. Please try again."));
+      return;
     }
+
+    if (pending._tag === "Create" && group.conversationId === null) {
+      await mutateBotGroup({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          change: {
+            action: "update",
+            groupId: group.id,
+            expectedRevision: group.revision,
+            conversationId: sendResult.value.conversation.id,
+          },
+        },
+      });
+    }
+
     setComposerOverrides((prev) => resetOnceComposerOverrides(prev));
     setSending(false);
     setComposerText("");
@@ -1706,48 +2089,23 @@ export function SilanGroupPage({
 
   // Build unified chronological stream across Silan conversation turns & Bot group threads
   type TimelineItem =
-    | {
-        readonly key: string;
-        readonly sortMs: number;
-        readonly kind: "silanUser";
-        readonly message: SilanConversationMessage;
-      }
-    | {
-        readonly key: string;
-        readonly sortMs: number;
-        readonly kind: "silanAssistant";
-        readonly runId: SilanRunId;
-        readonly createdAt: string;
-      }
+    | GroupSilanTimelineEntry
     | {
         readonly key: string;
         readonly sortMs: number;
         readonly kind: "botAssignment";
         readonly assignment: SilanBotThreadAssignment;
+      }
+    | {
+        readonly key: string;
+        readonly sortMs: number;
+        readonly kind: "notice";
+        readonly notice: GroupInlineNotice;
       };
 
-  const timelineItems: Array<TimelineItem> = [];
-  for (const msgItem of silanMessages) {
-    const baseMs = Date.parse(msgItem.createdAt) || 0;
-    if (!isInternalGroupSeedMessage(msgItem.content)) {
-      timelineItems.push({
-        key: `u:${msgItem.id}`,
-        sortMs: baseMs,
-        kind: "silanUser",
-        message: msgItem,
-      });
-    }
-    const run = runsState.get(msgItem.id);
-    if (run) {
-      timelineItems.push({
-        key: `a:${run.id}`,
-        sortMs: baseMs + 1,
-        kind: "silanAssistant",
-        runId: run.id,
-        createdAt: msgItem.createdAt,
-      });
-    }
-  }
+  const timelineItems: Array<TimelineItem> = [
+    ...buildGroupSilanTimelineEntries(silanMessages, runsState),
+  ];
   for (const assignment of groupAssignments) {
     const sortMs = Date.parse(assignment.createdAt) || 0;
     timelineItems.push({
@@ -1757,7 +2115,20 @@ export function SilanGroupPage({
       assignment,
     });
   }
+  for (const notice of groupNotices) {
+    if (notice.groupId !== group.id) continue;
+    timelineItems.push({
+      key: `n:${notice.id}`,
+      sortMs: notice.sortMs,
+      kind: "notice",
+      notice,
+    });
+  }
   timelineItems.sort((a, b) => a.sortMs - b.sortMs);
+
+  const silanReplying = [...runsState.values()].some(
+    (run) => run.status === "running" || run.status === "queued",
+  );
 
   const toggleGroupDetails = () => {
     if (!hostRef) return;
@@ -1958,6 +2329,17 @@ export function SilanGroupPage({
                           />
                         );
                       }
+                      if (entry.kind === "silanSteeringPending") {
+                        return (
+                          <p
+                            key={entry.key}
+                            role="status"
+                            className="-mt-3 text-end text-xs text-muted-foreground"
+                          >
+                            {gt("Silan will read this next.")}
+                          </p>
+                        );
+                      }
                       if (entry.kind === "silanAssistant") {
                         if (!group.conversationId) return null;
                         return (
@@ -1965,10 +2347,20 @@ export function SilanGroupPage({
                             key={entry.key}
                             environmentId={environmentId}
                             conversationId={group.conversationId}
-                            runId={entry.runId}
+                            run={entry.run}
                             createdAt={entry.createdAt}
                             showLeadTag={group.lead.kind === "silan"}
                             cwd={boundProject?.workspaceRoot}
+                          />
+                        );
+                      }
+                      if (entry.kind === "notice") {
+                        return (
+                          <GroupInlineNoticeRow
+                            key={entry.key}
+                            environmentId={environmentId}
+                            notice={entry.notice}
+                            knownMentionNames={knownMentionNames}
                           />
                         );
                       }
@@ -2111,6 +2503,7 @@ export function SilanGroupPage({
                         ref={composerFormRef}
                         data-silan-composer=""
                         data-pill-layout={composerExpanded ? "expanded" : "idle"}
+                        data-steering={silanReplying ? "" : undefined}
                         onSubmit={(event) => {
                           event.preventDefault();
                           void handleSendGroupMessage();

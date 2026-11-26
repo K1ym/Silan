@@ -162,6 +162,31 @@ describe("silanSpaces.logic", () => {
     expect(partitioned.activeSpaces[0]?.topicCount).toBe(1);
     expect(partitioned.activeSpaces[0]?.ringState).toBe("work");
     expect(partitioned.otherTopics.map((t) => t.id)).toEqual([looseConv.id]);
+
+    // Group-owned conversations must never leak into Other topics or space topic children.
+    const groupConvLoose: SilanConversation = {
+      ...looseConv,
+      id: SilanConversationId.make("conv-group-loose"),
+      title: "不知道",
+    };
+    const groupConvInSpace: SilanConversation = {
+      ...convInSpace,
+      id: SilanConversationId.make("conv-group-space"),
+      title: "空间里的群",
+    };
+    const withoutGroupConvs = partitionSilanSidebarSpacesAndTopics({
+      spaces,
+      conversations: [convInSpace, looseConv, groupConvLoose, groupConvInSpace],
+      busyConversationIds: new Set([convInSpace.id]),
+      groups: [{ conversationId: groupConvLoose.id }, { conversationId: groupConvInSpace.id }],
+    });
+    expect(withoutGroupConvs.otherTopics.map((t) => t.id)).toEqual([looseConv.id]);
+    expect(withoutGroupConvs.activeSpaces[0]?.topicCount).toBe(1);
+    expect(
+      withoutGroupConvs.activeSpaces[0]?.activeChildren.some(
+        (child) => child.key === `space-conv:${groupConvInSpace.id}`,
+      ),
+    ).toBe(false);
   });
 
   it("computes many-to-many repository sharing across spaces and filters mountable repos", () => {

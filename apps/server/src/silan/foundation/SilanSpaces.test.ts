@@ -25,7 +25,9 @@ import {
 } from "@t3tools/contracts/silan/protocol";
 import { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -2455,6 +2457,49 @@ it.effect(
         spaceId: spaceB.id,
         mountId: mountB.id,
       });
+
+      // 8. A legacy/Bot-led group without conversationId can lazily bind one once, syncing spaceId,
+      // and rejects re-binding to a different conversation.
+      let botLedGroup = (yield* silan.mutateBotGroup(owner, {
+        commandId: CommandId.make("grp-bot-led-create"),
+        change: {
+          action: "create",
+          title: "Bot 负责群",
+          spaceId: spaceB.id,
+          lead: { kind: "bot", botId: permanentBot.id },
+          members: [{ botId: permanentBot.id, role: "helper" }],
+        },
+      })).group;
+      expect(botLedGroup.conversationId).toBeNull();
+      const lazyConv = (yield* silan.createConversation(owner, {
+        commandId: CommandId.make("grp-lazy-conv"),
+        title: "延迟绑定的群对话",
+      })).conversation;
+      botLedGroup = (yield* silan.mutateBotGroup(owner, {
+        commandId: CommandId.make("grp-lazy-bind"),
+        change: {
+          action: "update",
+          groupId: botLedGroup.id,
+          expectedRevision: botLedGroup.revision,
+          conversationId: lazyConv.id,
+        },
+      })).group;
+      expect(botLedGroup.conversationId).toBe(lazyConv.id);
+      expect(
+        (yield* silan.getConversation(owner, { conversationId: lazyConv.id })).conversation.spaceId,
+      ).toBe(spaceB.id);
+      const rebindErr = yield* silan
+        .mutateBotGroup(owner, {
+          commandId: CommandId.make("grp-lazy-rebind-fail"),
+          change: {
+            action: "update",
+            groupId: botLedGroup.id,
+            expectedRevision: botLedGroup.revision,
+            conversationId: groupConv.conversation.id,
+          },
+        })
+        .pipe(Effect.flip);
+      expect(rebindErr).toMatchObject({ _tag: "SilanBotError", reason: "invalidTransition" });
     }).pipe(
       Effect.provide(
         makeTestLayer(
@@ -2466,5 +2511,191 @@ it.effect(
         ),
       ),
     );
+  },
+);
+
+it.effect(
+  "injects active Group context via SilanContext without a seed user message and drains queued follow-up messages",
+  () => {
+    const seenContexts: Array<{
+      readonly currentGroup?: {
+        readonly groupId?: string;
+        readonly title?: string;
+        readonly goal?: string | null;
+        readonly lead?: unknown;
+        readonly members?: ReadonlyArray<{
+          readonly botId: string;
+          readonly name: string;
+          readonly role: string;
+          readonly summary?: string;
+        }>;
+      };
+    }> = [];
+    const seenUserMessages: Array<ReadonlyArray<string>> = [];
+    let callIndex = 0;
+
+    return Effect.gen(function* () {
+      const firstStreaming = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const secondCompleted = yield* Deferred.make<void>();
+
+      const scriptedModelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: { instanceId: "openai" as never, model: "gpt-test" },
+          stream: (request: SilanModelRequest) => {
+            callIndex += 1;
+            const currentCall = callIndex;
+            const dynamicMsg = request.messages.find(
+              (msg, index) => index > 0 && msg.role === "system",
+            );
+            if (dynamicMsg && typeof dynamicMsg.content === "string") {
+              try {
+                seenContexts.push(JSON.parse(dynamicMsg.content) as (typeof seenContexts)[number]);
+              } catch {
+                // ignore
+              }
+            }
+            seenUserMessages.push(
+              request.messages
+                .filter((msg) => msg.role === "user")
+                .map((msg) => (typeof msg.content === "string" ? msg.content : "")),
+            );
+            if (currentCall === 1) {
+              return Stream.concat(
+                Stream.fromIterable<SilanModelStreamEvent>([
+                  { type: "responseStarted", model: "gpt-test" },
+                  { type: "textDelta", text: "你好，我是 Silan。" },
+                ]),
+                Stream.fromEffect(
+                  Deferred.succeed(firstStreaming, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseFirst)),
+                  ),
+                ).pipe(
+                  Stream.flatMap(() =>
+                    Stream.make<SilanModelStreamEvent[]>({
+                      type: "completed",
+                      finishReason: "stop",
+                    }),
+                  ),
+                ),
+              );
+            }
+            return Stream.concat(
+              Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gpt-test" },
+                { type: "textDelta", text: "大家好，收到你的排队消息了。" },
+                { type: "completed", finishReason: "stop" },
+              ]),
+              Stream.fromEffect(Deferred.succeed(secondCompleted, undefined)).pipe(
+                Stream.flatMap(() => Stream.empty),
+              ),
+            );
+          },
+        }),
+      });
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner;
+
+        const qaBot = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("grp-ctx-qa-bot"),
+          change: {
+            action: "create",
+            name: "质量核查员",
+            summary: "负责只读质量核查",
+            tenancy: "permanent",
+            defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          },
+        })).bot;
+
+        // Group conversation is created WITHOUT an initial seed user message.
+        const groupConv = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("grp-ctx-conv"),
+          title: "不知道",
+        });
+        expect(groupConv.message).toBeUndefined();
+        expect(groupConv.conversation.messageCount).toBe(0);
+
+        const group = (yield* silan.mutateBotGroup(owner, {
+          commandId: CommandId.make("grp-ctx-create"),
+          change: {
+            action: "create",
+            title: "不知道",
+            goal: "验证群上下文不注入假用户消息",
+            conversationId: groupConv.conversation.id,
+            lead: { kind: "silan" },
+            members: [{ botId: qaBot.id, role: "reviewer" }],
+          },
+        })).group;
+
+        const workers = yield* runtime.work("foreground").pipe(Effect.forkScoped);
+
+        const turn1 = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("grp-ctx-msg-1"),
+          conversationId: groupConv.conversation.id,
+          expectedRevision: groupConv.conversation.revision,
+          content: "@Silan 你好",
+          runRequest: { materials: [] },
+        });
+        expect(turn1.runId).toBeDefined();
+
+        // Wait until Run 1 is mid-stream, then queue "大家好" while Silan is replying.
+        yield* Deferred.await(firstStreaming);
+        const turn2 = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("grp-ctx-msg-2"),
+          conversationId: groupConv.conversation.id,
+          expectedRevision: turn1.conversation.revision,
+          content: "大家好",
+          runRequest: { materials: [] },
+        });
+        expect(turn2.runId).toBeDefined();
+        expect(turn2.message.steering).toBe(true);
+
+        // Release Run 1 and verify the live foreground worker immediately drains Run 2 ("大家好").
+        yield* Deferred.succeed(releaseFirst, undefined);
+        yield* Deferred.await(secondCompleted);
+        yield* runtime.drain("foreground");
+
+        const detail = yield* silan.getConversation(owner, {
+          conversationId: groupConv.conversation.id,
+          includeRuns: true,
+        });
+        expect(detail.messages.toReversed().map((m) => m.content)).toEqual([
+          "@Silan 你好",
+          "大家好",
+        ]);
+        const run1 = detail.runs?.find((r) => r.id === turn1.runId);
+        const run2 = detail.runs?.find((r) => r.id === turn2.runId);
+        expect(run1).toMatchObject({ status: "completed", text: "你好，我是 Silan。" });
+        expect(run2).toMatchObject({
+          status: "completed",
+          text: "大家好，收到你的排队消息了。",
+        });
+        expect(run2?.steering).toBeUndefined();
+
+        // Group metadata MUST arrive via SilanContext system channel, never as a user bubble.
+        expect(seenContexts[0]?.currentGroup).toMatchObject({
+          groupId: group.id,
+          title: "不知道",
+          goal: "验证群上下文不注入假用户消息",
+          lead: { kind: "silan" },
+          members: [
+            expect.objectContaining({
+              botId: qaBot.id,
+              name: "质量核查员",
+              role: "reviewer",
+              summary: "负责只读质量核查",
+            }),
+          ],
+        });
+        expect(seenUserMessages[0]).toEqual(["@Silan 你好"]);
+
+        yield* Fiber.interrupt(workers);
+      }).pipe(
+        Effect.provide(makeTestLayer(makeStatefulProjectServiceLayer([]), scriptedModelLayer)),
+      );
+    });
   },
 );

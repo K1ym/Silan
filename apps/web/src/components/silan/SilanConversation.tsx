@@ -90,6 +90,7 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { navigateToSilanCompanion } from "../../silan/shell/silanCompanionNavigation";
+import { isInternalGroupSeedMessage } from "../../silan/bots/botState.logic";
 import {
   focusSilanComposer,
   rememberSilanRouteSelection,
@@ -1750,7 +1751,8 @@ export function SilanTimeline({
               <p className="text-sm text-muted-foreground" role="status">
                 <T>Loading conversation…</T>
               </p>
-            ) : messages.length === 0 && visibleOptimisticMessage === null ? (
+            ) : messages.every((message) => isInternalGroupSeedMessage(message.content)) &&
+              visibleOptimisticMessage === null ? (
               <Empty className="flex-1">
                 <EmptyHeader>
                   <EmptyTitle>
@@ -1762,107 +1764,117 @@ export function SilanTimeline({
                 </EmptyHeader>
               </Empty>
             ) : null}
-            {messages.map((message, index) => {
-              const anchoredWorks = partitionedWorks.byMessageId.get(message.id);
-              const isLatest = index === messages.length - 1;
-              const seenAttachmentIds = new Set<string>();
-              const availableFileAttachments: ChatFileAttachment[] = [];
-              for (const candidateMsg of [message, ...messages.slice(0, index).toReversed()]) {
-                for (const att of candidateMsg.attachments ?? []) {
-                  if (att.type === "file" && !seenAttachmentIds.has(att.id)) {
-                    seenAttachmentIds.add(att.id);
-                    availableFileAttachments.push({
-                      type: "file",
-                      id: att.id,
-                      name: att.name,
-                      mimeType: att.mimeType,
-                      sizeBytes: att.sizeBytes,
-                    });
+            {(() => {
+              const visibleMessages = messages.filter(
+                (message) => !isInternalGroupSeedMessage(message.content),
+              );
+              return visibleMessages.map((message, index) => {
+                const anchoredWorks = partitionedWorks.byMessageId.get(message.id);
+                const isLatest = index === visibleMessages.length - 1;
+                const seenAttachmentIds = new Set<string>();
+                const availableFileAttachments: ChatFileAttachment[] = [];
+                for (const candidateMsg of [
+                  message,
+                  ...visibleMessages.slice(0, index).toReversed(),
+                ]) {
+                  for (const att of candidateMsg.attachments ?? []) {
+                    if (att.type === "file" && !seenAttachmentIds.has(att.id)) {
+                      seenAttachmentIds.add(att.id);
+                      availableFileAttachments.push({
+                        type: "file",
+                        id: att.id,
+                        name: att.name,
+                        mimeType: att.mimeType,
+                        sizeBytes: att.sizeBytes,
+                      });
+                    }
                   }
                 }
-              }
-              return (
-                <div key={message.id} className="flex flex-col gap-6">
-                  {startsNewDay(messages[index - 1]?.createdAt, message.createdAt) ? (
-                    <p className="text-center text-xs text-muted-foreground">
-                      {formatDayAwareTimestamp(message.createdAt, timestampFormat)}
-                    </p>
-                  ) : null}
-                  <article
-                    className="group/timeline-row flex items-center justify-end gap-2"
-                    aria-label={gt("You")}
-                  >
-                    {conversationId && canFork && message.lifecycle === "active" ? (
-                      <span className="opacity-0 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
-                        <ForkMessage environmentId={environmentId} message={message} />
-                      </span>
+                return (
+                  <div key={message.id} className="flex flex-col gap-6">
+                    {startsNewDay(visibleMessages[index - 1]?.createdAt, message.createdAt) ? (
+                      <p className="text-center text-xs text-muted-foreground">
+                        {formatDayAwareTimestamp(message.createdAt, timestampFormat)}
+                      </p>
                     ) : null}
-                    <div className="flex max-w-3/4 flex-col items-end gap-1.5">
-                      {message.attachments && message.attachments.length > 0 ? (
-                        <SilanMessageAttachments
-                          environmentId={environmentId}
-                          attachments={message.attachments}
-                        />
+                    <article
+                      className="group/timeline-row flex items-center justify-end gap-2"
+                      aria-label={gt("You")}
+                    >
+                      {conversationId && canFork && message.lifecycle === "active" ? (
+                        <span className="opacity-0 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
+                          <ForkMessage environmentId={environmentId} message={message} />
+                        </span>
                       ) : null}
-                      {message.content.trim().length > 0 ? (
-                        <div
-                          dir="auto"
-                          className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
-                        >
-                          {message.content}
-                        </div>
-                      ) : null}
-                    </div>
-                  </article>
-                  {conversationId ? (
-                    <SilanResponse
-                      environmentId={environmentId}
-                      explicitEnvironmentId={explicitEnvironmentId}
-                      conversationId={conversationId}
-                      hostRef={hostRef}
-                      conversations={conversations}
-                      message={message}
-                      notes={notes}
-                      memories={memories}
-                      understandings={understandings}
-                      bots={bots}
-                      anchoredWorks={anchoredWorks}
-                      conversationTitles={conversationTitles}
-                      spacesById={spacesById}
-                      fileAttachments={availableFileAttachments}
-                      activeNoteReference={noteReference}
-                      canPauseMemory={canMutateMemory}
-                      canPauseUnderstanding={canMutateUnderstanding}
-                      onOpenNotes={onOpenNotes}
-                      onOpenWorkInPanel={onOpenWorkInPanel}
-                      onOpenEntity={handleOpenEntity}
-                      onClearNoteReference={handleClearNoteReference}
-                      onPauseEntity={(entity) => void handlePauseEntity(entity)}
-                      isLatest={isLatest}
-                      nextMessageCreatedAt={messages[index + 1]?.createdAt}
-                      busy={runBusy || recoveringRunId !== null}
-                      modelConfigured={modelConfigured}
-                      canSubmit={canSave && canAppend}
-                      onRecover={(runId, action) => void recoverRun(runId, action, message.content)}
-                      followEnd={followEnd}
-                      canFork={canFork}
-                    />
-                  ) : null}
-                  {anchoredWorks ? (
-                    <WorkEntries
-                      environmentId={environmentId}
-                      explicitEnvironmentId={explicitEnvironmentId}
-                      works={anchoredWorks}
-                      refresh={refreshWorks}
-                      isExpanded={isExpanded}
-                      onToggleExpanded={toggleExpanded}
-                      onRetryFailedWork={handleRetryFailedWork}
-                      onOpenWorkInPanel={onOpenWorkInPanel}
-                    />
-                  ) : null}
-                </div>
-              );
-            })}
+                      <div className="flex max-w-3/4 flex-col items-end gap-1.5">
+                        {message.attachments && message.attachments.length > 0 ? (
+                          <SilanMessageAttachments
+                            environmentId={environmentId}
+                            attachments={message.attachments}
+                          />
+                        ) : null}
+                        {message.content.trim().length > 0 ? (
+                          <div
+                            dir="auto"
+                            className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                          >
+                            {message.content}
+                          </div>
+                        ) : null}
+                      </div>
+                    </article>
+                    {conversationId ? (
+                      <SilanResponse
+                        environmentId={environmentId}
+                        explicitEnvironmentId={explicitEnvironmentId}
+                        conversationId={conversationId}
+                        hostRef={hostRef}
+                        conversations={conversations}
+                        message={message}
+                        notes={notes}
+                        memories={memories}
+                        understandings={understandings}
+                        bots={bots}
+                        anchoredWorks={anchoredWorks}
+                        conversationTitles={conversationTitles}
+                        spacesById={spacesById}
+                        fileAttachments={availableFileAttachments}
+                        activeNoteReference={noteReference}
+                        canPauseMemory={canMutateMemory}
+                        canPauseUnderstanding={canMutateUnderstanding}
+                        onOpenNotes={onOpenNotes}
+                        onOpenWorkInPanel={onOpenWorkInPanel}
+                        onOpenEntity={handleOpenEntity}
+                        onClearNoteReference={handleClearNoteReference}
+                        onPauseEntity={(entity) => void handlePauseEntity(entity)}
+                        isLatest={isLatest}
+                        nextMessageCreatedAt={visibleMessages[index + 1]?.createdAt}
+                        busy={runBusy || recoveringRunId !== null}
+                        modelConfigured={modelConfigured}
+                        canSubmit={canSave && canAppend}
+                        onRecover={(runId, action) =>
+                          void recoverRun(runId, action, message.content)
+                        }
+                        followEnd={followEnd}
+                        canFork={canFork}
+                      />
+                    ) : null}
+                    {anchoredWorks ? (
+                      <WorkEntries
+                        environmentId={environmentId}
+                        explicitEnvironmentId={explicitEnvironmentId}
+                        works={anchoredWorks}
+                        refresh={refreshWorks}
+                        isExpanded={isExpanded}
+                        onToggleExpanded={toggleExpanded}
+                        onRetryFailedWork={handleRetryFailedWork}
+                        onOpenWorkInPanel={onOpenWorkInPanel}
+                      />
+                    ) : null}
+                  </div>
+                );
+              });
+            })()}
             {visibleOptimisticMessage ? (
               <div
                 key={`optimistic:${visibleOptimisticMessage.commandId}`}

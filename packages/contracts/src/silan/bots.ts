@@ -632,6 +632,7 @@ export const SilanBotGroupChange = Schema.Union([
     title: Schema.optionalKey(boundedTrimmed(160)),
     goal: Schema.optionalKey(Schema.NullOr(boundedTrimmed(1_000))),
     spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+    conversationId: Schema.optionalKey(SilanConversationId),
     lead: Schema.optionalKey(SilanProjectLead),
     members: Schema.optionalKey(
       Schema.Array(SilanBotGroupMember).check(Schema.isMinLength(1), Schema.isMaxLength(12)),

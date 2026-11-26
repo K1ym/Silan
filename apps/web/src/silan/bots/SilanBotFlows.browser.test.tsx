@@ -9,25 +9,30 @@ import {
   type SilanGetBotRosterResult,
 } from "@t3tools/contracts/silan/bots";
 import {
+  SilanConversationId,
   SilanConversationTitle,
+  SilanMessageId,
   SilanPrincipalId,
   SilanRevision,
+  SilanRunId,
   SilanScopeId,
   SilanSpaceId,
   SilanSpaceMountId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { SidebarProvider } from "../../components/ui/sidebar";
 import { render } from "../../../test/render";
+import { silan } from "../../state/silan";
 import { CreateBotDialog } from "./BotFlows";
 import { silanBots } from "./botOperations";
 import { buildRunnerOptions } from "./SilanBotAvatar";
 import { SilanBotPage } from "./SilanBotPage";
-import { DissolveGroupDialog, SilanGroupPage } from "./SilanGroupPage";
+import { CreateGroupDialog, DissolveGroupDialog, SilanGroupPage } from "./SilanGroupPage";
 
 const ENV_ID = EnvironmentId.make("env-local");
 const SCOPE_ID = SilanScopeId.make("owner");
@@ -102,12 +107,36 @@ const SAMPLE_SPACES: ReadonlyArray<SilanSpaceEntry> = [
   },
 ];
 
+const DEFAULT_MOCK_PROVIDERS = [
+  {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: "codex",
+    displayName: "Codex",
+    enabled: true,
+    installed: true,
+    status: "ready",
+    isDefault: true,
+    auth: { status: "authenticated" },
+    models: [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true, isCustom: false }],
+  },
+];
+
 const mockState = vi.hoisted(() => ({
   calls: [] as Array<{ readonly label: string; readonly value: unknown }>,
   roster: null as SilanGetBotRosterResult | null,
+  providers: null as ReadonlyArray<Record<string, unknown>> | null,
+  silanDetails: new Map<string, Record<string, unknown>>(),
+  silanRuns: new Map<string, SilanRunSummary>(),
+  silanRunTexts: new Map<string, string>(),
+  serverConfig: null as Record<string, unknown> | null,
   reset() {
     mockState.calls = [];
     mockState.roster = null;
+    mockState.providers = null;
+    mockState.silanDetails = new Map();
+    mockState.silanRuns = new Map();
+    mockState.silanRunTexts = new Map();
+    mockState.serverConfig = null;
   },
 }));
 
@@ -117,31 +146,118 @@ vi.mock("../../components/ChatMarkdown", () => ({
 
 vi.mock("../shell/silanShellState", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../shell/silanShellState")>();
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  let stableSelectionAtom: import("effect/reactivity").Atom.Atom<unknown> | undefined;
   return {
     ...actual,
-    silanEnvironmentSelectionAtom: () =>
-      Atom.make({ status: "ready" as const, environmentId: ENV_ID }),
+    silanEnvironmentSelectionAtom: () => {
+      stableSelectionAtom ??= EffectAtom.make({ status: "ready" as const, environmentId: ENV_ID });
+      return stableSelectionAtom as never;
+    },
   };
 });
 
 vi.mock("../../state/server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../state/server")>();
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  let lastConfig: unknown = Symbol("unset");
+  let configAtom: import("effect/reactivity").Atom.Atom<unknown> = EffectAtom.make<unknown>(null);
+  let lastProviders: unknown = Symbol("unset");
+  let providersAtom: import("effect/reactivity").Atom.Atom<unknown> = EffectAtom.make<unknown>([]);
   return {
     ...actual,
-    providersIgnoringCheckedAtAtom: () =>
-      Atom.make([
-        {
-          instanceId: ProviderInstanceId.make("codex"),
-          driver: "codex",
-          displayName: "Codex",
-          enabled: true,
-          installed: true,
-          status: "ready",
-          isDefault: true,
-          auth: { status: "authenticated" },
-          models: [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true, isCustom: false }],
-        },
-      ] as never),
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: () => {
+        if (!Object.is(lastConfig, mockState.serverConfig)) {
+          lastConfig = mockState.serverConfig;
+          configAtom = EffectAtom.make(mockState.serverConfig);
+        }
+        return configAtom as never;
+      },
+    },
+    providersIgnoringCheckedAtAtom: () => {
+      const next = mockState.providers ?? DEFAULT_MOCK_PROVIDERS;
+      if (!Object.is(lastProviders, next)) {
+        lastProviders = next;
+        providersAtom = EffectAtom.make(next);
+      }
+      return providersAtom as never;
+    },
+  };
+});
+
+vi.mock("../../state/silan", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/silan")>();
+  const { AsyncResult: EffectAsyncResult, Atom: EffectAtom } = await import("effect/reactivity");
+  const stableNullErrorAtom = EffectAtom.make(null);
+  const stableDetailAtom = EffectAtom.make(EffectAsyncResult.success(undefined));
+  const stateAtomByDetails = new WeakMap<
+    Map<string, Record<string, unknown>>,
+    import("effect/reactivity").Atom.Atom<unknown>
+  >();
+  let lastRuns: unknown = Symbol("unset");
+  let runsAtom: import("effect/reactivity").Atom.Atom<unknown> = EffectAtom.make<unknown>(
+    new Map(),
+  );
+  const runTextAtoms = new Map<
+    string,
+    { value: string; atom: import("effect/reactivity").Atom.Atom<string> }
+  >();
+  const readinessAtomByConfigured = new Map<
+    boolean,
+    import("effect/reactivity").Atom.Atom<unknown>
+  >();
+  return {
+    ...actual,
+    silan: {
+      ...actual.silan,
+      stateAtom: () => {
+        const details = mockState.silanDetails;
+        let cached = stateAtomByDetails.get(details);
+        if (!cached) {
+          cached = EffectAtom.make({
+            generation: 1,
+            conversations: [],
+            details,
+          });
+          stateAtomByDetails.set(details, cached);
+        }
+        return cached as never;
+      },
+      detailAtom: () => stableDetailAtom as never,
+      runs: () => () => {
+        if (!Object.is(lastRuns, mockState.silanRuns)) {
+          lastRuns = mockState.silanRuns;
+          runsAtom = EffectAtom.make(mockState.silanRuns);
+        }
+        return runsAtom as never;
+      },
+      runText: () => () => (runId: string) => {
+        const value = mockState.silanRunTexts.get(runId) ?? "";
+        const cached = runTextAtoms.get(runId);
+        if (cached && cached.value === value) return cached.atom;
+        const atom = EffectAtom.make(value);
+        runTextAtoms.set(runId, { value, atom });
+        return atom;
+      },
+      streamErrorAtom: () => stableNullErrorAtom,
+      runStreamError: () => () => stableNullErrorAtom,
+      readinessAtom: () => {
+        const configured =
+          (mockState.serverConfig as { silanRuns?: { modelConfigured?: boolean } } | null)
+            ?.silanRuns?.modelConfigured ?? true;
+        let cached = readinessAtomByConfigured.get(configured);
+        if (!cached) {
+          cached = EffectAtom.make({
+            status: "ready" as const,
+            modelConfigured: configured,
+          });
+          readinessAtomByConfigured.set(configured, cached);
+        }
+        return cached as never;
+      },
+    },
   };
 });
 
@@ -236,6 +352,11 @@ vi.mock("../../state/use-atom-command", () => ({
           escalationTarget: { kind: "silan" },
           escalationWarning: null,
           receipt: {},
+        });
+      }
+      if (command.label === silan.createConversation.label) {
+        return AsyncResult.success({
+          conversation: { id: SilanConversationId.make("conv-grp-created") },
         });
       }
       return AsyncResult.success({});
@@ -759,5 +880,402 @@ describe("SilanBotFlows browser interactions", () => {
         },
       });
     });
+  });
+
+  it("triggers a Silan run on @Silan with default model and shows an inline sign-in notice for an unauthenticated Bot", async () => {
+    await setup();
+    await page.viewport(1440, 900);
+    const qaBotId = SilanBotId.make("bot-qa-unauth");
+    const groupConvId = SilanConversationId.make("conv-grp-1");
+
+    mockState.serverConfig = {
+      environment: { capabilities: { serverBrowser: false } },
+      silanRuns: { modelConfigured: true },
+      settings: {
+        silanModel: {
+          protocol: "chatCompletions",
+          baseUrl: "https://example.test/v1",
+          model: "gemini-4-hydrogen",
+          models: ["gemini-4-hydrogen"],
+        },
+      },
+    };
+    mockState.providers = [
+      {
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        status: "warning",
+        isDefault: true,
+        auth: { status: "unauthenticated" },
+        models: [{ slug: "gpt-5", name: "GPT-5", isDefault: true, isCustom: false }],
+      },
+    ];
+    mockState.silanDetails = new Map([
+      [
+        groupConvId,
+        {
+          conversation: {
+            id: groupConvId,
+            environmentId: ENV_ID,
+            ownerScope: SCOPE_ID,
+            createdByPrincipalId: OWNER_ID,
+            title: "不知道",
+            spaceId: SPACE_SILAN,
+            lifecycle: "active",
+            revision: SilanRevision.make(1),
+            messageCount: 1,
+            lastMessageAt: NOW,
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+          messages: [],
+        },
+      ],
+    ]);
+    mockState.roster = {
+      bots: [
+        {
+          id: qaBotId,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "质量核查员",
+          avatar: { seed: "qa" },
+          summary: "只读质量核查",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [
+        {
+          ...makeGroup(),
+          title: "不知道",
+          conversationId: groupConvId,
+          lead: { kind: "silan" },
+          members: [{ botId: qaBotId, role: "reviewer" }],
+        },
+      ],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
+
+    const composer = screen.container.querySelector(
+      "textarea[data-silan-composer-input]",
+    ) as HTMLTextAreaElement;
+    expect(composer).not.toBeNull();
+
+    // 1. @Silan 你好 with default model MUST include runRequest so the server enqueues Silan's reply.
+    await userEvent.click(composer);
+    await userEvent.type(composer, "@Silan 你好{Enter}");
+
+    await vi.waitFor(() => {
+      const appendCall = mockState.calls.find((c) => c.label === silan.appendUserMessage.label);
+      expect(appendCall?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          conversationId: groupConvId,
+          content: "@Silan 你好",
+          runRequest: { materials: [] },
+        },
+      });
+    });
+
+    // 2. Addressing an unauthenticated Bot must NOT stay silent: show an inline notice with Settings link.
+    mockState.calls = [];
+    await userEvent.type(composer, "@质量核查员 帮我看看{Enter}");
+
+    const notice = screen.getByTestId("group-inline-notice");
+    await expect.element(notice).toBeVisible();
+    await expect
+      .element(notice.getByText("质量核查员 hasn't signed in to Codex yet and can't reply."))
+      .toBeVisible();
+    await expect
+      .element(notice.getByRole("link", { name: "Sign in in Settings" }))
+      .toHaveAttribute("href", "/settings/providers");
+    expect(
+      mockState.calls.find((c) => c.label === silanBots.launchBotThread.label),
+    ).toBeUndefined();
+  });
+
+  it("creates a Group conversation without injecting a seed user message", async () => {
+    await setup();
+    const qaBotId = SilanBotId.make("bot-qa-create");
+    const bots: ReadonlyArray<SilanBotRosterEntry> = [
+      {
+        id: qaBotId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        revision: SilanRevision.make(1),
+        name: "质量核查员",
+        avatar: { seed: "qa" },
+        summary: "只读质量核查",
+        instructions: "",
+        source: "ownerCreated",
+        tenancy: "permanent",
+        spaceId: null,
+        originText: null,
+        leaveAt: null,
+        lifecycle: "active",
+        holds: [],
+        reportsTo: { kind: "silan" },
+        defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        budgetPolicy: { maxConsecutiveFailures: 3 },
+        skillNoteId: null,
+        categoryId: null,
+        pinnedAt: null,
+        sortOrder: 0,
+        proposal: null,
+        createdAt: NOW as never,
+        updatedAt: NOW as never,
+        activity: { state: "idle" },
+        memberships: [],
+        spaceMemberships: [],
+      },
+    ];
+
+    await using _screen = await render(
+      <CreateGroupDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        bots={bots}
+        initialMemberBotId={qaBotId}
+      />,
+      { router: "/bots" },
+    );
+
+    const titleInput = page.getByPlaceholder("Leave blank to name it after the goal");
+    await userEvent.fill(titleInput, "不知道");
+    const goalInput = page.getByLabelText("What are you solving together?");
+    await userEvent.fill(goalInput, "不知道");
+    await userEvent.click(page.getByRole("button", { name: "Start Group" }));
+
+    await vi.waitFor(() => {
+      const createConvCall = mockState.calls.find(
+        (c) => c.label === silan.createConversation.label,
+      );
+      expect(createConvCall).toBeDefined();
+      const input = (createConvCall?.value as { input?: Record<string, unknown> })?.input;
+      expect(input?.title).toBe("不知道");
+      expect(input?.initialMessage).toBeUndefined();
+    });
+  });
+
+  it("orders consumed steering messages before their merged reply and shows pending steering status while Silan replies", async () => {
+    await setup();
+    await page.viewport(1440, 900);
+    const groupConvId = SilanConversationId.make("conv-grp-steer");
+    const msg1Id = SilanMessageId.make("msg-1");
+    const msg2Id = SilanMessageId.make("msg-2");
+    const msg3Id = SilanMessageId.make("msg-3");
+    const msg4Id = SilanMessageId.make("msg-4");
+    const run1Id = SilanRunId.make("run-1");
+    const run2Id = SilanRunId.make("run-2");
+    const run3Id = SilanRunId.make("run-3");
+    const run4Id = SilanRunId.make("run-4");
+
+    mockState.serverConfig = {
+      environment: { capabilities: { serverBrowser: false } },
+      silanRuns: { modelConfigured: true },
+      settings: {
+        silanModel: {
+          protocol: "chatCompletions",
+          baseUrl: "https://example.test/v1",
+          model: "gemini-4-hydrogen",
+          models: ["gemini-4-hydrogen"],
+        },
+      },
+    };
+    mockState.silanDetails = new Map([
+      [
+        groupConvId,
+        {
+          conversation: {
+            id: groupConvId,
+            environmentId: ENV_ID,
+            ownerScope: SCOPE_ID,
+            createdByPrincipalId: OWNER_ID,
+            title: "不知道",
+            spaceId: SPACE_SILAN,
+            lifecycle: "active",
+            revision: SilanRevision.make(5),
+            messageCount: 4,
+            lastMessageAt: "2026-11-25T00:00:25.000Z",
+            createdAt: NOW,
+            updatedAt: "2026-11-25T00:00:25.000Z",
+          },
+          messages: [
+            {
+              id: msg1Id,
+              environmentId: ENV_ID,
+              ownerScope: SCOPE_ID,
+              conversationId: groupConvId,
+              authorPrincipalId: OWNER_ID,
+              kind: "user",
+              ordinal: 1,
+              content: "@Silan 你好",
+              lifecycle: "active",
+              revision: SilanRevision.make(1),
+              createdAt: "2026-11-25T00:00:10.000Z",
+              updatedAt: "2026-11-25T00:00:10.000Z",
+            },
+            {
+              id: msg2Id,
+              environmentId: ENV_ID,
+              ownerScope: SCOPE_ID,
+              conversationId: groupConvId,
+              authorPrincipalId: OWNER_ID,
+              kind: "user",
+              ordinal: 2,
+              content: "大家好",
+              steering: true,
+              lifecycle: "active",
+              revision: SilanRevision.make(1),
+              createdAt: "2026-11-25T00:00:15.000Z",
+              updatedAt: "2026-11-25T00:00:15.000Z",
+            },
+            {
+              id: msg3Id,
+              environmentId: ENV_ID,
+              ownerScope: SCOPE_ID,
+              conversationId: groupConvId,
+              authorPrincipalId: OWNER_ID,
+              kind: "user",
+              ordinal: 3,
+              content: "还在吗",
+              lifecycle: "active",
+              revision: SilanRevision.make(1),
+              createdAt: "2026-11-25T00:00:20.000Z",
+              updatedAt: "2026-11-25T00:00:20.000Z",
+            },
+            {
+              id: msg4Id,
+              environmentId: ENV_ID,
+              ownerScope: SCOPE_ID,
+              conversationId: groupConvId,
+              authorPrincipalId: OWNER_ID,
+              kind: "user",
+              ordinal: 4,
+              content: "顺便问一句",
+              steering: true,
+              lifecycle: "active",
+              revision: SilanRevision.make(1),
+              createdAt: "2026-11-25T00:00:25.000Z",
+              updatedAt: "2026-11-25T00:00:25.000Z",
+            },
+          ],
+        },
+      ],
+    ]);
+    mockState.silanRuns = new Map<string, SilanRunSummary>([
+      [
+        msg1Id,
+        {
+          id: run1Id,
+          inputMessageId: msg1Id,
+          status: "completed",
+          failure: null,
+          materialNames: [],
+        },
+      ],
+      [
+        msg2Id,
+        {
+          id: run2Id,
+          inputMessageId: msg2Id,
+          status: "completed",
+          failure: null,
+          materialNames: [],
+          steering: "consumed",
+        },
+      ],
+      [
+        msg3Id,
+        {
+          id: run3Id,
+          inputMessageId: msg3Id,
+          status: "running",
+          failure: null,
+          materialNames: [],
+        },
+      ],
+      [
+        msg4Id,
+        {
+          id: run4Id,
+          inputMessageId: msg4Id,
+          status: "queued",
+          failure: null,
+          materialNames: [],
+          steering: "pending",
+        },
+      ],
+    ]);
+    mockState.silanRunTexts = new Map([[run1Id, "你好！也向大家问好。"]]);
+    mockState.roster = {
+      bots: [],
+      categories: [],
+      groups: [
+        {
+          ...makeGroup(),
+          title: "不知道",
+          conversationId: groupConvId,
+          lead: { kind: "silan" },
+          members: [],
+        },
+      ],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
+
+    const laneText = screen.container.querySelector("[data-silan-grp-lane]")?.textContent ?? "";
+    expect(laneText.indexOf("大家好")).toBeGreaterThan(-1);
+    expect(laneText.indexOf("你好！也向大家问好。")).toBeGreaterThan(laneText.indexOf("大家好"));
+    await expect.element(screen.getByText("Silan will read this next.")).toBeVisible();
+    // Only the actively running run3 shows "Thinking…"; queued steering run4 must not duplicate it.
+    expect(screen.container.querySelectorAll('[data-testid^="group-silan-run-"]')).toHaveLength(2);
   });
 });

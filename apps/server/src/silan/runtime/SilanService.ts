@@ -69,7 +69,11 @@ import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
 import { CommandId, type ProjectId } from "@t3tools/contracts";
-import { SilanWorkObjectId, type SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanWorkObjectId,
+  type SilanConversationId,
+  type SilanSpaceId,
+} from "@t3tools/contracts/silan/domain";
 import {
   SilanNoteError,
   type SilanCreateNoteBlockInput,
@@ -160,6 +164,7 @@ import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.t
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
 import type {
   AvailableBotContext,
+  CurrentGroupContext,
   CurrentSpaceContext,
   SilanNowSurfaceContext,
 } from "../context/SilanContext.ts";
@@ -315,7 +320,14 @@ export class SilanService extends Context.Service<
       job: SilanJob,
       run: NoteRun,
       spaceId?: SilanSpaceId | null,
-    ) => Effect.Effect<ReadonlyArray<AvailableBotContext>, SilanAccessDeniedError>;
+      conversationId?: SilanConversationId,
+    ) => Effect.Effect<
+      {
+        readonly availableBots: ReadonlyArray<AvailableBotContext>;
+        readonly currentGroup: CurrentGroupContext | undefined;
+      },
+      SilanAccessDeniedError
+    >;
     readonly readRunNowSurface: (
       job: SilanJob,
       run: NoteRun,
@@ -1722,9 +1734,9 @@ const make = Effect.gen(function* () {
           .pipe(Effect.flatMap(publishWork)),
       (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
-    listRunBots: Effect.fn("SilanService.listRunBots")((job, run, spaceId) =>
+    listRunBots: Effect.fn("SilanService.listRunBots")((job, run, spaceId, conversationId) =>
       authorizeNoteRun(job, run).pipe(
-        Effect.flatMap((owner) => bots.listActiveForContext(owner, spaceId)),
+        Effect.flatMap((owner) => bots.listActiveForContext(owner, spaceId, conversationId)),
       ),
     ),
     getRunSpace: Effect.fn("SilanService.getRunSpace")(function* (job, run, spaceId) {

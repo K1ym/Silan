@@ -1,4 +1,11 @@
-import { EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts";
+import { silanSteeringStatus } from "@t3tools/client-runtime/state/silan";
+import {
+  EnvironmentId,
+  type ProjectId,
+  type ServerProvider,
+  type SilanReasoningEffort,
+  type ThreadId,
+} from "@t3tools/contracts";
 import type {
   SilanBotAccessLevel,
   SilanBotActivityState,
@@ -14,8 +21,17 @@ import type {
   SilanGetBotRosterResult,
   SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
-import type { SilanSpaceId, SilanSpaceMountId } from "@t3tools/contracts/silan/domain";
-import type { SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
+import type {
+  SilanConversationMessage,
+  SilanMessageId,
+  SilanSpaceId,
+  SilanSpaceMountId,
+} from "@t3tools/contracts/silan/domain";
+import type {
+  SilanRunRequest,
+  SilanRunSummary,
+  SilanStreamEvent,
+} from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry, SilanSpaceMount } from "@t3tools/contracts/silan/spaces";
 import * as Schema from "effect/Schema";
 
@@ -812,7 +828,7 @@ export function extractLeadingGroupMentionTarget(
   botsById: ReadonlyMap<SilanBotId, Pick<SilanBotRosterEntry, "name">>,
 ): { readonly kind: "bot"; readonly botId: SilanBotId } | { readonly kind: "silan" } {
   const trimmed = text.trim();
-  if (/^@silan(?=$|[\s，。！？：:,])/iu.test(trimmed)) {
+  if (/^@silan(?=$|[^A-Za-z0-9_-])/iu.test(trimmed)) {
     return { kind: "silan" };
   }
   const sortedMembers = [...group.members].sort((a, b) => {
@@ -823,20 +839,92 @@ export function extractLeadingGroupMentionTarget(
   for (const member of sortedMembers) {
     const name = botsById.get(member.botId)?.name.trim();
     if (!name) continue;
-    if (
-      trimmed === `@${name}` ||
-      trimmed.startsWith(`@${name} `) ||
-      trimmed.startsWith(`@${name}，`) ||
-      trimmed.startsWith(`@${name}：`) ||
-      trimmed.startsWith(`@${name}:`)
-    ) {
+    const prefix = `@${name}`;
+    if (trimmed === prefix) {
       return { kind: "bot", botId: member.botId };
+    }
+    if (trimmed.startsWith(prefix)) {
+      const nextChar = trimmed[prefix.length];
+      if (nextChar !== undefined && /[\s，。！？：:,]/u.test(nextChar)) {
+        return { kind: "bot", botId: member.botId };
+      }
     }
   }
   if (group.lead.kind === "bot") {
     return { kind: "bot", botId: group.lead.botId };
   }
   return { kind: "silan" };
+}
+
+export function buildGroupSilanRunRequest(input: {
+  readonly modelConfigured: boolean;
+  readonly overrides: {
+    readonly model?: string;
+    readonly reasoningEffort?: SilanReasoningEffort | null;
+  };
+}): SilanRunRequest | undefined {
+  if (!input.modelConfigured) return undefined;
+  return {
+    materials: [],
+    ...(input.overrides.model === undefined ? {} : { model: input.overrides.model }),
+    ...(input.overrides.reasoningEffort === undefined
+      ? {}
+      : { reasoningEffort: input.overrides.reasoningEffort }),
+  };
+}
+
+type BotRunnerAvailability =
+  | { readonly kind: "ready"; readonly providerLabel: string }
+  | {
+      readonly kind: "unauthenticated" | "notInstalled" | "disabled" | "unavailable";
+      readonly providerLabel: string;
+    };
+
+function isModelAdvertisedByProvider(provider: ServerProvider, model: string): boolean {
+  return (
+    provider.models.length === 0 ||
+    provider.models.some(
+      (candidate) =>
+        candidate.slug === model ||
+        candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+    )
+  );
+}
+
+export function diagnoseBotRunnerAvailability(
+  bot: Pick<SilanBotRosterEntry, "defaultRunner">,
+  providers: ReadonlyArray<ServerProvider>,
+  providerLabelsByInstanceId?: ReadonlyMap<string, string>,
+): BotRunnerAvailability {
+  const instanceKey = String(bot.defaultRunner.instanceId);
+  const snapshot = providers.find(
+    (candidate) => candidate.instanceId === bot.defaultRunner.instanceId,
+  );
+  const providerLabel =
+    snapshot?.displayName?.trim() || providerLabelsByInstanceId?.get(instanceKey) || instanceKey;
+
+  if (providers.length === 0) {
+    return { kind: "ready", providerLabel };
+  }
+  if (!snapshot) {
+    return { kind: "unavailable", providerLabel };
+  }
+  if (!snapshot.installed) {
+    return { kind: "notInstalled", providerLabel };
+  }
+  if (!snapshot.enabled) {
+    return { kind: "disabled", providerLabel };
+  }
+  if (snapshot.auth.status === "unauthenticated") {
+    return { kind: "unauthenticated", providerLabel };
+  }
+  if (
+    (snapshot.status !== "ready" && snapshot.status !== "warning") ||
+    !isModelAdvertisedByProvider(snapshot, bot.defaultRunner.model)
+  ) {
+    return { kind: "unavailable", providerLabel };
+  }
+  return { kind: "ready", providerLabel };
 }
 
 export interface GroupMentionToken {
@@ -886,4 +974,84 @@ export function tokenizeGroupMentionText(
 export function isInternalGroupSeedMessage(content: string): boolean {
   const trimmed = content.trim();
   return /^\[Group:\s+.+\]\s+Goal:/u.test(trimmed) || /^【群(?:聊)?：.+】目标：/u.test(trimmed);
+}
+
+export type GroupSilanTimelineEntry =
+  | {
+      readonly key: string;
+      readonly sortMs: number;
+      readonly kind: "silanUser";
+      readonly message: SilanConversationMessage;
+    }
+  | {
+      readonly key: string;
+      readonly sortMs: number;
+      readonly kind: "silanSteeringPending";
+      readonly messageId: SilanMessageId;
+    }
+  | {
+      readonly key: string;
+      readonly sortMs: number;
+      readonly kind: "silanAssistant";
+      readonly run: SilanRunSummary;
+      readonly createdAt: string;
+    };
+
+/** Anchors consumed steering messages before the reply that absorbed them and renders pending steering cleanly. */
+export function buildGroupSilanTimelineEntries(
+  messages: ReadonlyArray<SilanConversationMessage>,
+  runsState: ReadonlyMap<SilanMessageId, SilanRunSummary>,
+): ReadonlyArray<GroupSilanTimelineEntry> {
+  const entries: Array<GroupSilanTimelineEntry> = [];
+  let lastAssistantIndex: number | null = null;
+
+  for (const message of messages) {
+    const baseMs = Date.parse(message.createdAt) || 0;
+    const isSeed = isInternalGroupSeedMessage(message.content);
+    if (!isSeed) {
+      entries.push({
+        key: `u:${message.id}`,
+        sortMs: baseMs,
+        kind: "silanUser",
+        message,
+      });
+    }
+    const run = runsState.get(message.id);
+    const steering = silanSteeringStatus(message, run);
+    if (steering === "pending") {
+      if (!isSeed) {
+        entries.push({
+          key: `s:${message.id}`,
+          sortMs: baseMs + 1,
+          kind: "silanSteeringPending",
+          messageId: message.id,
+        });
+      }
+      continue;
+    }
+    if (steering === "consumed") {
+      if (lastAssistantIndex !== null) {
+        const anchor = entries[lastAssistantIndex];
+        if (anchor && anchor.kind === "silanAssistant") {
+          entries[lastAssistantIndex] = {
+            ...anchor,
+            sortMs: Math.max(anchor.sortMs, baseMs + 1),
+          };
+        }
+      }
+      continue;
+    }
+    if (run) {
+      lastAssistantIndex = entries.length;
+      entries.push({
+        key: `a:${run.id}`,
+        sortMs: baseMs + 1,
+        kind: "silanAssistant",
+        run,
+        createdAt: message.createdAt,
+      });
+    }
+  }
+
+  return entries;
 }

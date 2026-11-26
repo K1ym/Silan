@@ -22,8 +22,11 @@ import {
   INITIAL_BOT_STREAM_OVERLAY,
   applyBotStreamOverlayToRoster,
   applyGroupAtMention,
+  buildGroupSilanRunRequest,
+  buildGroupSilanTimelineEntries,
   deriveBotAvatarRingState,
   detectGroupAtTrigger,
+  diagnoseBotRunnerAvailability,
   extractLeadingGroupMentionTarget,
   isInternalGroupSeedMessage,
   isTemporaryBotSpaceLocked,
@@ -509,5 +512,139 @@ describe("botState.logic", () => {
     ]);
     expect(isInternalGroupSeedMessage("[Group: 迁移攻坚] Goal: 修好 118")).toBe(true);
     expect(isInternalGroupSeedMessage("@工程师 帮我看下")).toBe(false);
+
+    // @Silan with or without a space routes to Silan even in a Bot-led group;
+    // buildGroupSilanRunRequest always includes runRequest when configured.
+    expect(
+      extractLeadingGroupMentionTarget(
+        "@Silan你好",
+        { lead: { kind: "bot", botId: BOT_A }, members: [{ botId: BOT_A, role: "helper" }] },
+        botsById,
+      ),
+    ).toEqual({ kind: "silan" });
+    expect(buildGroupSilanRunRequest({ modelConfigured: true, overrides: {} })).toEqual({
+      materials: [],
+    });
+    expect(
+      buildGroupSilanRunRequest({
+        modelConfigured: true,
+        overrides: { model: "gemini-4-hydrogen", reasoningEffort: "low" },
+      }),
+    ).toEqual({
+      materials: [],
+      model: "gemini-4-hydrogen",
+      reasoningEffort: "low",
+    });
+    expect(buildGroupSilanRunRequest({ modelConfigured: false, overrides: {} })).toBeUndefined();
+
+    // Runner availability distinguishes unauthenticated, notInstalled, disabled, and ready states.
+    expect(
+      diagnoseBotRunnerAvailability(qaBot, [
+        {
+          instanceId: "codex" as never,
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          models: [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true, isCustom: false }],
+        } as never,
+      ]),
+    ).toEqual({ kind: "unauthenticated", providerLabel: "Codex" });
+    expect(
+      diagnoseBotRunnerAvailability(qaBot, [
+        {
+          instanceId: "codex" as never,
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true, isCustom: false }],
+        } as never,
+      ]),
+    ).toEqual({ kind: "ready", providerLabel: "Codex" });
+
+    // Group Silan timeline: hides legacy seed bubbles, anchors merged replies after
+    // consumed steering messages, and shows pending steering without duplicate runs.
+    const timeline = buildGroupSilanTimelineEntries(
+      [
+        {
+          id: "seed" as never,
+          content: "【群：不知道】目标：不知道",
+          createdAt: "2026-11-25T00:00:01.000Z",
+        } as never,
+        {
+          id: "m1" as never,
+          content: "@Silan 你好",
+          createdAt: "2026-11-25T00:00:10.000Z",
+        } as never,
+        {
+          id: "m2" as never,
+          content: "大家好",
+          steering: true,
+          createdAt: "2026-11-25T00:00:15.000Z",
+        } as never,
+        {
+          id: "m3" as never,
+          content: "还在吗",
+          createdAt: "2026-11-25T00:00:20.000Z",
+        } as never,
+        {
+          id: "m4" as never,
+          content: "排队消息",
+          steering: true,
+          createdAt: "2026-11-25T00:00:25.000Z",
+        } as never,
+      ],
+      new Map([
+        [
+          "m1" as never,
+          {
+            id: "r1" as never,
+            inputMessageId: "m1" as never,
+            status: "completed",
+            failure: null,
+            materialNames: [],
+          },
+        ],
+        [
+          "m2" as never,
+          {
+            id: "r2" as never,
+            inputMessageId: "m2" as never,
+            status: "completed",
+            failure: null,
+            materialNames: [],
+            steering: "consumed",
+          },
+        ],
+        [
+          "m3" as never,
+          {
+            id: "r3" as never,
+            inputMessageId: "m3" as never,
+            status: "running",
+            failure: null,
+            materialNames: [],
+          },
+        ],
+        [
+          "m4" as never,
+          {
+            id: "r4" as never,
+            inputMessageId: "m4" as never,
+            status: "queued",
+            failure: null,
+            materialNames: [],
+            steering: "pending",
+          },
+        ],
+      ]),
+    );
+    const orderedKeys = [...timeline].sort((a, b) => a.sortMs - b.sortMs).map((item) => item.key);
+    expect(orderedKeys).toEqual(["u:m1", "u:m2", "a:r1", "u:m3", "a:r3", "u:m4", "s:m4"]);
   });
 });

@@ -1,6 +1,7 @@
 import type { ProjectId } from "@t3tools/contracts";
 import type {
   SilanBotAccessLevel,
+  SilanBotGroupId,
   SilanBotId,
   SilanBotProjectRole,
   SilanBotTenancy,
@@ -153,6 +154,23 @@ export type CurrentSpaceContext = {
   readonly mounts: ReadonlyArray<CurrentSpaceMountContext>;
 };
 
+type CurrentGroupMemberContext = {
+  readonly botId: SilanBotId;
+  readonly name: string;
+  readonly role: "helper" | "reviewer";
+  readonly summary: string;
+};
+
+export type CurrentGroupContext = {
+  readonly groupId: SilanBotGroupId;
+  readonly title: string;
+  readonly goal: string | null;
+  readonly lead:
+    | { readonly kind: "silan" }
+    | { readonly kind: "bot"; readonly botId: SilanBotId; readonly name: string };
+  readonly members: ReadonlyArray<CurrentGroupMemberContext>;
+};
+
 export type SilanRecall = Pick<
   SilanUnderstanding,
   "id" | "revision" | "text" | "origin" | "scope" | "source" | "confirmed" | "matterId"
@@ -290,6 +308,7 @@ export function formatSilanLocalTimeOfDay(
 function dynamicMessage(context: {
   readonly conversation: ConversationContext | undefined;
   readonly currentSpace?: CurrentSpaceContext | undefined;
+  readonly currentGroup?: CurrentGroupContext | undefined;
   readonly availableBots?: ReadonlyArray<AvailableBotContext> | undefined;
   readonly nowSurface?: SilanNowSurfaceContext | undefined;
   readonly externalMcp?:
@@ -360,6 +379,7 @@ export function compileSilanContext(options: {
   readonly workingDefaults?: ReadonlyArray<SilanWorkingDefault>;
   readonly conversation?: ConversationContext;
   readonly currentSpace?: CurrentSpaceContext;
+  readonly currentGroup?: CurrentGroupContext;
   readonly materials: ReadonlyArray<MaterialMetadata>;
   readonly noteReference?: NoteReferenceContext;
   readonly steeringNotes?: ReadonlyArray<
@@ -399,6 +419,7 @@ export function compileSilanContext(options: {
     dynamicMessage({
       conversation: options.conversation,
       currentSpace: options.currentSpace,
+      currentGroup: options.currentGroup,
       availableBots: options.availableBots?.length ? options.availableBots : undefined,
       nowSurface: options.nowSurface,
       externalMcp: options.externalMcpTools?.length

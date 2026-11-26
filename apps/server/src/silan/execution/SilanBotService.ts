@@ -99,6 +99,7 @@ import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import {
   type AvailableBotContext,
+  type CurrentGroupContext,
   type SilanNowSurfaceAttentionItem,
   type SilanNowSurfaceContext,
   type SilanNowSurfaceRecentDecision,
@@ -1984,6 +1985,18 @@ const make = Effect.gen(function* () {
           if (change.spaceId !== undefined && change.spaceId !== null) {
             yield* requireSpaceExists(owner, change.spaceId);
           }
+          if (change.conversationId !== undefined) {
+            if (
+              current.conversationId !== null &&
+              current.conversationId !== change.conversationId
+            ) {
+              return yield* fail("invalidTransition");
+            }
+            yield* store
+              .readConversation(owner, change.conversationId)
+              .pipe(Effect.mapError(() => fail("notFound")));
+          }
+          const nextConversationId = change.conversationId ?? current.conversationId;
           if (change.members) {
             for (const member of change.members) {
               if (!botsMap.has(member.botId)) return yield* fail("notFound");
@@ -2012,6 +2025,7 @@ const make = Effect.gen(function* () {
             title: change.title ?? current.title,
             goal: change.goal !== undefined ? change.goal : current.goal,
             spaceId: nextSpaceId,
+            conversationId: nextConversationId,
             lead: nextLead,
             members: nextMembers,
             updatedAt: now,
@@ -2019,18 +2033,22 @@ const make = Effect.gen(function* () {
           yield* sql`
               UPDATE silan_bot_groups
               SET revision = ${group.revision}, space_id = ${nextSpaceId},
+                conversation_id = ${nextConversationId},
                 group_json = ${encodeGroup(group)}, updated_at = ${now}
               WHERE environment_id = ${owner.environmentId}
                 AND owner_scope = ${owner.ownerScope}
                 AND group_id = ${group.id}
             `;
-          if (current.conversationId !== null && change.spaceId !== undefined) {
+          if (
+            nextConversationId !== null &&
+            (change.spaceId !== undefined || change.conversationId !== undefined)
+          ) {
             const previousConv = yield* store
-              .readConversation(owner, current.conversationId)
+              .readConversation(owner, nextConversationId)
               .pipe(Effect.orElseSucceed(() => undefined));
             const updatedConv = yield* store.bindConversationSpaceInTx(
               owner,
-              current.conversationId,
+              nextConversationId,
               nextSpaceId,
               now,
             );
@@ -3517,30 +3535,56 @@ const make = Effect.gen(function* () {
   });
 
   const listActiveForContext = Effect.fn("SilanBotService.listActiveForContext")(
-    (owner: SilanOwner, currentSpaceId?: SilanSpaceId | null) =>
+    (
+      owner: SilanOwner,
+      currentSpaceId?: SilanSpaceId | null,
+      conversationId?: SilanConversationId,
+    ) =>
       store
         .readSnapshot(
           Effect.gen(function* () {
-            const activeRows = yield* sql<{ readonly json: string }>`
-            SELECT bot_json AS json FROM silan_bots
-            WHERE environment_id = ${owner.environmentId}
-              AND owner_scope = ${owner.ownerScope}
-              AND lifecycle = 'active'
-            ORDER BY sort_order ASC
-          `;
-            if (activeRows.length === 0) return [] as ReadonlyArray<AvailableBotContext>;
+            const [activeRows, groupRows] = yield* Effect.all([
+              sql<{ readonly json: string }>`
+                SELECT bot_json AS json FROM silan_bots
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND lifecycle = 'active'
+                ORDER BY sort_order ASC
+              `,
+              conversationId === undefined
+                ? Effect.succeed([] as ReadonlyArray<{ readonly json: string }>)
+                : sql<{ readonly json: string }>`
+                    SELECT group_json AS json FROM silan_bot_groups
+                    WHERE environment_id = ${owner.environmentId}
+                      AND owner_scope = ${owner.ownerScope}
+                      AND conversation_id = ${conversationId}
+                      AND lifecycle = 'active'
+                    LIMIT 1
+                  `,
+            ]);
+            const group = groupRows[0] ? decodeGroup(groupRows[0].json) : undefined;
+            if (activeRows.length === 0 && !group) {
+              return {
+                availableBots: [] as ReadonlyArray<AvailableBotContext>,
+                currentGroup: undefined as CurrentGroupContext | undefined,
+              };
+            }
             const [botsMap, membershipRows, spaceMembershipRows] = yield* Effect.all([
               readBotsMap(owner),
-              sql<{ readonly json: string }>`
-                SELECT membership_json AS json FROM silan_bot_project_memberships
-                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-                ORDER BY project_id ASC
-              `,
-              sql<{ readonly json: string }>`
-                SELECT membership_json AS json FROM silan_space_bot_memberships
-                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-                ORDER BY space_id ASC
-              `,
+              activeRows.length === 0
+                ? Effect.succeed([] as ReadonlyArray<{ readonly json: string }>)
+                : sql<{ readonly json: string }>`
+                    SELECT membership_json AS json FROM silan_bot_project_memberships
+                    WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                    ORDER BY project_id ASC
+                  `,
+              activeRows.length === 0
+                ? Effect.succeed([] as ReadonlyArray<{ readonly json: string }>)
+                : sql<{ readonly json: string }>`
+                    SELECT membership_json AS json FROM silan_space_bot_memberships
+                    WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                    ORDER BY space_id ASC
+                  `,
             ]);
             const membershipsByBot = new Map<SilanBotId, SilanBotProjectMembership[]>();
             for (const { json } of membershipRows) {
@@ -3556,7 +3600,7 @@ const make = Effect.gen(function* () {
               list.push(m);
               spaceMembershipsByBot.set(m.botId, list);
             }
-            const result: AvailableBotContext[] = [];
+            const availableBots: AvailableBotContext[] = [];
             for (const { json } of activeRows) {
               const bot = decodeBot(json);
               if (bot.holds.length > 0 || !evaluateOrgChain(bot, botsMap).healthy) continue;
@@ -3575,7 +3619,7 @@ const make = Effect.gen(function* () {
                   access,
                 }),
               );
-              result.push({
+              availableBots.push({
                 botId: bot.id,
                 name: bot.name,
                 summary: utf8Prefix(bot.summary, 160),
@@ -3590,9 +3634,33 @@ const make = Effect.gen(function* () {
                   }),
                 ),
               });
-              if (result.length >= 16) break;
+              if (availableBots.length >= 16) break;
             }
-            return result;
+            const currentGroup: CurrentGroupContext | undefined = group
+              ? {
+                  groupId: group.id,
+                  title: group.title,
+                  goal: group.goal,
+                  lead:
+                    group.lead.kind === "silan"
+                      ? ({ kind: "silan" } as const)
+                      : {
+                          kind: "bot" as const,
+                          botId: group.lead.botId,
+                          name: botsMap.get(group.lead.botId)?.name ?? String(group.lead.botId),
+                        },
+                  members: group.members.map((member) => {
+                    const bot = botsMap.get(member.botId);
+                    return {
+                      botId: member.botId,
+                      name: bot?.name ?? String(member.botId),
+                      role: member.role,
+                      summary: bot ? utf8Prefix(bot.summary, 160) : "",
+                    };
+                  }),
+                }
+              : undefined;
+            return { availableBots, currentGroup };
           }),
         )
         .pipe(Effect.catchTags({ SqlError: Effect.die })),
