@@ -44,6 +44,8 @@ import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 import { SilanCreateSpaceDialog, SilanSpaceSeal, useSilanSpacesState } from "../spaces";
 import {
   partitionSilanSidebarSpacesAndTopics,
+  resolveSilanSeedSpaceInitialTitle,
+  resolveSilanTopicDisplayTitle,
   type SilanSidebarSpaceRow,
 } from "../spaces/silanSpaces.logic";
 import {
@@ -65,7 +67,11 @@ const emptyConversationsStateAtom = Atom.make<{
   readonly conversations: ReadonlyArray<
     import("@t3tools/contracts/silan/domain").SilanConversation
   >;
-}>({ conversations: [] });
+  readonly details: ReadonlyMap<
+    SilanConversationId,
+    { readonly messages: ReadonlyArray<{ readonly content: string }> }
+  >;
+}>({ conversations: [], details: new Map() });
 const emptyBusyConversationsSetAtom = Atom.make<ReadonlySet<SilanConversationId>>(
   new Set<SilanConversationId>(),
 );
@@ -1512,7 +1518,14 @@ export function SilanSidebarList() {
                           />
                         )}
                         <span className="min-w-0 flex-1 truncate">
-                          {child.title || gt("Untitled topic")}
+                          {child.jump.kind === "conversation"
+                            ? resolveSilanTopicDisplayTitle({
+                                title: child.title,
+                                messages: silanConvState.details.get(child.jump.conversationId)
+                                  ?.messages,
+                                fallback: gt("New topic"),
+                              })
+                            : child.title || gt("New topic")}
                         </span>
                         {child.actor.kind === "you" || child.actor.kind === "work" ? (
                           child.actor.runnerLabel ? (
@@ -1575,6 +1588,11 @@ export function SilanSidebarList() {
             <div className="flex flex-col">
               {shownOtherTopics.map((topic) => {
                 const isSelectedTopic = onSilanRoute && activeConversationId === topic.id;
+                const displayTitle = resolveSilanTopicDisplayTitle({
+                  title: topic.title,
+                  messages: silanConvState.details.get(topic.id)?.messages,
+                  fallback: gt("New topic"),
+                });
                 return (
                   <div
                     key={topic.id}
@@ -1612,7 +1630,7 @@ export function SilanSidebarList() {
                             : "text-muted-foreground group-hover/row:text-foreground",
                         )}
                       >
-                        {topic.title || gt("Untitled topic")}
+                        {displayTitle}
                       </span>
                     </button>
 
@@ -1625,7 +1643,7 @@ export function SilanSidebarList() {
                                 size="icon-xs"
                                 variant="ghost-muted"
                                 aria-label={gt("More actions for {name}", {
-                                  name: topic.title || gt("Untitled topic"),
+                                  name: displayTitle,
                                 })}
                               />
                             }
@@ -1677,7 +1695,14 @@ export function SilanSidebarList() {
       {createSpaceOpen ? (
         <SilanCreateSpaceDialog
           open={createSpaceOpen}
-          onOpenChange={setCreateSpaceOpen}
+          onOpenChange={(open) => {
+            setCreateSpaceOpen(open);
+            if (!open) setCreateSpaceSeedConvId(null);
+          }}
+          initialTitle={resolveSilanSeedSpaceInitialTitle(
+            silanConvState.conversations,
+            createSpaceSeedConvId,
+          )}
           mountableProjects={mountableProjects}
           mountSharingMap={mountSharingMap}
           onSubmit={async (values) => {

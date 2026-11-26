@@ -612,3 +612,36 @@ export function filterMountableProjects(
 export function isNoteEditedBySilan(page: Pick<SilanNotePage, "updatedBy">): boolean {
   return page.updatedBy.actor === "silan";
 }
+
+export function resolveSilanSeedSpaceInitialTitle(
+  conversations: ReadonlyArray<Pick<SilanConversation, "id" | "title">>,
+  seedConversationId: SilanConversationId | null,
+): string {
+  if (!seedConversationId) return "";
+  const match = conversations.find((conv) => conv.id === seedConversationId);
+  return match?.title?.trim() ?? "";
+}
+
+const SILAN_TOPIC_PREVIEW_MAX_CHARS = 28;
+
+export function resolveSilanTopicDisplayTitle(input: {
+  readonly title: string | null | undefined;
+  readonly messages?: ReadonlyArray<{ readonly content: string }> | undefined;
+  readonly fallback: string;
+}): string {
+  const explicit = input.title?.trim();
+  if (explicit) return explicit;
+  for (const message of input.messages ?? []) {
+    const firstLine = message.content
+      .split(/[\r\n]/u)
+      .map((line) => line.replace(/\s+/gu, " ").trim())
+      .find((line) => line.length > 0);
+    if (firstLine) {
+      const glyphs = Array.from(firstLine);
+      return glyphs.length > SILAN_TOPIC_PREVIEW_MAX_CHARS
+        ? `${glyphs.slice(0, SILAN_TOPIC_PREVIEW_MAX_CHARS).join("").trimEnd()}…`
+        : firstLine;
+    }
+  }
+  return input.fallback;
+}

@@ -197,7 +197,10 @@ export function createSilanOperations<R, E>(
     const [id, conversationId] = JSON.parse(key) as [EnvironmentId, SilanConversationId];
     return Atom.map(
       stateAtom(id),
-      (state) => state.details.get(conversationId)?.conversation?.title ?? null,
+      (state) =>
+        state.details.get(conversationId)?.conversation?.title ??
+        state.conversations.find((conversation) => conversation.id === conversationId)?.title ??
+        null,
     );
   });
   const conversationTitle = (id: EnvironmentId, conversationId: SilanConversationId) =>

@@ -10,6 +10,7 @@ import { useState } from "react";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { SilanSpaceSeal } from "../../silan/spaces";
+import { resolveSilanTopicDisplayTitle } from "../../silan/spaces/silanSpaces.logic";
 import { useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { silan } from "../../state/silan";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
@@ -320,9 +321,14 @@ function TopicRow({
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const state = useAtomValue(silan.stateAtom(environmentId));
   const runBusy = useAtomValue(silan.runBusy(environmentId)(entry.conversation.id));
   const status = entry.status === "idle" && runBusy ? "work" : entry.status;
-  const title = entry.conversation.title?.trim() || gt("Untitled conversation");
+  const title = resolveSilanTopicDisplayTitle({
+    title: entry.conversation.title,
+    messages: state.details.get(entry.conversation.id)?.messages,
+    fallback: gt("New topic"),
+  });
 
   return (
     <div

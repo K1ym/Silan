@@ -20,7 +20,9 @@ import {
   filterMountableProjects,
   partitionSilanSidebarSpacesAndTopics,
   resolveConversationSpaceProposal,
+  resolveSilanSeedSpaceInitialTitle,
   resolveSilanSpaceSealTone,
+  resolveSilanTopicDisplayTitle,
   resolveSpaceDelegationMountState,
   shortenSilanDisplayPath,
   SILAN_SPACE_SEAL_TONES,
@@ -338,5 +340,49 @@ describe("silanSpaces.logic", () => {
         "/home/ubuntu/.t3/worktrees/eremion/frontend-space-motion-184223c467c0028f",
       ),
     ).toBe("~/…/frontend-space-motion-184223c467c0028f");
+  });
+
+  it("derives create-space initial title from seed conversation and resolves untitled topic display", () => {
+    const namedId = SilanConversationId.make("conv-named");
+    const untitledId = SilanConversationId.make("conv-untitled");
+    const conversations = [
+      { id: namedId, title: "  发布前核对  " },
+      { id: untitledId, title: null },
+    ];
+
+    expect(resolveSilanSeedSpaceInitialTitle(conversations, namedId)).toBe("发布前核对");
+    expect(resolveSilanSeedSpaceInitialTitle(conversations, untitledId)).toBe("");
+    expect(resolveSilanSeedSpaceInitialTitle(conversations, null)).toBe("");
+
+    // Explicit title always wins over first message preview and fallback
+    expect(
+      resolveSilanTopicDisplayTitle({
+        title: "发布前核对",
+        messages: [{ content: "帮我看下 0119 迁移脚本" }],
+        fallback: "New topic",
+      }),
+    ).toBe("发布前核对");
+
+    // While title is null, falls back to truncated first message when loaded, else fallback label
+    expect(
+      resolveSilanTopicDisplayTitle({
+        title: null,
+        messages: [
+          {
+            content:
+              "\n帮我看下 0119 迁移脚本能不能直接跑，顺便让质量核查员盯一下回滚检查。\n第二行",
+          },
+        ],
+        fallback: "New topic",
+      }),
+    ).toBe("帮我看下 0119 迁移脚本能不能直接跑，顺便让质量核查…");
+
+    expect(
+      resolveSilanTopicDisplayTitle({
+        title: null,
+        messages: [],
+        fallback: "New topic",
+      }),
+    ).toBe("New topic");
   });
 });

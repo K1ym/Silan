@@ -29,6 +29,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SilanCompanionAvatar } from "../silanAvatars";
+import { resolveSilanTopicDisplayTitle } from "../spaces/silanSpaces.logic";
 import { useSilanSpacesState } from "../spaces/silanSpacesState";
 import { parseActiveSilanSpaceId } from "./silanCompanionNavigation";
 import { resolveSilanMachineDisplayLabel } from "./silanMachineLabel.logic";
@@ -49,7 +50,11 @@ const emptyConvStateAtom = Atom.make<{
     readonly title: string | null;
     readonly spaceId?: string | null | undefined;
   }>;
-}>({ conversations: [] });
+  readonly details: ReadonlyMap<
+    SilanConversationId,
+    { readonly messages: ReadonlyArray<{ readonly content: string }> }
+  >;
+}>({ conversations: [], details: new Map() });
 
 type CornerFlowerKind = "idle" | "off" | "wait" | "work" | "err";
 
@@ -328,7 +333,11 @@ export function SilanNow({
       : undefined) ??
     convState.conversations[0];
   const awayTopicRawTitle = targetTopic
-    ? (targetTopic.title ?? "").trim() || gt("Untitled topic")
+    ? resolveSilanTopicDisplayTitle({
+        title: targetTopic.title,
+        messages: convState.details.get(targetTopic.id)?.messages,
+        fallback: gt("New topic"),
+      })
     : null;
   const rememberedTopicTitle = awayTopicRawTitle
     ? awayTopicRawTitle.startsWith("《") && awayTopicRawTitle.endsWith("》")
