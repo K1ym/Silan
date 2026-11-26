@@ -34,6 +34,7 @@ import {
   reduceBotStreamOverlay,
   resolveBotJoinedSpaces,
   resolveBotLaunchTarget,
+  resolveEffectiveBotRunner,
   resolveGroupBoundSpace,
   resolveGroupDispatchTarget,
   stripBotGuidancePrefix,
@@ -651,5 +652,107 @@ describe("botState.logic", () => {
     );
     const orderedKeys = [...timeline].sort((a, b) => a.sortMs - b.sortMs).map((item) => item.key);
     expect(orderedKeys).toEqual(["u:m1", "u:m2", "a:r1", "u:m3", "a:r3", "u:m4", "s:m4"]);
+
+    // Session-level temporary runner override precedence: group > conversation > bot default.
+    const convId = "conv-override" as never;
+    const defaultBot = makeBot(BOT_A, "质量核查员", {
+      defaultRunner: { instanceId: "codex" as never, model: "gpt-5" },
+    });
+    const claudeRunner = { instanceId: "claude" as never, model: "claude-sonnet-4-6" };
+    const cursorRunner = { instanceId: "cursor" as never, model: "cursor-fast" };
+    expect(
+      resolveEffectiveBotRunner({
+        bot: defaultBot,
+        runnerOverrides: [],
+        groupId: GROUP_ID,
+        conversationId: convId,
+      }),
+    ).toEqual({
+      runner: defaultBot.defaultRunner,
+      isOverride: false,
+      overrideScope: null,
+    });
+    expect(
+      resolveEffectiveBotRunner({
+        bot: defaultBot,
+        runnerOverrides: [
+          {
+            scope: { kind: "conversation", conversationId: convId },
+            botId: BOT_A,
+            runner: claudeRunner,
+            updatedAt: "2026-11-26T00:00:00.000Z",
+          },
+        ],
+        groupId: GROUP_ID,
+        conversationId: convId,
+      }),
+    ).toEqual({
+      runner: claudeRunner,
+      isOverride: true,
+      overrideScope: { kind: "conversation", conversationId: convId },
+    });
+    expect(
+      resolveEffectiveBotRunner({
+        bot: defaultBot,
+        runnerOverrides: [
+          {
+            scope: { kind: "conversation", conversationId: convId },
+            botId: BOT_A,
+            runner: claudeRunner,
+            updatedAt: "2026-11-26T00:00:00.000Z",
+          },
+          {
+            scope: { kind: "group", groupId: GROUP_ID },
+            botId: BOT_A,
+            runner: cursorRunner,
+            updatedAt: "2026-11-26T00:01:00.000Z",
+          },
+        ],
+        groupId: GROUP_ID,
+        conversationId: convId,
+      }),
+    ).toEqual({
+      runner: cursorRunner,
+      isOverride: true,
+      overrideScope: { kind: "group", groupId: GROUP_ID },
+    });
+
+    // Overriding an unauthenticated default runner with a ready provider diagnoses as ready.
+    expect(
+      diagnoseBotRunnerAvailability(
+        defaultBot,
+        [
+          {
+            instanceId: "codex" as never,
+            driver: "codex" as never,
+            displayName: "Codex",
+            enabled: true,
+            installed: true,
+            status: "warning",
+            auth: { status: "unauthenticated" },
+            models: [{ slug: "gpt-5", name: "GPT-5", isDefault: true, isCustom: false }],
+          } as never,
+          {
+            instanceId: "claude" as never,
+            driver: "claude" as never,
+            displayName: "Claude",
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            models: [
+              {
+                slug: "claude-sonnet-4-6",
+                name: "Claude Sonnet 4.6",
+                isDefault: true,
+                isCustom: false,
+              },
+            ],
+          } as never,
+        ],
+        undefined,
+        claudeRunner,
+      ),
+    ).toEqual({ kind: "ready", providerLabel: "Claude" });
   });
 });

@@ -17,11 +17,15 @@ import type {
   SilanBotLiveActivity,
   SilanBotProjectRole,
   SilanBotRosterEntry,
+  SilanBotRunner,
+  SilanBotRunnerOverride,
+  SilanBotRunnerScope,
   SilanBotThreadAssignment,
   SilanGetBotRosterResult,
   SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
 import type {
+  SilanConversationId,
   SilanConversationMessage,
   SilanMessageId,
   SilanSpaceId,
@@ -899,15 +903,54 @@ function isModelAdvertisedByProvider(provider: ServerProvider, model: string): b
   );
 }
 
+interface ResolvedEffectiveBotRunner {
+  readonly runner: SilanBotRunner;
+  readonly isOverride: boolean;
+  readonly overrideScope: SilanBotRunnerScope | null;
+}
+
+/** Resolves the Bot's active runner for a Group or conversation (group override > conversation override > default). */
+export function resolveEffectiveBotRunner(input: {
+  readonly bot: Pick<SilanBotRosterEntry, "id" | "defaultRunner">;
+  readonly runnerOverrides?: ReadonlyArray<SilanBotRunnerOverride> | undefined;
+  readonly groupId?: SilanBotGroupId | null | undefined;
+  readonly conversationId?: SilanConversationId | null | undefined;
+}): ResolvedEffectiveBotRunner {
+  const overrides = input.runnerOverrides ?? [];
+  if (input.groupId) {
+    const groupMatch = overrides.find(
+      (item) =>
+        item.botId === input.bot.id &&
+        item.scope.kind === "group" &&
+        item.scope.groupId === input.groupId,
+    );
+    if (groupMatch) {
+      return { runner: groupMatch.runner, isOverride: true, overrideScope: groupMatch.scope };
+    }
+  }
+  if (input.conversationId) {
+    const convMatch = overrides.find(
+      (item) =>
+        item.botId === input.bot.id &&
+        item.scope.kind === "conversation" &&
+        item.scope.conversationId === input.conversationId,
+    );
+    if (convMatch) {
+      return { runner: convMatch.runner, isOverride: true, overrideScope: convMatch.scope };
+    }
+  }
+  return { runner: input.bot.defaultRunner, isOverride: false, overrideScope: null };
+}
+
 export function diagnoseBotRunnerAvailability(
   bot: Pick<SilanBotRosterEntry, "defaultRunner">,
   providers: ReadonlyArray<ServerProvider>,
   providerLabelsByInstanceId?: ReadonlyMap<string, string>,
+  effectiveRunner?: SilanBotRunner,
 ): BotRunnerAvailability {
-  const instanceKey = String(bot.defaultRunner.instanceId);
-  const snapshot = providers.find(
-    (candidate) => candidate.instanceId === bot.defaultRunner.instanceId,
-  );
+  const runner = effectiveRunner ?? bot.defaultRunner;
+  const instanceKey = String(runner.instanceId);
+  const snapshot = providers.find((candidate) => candidate.instanceId === runner.instanceId);
   const providerLabel =
     snapshot?.displayName?.trim() || providerLabelsByInstanceId?.get(instanceKey) || instanceKey;
 
@@ -928,7 +971,7 @@ export function diagnoseBotRunnerAvailability(
   }
   if (
     (snapshot.status !== "ready" && snapshot.status !== "warning") ||
-    !isModelAdvertisedByProvider(snapshot, bot.defaultRunner.model)
+    !isModelAdvertisedByProvider(snapshot, runner.model)
   ) {
     return { kind: "unavailable", providerLabel };
   }

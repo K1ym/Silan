@@ -201,6 +201,19 @@ const launchBotThread = createEnvironmentRpcCommand(connectionAtomRuntime, {
     }),
 });
 
+const setBotRunnerOverride = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-set-bot-runner-override",
+  tag: WS_METHODS.silanSetBotRunnerOverride,
+  onSuccess: ({ environmentId }, registry) =>
+    Effect.sync(() => {
+      bumpRosterRevision(
+        environmentId,
+        (atom, val) => registry.set(atom, val),
+        (atom) => registry.get(atom),
+      );
+    }),
+});
+
 const stopBot = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "silan-stop-bot",
   tag: WS_METHODS.silanStopBot,
@@ -256,6 +269,7 @@ export const silanBots = {
   setSpaceGovernance,
   mutateBotGroup,
   launchBotThread,
+  setBotRunnerOverride,
   stopBot,
   decideBotRequest,
   appendBotSkillNote,

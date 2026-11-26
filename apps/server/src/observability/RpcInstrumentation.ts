@@ -57,6 +57,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.silanSetSpaceGovernance]: "silan",
   [WS_METHODS.silanMutateBotGroup]: "silan",
   [WS_METHODS.silanLaunchBotThread]: "silan",
+  [WS_METHODS.silanSetBotRunnerOverride]: "silan",
   [WS_METHODS.silanStopBot]: "silan",
   [WS_METHODS.silanDecideBotRequest]: "silan",
   [WS_METHODS.silanAppendBotSkillNote]: "silan",

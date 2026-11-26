@@ -2035,6 +2035,8 @@ export const layerWsRpc = (
           silan.setSpaceGovernance(currentSession, input),
         [WS_METHODS.silanMutateBotGroup]: (input) => silan.mutateBotGroup(currentSession, input),
         [WS_METHODS.silanLaunchBotThread]: (input) => silan.launchBotThread(currentSession, input),
+        [WS_METHODS.silanSetBotRunnerOverride]: (input) =>
+          silan.setBotRunnerOverride(currentSession, input),
         [WS_METHODS.silanStopBot]: (input) => silan.stopBot(currentSession, input),
         [WS_METHODS.silanDecideBotRequest]: (input) =>
           silan.decideBotRequest(currentSession, input),

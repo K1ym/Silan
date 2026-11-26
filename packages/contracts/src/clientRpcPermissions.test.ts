@@ -34,6 +34,7 @@ it.each([
   WS_METHODS.silanSetProjectGovernance,
   WS_METHODS.silanMutateBotGroup,
   WS_METHODS.silanLaunchBotThread,
+  WS_METHODS.silanSetBotRunnerOverride,
   WS_METHODS.silanStopBot,
   WS_METHODS.silanDecideBotRequest,
   WS_METHODS.silanAppendBotSkillNote,

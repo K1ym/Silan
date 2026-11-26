@@ -2406,3 +2406,469 @@ it.effect(
       }).pipe(Effect.provide(silanLayer));
     }),
 );
+
+it.effect(
+  "validates Bot defaultRunner updates under W-21, supports per-conversation/group temporary runner overrides with reset, and switches idle threads without interrupting active runs",
+  () =>
+    Effect.gen(function* () {
+      const codexId = ProviderInstanceId.make("codex");
+      const claudeId = ProviderInstanceId.make("claude");
+      const cursorId = ProviderInstanceId.make("cursor");
+      const projectId = ProjectId.make("proj-switch");
+      const nowIso = "2026-11-26T02:00:00.000Z";
+      const mockProject: Project = {
+        id: projectId,
+        title: "Switch Test Repo",
+        workspaceRoot: "/tmp/switch-test-repo",
+        defaultModelSelection: null,
+        scripts: [],
+        archivedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        deletedAt: null,
+      };
+      const readyCodex: ServerProvider = {
+        instanceId: codexId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: nowIso,
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const readyClaude: ServerProvider = {
+        instanceId: claudeId,
+        driver: ProviderDriverKind.make("claude"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: nowIso,
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const unauthCursor: ServerProvider = {
+        instanceId: cursorId,
+        driver: ProviderDriverKind.make("cursor"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "warning",
+        auth: { status: "unauthenticated" },
+        checkedAt: nowIso,
+        models: [
+          {
+            slug: "cursor-fast",
+            name: "Cursor Fast",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      let currentProviders: ReadonlyArray<ServerProvider> = [readyCodex, readyClaude, unauthCursor];
+      const launchedInputs: ThreadLaunchInput[] = [];
+      const dispatchedCommands: Array<Record<string, unknown>> = [];
+      const projections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+      const eventQueues = new Map<ThreadId, Queue.Queue<OrchestrationV2StoredEvent>>();
+
+      const makeAdapter = (
+        instanceId: ProviderInstanceId,
+        driver: string,
+      ): ProviderAdapterV2["Service"] => ({
+        instanceId,
+        driver: ProviderDriverKind.make(driver),
+        getCapabilities: () => Effect.die("unused"),
+        planSelectionTransition: () => Effect.die("unused"),
+        openSession: () => Effect.die("unused"),
+      });
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([
+          makeAdapter(codexId, "codex"),
+          makeAdapter(claudeId, "claude"),
+          makeAdapter(cursorId, "cursor"),
+        ]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => currentProviders),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            silanDelegation: {
+              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+              approval: "silan",
+            },
+          }),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId ? Effect.succeedSome(mockProject) : Effect.succeedNone,
+          snapshot: Effect.succeed({ updatedAt: nowIso, projects: [mockProject] }),
+        }),
+        Layer.mock(GitWorkflowService)({
+          repositoryRoot: () => Effect.succeed("/tmp/switch-test-repo"),
+          currentBranch: () => Effect.succeed("main"),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              launchedInputs.push(input);
+              const tid = input.threadId ?? ThreadId.make("fallback-switch-thread");
+              const now = yield* DateTime.now;
+              const built = buildThreadProjection(input, now);
+              projections.set(tid, built.projection);
+              if (!eventQueues.has(tid)) {
+                eventQueues.set(tid, yield* Queue.unbounded<OrchestrationV2StoredEvent>());
+              }
+              return { threadId: tid, projection: built.projection, resumed: false };
+            }),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: (opts) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const tid = opts?.threadId ?? ThreadId.make("fallback-switch-thread");
+                let q = eventQueues.get(tid);
+                if (!q) {
+                  q = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+                  eventQueues.set(tid, q);
+                }
+                return Stream.fromQueue(q);
+              }),
+            ),
+          getThreadRecords: (threadId) => {
+            const found = projections.get(threadId);
+            return found
+              ? Effect.succeed(found)
+              : Effect.fail(
+                  new OrchestratorProjectionError({
+                    threadId,
+                    cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                  }),
+                );
+          },
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatchedCommands.push(command as unknown as Record<string, unknown>);
+              return { sequence: 1, storedEvents: [] };
+            }),
+        }),
+      );
+
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(unconfiguredModelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      );
+
+      return yield* Effect.gen(function* () {
+        yield* registerOwner;
+        const silan = yield* SilanService.SilanService;
+        const streamReady = yield* Deferred.make<void>();
+        const settledEvents = yield* Queue.unbounded<SilanStreamEvent>();
+        yield* silan.subscribe(owner, { includeBots: true }).pipe(
+          Stream.runForEach((ev) =>
+            ev.type === "snapshot"
+              ? Deferred.succeed(streamReady, undefined).pipe(Effect.asVoid)
+              : ev.type === "botActivityChanged" && ev.activity.state === "idle"
+                ? Queue.offer(settledEvents, ev).pipe(Effect.asVoid)
+                : Effect.void,
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(streamReady);
+
+        const space = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-sw-space"),
+          change: { action: "create", title: "换模型测试空间", goal: "验证换模型" },
+        })).space;
+
+        // 1. Create Bot on ready Codex with skill note & space membership.
+        const created = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sw-create"),
+          change: {
+            action: "create",
+            name: "全栈搭档",
+            summary: "负责前后端排查",
+            instructions: "优先写最小测试",
+            tenancy: "permanent",
+            defaultRunner: { instanceId: codexId, model: "gpt-5.4" },
+            createSkillNote: true,
+            spaceMemberships: [{ spaceId: space.id, role: "member", access: "workspaceWrite" }],
+            memberships: [{ projectId, role: "member", access: "workspaceWrite" }],
+          },
+        });
+        const bot = created.bot;
+        expect(bot.skillNoteId).not.toBeNull();
+
+        // 2. Updating defaultRunner to an unauthenticated provider or unadvertised model is rejected (W-21).
+        const unauthErr = yield* silan
+          .mutateBot(owner, {
+            commandId: CommandId.make("cmd-sw-unauth"),
+            change: {
+              action: "update",
+              botId: bot.id,
+              expectedRevision: bot.revision,
+              defaultRunner: { instanceId: cursorId, model: "cursor-fast" },
+            },
+          })
+          .pipe(Effect.flip);
+        expect(unauthErr).toMatchObject({ _tag: "SilanBotError", reason: "providerUnavailable" });
+
+        const badModelErr = yield* silan
+          .mutateBot(owner, {
+            commandId: CommandId.make("cmd-sw-bad-model"),
+            change: {
+              action: "update",
+              botId: bot.id,
+              expectedRevision: bot.revision,
+              defaultRunner: { instanceId: claudeId, model: "nonexistent-model" },
+            },
+          })
+          .pipe(Effect.flip);
+        expect(badModelErr).toMatchObject({ _tag: "SilanBotError", reason: "providerUnavailable" });
+
+        // 3. Switching defaultRunner to ready Claude succeeds and preserves identity, spaces, and skillNote.
+        const switched = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sw-claude"),
+          change: {
+            action: "update",
+            botId: bot.id,
+            expectedRevision: bot.revision,
+            defaultRunner: { instanceId: claudeId, model: "claude-sonnet-4-6" },
+          },
+        });
+        expect(switched.bot.id).toBe(bot.id);
+        expect(switched.bot.defaultRunner).toEqual({
+          instanceId: claudeId,
+          model: "claude-sonnet-4-6",
+        });
+        expect(switched.bot.skillNoteId).toBe(bot.skillNoteId);
+        expect(switched.bot.instructions).toBe("优先写最小测试");
+        expect(switched.spaceMemberships?.map((m) => m.spaceId)).toEqual([space.id]);
+
+        // Non-runner profile update still succeeds even if current defaultRunner later signs out.
+        currentProviders = [
+          readyCodex,
+          { ...readyClaude, auth: { status: "unauthenticated" } },
+          unauthCursor,
+        ];
+        const renamed = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sw-rename"),
+          change: {
+            action: "update",
+            botId: bot.id,
+            expectedRevision: switched.bot.revision,
+            name: "全栈搭档 v2",
+          },
+        });
+        expect(renamed.bot.name).toBe("全栈搭档 v2");
+        currentProviders = [readyCodex, readyClaude, unauthCursor];
+
+        // 4. Session-level temporary override (group + conversation) without altering defaultRunner.
+        const conv1 = (yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-sw-conv1"),
+          title: "群讨论",
+        })).conversation;
+        const conv2 = (yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-sw-conv2"),
+          title: "独立话题",
+        })).conversation;
+        const grp = (yield* silan.mutateBotGroup(owner, {
+          commandId: CommandId.make("cmd-sw-grp"),
+          change: {
+            action: "create",
+            title: "换模型群",
+            projectId,
+            conversationId: conv1.id,
+            members: [{ botId: bot.id, role: "helper" }],
+          },
+        })).group;
+
+        // Unauthenticated override rejected under W-21.
+        const unauthOverrideErr = yield* silan
+          .setBotRunnerOverride(owner, {
+            commandId: CommandId.make("cmd-sw-ovr-unauth"),
+            scope: { kind: "group", groupId: grp.id },
+            botId: bot.id,
+            runner: { instanceId: cursorId, model: "cursor-fast" },
+          })
+          .pipe(Effect.flip);
+        expect(unauthOverrideErr).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "providerUnavailable",
+        });
+
+        // Set temporary group override to Codex -> defaultRunner stays Claude.
+        const setGroupOvr = yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-ovr-grp"),
+          scope: { kind: "group", groupId: grp.id },
+          botId: bot.id,
+          runner: { instanceId: codexId, model: "gpt-5.4" },
+        });
+        expect(setGroupOvr.override?.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+        expect(setGroupOvr.effectiveRunner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+
+        const rosterAfterOvr = yield* silan.getBotRoster(owner);
+        expect(rosterAfterOvr.bots.find((b) => b.id === bot.id)?.defaultRunner).toEqual({
+          instanceId: claudeId,
+          model: "claude-sonnet-4-6",
+        });
+        expect(rosterAfterOvr.runnerOverrides).toEqual([
+          expect.objectContaining({
+            scope: { kind: "group", groupId: grp.id },
+            botId: bot.id,
+            runner: { instanceId: codexId, model: "gpt-5.4" },
+          }),
+        ]);
+
+        // launchBotThread in this group picks up the temporary Codex override automatically.
+        const groupLaunch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-sw-launch-grp"),
+          botId: bot.id,
+          projectId,
+          groupId: grp.id,
+          conversationId: conv1.id,
+          initialMessage: "@全栈搭档 v2 用临时 Codex 帮我看下",
+        });
+        expect(launchedInputs.at(-1)?.modelSelection).toEqual({
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
+        expect(groupLaunch.assignment.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+
+        // 5. While that thread is active (starting/running), resetting override to default does NOT interrupt or mutate the running thread.
+        dispatchedCommands.length = 0;
+        const resetWhileRunning = yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-reset-busy"),
+          scope: { kind: "group", groupId: grp.id },
+          botId: bot.id,
+          runner: null,
+        });
+        expect(resetWhileRunning.override).toBeNull();
+        expect(resetWhileRunning.effectiveRunner).toEqual({
+          instanceId: claudeId,
+          model: "claude-sonnet-4-6",
+        });
+        expect(resetWhileRunning.affectedThreadIds).toEqual([]);
+        expect(dispatchedCommands).toEqual([]);
+
+        // 6. Once the thread settles (completed), switching override dispatches thread.model-selection.set on the same thread/worktree.
+        const grpProj = projections.get(groupLaunch.threadId)!;
+        const grpRun = grpProj.runs[0]!;
+        const completedAt = yield* DateTime.now;
+        yield* Queue.offer(eventQueues.get(groupLaunch.threadId)!, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-sw-done"),
+            threadId: groupLaunch.threadId,
+            runId: grpRun.id,
+            occurredAt: completedAt,
+            type: "run.updated",
+            payload: { ...grpRun, status: "completed", completedAt } as never,
+          },
+        });
+        yield* Queue.take(settledEvents);
+
+        const switchIdle = yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-idle-codex"),
+          scope: { kind: "group", groupId: grp.id },
+          botId: bot.id,
+          runner: { instanceId: codexId, model: "gpt-5.4" },
+        });
+        expect(switchIdle.affectedThreadIds).toEqual([groupLaunch.threadId]);
+        expect(dispatchedCommands).toContainEqual(
+          expect.objectContaining({
+            type: "thread.model-selection.set",
+            threadId: groupLaunch.threadId,
+            modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          }),
+        );
+
+        // 7. Conversation-level override is isolated to conv2 and does not affect defaultRunner or grp.
+        const setConv2Ovr = yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-conv2-ovr"),
+          scope: { kind: "conversation", conversationId: conv2.id },
+          botId: bot.id,
+          runner: { instanceId: codexId, model: "gpt-5.4" },
+        });
+        expect(setConv2Ovr.override?.scope).toEqual({
+          kind: "conversation",
+          conversationId: conv2.id,
+        });
+        const conv2Launch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-sw-launch-conv2"),
+          botId: bot.id,
+          projectId,
+          conversationId: conv2.id,
+          initialMessage: "独立会话临时用 Codex",
+        });
+        expect(launchedInputs.at(-1)?.modelSelection).toEqual({
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
+        expect(conv2Launch.assignment.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+
+        // 8. Updating bot.defaultRunner switches idle non-overridden threads without clobbering overridden scopes.
+        dispatchedCommands.length = 0;
+        // grp still has a Codex override (from step 6), so changing defaultRunner from Claude -> Codex -> Claude
+        // must NOT clobber grp while grp has an explicit override, and once grp override is cleared, updating
+        // defaultRunner switches the idle grp thread via thread.model-selection.set.
+        yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-grp-clear-2"),
+          scope: { kind: "group", groupId: grp.id },
+          botId: bot.id,
+          runner: null,
+        });
+        dispatchedCommands.length = 0;
+        const switchDefaultBackToCodex = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sw-default-codex"),
+          change: {
+            action: "update",
+            botId: bot.id,
+            expectedRevision: renamed.bot.revision,
+            defaultRunner: { instanceId: codexId, model: "gpt-5.4" },
+          },
+        });
+        expect(switchDefaultBackToCodex.bot.defaultRunner).toEqual({
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
+        expect(dispatchedCommands).toContainEqual(
+          expect.objectContaining({
+            type: "thread.model-selection.set",
+            threadId: groupLaunch.threadId,
+            modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          }),
+        );
+      }).pipe(Effect.provide(testLayer));
+    }),
+);

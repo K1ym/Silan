@@ -42,6 +42,8 @@ import type {
   SilanMutateBotGroupResult,
   SilanMutateBotInput,
   SilanMutateBotResult,
+  SilanSetBotRunnerOverrideInput,
+  SilanSetBotRunnerOverrideResult,
   SilanSetProjectGovernanceInput,
   SilanSetProjectGovernanceResult,
   SilanSetSpaceGovernanceInput,
@@ -273,6 +275,10 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanLaunchBotThreadInput,
     ) => Effect.Effect<SilanLaunchBotThreadResult, SilanBotRpcError>;
+    readonly setBotRunnerOverride: (
+      caller: SilanStore.SilanCaller,
+      input: SilanSetBotRunnerOverrideInput,
+    ) => Effect.Effect<SilanSetBotRunnerOverrideResult, SilanBotRpcError>;
     readonly stopBot: (
       caller: SilanStore.SilanCaller,
       input: SilanStopBotInput,
@@ -1682,6 +1688,11 @@ const make = Effect.gen(function* () {
     ),
     launchBotThread: Effect.fn("SilanService.launchBotThread")((caller, input) =>
       bots.launchBotThread(actions.authorizeClient(caller), input, publishLiveEvent),
+    ),
+    setBotRunnerOverride: Effect.fn("SilanService.setBotRunnerOverride")(
+      (caller, input) =>
+        bots.setBotRunnerOverride(actions.authorizeClient(caller), input, publishLiveEvent),
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
     stopBot: Effect.fn("SilanService.stopBot")(
       (caller, input) => bots.stopBot(actions.authorizeClient(caller), input, publishLiveEvent),

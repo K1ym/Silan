@@ -325,6 +325,7 @@ export const SilanBotThreadAssignment = Schema.Struct({
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   mountId: Schema.optionalKey(Schema.NullOr(SilanSpaceMountId)),
   projectId: ProjectId,
+  runner: Schema.optionalKey(SilanBotRunner),
   roleInTask: SilanBotThreadRole,
   parentThreadId: Schema.NullOr(ThreadId),
   delegationDepth: NonNegativeInt,
@@ -337,6 +338,26 @@ export const SilanBotThreadAssignment = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type SilanBotThreadAssignment = typeof SilanBotThreadAssignment.Type;
+
+export const SilanBotRunnerScope = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("conversation"),
+    conversationId: SilanConversationId,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("group"),
+    groupId: SilanBotGroupId,
+  }),
+]);
+export type SilanBotRunnerScope = typeof SilanBotRunnerScope.Type;
+
+export const SilanBotRunnerOverride = Schema.Struct({
+  scope: SilanBotRunnerScope,
+  botId: SilanBotId,
+  runner: SilanBotRunner,
+  updatedAt: IsoDateTime,
+});
+export type SilanBotRunnerOverride = typeof SilanBotRunnerOverride.Type;
 
 export const SilanBotRosterEntry = Schema.Struct({
   ...SilanBot.fields,
@@ -358,6 +379,7 @@ export const SilanGetBotRosterResult = Schema.Struct({
   projectGovernance: Schema.Array(SilanProjectGovernanceSummary),
   spaceGovernance: Schema.optionalKey(Schema.Array(SilanSpaceGovernanceSummary)),
   threadAssignments: Schema.Array(SilanBotThreadAssignment),
+  runnerOverrides: Schema.optionalKey(Schema.Array(SilanBotRunnerOverride)),
   pendingDecisions: Schema.Array(SilanBotDecision),
   sequence: NonNegativeInt,
 });
@@ -664,6 +686,7 @@ export const SilanLaunchBotThreadInput = Schema.Struct({
   spaceId: Schema.optionalKey(SilanSpaceId),
   mountId: Schema.optionalKey(SilanSpaceMountId),
   projectId: Schema.optionalKey(ProjectId),
+  runner: Schema.optionalKey(SilanBotRunner),
   title: Schema.optionalKey(boundedTrimmed(256)),
   initialMessage: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(32_000))),
   roleInTask: Schema.optionalKey(SilanBotThreadRole),
@@ -675,6 +698,22 @@ export const SilanLaunchBotThreadInput = Schema.Struct({
   branch: Schema.optionalKey(boundedTrimmed(256)),
 });
 export type SilanLaunchBotThreadInput = typeof SilanLaunchBotThreadInput.Type;
+
+export const SilanSetBotRunnerOverrideInput = Schema.Struct({
+  commandId: SilanCommandId,
+  scope: SilanBotRunnerScope,
+  botId: SilanBotId,
+  runner: Schema.NullOr(SilanBotRunner),
+});
+export type SilanSetBotRunnerOverrideInput = typeof SilanSetBotRunnerOverrideInput.Type;
+
+export const SilanSetBotRunnerOverrideResult = Schema.Struct({
+  override: Schema.NullOr(SilanBotRunnerOverride),
+  effectiveRunner: SilanBotRunner,
+  affectedThreadIds: Schema.Array(ThreadId),
+  receipt: SilanReceipt,
+});
+export type SilanSetBotRunnerOverrideResult = typeof SilanSetBotRunnerOverrideResult.Type;
 
 export const SilanLaunchBotThreadResult = Schema.Struct({
   threadId: ThreadId,

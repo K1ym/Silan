@@ -203,6 +203,7 @@ export type AvailableBotContext = {
   readonly name: string;
   readonly summary: string;
   readonly tenancy: SilanBotTenancy;
+  readonly runner?: { readonly instanceId: string; readonly model: string } | undefined;
   readonly spaceId?: SilanSpaceId | null | undefined;
   readonly spaces?: ReadonlyArray<{
     readonly spaceId: SilanSpaceId;

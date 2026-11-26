@@ -118,6 +118,7 @@ import {
   detectGroupAtTrigger,
   diagnoseBotRunnerAvailability,
   extractLeadingGroupMentionTarget,
+  resolveEffectiveBotRunner,
   resolveGroupBoundSpace,
   resolveGroupDispatchTarget,
   stripBotGuidancePrefix,
@@ -1741,10 +1742,17 @@ export function SilanGroupPage({
         : bot.activity.headline?.trim()
           ? `${member.role === "reviewer" ? gt("Read-only review") : roleWord} · ${bot.activity.headline.trim()}`
           : bot.summary || roleWord;
+      const effectiveRunner = resolveEffectiveBotRunner({
+        bot,
+        runnerOverrides: roster?.runnerOverrides,
+        groupId: group.id,
+        conversationId: group.conversationId,
+      }).runner;
       const runnerAvailability = diagnoseBotRunnerAvailability(
         bot,
         rawProviders,
         providerLabelsByInstanceId,
+        effectiveRunner,
       );
       const statusTone: "work" | "wait" | null =
         ring === "needsYou" || runnerAvailability.kind === "unauthenticated"
@@ -1839,8 +1847,21 @@ export function SilanGroupPage({
           : memberEntry?.role === "reviewer"
             ? "reviewer"
             : "helper";
+      const effectiveRunner = targetBot
+        ? resolveEffectiveBotRunner({
+            bot: targetBot,
+            runnerOverrides: roster?.runnerOverrides,
+            groupId: group.id,
+            conversationId: group.conversationId,
+          }).runner
+        : undefined;
       const runnerAvailability = targetBot
-        ? diagnoseBotRunnerAvailability(targetBot, rawProviders, providerLabelsByInstanceId)
+        ? diagnoseBotRunnerAvailability(
+            targetBot,
+            rawProviders,
+            providerLabelsByInstanceId,
+            effectiveRunner,
+          )
         : null;
 
       if (targetBot && runnerAvailability && runnerAvailability.kind !== "ready") {
@@ -1870,6 +1891,7 @@ export function SilanGroupPage({
               text: trimmed,
               attachments: [],
             },
+            ...(effectiveRunner ? { modelSelection: effectiveRunner } : {}),
             runtimeMode:
               existingAssignment.effectiveAccess === "readOnly"
                 ? "approval-required"
@@ -1955,8 +1977,10 @@ export function SilanGroupPage({
               ? {
                   providerLabel:
                     runnerAvailability?.providerLabel ??
-                    providerLabelsByInstanceId.get(String(targetBot.defaultRunner.instanceId)) ??
-                    String(targetBot.defaultRunner.instanceId),
+                    providerLabelsByInstanceId.get(
+                      String((effectiveRunner ?? targetBot.defaultRunner).instanceId),
+                    ) ??
+                    String((effectiveRunner ?? targetBot.defaultRunner).instanceId),
                 }
               : { detail: err }),
           });

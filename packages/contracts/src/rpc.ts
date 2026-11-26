@@ -15,6 +15,8 @@ import {
   SilanMutateBotGroupResult,
   SilanMutateBotInput,
   SilanMutateBotResult,
+  SilanSetBotRunnerOverrideInput,
+  SilanSetBotRunnerOverrideResult,
   SilanSetProjectGovernanceInput,
   SilanSetProjectGovernanceResult,
   SilanSetSpaceGovernanceInput,
@@ -2656,6 +2658,12 @@ const WsSilanLaunchBotThreadRpc = Rpc.make(WS_METHODS.silanLaunchBotThread, {
   error: SilanBotRpcError,
 });
 
+const WsSilanSetBotRunnerOverrideRpc = Rpc.make(WS_METHODS.silanSetBotRunnerOverride, {
+  payload: SilanSetBotRunnerOverrideInput,
+  success: SilanSetBotRunnerOverrideResult,
+  error: SilanBotRpcError,
+});
+
 const WsSilanStopBotRpc = Rpc.make(WS_METHODS.silanStopBot, {
   payload: SilanStopBotInput,
   success: SilanStopBotResult,
@@ -2718,6 +2726,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanSetSpaceGovernanceRpc,
   WsSilanMutateBotGroupRpc,
   WsSilanLaunchBotThreadRpc,
+  WsSilanSetBotRunnerOverrideRpc,
   WsSilanStopBotRpc,
   WsSilanDecideBotRequestRpc,
   WsSilanAppendBotSkillNoteRpc,
