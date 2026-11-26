@@ -244,7 +244,10 @@ export class ManagedEndpointTunnelClient extends Context.Service<
     ) => Effect.Effect<ManagedEndpointTunnel, ManagedEndpointTunnelClientError>;
     readonly list: (
       request: ManagedEndpointTunnelListRequest,
-      options?: { readonly timeout?: Duration.Input },
+      options?: {
+        readonly timeout?: Duration.Input;
+        readonly skipSharedPauseRead?: boolean;
+      },
     ) => Effect.Effect<
       {
         readonly result: ReadonlyArray<ManagedEndpointTunnel>;
@@ -507,11 +510,19 @@ const makeCloudflareApiGate = (alchemyRuntimeContext: Alchemy.BaseRuntimeContext
     });
     return <A, E>(
       call: Effect.Effect<A, E, Alchemy.RuntimeContext>,
-      timeout: Duration.Input = "8 seconds",
+      options?: {
+        readonly timeout?: Duration.Input;
+        readonly skipSharedPauseRead?: boolean;
+      },
     ): Effect.Effect<A, E | CloudflareApiPaused | Cause.TimeoutError> =>
       Effect.gen(function* () {
+        const timeout = options?.timeout ?? "8 seconds";
         const now = yield* Clock.currentTimeMillis;
-        if (now >= pausedUntilMillis && now - checkedAtMillis >= CLOUDFLARE_PAUSE_REFRESH_MILLIS) {
+        if (
+          options?.skipSharedPauseRead !== true &&
+          now >= pausedUntilMillis &&
+          now - checkedAtMillis >= CLOUDFLARE_PAUSE_REFRESH_MILLIS
+        ) {
           checkedAtMillis = now;
           // Read first: a 429 recorded while the read is in flight must win.
           const shared = yield* pause.pausedUntilMillis;
@@ -1612,7 +1623,7 @@ export const layerCloudflareBindings = (
                   ),
                 ),
               list: (request, options) =>
-                gate(tunnelClient.list(request), options?.timeout).pipe(
+                gate(tunnelClient.list(request), options).pipe(
                   Effect.mapError(
                     (cause) =>
                       new ManagedEndpointTunnelClientError({

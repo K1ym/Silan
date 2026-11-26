@@ -80,6 +80,9 @@ function harness(input?: {
   readonly listDelayMs?: number;
 }) {
   const listRequests: ManagedEndpointProvider.ManagedEndpointTunnelListRequest[] = [];
+  const listOptions: Array<
+    Parameters<ManagedEndpointProvider.ManagedEndpointTunnelClient["Service"]["list"]>[1]
+  > = [];
   const deleted: string[] = [];
   let allocationLookups = 0;
   const releases: Array<
@@ -122,12 +125,13 @@ function harness(input?: {
         }
         return Effect.succeed(found);
       }),
-    list: (request) =>
+    list: (request, options) =>
       Effect.gen(function* () {
         if (input?.listDelayMs !== undefined) {
           yield* TestClock.adjust(input.listDelayMs);
         }
         listRequests.push(request);
+        listOptions.push(options);
         const matching = remaining.filter((entry) => entry.status === request.status);
         const start = ((request.page ?? 1) - 1) * (request.perPage ?? 100);
         return {
@@ -250,6 +254,7 @@ function harness(input?: {
 
   return {
     listRequests,
+    listOptions,
     deleted,
     releases,
     get allocationLookups() {
@@ -768,6 +773,9 @@ describe("ManagedEndpointReaper", () => {
         deleted: 0,
       });
       expect(state.allocationLookups).toBe(0);
+      expect(state.listOptions.every((options) => options?.skipSharedPauseRead === true)).toBe(
+        true,
+      );
     }).pipe(Effect.provide(state.layer));
   });
 });

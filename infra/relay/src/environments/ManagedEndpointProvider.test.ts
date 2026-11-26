@@ -817,6 +817,78 @@ describe("ManagedEndpointProvider", () => {
     });
   });
 
+  it.effect(
+    "skips reading the shared pause from Postgres when skipSharedPauseRead is set while still recording and honoring 429 pauses",
+    () => {
+      let listCalls = 0;
+      let shouldRateLimit = false;
+      let pauseReads = 0;
+      const recordedPauses: number[] = [];
+      const tunnelClient = {
+        list: () =>
+          Effect.suspend(() => {
+            listCalls += 1;
+            if (shouldRateLimit) {
+              return Effect.fail({ _tag: "TooManyRequests", message: "Rate limited" });
+            }
+            return Effect.succeed({ result: [] });
+          }),
+      } as unknown as Cloudflare.Tunnel.ReadWriteTunnelClient;
+
+      const layer = ManagedEndpointProvider.layerCloudflareBindings(
+        tunnelClient,
+        {} as Cloudflare.DNS.ReadWriteDnsClient,
+        {} as Alchemy.BaseRuntimeContext,
+      ).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(RelayConfiguration.layer(config)),
+        Layer.provide(
+          Layer.succeed(ManagedEndpointAllocations.ManagedEndpointAllocations, makeAllocations()),
+        ),
+        Layer.provide(Layer.succeed(ManagedTunnelLimits.ManagedTunnelLimits, makeTunnelLimits())),
+        Layer.provide(
+          Layer.succeed(
+            CloudflareApiPause.CloudflareApiPause,
+            CloudflareApiPause.CloudflareApiPause.of({
+              pausedUntilMillis: Effect.sync(() => {
+                pauseReads += 1;
+                return 0;
+              }),
+              pauseUntil: (untilMillis) =>
+                Effect.sync(() => {
+                  recordedPauses.push(untilMillis);
+                }),
+            }),
+          ),
+        ),
+      );
+
+      return Effect.gen(function* () {
+        const tunnels = yield* ManagedEndpointProvider.ManagedEndpointTunnelClient;
+        const ok = yield* tunnels.list({ isDeleted: false }, { skipSharedPauseRead: true });
+        expect(ok.result).toEqual([]);
+        expect(pauseReads).toBe(0);
+        expect(listCalls).toBe(1);
+
+        shouldRateLimit = true;
+        const firstRateLimit = yield* tunnels
+          .list({ isDeleted: false }, { skipSharedPauseRead: true })
+          .pipe(Effect.flip);
+        expect(ManagedEndpointProvider.isCloudflareRateLimited(firstRateLimit)).toBe(true);
+        expect(pauseReads).toBe(0);
+        expect(listCalls).toBe(2);
+        expect(recordedPauses).toHaveLength(1);
+
+        const blockedLocally = yield* tunnels
+          .list({ isDeleted: false }, { skipSharedPauseRead: true })
+          .pipe(Effect.flip);
+        expect(blockedLocally.cause).toMatchObject({ _tag: "CloudflareApiPaused" });
+        expect(pauseReads).toBe(0);
+        expect(listCalls).toBe(2);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
   it.effect("reads a tunnel without remote configuration as having no ingress", () => {
     const tunnelClient = {
       getConfiguration: () =>

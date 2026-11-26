@@ -210,7 +210,11 @@ const make = Effect.gen(function* () {
             page,
             perPage: MANAGED_ENDPOINT_SWEEP_PAGE_SIZE,
           },
-          { timeout: MANAGED_ENDPOINT_SWEEP_LIST_TIMEOUT },
+          {
+            timeout: MANAGED_ENDPOINT_SWEEP_LIST_TIMEOUT,
+            // Background empty sweeps must not wake Postgres just to poll shared pause state.
+            skipSharedPauseRead: true,
+          },
         );
       };
       const first = yield* listPage(1);
