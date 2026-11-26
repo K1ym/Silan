@@ -51,3 +51,19 @@ print(json.dumps({'url': p['base_url'].rstrip('/'), 'headers': h}))
   if ("error" in config) throw new Error(config.error);
   return config;
 };
+
+/**
+ * Reads an OpenAI/Anthropic-compatible eval gateway from `SILAN_EVAL_BASE_URL`
+ * and `SILAN_EVAL_API_KEY`, matching `thread-titles` and `silan-continuity`.
+ */
+export const evalGatewayConfig = ():
+  | { readonly url: string; readonly headers: Readonly<Record<string, string>> }
+  | undefined => {
+  const url = process.env.SILAN_EVAL_BASE_URL?.trim().replace(/\/+$/u, "");
+  if (!url) return undefined;
+  const apiKey = process.env.SILAN_EVAL_API_KEY?.trim();
+  return {
+    url,
+    headers: apiKey ? { Authorization: `Bearer ${apiKey}`, "x-api-key": apiKey } : {},
+  };
+};

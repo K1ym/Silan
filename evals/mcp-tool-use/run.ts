@@ -75,7 +75,7 @@ import {
   CLAUDE_PROVIDER,
   makeClaudeQueryOptions,
 } from "../../apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { proxyConfig } from "../shared/proxy.ts";
+import { evalGatewayConfig, proxyConfig } from "../shared/proxy.ts";
 import { changeRequestsCreatedBy } from "../../apps/server/src/orchestration-v2/PullRequestSyncReactor.ts";
 import { type BackgroundWait, makeBackgroundWait } from "./backgroundWait.ts";
 import { DeviceExpect, gradeDevice } from "./device-grading.ts";
@@ -98,16 +98,15 @@ import {
   secretDiagnostics,
 } from "./secret-grading.ts";
 /** Agent models by id, with the display name a harness gives them. */
-const MODELS = {
+const MODELS: Readonly<Record<string, string>> = {
   "claude-sonnet-5-5": "Sonnet 5.5",
   "claude-opus-5-5": "Opus 5.5",
   "gpt-6.1-sol": "GPT-6.1 Sol",
   "gpt-6-astra": "GPT-6 Astra",
-} as const;
-type Model = keyof typeof MODELS;
+};
+type Model = string;
 /** GPT models replay a Codex capture through CLIProxyAPI, the rest a Claude Code capture. */
-const isCodex = (model: Model): model is Extract<Model, `gpt-${string}`> =>
-  model.startsWith("gpt-");
+const isCodex = (model: Model): model is `gpt-${string}` => model.startsWith("gpt-");
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 // USD per million tokens. Cache writes use the 5-minute rate.
 const PRICES = {
@@ -116,9 +115,7 @@ const PRICES = {
   "claude-opus-5-5": { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
 };
 type PricedModel = keyof typeof PRICES;
-/** GPT models that can play the shell through CLIProxyAPI, when no Anthropic key is at hand. */
-const PROXY_SHELL_MODELS = ["gpt-6-luna", "gpt-6.1-terra"] as const;
-type ShellModel = PricedModel | (typeof PROXY_SHELL_MODELS)[number];
+type ShellModel = string;
 const isPricedModel = (model: ShellModel): model is PricedModel => model in PRICES;
 const T3_PREFIX = "mcp__t3-code__";
 const RUNTIME_MARKER = "<runtime_info>";
@@ -693,7 +690,7 @@ export const buildBase = (
   const append = options.nativeSubagent
     ? ""
     : t3SystemAppend(model, options.deviceAccess, options.browserAccess);
-  const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
+  const modelLine = `You are powered by the model named ${MODELS[model] ?? model}. The exact model ID is ${model}.`;
   const joined = systemTexts.join("\n");
   // The capture's home directory names its user. Cases use `/home/user` paths instead.
   const cwd = /Primary working directory: (\S+)/.exec(joined)?.[1] ?? "/home/user/app";
@@ -2460,7 +2457,7 @@ const CodexResponse = Schema.Struct({
   usage: Schema.Struct({
     input_tokens: Schema.Number,
     output_tokens: Schema.Number,
-    input_tokens_details: Schema.Struct({ cached_tokens: Schema.Number }),
+    input_tokens_details: Schema.optional(Schema.Struct({ cached_tokens: Schema.Number })),
   }),
 });
 
@@ -2504,8 +2501,9 @@ const callCodex = Effect.fn("evaluateMcpToolUse.callCodex")(function* (
       : "end_turn",
     usage: {
       ...response.usage,
-      input_tokens: response.usage.input_tokens - response.usage.input_tokens_details.cached_tokens,
-      cache_read_input_tokens: response.usage.input_tokens_details.cached_tokens,
+      input_tokens:
+        response.usage.input_tokens - (response.usage.input_tokens_details?.cached_tokens ?? 0),
+      cache_read_input_tokens: response.usage.input_tokens_details?.cached_tokens ?? 0,
     },
   };
 });
@@ -2618,7 +2616,11 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
   for (let step = 0; step < maxSteps; step++) {
     const response = input
       ? yield* callCodex(config, codexRequest(base, input))
-      : yield* callModel(config.apiKey, requestBody(sample, config.effort, messages));
+      : yield* callModel(
+          config.apiKey,
+          requestBody(sample, config.effort, messages),
+          config.apiKey ? undefined : config.proxy,
+        );
     addUsage(usage, response.usage);
     if ("raw" in response) {
       input?.push(...response.raw);
@@ -2771,9 +2773,10 @@ export const summarize = (
   before?: Map<string, number>,
 ) => {
   const codex = isCodex(options.model);
+  const pricedAgent = isPricedModel(options.model);
   const agent = spend(
     rows.map((row) => row.usage),
-    codex ? undefined : options.model,
+    pricedAgent ? options.model : undefined,
   );
   const shell = spend(
     rows.map((row) => row.shellUsage),
@@ -2811,11 +2814,11 @@ export const summarize = (
     `- ${options.header}`,
     `- Pass: ${percent(passRate(rows))} of ${finished} samples.`,
     ...(errors.length > 0 ? [errorNote] : []),
-    codex
-      ? "- Cost: the agent is not priced. the Codex model provider (see README) may use a subscription or bill an API key per token; agent tokens are below."
+    !pricedAgent
+      ? "- Cost: the agent is not priced. the configured model provider/gateway may use a subscription or bill an API key per token; agent tokens are below."
       : `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.`,
-    `- Agent tokens: ${agent.tokens}${codex ? "." : ` ($${agent.cost.toFixed(2)}).`}`,
-    `- Shell simulator (${options.shellModel}) tokens: ${shell.tokens} (API-price estimate $${shell.cost.toFixed(2)}).`,
+    `- Agent tokens: ${agent.tokens}${!pricedAgent ? "." : ` ($${agent.cost.toFixed(2)}).`}`,
+    `- Shell simulator (${options.shellModel}) tokens: ${shell.tokens}${isPricedModel(options.shellModel) ? ` (API-price estimate $${shell.cost.toFixed(2)}).` : "."}`,
     ...(codex
       ? [
           "- Code-mode tools use case mocks and a simulated machine. Native subagent prompts and asynchronous notifications are approximate.",
@@ -2835,7 +2838,7 @@ const PositiveIntOrZero = Schema.FiniteFromString.check(
   Schema.isGreaterThanOrEqualTo(0),
 );
 const Flags = Schema.Struct({
-  model: Schema.Literals(Object.keys(MODELS) as Array<Model>),
+  model: Schema.NonEmptyString,
   template: Schema.String,
   cases: Schema.optional(Schema.Array(Schema.String)),
   out: Schema.optional(Schema.String),
@@ -2845,10 +2848,7 @@ const Flags = Schema.Struct({
   concurrency: PositiveInt,
   "max-steps": Schema.optional(PositiveInt),
   effort: Schema.optional(Schema.Literals(EFFORTS)),
-  "shell-model": Schema.Literals([
-    ...(Object.keys(PRICES) as Array<PricedModel>),
-    ...PROXY_SHELL_MODELS,
-  ]),
+  "shell-model": Schema.NonEmptyString,
   "user-instructions": Schema.Literals(["keep", "drop"]),
   "dry-run": Schema.Boolean,
   "stop-on-regression": Schema.Boolean,
@@ -3050,16 +3050,19 @@ const main = Effect.gen(function* () {
     return;
   }
   const apiKey = yield* Config.String("ANTHROPIC_API_KEY").pipe(Config.withDefault(""));
+  const gateway = evalGatewayConfig();
   const out = flags.out;
-  if ((!apiKey && !codex) || out === undefined) {
+  if ((!apiKey && !codex && gateway === undefined) || out === undefined) {
     const message =
-      "Set ANTHROPIC_API_KEY and pass --out <directory>. ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are never used.";
+      "Set ANTHROPIC_API_KEY (or SILAN_EVAL_BASE_URL / SILAN_EVAL_API_KEY) and pass --out <directory>. ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are never used.";
     return yield* Effect.die(new Error(message));
   }
+  const proxy =
+    gateway ?? (codex || !isPricedModel(flags["shell-model"]) ? proxyConfig() : undefined);
   const config: Config = {
     apiKey,
     model: flags.model,
-    ...(codex || !isPricedModel(flags["shell-model"]) ? { proxy: proxyConfig() } : {}),
+    ...(proxy !== undefined ? { proxy } : {}),
     effort,
     maxSteps: flags["max-steps"] ?? (codex ? 10 : 6),
     shellModel: flags["shell-model"],
