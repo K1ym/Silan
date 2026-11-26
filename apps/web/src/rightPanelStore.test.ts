@@ -1,4 +1,4 @@
-import { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import { SilanConversationId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
@@ -16,6 +16,7 @@ import {
   selectThreadPanelVisibility,
   selectThreadRightPanelState,
   silanGroupPanelRef,
+  silanNotesPanelRef,
   silanTopicPanelRef,
   useRightPanelStore,
 } from "./rightPanelStore";
@@ -63,6 +64,46 @@ describe("rightPanelStore", () => {
     expect(
       useRightPanelStore.getState().silanNotesByEnvironment[environmentId]?.reference,
     ).toBeNull();
+  });
+
+  it("opens fresh silan-chat tabs on the notes panel ref, binds conversation ids, and clears note context", () => {
+    const notesRef = silanNotesPanelRef(refA.environmentId);
+    expect(parseSilanPanelRef(notesRef)).toEqual({ kind: "notes" });
+
+    const pageId = SilanWorkObjectId.make("note-1232");
+    const store = useRightPanelStore.getState();
+    const firstId = store.openSilanChat(notesRef, {
+      notePageId: pageId,
+      noteBlockIds: ["block-1"],
+      title: "Chat: 1232",
+    });
+    const secondId = store.openSilanChat(notesRef, {
+      notePageId: pageId,
+      title: "Chat: 1232",
+    });
+    expect(secondId).not.toBe(firstId);
+
+    const convId = SilanConversationId.make("conv-side-1");
+    store.bindSilanChatConversation(notesRef, secondId, convId);
+    const active = selectActiveRightPanelSurface(
+      useRightPanelStore.getState().byThreadKey,
+      notesRef,
+    );
+    expect(active).toEqual({
+      id: secondId,
+      kind: "silan-chat",
+      sessionKey: expect.any(String),
+      conversationId: convId,
+      notePageId: pageId,
+      title: "Chat: 1232",
+    });
+
+    store.clearSilanChatNoteContext(notesRef, secondId);
+    const cleared = selectActiveRightPanelSurface(
+      useRightPanelStore.getState().byThreadKey,
+      notesRef,
+    );
+    expect(cleared?.kind === "silan-chat" ? cleared.notePageId : "invalid").toBeUndefined();
   });
 
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {

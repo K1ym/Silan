@@ -650,11 +650,7 @@ export function SilanSpacePage({
           </div>
         </div>
 
-        {shownNotes.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border/80 px-3.5 py-4 text-xs text-muted-foreground">
-            <T>Keep checklists, specs, or findings pinned alongside this space.</T>
-          </div>
-        ) : (
+        {shownNotes.length === 0 ? null : (
           <div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-background">
             {shownNotes.map((page) => {
               const editedBySilan = isNoteEditedBySilan(page);

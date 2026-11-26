@@ -11,23 +11,36 @@ import {
   type SilanNowWaitFact,
   type SilanNowWorkFact,
 } from "@t3tools/client-runtime/state/silan";
-import { CommandId, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthSettingsWriteScope,
+  CommandId,
+  DEFAULT_SILAN_DELEGATION_SETTINGS,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import type { SilanDelegationAskRule } from "@t3tools/contracts/silan/delegation";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
-import { CornerDownLeftIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, CornerDownLeftIcon } from "lucide-react";
 import { useState } from "react";
 
 import { InlineButton } from "../../components/ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
 import { useSidebar } from "../../components/ui/sidebar";
 import { environmentCatalog } from "../../connection/catalog";
+import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { cn, randomUUID } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  buildSilanAutonomySettingsPatch,
+  resolveSilanAutonomyLevel,
+  type SilanAutonomyLevel,
+} from "../settings/silanDelegation.logic";
 import { SilanCompanionAvatar } from "../silanAvatars";
 import { resolveSilanTopicDisplayTitle } from "../spaces/silanSpaces.logic";
 import { useSilanSpacesState } from "../spaces/silanSpacesState";
@@ -272,6 +285,152 @@ function NowPaginationDots({
         );
       })}
     </div>
+  );
+}
+
+function SilanNowAutonomyTrigger({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId | null;
+}) {
+  const gt = useGT();
+  if (environmentId === null) {
+    return (
+      <span className="inline-flex items-center gap-0.5 text-2xs leading-3.75 text-muted-foreground">
+        {gt("Autonomy: {level}", {
+          level: gt("Normal", { $context: "silan autonomy tier" }),
+          $context: "silan now autonomy label",
+        })}
+      </span>
+    );
+  }
+  return <SilanNowAutonomyPopover environmentId={environmentId} />;
+}
+
+function SilanNowAutonomyPopover({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const settings = useEnvironmentSettings(environmentId);
+  const updateSettings = useUpdateEnvironmentSettings(environmentId);
+  const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const delegation = settings.silanDelegation ?? DEFAULT_SILAN_DELEGATION_SETTINGS;
+  const activeLevel = resolveSilanAutonomyLevel(delegation);
+
+  const tiers: ReadonlyArray<{
+    readonly level: SilanAutonomyLevel;
+    readonly label: string;
+    readonly description: string;
+  }> = [
+    {
+      level: "askAll",
+      label: gt("Ask me", { $context: "silan autonomy tier" }),
+      description: gt("Always confirm before changes or delegation", {
+        $context: "silan autonomy tier description",
+      }),
+    },
+    {
+      level: "normal",
+      label: gt("Normal", { $context: "silan autonomy tier" }),
+      description: gt("Auto-approve routine steps, ask before external or out-of-bounds actions", {
+        $context: "silan autonomy tier description",
+      }),
+    },
+    {
+      level: "autonomous",
+      label: gt("Silan decides", { $context: "silan autonomy tier" }),
+      description: gt("Act within boundaries and log decisions in Decided for you", {
+        $context: "silan autonomy tier description",
+      }),
+    },
+  ];
+
+  const activeTier = tiers.find((tier) => tier.level === activeLevel) ?? tiers[1]!;
+
+  const selectLevel = (nextLevel: SilanAutonomyLevel) => {
+    setOpen(false);
+    if (!canWrite || nextLevel === activeLevel) return;
+    updateSettings({
+      silanDelegation: buildSilanAutonomySettingsPatch(delegation, nextLevel),
+    });
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            data-silan-now-autonomy-trigger=""
+            aria-label={gt("Autonomy: {level}", {
+              level: activeTier.label,
+              $context: "silan now autonomy label",
+            })}
+            onClick={(event) => event.stopPropagation()}
+            className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1 py-px text-2xs leading-3.75 text-muted-foreground transition-colors outline-none hover:bg-silan-accent-surface hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        }
+      >
+        <span>
+          {gt("Autonomy: {level}", {
+            level: activeTier.label,
+            $context: "silan now autonomy label",
+          })}
+        </span>
+        <ChevronDownIcon
+          aria-hidden="true"
+          className="size-3 shrink-0 opacity-75"
+          strokeWidth={1.6}
+        />
+      </PopoverTrigger>
+      <PopoverPopup align="start" side="bottom" sideOffset={6} padding="none">
+        <div
+          role="radiogroup"
+          aria-label={gt("Autonomy level", { $context: "silan autonomy menu" })}
+          className="flex w-56 flex-col gap-0.5 p-1.5"
+        >
+          {tiers.map((tier) => {
+            const selected = tier.level === activeLevel;
+            return (
+              <button
+                key={tier.level}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={!canWrite}
+                onClick={() => selectLevel(tier.level)}
+                className={cn(
+                  "flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-start outline-none transition-colors disabled:pointer-events-none disabled:opacity-50",
+                  selected
+                    ? "bg-silan-accent-surface"
+                    : "hover:bg-silan-row focus-visible:bg-silan-row",
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  <span
+                    className={cn(
+                      "block text-xs leading-4 font-medium",
+                      selected ? "text-primary" : "text-foreground",
+                    )}
+                  >
+                    {tier.label}
+                  </span>
+                  <span className="mt-0.5 block text-2xs leading-3.75 text-muted-foreground">
+                    {tier.description}
+                  </span>
+                </span>
+                {selected ? (
+                  <CheckIcon
+                    aria-hidden="true"
+                    className="mt-0.5 size-3.5 shrink-0 text-primary"
+                    strokeWidth={1.8}
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -563,16 +722,16 @@ export function SilanNow({
         >
           <div
             data-silan-now-card="paper"
-            className={cn(
-              "relative z-10 flex flex-col justify-center overflow-hidden",
-              compactDrawer ? "gap-0.5 py-2 ps-3" : "gap-1 py-3 ps-3.5",
-            )}
+            className="relative z-10 flex flex-col justify-center gap-1 overflow-hidden"
           >
-            <div className="text-xs leading-4 text-muted-foreground">
-              {gt("Now · Topic in progress", { $context: "silan now away eyebrow" })}
+            <div className="flex flex-wrap items-center gap-1 text-2xs leading-3.75 text-muted-foreground">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+              <span>{gt("Now", { $context: "silan now eyebrow prefix" })}</span>
+              <span aria-hidden="true">·</span>
+              <SilanNowAutonomyTrigger environmentId={environmentId} />
             </div>
             {rememberedTopicTitle && !compactDrawer ? (
-              <div className="truncate text-sm leading-5 font-medium text-foreground">
+              <div data-silan-now-hl="" className="truncate text-foreground">
                 {rememberedTopicTitle}
               </div>
             ) : null}
@@ -592,37 +751,42 @@ export function SilanNow({
       );
     }
 
+    const idleHeadline =
+      activeSpaceCount > 0
+        ? gt("Nothing urgent · {count} spaces active", {
+            count: activeSpaceCount,
+            $context: "silan now idle spaces headline",
+          })
+        : gt("Nothing urgent, call me anytime", {
+            $context: "silan now idle empty headline",
+          });
+
     return (
       <section
         aria-label={gt("Now", { $context: "silan now region" })}
         data-silan-now="idle"
         className="relative isolate"
       >
-        <button
-          type="button"
+        <div
           data-silan-now-card="paper"
-          onClick={handleIdleClick}
-          className={cn(
-            "relative z-10 flex w-full cursor-pointer flex-col justify-center overflow-hidden text-start outline-none hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-            compactDrawer ? "gap-0.5 py-2 ps-3" : "gap-1 py-3 ps-3.5",
-          )}
+          className="relative z-10 flex w-full flex-col justify-center gap-1 overflow-hidden text-start"
         >
-          <span className="flex items-center gap-1.5 text-xs leading-4 text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-1 text-2xs leading-3.75 text-muted-foreground">
             <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
-            <span>{gt("Now · Autonomy: normal", { $context: "silan now idle eyebrow" })}</span>
-          </span>
-          <span className="min-w-0 truncate text-sm leading-5 font-medium text-foreground">
-            {activeSpaceCount > 0
-              ? gt("Nothing urgent · {count} spaces active", {
-                  count: activeSpaceCount,
-                  $context: "silan now idle spaces headline",
-                })
-              : gt("Nothing urgent, call me anytime", {
-                  $context: "silan now idle empty headline",
-                })}
-          </span>
+            <span>{gt("Now", { $context: "silan now eyebrow prefix" })}</span>
+            <span aria-hidden="true">·</span>
+            <SilanNowAutonomyTrigger environmentId={environmentId} />
+          </div>
+          <button
+            type="button"
+            data-silan-now-hl=""
+            onClick={handleIdleClick}
+            className="min-w-0 cursor-pointer truncate rounded-sm text-start text-foreground outline-none hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            {idleHeadline}
+          </button>
           <NowCornerFlower kind="idle" />
-        </button>
+        </div>
       </section>
     );
   }
@@ -638,12 +802,9 @@ export function SilanNow({
       >
         <div
           data-silan-now-card="paper"
-          className={cn(
-            "relative z-10 flex flex-col gap-1 overflow-hidden",
-            compactDrawer ? "py-2 ps-3" : "py-3 ps-3",
-          )}
+          className="relative z-10 flex flex-col gap-1 overflow-hidden"
         >
-          <div className="text-sm leading-5 font-medium text-foreground wrap-anywhere">
+          <div data-silan-now-hl="" className="text-foreground wrap-anywhere">
             {gt("Can't reach {machine}", {
               machine: machineLabel,
               $context: "silan now offline title",
@@ -687,12 +848,9 @@ export function SilanNow({
       >
         <div
           data-silan-now-card="paper"
-          className={cn(
-            "relative z-10 flex flex-col gap-1 overflow-hidden",
-            compactDrawer ? "py-2 ps-3" : "py-3 ps-3",
-          )}
+          className="relative z-10 flex flex-col gap-1 overflow-hidden"
         >
-          <div className="text-sm leading-5 font-medium text-foreground wrap-anywhere">
+          <div data-silan-now-hl="" className="text-foreground wrap-anywhere">
             {item.title}
           </div>
           <div className="text-xs leading-4 text-muted-foreground wrap-anywhere">
@@ -751,11 +909,19 @@ export function SilanNow({
       >
         <div
           data-silan-now-card="cobalt"
-          className={cn(
-            "relative z-10 flex flex-col gap-1 overflow-hidden",
-            compactDrawer ? "py-2.5 ps-3" : "py-3 ps-3",
-          )}
+          className="relative z-10 flex flex-col gap-1 overflow-hidden"
         >
+          <div
+            data-silan-now-sub="cobalt"
+            className="flex items-center gap-1.5 text-2xs leading-3.75"
+          >
+            <span>{gt("Now · Waiting on you", { $context: "silan now wait eyebrow" })}</span>
+            {itemCount > 1 ? (
+              <span data-silan-mono="" className="ms-auto tabular-nums">
+                {`${activeIndex + 1}/${itemCount}`}
+              </span>
+            ) : null}
+          </div>
           <div className="flex items-start gap-2 min-w-0">
             {item.avatar ? (
               <SilanCompanionAvatar
@@ -765,7 +931,7 @@ export function SilanNow({
                 className="mt-0.5"
               />
             ) : null}
-            <span className="min-w-0 flex-1 text-sm leading-5 font-medium wrap-anywhere">
+            <span data-silan-now-hl="" className="min-w-0 flex-1 wrap-anywhere">
               {item.title}
             </span>
           </div>
@@ -858,11 +1024,19 @@ export function SilanNow({
       >
         <div
           data-silan-now-card="cobalt"
-          className={cn(
-            "relative z-10 flex flex-col gap-1 overflow-hidden",
-            compactDrawer ? "py-2.5 ps-3" : "py-3 ps-3",
-          )}
+          className="relative z-10 flex flex-col gap-1 overflow-hidden"
         >
+          <div
+            data-silan-now-sub="cobalt"
+            className="flex items-center gap-1.5 text-2xs leading-3.75"
+          >
+            <span>{gt("Now · Needs attention", { $context: "silan now err eyebrow" })}</span>
+            {itemCount > 1 ? (
+              <span data-silan-mono="" className="ms-auto tabular-nums">
+                {`${activeIndex + 1}/${itemCount}`}
+              </span>
+            ) : null}
+          </div>
           <div className="flex items-start gap-2 min-w-0">
             {item.avatar ? (
               <SilanCompanionAvatar
@@ -872,7 +1046,7 @@ export function SilanNow({
                 className="mt-0.5"
               />
             ) : null}
-            <span className="min-w-0 flex-1 text-sm leading-5 font-medium wrap-anywhere">
+            <span data-silan-now-hl="" className="min-w-0 flex-1 wrap-anywhere">
               {headline}
             </span>
           </div>
@@ -940,27 +1114,30 @@ export function SilanNow({
     >
       <div
         data-silan-now-card="cobalt"
-        className={cn(
-          "relative z-10 flex flex-col gap-1 overflow-hidden",
-          compactDrawer ? "py-2.5 ps-3" : "py-3 ps-3",
-        )}
+        className="relative z-10 flex flex-col gap-1 overflow-hidden"
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <SilanCompanionAvatar avatar={item.avatar} state="work" surface="cobalt" />
-          <span className="min-w-0 flex-1 truncate text-sm leading-5 font-medium">
-            {workingHeadline}
-          </span>
+        <div
+          data-silan-now-sub="cobalt"
+          className="flex items-center gap-1.5 text-2xs leading-3.75"
+        >
+          <span>{gt("Now · In progress", { $context: "silan now work eyebrow" })}</span>
           {itemCount > 1 ? (
             <button
               type="button"
               data-silan-now-count=""
               aria-label={gt("Next item", { $context: "silan now pagination next" })}
-              className="shrink-0 cursor-pointer bg-transparent p-0 text-xs tabular-nums outline-none focus-visible:underline"
+              className="ms-auto shrink-0 cursor-pointer bg-transparent p-0 text-2xs leading-3.75 tabular-nums outline-none focus-visible:underline"
               onClick={() => setActiveIndex(activeIndex + 1)}
             >
               +{itemCount - 1}
             </button>
           ) : null}
+        </div>
+        <div className="flex items-center gap-2 min-w-0">
+          <SilanCompanionAvatar avatar={item.avatar} state="work" surface="cobalt" />
+          <span data-silan-now-hl="" className="min-w-0 flex-1 truncate">
+            {workingHeadline}
+          </span>
         </div>
         <div data-silan-now-sub="cobalt" className="text-xs leading-4 truncate">
           {formatWorkFact(item.fact, gt)}

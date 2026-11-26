@@ -108,6 +108,20 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
         surface.id === `silan-note:${encodeURIComponent(surface.pageId)}` &&
         (surface.title === undefined || typeof surface.title === "string")
       );
+    case "silan-chat":
+      return (
+        typeof surface.sessionKey === "string" &&
+        surface.sessionKey.length > 0 &&
+        surface.id === `silan-chat:${encodeURIComponent(surface.sessionKey)}` &&
+        (surface.conversationId === undefined ||
+          surface.conversationId === null ||
+          typeof surface.conversationId === "string") &&
+        (surface.notePageId === undefined || typeof surface.notePageId === "string") &&
+        (surface.noteBlockIds === undefined ||
+          (Array.isArray(surface.noteBlockIds) &&
+            surface.noteBlockIds.every((item) => typeof item === "string"))) &&
+        (surface.title === undefined || typeof surface.title === "string")
+      );
     case "pull-request":
       return (
         typeof surface.projectId === "string" &&

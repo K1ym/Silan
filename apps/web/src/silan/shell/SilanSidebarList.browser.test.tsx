@@ -222,7 +222,7 @@ import { silanAppShell } from "./SilanShell";
 import { SilanSidebarList } from "./SilanSidebarList";
 
 describe("SilanSidebarList", () => {
-  it("renders the manifest-driven no-bots illustration and routes draft/create actions to /bots", async () => {
+  it("keeps empty Spaces, Other topics, and Bots sections clean and routes bot creation via the + menu", async () => {
     setup();
     await using screen = await render(
       <SidebarProvider defaultOpen>
@@ -231,15 +231,12 @@ describe("SilanSidebarList", () => {
       { router: "/silan" },
     );
 
-    await expect
-      .element(
-        page.elementLocator(
-          screen.container.querySelector('[data-silan-empty-illustration="no-bots"]')!,
-        ),
-      )
-      .toBeVisible();
+    expect(screen.container.querySelector("[data-silan-no-spaces]")).toBeNull();
+    expect(screen.container.querySelector("[data-silan-no-bots]")).toBeNull();
+    expect(screen.container.textContent).not.toContain("Casual chats stay here");
 
-    await userEvent.click(screen.getByRole("button", { name: "Ask Silan to draft a bot…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add bot or group" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Ask Silan to draft a bot…" }));
     expect(screen.router?.state.location.pathname).toBe("/bots");
     expect(screen.router?.state.location.search).toEqual({ flow: "draft" });
   });

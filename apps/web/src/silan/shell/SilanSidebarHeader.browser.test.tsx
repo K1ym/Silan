@@ -187,6 +187,25 @@ describe("SilanSidebarHeader", () => {
       "3 4",
     );
     await expect.element(screen.getByText("Can't reach Local. As of 10:42.")).toBeVisible();
+
+    setup({
+      status: "ready",
+      facts: {
+        period: "afternoon",
+        offline: false,
+        failedCount: 0,
+        waitingCount: 0,
+        workingCount: 0,
+        selfApprovedTodayCount: 0,
+        completedTodayCount: 0,
+      },
+    });
+    await screen.rerender(
+      <SidebarProvider>
+        <SilanSidebarHeader />
+      </SidebarProvider>,
+    );
+    expect(screen.container.querySelector("[data-silan-header-sentence]")).toBeNull();
   });
 
   it("opens matters/memory from another route, clears conversation on New topic, and switches machines", async () => {

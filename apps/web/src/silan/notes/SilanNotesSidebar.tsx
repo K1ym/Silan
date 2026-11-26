@@ -172,7 +172,7 @@ export function SilanNotesSidebar() {
     $context: "silan notes other filtered section label",
   });
   const otherPathLabel = gt("Other", { $context: "silan notes filter other" });
-  const untitledLabel = gt("Untitled note");
+  const untitledLabel = gt("Untitled");
 
   const collapsedSectionSet = new Set(collapsedSections);
   const collapsedPageSet = new Set(collapsedPages);
@@ -688,10 +688,10 @@ export function SilanNotesSidebar() {
         <input
           type="text"
           value={query}
-          aria-label={gt("Search or type a title to create…", {
+          aria-label={gt("Search or create…", {
             $context: "silan notes sidebar search",
           })}
-          placeholder={gt("Search or type a title to create…", {
+          placeholder={gt("Search or create…", {
             $context: "silan notes sidebar search",
           })}
           onChange={(event) => setQuery(event.target.value)}
@@ -811,17 +811,15 @@ export function SilanNotesSidebar() {
             ) : null}
           </div>
         ) : totalActiveCount === 0 ? (
-          <div className="px-5 py-4 text-sm leading-5.5 text-muted-foreground">
+          <div className="px-5 py-3 text-xs text-muted-foreground">
             {snapshot.listing ? (
               <p role="status">{gt("Loading notes…")}</p>
-            ) : (
-              <p>
-                {gt(
-                  "No notes yet. Type a title above to start one, or ask her to file notes from chat.",
-                  { $context: "silan notes sidebar empty" },
-                )}
-              </p>
-            )}
+            ) : canWrite ? (
+              <InlineButton tone="default" onClick={() => handleCreateNote()}>
+                <PlusIcon className="size-3.5" />
+                <span>{gt("New note")}</span>
+              </InlineButton>
+            ) : null}
           </div>
         ) : filteredEmptySpace && (countBySpaceId.get(filteredEmptySpace.id) ?? 0) === 0 ? (
           <div className="flex flex-col items-start gap-2 px-5 py-4 text-xs text-muted-foreground">

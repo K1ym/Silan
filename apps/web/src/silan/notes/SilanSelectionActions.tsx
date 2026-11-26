@@ -285,7 +285,9 @@ export function SilanSelectionActions({
               aria-label={gt("Rewrite instruction", {
                 $context: "silan notes selection rewrite input",
               })}
-              placeholder={gt("Describe how to rewrite…")}
+              placeholder={gt("Rewrite instruction", {
+                $context: "silan notes selection rewrite input",
+              })}
               onChange={(event) =>
                 setMorphState((prev) =>
                   prev ? { ...prev, instruction: event.target.value } : null,

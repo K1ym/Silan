@@ -1,10 +1,69 @@
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import {
+  DEFAULT_SILAN_DELEGATION_SETTINGS,
+  type ProviderInstanceId,
+  type SilanDelegationSettings,
+  type SilanDelegationSettingsWrite,
+} from "@t3tools/contracts";
 import {
   SILAN_DELEGATION_MAX_ASK_RULES,
   SILAN_DELEGATION_MAX_EXECUTORS,
   type SilanDelegationAskRule,
   type SilanWorkAction,
 } from "@t3tools/contracts/silan/delegation";
+
+export type SilanAutonomyLevel = "askAll" | "normal" | "autonomous";
+
+const STANDARD_ASK_ACTIONS: readonly SilanWorkAction[] = ["send", "pay", "deleteOutsideWorkdir"];
+const AUTONOMOUS_MIN_CONCURRENT = 4;
+const AUTONOMOUS_MIN_ATTEMPTS = 5;
+
+export function resolveSilanAutonomyLevel(
+  delegation: SilanDelegationSettings | undefined,
+): SilanAutonomyLevel {
+  const effective = delegation ?? DEFAULT_SILAN_DELEGATION_SETTINGS;
+  if (effective.approval === "user") return "askAll";
+  const hasStandardGuard = STANDARD_ASK_ACTIONS.some((action) =>
+    hasActionAskRule(effective.askBefore, action),
+  );
+  if (hasStandardGuard) return "normal";
+  if (
+    effective.maxConcurrent >= AUTONOMOUS_MIN_CONCURRENT ||
+    effective.maxAttempts >= AUTONOMOUS_MIN_ATTEMPTS
+  ) {
+    return "autonomous";
+  }
+  return "normal";
+}
+
+export function buildSilanAutonomySettingsPatch(
+  current: SilanDelegationSettings | undefined,
+  level: SilanAutonomyLevel,
+): SilanDelegationSettingsWrite {
+  const effective = current ?? DEFAULT_SILAN_DELEGATION_SETTINGS;
+  const customRules = effective.askBefore.filter((rule) => rule.kind !== "action");
+  if (level === "askAll") {
+    return { approval: "user" };
+  }
+  if (level === "autonomous") {
+    return {
+      approval: "silan",
+      askBefore: customRules,
+      maxConcurrent: Math.max(effective.maxConcurrent, AUTONOMOUS_MIN_CONCURRENT),
+      maxAttempts: Math.max(effective.maxAttempts, AUTONOMOUS_MIN_ATTEMPTS),
+    };
+  }
+  const standardRules: SilanDelegationAskRule[] = STANDARD_ASK_ACTIONS.map((action) => ({
+    kind: "action",
+    action,
+  }));
+  const askBefore = [...standardRules, ...customRules].slice(0, SILAN_DELEGATION_MAX_ASK_RULES);
+  return {
+    approval: "silan",
+    askBefore,
+    maxConcurrent: DEFAULT_SILAN_DELEGATION_SETTINGS.maxConcurrent,
+    maxAttempts: DEFAULT_SILAN_DELEGATION_SETTINGS.maxAttempts,
+  };
+}
 
 type CustomDelegationAskRule = Exclude<SilanDelegationAskRule, { readonly kind: "action" }>;
 

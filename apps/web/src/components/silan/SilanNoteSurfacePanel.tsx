@@ -294,6 +294,8 @@ export default function SilanNoteSurfacePanel({
             <UiProvider
               dismissLabel={gt("Dismiss")}
               fileUnavailable={gt("File uploads are unavailable in Notes.")}
+              pasteLinkPlaceholder={gt("Paste link", { $context: "notes link input placeholder" })}
+              filterPlaceholder={gt("Filter", { $context: "notes icon filter placeholder" })}
             >
               {page && !page.body_unread && !page.archived ? (
                 <SidePanelDocumentBody
@@ -339,12 +341,8 @@ export default function SilanNoteSurfacePanel({
           </NotesSurface>
         </div>
 
-        <div className="hidden shrink-0 items-center justify-between gap-2 border-t border-border/70 px-4 py-2.5 text-xs sm:flex">
-          <span className="min-w-0 truncate text-muted-foreground">
-            {gt("Edit here without leaving the chat", {
-              $context: "silan note side panel footer hint",
-            })}
-          </span>
+        <div className="hidden shrink-0 items-center justify-between gap-2 border-t border-border/70 px-4 py-2 text-xs sm:flex">
+          <span className="min-w-0 truncate text-muted-foreground">{statusText}</span>
           <Link
             to="/notes"
             search={{ environmentId }}

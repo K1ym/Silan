@@ -1163,7 +1163,7 @@ export function SilanSidebarList() {
                 setSearchQuery("");
               }
             }}
-            placeholder={gt("Search bots…")}
+            placeholder={gt("Search", { $context: "silan sidebar bots search" })}
             aria-label={gt("Search bots")}
             className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
@@ -1203,7 +1203,7 @@ export function SilanSidebarList() {
                   setCategoryError(null);
                 }
               }}
-              placeholder={gt("Category name…")}
+              placeholder={gt("Group name", { $context: "silan sidebar bot category input" })}
               aria-label={gt("Category name")}
               className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
             />
@@ -1277,279 +1277,265 @@ export function SilanSidebarList() {
     <div data-silan-sidebar-list="" className={cn("flex flex-col", offline && "opacity-45")}>
       {/* 1. Spaces Section */}
       <section aria-label={gt("Spaces")} data-silan-sidebar-spaces="">
-        <div className="flex items-center px-2 pt-1 pb-1.5 text-xs leading-4 text-muted-foreground">
+        <div className="flex h-6 items-center px-2 pt-1 pb-1 text-2xs leading-3.75 text-muted-foreground">
           <span>{gt("Spaces")}</span>
           <span className="flex-1" />
-          <button
-            type="button"
-            onClick={() => {
-              setCreateSpaceSeedConvId(null);
-              setCreateSpaceOpen(true);
-            }}
-            className="inline-flex h-6 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-xs font-medium text-primary hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
-          >
-            <PlusIcon className="size-3.5" strokeWidth={1.6} />
-            <span>{gt("Open a space")}</span>
-          </button>
+          <IconBtnTooltip label={gt("Open a space")}>
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt("Open a space")}
+              onClick={() => {
+                setCreateSpaceSeedConvId(null);
+                setCreateSpaceOpen(true);
+              }}
+            >
+              <PlusIcon strokeWidth={1.6} />
+            </Button>
+          </IconBtnTooltip>
         </div>
 
-        {visibleSpaceRows.length === 0 ? (
-          <div
-            data-silan-no-spaces=""
-            className="mx-2 my-1 flex flex-col items-start gap-2 rounded-xl border border-dashed border-border/75 px-3 py-3"
-          >
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {gt("No spaces yet. Gather ongoing topics, notes, and companions into one space.")}
-            </p>
-            <span className="text-xs">
-              <InlineButton
-                onClick={() => {
-                  setCreateSpaceSeedConvId(null);
-                  setCreateSpaceOpen(true);
-                }}
-              >
-                <PlusIcon className="size-3" />
-                <span>{gt("Open a space…")}</span>
-              </InlineButton>
-            </span>
-          </div>
-        ) : (
-          visibleSpaceRows.map((space) => {
-            const spaceGroups = spaceGroupsBySpaceId.get(space.id) ?? [];
-            const hasChildren = spaceGroups.length > 0 || space.activeChildren.length > 0;
-            const defaultExpanded = spaceGroups.length > 0;
-            const expanded = defaultExpanded
-              ? !toggledSpaceIds.has(space.id)
-              : toggledSpaceIds.has(space.id);
-            const isSelected = activeSpaceId === space.id;
-            const hoverSummary = formatSpaceHoverSummary(space, isChinese, gt);
-            const youBadgeLabel = gt("You", {
-              $context: "silan project child user badge",
-            });
+        {visibleSpaceRows.length === 0
+          ? null
+          : visibleSpaceRows.map((space) => {
+              const spaceGroups = spaceGroupsBySpaceId.get(space.id) ?? [];
+              const hasChildren = spaceGroups.length > 0 || space.activeChildren.length > 0;
+              const defaultExpanded = spaceGroups.length > 0;
+              const expanded = defaultExpanded
+                ? !toggledSpaceIds.has(space.id)
+                : toggledSpaceIds.has(space.id);
+              const isSelected = activeSpaceId === space.id;
+              const hoverSummary = formatSpaceHoverSummary(space, isChinese, gt);
+              const youBadgeLabel = gt("You", {
+                $context: "silan project child user badge",
+              });
 
-            const spacePrimaryButton = (
-              <button
-                type="button"
-                aria-current={isSelected ? "page" : undefined}
-                onClick={() => goToSpace(space.id)}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-              >
-                <span
-                  className={cn("relative inline-block shrink-0", isMobile ? "size-5" : "size-6")}
+              const spacePrimaryButton = (
+                <button
+                  type="button"
+                  aria-current={isSelected ? "page" : undefined}
+                  onClick={() => goToSpace(space.id)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
-                  <SilanSpaceSeal
-                    space={space}
-                    state={space.ringState}
-                    size={isMobile ? "sm" : "md"}
-                    dimmed={space.status === "completed" || space.status === "abandoned"}
-                  />
-                  {space.leadBot ? (
-                    <span
-                      data-silan-cutout=""
-                      className="absolute -end-1 -bottom-1 inline-flex rounded-full"
-                    >
-                      <SilanCompanionAvatar
-                        avatar={space.leadBot.avatar}
-                        diameterPx={14}
-                        state="idle"
-                      />
+                  <span
+                    className={cn("relative inline-block shrink-0", isMobile ? "size-5" : "size-6")}
+                  >
+                    <SilanSpaceSeal
+                      space={space}
+                      state={space.ringState}
+                      size={isMobile ? "sm" : "md"}
+                      dimmed={space.status === "completed" || space.status === "abandoned"}
+                    />
+                    {space.leadBot ? (
+                      <span
+                        data-silan-cutout=""
+                        className="absolute -end-1 -bottom-1 inline-flex rounded-full"
+                      >
+                        <SilanCompanionAvatar
+                          avatar={space.leadBot.avatar}
+                          diameterPx={14}
+                          state="idle"
+                        />
+                      </span>
+                    ) : null}
+                  </span>
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate text-sm leading-5",
+                      isSelected ? "font-medium text-foreground" : "text-foreground",
+                      (space.status === "completed" || space.status === "abandoned") &&
+                        "text-muted-foreground",
+                    )}
+                  >
+                    {space.title}
+                  </span>
+                  {hoverSummary ? (
+                    <span className="hidden max-w-28 truncate text-xs text-muted-foreground group-hover/proj:inline">
+                      {hoverSummary}
                     </span>
                   ) : null}
-                </span>
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 truncate text-sm leading-5",
-                    isSelected ? "font-medium text-foreground" : "text-foreground",
-                    (space.status === "completed" || space.status === "abandoned") &&
-                      "text-muted-foreground",
-                  )}
-                >
-                  {space.title}
-                </span>
-                {hoverSummary ? (
-                  <span className="hidden max-w-28 truncate text-xs text-muted-foreground group-hover/proj:inline">
-                    {hoverSummary}
-                  </span>
-                ) : null}
-              </button>
-            );
+                </button>
+              );
 
-            return (
-              <div key={space.id} data-silan-space-item={space.id}>
-                <div
-                  data-silan-row=""
-                  data-selected={isSelected ? "" : undefined}
-                  className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 ps-1.5 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
-                >
-                  {hasChildren ? (
-                    <button
-                      type="button"
-                      aria-label={gt("Toggle items in {space}", { space: space.title })}
-                      aria-expanded={expanded}
-                      onClick={() => toggleSpaceExpand(space.id)}
-                      className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
-                    >
-                      <ChevronRightIcon
-                        aria-hidden="true"
-                        strokeWidth={1.75}
-                        className={cn("size-3.5 transition-transform", expanded && "rotate-90")}
-                      />
-                    </button>
-                  ) : (
-                    <span aria-hidden="true" className="size-5 shrink-0" />
-                  )}
-
-                  {hoverSummary ? (
-                    <Tooltip>
-                      <TooltipTrigger render={spacePrimaryButton} />
-                      <TooltipPopup side="right">{hoverSummary}</TooltipPopup>
-                    </Tooltip>
-                  ) : (
-                    spacePrimaryButton
-                  )}
-
-                  <span className={projHoverRevealClass}>
-                    <Menu>
-                      <IconBtnTooltip label={gt("More actions")}>
-                        <MenuTrigger
-                          render={
-                            <Button
-                              size="icon-xs"
-                              variant="ghost-muted"
-                              aria-label={gt("More actions for {name}", {
-                                name: space.title,
-                              })}
-                            />
-                          }
-                        >
-                          <EllipsisIcon strokeWidth={1.5} />
-                        </MenuTrigger>
-                      </IconBtnTooltip>
-                      <MenuPopup align="end">
-                        <MenuItem onClick={() => goToSpace(space.id)}>{gt("Open space")}</MenuItem>
-                        <MenuItem onClick={() => goToSpace(space.id, "mount")}>
-                          {gt("Manage mounts…")}
-                        </MenuItem>
-                        <MenuItem
-                          onClick={() => void updateSpaceMeta(space.id, { pinned: !space.pinned })}
-                        >
-                          {space.pinned ? gt("Unpin") : gt("Pin")}
-                        </MenuItem>
-                        <MenuSeparator />
-                        {space.status === "active" ? (
-                          <MenuItem onClick={() => void setSpaceStatus(space.id, "paused")}>
-                            {gt("Pause space")}
-                          </MenuItem>
-                        ) : (
-                          <MenuItem onClick={() => void setSpaceStatus(space.id, "active")}>
-                            {gt("Resume space")}
-                          </MenuItem>
-                        )}
-                      </MenuPopup>
-                    </Menu>
-                  </span>
-                </div>
-
-                {expanded && hasChildren ? (
-                  <div data-silan-space-children={space.id} className="flex flex-col pb-1">
-                    {spaceGroups.map((spaceGroup) => {
-                      const isGroupSelected =
-                        activeCompanion?.kind === "group" &&
-                        activeCompanion.groupId === spaceGroup.id;
-                      const participantCount = groupMetaById.get(spaceGroup.id)?.participantCount;
-                      return (
-                        <div
-                          key={spaceGroup.id}
-                          data-silan-row=""
-                          data-silan-group-row={spaceGroup.id}
-                          data-selected={isGroupSelected ? "" : undefined}
-                          className="group/row relative flex h-8.5 items-center rounded-lg ps-7 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
-                        >
-                          <button
-                            type="button"
-                            aria-current={isGroupSelected ? "page" : undefined}
-                            onClick={() => goToGroup(spaceGroup.id)}
-                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1 text-start text-xs leading-4.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                          >
-                            <SilanGroupAvatar
-                              front={spaceGroup.frontAvatar}
-                              back={spaceGroup.backAvatar}
-                              state={spaceGroup.ringState}
-                            />
-                            <span
-                              className={cn(
-                                "min-w-0 flex-1 truncate",
-                                isGroupSelected
-                                  ? "font-medium text-foreground"
-                                  : "text-foreground/90 group-hover/row:text-foreground",
-                              )}
-                            >
-                              {spaceGroup.title}
-                            </span>
-                            <span className="shrink-0 rounded-full bg-(--color-silan-accent-surface) px-1.5 py-px text-2xs leading-4 font-medium text-primary tabular-nums">
-                              {participantCount !== undefined
-                                ? `${groupBadgeWord} · ${participantCount}`
-                                : groupBadgeWord}
-                            </span>
-                          </button>
-                        </div>
-                      );
-                    })}
-                    {space.activeChildren.map((child) => (
+              return (
+                <div key={space.id} data-silan-space-item={space.id}>
+                  <div
+                    data-silan-row=""
+                    data-selected={isSelected ? "" : undefined}
+                    className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 ps-1.5 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
+                  >
+                    {hasChildren ? (
                       <button
-                        key={child.key}
                         type="button"
-                        onClick={() => handleChildJump(child)}
-                        className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-8 pe-3 text-start text-xs leading-4.5 text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        aria-label={gt("Toggle items in {space}", { space: space.title })}
+                        aria-expanded={expanded}
+                        onClick={() => toggleSpaceExpand(space.id)}
+                        className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
                       >
-                        {child.actor.kind === "you" ? (
-                          <span
-                            aria-hidden="true"
-                            data-silan-me-badge={child.ringState}
-                            className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
-                          >
-                            {youBadgeLabel}
-                          </span>
-                        ) : (
-                          <SilanCompanionAvatar
-                            avatar={child.actor.avatar}
-                            diameterPx={18}
-                            state={child.ringState}
-                          />
-                        )}
-                        <span className="min-w-0 flex-1 truncate">
-                          {child.jump.kind === "conversation"
-                            ? resolveSilanTopicDisplayTitle({
-                                title: child.title,
-                                messages: silanConvState.details.get(child.jump.conversationId)
-                                  ?.messages,
-                                fallback: gt("New topic"),
-                              })
-                            : child.title || gt("New topic")}
-                        </span>
-                        {child.actor.kind === "you" || child.actor.kind === "work" ? (
-                          child.actor.runnerLabel ? (
-                            <span className="shrink-0 text-xs text-muted-foreground">
-                              {child.actor.runnerLabel}
-                            </span>
-                          ) : null
-                        ) : null}
+                        <ChevronRightIcon
+                          aria-hidden="true"
+                          strokeWidth={1.75}
+                          className={cn("size-3.5 transition-transform", expanded && "rotate-90")}
+                        />
                       </button>
-                    ))}
+                    ) : (
+                      <span aria-hidden="true" className="size-5 shrink-0" />
+                    )}
+
+                    {hoverSummary ? (
+                      <Tooltip>
+                        <TooltipTrigger render={spacePrimaryButton} />
+                        <TooltipPopup side="right">{hoverSummary}</TooltipPopup>
+                      </Tooltip>
+                    ) : (
+                      spacePrimaryButton
+                    )}
+
+                    <span className={projHoverRevealClass}>
+                      <Menu>
+                        <IconBtnTooltip label={gt("More actions")}>
+                          <MenuTrigger
+                            render={
+                              <Button
+                                size="icon-xs"
+                                variant="ghost-muted"
+                                aria-label={gt("More actions for {name}", {
+                                  name: space.title,
+                                })}
+                              />
+                            }
+                          >
+                            <EllipsisIcon strokeWidth={1.5} />
+                          </MenuTrigger>
+                        </IconBtnTooltip>
+                        <MenuPopup align="end">
+                          <MenuItem onClick={() => goToSpace(space.id)}>
+                            {gt("Open space")}
+                          </MenuItem>
+                          <MenuItem onClick={() => goToSpace(space.id, "mount")}>
+                            {gt("Manage mounts…")}
+                          </MenuItem>
+                          <MenuItem
+                            onClick={() =>
+                              void updateSpaceMeta(space.id, { pinned: !space.pinned })
+                            }
+                          >
+                            {space.pinned ? gt("Unpin") : gt("Pin")}
+                          </MenuItem>
+                          <MenuSeparator />
+                          {space.status === "active" ? (
+                            <MenuItem onClick={() => void setSpaceStatus(space.id, "paused")}>
+                              {gt("Pause space")}
+                            </MenuItem>
+                          ) : (
+                            <MenuItem onClick={() => void setSpaceStatus(space.id, "active")}>
+                              {gt("Resume space")}
+                            </MenuItem>
+                          )}
+                        </MenuPopup>
+                      </Menu>
+                    </span>
                   </div>
-                ) : null}
-              </div>
-            );
-          })
-        )}
+
+                  {expanded && hasChildren ? (
+                    <div data-silan-space-children={space.id} className="flex flex-col pb-1">
+                      {spaceGroups.map((spaceGroup) => {
+                        const isGroupSelected =
+                          activeCompanion?.kind === "group" &&
+                          activeCompanion.groupId === spaceGroup.id;
+                        const participantCount = groupMetaById.get(spaceGroup.id)?.participantCount;
+                        return (
+                          <div
+                            key={spaceGroup.id}
+                            data-silan-row=""
+                            data-silan-group-row={spaceGroup.id}
+                            data-selected={isGroupSelected ? "" : undefined}
+                            className="group/row relative flex h-8.5 items-center rounded-lg ps-7 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
+                          >
+                            <button
+                              type="button"
+                              aria-current={isGroupSelected ? "page" : undefined}
+                              onClick={() => goToGroup(spaceGroup.id)}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1 text-start text-xs leading-4.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                            >
+                              <SilanGroupAvatar
+                                front={spaceGroup.frontAvatar}
+                                back={spaceGroup.backAvatar}
+                                state={spaceGroup.ringState}
+                              />
+                              <span
+                                className={cn(
+                                  "min-w-0 flex-1 truncate",
+                                  isGroupSelected
+                                    ? "font-medium text-foreground"
+                                    : "text-foreground/90 group-hover/row:text-foreground",
+                                )}
+                              >
+                                {spaceGroup.title}
+                              </span>
+                              <span className="shrink-0 rounded-full bg-(--color-silan-accent-surface) px-1.5 py-px text-2xs leading-4 font-medium text-primary tabular-nums">
+                                {participantCount !== undefined
+                                  ? `${groupBadgeWord} · ${participantCount}`
+                                  : groupBadgeWord}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {space.activeChildren.map((child) => (
+                        <button
+                          key={child.key}
+                          type="button"
+                          onClick={() => handleChildJump(child)}
+                          className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-8 pe-3 text-start text-xs leading-4.5 text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        >
+                          {child.actor.kind === "you" ? (
+                            <span
+                              aria-hidden="true"
+                              data-silan-me-badge={child.ringState}
+                              className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
+                            >
+                              {youBadgeLabel}
+                            </span>
+                          ) : (
+                            <SilanCompanionAvatar
+                              avatar={child.actor.avatar}
+                              diameterPx={18}
+                              state={child.ringState}
+                            />
+                          )}
+                          <span className="min-w-0 flex-1 truncate">
+                            {child.jump.kind === "conversation"
+                              ? resolveSilanTopicDisplayTitle({
+                                  title: child.title,
+                                  messages: silanConvState.details.get(child.jump.conversationId)
+                                    ?.messages,
+                                  fallback: gt("New topic"),
+                                })
+                              : child.title || gt("New topic")}
+                          </span>
+                          {child.actor.kind === "you" || child.actor.kind === "work" ? (
+                            child.actor.runnerLabel ? (
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {child.actor.runnerLabel}
+                              </span>
+                            ) : null
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
       </section>
 
       {/* 2. Other Topics Section */}
       <section aria-label={gt("Other topics")} data-silan-sidebar-other-topics="">
         <div
           className={cn(
-            "flex items-center px-2 pb-1 text-xs leading-4 text-muted-foreground",
-            isMobile ? "pt-2.5" : "pt-4",
+            "flex items-center px-2 pb-1 text-2xs leading-3.75 text-muted-foreground",
+            isMobile ? "pt-2.5" : "pt-3.5",
           )}
         >
           <button
@@ -1575,120 +1561,110 @@ export function SilanSidebarList() {
           </IconBtnTooltip>
         </div>
 
-        {!otherTopicsCollapsed ? (
-          otherTopics.length === 0 ? (
-            <button
-              type="button"
-              onClick={startLooseTopic}
-              className="flex min-h-8 w-full cursor-pointer items-center rounded-lg px-3 text-start text-xs text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            >
-              {gt("Casual chats stay here")}
-            </button>
-          ) : (
-            <div className="flex flex-col">
-              {shownOtherTopics.map((topic) => {
-                const isSelectedTopic = onSilanRoute && activeConversationId === topic.id;
-                const displayTitle = resolveSilanTopicDisplayTitle({
-                  title: topic.title,
-                  messages: silanConvState.details.get(topic.id)?.messages,
-                  fallback: gt("New topic"),
-                });
-                return (
-                  <div
-                    key={topic.id}
-                    data-silan-row=""
-                    data-silan-loose-topic={topic.id}
-                    data-selected={isSelectedTopic ? "" : undefined}
-                    className={cn(
-                      "group/row relative flex items-center gap-1 px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
-                      isMobile ? "min-h-7.5" : "min-h-8.5",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      aria-current={isSelectedTopic ? "page" : undefined}
-                      onClick={() => openTopicConversation(topic.id)}
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                    >
-                      {topic.busy ? (
-                        <span
-                          data-silan-spin-ring=""
-                          aria-hidden="true"
-                          className="size-3 shrink-0"
-                        />
-                      ) : (
-                        <MessageCircleIcon
-                          aria-hidden="true"
-                          className="size-3.5 shrink-0 text-muted-foreground"
-                        />
-                      )}
-                      <span
-                        className={cn(
-                          "min-w-0 flex-1 truncate text-xs leading-5",
-                          isSelectedTopic
-                            ? "font-medium text-foreground"
-                            : "text-muted-foreground group-hover/row:text-foreground",
-                        )}
-                      >
-                        {displayTitle}
-                      </span>
-                    </button>
-
-                    <span className={rowHoverRevealClass}>
-                      <Menu>
-                        <IconBtnTooltip label={gt("More actions")}>
-                          <MenuTrigger
-                            render={
-                              <Button
-                                size="icon-xs"
-                                variant="ghost-muted"
-                                aria-label={gt("More actions for {name}", {
-                                  name: displayTitle,
-                                })}
-                              />
-                            }
-                          >
-                            <EllipsisIcon strokeWidth={1.5} />
-                          </MenuTrigger>
-                        </IconBtnTooltip>
-                        <MenuPopup align="end">
-                          {visibleSpaceRows.map((sp) => (
-                            <MenuItem
-                              key={sp.id}
-                              onClick={() => void assignConversationToSpace(topic.id, sp.id)}
-                            >
-                              {gt("Move to “{space}”", { space: sp.title })}
-                            </MenuItem>
-                          ))}
-                          {visibleSpaceRows.length > 0 ? <MenuSeparator /> : null}
-                          <MenuItem
-                            onClick={() => {
-                              setCreateSpaceSeedConvId(topic.id);
-                              setCreateSpaceOpen(true);
-                            }}
-                          >
-                            {gt("Open a space with this topic…")}
-                          </MenuItem>
-                        </MenuPopup>
-                      </Menu>
-                    </span>
-                  </div>
-                );
-              })}
-
-              {otherTopics.length > defaultTopicLimit ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAllOtherTopics((prev) => !prev)}
-                  className="flex h-7 w-full cursor-pointer items-center rounded-lg px-3 text-start text-xs text-muted-foreground hover:bg-silan-row hover:text-foreground"
+        {!otherTopicsCollapsed && otherTopics.length > 0 ? (
+          <div className="flex flex-col">
+            {shownOtherTopics.map((topic) => {
+              const isSelectedTopic = onSilanRoute && activeConversationId === topic.id;
+              const displayTitle = resolveSilanTopicDisplayTitle({
+                title: topic.title,
+                messages: silanConvState.details.get(topic.id)?.messages,
+                fallback: gt("New topic"),
+              });
+              return (
+                <div
+                  key={topic.id}
+                  data-silan-row=""
+                  data-silan-loose-topic={topic.id}
+                  data-selected={isSelectedTopic ? "" : undefined}
+                  className={cn(
+                    "group/row relative flex items-center gap-1 px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
+                    isMobile ? "min-h-7.5" : "min-h-8.5",
+                  )}
                 >
-                  {showAllOtherTopics
-                    ? gt("Show fewer topics")
-                    : gt("Show all {count} topics", { count: otherTopics.length })}
-                </button>
-              ) : null}
-            </div>
-          )
+                  <button
+                    type="button"
+                    aria-current={isSelectedTopic ? "page" : undefined}
+                    onClick={() => openTopicConversation(topic.id)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  >
+                    {topic.busy ? (
+                      <span
+                        data-silan-spin-ring=""
+                        aria-hidden="true"
+                        className="size-3 shrink-0"
+                      />
+                    ) : (
+                      <MessageCircleIcon
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                    )}
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate text-xs leading-5",
+                        isSelectedTopic
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground group-hover/row:text-foreground",
+                      )}
+                    >
+                      {displayTitle}
+                    </span>
+                  </button>
+
+                  <span className={rowHoverRevealClass}>
+                    <Menu>
+                      <IconBtnTooltip label={gt("More actions")}>
+                        <MenuTrigger
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={gt("More actions for {name}", {
+                                name: displayTitle,
+                              })}
+                            />
+                          }
+                        >
+                          <EllipsisIcon strokeWidth={1.5} />
+                        </MenuTrigger>
+                      </IconBtnTooltip>
+                      <MenuPopup align="end">
+                        {visibleSpaceRows.map((sp) => (
+                          <MenuItem
+                            key={sp.id}
+                            onClick={() => void assignConversationToSpace(topic.id, sp.id)}
+                          >
+                            {gt("Move to “{space}”", { space: sp.title })}
+                          </MenuItem>
+                        ))}
+                        {visibleSpaceRows.length > 0 ? <MenuSeparator /> : null}
+                        <MenuItem
+                          onClick={() => {
+                            setCreateSpaceSeedConvId(topic.id);
+                            setCreateSpaceOpen(true);
+                          }}
+                        >
+                          {gt("Open a space with this topic…")}
+                        </MenuItem>
+                      </MenuPopup>
+                    </Menu>
+                  </span>
+                </div>
+              );
+            })}
+
+            {otherTopics.length > defaultTopicLimit ? (
+              <button
+                type="button"
+                onClick={() => setShowAllOtherTopics((prev) => !prev)}
+                className="flex h-7 w-full cursor-pointer items-center rounded-lg px-3 text-start text-xs text-muted-foreground hover:bg-silan-row hover:text-foreground"
+              >
+                {showAllOtherTopics
+                  ? gt("Show fewer topics")
+                  : gt("Show all {count} topics", { count: otherTopics.length })}
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </section>
 
@@ -1771,26 +1747,12 @@ export function SilanSidebarList() {
         </section>
       ) : !botSections.hasAnyRosterItems && !botRosterLoading ? (
         <section aria-label={gt("Bots")}>
-          <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+          <div className="flex items-center px-2 pt-3.5 pb-1 text-2xs leading-3.75 text-muted-foreground">
             <span>{gt("Bots")}</span>
             <span className="flex-1" />
             {renderBotActionsControl()}
           </div>
           {renderSearchAndCategoryCreateBanner()}
-          <div data-silan-no-bots="" className="flex flex-col items-start gap-2.5 px-3 py-4">
-            <SilanEmptyIllustration id="no-bots" maxWidthPx={168} />
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {gt("No bots yet. Ask Silan to draft one for a job, or create one yourself.")}
-            </p>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-              <InlineButton onClick={() => goToBotHub("draft")}>
-                {gt("Ask Silan to draft a bot…")}
-              </InlineButton>
-              <InlineButton onClick={() => goToBotHub("create")}>
-                {gt("Create a bot…")}
-              </InlineButton>
-            </div>
-          </div>
         </section>
       ) : (
         <>

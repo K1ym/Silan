@@ -144,7 +144,7 @@ export const BLOCK_DEFINITIONS: readonly BlockDefinition[] = [
     continueAs: "text",
     shortcuts: BLOCK_SHORTCUTS.callout ?? [],
     canHaveChildren: true,
-    placeholder: "Type something…",
+    placeholder: "Callout",
     slash: { aliases: ["note", "info", "aside"] },
   },
   {

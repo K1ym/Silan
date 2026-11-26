@@ -244,6 +244,10 @@
     white-space: nowrap;
   }
 
+  .title-field[data-placeholder="Untitled"]::before {
+    content: var(--notes-title-placeholder, attr(data-placeholder));
+  }
+
   .title-field[data-blank]::before {
     opacity: 1;
   }
@@ -1140,8 +1144,35 @@
   .block--text > .block__content .block__editable::before {
     content: var(--notes-empty-placeholder, attr(data-placeholder));
   }
+  .block--heading1 > .block__content .block__editable::before {
+    content: var(--notes-heading1-placeholder, attr(data-placeholder));
+  }
+  .block--heading2 > .block__content .block__editable::before {
+    content: var(--notes-heading2-placeholder, attr(data-placeholder));
+  }
+  .block--heading3 > .block__content .block__editable::before {
+    content: var(--notes-heading3-placeholder, attr(data-placeholder));
+  }
+  .block--todo > .block__content .block__editable::before {
+    content: var(--notes-todo-placeholder, attr(data-placeholder));
+  }
+  .block--bullet > .block__content .block__editable::before,
+  .block--numbered > .block__content .block__editable::before {
+    content: var(--notes-list-placeholder, attr(data-placeholder));
+  }
+  .block--quote > .block__content .block__editable::before {
+    content: var(--notes-quote-placeholder, attr(data-placeholder));
+  }
+  .block--callout > .block__content .block__editable::before {
+    content: var(--notes-callout-placeholder, attr(data-placeholder));
+  }
+  .block--code > .block__content .block__editable::before {
+    content: var(--notes-code-placeholder, attr(data-placeholder));
+  }
+  .block--file > .block__content .block__editable::before {
+    content: var(--notes-caption-placeholder, attr(data-placeholder));
+  }
   .block.is-empty > .block__content .block__editable:focus::before,
-  .block.is-empty.is-lonely > .block__content .block__editable::before,
   .block--heading1.is-empty > .block__content .block__editable::before,
   .block--heading2.is-empty > .block__content .block__editable::before,
   .block--heading3.is-empty > .block__content .block__editable::before,

@@ -170,6 +170,9 @@ export async function reopenClosedView(
     case "silan-note":
       panels.openSilanNote(ref, surface);
       break;
+    case "silan-chat":
+      panels.openSilanChat(ref, surface);
+      break;
     default:
       panels.open(ref, surface.kind);
   }

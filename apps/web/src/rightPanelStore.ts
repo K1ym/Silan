@@ -4,7 +4,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
-import type { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import type { SilanConversationId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import type { SilanObjectRef } from "@t3tools/contracts/silan/notes";
 import { msg } from "gt-react";
 import { create } from "zustand";
@@ -13,6 +13,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { useClosedViewStore } from "./closedViewStore";
 import { m } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
+import { randomUUID } from "./lib/utils";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
 import type { ChatFileAttachment } from "./types";
 
@@ -29,6 +30,7 @@ const RIGHT_PANEL_KINDS = [
   "side-chat",
   "silan-work",
   "silan-note",
+  "silan-chat",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -51,9 +53,18 @@ export interface SilanNoteSurfaceTarget {
   title?: string | undefined;
 }
 
+export interface SilanChatSurfaceTarget {
+  sessionKey?: string | undefined;
+  conversationId?: SilanConversationId | null | undefined;
+  notePageId?: SilanWorkObjectId | undefined;
+  noteBlockIds?: readonly string[] | undefined;
+  title?: string | undefined;
+}
+
 const SILAN_TOPIC_PANEL_PREFIX = "silan-topic:";
 const SILAN_GROUP_PANEL_PREFIX = "silan-group:";
 const SILAN_INBOX_PANEL_PREFIX = "silan-inbox:";
+const SILAN_NOTES_PANEL_PREFIX = "silan-notes:";
 
 export function silanTopicPanelRef(
   environmentId: EnvironmentId,
@@ -73,12 +84,17 @@ export function silanInboxPanelRef(environmentId: EnvironmentId): ScopedThreadRe
   return scopeThreadRef(environmentId, ThreadId.make(`${SILAN_INBOX_PANEL_PREFIX}main`));
 }
 
+export function silanNotesPanelRef(environmentId: EnvironmentId): ScopedThreadRef {
+  return scopeThreadRef(environmentId, ThreadId.make(`${SILAN_NOTES_PANEL_PREFIX}main`));
+}
+
 export function parseSilanPanelRef(
   ref: ScopedThreadRef,
 ):
   | { readonly kind: "topic"; readonly conversationId: string | null }
   | { readonly kind: "group"; readonly groupId: string }
   | { readonly kind: "inbox" }
+  | { readonly kind: "notes" }
   | null {
   if (ref.threadId.startsWith(SILAN_TOPIC_PANEL_PREFIX)) {
     const raw = ref.threadId.slice(SILAN_TOPIC_PANEL_PREFIX.length);
@@ -90,6 +106,9 @@ export function parseSilanPanelRef(
   }
   if (ref.threadId.startsWith(SILAN_INBOX_PANEL_PREFIX)) {
     return { kind: "inbox" };
+  }
+  if (ref.threadId.startsWith(SILAN_NOTES_PANEL_PREFIX)) {
+    return { kind: "notes" };
   }
   return null;
 }
@@ -178,10 +197,19 @@ export type RightPanelSurface =
       kind: "silan-note";
       pageId: SilanWorkObjectId;
       title?: string;
+    }
+  | {
+      id: `silan-chat:${string}`;
+      kind: "silan-chat";
+      sessionKey: string;
+      conversationId?: SilanConversationId | null;
+      notePageId?: SilanWorkObjectId;
+      noteBlockIds?: readonly string[];
+      title?: string;
     };
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 15;
+const RIGHT_PANEL_STORAGE_VERSION = 16;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -245,7 +273,14 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "side-chat" | "silan-work" | "silan-note"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "side-chat"
+      | "silan-work"
+      | "silan-note"
+      | "silan-chat"
     >,
   ) => void;
   openSideChat: (ref: ScopedThreadRef, threadId: ThreadId) => void;
@@ -253,6 +288,14 @@ interface RightPanelStoreState {
   setSilanWorkSubtab: (ref: ScopedThreadRef, surfaceId: string, subtab: SilanWorkSubtab) => void;
   openSilanNote: (ref: ScopedThreadRef, target: SilanNoteSurfaceTarget) => void;
   renameSilanNote: (ref: ScopedThreadRef, pageId: SilanWorkObjectId, title: string) => void;
+  openSilanChat: (ref: ScopedThreadRef, target?: SilanChatSurfaceTarget) => string;
+  bindSilanChatConversation: (
+    ref: ScopedThreadRef,
+    surfaceId: string,
+    conversationId: SilanConversationId,
+    title?: string,
+  ) => void;
+  clearSilanChatNoteContext: (ref: ScopedThreadRef, surfaceId: string) => void;
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
@@ -323,7 +366,14 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "side-chat" | "silan-work" | "silan-note"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "side-chat"
+      | "silan-work"
+      | "silan-note"
+      | "silan-chat"
     >,
   ) => void;
   setThreadPanelOpen: (
@@ -357,6 +407,7 @@ const singletonSurface = (
     | "side-chat"
     | "silan-work"
     | "silan-note"
+    | "silan-chat"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -373,6 +424,7 @@ const singletonSurface = (
 
 export type SilanWorkSurface = Extract<RightPanelSurface, { kind: "silan-work" }>;
 export type SilanNoteSurface = Extract<RightPanelSurface, { kind: "silan-note" }>;
+export type SilanChatSurface = Extract<RightPanelSurface, { kind: "silan-chat" }>;
 
 function silanWorkSurfaceId(workKey: string): SilanWorkSurface["id"] {
   return `silan-work:${encodeURIComponent(workKey)}`;
@@ -405,6 +457,31 @@ function silanNoteSurface(target: SilanNoteSurfaceTarget): SilanNoteSurface {
     kind: "silan-note",
     pageId: target.pageId,
     ...(typeof target.title === "string" ? { title: target.title } : {}),
+  };
+}
+
+function silanChatSurfaceId(sessionKey: string): SilanChatSurface["id"] {
+  return `silan-chat:${encodeURIComponent(sessionKey)}`;
+}
+
+function silanChatSurface(
+  target: SilanChatSurfaceTarget & { sessionKey: string },
+): SilanChatSurface {
+  const blockIds = target.noteBlockIds?.filter(
+    (entry): entry is string => typeof entry === "string" && entry.length > 0,
+  );
+  return {
+    id: silanChatSurfaceId(target.sessionKey),
+    kind: "silan-chat",
+    sessionKey: target.sessionKey,
+    ...(target.conversationId !== undefined ? { conversationId: target.conversationId } : {}),
+    ...(typeof target.notePageId === "string" && target.notePageId.length > 0
+      ? { notePageId: target.notePageId }
+      : {}),
+    ...(blockIds && blockIds.length > 0 ? { noteBlockIds: blockIds } : {}),
+    ...(typeof target.title === "string" && target.title.trim().length > 0
+      ? { title: target.title.trim() }
+      : {}),
   };
 }
 
@@ -789,6 +866,15 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       }
                       return [silanNoteSurface(surface)];
                     }
+                    if (surface.kind === "silan-chat") {
+                      if (
+                        typeof surface.sessionKey !== "string" ||
+                        surface.sessionKey.length === 0
+                      ) {
+                        return [];
+                      }
+                      return [silanChatSurface(surface)];
+                    }
                     if (surface.kind !== "terminal") return [surface];
                     if (
                       !("resourceId" in surface) ||
@@ -1087,6 +1173,95 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                   : { id: surface.id, kind: "silan-note", pageId: surface.pageId }
                 : surface,
             ),
+          }));
+        }),
+      openSilanChat: (ref, target = {}) => {
+        const sessionKey = target.sessionKey?.trim() || randomUUID();
+        const nextSurface = silanChatSurface({
+          ...target,
+          sessionKey,
+          conversationId: target.conversationId ?? null,
+        });
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const existing = current.surfaces.find(
+              (entry): entry is SilanChatSurface =>
+                entry.id === nextSurface.id && entry.kind === "silan-chat",
+            );
+            if (!existing) {
+              return upsertSurface(current, nextSurface);
+            }
+            const merged: SilanChatSurface = {
+              ...existing,
+              ...(nextSurface.conversationId !== undefined
+                ? { conversationId: nextSurface.conversationId }
+                : {}),
+              ...(nextSurface.notePageId !== undefined
+                ? { notePageId: nextSurface.notePageId }
+                : {}),
+              ...(nextSurface.noteBlockIds !== undefined
+                ? { noteBlockIds: nextSurface.noteBlockIds }
+                : {}),
+              ...(nextSurface.title !== undefined ? { title: nextSurface.title } : {}),
+            };
+            return {
+              ...current,
+              isOpen: true,
+              activeSurfaceId: merged.id,
+              surfaces: current.surfaces.map((entry) => (entry.id === merged.id ? merged : entry)),
+            };
+          }),
+        );
+        return nextSurface.id;
+      },
+      bindSilanChatConversation: (ref, surfaceId, conversationId, title) =>
+        set((state) => {
+          const threadKey = scopedThreadKey(ref);
+          const existing = state.byThreadKey[threadKey]?.surfaces.find(
+            (surface): surface is SilanChatSurface =>
+              surface.id === surfaceId && surface.kind === "silan-chat",
+          );
+          const trimmedTitle = title?.trim();
+          if (
+            !existing ||
+            (existing.conversationId === conversationId &&
+              (trimmedTitle === undefined || existing.title === trimmedTitle))
+          ) {
+            return state;
+          }
+          return automaticUpdate(state, threadKey, (current) => ({
+            ...current,
+            surfaces: current.surfaces.map((surface) =>
+              surface.id === surfaceId && surface.kind === "silan-chat"
+                ? {
+                    ...surface,
+                    conversationId,
+                    ...(trimmedTitle && trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+                  }
+                : surface,
+            ),
+          }));
+        }),
+      clearSilanChatNoteContext: (ref, surfaceId) =>
+        set((state) => {
+          const threadKey = scopedThreadKey(ref);
+          const existing = state.byThreadKey[threadKey]?.surfaces.find(
+            (surface): surface is SilanChatSurface =>
+              surface.id === surfaceId && surface.kind === "silan-chat",
+          );
+          if (
+            !existing ||
+            (existing.notePageId === undefined && existing.noteBlockIds === undefined)
+          ) {
+            return state;
+          }
+          return userAction(state, threadKey, (current) => ({
+            ...current,
+            surfaces: current.surfaces.map((surface) => {
+              if (surface.id !== surfaceId || surface.kind !== "silan-chat") return surface;
+              const { notePageId: _page, noteBlockIds: _blocks, ...rest } = surface;
+              return rest;
+            }),
           }));
         }),
       renameDevice: (ref, surfaceId, title) =>

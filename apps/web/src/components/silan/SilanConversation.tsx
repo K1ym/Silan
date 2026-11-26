@@ -1040,7 +1040,7 @@ function SilanTopicTitle({
   );
 }
 
-function SilanEnvironmentView({
+export function SilanEnvironmentView({
   selection,
   environmentId,
   explicitEnvironmentId,
@@ -1067,6 +1067,8 @@ function SilanEnvironmentView({
   allBots,
   runnerOverrides,
   activeGroup,
+  embeddedInPanel = false,
+  onWriteReplyToNote,
 }: {
   readonly selection: EnvironmentSelection;
   readonly environmentId: EnvironmentId;
@@ -1094,6 +1096,8 @@ function SilanEnvironmentView({
   readonly allBots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
   readonly runnerOverrides?: ReadonlyArray<SilanBotRunnerOverride> | undefined;
   readonly activeGroup: import("@t3tools/contracts/silan/bots").SilanBotGroup | null;
+  readonly embeddedInPanel?: boolean | undefined;
+  readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
 }) {
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
   const streamAtom = silan.streamErrorAtom(environmentId);
@@ -1151,7 +1155,7 @@ function SilanEnvironmentView({
       ? optimisticMessage
       : null;
   const newTopic = status === "ready" && conversationId === null;
-  const showNewTopicStage = newTopic && activeOptimisticMessage === null;
+  const showNewTopicStage = !embeddedInPanel && newTopic && activeOptimisticMessage === null;
   const canSaveMessage =
     status === "ready" &&
     state.afterSequence !== undefined &&
@@ -1204,6 +1208,8 @@ function SilanEnvironmentView({
               noteReference={noteReference}
               onOpenNotes={onOpenNotes}
               onOpenWorkInPanel={onOpenWorkInPanel}
+              onWriteReplyToNote={onWriteReplyToNote}
+              embeddedInPanel={embeddedInPanel}
               modelConfigured={modelReady}
               canSave={canSaveMessage}
               detailFailure={detail.failure}
@@ -1310,7 +1316,8 @@ function SilanEnvironmentView({
                   onConflict={detail.refresh}
                   onDenied={onDenied}
                   pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
-                  maxWidthClass={showNewTopicStage ? "max-w-none" : "max-w-180"}
+                  placeholderOverride={embeddedInPanel ? "" : undefined}
+                  maxWidthClass={showNewTopicStage || embeddedInPanel ? "max-w-none" : "max-w-180"}
                 />
                 {showNewTopicStage &&
                 status === "ready" &&
@@ -1323,7 +1330,7 @@ function SilanEnvironmentView({
           ) : null}
         </div>
 
-        {status === "ready" && conversationId ? (
+        {!embeddedInPanel && status === "ready" && conversationId ? (
           <SilanTopicDetailsCard
             hostRef={hostRef}
             anchor={topicDetailsAnchorRef}
@@ -1409,6 +1416,8 @@ export function SilanTimeline({
   noteReference,
   onOpenNotes,
   onOpenWorkInPanel,
+  onWriteReplyToNote,
+  embeddedInPanel,
   modelConfigured,
   canSave,
   detailFailure,
@@ -1434,6 +1443,8 @@ export function SilanTimeline({
   readonly noteReference: SilanObjectRef | null;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
+  readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
+  readonly embeddedInPanel?: boolean | undefined;
   readonly modelConfigured: boolean;
   readonly canSave: boolean;
   readonly detailFailure: unknown;
@@ -1823,7 +1834,8 @@ export function SilanTimeline({
               <p className="text-sm text-muted-foreground" role="status">
                 <T>Loading conversation…</T>
               </p>
-            ) : messages.every((message) => isInternalGroupSeedMessage(message.content)) &&
+            ) : !embeddedInPanel &&
+              messages.every((message) => isInternalGroupSeedMessage(message.content)) &&
               visibleOptimisticMessage === null ? (
               <Empty className="flex-1">
                 <EmptyHeader>
@@ -1919,6 +1931,7 @@ export function SilanTimeline({
                         canPauseUnderstanding={canMutateUnderstanding}
                         onOpenNotes={onOpenNotes}
                         onOpenWorkInPanel={onOpenWorkInPanel}
+                        onWriteReplyToNote={onWriteReplyToNote}
                         onOpenEntity={handleOpenEntity}
                         onClearNoteReference={handleClearNoteReference}
                         onPauseEntity={(entity) => void handlePauseEntity(entity)}
@@ -2399,6 +2412,7 @@ function SilanResponse({
   canPauseUnderstanding,
   onOpenNotes,
   onOpenWorkInPanel,
+  onWriteReplyToNote,
   onOpenEntity,
   onClearNoteReference,
   onPauseEntity,
@@ -2437,6 +2451,7 @@ function SilanResponse({
   readonly canPauseUnderstanding: boolean;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
+  readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
   readonly onClearNoteReference: (entity: Extract<SilanCitationEntity, { kind: "note" }>) => void;
   readonly onPauseEntity: (entity: SilanCitationEntity) => void;
@@ -2618,6 +2633,7 @@ function SilanResponse({
           text={displayedText}
           streaming={runActive || isDraining}
           interrupted={run.status === "interrupted"}
+          onWriteReplyToNote={onWriteReplyToNote}
           modelBadge={
             run.model && savedDefaultModel && run.model !== savedDefaultModel
               ? formatSilanComposerModelLabel(run.model)
@@ -2823,15 +2839,20 @@ function SilanResponseText({
   text,
   streaming,
   interrupted = false,
+  onWriteReplyToNote,
   modelBadge,
   fork,
 }: {
   readonly text: string;
   readonly streaming: boolean;
   readonly interrupted?: boolean | undefined;
+  readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
   readonly modelBadge?: string | undefined;
   readonly fork?: ReactNode;
 }) {
+  const gt = useGT();
+  const [writtenToNote, setWrittenToNote] = useState(false);
+
   return (
     <div data-silan-reply="" data-interrupted={interrupted ? "true" : undefined}>
       <ChatMarkdown
@@ -2843,6 +2864,24 @@ function SilanResponseText({
         headingLevelOffset={3}
         className="text-base leading-7"
       />
+      {onWriteReplyToNote && !streaming && text.trim().length > 0 ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant={writtenToNote ? "secondary" : "default"}
+            data-silan-write-to-note=""
+            onClick={() => {
+              onWriteReplyToNote(text);
+              setWrittenToNote(true);
+            }}
+          >
+            {writtenToNote
+              ? gt("Written to note", { $context: "silan side chat written to note confirmation" })
+              : gt("Write to this note", { $context: "silan side chat write reply to note" })}
+          </Button>
+        </div>
+      ) : null}
       {modelBadge || fork ? (
         <div className="mt-1 flex items-center gap-2">
           {modelBadge ? (

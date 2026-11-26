@@ -45,8 +45,9 @@
   --silan-header-brick: var(--silan-brick-600);
   --silan-header-idle-grey: var(--silan-neutral-300);
   --silan-header-error-grey: var(--silan-neutral-400);
-  /* Sidebar Now card corner-flower & stacked depth tokens (parts-spec sections 6 & 11). */
+  /* Sidebar Now card corner-flower & stacked depth tokens (v3 V1 素纸雾印). */
   --silan-now-idle-flower: var(--silan-cobalt-600);
+  --silan-now-v1-flower-op: 0.16;
   --silan-now-off-flower: var(--silan-neutral-300);
   --silan-now-layer-1: var(--silan-cobalt-400);
   --silan-now-layer-2: var(--silan-cobalt-200);
@@ -132,6 +133,7 @@
     --silan-header-idle-grey: var(--silan-neutral-700);
     --silan-header-error-grey: var(--silan-neutral-500);
     --silan-now-idle-flower: var(--silan-cobalt-300);
+    --silan-now-v1-flower-op: 0.24;
     --silan-now-off-flower: var(--silan-neutral-700);
     --silan-now-layer-1: var(--silan-cobalt-700);
     --silan-now-layer-2: var(--silan-cobalt-800);
@@ -225,7 +227,7 @@
     --silan-hdr-px: 16px;
     --silan-flower-size: 130px;
     --silan-flower-offset: -60px;
-    --silan-now-min-h: 68px;
+    --silan-now-min-h: 58px;
     --silan-now-flower-size: 44px;
     --silan-now-radius: 10px;
     --silan-row-h: 34px;
@@ -1447,7 +1449,7 @@ button[data-silan-fchip]:hover,
   --silan-av-offset: var(--silan-av-offset-dark);
 }
 
-/* Sidebar Now card: brand cobalt stays invariant in dark mode; idle/done/offline use paper/ink. */
+/* Sidebar Now card: brand cobalt stays invariant in dark mode; idle uses V1 素纸雾印 (10px radius, 10 44 11 12 padding, 44×44 flower @ 16%/24%). */
 [data-silan-now-card] {
   border-radius: var(--silan-now-radius);
 }
@@ -1455,29 +1457,38 @@ button[data-silan-fchip]:hover,
 [data-silan-now-card="cobalt"] {
   background: var(--silan-cobalt);
   color: var(--silan-white);
-  padding-inline-end: 52px;
+  padding: 11px 46px 11px 12px;
 }
 
 [data-silan-now-card="paper"] {
-  background: var(--background);
+  background: var(--silan-paper);
   color: var(--foreground);
   box-shadow: inset 0 0 0 1px var(--border);
-  padding-inline-end: 56px;
+  padding: 10px 44px 11px 12px;
 }
 
 [data-silan-now="idle"] [data-silan-now-card="paper"] {
-  min-height: var(--silan-now-min-h);
-  padding-inline-end: calc(var(--silan-now-flower-size) + 8px);
+  padding: 10px 44px 11px 12px;
 }
 
 [data-silan-now-flower] {
-  width: var(--silan-now-flower-size);
-  height: var(--silan-now-flower-size);
-}
-
-[data-silan-now-card="cobalt"] [data-silan-now-flower] {
   width: 44px;
   height: 44px;
+}
+
+[data-silan-now-flower="idle"] {
+  opacity: var(--silan-now-v1-flower-op);
+}
+
+[data-silan-now-hl] {
+  font-size: var(--silan-type-body-size);
+  line-height: var(--silan-type-body-lh);
+  font-weight: var(--silan-font-weight-medium);
+}
+
+[data-silan-header-sentence] {
+  font-size: var(--silan-type-body-size);
+  line-height: var(--silan-type-body-lh);
 }
 
 [data-silan-now-sub="cobalt"] {
@@ -2172,7 +2183,7 @@ button[data-silan-fchip]:hover,
 
 /* Notes space filter capsules & active/multi-selected tree rows (ui-notes-nested.html). */
 [data-silan-notes-fchip] {
-  height: 25px;
+  height: 24px;
   padding-inline: 9px;
   font-size: var(--silan-type-control-size);
   background: transparent;

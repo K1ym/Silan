@@ -15,6 +15,7 @@ import { SidebarProvider } from "../../components/ui/sidebar";
 import { render } from "../../../test/render";
 
 const commandCalls: Array<{ readonly label: string; readonly payload: unknown }> = [];
+const settingsUpdates: Array<Record<string, unknown>> = [];
 const dismissedKeys: string[] = [];
 let focusComposerCount = 0;
 
@@ -31,6 +32,7 @@ const mockState = {
   pathname: "/silan",
   status: "ready" as "ready" | "offline" | "loading",
   waitingCount: 0,
+  silanDelegation: undefined as Record<string, unknown> | undefined,
   facts: {
     period: "afternoon",
     offline: false,
@@ -45,6 +47,7 @@ const mockState = {
 
 function setup(overrides: Partial<typeof mockState> = {}) {
   commandCalls.length = 0;
+  settingsUpdates.length = 0;
   dismissedKeys.length = 0;
   focusComposerCount = 0;
   const localId = EnvironmentId.make("env-local");
@@ -57,6 +60,7 @@ function setup(overrides: Partial<typeof mockState> = {}) {
     pathname: "/silan",
     status: "ready",
     waitingCount: 0,
+    silanDelegation: undefined,
     facts: {
       period: "afternoon",
       offline: false,
@@ -70,6 +74,31 @@ function setup(overrides: Partial<typeof mockState> = {}) {
     ...overrides,
   });
 }
+
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  useEnvironmentSettings: () =>
+    ({
+      silanDelegation: mockState.silanDelegation,
+    }) as never,
+  useUpdateEnvironmentSettings: () => (patch: Record<string, unknown>) => {
+    settingsUpdates.push(patch);
+    if (patch.silanDelegation && typeof patch.silanDelegation === "object") {
+      mockState.silanDelegation = {
+        ...mockState.silanDelegation,
+        ...(patch.silanDelegation as Record<string, unknown>),
+      };
+    }
+  },
+}));
+
+vi.mock(import("../../state/session"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useEnvironmentScope: () => true,
+  };
+});
 
 vi.mock(import("../../state/environments"), async (original) => {
   const actual = await original();
@@ -189,8 +218,12 @@ describe("SilanNow", () => {
     expect(idleSection.element().querySelector('[data-silan-now-card="paper"]')).not.toBeNull();
     expect(idleSection.element().querySelector('[data-silan-now-card="cobalt"]')).toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: /Now · Autonomy: normal/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Nothing urgent, call me anytime" }));
     expect(focusComposerCount).toBe(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Autonomy: Normal" }));
+    await userEvent.click(page.getByRole("radio", { name: /Ask me/ }));
+    expect(settingsUpdates).toEqual([{ silanDelegation: { approval: "user" } }]);
 
     const convId = SilanConversationId.make("conv-1");
     const workId = SilanWorkId.make("a".repeat(32));

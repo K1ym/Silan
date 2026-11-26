@@ -27,7 +27,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import { CheckIcon, ClockIcon, EllipsisIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ClockIcon,
+  EllipsisIcon,
+  PanelRightIcon,
+  PlusIcon,
+  RefreshCwIcon,
+} from "lucide-react";
 import {
   useContext,
   useEffect,
@@ -40,7 +47,11 @@ import {
 import { isElectron } from "../../env";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn, randomUUID } from "../../lib/utils";
-import { silanTopicPanelRef, useRightPanelStore } from "../../rightPanelStore";
+import {
+  selectThreadRightPanelState,
+  silanNotesPanelRef,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { SilanNoteAuthorshipLayer } from "../../silan/notes/SilanNoteAuthorshipLayer";
 import { SilanSelectionActions } from "../../silan/notes/SilanSelectionActions";
 import {
@@ -59,7 +70,6 @@ import {
   focusSilanComposer,
   useSilanRememberedConversationId,
 } from "../../silan/shell/silanShellState";
-import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { silan } from "../../state/silan";
@@ -149,7 +159,6 @@ export default function SilanNotesPanel({
   onClose?: () => void;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
   const registry = useContext(RegistryContext);
   const editor = silan.notes.editor(registry, environmentId);
   const canWrite = useAtomValue(silan.notes.mutate.permissionAtom(environmentId));
@@ -239,10 +248,14 @@ export default function SilanNotesPanel({
   }, [editor, pageId, online]);
 
   const isSidePanel = Boolean(onClose);
-  const untitledLabel = gt("Untitled note");
+  const untitledLabel = gt("Untitled");
   const otherBreadcrumbLabel = gt("Other (quick notes)", {
     $context: "silan notes other section label",
   });
+  const notesPanelRef = silanNotesPanelRef(environmentId);
+  const notesRightPanelState = useRightPanelStore((store) =>
+    selectThreadRightPanelState(store.byThreadKey, notesPanelRef),
+  );
 
   const activeNoteSpaceId = pageId
     ? resolveNoteEffectiveSpaceId({
@@ -273,26 +286,50 @@ export default function SilanNotesPanel({
         objectId: targetPageId,
         ...(blockIds && blockIds.length > 0 ? { blockIds } : {}),
       };
-      if (validRef(nextRef)) {
-        updatePanel(environmentId, { pageId: targetPageId, reference: nextRef });
+      if (isSidePanel) {
+        if (validRef(nextRef)) {
+          updatePanel(environmentId, { pageId: targetPageId, reference: nextRef });
+        }
+        queueMicrotask(() => {
+          focusSilanComposer();
+        });
+        return;
       }
-      const hostRef = silanTopicPanelRef(environmentId, activeConversation?.id ?? null);
-      useRightPanelStore.getState().openSilanNote(hostRef, {
-        pageId: targetPageId,
-        ...(targetPage ? { title: pageName(targetPage) } : {}),
+      const rawTitle = targetPage ? pageName(targetPage).trim() : "";
+      const displayTitle = rawTitle || untitledLabel;
+      const tabTitle = gt("Chat: {title}", {
+        title: displayTitle,
+        $context: "silan notes right panel chat tab title",
       });
-      void navigate({
-        to: "/silan",
-        search: {
-          environmentId,
-          ...(activeConversation ? { conversationId: activeConversation.id } : {}),
-        },
+      useRightPanelStore.getState().openSilanChat(notesPanelRef, {
+        notePageId: targetPageId,
+        ...(blockIds && blockIds.length > 0 ? { noteBlockIds: blockIds } : {}),
+        title: tabTitle,
       });
       queueMicrotask(() => {
         focusSilanComposer();
       });
     },
   );
+
+  const toggleNotesRightPanel = useStableCallback(() => {
+    const store = useRightPanelStore.getState();
+    const current = selectThreadRightPanelState(store.byThreadKey, notesPanelRef);
+    if (current.isOpen) {
+      store.setMaximized(notesPanelRef, false);
+      store.close(notesPanelRef);
+      return;
+    }
+    if (current.surfaces.length > 0) {
+      store.show(notesPanelRef);
+      return;
+    }
+    if (pageId) {
+      openNoteInChat(pageId);
+      return;
+    }
+    store.openSilanChat(notesPanelRef, {});
+  });
 
   const handleStepNextSilanEdit = () => {
     if (unreviewedSilanBlockIds.length === 0) return;
@@ -398,6 +435,8 @@ export default function SilanNotesPanel({
           onDiscussWithHer={() => {
             if (pageId) openNoteInChat(pageId);
           }}
+          sideChatOpen={notesRightPanelState.isOpen}
+          onToggleSideChat={toggleNotesRightPanel}
           onMoveToSpace={handleMoveActivePageToSpace}
           onSelectAncestor={(ancestorId) => choosePage(ancestorId)}
           onFocusTitle={() => {
@@ -585,6 +624,8 @@ export default function SilanNotesPanel({
           <UiProvider
             dismissLabel={gt("Dismiss")}
             fileUnavailable={gt("File uploads are unavailable in Notes.")}
+            pasteLinkPlaceholder={gt("Paste link", { $context: "notes link input placeholder" })}
+            filterPlaceholder={gt("Filter", { $context: "notes icon filter placeholder" })}
           >
             {page && !page.body_unread ? (
               <div className="relative mx-auto flex w-full max-w-235 items-start justify-center">
@@ -626,17 +667,25 @@ export default function SilanNotesPanel({
                   <p role="status" className="text-sm text-muted-foreground">
                     <T>Loading notes…</T>
                   </p>
-                ) : (
-                  <>
-                    <SilanEmptyIllustration id="no-notes" maxWidthPx={164} />
-                    <p className="text-sm text-muted-foreground">
-                      {gt(
-                        "No notes yet. Type a title on the left to start one, or ask her to file notes from chat.",
-                        { $context: "silan notes empty main" },
-                      )}
-                    </p>
-                  </>
-                )}
+                ) : canWrite && online ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const author = { id: environmentId, name: environmentId };
+                      const { id, mutations } = newPageWrites(
+                        editor.getState(),
+                        { kind: "document", parentId: null, block: false },
+                        author,
+                      );
+                      editor.commit(mutations);
+                      choosePage(id);
+                    }}
+                  >
+                    <PlusIcon className="size-3.5" />
+                    <span>{gt("New note")}</span>
+                  </Button>
+                ) : null}
               </SilanPaper>
             )}
           </UiProvider>
@@ -848,6 +897,8 @@ function NotesMainTopBar({
   onNextSilanEdit,
   onKeepAllSilanEdits,
   onDiscussWithHer,
+  sideChatOpen,
+  onToggleSideChat,
   onMoveToSpace,
   onSelectAncestor,
   onFocusTitle,
@@ -878,6 +929,8 @@ function NotesMainTopBar({
   readonly onNextSilanEdit: () => void;
   readonly onKeepAllSilanEdits: () => void;
   readonly onDiscussWithHer: () => void;
+  readonly sideChatOpen: boolean;
+  readonly onToggleSideChat: () => void;
   readonly onMoveToSpace: (spaceId: SilanSpaceId | null) => void;
   readonly onSelectAncestor: (id: string) => void;
   readonly onFocusTitle: () => void;
@@ -1053,7 +1106,7 @@ function NotesMainTopBar({
               <div className="flex flex-col gap-2">
                 <div className="text-xs font-medium text-foreground">{gt("Version history")}</div>
                 {historyEntries.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{gt("No saved revisions yet.")}</p>
+                  <p className="text-xs text-muted-foreground">{gt("No version history")}</p>
                 ) : (
                   <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
                     {historyEntries.map((entry) => (
@@ -1080,6 +1133,24 @@ function NotesMainTopBar({
               </div>
             </PopoverPopup>
           </Popover>
+
+          {/* Right-panel Silan chat toggle */}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  size="icon-sm"
+                  variant={sideChatOpen ? "secondary" : "ghost-muted"}
+                  aria-label={gt("Side chat")}
+                  aria-pressed={sideChatOpen}
+                  onClick={onToggleSideChat}
+                />
+              }
+            >
+              <PanelRightIcon strokeWidth={1.5} />
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{gt("Side chat")}</TooltipPopup>
+          </Tooltip>
 
           {/* Page Actions Menu */}
           <Menu>

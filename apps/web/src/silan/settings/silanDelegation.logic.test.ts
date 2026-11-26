@@ -1,13 +1,15 @@
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { DEFAULT_SILAN_DELEGATION_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
 import { SILAN_DELEGATION_MAX_ASK_RULES } from "@t3tools/contracts/silan/delegation";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   appendCustomAskRule,
+  buildSilanAutonomySettingsPatch,
   hasActionAskRule,
   isDelegationExecutorAllowed,
   listCustomAskRules,
   removeAskRuleByKey,
+  resolveSilanAutonomyLevel,
   toggleActionAskRule,
   toggleDelegationExecutor,
 } from "./silanDelegation.logic";
@@ -78,5 +80,56 @@ describe("silanDelegation.logic", () => {
       ok: false,
       reason: "limit",
     });
+  });
+
+  it("maps the three-tier sidebar autonomy selector to delegation settings while keeping custom rules", () => {
+    expect(resolveSilanAutonomyLevel(undefined)).toBe("normal");
+    expect(resolveSilanAutonomyLevel(DEFAULT_SILAN_DELEGATION_SETTINGS)).toBe("normal");
+
+    const customRule = { kind: "path" as const, glob: "~/.ssh/**" };
+    const withCustom = { ...DEFAULT_SILAN_DELEGATION_SETTINGS, askBefore: [customRule] };
+
+    const askAllPatch = buildSilanAutonomySettingsPatch(withCustom, "askAll");
+    expect(askAllPatch).toEqual({ approval: "user" });
+    expect(
+      resolveSilanAutonomyLevel({
+        ...withCustom,
+        approval: askAllPatch.approval ?? withCustom.approval,
+      }),
+    ).toBe("askAll");
+
+    const normalPatch = buildSilanAutonomySettingsPatch(withCustom, "normal");
+    expect(normalPatch.approval).toBe("silan");
+    expect(normalPatch.askBefore).toEqual([
+      { kind: "action", action: "send" },
+      { kind: "action", action: "pay" },
+      { kind: "action", action: "deleteOutsideWorkdir" },
+      customRule,
+    ]);
+    expect(
+      resolveSilanAutonomyLevel({
+        ...withCustom,
+        approval: normalPatch.approval ?? withCustom.approval,
+        askBefore: normalPatch.askBefore ?? withCustom.askBefore,
+        maxConcurrent: normalPatch.maxConcurrent ?? withCustom.maxConcurrent,
+        maxAttempts: normalPatch.maxAttempts ?? withCustom.maxAttempts,
+      }),
+    ).toBe("normal");
+
+    const autoPatch = buildSilanAutonomySettingsPatch(
+      { ...withCustom, askBefore: normalPatch.askBefore ?? [] },
+      "autonomous",
+    );
+    expect(autoPatch.approval).toBe("silan");
+    expect(autoPatch.askBefore).toEqual([customRule]);
+    expect(
+      resolveSilanAutonomyLevel({
+        ...withCustom,
+        approval: autoPatch.approval ?? withCustom.approval,
+        askBefore: autoPatch.askBefore ?? withCustom.askBefore,
+        maxConcurrent: autoPatch.maxConcurrent ?? withCustom.maxConcurrent,
+        maxAttempts: autoPatch.maxAttempts ?? withCustom.maxAttempts,
+      }),
+    ).toBe("autonomous");
   });
 });

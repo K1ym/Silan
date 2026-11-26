@@ -3,6 +3,7 @@ import { useId, useMemo, useRef, useState, type DragEvent } from "react";
 import { Popover } from "../../components/Popover.tsx";
 import type { AnchorRect } from "../../hooks/useAnchoredPosition.ts";
 import { useRovingFocus } from "../../hooks/useRovingFocus.ts";
+import { useOptionalUi } from "../../app/ui-context.tsx";
 import { COVERS, EMOJI_GROUPS, randomEmoji } from "./page-decoration.ts";
 
 type Tab = "emoji" | "cover";
@@ -60,6 +61,7 @@ function EmojiPicker({
   onRemove(): void;
 }) {
   const [query, setQuery] = useState("");
+  const ui = useOptionalUi();
 
   const groups = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -76,7 +78,7 @@ function EmojiPicker({
         <input
           autoFocus
           value={query}
-          placeholder="Filter…"
+          placeholder={ui?.filterPlaceholder ?? "Filter"}
           aria-label="Filter icons"
           onChange={(event) => setQuery(event.target.value)}
         />

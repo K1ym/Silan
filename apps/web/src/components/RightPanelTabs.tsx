@@ -114,6 +114,7 @@ import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { SILAN_FLOWER_PATH } from "@t3tools/client-runtime/state/silan";
 import { SilanCompanionAvatar } from "~/silan/silanAvatars";
 
 export interface RightPanelTabsProps {
@@ -158,6 +159,8 @@ export interface RightPanelTabsProps {
   onAddSilanWork?: (() => void) | undefined;
   /** Present on Silan conversation & group hosts for opening a note tab. */
   onAddSilanNote?: (() => void) | undefined;
+  /** Present on Silan Notes host for opening a fresh side Silan chat tab. */
+  onAddSilanChat?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -172,6 +175,8 @@ export interface RightPanelTabsProps {
   silanWorkDisabledReason?: string | null | undefined;
   silanNoteAvailable?: boolean | undefined;
   silanNoteDisabledReason?: string | null | undefined;
+  silanChatAvailable?: boolean | undefined;
+  silanChatDisabledReason?: string | null | undefined;
   pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
   children: ReactNode;
 }
@@ -199,8 +204,9 @@ const SURFACE_DISABLED_REASONS = {
   pullRequests: msg("This thread has no linked items."),
   device: msg("Devices are only available from a thread."),
   sideChat: msg("Side chats start after the first message."),
-  silanWork: msg("No delegated tasks in this topic yet."),
-  silanNote: msg("Notes are unavailable in this environment."),
+  silanWork: msg("No delegated tasks"),
+  silanNote: msg("No notes yet"),
+  silanChat: msg("Chat with Silan is unavailable in this environment."),
 } as const;
 
 // Closed keepMounted popups must stop blocking shortcuts once their exit transition ends.
@@ -226,8 +232,9 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequests: msg("No linked items available."),
   device: msg("Available from a thread."),
   sideChat: msg("Available after the first message."),
-  silanWork: msg("Available once a task starts in this topic."),
-  silanNote: msg("Available when Notes are enabled."),
+  silanWork: msg("No delegated tasks"),
+  silanNote: msg("No notes yet"),
+  silanChat: msg("Available when connected to Silan."),
 } as const;
 
 type TabContextMenuAction =
@@ -352,6 +359,7 @@ function RightPanelEmptyState(props: {
   onAddSideChat?: (() => void) | undefined;
   onAddSilanWork?: (() => void) | undefined;
   onAddSilanNote?: (() => void) | undefined;
+  onAddSilanChat?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -365,12 +373,27 @@ function RightPanelEmptyState(props: {
   silanWorkDisabledReason: string | null;
   silanNoteAvailable: boolean;
   silanNoteDisabledReason: string | null;
+  silanChatAvailable: boolean;
+  silanChatDisabledReason: string | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
   const [highlight, setHighlight] = useState(-1);
 
   const actions = [
+    ...(props.onAddSilanChat
+      ? [
+          {
+            label: msg("New chat", { $context: "silan right panel tab" }),
+            icon: MessagesSquare,
+            shortcut: "C",
+            available: props.silanChatAvailable,
+            disabledReason:
+              props.silanChatDisabledReason ?? messages(SURFACE_UNAVAILABLE_HINTS.silanChat),
+            onClick: props.onAddSilanChat,
+          },
+        ]
+      : []),
     ...(props.onAddSilanWork
       ? [
           {
@@ -664,7 +687,9 @@ function surfaceTitle(
     case "silan-work":
       return surface.title?.trim() || resolve(msg("Task", { $context: "silan right panel tab" }));
     case "silan-note":
-      return surface.title?.trim() || resolve(msg("Untitled note"));
+      return surface.title?.trim() || resolve(msg("Untitled"));
+    case "silan-chat":
+      return surface.title?.trim() || resolve(msg("Chat with Silan"));
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return resolve(msg("Browser"));
@@ -770,6 +795,24 @@ function SurfaceIcon({
       );
     case "silan-note":
       return <BookOpen className="size-3 shrink-0" />;
+    case "silan-chat":
+      return (
+        <svg
+          width="12"
+          height="12"
+          viewBox="-1.08 -1.08 2.16 2.16"
+          fill="none"
+          aria-hidden="true"
+          className="size-3 shrink-0 text-primary"
+        >
+          <path
+            d={SILAN_FLOWER_PATH}
+            stroke="currentColor"
+            strokeWidth={0.14}
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1233,6 +1276,19 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   };
 
   const addSurfaceActions = [
+    ...(props.onAddSilanChat
+      ? [
+          {
+            label: msg("New chat", { $context: "silan right panel tab" }),
+            icon: MessagesSquare,
+            shortcut: "C",
+            available: props.silanChatAvailable === true,
+            disabledReason:
+              props.silanChatDisabledReason ?? messages(SURFACE_DISABLED_REASONS.silanChat),
+            onClick: props.onAddSilanChat,
+          },
+        ]
+      : []),
     ...(props.onAddSilanWork
       ? [
           {
@@ -1736,6 +1792,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             onAddSideChat={props.onAddSideChat}
             onAddSilanWork={props.onAddSilanWork}
             onAddSilanNote={props.onAddSilanNote}
+            onAddSilanChat={props.onAddSilanChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}
@@ -1749,6 +1806,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             silanWorkDisabledReason={props.silanWorkDisabledReason ?? null}
             silanNoteAvailable={props.silanNoteAvailable === true}
             silanNoteDisabledReason={props.silanNoteDisabledReason ?? null}
+            silanChatAvailable={props.silanChatAvailable === true}
+            silanChatDisabledReason={props.silanChatDisabledReason ?? null}
           />
         ) : (
           props.children

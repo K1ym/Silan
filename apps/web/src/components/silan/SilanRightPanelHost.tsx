@@ -146,6 +146,9 @@ export function SilanRightPanelHost({
   silanWorkAvailable,
   onAddSilanNote,
   silanNoteAvailable,
+  onAddSilanChat,
+  silanChatAvailable,
+  backLabel,
   defaultNotePageId,
 }: {
   readonly hostRef: ScopedThreadRef;
@@ -159,6 +162,9 @@ export function SilanRightPanelHost({
   readonly silanWorkAvailable?: boolean | undefined;
   readonly onAddSilanNote?: (() => void) | undefined;
   readonly silanNoteAvailable?: boolean | undefined;
+  readonly onAddSilanChat?: (() => void) | undefined;
+  readonly silanChatAvailable?: boolean | undefined;
+  readonly backLabel?: string | undefined;
   readonly defaultNotePageId?: SilanWorkObjectId | null | undefined;
 }) {
   const gt = useGT();
@@ -376,6 +382,7 @@ export function SilanRightPanelHost({
 
   const canOpenFullPage =
     activeSurface?.kind === "silan-note" ||
+    activeSurface?.kind === "silan-chat" ||
     (activeSurface?.kind === "silan-work" && Boolean(activeSurface.threadId));
 
   const handleOpenFullPage = () => {
@@ -385,6 +392,17 @@ export function SilanRightPanelHost({
       void navigate({
         to: "/notes",
         search: { environmentId },
+      });
+      return;
+    }
+    if (activeSurface.kind === "silan-chat") {
+      handleClosePanel();
+      void navigate({
+        to: "/silan",
+        search: {
+          environmentId,
+          ...(activeSurface.conversationId ? { conversationId: activeSurface.conversationId } : {}),
+        },
       });
       return;
     }
@@ -575,12 +593,12 @@ export function SilanRightPanelHost({
     onAddDevice: addDevice,
     onAddSilanWork,
     silanWorkAvailable,
-    silanWorkDisabledReason: silanWorkAvailable
-      ? null
-      : gt("No delegated tasks in this topic yet."),
+    silanWorkDisabledReason: silanWorkAvailable ? null : gt("No delegated tasks"),
     onAddSilanNote: handleOpenNoteTab,
     silanNoteAvailable,
-    silanNoteDisabledReason: silanNoteAvailable ? null : gt("Create a note first or enable Notes."),
+    silanNoteDisabledReason: silanNoteAvailable ? null : gt("No notes yet"),
+    onAddSilanChat,
+    silanChatAvailable,
     browserAvailable: canOperatePreview && browserAvailable,
     terminalAvailable: project !== null && canOperateTerminal,
     diffAvailable: Boolean(onAddSilanWork && silanWorkAvailable),
@@ -621,7 +639,7 @@ export function SilanRightPanelHost({
             <div data-silan-peek-mobile-bar="">
               <button type="button" data-silan-peek-back="" onClick={handleClosePanel}>
                 <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.7} />
-                <span>{gt("Back to chat")}</span>
+                <span>{backLabel ?? gt("Back to chat")}</span>
               </button>
               <div className="flex items-center gap-1.5">
                 {canOpenFullPage ? (

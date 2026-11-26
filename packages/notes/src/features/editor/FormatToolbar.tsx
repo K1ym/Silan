@@ -12,6 +12,7 @@ import type { BlockKind, ContentColor } from "../../core/types.ts";
 import { blockDefinition } from "./block-registry.tsx";
 import { ColorMenu } from "./ColorMenu.tsx";
 import { MARKS } from "./marks.ts";
+import { useOptionalUi } from "../../app/ui-context.tsx";
 import { isWebLink } from "../../core/inline-content.ts";
 
 export interface FormatState {
@@ -68,12 +69,13 @@ export function LinkForm({
   onSubmit(): void;
   onRemove(): void;
 }) {
+  const ui = useOptionalUi();
   return (
     <div className="link-editor">
       <input
         autoFocus
         value={value}
-        placeholder="Paste a link…"
+        placeholder={ui?.pasteLinkPlaceholder ?? "Paste link"}
         onChange={(event) => onValue(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !imeComposing(event)) {

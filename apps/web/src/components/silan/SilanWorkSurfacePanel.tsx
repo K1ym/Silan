@@ -671,11 +671,13 @@ export default function SilanWorkSurfacePanel({
               value={followUpText}
               disabled={sendingFollowUp}
               onChange={(event) => setFollowUpText(event.target.value)}
-              placeholder={gt("Tell {bot} directly (continues in this worktree)…", {
+              placeholder={gt("Follow up with {bot}…", {
                 bot: actorName,
+                $context: "silan work follow up input",
               })}
-              aria-label={gt("Tell {bot} directly (continues in this worktree)…", {
+              aria-label={gt("Follow up with {bot}…", {
                 bot: actorName,
+                $context: "silan work follow up input",
               })}
               className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
             />

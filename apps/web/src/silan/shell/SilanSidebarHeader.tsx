@@ -257,22 +257,7 @@ export function SilanSidebarHeader({
           },
         );
       case "idle":
-        if (sentence.noBots) {
-          return sentence.morning
-            ? gt("Morning. Just me right now, tell me anytime and I'll bring help if needed.", {
-                $context: "silan header idle morning no bots sentence",
-              })
-            : gt("Just me right now, tell me anytime and I'll bring help if needed.", {
-                $context: "silan header idle no bots sentence",
-              });
-        }
-        return sentence.morning
-          ? gt("Morning. Nothing on my plate, tell me anytime.", {
-              $context: "silan header idle morning sentence",
-            })
-          : gt("Nothing on my plate, tell me anytime.", {
-              $context: "silan header idle sentence",
-            });
+        return null;
     }
   })();
 
@@ -471,7 +456,7 @@ export function SilanSidebarHeader({
         <div className="relative z-10 flex min-w-0 items-center gap-1.5">
           <span
             data-silan-wordmark=""
-            className="text-2xl leading-7 font-normal tracking-tight text-foreground"
+            className="text-xl leading-6.5 font-medium tracking-tight text-foreground"
           >
             {"Silan"}
           </span>
@@ -527,13 +512,16 @@ export function SilanSidebarHeader({
 
         <p
           key={`sentence-${fadeState.signature}`}
-          data-silan-header-sentence=""
           data-silan-header-fade={fadeState.faded ? "" : undefined}
-          className="relative z-10 mt-1 truncate text-xs leading-4.5 text-muted-foreground"
+          className="relative z-10 mt-1 truncate text-2xs leading-3.75 text-muted-foreground"
         >
           <span>{dayLine}</span>
-          <span aria-hidden="true">{" · "}</span>
-          <span>{sentenceText}</span>
+          {sentenceText ? (
+            <>
+              <span aria-hidden="true">{" · "}</span>
+              <span>{sentenceText}</span>
+            </>
+          ) : null}
         </p>
       </header>
     );
@@ -544,7 +532,7 @@ export function SilanSidebarHeader({
       data-silan-header=""
       data-selected={onSilanRoute ? "" : undefined}
       className={cn(
-        "relative shrink-0 px-(--silan-hdr-px) pt-(--silan-hdr-pt) pb-3",
+        "relative shrink-0 px-(--silan-hdr-px) pt-(--silan-hdr-pt) pb-2.5",
         isElectron && "drag-region",
       )}
     >
@@ -564,27 +552,29 @@ export function SilanSidebarHeader({
       <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-2 pr-10">
         <span
           data-silan-wordmark=""
-          className="text-3xl leading-8 font-normal tracking-tight text-foreground"
+          className="text-xl leading-6.5 font-medium tracking-tight text-foreground"
         >
           {"Silan"}
         </span>
         {machineMenuNode}
       </div>
 
-      <p className="relative z-10 mt-2 text-xs leading-4 text-muted-foreground">{dayLine}</p>
-      <p
-        key={`sentence-${noComputerConnected ? "unconnected" : fadeState.signature}`}
-        data-silan-header-sentence=""
-        data-silan-header-fade={!noComputerConnected && fadeState.faded ? "" : undefined}
-        className={cn(
-          "relative z-10 mt-1 pr-9 text-sm leading-5.5",
-          noComputerConnected || headerState.kind === "off"
-            ? "text-muted-foreground"
-            : "text-foreground",
-        )}
-      >
-        {sentenceText}
-      </p>
+      <p className="relative z-10 mt-1 text-2xs leading-3.75 text-muted-foreground">{dayLine}</p>
+      {sentenceText ? (
+        <p
+          key={`sentence-${noComputerConnected ? "unconnected" : fadeState.signature}`}
+          data-silan-header-sentence=""
+          data-silan-header-fade={!noComputerConnected && fadeState.faded ? "" : undefined}
+          className={cn(
+            "relative z-10 mt-1 pr-9",
+            noComputerConnected || headerState.kind === "off"
+              ? "text-muted-foreground"
+              : "text-foreground",
+          )}
+        >
+          {sentenceText}
+        </p>
+      ) : null}
 
       <div
         className={cn(

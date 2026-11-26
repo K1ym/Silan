@@ -416,7 +416,7 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
 
     // Search shows space path and quick-create option.
     const searchInput = sidebar.getByRole("textbox", {
-      name: "Search or type a title to create…",
+      name: "Search or create…",
     });
     await userEvent.type(searchInput, "Sync");
     await expect.element(sidebar.getByText("Silan 1 Release / Migration check")).toBeVisible();
@@ -527,6 +527,18 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
         .querySelector('.block[data-block-id="b-silan"]')
         ?.getAttribute("data-silan-author"),
     ).toBeNull();
+
+    // Clicking "Discuss with her" opens a new right-panel Silan chat without navigating away from /notes.
+    await userEvent.click(topbar.getByRole("button", { name: "Discuss with her" }));
+    expect(screen.router?.state.location.pathname).toBe("/notes");
+    const notesPanel = useRightPanelStore.getState().byThreadKey[`${envId}:silan-notes:main`];
+    expect(notesPanel?.isOpen).toBe(true);
+    expect(notesPanel?.surfaces).toHaveLength(1);
+    expect(notesPanel?.surfaces[0]).toMatchObject({
+      kind: "silan-chat",
+      conversationId: null,
+      notePageId: "note-main",
+    });
 
     // Select prose inside `b-user` to trigger `SelectionActions`, morph in place on `Tighten`, and apply `Replace ⏎`.
     const userEditable = screen.container.querySelector<HTMLElement>(
