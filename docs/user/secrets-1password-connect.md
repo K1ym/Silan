@@ -19,7 +19,7 @@ basics, see [Secrets](./secrets.md).
    travel over that connection. For a
    [background service](./background-service.md), add both to `service.env` and restart the service. See
    [Configure the service environment](./background-service.md#configure-the-service-environment).
-5. In **Settings → Secrets**, select **Add provider**. The account is required, but `op` ignores it while
+5. In **Settings → Machines, remote & secrets**, select **Add provider**. The account is required, but `op` ignores it while
    Connect is configured, so enter any sign-in address such as `my.1password.com`.
 
 Then use references as usual, for example `op://Automation/provider-token/credential`.

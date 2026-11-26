@@ -1,6 +1,6 @@
 # Secrets
 
-> **Not enabled by default in Silan 1:** The **Settings → Secrets** provider page is off by default in Silan 1. Private secret request cards from agents still work when an agent asks for a credential.
+> **Not enabled by default in Silan 1:** Secret providers in **Settings → Machines, remote & secrets** are off by default in Silan 1. Private secret request cards from agents still work when an agent asks for a credential.
 
 Silan can read credentials from a secret provider, so the credential stays in your password
 manager and Silan saves only a reference to it. Agents can also ask you for a secret in a
@@ -17,7 +17,7 @@ A desktop sign-in asks for approval on that machine, which a remote user cannot 
 or headless server, sign `op` in with a [service account](./secrets-1password-service-account.md) or a
 [Connect server](./secrets-1password-connect.md) instead.
 
-To add one, open **Settings → Secrets**, select **Add provider**, and enter a name and the
+To add one, open **Settings → Machines, remote & secrets**, select **Add provider**, and enter a name and the
 1Password account: the shorthand, sign-in address (without `https://`), or ID that
 `op account list` shows. Secret providers belong to the environment you are connected to. Each
 environment keeps its own list.
@@ -43,7 +43,7 @@ login.
 
 ## Remove a secret provider
 
-When you remove a secret provider in **Settings → Secrets**, Silan lists the fields that read
+When you remove a secret provider in **Settings → Machines, remote & secrets**, Silan lists the fields that read
 from it. Removing it clears those fields, so set them again before you need them. The secrets in
 1Password are not touched.
 

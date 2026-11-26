@@ -7,11 +7,11 @@ A Silan Connect connection goes through four parts, in this order:
 3. **The host's tunnel** (`cloudflared` on the host) carries the request to the host.
 4. **Silan on the host** answers.
 
-When a connection fails, open **Settings → Devices, remote access & account**, find the computer,
+When a connection fails, open **Settings → Machines, remote & secrets**, find the computer,
 and select **Details**. The first part marked as failed is the cause. Find its
 section below.
 
-To see the host's side, open **Settings → Devices, remote access & account** on the host computer to check
+To see the host's side, open **Settings → Machines, remote & secrets** on the host computer to check
 its Silan Connect status and reason. For a problem on one client device, use
 **Details** on that device.
 
@@ -27,7 +27,7 @@ Silan Connect could not reach the host's tunnel. This means one of these:
 Fix:
 
 1. Make sure the host is awake and Silan is running on it.
-2. Open **Settings → Devices, remote access & account** on the host to inspect the local connection status.
+2. Open **Settings → Machines, remote & secrets** on the host to inspect the local connection status.
 3. If the host was offline while idle tunnel cleanup ran, starting Silan on the host
    automatically provisions a replacement tunnel on the same hostname within a few seconds.
 
@@ -75,7 +75,7 @@ Fix:
    stale negative DNS cache entries normally clear within a few minutes.
 3. If the address no longer points to this computer's tunnel, the computer was
    likely removed from your account. Turn **Allow access from other devices** off and back on in
-   **Settings → Devices, remote access & account** on the host.
+   **Settings → Machines, remote & secrets** on the host.
 
 ## This device can't reach Silan Connect
 
@@ -99,7 +99,7 @@ have an active link between your account and the host.
 
 - **The host is linked to a different account.** Sign in to the same Silan Connect
   account (with email verification code, GitHub, or Google) on both this device and the host.
-- **Silan Connect is off on the host.** On the host, open **Settings → Devices, remote access & account**
+- **Silan Connect is off on the host.** On the host, open **Settings → Machines, remote & secrets**
   and turn **Allow access from other devices** on.
 - **The host was linked, but the server did not apply the link yet.** Quit and
   reopen Silan on the host.
@@ -109,7 +109,7 @@ have an active link between your account and the host.
   device shows from a computer already connected to the host. See
   [Approve new devices](./remote-access.md#approve-new-devices).
 - **Your account reached its tunnel limit.** Remove an unused computer under
-  **Settings → Devices, remote access & account**, then retry on the host.
+  **Settings → Machines, remote & secrets**, then retry on the host.
 
 ## The clock is off
 
@@ -126,7 +126,7 @@ See [Updating Silan](./updating.md).
 
 | Error                                                     | Fix                                                                                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `environment_link_limit_exceeded` or managed tunnel limit | Remove an unused computer in **Settings → Devices, remote access & account**, then turn **Allow access from other devices** off and back on on the host.                       |
+| `environment_link_limit_exceeded` or managed tunnel limit | Remove an unused computer in **Settings → Machines, remote & secrets**, then turn **Allow access from other devices** off and back on on the host.                             |
 | `auth_invalid` or `invalid_bearer`                        | Sign out of Silan Connect and sign back in, then restart Silan on the host if needed.                                                                                          |
 | Expired or invalid link proof                             | Enable automatic date and time on the host, update Silan, and restart it.                                                                                                      |
 | HTTP 403 without a recognized error                       | If the host requires approval for new devices, approve this device's code on the host. Otherwise check proxies and firewall rules; keep any Cloudflare Ray ID for bug reports. |

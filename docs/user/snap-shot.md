@@ -1,5 +1,7 @@
 # SnapShots
 
+> **Not enabled in Silan 1:** SnapShots and the **SnapShots** settings page are hidden in Silan 1. This guide is retained as reference for builds where SnapShots are enabled.
+
 A SnapShot captures the window you are working in and attaches it to your current draft. The
 attachment carries the app name and window title, and when available the app icon and the window's
 accessibility data (its controls, text, and their positions in the image). Agents can use that data

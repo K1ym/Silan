@@ -1,16 +1,16 @@
 # Text generation models
 
 Silan writes some text for you: thread titles, commit messages, pull request titles and
-descriptions, branch names, and voice transcript cleanup. Pick the model for this in
-**Settings → Threads → Text generation model**. **Settings → Source control & issues** and
-**Settings → Voice** can each pick a different one.
+descriptions, and branch names. Configure text generators under **Settings → Her model**, and pick
+a dedicated source control writer or review guide model under **Settings → Code & Git**
+(**Commits & pull requests**).
 
 By default, a coding agent such as Codex or Claude writes this text, starting a session for each
 request. A **text generator** — a model API that only writes text — is usually faster and cheaper.
 
 ## Add a text generator
 
-Go to **Settings → Providers → Text generators** and choose **Add generator**:
+Go to **Settings → Her model** and under **Text generators** choose **Add generator**:
 
 - **OpenAI** or **Anthropic** — enter an API key.
 - **OpenRouter** — enter an OpenRouter key to use any model it serves.
@@ -37,6 +37,6 @@ model.
 
 Review guides read the checkout over many steps, so they always use a coding agent. If your source
 control writer model is a text generator, review guides use Codex or Claude instead, and fail if
-neither is set up. To choose which, pick one in **Settings → Source control & issues → Review guide model**.
+neither is set up. To choose which, pick one in **Settings → Code & Git** (**Commits & pull requests → Review guide model**).
 
 A [managed policy](./managed-policy.md) that limits providers also turns off text generators.

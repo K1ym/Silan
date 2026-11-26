@@ -4,7 +4,7 @@ Agents that Silan did not start—such as Claude Code or Codex running in your o
 
 ## Get the MCP URL
 
-In **Settings → Environments**, open a saved environment's menu and choose **Copy MCP URL**, or use **Settings → Sharing & access**. The endpoint is the environment's address followed by `/mcp`:
+In **Settings → Machines, remote & secrets**, open a saved environment's menu and choose **Copy MCP URL**, or copy it from the **This machine** access section. The endpoint is the environment's address followed by `/mcp`:
 
 ```text
 https://<environment-address>/mcp
@@ -17,7 +17,7 @@ MCP clients send credentials only to `localhost` (`http://127.0.0.1:<port>/mcp`)
 The first time an outside agent connects, it opens an approval page on your Silan environment:
 
 1. Verify the agent name and callback destination (`localhost` for local CLI agents).
-2. Enter a one-time approval code from **Settings → Sharing & access** (or approve directly from a browser session that already holds access-management permission on that environment).
+2. Enter a one-time approval code from **Settings → Machines, remote & secrets** (or approve directly from a browser session that already holds access-management permission on that environment).
 3. Select the permission ceiling:
    - **Read only**: read projects, threads, providers, and models without modifying anything.
    - **Supervised** through **Full access**: launch, message, and stop threads up to that permission mode.
@@ -44,4 +44,4 @@ codex mcp login silan
 
 ## Remove an agent
 
-Approved outside agents appear under **Settings → Sharing & access**. Revoke an agent's session there to cut off access immediately; sessions otherwise expire after 30 days.
+Approved outside agents appear under **Settings → Machines, remote & secrets**. Revoke an agent's session there to cut off access immediately; sessions otherwise expire after 30 days.

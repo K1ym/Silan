@@ -11,7 +11,7 @@ Silan can run [fx](https://fx.sh). fx uses the login on the machine that runs th
    ```
 
 2. Run `fx login` in a terminal on that machine.
-3. Open **Settings → Providers**, enable fx, and refresh the provider.
+3. Open **Settings → Coding providers**, enable fx, and refresh the provider.
 
 If `fx` is not on the server's `PATH`, set **Binary path** to the executable.
 
@@ -21,7 +21,7 @@ Every fx instance on the same machine shares that machine's fx login. Silan does
 
 ## Update fx
 
-When a newer fx release is out, the fx card in **Settings → Providers** shows it. For standalone installs, **Update now** runs the instance's selected executable with `upgrade`, including one set in **Binary path**. For Homebrew's `fx-agent` formula, it uses the owning Homebrew installation to run `brew upgrade fx-agent` and checks Homebrew's release version. If that ownership cannot be confirmed, update through your package manager yourself. For mise-managed installs, Silan checks stable releases but leaves updates to your mise configuration. MacPorts and Nix installs are also left to their package manager.
+When a newer fx release is out, the fx card in **Settings → Coding providers** shows it. For standalone installs, **Update now** runs the instance's selected executable with `upgrade`, including one set in **Binary path**. For Homebrew's `fx-agent` formula, it uses the owning Homebrew installation to run `brew upgrade fx-agent` and checks Homebrew's release version. If that ownership cannot be confirmed, update through your package manager yourself. For mise-managed installs, Silan checks stable releases but leaves updates to your mise configuration. MacPorts and Nix installs are also left to their package manager.
 
 To update a standalone install manually, run `fx upgrade` on the server's machine. If **Binary path** is set, run that exact executable instead, for example `"/path/to/fx" upgrade`. Standalone version checks cover stable releases only; use the same manual command to get newer dev builds on fx's dev channel. On macOS 14 or earlier, which newer fx releases do not support, Silan does not offer fx updates.
 
@@ -49,7 +49,7 @@ fx threads load the MCP servers from fx's profile config, `~/.fx/mcp.json`, on t
 | **Auto**        | fx handles routine actions itself. Anything it still asks about reaches you.        |
 | **Full access** | fx runs every action without asking. Needs fx 0.0.14 or later.                      |
 
-Silan offers **Full access** only when the server's fx reports it. After you upgrade fx, refresh the provider in **Settings → Providers** to see it. On an older fx, or before the provider check finishes, a thread set to **Full access** runs in **Supervised**.
+Silan offers **Full access** only when the server's fx reports it. After you upgrade fx, refresh the provider in **Settings → Coding providers** to see it. On an older fx, or before the provider check finishes, a thread set to **Full access** runs in **Supervised**.
 
 Silan does not offer **Auto-accept edits** for fx. A thread already set to it runs in **Supervised**. Changing the permission mode restarts the connection and reloads the same fx session.
 

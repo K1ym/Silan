@@ -22,7 +22,7 @@ For the basics, see [Secrets](./secrets.md). To use a self-hosted Connect server
 5. Put `OP_SERVICE_ACCOUNT_TOKEN` in the server's environment. For a background service, add it to
    `service.env` and restart the service. See
    [Configure the service environment](./background-service.md#configure-the-service-environment).
-6. In **Settings → Secrets**, select **Add provider**. The account is required, but `op` ignores it while
+6. In **Settings → Machines, remote & secrets**, select **Add provider**. The account is required, but `op` ignores it while
    the token is set, so enter any sign-in address such as `my.1password.com`.
 
 Then use references as usual, for example `op://Automation/provider-token/credential`.

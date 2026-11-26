@@ -15,14 +15,14 @@ Signing in to **Silan Connect** is optional. When you do not sign in, Silan make
   - Your account user ID, computer ID, the label you gave the computer, and its public key.
   - Managed tunnel allocation metadata: tunnel hostname (`https://prod-<hash>.silan.io`), Cloudflare tunnel ID, DNS record ID, and your server's local loopback port.
   - SHA-256 hashes of relay credentials (never plaintext tokens) and short-lived DPoP proof nonces (`jti`) pruned automatically within minutes.
-  - **Optional offline webhook holding (off by default):** Only if you turn on **Hold webhooks while offline** under **Settings → Devices, remote access & account → Advanced** does a Durable Object temporarily hold undelivered scheduled-task webhook requests (up to 24 hours, deleted upon delivery, removal, or turning holding off).
+  - **Optional offline webhook holding (off by default):** Only if you turn on **Hold external notifications while offline** under **Settings → Machines, remote & secrets** (**Advanced**) does a Durable Object temporarily hold undelivered webhook requests (up to 24 hours, deleted upon delivery, removal, or turning holding off).
 
 ### What the relay sees vs. never sees
 
 - **What the relay Worker sees:** Which computers are linked to your account, whether a computer responds to health checks, and your client's DPoP public-key thumbprint when minting a one-time bootstrap credential.
 - **What never passes through the relay Worker:** **Your chat messages, prompts, assistant responses, notes, memory entries, source code, file contents, git diffs, terminal input/output, model provider API keys, and exchanged session tokens.**
   - After the one-time bootstrap credential is exchanged directly with your computer, all HTTP and WebSocket application traffic flows directly between your client and your computer's Cloudflare Tunnel endpoint—not through the relay Worker.
-  - **Optional host-side device approval:** Turn on **Require approval for new devices** under **Settings → Devices, remote access & account → Advanced** so newly signed-in devices wait for explicit approval on an already connected computer before any session can be established.
+  - **Optional host-side device approval:** Turn on **Require approval for new devices** under **Settings → Machines, remote & secrets** (**Advanced**) so newly signed-in devices wait for explicit approval on an already connected computer before any session can be established.
 - **Removing a computer:** Turning off **Allow access from other devices** on a computer or removing it from your account revokes relay access and tears down its managed tunnel.
 
 ## How product usage data works in Silan
@@ -38,13 +38,13 @@ Signing in to **Silan Connect** is optional. When you do not sign in, Silan make
 
 When telemetry is configured in your build, it can be turned off at any time:
 
-1. **In the app:** Open **Settings → System, archive & labs** and turn off **Anonymous usage telemetry**. Silan immediately stops recording events and clears any unsent batch in memory.
+1. **In the app:** Open **Settings → About Silan** (**Privacy & telemetry**) and turn off **Anonymous usage telemetry**. Silan immediately stops recording events and clears any unsent batch in memory.
 2. **Environment variable:** Set `SILAN_TELEMETRY_ENABLED=false` in the environment before starting Silan (or export it in your login shell profile such as `~/.bashrc` or `~/.zshrc` and restart Silan).
 3. **Managed policy:** Administrators can lock telemetry off across a computer with `"telemetry": false` under `limits` in a [managed policy](./managed-policy.md#other-capabilities).
 
 ## Export diagnostics to your own receiver
 
-To send OpenTelemetry traces, metrics, or logs to your own collector, open **Settings → System, archive & labs**, go to **Diagnostics → OpenTelemetry export**, select a computer, and enter each signal's OTLP HTTP endpoint (for example `http://localhost:4318/v1/traces`). Save, then restart Silan on that computer.
+To send OpenTelemetry traces, metrics, or logs to your own collector, open **Settings → Maintenance & diagnostics**, choose **View diagnostics**, open **OpenTelemetry export**, select a computer, and enter each signal's OTLP HTTP endpoint (for example `http://localhost:4318/v1/traces`). Save, then restart Silan on that computer.
 
 **Test** sends an empty export from the server to check an endpoint before or after you save it. Checks send authentication headers only to the signal's currently running endpoint and do not follow redirects.
 

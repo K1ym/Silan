@@ -4,4 +4,4 @@
 
 ## Reclaim database space
 
-Silan prunes transient internal history automatically while keeping your conversations, notes, memory, and threads. When at least 1 GiB of SQLite space can be reclaimed from `~/.silan/userdata/statev2.sqlite`, **Settings → System, archive & labs** offers **Reclaim** to compact the database safely.
+Silan prunes transient internal history automatically while keeping your conversations, notes, memory, and threads. When at least 1 GiB of SQLite space can be reclaimed from `~/.silan/userdata/statev2.sqlite`, **Settings → Maintenance & diagnostics** offers **Reclaim** to compact the database safely.

@@ -17,7 +17,7 @@ Only one Silan instance can own a `~/.silan` data directory at a time. Quit the 
 
 Restarting Silan stops active agent turns and open terminal commands, while saved conversations, notes, threads, settings, and workspace files remain.
 
-**Continue threads after restarts** (under **Settings → System, archive & labs**) is on by default. It resumes supported active threads after an update, crash, or computer restart once Silan starts again. Terminal commands may still be interrupted, and threads without saved provider resume state wait for your next message. A thread is not resumed while waiting for your approval, answer, or secret, or while archived, snoozed, or settled. After three consecutive crash recoveries of an unfinished turn, the thread waits for your next message.
+**Continue threads after restarts** (under **Settings → Maintenance & diagnostics**) is on by default. It resumes supported active threads after an update, crash, or computer restart once Silan starts again. Terminal commands may still be interrupted, and threads without saved provider resume state wait for your next message. A thread is not resumed while waiting for your approval, answer, or secret, or while archived, snoozed, or settled. After three consecutive crash recoveries of an unfinished turn, the thread waits for your next message.
 
 ## When versions don't match
 

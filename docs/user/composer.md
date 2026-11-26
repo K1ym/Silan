@@ -17,9 +17,7 @@ to keep a large paste editable in the composer instead.
 The composer writes Markdown and shows it styled as you type. When your cursor
 is on styled text, its Markdown shows instead, such as `**bold**`, and the
 markers edit like any other text: delete them to remove the style, or change
-`**` to `*` for italic. The style updates when your cursor leaves. To write
-plain Markdown with no styling, turn off **Settings → Chat → Rich text
-composer**. Lines starting with `- `, `1. `, `- [ ] `, `> `, `# ` or `---`
+`**` to `*` for italic. The style updates when your cursor leaves. Lines starting with `- `, `1. `, `- [ ] `, `> `, `# ` or `---`
 become lists, task lists, quotes, headings and rules; ` ``` ` followed by Enter
 opens a code block. What you typed is what the agent receives, markers and
 numbering included, and `#1234` without a space still looks up a pull request.
@@ -62,33 +60,22 @@ See [images and videos](#images-and-videos-in-messages) for previewing and savin
 
 ## Send while the agent is working
 
-On web and desktop, choose **Settings → Chat → Follow-up behavior** to queue
-new messages for a later turn or steer the running turn immediately. The setting
-applies to this client; already queued messages keep their place. Queued messages
-are saved on the server and can be edited or removed before they send.
-When Enter sends, `Cmd+Enter` on macOS or `Ctrl+Enter` on Windows and Linux uses
-the opposite action: it steers when your default is Queue and queues when your
-default is Steer.
-If your **Send shortcut** requires `Cmd+Enter` or `Ctrl+Enter`, that shortcut uses
-your default follow-up behavior; add **Shift** to use the opposite action. This
-applies only to multiline messages when you choose the multiline send option.
+When you send a message while the agent is working, queued messages are saved on the server and
+can be edited or removed before they send. When Enter sends, `Cmd+Enter` on macOS or `Ctrl+Enter`
+on Windows and Linux uses the opposite action (steer instead of queue, or queue instead of steer).
+If your **Send shortcut** (**Settings → Interaction & notifications**) requires `Cmd+Enter` or
+`Ctrl+Enter`, add **Shift** to use the opposite action. This applies only to multiline messages
+when you choose the multiline send option.
 
 Use `Cmd+Shift+Enter` on macOS or `Ctrl+Shift+Enter` on Windows and Linux to send
 the oldest queued message as a steer. This leaves the current draft intact and
 requires an active turn that supports steering. If that shortcut sends the opposite
 action for your draft, move focus outside the composer to steer the queued message. Change
-`thread.steerQueuedMessage` in **Settings → Keybindings** to use another shortcut.
+`thread.steerQueuedMessage` in **Settings → Shortcuts** to use another shortcut.
 
 Press `Option+Up` on macOS or `Alt+Up` on Windows and Linux with the cursor at the
 start of the composer to edit the most recently queued message. Change
 `thread.editQueuedMessage` to use another shortcut.
-
-Mobile has the same choice under **Settings → Chat**. While a turn is
-running the send button shows which action it will take. Long-press it to use the
-other action for a single message. From a hardware keyboard, `Cmd+Return`
-(`Ctrl+Return` on Android) uses the other action, or `Cmd+Shift+Return`
-(`Ctrl+Shift+Return`) when Return inserts a new line. The button only offers
-Steer when the running agent supports it.
 
 ## Queue messages offline on mobile
 
@@ -98,7 +85,7 @@ messages survive app restarts.
 
 ## Custom models
 
-On web and desktop, use Settings → Providers → **Models** to add an unlisted model with a custom
+On web and desktop, use **Settings → Coding providers → Models** to add an unlisted model with a custom
 name and options. Only options supported by the provider integration affect turns. Antigravity
 uses its account catalog and does not support custom models.
 
@@ -161,16 +148,6 @@ the text is an unedited recalled prompt, with the caret on the first visual line
 the last visual line for `ArrowDown`, counting wrapped lines. Editing a recalled prompt turns it
 into a normal draft.
 
-## Suggested next prompt
-
-Turn on **Suggest next prompt** in Settings > Labs. After a Claude or Codex turn completes, the
-empty composer shows a predicted next message. Press `Tab` to fill it in, then edit or send it, or
-press `Escape` to dismiss it. Each suggestion is one extra request that reuses the turn's prompt
-cache, so it uses a little of your plan's usage. Claude skips suggestions on the first turn of a
-thread and near usage limits. Codex needs version 0.165 or later; if Silan manages
-Codex, update it in Settings > Providers. Codex follows a change to the setting at once; open Claude
-threads follow it after they restart. Suggestions show on web and desktop.
-
 ## Edit an earlier prompt
 
 On web and desktop, choose **Edit from here** beneath a sent message to rewind
@@ -200,53 +177,6 @@ stash menu when there are several.
 Stashes containing uploaded files must be restored in their original environment.
 Those files are retained for 24 hours. After an upload expires, restore the prompt
 and use **Attach again** or remove the missing file before sending.
-
-## Voice input on web and desktop
-
-Use the composer's microphone or `mod+shift+d` to dictate into your draft. Audio
-is transcribed on an environment you choose in **Settings → Voice**; nothing is
-sent until you choose one. See [Voice input](./voice-input.md).
-
-## Voice input on mobile
-
-Use the composer's microphone to record, then confirm to transcribe. Text is
-inserted where your selection was when recording started, ready for you to review
-and edit before sending.
-
-By default, audio stays on the phone. Local transcription needs a supported iPhone
-with iOS 26 or later, or Android 12 or later with compatible Google speech services.
-To use a paired environment instead, open **Settings → Voice → Transcribe on**,
-choose the environment, and confirm. Finished recordings go only to that environment,
-even when a draft belongs to another one. This also works on phones without local
-speech recognition. If the chosen environment disconnects, dictation stops; it never
-switches hosts. Choose **This device** to revoke access and discard pending audio.
-For [cloud dictation](./voice-input.md#choose-where-audio-goes), open **Cloud providers**
-under the environment in **Settings → Voice** and confirm which provider may receive recordings.
-On Android, keep Silan open while recording and transcribing.
-
-On-device dictation may need a network connection to download a speech model the
-first time. After that it works offline for that language. iPhone dictates in the
-first of your preferred languages (**Settings → General → Language & Region**)
-that Apple’s speech model supports. If none is supported, it tries the app’s
-language. Android transcribes on the device while you
-record and finishes after you stop. Recordings can be up to five
-minutes long. Canceling or an audio interruption discards the recording and
-preserves your existing draft. Navigating to another screen keeps dictation active;
-use the floating controls to finish or cancel. While recording, the screen stays
-awake; it can sleep normally once recording stops.
-
-Choose a preferred order in **Settings → Voice**. Voice input requests the first
-connected microphone in the list. The list mixes kinds (built-in, other wired, other
-Bluetooth, and CarPlay on iOS) with wired and Bluetooth devices you have dictated
-with, listed by name. Drag to rank them together:
-for example, put **Other Bluetooth** above your AirPods so a new headset is preferred
-while the AirPods microphone stays low. By default, CarPlay comes after the built-in
-microphone on iOS. Swipe a device left to forget it. Android may use another input
-when the preferred microphone cannot be routed. Devices with the same name may share
-a saved preference, but simultaneous same-name inputs remain separately selectable.
-
-Silan deletes the temporary recording from your phone after transcription or
-cancellation. The transcript stays in your draft until you send the message to the agent.
 
 ## Queued messages
 
@@ -285,8 +215,7 @@ Type `/` for commands or `$` to add a skill from the selected environment and
 provider. On mobile, both are also available before starting a thread on
 **New task**.
 
-The slash menu also includes skills unless you turn off **Settings → Chat →
-Show skills in slash menu**, under Advanced. Only skills enabled for the provider are listed.
+The slash menu also includes skills enabled for the provider.
 
 After you add or change skills, plugins, or MCP servers, use **Restart agent
 session** in the command palette on web and desktop. The conversation continues,
@@ -303,10 +232,6 @@ in the same thread. Your next message goes to a new provider session that doesn'
 earlier messages, and the thread marks where it began with **New session**.
 Earlier messages and diffs stay in the thread. Dismiss the notice above the
 composer to keep the current session instead.
-
-On web and desktop, turn on **Context window** in **Settings → Appearance →
-Thread details** to see context usage in the thread details card. It appears
-once the provider reports usage.
 
 Claude instances can also compact idle threads for you. See
 [compact long conversations](./providers-claude.md#compact-long-conversations).

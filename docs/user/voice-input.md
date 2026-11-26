@@ -1,5 +1,7 @@
 # Voice input
 
+> **Not enabled in Silan 1:** Voice input and the **Voice** settings page are hidden in Silan 1. This guide is retained as reference for builds where voice dictation is enabled.
+
 Dictate into the composer instead of typing. The transcript lands in your draft
 for review, and only sending the message sends anything to an agent. Dictation
 also works in citation comments, diff and file annotations, pull request

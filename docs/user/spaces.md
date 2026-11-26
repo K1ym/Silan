@@ -26,6 +26,6 @@ Each Space tracks a four-state status—**Active**, **Paused**, **Done**, or **S
 
 Inside a Space, **Silan's notes on progress** summarizes **Where it stands**, **What's stuck**, and **Next** across its topics, notes, and delegated tasks. You can supplement or correct that summary directly at any time.
 
-## Space-level settings & overrides
+## Workspace, Code & Git settings
 
-Open **Settings → Spaces, Git & branches** to configure defaults for all Spaces—such as default models, permission modes, worktrees, scripts, and Git conventions—or override specific settings for a single Space and reset them back to defaults whenever you want.
+Open **Settings → Code & Git** to configure default repository cloning directories, source control integrations, Git worktree and branch naming behavior, diff display, and embedded preview browser settings. See [Workspace, Code & Git settings](./project-settings.md).

@@ -4,7 +4,7 @@ Muse Code is disabled by default. Install
 [Muse Code](https://dev.meta.ai/docs/muse-code) on the machine hosting your
 environment, then run `muse login` as the account that runs Silan.
 
-Open **Settings → Providers** in the web or desktop app, select the environment,
+Open **Settings → Coding providers** in the web or desktop app, select the environment,
 and enable **Muse Code**. Set **Binary path** if Muse is not on the host's `PATH`.
 Refresh provider status after installation or login, then select Muse in a
 thread's model picker.
@@ -17,7 +17,7 @@ fail until you run `muse login` on the host.
 Silan ignores a `META_API_KEY` that the Silan server inherits from its own
 environment, so Muse uses the credential saved on the host by `muse login`. To
 use an API key instead, add `META_API_KEY` to the Muse instance's environment
-variables in **Settings → Providers**. Muse gives that key priority over the
+variables in **Settings → Coding providers**. Muse gives that key priority over the
 saved login.
 
 ## Remote access and instances
@@ -35,7 +35,7 @@ becomes unavailable.
 ## Models
 
 Models and reasoning choices come from Muse on the selected host. After changing
-Muse configuration, refresh provider status in **Settings → Providers**. On
+Muse configuration, refresh provider status in **Settings → Coding providers**. On
 mobile, pull down in thread settings to refresh models. If a saved model becomes
 unavailable, select an available model before sending another message.
 
@@ -59,8 +59,8 @@ Forking a Muse conversation starts a new session with a copy of the conversation
 context. Conversation rewind is unavailable.
 
 Install Muse and sign in on the host; in-app installation and sign-in are not
-available. Updates can run from **Settings → Providers** when Silan recognizes
+available. Updates can run from **Settings → Coding providers** when Silan recognizes
 the Muse launcher; otherwise update Muse on that host manually.
 
-To stop using Muse in an environment, disable it in **Settings → Providers**.
+To stop using Muse in an environment, disable it in **Settings → Coding providers**.
 This keeps the host's Muse login, thread history, and workspace files.

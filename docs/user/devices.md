@@ -1,5 +1,7 @@
 # Devices
 
+> **Not enabled in Silan 1:** The **Devices** settings page and simulator/emulator device panel are hidden in Silan 1. This guide is retained as reference for deployments where device support is enabled.
+
 The Device panel shows a live iOS Simulator or Android Emulator next to a
 thread, so you can watch an agent verify mobile work and tap the device
 yourself. Agents get the same device through `device_*` tools and the
@@ -69,7 +71,7 @@ back from the device after a change.
 
 When an agent opens a device, it floats over the chat in web and desktop clients
 connected to the thread, the same way an agent-driven browser does. Turn off
-**Auto-show floating preview** in **Settings → Browser** to open a
+**Auto-show floating preview** in **Settings → Code & Git** to open a
 right-panel tab instead. In the mobile app, open the agent's thread and tap the
 device button above the composer to watch the live screen and control it.
 On iOS layouts with an inspector, the device opens beside the thread. Maximize

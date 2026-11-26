@@ -1,133 +1,44 @@
-# Appearance and themes
+# Appearance and typography
 
-On web and desktop, open **Settings → Appearance** to choose a theme and follow the system
-appearance or stay in light or dark mode. To use different themes for light and dark mode, select
-the corresponding preview within each theme. Appearance preferences are saved separately on each
+Open **Settings → Appearance & typography** to set Silan's appearance mode, contrast, panel
+motion, typography, language, and time format. Appearance preferences are saved separately on each
 device or browser.
 
-On web and desktop, use **Change theme** in the command palette to select a theme without leaving chat.
-Press **Cmd+Option+A** on macOS or **Ctrl+Alt+A** on Windows/Linux to open the theme picker directly.
-Use **Change appearance** in the command palette to choose System, Light, or Dark independently of
-the theme. **Cmd+Option+Shift+A** on macOS or **Ctrl+Alt+Shift+A** on Windows/Linux cycles through
-those modes. Customize these shortcuts under **Settings → Keybindings**.
+## Appearance mode
 
-On mobile, open **Settings → Appearance**. Mobile has its own themes and text,
-code, and terminal preferences. It does not follow environment themes or defaults.
+Choose **System** to follow your operating system's light or dark schedule, or pin Silan to
+**Light** or **Dark**.
 
-On Android 12 or newer, choose the **Material You** theme in Appearance to use colors from
-your wallpaper. Selecting another theme replaces those colors. Like other themes, Material You
-can be selected separately for light and dark appearances.
-Android uses **Material You Layout** by default unless you have turned it off in Appearance.
-It changes shapes, spacing, and controls independently
-of the selected theme.
+You can also run **Change appearance** from the command palette, or press `Cmd+Option+Shift+A` on
+macOS / `Ctrl+Alt+Shift+A` on Windows and Linux to cycle through modes. Customize this shortcut in
+**Settings → Shortcuts** (`appearance.cycle`).
 
-## Composer context
+## Interface
 
-Git-backed projects show branch and worktree controls below the composer while you create a thread.
-The controls retreat as the composer docks after you send the first message.
+- **Contrast:** Adjust the contrast of colors and borders across the interface.
+- **Panel animations** (under **Advanced**): The sidebar, right panel, and terminal drawer open and
+  close immediately by default (`0 ms`). Move the slider up to `400 ms` to add motion unless reduced
+  motion is enabled in your operating system. Switching between conversations snaps directly to the
+  destination's panel state without replaying transitions.
 
-Turn on **Composer context** to keep those controls visible after the thread starts. This preference
-applies to the web and desktop clients.
+## Typography
+
+- **Interface font:** Family and size for everything outside code blocks and the terminal.
+- **Monospace font:** Family and size for code blocks, diffs, file previews, and the terminal.
+- **Word wrap:** Wrap long lines in code blocks, diffs, and file previews by default.
+- **Separate fonts** (under **Advanced**): Configure **Prompt font**, **Code font**, and **Terminal
+  font** independently instead of sharing one monospace font.
+- **Font smoothing** (macOS, under **Advanced**): Use thinner grayscale text smoothing instead of
+  the macOS default.
+
+## Display
+
+- **Language:** Switch between **English** and **Simplified Chinese** (`简体中文`).
+- **Time format:** Follow your system clock or choose 12-hour / 24-hour timestamps.
 
 ## Math
 
-Turn on **Render math** in **Settings → Appearance** to typeset LaTeX in messages and Markdown
-previews on web, desktop, and mobile. It reads `$…$`, `$$…$$`, `\(…\)`, and `\[…\]`, outside of code.
-Fenced `math` blocks also render. Formulas work in tables, including absolute-value bars.
-Dollar amounts such as `$5 and $10` stay text; write `\$` to keep any other dollar sign literal.
-Wide formulas scroll horizontally while the surrounding text wraps. Copying a formula or
-exporting a table preserves the TeX.
-
-The composer keeps TeX source editable, including when rich text is enabled. The Render math
-preference is saved separately on each device.
-
-## Motion
-
-The main sidebar, right panel, and terminal drawer open and close immediately by default. Move the
-**Panel animations** slider above 0 ms to add motion, up to 400 ms, unless reduced motion is enabled
-in your operating system. Moving between threads always snaps to the selected thread's panel state
-without replaying its transitions.
-
-## Custom themes
-
-On web and desktop, choose **Create theme** to adjust a palette, or import a Silan or VS Code
-theme. The theme editor's color picker lets you select an area of the app to find the color to
-change. Export your theme as JSON to share it.
-
-### Custom CSS
-
-For a change that colors cannot make, open **Custom CSS** in the theme editor. The CSS is saved with
-the theme, applies after Silan's own styles on web and desktop, and is included in exports. Use
-`.dark` or `:root:not(.dark)` to target one appearance.
-
-Custom CSS cannot load files. `@import`, `image-set()`, and `url()` are ignored, except `url()`
-with a `data:` address or an `#id`. This keeps an imported theme from sending what is on your screen
-to another site. For a full-size image, use a [background image](#background-image).
-
-Class names in the app change between releases. For rules that keep working, target `data-slot`
-and other `data-` attributes, such as `[data-chat-header]` or `[data-slot="button"]`.
-
-If a rule hides something you need, run `t3 theme set t3-chat` on the server to switch to a
-built-in theme, or press **Cmd+Option+A** on macOS or **Ctrl+Alt+A** on Windows/Linux to pick
-another theme.
-
-### Ask an agent
-
-An agent on the same machine as the server can restyle Silan for you. Ask it to change the look,
-for example "make Silan's chat header taller" or "give Silan a solarized theme". It publishes
-an [environment theme](#environment-themes) with colors and CSS, and web and desktop clients of that
-server switch to it. It can also switch them to light, dark, or system mode. The thread must run
-in Full access. Ask the agent to set a built-in theme to undo it.
-
-## Environment themes
-
-Environment themes and defaults come from the server serving your web app or the desktop app's
-main local environment. Remote connections to other machines do not override your local appearance defaults.
-
-Select a published theme in **Settings → Appearance** to follow its palette as the server updates
-it. **Duplicate** makes an independent copy you can edit. A saved custom theme with the same ID
-takes precedence. If the server stops publishing the selected theme, Silan falls back to its
-default theme.
-
-### Publish a theme
-
-Save a theme JSON file into `~/.silan/userdata/themes/` on the host, or the `themes`
-directory under your custom `SILAN_HOME` state directory. The filename supplies the theme ID (for example `nightfall.json`). Keep the filename stable when updating its colors.
-Do not use `system`, `light`, `dark`, or a built-in theme's ID.
-
-For an integration that generates a palette, this shorter format also works:
-
-```json
-{
-  "name": "Nightfall",
-  "appearance": "dark",
-  "canvas": "#1a1b26",
-  "accent": "#7aa2f7",
-  "colors": {
-    "terminalSelection": "#292e42",
-    "error": "#f7768e"
-  }
-}
-```
-
-Set `appearance` to `light` or `dark` and supply hex colors for `canvas` and `accent`. Silan
-generates the rest. The optional `colors` overrides use the names in the theme editor's advanced
-view. An optional `css` string adds [custom CSS](#custom-css).
-
-Write updates to a temporary file and rename it into place so clients never read a partial theme.
-Invalid files are not published.
-
-### Background image
-
-A published theme can have a full-size background image. Ask an agent, for example "use
-~/Pictures/wallpaper.jpg as Silan's background", or save a JPEG, PNG, or WebP file of up to
-16 MB beside the theme file: `nightfall.jpg` beside `nightfall.json`. The theme's CSS decides
-where the image shows:
-
-```css
-[data-workspace-area="conversation"] {
-  background: var(--theme-background-image) center / cover no-repeat;
-}
-```
-
-Delete the image file to remove it.
+Turn on **Render math** in **Settings → Interaction & notifications** to typeset LaTeX in messages
+and Markdown previews. It reads `$…$`, `$$…$$`, `\(…\)`, and `\[…\]` outside of code, as well as
+fenced `math` blocks. Dollar amounts such as `$5 and $10` stay literal text; write `\$` to escape
+any other dollar sign. Copying a formula or exporting a table preserves the TeX source.

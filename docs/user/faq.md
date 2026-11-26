@@ -29,7 +29,7 @@ No. A [Space](./spaces.md) can exist without any mounted folder—for research, 
 - **Conversations, notes, memory, settings, and logs:** `~/.silan` (or `SILAN_HOME`)
 - **Desktop window state and Chromium profile:** `~/.config/silan`
 
-To reclaim SQLite disk space after large deletions, open **Settings → System, archive & labs** and use **Reclaim** when offered.
+To reclaim SQLite disk space after large deletions, open **Settings → Maintenance & diagnostics** and use **Reclaim** when offered.
 
 ## Does Silan send my chats or code to the cloud?
 
@@ -37,7 +37,7 @@ Only to the model APIs and coding providers you configure and use. Silan never s
 
 ## Can I turn off telemetry completely?
 
-Yes. Source and unconfigured builds have telemetry disabled by default. In official builds with telemetry configured, turn off **Anonymous usage telemetry** under **Settings → System, archive & labs**, or set `SILAN_TELEMETRY_ENABLED=false`.
+Yes. Source and unconfigured builds have telemetry disabled by default. In official builds with telemetry configured, turn off **Anonymous usage telemetry** under **Settings → About Silan** (**Privacy & telemetry**), or set `SILAN_TELEMETRY_ENABLED=false`.
 
 ## How is Silan related to T3 Code?
 

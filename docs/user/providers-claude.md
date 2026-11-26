@@ -17,7 +17,7 @@ mkdir -p ~/.claude_personal
 CLAUDE_CONFIG_DIR=~/.claude_personal claude auth login
 ```
 
-Add another Claude instance in **Settings > Providers**:
+Add another Claude instance in **Settings → Coding providers**:
 
 | Instance        | Binary path | CLAUDE_CONFIG_DIR path |
 | --------------- | ----------- | ---------------------- |
@@ -68,7 +68,7 @@ from it summarizes first. The cache lasts about an hour on a Claude
 subscription and 5 minutes with an API key, Bedrock, or Vertex. See [commands and skills](./composer.md#commands-and-skills) for using
 composer commands.
 
-**Compact idle threads** in **Settings > Providers > Advanced** controls this for threads
+**Compact idle threads** in **Settings → Maintenance & diagnostics** (under **Background activity**) controls this for threads
 over 200,000 tokens. Each Claude provider's settings can override it:
 
 - **When you return** shows the **Compact** chip described above. This is the default.
@@ -115,14 +115,14 @@ which refuses skills reserved for manual invocation.
 
 To show Claude task lists in the web and desktop apps, add
 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` under **Variables** in the Claude instance's
-**Environment** section in **Settings > Providers**. Each update shows as a Tasks
+**Environment** section in **Settings → Coding providers**. Each update shows as a Tasks
 row in the thread; open it to see every step.
 
 ## Claude in Chrome
 
 Claude threads can use the Claude in Chrome extension, which works in your own
 Chrome with its sign-ins. Silan sessions load it only when asked: add `--chrome`
-to **Launch arguments** in the Claude instance's settings in **Settings > Providers**.
+to **Launch arguments** in the Claude instance's settings in **Settings → Coding providers**.
 It applies to sessions that start after you save. Set up the extension as you would
 for Claude Code first; see Claude Code's [Chrome guide](https://code.claude.com/docs/en/chrome).
 
@@ -148,7 +148,7 @@ Claude Code session using that directory before starting the router setup. Cache
 login credentials can conflict with the router token.
 
 Select the model you want in Silan. For an OpenRouter model outside the built-in
-list, open that Claude instance in **Settings > Providers** and add its full model
+list, open that Claude instance in **Settings → Coding providers** and add its full model
 ID with **Add custom model**. Then select it in the chat model picker.
 `ANTHROPIC_DEFAULT_*_MODEL` variables map Claude Code aliases such as `sonnet`; they
 do not replace the explicit model ID selected in Silan. Custom models may have
