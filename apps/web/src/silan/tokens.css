@@ -422,11 +422,11 @@ html[data-theme-id="silan-white"] {
   }
 
   .electron-mac [data-silan-nested-shell] {
-    --silan-hdr-pt: 36px;
+    --silan-hdr-pt: 40px;
   }
 
   .electron-mac [data-silan-nested-shell] > [data-silan-rail] {
-    padding-top: 38px;
+    padding-top: 42px;
   }
 
   [data-silan-nested-shell] [data-slot="sidebar-container"] {
@@ -495,8 +495,11 @@ html[data-theme-id="silan-white"] {
   height: var(--workspace-topbar-height);
 }
 
-/* Windows/Linux titleBarOverlay (Option b): only the rightmost card reserves clearance for native window controls. */
+/* Windows/Linux titleBarOverlay (Option b): align topbar icons to the native overlay's vertical center
+   and keep topbar bottom flush with the overlay height, while reserving clearance only on the rightmost card. */
 .wco [data-silan-nested-shell] {
+  --silan-wco-overlay-h: max(44px, env(titlebar-area-height, 44px));
+  --workspace-topbar-height: calc(var(--silan-wco-overlay-h) - var(--silan-shell-pad));
   --silan-wco-right-inset: max(
     8px,
     calc(
@@ -505,6 +508,14 @@ html[data-theme-id="silan-white"] {
     )
   );
   --workspace-header-wco-inset: var(--silan-wco-right-inset);
+}
+
+.wco [data-silan-nested-shell] [data-workspace-page-header],
+.wco [data-silan-nested-shell] [data-right-panel-tabbar],
+.wco [data-silan-nested-shell] [data-testid="silan-notes-topbar"],
+.wco [data-silan-nested-shell] [data-sidebar-control] {
+  padding-top: 0;
+  padding-bottom: var(--silan-shell-pad);
 }
 
 .wco [data-silan-nested-shell] [data-testid="silan-notes-topbar"] {
