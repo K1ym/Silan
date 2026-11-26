@@ -34,7 +34,9 @@ import * as HostProcess from "./HostProcess.ts";
 export const CLOUDFLARED_VERSION = "2026.10.4";
 // Minimum for --output support and the eMudhra fix, which 2026.10.2 macOS builds lack.
 export const CLOUDFLARED_MIN_VERSION = "2026.10.3";
+export const CLOUDFLARED_MIRROR_BASE_URL = "https://dl.silan.io";
 const CLOUDFLARED_PATH_ENV_NAME = "T3CODE_CLOUDFLARED_PATH";
+const CLOUDFLARED_MIRROR_URL_ENV_NAME = "T3CODE_CLOUDFLARED_MIRROR_URL";
 
 const CLOUDFLARED_DOWNLOAD_RESPONSE_TIMEOUT = "30 seconds";
 const CLOUDFLARED_DOWNLOAD_IDLE_TIMEOUT = "30 seconds";
@@ -104,11 +106,12 @@ class CloudflaredCommandError extends Schema.TaggedError<CloudflaredCommandError
 
 export interface CloudflaredReleaseAsset {
   readonly url: string;
+  readonly fallbackUrls?: ReadonlyArray<string>;
   readonly sha256: string;
   readonly archive: "binary" | "tgz";
 }
 
-const CLOUDFLARED_RELEASE_ASSETS: Readonly<
+export const CLOUDFLARED_RELEASE_ASSETS: Readonly<
   Partial<Record<`${NodeJS.Platform}-${string}`, CloudflaredReleaseAsset>>
 > = {
   "darwin-arm64": {
@@ -168,7 +171,50 @@ const trimmedString = (name: string) =>
 
 const CloudflaredConfig = Config.all({
   executableOverride: trimmedString(CLOUDFLARED_PATH_ENV_NAME),
+  mirrorBaseUrlOverride: trimmedString(CLOUDFLARED_MIRROR_URL_ENV_NAME),
 });
+
+export function cloudflaredMirrorObjectKey(version: string, upstreamUrl: string): string | null {
+  const parsed = URL.parse(upstreamUrl);
+  if (!parsed) return null;
+  const filename = parsed.pathname.split("/").filter(Boolean).at(-1);
+  if (!filename) return null;
+  return `cloudflared/${version}/${filename}`;
+}
+
+export function resolveCloudflaredDownloadUrls(
+  asset: CloudflaredReleaseAsset,
+  options?: {
+    readonly mirrorBaseUrl?: string | null | undefined;
+    readonly version?: string | undefined;
+    readonly useMirror?: boolean | undefined;
+  },
+): ReadonlyArray<string> {
+  if (asset.fallbackUrls !== undefined) {
+    return [asset.url, ...asset.fallbackUrls];
+  }
+  if (options?.useMirror === false) {
+    return [asset.url];
+  }
+  const rawMirror = options?.mirrorBaseUrl;
+  const normalizedMirror =
+    rawMirror === null
+      ? null
+      : (rawMirror ?? CLOUDFLARED_MIRROR_BASE_URL).trim().replace(/\/+$/u, "");
+  if (
+    !normalizedMirror ||
+    /^(?:off|none|false|0)$/iu.test(normalizedMirror) ||
+    !URL.parse(normalizedMirror)
+  ) {
+    return [asset.url];
+  }
+  const key = cloudflaredMirrorObjectKey(options?.version ?? CLOUDFLARED_VERSION, asset.url);
+  if (!key) {
+    return [asset.url];
+  }
+  const mirrorUrl = `${normalizedMirror}/${key}`;
+  return mirrorUrl === asset.url ? [asset.url] : [mirrorUrl, asset.url];
+}
 
 export interface CloudflaredRelayClientOptions {
   readonly baseDir: string;
@@ -505,21 +551,22 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
     }
   });
 
-  const downloadAsset = Effect.fn("cloudflared.downloadAsset")(function* (
-    asset: CloudflaredReleaseAsset,
+  const downloadFromUrl = Effect.fn("cloudflared.downloadFromUrl")(function* (
+    url: string,
+    expectedSha256: string,
     report: (stage: RelayClientInstallProgressStage) => Effect.Effect<void>,
   ) {
     yield* report("downloading");
     yield* Effect.logInfo("Downloading relay client binary", {
-      url: asset.url,
+      url,
       platform,
       arch,
     });
-    const response = yield* httpClient.execute(HttpClientRequest.get(asset.url)).pipe(
+    const response = yield* httpClient.execute(HttpClientRequest.get(url)).pipe(
       Effect.timeout(CLOUDFLARED_DOWNLOAD_RESPONSE_TIMEOUT),
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.tapError((cause) =>
-        Effect.logWarning("Relay client download request failed", { url: asset.url, cause }),
+        Effect.logWarning("Relay client download request failed", { url, cause }),
       ),
       Effect.mapError(
         (cause) =>
@@ -567,7 +614,7 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
       Effect.timeout(CLOUDFLARED_DOWNLOAD_TOTAL_TIMEOUT),
       Effect.tapError((cause) =>
         Effect.logWarning("Relay client download stream failed", {
-          url: asset.url,
+          url,
           bytesReceived,
           cause,
         }),
@@ -594,13 +641,44 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
           }),
       ),
     );
-    if (Hex.encode(checksum) !== asset.sha256) {
+    if (Hex.encode(checksum) !== expectedSha256) {
       return yield* new RelayClientInstallError({
         reason: "invalid_checksum",
         message: "Downloaded relay client checksum did not match the pinned release.",
       });
     }
     return bytes;
+  });
+
+  const downloadAsset = Effect.fn("cloudflared.downloadAsset")(function* (
+    asset: CloudflaredReleaseAsset,
+    candidateUrls: ReadonlyArray<string>,
+    report: (stage: RelayClientInstallProgressStage) => Effect.Effect<void>,
+  ) {
+    let lastError: RelayClientInstallError | null = null;
+    for (let index = 0; index < candidateUrls.length; index += 1) {
+      const url = candidateUrls[index]!;
+      const result = yield* Effect.result(downloadFromUrl(url, asset.sha256, report));
+      if (result._tag === "Success") {
+        return result.success;
+      }
+      lastError = result.failure;
+      const nextUrl = candidateUrls[index + 1];
+      if (nextUrl !== undefined) {
+        yield* Effect.logWarning("Relay client download failed; falling back to next source", {
+          url,
+          nextUrl,
+          reason: result.failure.reason,
+        });
+      }
+    }
+    return yield* (
+      lastError ??
+        new RelayClientInstallError({
+          reason: "download_failed",
+          message: "Could not download the relay client.",
+        })
+    );
   });
 
   const removeEmptyLock = (lockPath: string) =>
@@ -728,7 +806,11 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
         tempDirectory,
         releaseAsset.archive === "tgz" ? "cloudflared.tgz" : executableFileName(platform),
       );
-      const download = yield* downloadAsset(releaseAsset, report);
+      const downloadUrls = resolveCloudflaredDownloadUrls(releaseAsset, {
+        mirrorBaseUrl: Option.getOrUndefined(config.mirrorBaseUrlOverride),
+        useMirror: options.releaseAsset === undefined,
+      });
+      const download = yield* downloadAsset(releaseAsset, downloadUrls, report);
       yield* report("installing");
       yield* fileSystem
         .writeFile(archivePath, download)

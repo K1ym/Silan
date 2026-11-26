@@ -1015,4 +1015,80 @@ describe("RelayClient", () => {
       expect(error.message).toContain("Timed out");
     }).pipe(Effect.scoped, Effect.provide(layerInstallRuntime("win32"))),
   );
+
+  it("resolves dl.silan.io mirror URL ahead of GitHub and respects T3CODE_CLOUDFLARED_MIRROR_URL overrides", () => {
+    const winAsset = RelayClient.CLOUDFLARED_RELEASE_ASSETS["win32-x64"]!;
+    expect(RelayClient.resolveCloudflaredDownloadUrls(winAsset)).toEqual([
+      `https://dl.silan.io/cloudflared/${RelayClient.CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe`,
+      winAsset.url,
+    ]);
+    expect(
+      RelayClient.resolveCloudflaredDownloadUrls(winAsset, {
+        mirrorBaseUrl: "https://mirror.example.test/",
+      }),
+    ).toEqual([
+      `https://mirror.example.test/cloudflared/${RelayClient.CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe`,
+      winAsset.url,
+    ]);
+    expect(RelayClient.resolveCloudflaredDownloadUrls(winAsset, { mirrorBaseUrl: "off" })).toEqual([
+      winAsset.url,
+    ]);
+  });
+
+  it.effect(
+    "prefers the mirror URL and falls back to GitHub when the mirror fails or has a bad checksum",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-cloudflared-mirror-test-",
+        });
+        const requests: Array<string> = [];
+        const mirrorAsset: RelayClient.CloudflaredReleaseAsset = {
+          url: "https://dl.silan.io/cloudflared/2026.10.4/cloudflared-linux-amd64",
+          fallbackUrls: [
+            "https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-linux-amd64",
+          ],
+          sha256: testReleaseAsset.sha256,
+          archive: "binary",
+        };
+
+        let mirrorMode: "status_502" | "bad_checksum" = "status_502";
+        const httpLayer = HttpClient.make((request) => {
+          requests.push(request.url);
+          if (request.url.startsWith("https://dl.silan.io/")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                mirrorMode === "status_502"
+                  ? new Response("bad gateway", { status: 502 })
+                  : new Response(new TextEncoder().encode("corrupted-mirror-bytes"), {
+                      status: 200,
+                    }),
+              ),
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response(testBinary, { status: 200 })),
+          );
+        });
+
+        const manager = yield* RelayClient.makeCloudflaredRelayClient({
+          baseDir,
+          releaseAsset: mirrorAsset,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, httpLayer));
+
+        const first = yield* manager.install;
+        expect(first.status).toBe("available");
+        expect(requests).toEqual([mirrorAsset.url, mirrorAsset.fallbackUrls![0]]);
+
+        // Also verify checksum mismatch on mirror falls back to GitHub and still verifies official SHA256.
+        requests.length = 0;
+        mirrorMode = "bad_checksum";
+        yield* fileSystem.remove(first.executablePath, { force: true });
+        const second = yield* manager.install;
+        expect(second.status).toBe("available");
+        expect(requests).toEqual([mirrorAsset.url, mirrorAsset.fallbackUrls![0]]);
+      }).pipe(Effect.scoped, Effect.provide(layerInstallRuntime("linux"))),
+  );
 });
