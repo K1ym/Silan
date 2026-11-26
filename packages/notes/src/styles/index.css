@@ -297,6 +297,10 @@ html.dark :where([data-silan-notes-surface], [data-silan-notes-portal])[data-the
   }
 
   :focus-visible:not(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not(
+        [type="submit"]
+      ):not([type="reset"]):not([type="file"]):not([type="color"]),
+    textarea,
     [contenteditable],
     .block,
     .block__content,
@@ -308,10 +312,18 @@ html.dark :where([data-silan-notes-surface], [data-silan-notes-portal])[data-the
     outline-offset: 1px;
   }
 
-  :is([contenteditable], .block, .block__content, .block__editable, .title-field, .doc__title):is(
-    :focus,
-    :focus-visible
-  ) {
+  :is(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not(
+        [type="submit"]
+      ):not([type="reset"]):not([type="file"]):not([type="color"]),
+    textarea,
+    [contenteditable],
+    .block,
+    .block__content,
+    .block__editable,
+    .title-field,
+    .doc__title
+  ):is(:focus, :focus-visible) {
     outline: none;
   }
 
