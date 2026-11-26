@@ -1,13 +1,13 @@
-name: Triage report
-description: Filed with `npx t3 triage`, where a coding agent investigated the machine. For hand-written reports use the bug report template instead.
+name: Diagnostic report
+description: Structured bug report assisted by an investigation agent. For standard reports, use the Bug report template instead.
 labels:
   - via-triage
 body:
   - type: markdown
     attributes:
       value: |
-        This structure is what `t3 triage` agents follow. Keep one problem per issue
-        and redact secrets and home directory paths from anything you paste.
+        Keep one problem per issue and redact secrets and home directory paths from anything you paste.
+        New feature proposals belong in [Discussions](https://github.com/K1ym/Silan/discussions).
 
   - type: textarea
     id: what-happened
@@ -37,17 +37,17 @@ body:
     id: version
     attributes:
       label: Version
-      description: Version the bug happened on (not the `t3 triage` CLI version), or unknown.
-      placeholder: 0.0.33
+      description: Silan version the bug happened on, or unknown.
+      placeholder: 1.0.0
     validations:
       required: true
 
   - type: input
     id: environment
     attributes:
-      label: Environment
-      description: OS, Node version, agent CLI versions if relevant.
-      placeholder: macOS 15.3, Node 22.6, claude 2.1.0
+      label: System details
+      description: Linux distribution & architecture, Node version, coding provider CLI versions if relevant.
+      placeholder: Ubuntu 24.04 x86_64, Node 22.14, claude 2.1.0
     validations:
       required: true
 
@@ -55,7 +55,7 @@ body:
     id: evidence
     attributes:
       label: Evidence
-      description: The most relevant log lines, trace entries, or stack traces only. Redacted.
+      description: The most relevant log lines from ~/.silan/userdata/logs, trace entries, or stack traces only. Redacted.
       render: shell
 
   - type: input
@@ -74,5 +74,5 @@ body:
     id: agent
     attributes:
       label: Filed by
-      description: Which agent and model produced this report.
-      placeholder: claude (opus-5) via t3 triage
+      description: Which agent and model produced this report, if applicable.
+      placeholder: claude (sonnet)

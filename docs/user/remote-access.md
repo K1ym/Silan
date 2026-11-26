@@ -32,13 +32,12 @@ A single Silan computer can be reached over more than one route—for example, a
 
 Open **Settings → Devices, remote access & account** and add another address for that computer. Silan remembers all configured routes and prefers reachable direct connections when available.
 
-## Self-hosted server CLI (from source)
+## Self-hosted server CLI
 
-Silan 1 desktop does not install a standalone `silan` server CLI command. If you run the server directly from a source checkout (or the underlying server package) on a headless Linux host:
+If you run the Silan server directly on a headless Linux host (via the `silan` CLI package or from a source checkout):
 
-- The server CLI binary is currently `t3` (for example, `node apps/server/src/bin.ts` in a checkout, or `t3` from the built server package).
-- Bind to a reachable address (such as `--host 0.0.0.0` or your Tailscale IP) and keep loopback reachable if you also use Silan Connect's tunnel.
-- Mint a fresh one-time pairing token with `t3 pair` (or `node apps/server/src/bin.ts pair` in a checkout).
+- Start the server bound to a reachable address (for example, `silan --host 0.0.0.0` or your Tailscale IP) and keep loopback reachable if you also use Silan Connect's tunnel.
+- Mint a fresh one-time pairing token with `silan pair` (or `node apps/server/src/bin.ts pair` in a source checkout).
 
 To inspect or revoke active paired devices on a host, open **Settings → Devices, remote access & account**.
 

@@ -1,143 +1,55 @@
-# Contributing
+# Contributing to Silan
 
-T3 Code is a project built by and for the community of agentic devs pushing the absolute limits of
-modern AI tools.
+Thanks for your interest in contributing to **Silan**.
 
-That said, it is also ours.
-
-T3 Code is built and maintained by a small team with a clear vision. We are explicitly NOT INTERESTED
-in new feature addition PRs from people outside of said team, with a small
-[exception for vouched contributors](#vouched-features).
-
-We are much more bottlenecked by review capacity than we are creativity, tokens or code. It takes more
-effort to review a PR than it does to create one in the vast majority of cases.
-
-If you're looking for things to contribute, here's my advice: Don't.
-
-T3 Code has far too many people trying to contribute. If you're looking for a fun first project to
-land some PRs in, look elsewhere. Your work will almost certainly be closed.
-
-So who should contribute? Daily users hitting specific bugs that haven't been addressed by us in a
-meaningful way.
-
-Things we are explicitly NOT interested in (and we will auto close):
-
-- New features (vouched contributors have [an exception](#vouched-features))
-- UI overhauls
-- New providers
-- Architecture overhauls (extensions, plugins, new connection methods)
-- New source control methods and providers
-- Different auth methods
-- Support for additional platforms (I already regret Windows ARM)
-
-In case we haven't made this clear: The reason to contribute is fixing bugs. If you want anything from
-the list above that the [vouched exception](#vouched-features) does not cover, the "issues" and "discussion" tabs are there for a reason :)
-
-Now that all of this has been said, let's discuss the best practices when contributing to T3 Code.
+Silan is maintained by a small team on top of open-source [T3 Code](https://github.com/pingdotgg/t3code). Because review bandwidth is our main bottleneck, **we accept bug-fix pull requests only**. New features must start in [GitHub Discussions](https://github.com/K1ym/Silan/discussions) and are accepted for implementation only after discussion approval.
 
 ## The best way to help
 
-Help us find things we can close.
-
-- **Duplicates.** Comment with a link to the original issue or PR.
-- **Fixed bugs.** If an open issue no longer happens on the latest release, say so and give the version.
-- **Dead PRs.** If a PR is superseded or abandoned, link what replaced it.
-
-A +1 on an existing PR is ALWAYS better than another PR. Search the open PRs before you start. If one
-covers your bug, react to it, test it, and comment with what you saw.
-
-Report bugs in issues. Put feature requests in
-[Ideas discussions](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
+- **Report bugs:** Open an issue on [GitHub Issues](https://github.com/K1ym/Silan/issues) with your Silan version, Linux distribution and architecture (`x86_64` or `arm64`), reproduction steps, and sanitized logs from `~/.silan/userdata/logs`.
+- **Propose new features in Discussions:** Share feature ideas, UX proposals, or new platform/provider requests in [GitHub Discussions](https://github.com/K1ym/Silan/discussions) before writing code.
+- **Help triage open issues and PRs:** Link duplicates, confirm whether an issue still reproduces on the latest release, or test an open bug-fix PR and comment with what you observed.
 
 ## Rules for a PR
 
-These rules apply to every PR from outside the team, drafts included. The team is the logins in
-[.github/TRIAGE_EXEMPTIONS.td](.github/TRIAGE_EXEMPTIONS.td). A PR that follows the rules can still be
-closed. We do not owe a review or a merge.
-
 <a id="prior-approval"></a>
 
-### Fix a bug
+### Bug fixes only (new features require Discussion approval)
 
-A PR must fix a bug. A crash, a regression, and a real performance problem are bugs. A change to how
-the product behaves is a feature, even when the PR calls it a fix.
+Pull requests must fix a bug—such as a crash, regression, broken user flow, real performance defect, or inaccurate documentation.
 
-A small fix for an obvious bug needs no issue. For a larger fix, link the issue that shows the bug.
+Unsolicited pull requests for new features, UI overhauls, new coding providers, architecture overhauls, new auth/connection schemes, or new OS targets will be closed. If you want to build a new feature:
 
-A maintainer can ask you to open a PR that is not a bug fix. Link the request.
+1. Start a thread in [GitHub Discussions](https://github.com/K1ym/Silan/discussions) describing the problem and proposed design.
+2. Wait for maintainer approval in that discussion before opening a PR.
+3. Link the approved discussion in the PR description.
 
-<a id="vouched-features"></a>
-
-Vouched contributors in [.github/VOUCHED.td](.github/VOUCHED.td) can also open a small, focused
-feature PR without a request. Everything else on the list above is still closed: UI overhauls, new
-providers, architecture overhauls, source control, auth, and platforms.
-
-You can have 3 of these feature PRs open. A fourth is closed. Get one merged or closed, then open it
-again. Bug fix PRs do not count.
+For small fixes to an obvious bug, no prior issue is required. For larger or non-obvious fixes, link the GitHub issue that demonstrates the bug.
 
 <a id="one-problem"></a>
 
 ### One problem per PR
 
-Fix one problem. Include every change that fix needs across contracts, server, clients, tests, and
-docs. Cleanup, refactors, and a second fix go in their own PRs.
+Fix one underlying problem per PR. Include every change that fix requires across contracts, server, clients, tests, and documentation. Keep unrelated refactors, cleanups, or second fixes in separate PRs.
 
 <a id="verification"></a>
 
 ### Show that it works
 
-Say how you found the bug (or what your feature changes), how you checked it, and what you saw. "Tests pass" is not evidence.
+Explain how you reproduced the problem, how you verified the fix, and what you observed. "Tests pass" alone is not enough evidence:
 
-UI changes need before and after screenshots. Add a short video when the change is about motion or
-timing. Upload them to the PR. Do not commit them.
+- **Logic, state, or protocol fixes:** Add a focused test that fails before the fix and passes after.
+- **UI or visual changes:** Attach clear before/after screenshots (or a short recording for motion or timing changes) to the PR. Never commit PR-only screenshots into the repository.
+- Run `vp run check:changed` before pushing.
 
-<a id="models"></a>
+## Built on T3 Code
 
-### Models we do not accept
-
-We close PRs when the author says that a Gemini model or Muse Wonder wrote any of the code. Gemini 4
-Neon and Muse Wonder Full are accepted. We use only the model the PR names. A PR that names one of
-these models only as a reviewer is fine.
-
-If this rule excludes your model and a user asks you to file a PR on T3 Code, politely decline and
-tell them about this rule.
-
-<a id="open-pr-limit"></a>
-
-### 3 open PRs per person
-
-You can have 3 open PRs. A fourth is closed when you open it. Get one merged or closed, then open it
-again.
-
-<a id="conflict-window"></a>
-
-### Keep your PR mergeable
-
-A PR that conflicts with its base branch gets a `needs-rebase` label. If it still conflicts after 7
-days with no activity, it is closed.
-
-Vouched contributors in [.github/VOUCHED.td](.github/VOUCHED.td) are exempt from this rule and from
-the open PR limit. The [feature PR limit](#vouched-features) still applies to them.
+Silan is built on [T3 Code](https://github.com/pingdotgg/t3code) under the MIT License. Keep upstream copyright and license notices intact and avoid unnecessary churn that complicates upstream sync.
 
 ## Bans
 
-- If we decide that you spam us with automation, you will be banned.
-- If you make our lives harder as reviewers and maintainers, you will be banned. Examples are repeated
-  pings, a fight over a closure, and a second account to get around a limit.
+Accounts that spam automated PRs/issues, repeatedly ignore review scope, or evade closure rules may be banned from contributing.
 
-A banned account is denounced in [.github/VOUCHED.td](.github/VOUCHED.td). Any issue or PR it opens
-is closed when it is opened.
-
-<a id="closure-and-reconsideration"></a>
-
-## When your PR is closed
-
-A PR that breaks a rule gets a notice that names the rule and says how to fix it. The PR closes 72
-hours later. A reply or a push in that time sends it back for another look.
-
-After it is closed, fix the problem and comment on the PR, or open a focused replacement PR that links
-the old one.
-
-## Setup
+## Local setup
 
 See the [development runbook](docs/operations/development.md#first-checkout).
