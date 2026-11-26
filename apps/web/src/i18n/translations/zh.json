@@ -13732,6 +13732,5 @@
   "1e6373fd9061ce87": "请在 {host} 上查看“设置 > 设备、远程连接与账号”，或运行 `silan connect status`。",
   "2e143ec9625901be": "从那台电脑的“设备、远程连接与账号”页面或 silan pair 获取",
   "ef52dd62597e83c1": "链接缺少授权请求。请在终端中重新运行 `silan connect`，并打开新输出的 URL。",
-  "f1bcc8bba71a10f5": "【群：{title}】目标：{goal}",
   "fa42073c91fd30c7": "或在 {host} 上运行 `silan auth connect-device approve {code}`。"
 }

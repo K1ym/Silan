@@ -13716,6 +13716,5 @@
   "1e6373fd9061ce87": "On {host}, check Settings > Devices, remote access & account or run `silan connect status`.",
   "2e143ec9625901be": "From Devices, remote access & account there, or silan pair",
   "ef52dd62597e83c1": "The link is missing its authorization request. Re-run `silan connect` in your terminal and open the freshly printed URL.",
-  "f1bcc8bba71a10f5": "[Group: {title}] Goal: {goal}",
   "fa42073c91fd30c7": "Or run `silan auth connect-device approve {code}` on {host}."
 }
