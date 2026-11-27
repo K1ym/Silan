@@ -1,5 +1,7 @@
 import {
   defaultInstanceIdForDriver,
+  executionEnvironmentPlatformFromNode,
+  isProviderDriverSupportedOnPlatform,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   ProviderDriverKind,
@@ -10,6 +12,7 @@ import {
   type ServerProvider,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isCustomProviderBinaryPath } from "@t3tools/provider-core/server/pathExpansion";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -465,6 +468,10 @@ export const layer = Layer.effect(
       AntigravityInstallation.AntigravityInstallation,
     );
     const serverSettings = yield* Effect.serviceOption(ServerSettingsModule.ServerSettingsService);
+    const hostPlatform = executionEnvironmentPlatformFromNode(
+      yield* HostProcess.Platform,
+      yield* HostProcess.Architecture,
+    );
     const hasSetupEnrichmentDeps =
       Option.isSome(managedCliRegistry) ||
       Option.isSome(codexInstallation) ||
@@ -616,6 +623,14 @@ export const layer = Layer.effect(
         instanceConfigs: Readonly<Record<string, ProviderInstanceConfig>>,
       ) {
         if (!hasSetupEnrichmentDeps) return provider;
+        const supportedOnHost = isProviderDriverSupportedOnPlatform(provider.driver, hostPlatform);
+        const withHostSupport = (
+          setup: NonNullable<ServerProvider["setup"]>,
+        ): NonNullable<ServerProvider["setup"]> => ({
+          ...setup,
+          canInstall: supportedOnHost ? setup.canInstall : false,
+          supportedOnHost,
+        });
         const baseSetup = provider.setup ?? { canAuthenticate: false, canInstall: false };
         const instanceConfig = instanceConfigs[provider.instanceId];
         const rawConfig =
@@ -627,13 +642,13 @@ export const layer = Layer.effect(
         if (driverStr === "cursor") {
           return {
             ...provider,
-            setup: {
+            setup: withHostSupport({
               ...baseSetup,
               canInstall: false,
               canUninstall: false,
               installSource: "bundled" as ProviderInstallSource,
               managedRuntimeBytes: null,
-            },
+            }),
           };
         }
 
@@ -645,13 +660,13 @@ export const layer = Layer.effect(
           if (rawConfig?.source === "local" || customCommandPath !== null) {
             return {
               ...provider,
-              setup: {
+              setup: withHostSupport({
                 ...baseSetup,
                 canUninstall: false,
                 installSource: "custom" as ProviderInstallSource,
                 managedRuntimeBytes: null,
                 executablePath: customCommandPath,
-              },
+              }),
             };
           }
           const agentId = typeof rawConfig?.agentId === "string" ? rawConfig.agentId.trim() : "";
@@ -666,7 +681,7 @@ export const layer = Layer.effect(
           const isManaged = bytes > 0;
           return {
             ...provider,
-            setup: {
+            setup: withHostSupport({
               ...baseSetup,
               canUninstall: isManaged,
               installSource: (isManaged
@@ -675,7 +690,7 @@ export const layer = Layer.effect(
                   ? "local"
                   : null) as ProviderInstallSource | null,
               managedRuntimeBytes: isManaged ? bytes : null,
-            },
+            }),
           };
         }
 
@@ -688,14 +703,14 @@ export const layer = Layer.effect(
         if (hasExternalOpenCodeServer || isCustomProviderBinaryPath(binaryPath, defaultName)) {
           return {
             ...provider,
-            setup: {
+            setup: withHostSupport({
               ...baseSetup,
               canInstall: false,
               canUninstall: false,
               installSource: "custom" as ProviderInstallSource,
               managedRuntimeBytes: null,
               executablePath: binaryPath.trim() || null,
-            },
+            }),
           };
         }
 
@@ -718,14 +733,14 @@ export const layer = Layer.effect(
                 : null;
           return {
             ...provider,
-            setup: {
+            setup: withHostSupport({
               ...baseSetup,
               canInstall: isManagedMode ? true : baseSetup.canInstall,
               canUninstall,
               installSource,
               managedRuntimeBytes: bytes,
               executablePath: installState.executablePath ?? null,
-            },
+            }),
           };
         }
 
@@ -746,14 +761,14 @@ export const layer = Layer.effect(
                 : null;
           return {
             ...provider,
-            setup: {
+            setup: withHostSupport({
               ...baseSetup,
               canInstall: true,
               canUninstall,
               installSource,
               managedRuntimeBytes: bytes,
               executablePath: installState.executablePath ?? null,
-            },
+            }),
           };
         }
 
@@ -765,7 +780,7 @@ export const layer = Layer.effect(
               installState.source === "managed" && installState.installedVersion !== null;
             return {
               ...provider,
-              setup: {
+              setup: withHostSupport({
                 ...baseSetup,
                 canInstall: managed.isSupportedOnHost,
                 canUninstall: installState.canRemove,
@@ -778,19 +793,19 @@ export const layer = Layer.effect(
                   ? (installState.managedRuntimeBytes ?? null)
                   : null,
                 executablePath: installState.executablePath ?? null,
-              },
+              }),
             };
           }
         }
 
         return {
           ...provider,
-          setup: {
+          setup: withHostSupport({
             ...baseSetup,
             canUninstall: false,
             installSource: (provider.installed ? "local" : null) as ProviderInstallSource | null,
             managedRuntimeBytes: null,
-          },
+          }),
         };
       },
     );

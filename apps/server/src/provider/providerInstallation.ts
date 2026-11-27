@@ -1,6 +1,8 @@
 import {
   AntigravitySettings,
   CodexSettings,
+  executionEnvironmentPlatformFromNode,
+  isProviderDriverSupportedOnPlatform,
   ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstallCancelInput,
@@ -13,6 +15,7 @@ import {
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { isCustomProviderBinaryPath } from "@t3tools/provider-core/server/pathExpansion";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -117,6 +120,10 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
+  const hostPlatform = executionEnvironmentPlatformFromNode(
+    yield* HostProcess.Platform,
+    yield* HostProcess.Architecture,
+  );
   const scope = yield* Effect.scope;
   // A start during a running install joins it, so one operation is checked once whichever instance asked.
   let accountCheckOperation: string | undefined;
@@ -254,7 +261,11 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         detail: "Managed installation is not available for this provider instance.",
       });
     }
-    if (target.kind === "managedCli" && !target.isSupportedOnHost && operation === "install") {
+    if (
+      operation === "install" &&
+      (!isProviderDriverSupportedOnPlatform(instance.driverKind, hostPlatform) ||
+        (target.kind === "managedCli" && !target.isSupportedOnHost))
+    ) {
       return yield* new ProviderSetupError({
         instanceId,
         operation,

@@ -19,6 +19,7 @@ import {
   type SimlockDeviceHostConfig,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -3377,4 +3378,53 @@ it.effect("publishes edits made before the restored settings watch is registered
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("refuses creating fx on Windows while still allowing removal of stale fx instances", () =>
+  Effect.gen(function* () {
+    const serverConfig = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+    const fxId = ProviderInstanceId.make("fx");
+    const fxDriver = ProviderDriverKind.make("fx");
+
+    const createFailure = yield* Effect.flip(
+      serverSettings.updateProviderInstance({
+        operation: "create",
+        instanceId: fxId,
+        instance: { driver: fxDriver, enabled: true },
+      }),
+    );
+    assert.equal(createFailure.operation, "create-provider-instance");
+
+    // Pre-existing stale fx config on Windows can still be removed (no one-way door).
+    yield* fileSystem.writeFileString(
+      serverConfig.settingsPath,
+      JSON.stringify({
+        providerInstances: { [fxId]: { driver: fxDriver, enabled: true } },
+      }),
+    );
+    const afterRemove = yield* serverSettings.updateProviderInstance({
+      operation: "remove",
+      instanceId: fxId,
+    });
+    assert.isUndefined(afterRemove.providerInstances[fxId]);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        layerServerSettings().pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.succeed(HostProcess.Platform, "win32"),
+              Layer.succeed(HostProcess.Architecture, "x64"),
+            ),
+          ),
+        ),
+      ),
+    ),
+  ),
 );

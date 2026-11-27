@@ -1,9 +1,13 @@
 import {
   AuthProvidersManageScope,
+  isProviderDriverSupportedOnConfig,
+  isProviderDriverSupportedOnPlatform,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerConfig,
   type ServerSettings,
+  unsupportedProviderDriversForPlatform,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -215,5 +219,36 @@ describe("default provider instance settings state", () => {
         dismissedProviderInstances: [],
       }),
     ).toBe(true);
+  });
+
+  it("filters drivers by target server host OS and arch rather than browser UA", () => {
+    const fx = ProviderDriverKind.make("fx");
+    const cursor = ProviderDriverKind.make("cursor");
+    const codex = ProviderDriverKind.make("codex");
+
+    expect(isProviderDriverSupportedOnPlatform(fx, { os: "windows", arch: "x64" })).toBe(false);
+    expect(isProviderDriverSupportedOnPlatform(fx, { os: "darwin", arch: "arm64" })).toBe(true);
+    expect(isProviderDriverSupportedOnPlatform(fx, { os: "linux", arch: "x64" })).toBe(true);
+    expect(isProviderDriverSupportedOnPlatform(cursor, { os: "windows", arch: "arm64" })).toBe(
+      false,
+    );
+    expect(isProviderDriverSupportedOnPlatform(cursor, { os: "windows", arch: "x64" })).toBe(true);
+    expect(
+      unsupportedProviderDriversForPlatform([codex, fx, cursor], { os: "windows", arch: "arm64" }),
+    ).toEqual([fx, cursor]);
+
+    // Remote Linux server config still supports fx regardless of client OS; Windows server hides fx.
+    const linuxServer = {
+      environment: { platform: { os: "linux", arch: "x64" } },
+      unsupportedProviderDrivers: [],
+    } as unknown as Pick<ServerConfig, "environment" | "unsupportedProviderDrivers">;
+    const windowsServer = {
+      environment: { platform: { os: "windows", arch: "x64" } },
+      unsupportedProviderDrivers: [fx],
+    } as unknown as Pick<ServerConfig, "environment" | "unsupportedProviderDrivers">;
+
+    expect(isProviderDriverSupportedOnConfig(linuxServer, fx)).toBe(true);
+    expect(isProviderDriverSupportedOnConfig(windowsServer, fx)).toBe(false);
+    expect(isProviderDriverSupportedOnConfig(windowsServer, codex)).toBe(true);
   });
 });

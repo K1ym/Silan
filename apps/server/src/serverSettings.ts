@@ -7,8 +7,10 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
+  executionEnvironmentPlatformFromNode,
   isBuiltInDefaultProviderInstanceId,
   isProviderDriverKind,
+  isProviderDriverSupportedOnPlatform,
   isProviderInstanceDismissed,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -30,6 +32,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Effect from "effect/Effect";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -252,7 +255,23 @@ function ensureProviderInstanceMutationAllowed(
   settings: ServerSettings,
   mutation: ProviderInstanceMutation,
   settingsPath: string,
+  hostPlatform: ReturnType<typeof executionEnvironmentPlatformFromNode>,
 ): Effect.Effect<void, ServerSettingsError> {
+  if (
+    mutation.operation === "create" &&
+    !isProviderDriverSupportedOnPlatform(mutation.instance.driver, hostPlatform)
+  ) {
+    return Effect.fail(
+      new ServerSettingsError({
+        settingsPath,
+        operation: "create-provider-instance",
+        providerInstanceId: mutation.instanceId,
+        cause: new Error(
+          `Provider driver '${mutation.instance.driver}' is not supported on ${hostPlatform.os}-${hostPlatform.arch}.`,
+        ),
+      }),
+    );
+  }
   if (
     mutation.operation === "create" &&
     Object.hasOwn(settings.providerInstances, mutation.instanceId)
@@ -354,7 +373,16 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
-          yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
+          const hostPlatform = executionEnvironmentPlatformFromNode(
+            yield* HostProcess.Platform,
+            yield* HostProcess.Architecture,
+          );
+          yield* ensureProviderInstanceMutationAllowed(
+            currentSettings,
+            mutation,
+            "test settings",
+            hostPlatform,
+          );
           const patched = applyServerSettingsPatch(currentSettings, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
@@ -626,6 +654,10 @@ const make = Effect.gen(function* () {
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const sql = yield* SqlClient.SqlClient;
+  const hostPlatform = executionEnvironmentPlatformFromNode(
+    yield* HostProcess.Platform,
+    yield* HostProcess.Architecture,
+  );
   const {
     settings: managed,
     providers: managedProviders,
@@ -1385,7 +1417,12 @@ const make = Effect.gen(function* () {
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+          yield* ensureProviderInstanceMutationAllowed(
+            current,
+            mutation,
+            settingsPath,
+            hostPlatform,
+          );
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),

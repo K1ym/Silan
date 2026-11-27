@@ -254,6 +254,7 @@ export const ServerProvider = Schema.Struct({
       installSource: ForwardCompatibleOptional(Schema.NullOr(ProviderInstallSource)),
       managedRuntimeBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
       executablePath: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+      supportedOnHost: Schema.optionalKey(Schema.Boolean),
       documentationUrl: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
     }),
   ),
@@ -749,6 +750,8 @@ export const ServerConfig = Schema.Struct({
   keybindings: ResolvedKeybindingsConfig,
   issues: ServerConfigIssues,
   providers: ServerProviders,
+  /** Drivers unsupported on the target server's OS/arch; clients hide them without reading browser UA. */
+  unsupportedProviderDrivers: Schema.optionalKey(Schema.Array(ProviderDriverKind)),
   availableEditors: ForwardCompatibleArray(EditorId),
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
   /** Hints only; verify each address answers as this environment. */
@@ -814,6 +817,56 @@ export function resolveEnvironmentMachineKind(
   } | null,
 ): EnvironmentMachineKind {
   return config?.settings?.environmentIcon ?? config?.environment.platform.machine ?? "server";
+}
+
+export function executionEnvironmentPlatformFromNode(
+  platform: string,
+  arch: string,
+): Pick<ExecutionEnvironmentDescriptor["platform"], "os" | "arch"> {
+  const os =
+    platform === "darwin"
+      ? "darwin"
+      : platform === "linux"
+        ? "linux"
+        : platform === "win32"
+          ? "windows"
+          : "unknown";
+  const normalizedArch = arch === "arm64" ? "arm64" : arch === "x64" ? "x64" : "other";
+  return { os, arch: normalizedArch };
+}
+
+/** Evaluates host OS/arch support for a built-in provider driver on the target machine. */
+export function isProviderDriverSupportedOnPlatform(
+  driver: ProviderDriverKind | string,
+  platform: Pick<ExecutionEnvironmentDescriptor["platform"], "os" | "arch">,
+): boolean {
+  const normalized = String(driver);
+  if (normalized === "fx") {
+    return platform.os !== "windows";
+  }
+  if (normalized === "cursor") {
+    return !(platform.os === "windows" && platform.arch === "arm64");
+  }
+  return true;
+}
+
+export function unsupportedProviderDriversForPlatform(
+  drivers: ReadonlyArray<ProviderDriverKind>,
+  platform: Pick<ExecutionEnvironmentDescriptor["platform"], "os" | "arch">,
+): ReadonlyArray<ProviderDriverKind> {
+  return drivers.filter((driver) => !isProviderDriverSupportedOnPlatform(driver, platform));
+}
+
+/** Checks target environment support from ServerConfig (never browser UA). */
+export function isProviderDriverSupportedOnConfig(
+  config: Pick<ServerConfig, "environment" | "unsupportedProviderDrivers"> | null | undefined,
+  driver: ProviderDriverKind | string,
+): boolean {
+  if (config === null || config === undefined) return true;
+  if (config.unsupportedProviderDrivers !== undefined) {
+    return !config.unsupportedProviderDrivers.includes(driver as ProviderDriverKind);
+  }
+  return isProviderDriverSupportedOnPlatform(driver, config.environment.platform);
 }
 
 const ServerUpsertKeybindingReplaceTarget = Schema.Struct({

@@ -22,6 +22,7 @@ import {
   defaultInstanceIdForDriver,
   type EnvironmentId,
   type AcpRegistryUrlAuthAction,
+  isProviderDriverSupportedOnConfig,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProjectId,
@@ -641,11 +642,10 @@ export function EnvironmentProviderSettings({
   const toggleModelFavorite = useToggleEnvironmentModelFavorite(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   // Hide overrides on older servers that silently ignore providerInstances patches.
-  const supportsProjectProviderOverrides = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => config?.environment.capabilities.projectProviderInstanceOverrides === true,
-  );
+  const supportsProjectProviderOverrides =
+    serverConfig?.environment.capabilities.projectProviderInstanceOverrides === true;
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -699,17 +699,21 @@ export function EnvironmentProviderSettings({
     },
   );
 
-  const visibleProviderSettings = PROVIDER_SETTINGS.filter(
-    (providerSettings) =>
+  const visibleProviderSettings = PROVIDER_SETTINGS.filter((providerSettings) => {
+    const defaultId = defaultInstanceIdForDriver(providerSettings.provider);
+    const hasConfigured = settings.providerInstances?.[defaultId] !== undefined;
+    if (
+      !hasConfigured &&
+      !isProviderDriverSupportedOnConfig(serverConfig, providerSettings.provider)
+    ) {
+      return false;
+    }
+    return (
       providerSettings.provider !== "cursor" ||
-      settings.providerInstances?.[
-        defaultInstanceIdForDriver(ProviderDriverKind.make("cursor"))
-      ] !== undefined ||
-      serverProviders.some(
-        (provider) =>
-          provider.instanceId === defaultInstanceIdForDriver(ProviderDriverKind.make("cursor")),
-      ),
-  );
+      hasConfigured ||
+      serverProviders.some((provider) => provider.instanceId === defaultId)
+    );
+  });
   const resolvedBackgroundActivity = resolveServerBackgroundActivitySettings(settings);
   const providerHealthPreset = getBackgroundActivityPresetSettings(
     resolvedBackgroundActivity.profile,

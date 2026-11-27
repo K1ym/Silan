@@ -43,6 +43,7 @@ import {
   ClientWebDeployment,
   type DiscoveredLocalServerList,
   type EditorId,
+  unsupportedProviderDriversForPlatform,
   type FileManagerRevealKind,
   type OrchestrationV2Command,
   type GitActionProgressEvent,
@@ -187,6 +188,7 @@ import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/s
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -1896,6 +1898,10 @@ export const layerWsRpc = (
           keybindings: keybindingsConfig.keybindings,
           issues: keybindingsConfig.issues,
           providers,
+          unsupportedProviderDrivers: unsupportedProviderDriversForPlatform(
+            BUILT_IN_DRIVERS.map((driver) => driver.driverKind),
+            environment.platform,
+          ),
           ...discovery,
           observability: {
             logsDirectoryPath: config.logsDir,
