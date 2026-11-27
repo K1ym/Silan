@@ -54,11 +54,11 @@
   --silan-rail-badge-bg: var(--silan-ochre-700);
   --silan-rail-badge-fg: var(--silan-white);
 
-  /* Global Type Scale v2 (16px root, binary rem values, weights 400/500 only). */
+  /* Global Type Scale v3 Option B (16px root, binary rem values, weights 400/500 only). */
   --silan-font-weight-regular: 400;
   --silan-font-weight-medium: 500;
-  --silan-type-doc-title-size: 1.75rem;
-  --silan-type-doc-title-lh: 2.25rem;
+  --silan-type-doc-title-size: 1.625rem;
+  --silan-type-doc-title-lh: 2.125rem;
   --silan-type-doc-title-ls: -0.025em;
   --silan-type-hero-size: 1.625rem;
   --silan-type-hero-lh: 2.125rem;
@@ -66,10 +66,14 @@
   --silan-type-h1-size: 1.25rem;
   --silan-type-h1-lh: 1.75rem;
   --silan-type-h1-ls: -0.02em;
-  --silan-type-doc-body-size: 1rem;
-  --silan-type-doc-body-lh: 1.75rem;
-  --silan-type-prose-size: 0.9375rem;
-  --silan-type-prose-lh: 1.625rem;
+  --silan-type-doc-h2-size: 1.0625rem;
+  --silan-type-doc-h2-lh: 1.5625rem;
+  --silan-type-doc-body-size: 0.9375rem;
+  --silan-type-doc-body-lh: 1.625rem;
+  --silan-type-prose-size: 0.875rem;
+  --silan-type-prose-lh: 1.4375rem;
+  --silan-type-pane-prose-size: 0.875rem;
+  --silan-type-pane-prose-lh: 1.375rem;
   --silan-type-h2-size: 0.875rem;
   --silan-type-h2-lh: 1.25rem;
   --silan-type-h2-ls: -0.01em;
@@ -158,12 +162,17 @@
   :root {
     --silan-type-doc-title-size: 1.25rem;
     --silan-type-doc-title-lh: 1.75rem;
+    --silan-type-doc-title-ls: -0.02em;
     --silan-type-hero-size: 1.25rem;
     --silan-type-hero-lh: 1.75rem;
     --silan-type-h1-size: 1rem;
     --silan-type-h1-lh: 1.5rem;
+    --silan-type-doc-h2-size: 0.9375rem;
+    --silan-type-doc-h2-lh: 1.375rem;
+    --silan-type-doc-body-size: 0.875rem;
+    --silan-type-doc-body-lh: 1.5rem;
     --silan-type-prose-size: 0.875rem;
-    --silan-type-prose-lh: 1.5rem;
+    --silan-type-prose-lh: 1.4375rem;
     --silan-shell-pad: 0px;
     --silan-shell-gap: 0px;
     --silan-panel-radius: 0px;
@@ -2003,11 +2012,33 @@ button[data-silan-fchip]:hover,
   color: var(--muted-foreground);
 }
 
+[data-silan-prose],
+[data-silan-reply] .chat-markdown {
+  font-size: var(--silan-type-prose-size);
+  line-height: var(--silan-type-prose-lh);
+}
+
+[data-silan-prose] .chat-markdown {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+[data-silan-chat-pane="side"] [data-silan-prose],
+[data-silan-chat-pane="side"] [data-silan-reply] .chat-markdown {
+  font-size: var(--silan-type-pane-prose-size);
+  line-height: var(--silan-type-pane-prose-lh);
+}
+
+[data-silan-reply] .chat-markdown :is(h1, h2, h3, h4, h5, h6, strong, thead th),
+[data-silan-prose] .chat-markdown :is(h1, h2, h3, h4, h5, h6, strong, thead th) {
+  font-weight: var(--silan-font-weight-medium);
+}
+
 [data-silan-paper-title] {
-  font-size: 28px;
-  line-height: 36px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  font-size: var(--silan-type-doc-title-size);
+  line-height: var(--silan-type-doc-title-lh);
+  font-weight: var(--silan-font-weight-medium);
+  letter-spacing: var(--silan-type-doc-title-ls);
 }
 
 [data-silan-paper-title="display"] {
@@ -2019,14 +2050,14 @@ button[data-silan-fchip]:hover,
 }
 
 [data-silan-paper-h2] {
-  font-size: 20px;
-  line-height: 28px;
-  font-weight: 500;
+  font-size: var(--silan-type-doc-h2-size);
+  line-height: var(--silan-type-doc-h2-lh);
+  font-weight: var(--silan-font-weight-medium);
 }
 
 [data-silan-paper-prose] {
-  font-size: 16px;
-  line-height: 28px;
+  font-size: var(--silan-type-doc-body-size);
+  line-height: var(--silan-type-doc-body-lh);
 }
 
 [data-silan-paper-card] {

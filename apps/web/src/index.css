@@ -1826,7 +1826,8 @@ code {
 .chat-markdown .chat-markdown-shiki :is(.shiki, .diffs),
 .chat-markdown .chat-markdown-codeblock pre,
 :is(.chat-markdown, .composer-tiptap) pre code {
-  font-size: var(--font-size-code, inherit);
+  font-size: var(--font-size-code, var(--silan-type-code-size, 0.8125rem));
+  line-height: calc(20 / 13);
 }
 
 /* @pierre/diffs surfaces (diffs, file previews, annotatable code, search
@@ -2191,7 +2192,7 @@ code {
   background: color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
   padding: 0.1em 0.35em;
   color: var(--contrast-foreground);
-  font-size: 0.85em;
+  font-size: var(--font-size-code, var(--silan-type-code-size, 0.8125rem));
 }
 
 .chat-markdown.user-message-markdown :not(pre) > code {
@@ -2302,8 +2303,8 @@ code {
   border-collapse: collapse;
   overflow-wrap: normal;
   word-break: normal;
-  /* One step under 15px prose. */
-  font-size: 0.875rem;
+  /* One step under 14px prose. */
+  font-size: var(--silan-type-body-size, 0.8125rem);
 }
 
 /* Top-aligned so wrapped rows share a first line, and the outer columns sit

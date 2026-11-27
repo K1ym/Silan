@@ -1184,7 +1184,10 @@ export function SilanEnvironmentView({
   const topicWorks = worksQuery.data?.works ?? [];
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+    <div
+      data-silan-chat-pane={embeddedInPanel ? "side" : "main"}
+      className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+    >
       <ChatCanvas
         store={canvasStore}
         threadRef={conversationId ? hostRef : null}
@@ -1974,10 +1977,11 @@ export function SilanTimeline({
                         {message.content.trim().length > 0 ? (
                           <div
                             dir="auto"
+                            data-silan-prose=""
                             data-silan-cloud-landed={
                               isLatest && lastLandedContent === message.content ? "true" : undefined
                             }
-                            className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                            className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 wrap-anywhere whitespace-pre-wrap"
                           >
                             {message.content}
                           </div>
@@ -2061,12 +2065,13 @@ export function SilanTimeline({
                     {visibleOptimisticMessage.content.trim().length > 0 ? (
                       <div
                         dir="auto"
+                        data-silan-prose=""
                         data-silan-cloud-landed={
                           lastLandedContent === visibleOptimisticMessage.content
                             ? "true"
                             : undefined
                         }
-                        className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 text-base leading-7 wrap-anywhere whitespace-pre-wrap"
+                        className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 wrap-anywhere whitespace-pre-wrap"
                       >
                         {visibleOptimisticMessage.content}
                       </div>
@@ -2998,7 +3003,6 @@ function SilanResponseText({
         parseRawHtml={false}
         embedMedia={false}
         headingLevelOffset={3}
-        className="text-base leading-7"
       />
       {onWriteReplyToNote && !streaming && text.trim().length > 0 ? (
         <div className="mt-2 flex flex-wrap items-center gap-2">

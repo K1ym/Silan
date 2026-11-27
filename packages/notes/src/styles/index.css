@@ -732,7 +732,7 @@ html.dark :where([data-silan-notes-surface], [data-silan-notes-portal])[data-the
     margin-inline: auto;
     background: #2f2f2f;
     color: #ffffff;
-    font-size: 13.5px;
+    font-size: 13px;
     box-shadow: var(--shadow-pop);
 
     .icon-btn {

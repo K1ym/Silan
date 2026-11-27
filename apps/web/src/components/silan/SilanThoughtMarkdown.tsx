@@ -31,7 +31,7 @@ export const SilanThoughtMarkdown = memo(function SilanThoughtMarkdown({
   return (
     <div
       data-silan-thought-prose=""
-      className="space-y-1.5 text-xs leading-relaxed text-muted-foreground wrap-anywhere"
+      className="space-y-1.5 text-xs leading-4.5 text-muted-foreground wrap-anywhere"
     >
       {rendered}
     </div>

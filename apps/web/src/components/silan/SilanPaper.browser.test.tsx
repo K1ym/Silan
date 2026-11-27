@@ -75,11 +75,12 @@ function MountedNote({ pageId }: { readonly pageId: string }) {
 }
 
 describe("SilanPaper & NotesSurface shared typography", () => {
-  it("aligns detail-page Paper and Notes DocumentEditor to the same 28px/20px/16px rhythm, 2px quote bars, and mist surfaces", async () => {
+  it("aligns detail-page Paper and Notes DocumentEditor to the same 26px/17px/15px rhythm, 2px quote bars, and mist surfaces", async () => {
     const previousAppearance = getThemeSnapshot().appearanceMode;
     const { editor, pageId } = createPaperNoteEditor();
 
     try {
+      await page.viewport(1280, 800);
       setAppearanceMode("light");
       await using screen = await render(
         <div className="grid grid-cols-2">
@@ -124,24 +125,24 @@ describe("SilanPaper & NotesSurface shared typography", () => {
 
       const detailTitle = screen.container.querySelector("[data-silan-paper-title]")!;
       const noteTitle = screen.container.querySelector(".doc__title")!;
-      expect(getComputedStyle(detailTitle).fontSize).toBe("28px");
-      expect(getComputedStyle(noteTitle).fontSize).toBe("28px");
+      expect(getComputedStyle(detailTitle).fontSize).toBe("26px");
+      expect(getComputedStyle(noteTitle).fontSize).toBe("26px");
       expect(getComputedStyle(detailTitle).fontWeight).toBe("500");
       expect(getComputedStyle(noteTitle).fontWeight).toBe("500");
 
       const detailH2 = screen.container.querySelector("[data-silan-paper-h2]")!;
       const noteH2 = screen.container.querySelector("h2.block__editable")!;
-      expect(getComputedStyle(detailH2).fontSize).toBe("20px");
-      expect(getComputedStyle(noteH2).fontSize).toBe("20px");
+      expect(getComputedStyle(detailH2).fontSize).toBe("17px");
+      expect(getComputedStyle(noteH2).fontSize).toBe("17px");
       expect(getComputedStyle(detailH2).fontWeight).toBe("500");
       expect(getComputedStyle(noteH2).fontWeight).toBe("500");
 
       const detailProse = screen.getByTestId("detail-prose").element();
       const noteProse = screen.container.querySelector(".block--text .block__editable")!;
-      expect(getComputedStyle(detailProse).fontSize).toBe("16px");
-      expect(getComputedStyle(noteProse).fontSize).toBe("16px");
-      expect(getComputedStyle(detailProse).lineHeight).toBe("28px");
-      expect(getComputedStyle(noteProse).lineHeight).toBe("28px");
+      expect(getComputedStyle(detailProse).fontSize).toBe("15px");
+      expect(getComputedStyle(noteProse).fontSize).toBe("15px");
+      expect(getComputedStyle(detailProse).lineHeight).toBe("26px");
+      expect(getComputedStyle(noteProse).lineHeight).toBe("26px");
 
       const detailQuote = screen.container.querySelector("[data-silan-paper-quote='ochre']")!;
       const noteQuote = screen.container.querySelector(".block--quote .block__editable")!;

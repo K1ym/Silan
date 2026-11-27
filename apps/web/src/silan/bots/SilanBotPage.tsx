@@ -334,7 +334,8 @@ function BotDirectThreadMessages({
                 <div
                   key={item.id}
                   data-silan-bot-mist=""
-                  className="ml-auto max-w-135 rounded-2xl rounded-br-xs px-4 py-2.5 text-sm leading-relaxed text-foreground"
+                  data-silan-prose=""
+                  className="ml-auto max-w-135 rounded-2xl rounded-br-xs px-4 py-2.5 text-foreground"
                 >
                   <p className="whitespace-pre-wrap">{stripBotGuidancePrefix(item.text)}</p>
                 </div>
@@ -350,7 +351,7 @@ function BotDirectThreadMessages({
                     alt={bot.name}
                   />
                   <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="text-sm leading-relaxed text-foreground">
+                    <div data-silan-prose="" className="text-foreground">
                       <ChatMarkdown text={item.text} cwd={cwd} />
                     </div>
                   </div>

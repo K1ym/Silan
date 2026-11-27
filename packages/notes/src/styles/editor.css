@@ -69,16 +69,16 @@
     box-shadow: 0 0 0 2px var(--paper);
   }
   .doc {
-    --read: calc(16px * var(--text-scale, 1));
-    --lead: 1.75;
-    --h1-size: calc(var(--read) * 1.25);
-    --h1-lead: 1.4;
+    --read: calc(0.9375rem * var(--text-scale, 1));
+    --lead: calc(26 / 15);
+    --h1-size: calc(1.25rem * var(--text-scale, 1));
+    --h1-lead: calc(28 / 20);
     --h1-room: calc(var(--read) * 1.75);
-    --h2-size: calc(var(--read) * 1.25);
-    --h2-lead: 1.4;
+    --h2-size: calc(1.0625rem * var(--text-scale, 1));
+    --h2-lead: calc(25 / 17);
     --h2-room: calc(var(--read) * 1.5);
-    --h3-size: var(--read);
-    --h3-lead: 1.75;
+    --h3-size: calc(0.9375rem * var(--text-scale, 1));
+    --h3-lead: calc(24 / 15);
     --h3-room: calc(var(--read) * 1.125);
   }
 
@@ -216,10 +216,10 @@
     margin: 0 0 4px -2px;
     background: none;
     color: var(--ink);
-    font-size: calc(28px * var(--text-scale, 1));
+    font-size: calc(1.625rem * var(--text-scale, 1));
     font-weight: 500;
-    line-height: calc(36 / 28);
-    letter-spacing: -0.01em;
+    line-height: calc(34 / 26);
+    letter-spacing: -0.025em;
     outline: 0;
   }
   .title-field {
@@ -299,8 +299,54 @@
     font-synthesis-weight: auto;
   }
   .doc--font-serif {
-    --read: calc(clamp(17px, 0.9cqi + 13.2px, 18px) * var(--text-scale, 1));
-    --lead: 1.6;
+    --read: calc(1rem * var(--text-scale, 1));
+    --lead: calc(27 / 16);
+  }
+
+  @media (max-width: 639px) {
+    .doc {
+      --read: calc(0.875rem * var(--text-scale, 1));
+      --lead: calc(24 / 14);
+      --h1-size: calc(1.0625rem * var(--text-scale, 1));
+      --h1-lead: calc(24 / 17);
+      --h2-size: calc(0.9375rem * var(--text-scale, 1));
+      --h2-lead: calc(22 / 15);
+      --h3-size: calc(0.875rem * var(--text-scale, 1));
+      --h3-lead: calc(21 / 14);
+    }
+
+    .doc__title {
+      font-size: calc(1.25rem * var(--text-scale, 1));
+      line-height: calc(28 / 20);
+      letter-spacing: -0.02em;
+    }
+
+    .doc--font-serif {
+      --read: calc(0.9375rem * var(--text-scale, 1));
+      --lead: calc(25 / 15);
+    }
+  }
+
+  &[data-silan-paper-mode="panel"] .doc {
+    --read: calc(0.875rem * var(--text-scale, 1));
+    --lead: calc(22 / 14);
+    --h1-size: calc(1.0625rem * var(--text-scale, 1));
+    --h1-lead: calc(24 / 17);
+    --h2-size: calc(0.9375rem * var(--text-scale, 1));
+    --h2-lead: calc(22 / 15);
+    --h3-size: calc(0.875rem * var(--text-scale, 1));
+    --h3-lead: calc(21 / 14);
+  }
+
+  &[data-silan-paper-mode="panel"] .doc__title {
+    font-size: calc(1.25rem * var(--text-scale, 1));
+    line-height: calc(28 / 20);
+    letter-spacing: -0.02em;
+  }
+
+  &[data-silan-paper-mode="panel"] .doc--font-serif {
+    --read: calc(0.9375rem * var(--text-scale, 1));
+    --lead: calc(24 / 15);
   }
 
   .doc--font-serif
@@ -1230,7 +1276,7 @@
     background: var(--code-bg);
     color: var(--code-ink);
     font-family: var(--terminus-font-code);
-    font-size: 0.88em;
+    font-size: calc(var(--font-size-code, 0.8125rem) * var(--text-scale, 1));
     line-height: 1.4;
   }
   .block__editable code.is-open::before,
@@ -1480,8 +1526,8 @@
   pre.block__editable {
     overflow-x: auto;
     font-family: var(--terminus-font-code);
-    font-size: calc(13.5px * var(--text-scale, 1));
-    line-height: 1.5;
+    font-size: calc(var(--font-size-code, 0.8125rem) * var(--text-scale, 1));
+    line-height: calc(20 / 13);
     tab-size: 2;
   }
   .hljs-comment,
@@ -2879,7 +2925,7 @@
     background: var(--code-bg);
     color: var(--code-ink);
     font-family: var(--terminus-font-code);
-    font-size: 0.88em;
+    font-size: calc(var(--font-size-code, 0.8125rem) * var(--text-scale, 1));
   }
   .stbl__cell:focus-within::after {
     position: absolute;
