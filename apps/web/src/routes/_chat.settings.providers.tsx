@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 
@@ -7,6 +7,7 @@ import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 
 function SettingsProvidersRoute() {
   const target = Route.useSearch();
+  const navigate = useNavigate();
   const { environment, scope } = useSettingsScope();
   const gt = useGT();
   if (!environment) {
@@ -24,6 +25,19 @@ function SettingsProvidersRoute() {
       {...(target.instanceId ? { instanceId: target.instanceId } : {})}
       projectIds={[]}
       scoped
+      onNavigateBackToSettings={() => {
+        void navigate({ to: "/settings" });
+      }}
+      onSelectInstanceId={(nextInstanceId) => {
+        void navigate({
+          to: "/settings/providers",
+          search: (previous) => {
+            const { instanceId: _omit, ...rest } = previous;
+            return nextInstanceId ? { ...rest, instanceId: nextInstanceId } : rest;
+          },
+          replace: false,
+        });
+      }}
     />
   );
 }

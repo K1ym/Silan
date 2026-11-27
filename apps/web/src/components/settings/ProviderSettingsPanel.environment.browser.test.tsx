@@ -46,6 +46,7 @@ vi.mock(import("../../state/server"), async (original) => {
   const providers = Atom.make<ReadonlyArray<ServerProvider>>([]).pipe(Atom.keepAlive);
   state.providers = providers;
   const config = Atom.make(null);
+  const providerDiscoveries = Atom.make([]);
   const providerAuth = Atom.make(null);
   state.providerAuthQuery = providerAuth;
   const commandLabels = {
@@ -67,6 +68,7 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       ...labelled,
       configValueAtom: (() => config) as never,
+      providerDiscoveriesAtom: (() => providerDiscoveries) as never,
       providerAuthState: (() => providerAuth) as never,
       providersValueAtom: (() => providers) as never,
     } as never,
@@ -273,6 +275,7 @@ describe("EnvironmentProviderSettings routing", () => {
       },
     };
     await using _screen = await render(panel());
+    await userEvent.click(page.getByRole("button", { name: "Select Work" }));
     await userEvent.click(page.getByRole("switch", { name: "Enable Work" }).first());
 
     expect(state.mutateProviderInstance).toHaveBeenCalledWith(
@@ -550,14 +553,14 @@ describe("EnvironmentProviderSettings instance removal", () => {
     await setup();
     await setProviders([provider()]);
     await using _screen = await render(panel({ targetInstanceId: codexId }));
-    const remove = page.getByRole("button", { name: `Delete instance ${codexId}` });
+    const remove = page.getByRole("button", { name: "Delete Codex" });
     await userEvent.click(remove);
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
 
     expect(state.mutateProviderInstance).not.toHaveBeenCalled();
-    expect(state.confirm).toHaveBeenCalledOnce();
 
-    state.confirm.mockResolvedValue(true);
     await userEvent.click(remove);
+    await userEvent.click(page.getByRole("button", { name: "Delete", exact: true }));
     await vi.waitFor(() =>
       expect(state.mutateProviderInstance).toHaveBeenCalledWith({
         operation: "remove",
@@ -575,14 +578,14 @@ describe("EnvironmentProviderSettings instance removal", () => {
       },
     };
     await using _screen = await render(panel({ targetInstanceId: customId }));
-    const remove = page.getByRole("button", { name: `Delete instance ${customId}` });
+    const remove = page.getByRole("button", { name: "Delete Codex" });
     await userEvent.click(remove);
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
 
     expect(state.mutateProviderInstance).not.toHaveBeenCalled();
-    expect(state.confirm).toHaveBeenCalledOnce();
 
-    state.confirm.mockResolvedValue(true);
     await userEvent.click(remove);
+    await userEvent.click(page.getByRole("button", { name: "Delete", exact: true }));
     await vi.waitFor(() =>
       expect(state.mutateProviderInstance).toHaveBeenCalledWith({
         operation: "remove",

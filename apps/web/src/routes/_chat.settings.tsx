@@ -155,7 +155,9 @@ function SettingsContentLayout() {
           <SettingsMobileIndex />
         ) : (
           <>
-            {isMobile ? <SettingsMobileDetailHeader pathname={location.pathname} /> : null}
+            {isMobile && !(location.pathname === "/settings/providers" && environment !== null) ? (
+              <SettingsMobileDetailHeader pathname={location.pathname} />
+            ) : null}
             <div key={String(contentScopeKey)} className="flex min-h-0 flex-1 flex-col">
               <SettingsScopeBoundary pathname={location.pathname}>
                 <Outlet />
