@@ -86,8 +86,6 @@ export const THEME_CSS_HOOKS = [
   { selector: '[data-slot="popover-popup"]', styles: "popover" },
   { selector: '[data-slot="menu-popup"]', styles: "menu" },
   { selector: '[data-slot="tooltip-popup"]', styles: "tooltip" },
-  { selector: '[data-slot="scroll-area-scrollbar"]', styles: "overlay scrollbar" },
-  { selector: '[data-slot="scroll-area-thumb"]', styles: "overlay scrollbar thumb" },
 ] as const;
 
 /** What an agent needs to restyle the app. `t3_theme_read` returns it. */
@@ -102,7 +100,7 @@ export const THEME_GUIDE = [
   'For a background image, copy a JPEG, PNG, or WebP file of up to 16 MB to `<themesDir>/<themeId>.jpg` (or .png, .webp), beside the theme file. CSS shows it with `var(--theme-background-image)`, such as `[data-workspace-area="conversation"] { background: var(--theme-background-image) center / cover no-repeat; }`. Delete the file to remove it. Do not embed images in `css`: it holds 100,000 characters.',
   "The app's own rules can be more specific. If a rule has no effect, add !important.",
   "It cannot reach the terminal text, the file tree, or diff internals. Use color roles for those.",
-  "Native scrollbars take `::-webkit-scrollbar` and `::-webkit-scrollbar-thumb`.",
+  "Scrollbars are hidden app-wide; do not restyle them.",
   "Icons are `svg.lucide`. stroke-width, stroke-linecap, and stroke-linejoin restyle them.",
   "",
   "Stable selectors (other class names change between releases, so do not use them):",
