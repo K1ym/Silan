@@ -1,13 +1,7 @@
 import { useAuth, useUser } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import {
-  AlertCircleIcon,
-  ChevronRightIcon,
-  EllipsisIcon,
-  SettingsIcon,
-  UserIcon,
-} from "lucide-react";
+import { AlertCircleIcon, ChevronRightIcon, EllipsisIcon, UserIcon } from "lucide-react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { useEnvironments } from "../../state/environments";
@@ -77,29 +71,27 @@ function ConfiguredSilanMobileDrawerAccountBar({
           </span>
         </button>
       ) : isSignedIn ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span className="inline-flex min-w-0 items-center gap-2">
-                <span className="inline-grid size-6 shrink-0 place-items-center rounded-full bg-silan-accent-surface text-2xs font-medium text-primary ring-1 ring-inset ring-border">
-                  {user?.imageUrl ? (
-                    <img
-                      src={user.imageUrl}
-                      alt=""
-                      className="size-full rounded-full object-cover"
-                    />
-                  ) : (
-                    userInitial(accountLabel)
-                  )}
-                </span>
-                <span className="min-w-0 truncate text-xs font-normal leading-4 text-sidebar-foreground">
-                  {accountLabel ?? gt("Account")}
-                </span>
-              </span>
-            }
+        <Link
+          to="/settings/connections"
+          aria-label={gt("Devices, remote access & account")}
+          onClick={onNavigateSettings}
+          className="-mx-1.5 -my-1 inline-flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-silan-row"
+        >
+          <span className="inline-grid size-6 shrink-0 place-items-center rounded-full bg-silan-accent-surface text-2xs font-medium text-primary ring-1 ring-inset ring-border">
+            {user?.imageUrl ? (
+              <img src={user.imageUrl} alt="" className="size-full rounded-full object-cover" />
+            ) : (
+              userInitial(accountLabel)
+            )}
+          </span>
+          <span className="min-w-0 truncate text-xs font-normal leading-4 text-sidebar-foreground">
+            {accountLabel ?? gt("Account")}
+          </span>
+          <ChevronRightIcon
+            aria-hidden
+            className="ml-auto size-3.5 shrink-0 text-muted-foreground"
           />
-          <TooltipPopup side="top">{accountLabel ?? gt("Account")}</TooltipPopup>
-        </Tooltip>
+        </Link>
       ) : (
         <button
           type="button"
@@ -112,14 +104,6 @@ function ConfiguredSilanMobileDrawerAccountBar({
           </span>
         </button>
       )}
-      <Link
-        to="/settings/connections"
-        aria-label={gt("Devices, remote access & account")}
-        onClick={onNavigateSettings}
-        className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground"
-      >
-        <SettingsIcon aria-hidden className="size-4" />
-      </Link>
     </div>
   );
 }

@@ -176,6 +176,13 @@
   caret-color: var(--silan-cobalt);
 }
 
+/* iOS zooms the page into any focused input under 16px. */
+@media (pointer: coarse) and (max-width: 959.98px) {
+  [data-silan-composer][data-pill-layout] [data-silan-composer-input] {
+    font-size: var(--font-size-prompt-touch);
+  }
+}
+
 /* Bottom toolbar tier — NO top border, NO separate background */
 [data-silan-composer-toolbar] {
   min-height: 44px;
