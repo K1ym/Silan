@@ -287,12 +287,16 @@ export function resolveSilanModelDraft(
           draft.models.includes(model) ? draft.models : [model, ...draft.models],
         )
       : [];
+  const preservedFavorites = options.savedModel?.favoriteModels?.length
+    ? normalizeSilanSavedModels(options.savedModel.favoriteModels)
+    : [];
 
   const decoded = decodeModelWrite({
     protocol: draft.protocol,
     baseUrl,
     model,
     ...(normalizedModels.length > 1 ? { models: normalizedModels } : {}),
+    ...(preservedFavorites.length > 0 ? { favoriteModels: preservedFavorites } : {}),
     ...(contextWindow === "empty" ? {} : { contextWindowTokens: contextWindow }),
     ...(maxOutput === "empty" ? {} : { maxOutputTokens: maxOutput }),
     ...(draft.effort !== "default" ? { reasoningEffort: draft.effort } : {}),

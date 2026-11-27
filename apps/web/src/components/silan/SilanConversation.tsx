@@ -170,6 +170,7 @@ import {
   applyComposerEffortSelection,
   applyComposerModelSelection,
   buildSilanComposerModelChoices,
+  buildSilanModelSettingsWriteWithFavorites,
   buildSilanRunRequestOverrides,
   classifySilanAttachmentFile,
   extractFileExtensionBadge,
@@ -178,9 +179,12 @@ import {
   hasBlockingComposerAttachments,
   isKnownNonVisionSilanModel,
   isSilanComposerExpanded,
+  readRecentSilanModels,
+  recordRecentSilanModel,
   resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
   shouldSubmitSilanComposerKeyDown,
+  toggleFavoriteSilanModel,
   type SilanComposerAttachmentItem,
   type SilanComposerOverrideState,
 } from "./silanComposerPill.logic";
@@ -3179,6 +3183,41 @@ export function SilanComposer({
   const draft = useAtomValue(draftAtom);
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const savedModel = serverConfig?.settings.silanModel ?? null;
+  const canUpdateSilanModel = useAtomValue(
+    serverEnvironment.updateSilanModelSettings.permissionAtom(environmentId),
+  );
+  const updateSilanModelSettings = useAtomCommand(serverEnvironment.updateSilanModelSettings, {
+    reportFailure: false,
+  });
+  const savedFavorites = savedModel?.favoriteModels ?? [];
+  const savedFavoritesKey = savedFavorites.join("\0");
+  const [optimisticFavorites, setOptimisticFavorites] = useState<{
+    readonly baseKey: string;
+    readonly items: ReadonlyArray<string>;
+  } | null>(null);
+  const effectiveFavorites =
+    optimisticFavorites && optimisticFavorites.baseKey === savedFavoritesKey
+      ? optimisticFavorites.items
+      : savedFavorites;
+  const [recentState, setRecentState] = useState<{
+    readonly envId: string;
+    readonly items: ReadonlyArray<string>;
+  }>(() => ({
+    envId: String(environmentId),
+    items: readRecentSilanModels(String(environmentId)),
+  }));
+  const recentModelIds =
+    recentState.envId === String(environmentId)
+      ? recentState.items
+      : readRecentSilanModels(String(environmentId));
+  const handleToggleFavoriteModel = (modelId: string) => {
+    if (!savedModel || !canUpdateSilanModel) return;
+    const nextFavorites = toggleFavoriteSilanModel(effectiveFavorites, modelId);
+    const payload = buildSilanModelSettingsWriteWithFavorites(savedModel, nextFavorites);
+    if (!payload) return;
+    setOptimisticFavorites({ baseKey: savedFavoritesKey, items: nextFavorites });
+    void updateSilanModelSettings({ environmentId, input: { model: payload } });
+  };
   const modelChoices = buildSilanComposerModelChoices(savedModel);
   const overrideScopeKey = `${environmentId}:${conversationId ?? "__draft__"}`;
   const [overrideStateByKey, setOverrideStateByKey] = useState<{
@@ -4671,13 +4710,10 @@ export function SilanComposer({
     hasFooterNotice: Boolean(error) || Boolean(hasRetryOrContinue),
   });
 
-  const placeholderText = replying ? gt("Send to chime in") : (placeholderOverride ?? "");
-
   const attachButton = modelConfigured ? (
     <button
       type="button"
       data-silan-pill-ic=""
-      data-size={expanded ? "sm" : undefined}
       aria-label={gt("Attach image or document")}
       onClick={() => fileInput.current?.click()}
     >
@@ -4718,20 +4754,27 @@ export function SilanComposer({
       activeModelLabel={resolvedSelection.activeModelLabel}
       modelIsOnce={resolvedSelection.modelIsOnce}
       supportedEfforts={resolvedSelection.supportedEfforts}
+      thinking={resolvedSelection.thinking}
       activeEffort={resolvedSelection.activeEffort}
       effortIsOnce={resolvedSelection.effortIsOnce}
       defaultEffort={resolvedSelection.defaultEffort}
+      favoriteModelIds={effectiveFavorites}
+      recentModelIds={recentModelIds}
+      canToggleFavorite={Boolean(savedModel && canUpdateSilanModel)}
       openPopover={openPopover}
       onOpenPopoverChange={(next) => {
         if (next !== null) setDismissedTriggerKey(triggerKey);
         setOpenPopover(next);
       }}
-      onSelectModel={(modelId, scope) =>
-        updateOverrideState((prev) => applyComposerModelSelection(prev, modelId, scope))
-      }
+      onSelectModel={(modelId, scope) => {
+        const nextRecent = recordRecentSilanModel(String(environmentId), modelId);
+        setRecentState({ envId: String(environmentId), items: nextRecent });
+        updateOverrideState((prev) => applyComposerModelSelection(prev, modelId, scope));
+      }}
       onSelectEffort={(effort, scope) =>
         updateOverrideState((prev) => applyComposerEffortSelection(prev, effort, scope))
       }
+      onToggleFavorite={handleToggleFavoriteModel}
     />
   ) : null;
 
@@ -4739,8 +4782,10 @@ export function SilanComposer({
     <textarea
       ref={textareaRef}
       data-silan-composer-input=""
-      aria-label={gt("Message for Silan")}
-      placeholder={placeholderText}
+      aria-label={
+        replying ? gt("Send to chime in") : (placeholderOverride ?? gt("Message for Silan"))
+      }
+      placeholder=""
       value={draft.text}
       maxLength={32000}
       rows={1}
@@ -4930,6 +4975,7 @@ export function SilanComposer({
         ref={form}
         data-silan-composer=""
         data-pill-layout={expanded ? "expanded" : "idle"}
+        data-popover-open={openPopover !== null ? "true" : undefined}
         data-steering={replying ? "" : undefined}
         data-drag-active={dragActive ? "true" : undefined}
         onDragOver={(event) => {
@@ -5055,54 +5101,53 @@ export function SilanComposer({
           ) : null}
         </div>
 
-        {textareaNode}
+        <div data-silan-composer-input-wrap="">{textareaNode}</div>
 
-        {attachButton}
+        <div data-silan-composer-toolbar="">
+          <div data-silan-composer-toolbar-left="">
+            {attachButton}
+            {hasBlockingAttachments ? (
+              <span className="text-xs text-muted-foreground" role="status">
+                {gt("Wait for upload or remove failed files to send")}
+              </span>
+            ) : error ? (
+              <p className="text-xs text-destructive" role="status">
+                {error}
+              </p>
+            ) : replying ? (
+              <span className="text-xs font-medium text-primary">
+                {gt("She's replying, sends after she finishes")}
+              </span>
+            ) : null}
+          </div>
 
-        <div data-silan-pill-trailing="">
-          {expanded ? (
-            <>
-              {hasBlockingAttachments ? (
-                <span className="text-xs text-muted-foreground" role="status">
-                  {gt("Wait for upload or remove failed files to send")}
-                </span>
-              ) : error ? (
-                <p className="text-xs text-destructive" role="status">
-                  {error}
-                </p>
-              ) : replying ? (
-                <span className="text-xs font-medium text-primary">
-                  {gt("She's replying, sends after she finishes")}
-                </span>
-              ) : null}
-              <span className="flex-1" />
-              {hasRetryOrContinue && latestRun ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  type="button"
-                  disabled={!canSubmit || saving || draft.pending !== null}
-                  onClick={() => void save(latestRun.id)}
-                >
-                  {canRetry ? <T>Retry response</T> : <T>Continue</T>}
-                </Button>
-              ) : null}
-            </>
-          ) : null}
-          {trailingStartSlot}
-          {modelEffortPills}
-          {expanded && replying && composerAction === "send" ? (
-            <span className="me-1 text-xs">
-              <InlineButton
-                tone="muted"
-                disabled={!canStop || stopping}
-                onClick={() => void stop()}
+          <div data-silan-pill-trailing="">
+            {hasRetryOrContinue && latestRun ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                type="button"
+                disabled={!canSubmit || saving || draft.pending !== null}
+                onClick={() => void save(latestRun.id)}
               >
-                {gt("Stop")}
-              </InlineButton>
-            </span>
-          ) : null}
-          {sendOrStopButton}
+                {canRetry ? <T>Retry response</T> : <T>Continue</T>}
+              </Button>
+            ) : null}
+            {trailingStartSlot}
+            {modelEffortPills}
+            {expanded && replying && composerAction === "send" ? (
+              <span className="me-1 text-xs">
+                <InlineButton
+                  tone="muted"
+                  disabled={!canStop || stopping}
+                  onClick={() => void stop()}
+                >
+                  {gt("Stop")}
+                </InlineButton>
+              </span>
+            ) : null}
+            {sendOrStopButton}
+          </div>
         </div>
       </form>
     </div>

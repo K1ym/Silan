@@ -1032,6 +1032,9 @@ const SilanModelFields = {
   models: Schema.optionalKey(
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(SILAN_MODEL_SAVED_MODELS_MAX)),
   ),
+  favoriteModels: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(SILAN_MODEL_SAVED_MODELS_MAX)),
+  ),
   contextWindowTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(4))),
   maxOutputTokens: Schema.optionalKey(PositiveInt),
   reasoningEffort: Schema.optionalKey(SilanReasoningEffort),

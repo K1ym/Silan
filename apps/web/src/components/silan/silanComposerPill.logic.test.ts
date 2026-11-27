@@ -7,30 +7,45 @@ import {
   applyComposerEffortSelection,
   applyComposerModelSelection,
   buildSilanComposerModelChoices,
+  buildSilanModelSettingsWriteWithFavorites,
   buildSilanRunRequestOverrides,
   classifySilanAttachmentFile,
+  composerVisibleModelLimit,
   findFallbackVisionModel,
   formatComposerFileSize,
   hasBlockingComposerAttachments,
   isKnownNonVisionSilanModel,
   isSilanComposerExpanded,
+  orderSilanComposerModels,
   resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
+  resolveEffortRailRatio,
+  resolveSilanModelThinking,
   shouldSubmitSilanComposerKeyDown,
+  snapRatioToEffortLevel,
+  stepEffortRailByKey,
   supportedSilanEffortLevels,
+  toggleFavoriteSilanModel,
 } from "./silanComposerPill.logic";
 
 const savedGemini = {
   protocol: "chatCompletions" as const,
   baseUrl: "https://openrouter.ai/api/v1",
   model: "google/gemini-2.5-pro",
-  models: ["deepseek/deepseek-chat", "openai/gpt-4o", "google/gemini-2.5-pro"],
+  models: [
+    "deepseek/deepseek-chat",
+    "openai/gpt-4o",
+    "google/gemini-2.5-pro",
+    "gemini-4-hydrogen",
+    "deepseek-r1-toggle",
+    "claude-haiku-4-5",
+  ],
   apiKey: "••••",
   reasoningEffort: "medium" as const,
 };
 
 describe("silanComposerPill logic", () => {
-  it("keeps empty composer collapsed as a 56px pill and expands on text, attachment, or mentions", () => {
+  it("reports expanded composer state on text, attachment, or mentions", () => {
     expect(isSilanComposerExpanded({ text: "", hasAttachments: false })).toBe(false);
     expect(isSilanComposerExpanded({ text: "h", hasAttachments: false })).toBe(true);
     expect(isSilanComposerExpanded({ text: "", hasAttachments: true })).toBe(true);
@@ -39,24 +54,53 @@ describe("silanComposerPill logic", () => {
     );
   });
 
-  it("hides effort levels for non-thinking models, builds W-18 run overrides, and resets once scope", () => {
-    const choices = buildSilanComposerModelChoices(savedGemini);
-    expect(choices.map((c) => c.id)).toEqual([
-      "google/gemini-2.5-pro",
-      "deepseek/deepseek-chat",
-      "openai/gpt-4o",
-    ]);
-    expect(supportedSilanEffortLevels("openai/gpt-4o")).toEqual([]);
-    expect(supportedSilanEffortLevels("deepseek/deepseek-chat")).toEqual([]);
-    expect(supportedSilanEffortLevels("custom/mystery-thinking-v1")).toEqual([]);
-    expect(supportedSilanEffortLevels("google/gemini-2.5-pro")).toEqual([
-      "none",
+  it("derives thinking tiers for known, binary, non-thinking, and unrecognized gateway aliases", () => {
+    expect(resolveSilanModelThinking("openai/gpt-4o")).toEqual({
+      kind: "none",
+      levels: [],
+      isUnrecognized: false,
+    });
+    expect(resolveSilanModelThinking("deepseek/deepseek-chat")).toEqual({
+      kind: "none",
+      levels: [],
+      isUnrecognized: false,
+    });
+    expect(resolveSilanModelThinking("claude-haiku-4-5")).toEqual({
+      kind: "none",
+      levels: [],
+      isUnrecognized: false,
+    });
+    expect(resolveSilanModelThinking("deepseek-r1-toggle")).toEqual({
+      kind: "binary",
+      levels: ["none", "high"],
+      isUnrecognized: false,
+    });
+    expect(resolveSilanModelThinking("openai/gpt-5.4")).toEqual({
+      kind: "levels",
+      levels: ["none", "low", "medium", "high", "xhigh"],
+      isUnrecognized: false,
+    });
+    expect(resolveSilanModelThinking("google/gemini-2.5-pro")).toEqual({
+      kind: "levels",
+      levels: ["none", "low", "medium", "high"],
+      isUnrecognized: false,
+    });
+    expect(resolveSilanModelThinking("gemini-4-hydrogen")).toEqual({
+      kind: "generic",
+      levels: ["low", "medium", "high"],
+      isUnrecognized: true,
+    });
+    expect(supportedSilanEffortLevels("custom/mystery-alias-v1")).toEqual([
       "low",
       "medium",
       "high",
     ]);
+  });
 
-    // Default model + default effort omits both overrides so server inherits global settings.
+  it("omits upstream reasoning parameter on default for unrecognized & non-thinking models, and resets once scope", () => {
+    const choices = buildSilanComposerModelChoices(savedGemini);
+
+    // Default known thinking model + default effort omits both overrides so server inherits global settings.
     const defaultResolved = resolveEffectiveComposerSelection({
       state: INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
       savedModel: savedGemini,
@@ -87,6 +131,54 @@ describe("silanComposerPill logic", () => {
       "google/gemini-2.5-pro",
     );
 
+    // Unrecognized gateway alias (`gemini-4-hydrogen`) sends NO reasoning param on default even when
+    // global `reasoningEffort` is set, and sends explicit effort once adjusted by the user.
+    const unknownDefaultState = applyComposerModelSelection(
+      INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+      "gemini-4-hydrogen",
+      "topic",
+    );
+    const unknownDefault = resolveEffectiveComposerSelection({
+      state: unknownDefaultState,
+      savedModel: savedGemini,
+      choices,
+    });
+    expect(unknownDefault.thinking.isUnrecognized).toBe(true);
+    expect(
+      buildSilanRunRequestOverrides({ selection: unknownDefault, savedModel: savedGemini }),
+    ).toEqual({
+      model: "gemini-4-hydrogen",
+      reasoningEffort: null,
+    });
+    const { reasoningEffort: _unusedEffort, ...savedWithoutGlobalEffort } = savedGemini;
+    const savedUnknownWithoutGlobal = {
+      ...savedWithoutGlobalEffort,
+      model: "gemini-4-hydrogen",
+    };
+    const unknownNoGlobal = resolveEffectiveComposerSelection({
+      state: INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+      savedModel: savedUnknownWithoutGlobal,
+      choices,
+    });
+    expect(
+      buildSilanRunRequestOverrides({
+        selection: unknownNoGlobal,
+        savedModel: savedUnknownWithoutGlobal,
+      }),
+    ).toEqual({});
+
+    const unknownManual = resolveEffectiveComposerSelection({
+      state: applyComposerEffortSelection(unknownDefaultState, "high", "topic"),
+      savedModel: savedGemini,
+      choices,
+    });
+    expect(
+      buildSilanRunRequestOverrides({ selection: unknownManual, savedModel: savedGemini }),
+    ).toEqual({
+      model: "gemini-4-hydrogen",
+      reasoningEffort: "high",
+    });
+
     // Explicit once effort on default model sends only `reasoningEffort` and clears after send.
     const onceHigh = applyComposerEffortSelection(
       INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
@@ -107,6 +199,71 @@ describe("silanComposerPill logic", () => {
     const afterSend = resetOnceComposerOverrides(onceHigh);
     expect(afterSend.onceEffort).toBeNull();
     expect(afterSend.topicEffort).toBe("default");
+  });
+
+  it("orders favorites first then MRU, slices by viewport height, searches all models, and preserves apiKey on favorite writes", () => {
+    const choices = buildSilanComposerModelChoices(savedGemini);
+    expect(composerVisibleModelLimit(720)).toBe(4);
+    expect(composerVisibleModelLimit(780)).toBe(5);
+    expect(composerVisibleModelLimit(960)).toBe(5);
+
+    const orderedShort = orderSilanComposerModels({
+      choices,
+      favoriteIds: ["gemini-4-hydrogen", "openai/gpt-4o"],
+      recentIds: ["claude-haiku-4-5", "deepseek-r1-toggle"],
+      activeModelId: "gemini-4-hydrogen",
+      query: "",
+      maxVisible: composerVisibleModelLimit(720),
+    });
+    expect(orderedShort.items.map((c) => c.id)).toEqual([
+      "gemini-4-hydrogen",
+      "openai/gpt-4o",
+      "claude-haiku-4-5",
+      "deepseek-r1-toggle",
+    ]);
+
+    const searched = orderSilanComposerModels({
+      choices,
+      favoriteIds: ["gemini-4-hydrogen"],
+      recentIds: [],
+      query: "gem",
+      maxVisible: 1,
+    });
+    expect(searched.isSearching).toBe(true);
+    expect(searched.items.map((c) => c.id)).toEqual(["gemini-4-hydrogen", "google/gemini-2.5-pro"]);
+
+    const toggledOn = toggleFavoriteSilanModel(["openai/gpt-4o"], "gemini-4-hydrogen");
+    expect(toggledOn).toEqual(["openai/gpt-4o", "gemini-4-hydrogen"]);
+    expect(toggleFavoriteSilanModel(toggledOn, "openai/gpt-4o")).toEqual(["gemini-4-hydrogen"]);
+
+    const write = buildSilanModelSettingsWriteWithFavorites(savedGemini, toggledOn);
+    expect(write).toEqual({
+      protocol: "chatCompletions",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "google/gemini-2.5-pro",
+      models: savedGemini.models,
+      favoriteModels: ["openai/gpt-4o", "gemini-4-hydrogen"],
+      reasoningEffort: "medium",
+    });
+    expect(write).not.toHaveProperty("apiKey");
+  });
+
+  it("snaps pointer ratios and steps rail keyboard keys including Backspace/Delete reset", () => {
+    const levels = ["none", "low", "medium", "high", "xhigh"] as const;
+    expect(resolveEffortRailRatio(levels, "default")).toBeNull();
+    expect(resolveEffortRailRatio(levels, "none")).toBe(0);
+    expect(resolveEffortRailRatio(levels, "high")).toBe(0.75);
+    expect(snapRatioToEffortLevel(levels, -0.2)).toBe("none");
+    expect(snapRatioToEffortLevel(levels, 0.72)).toBe("high");
+    expect(snapRatioToEffortLevel(levels, 1.3)).toBe("xhigh");
+
+    expect(stepEffortRailByKey(levels, "default", "ArrowRight")).toBe("none");
+    expect(stepEffortRailByKey(levels, "low", "ArrowRight")).toBe("medium");
+    expect(stepEffortRailByKey(levels, "medium", "ArrowLeft")).toBe("low");
+    expect(stepEffortRailByKey(levels, "high", "Home")).toBe("none");
+    expect(stepEffortRailByKey(levels, "low", "End")).toBe("xhigh");
+    expect(stepEffortRailByKey(levels, "high", "Backspace")).toBe("default");
+    expect(stepEffortRailByKey(levels, "high", "Delete")).toBe("default");
   });
 
   it("classifies image and document attachments against W-20 limits, checks conservative vision guard, and detects blocking states", () => {

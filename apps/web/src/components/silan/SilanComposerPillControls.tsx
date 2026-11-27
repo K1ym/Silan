@@ -6,27 +6,129 @@ import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
   CheckIcon,
-  ChevronDownIcon,
-  EyeIcon,
   ImageIcon,
-  SunIcon,
+  RotateCcwIcon,
+  SearchIcon,
+  StarIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { ModelVendorIcon } from "./ModelVendorIcon";
 import {
+  composerVisibleModelLimit,
   extractFileExtensionBadge,
   formatComposerFileSize,
+  orderSilanComposerModels,
+  resolveEffortRailIndex,
+  resolveEffortRailRatio,
+  resolveSilanModelThinking,
+  snapRatioToEffortLevel,
+  stepEffortRailByKey,
   type SilanComposerAttachmentItem,
   type SilanComposerEffortValue,
   type SilanComposerModelChoice,
   type SilanComposerOverrideScope,
+  type SilanModelThinkingSpec,
 } from "./silanComposerPill.logic";
 
 export type SilanComposerPopoverKind = "model" | "effort" | null;
+
+const NARROW_DRAWER_MEDIA_QUERY = "(max-width: 639px)";
+
+function readViewportMetrics(): { readonly isNarrow: boolean; readonly height: number } {
+  if (typeof window === "undefined") return { isNarrow: false, height: 900 };
+  return {
+    isNarrow: window.matchMedia(NARROW_DRAWER_MEDIA_QUERY).matches,
+    height: window.innerHeight,
+  };
+}
+
+function renderHighlightedModelName(label: string, query: string) {
+  const trimmed = query.trim();
+  if (!trimmed) return label;
+  const lowerLabel = label.toLowerCase();
+  const lowerQuery = trimmed.toLowerCase();
+  const idx = lowerLabel.indexOf(lowerQuery);
+  if (idx < 0) return label;
+  const end = idx + trimmed.length;
+  return (
+    <>
+      {label.slice(0, idx)}
+      <span data-silan-pop-hl="">{label.slice(idx, end)}</span>
+      {label.slice(end)}
+    </>
+  );
+}
+
+function CapsuleMicroRail({
+  ratio,
+  isDefault,
+  isOff,
+}: {
+  readonly ratio: number | null;
+  readonly isDefault: boolean;
+  readonly isOff: boolean;
+}) {
+  if (isDefault || ratio === null) {
+    return (
+      <svg
+        width="22"
+        height="10"
+        viewBox="0 0 22 10"
+        className="block shrink-0"
+        aria-hidden="true"
+        data-silan-micro-rail="default"
+      >
+        <rect
+          x="1"
+          y="3.5"
+          width="20"
+          height="3"
+          rx="1.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1"
+          opacity="0.52"
+        />
+      </svg>
+    );
+  }
+  if (isOff) {
+    return (
+      <svg
+        width="22"
+        height="10"
+        viewBox="0 0 22 10"
+        className="block shrink-0"
+        aria-hidden="true"
+        data-silan-micro-rail="off"
+      >
+        <rect x="1" y="3.5" width="20" height="3" rx="1.5" fill="var(--silan-micro-track)" />
+        <circle cx="3.5" cy="5" r="2.2" fill="var(--muted-foreground)" opacity="0.78" />
+      </svg>
+    );
+  }
+  const fillWidth = Math.max(4, Math.round(20 * ratio));
+  const cx = Math.min(19.5, Math.max(3.5, 1 + fillWidth));
+  return (
+    <svg
+      width="22"
+      height="10"
+      viewBox="0 0 22 10"
+      className="block shrink-0"
+      aria-hidden="true"
+      data-silan-micro-rail="active"
+    >
+      <rect x="1" y="3.5" width="20" height="3" rx="1.5" fill="var(--silan-micro-track)" />
+      <rect x="1" y="3.5" width={fillWidth} height="3" rx="1.5" fill="var(--silan-cobalt)" />
+      <circle cx={cx} cy="5" r="2.6" fill="var(--silan-cobalt)" />
+    </svg>
+  );
+}
 
 export function SilanAttachmentTray({
   items,
@@ -344,29 +446,34 @@ export function SilanNonVisionGuardBar({
 }
 
 export function SilanComposerModelEffortPills({
-  expanded,
   choices,
   activeModelId,
   activeModelLabel,
-  modelIsOnce,
   supportedEfforts,
+  thinking,
   activeEffort,
-  effortIsOnce,
-  defaultEffort,
+  favoriteModelIds = [],
+  recentModelIds = [],
+  canToggleFavorite = false,
   openPopover,
   onOpenPopoverChange,
   onSelectModel,
   onSelectEffort,
+  onToggleFavorite,
 }: {
-  readonly expanded: boolean;
+  readonly expanded?: boolean;
   readonly choices: ReadonlyArray<SilanComposerModelChoice>;
   readonly activeModelId: string;
   readonly activeModelLabel: string;
-  readonly modelIsOnce: boolean;
+  readonly modelIsOnce?: boolean;
   readonly supportedEfforts: ReadonlyArray<SilanReasoningEffort>;
+  readonly thinking?: SilanModelThinkingSpec;
   readonly activeEffort: SilanComposerEffortValue;
-  readonly effortIsOnce: boolean;
-  readonly defaultEffort: SilanReasoningEffort | null;
+  readonly effortIsOnce?: boolean;
+  readonly defaultEffort?: SilanReasoningEffort | null;
+  readonly favoriteModelIds?: ReadonlyArray<string>;
+  readonly recentModelIds?: ReadonlyArray<string>;
+  readonly canToggleFavorite?: boolean;
   readonly openPopover: SilanComposerPopoverKind;
   readonly onOpenPopoverChange: (next: SilanComposerPopoverKind) => void;
   readonly onSelectModel: (modelId: string, scope: SilanComposerOverrideScope) => void;
@@ -374,264 +481,454 @@ export function SilanComposerModelEffortPills({
     effort: SilanComposerEffortValue,
     scope: SilanComposerOverrideScope,
   ) => void;
+  readonly onToggleFavorite?: (modelId: string) => void;
 }) {
   const gt = useGT();
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [modelScope, setModelScope] = useState<SilanComposerOverrideScope>("topic");
-  const [effortScope, setEffortScope] = useState<SilanComposerOverrideScope>("topic");
+  const [scope, setScope] = useState<SilanComposerOverrideScope>("topic");
+  const [query, setQuery] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [viewport, setViewport] = useState(readViewportMetrics);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window pointer/Escape events while popover is open
+  const capsuleRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const railHitRef = useRef<HTMLDivElement | null>(null);
+  const railTrackRef = useRef<HTMLDivElement | null>(null);
+
+  const isOpen = openPopover !== null;
+  const resolvedThinking = thinking ?? resolveSilanModelThinking(activeModelId);
+  const levels = supportedEfforts;
+  const hasThinking = levels.length > 0;
+  const isBinary = hasThinking && (resolvedThinking.kind === "binary" || levels.length === 2);
+
+  const effortLabel = (effort: SilanReasoningEffort): string => {
+    switch (effort) {
+      case "none":
+        return isBinary ? gt("Off", { $context: "composer binary thinking" }) : gt("None");
+      case "minimal":
+        return gt("Minimal");
+      case "low":
+        return gt("Low");
+      case "medium":
+        return gt("Medium");
+      case "high":
+        return isBinary ? gt("On", { $context: "composer binary thinking" }) : gt("High");
+      case "xhigh":
+        return gt("Extra high");
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribe to window resize for 390 drawer & 780px row cap
   useEffect(() => {
-    if (openPopover === null) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (!containerRef.current?.contains(event.target as Node)) {
-        onOpenPopoverChange(null);
+    if (typeof window === "undefined") return;
+    const onResize = () => setViewport(readViewportMetrics());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismiss popover on outside pointer or Escape key
+  useEffect(() => {
+    if (!isOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target) || capsuleRef.current?.contains(target)) {
+        return;
       }
+      onOpenPopoverChange(null);
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
+    const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         onOpenPopoverChange(null);
+        capsuleRef.current?.focus();
       }
     };
-    window.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openPopover, onOpenPopoverChange]);
+  }, [isOpen, onOpenPopoverChange]);
 
-  const effortShortLabels: Record<SilanReasoningEffort, string> = {
-    none: gt("Off", { $context: "silan thinking effort" }),
-    minimal: gt("Minimal", { $context: "silan thinking effort" }),
-    low: gt("Low", { $context: "silan thinking effort" }),
-    medium: gt("Medium", { $context: "silan thinking effort" }),
-    high: gt("High", { $context: "silan thinking effort" }),
-    xhigh: gt("Max", { $context: "silan thinking effort" }),
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- move DOM focus into search or rail when popover opens
+  useEffect(() => {
+    if (!isOpen) return;
+    if (openPopover === "effort" && railHitRef.current) {
+      railHitRef.current.focus();
+      return;
+    }
+    if (!viewport.isNarrow && searchInputRef.current) {
+      searchInputRef.current.focus();
+    }
+  }, [isOpen, openPopover, viewport.isNarrow]);
+
+  const handleOpenToggle = () => {
+    if (isOpen) {
+      onOpenPopoverChange(null);
+    } else {
+      setQuery("");
+      onOpenPopoverChange("model");
+    }
   };
 
-  const effortDescriptions: Record<SilanReasoningEffort, string> = {
-    none: gt("Direct reply"),
-    minimal: gt("Brief check"),
-    low: gt("Quick reasoning"),
-    medium: gt("Balanced depth and speed"),
-    high: gt("Deep reasoning"),
-    xhigh: gt("Maximum reasoning"),
+  const favoriteSet = new Set(favoriteModelIds);
+  const maxVisible = composerVisibleModelLimit(viewport.height);
+  const orderedModels = orderSilanComposerModels({
+    choices,
+    favoriteIds: favoriteModelIds,
+    recentIds: recentModelIds,
+    activeModelId,
+    query,
+    maxVisible,
+  });
+
+  const railIndex = resolveEffortRailIndex(levels, activeEffort);
+  const railRatio = resolveEffortRailRatio(levels, activeEffort);
+  const isDefaultEffort = activeEffort === "default" || railIndex < 0;
+  const isOffEffort = !isDefaultEffort && activeEffort === "none";
+  const pct = isDefaultEffort || railRatio === null ? 0 : railRatio * 100;
+  const activeDepthWord = isDefaultEffort
+    ? gt("Model default")
+    : effortLabel(activeEffort as SilanReasoningEffort);
+
+  const selectEffortAtClientX = (clientX: number) => {
+    const track = railTrackRef.current;
+    if (!track || levels.length === 0) return;
+    const rect = track.getBoundingClientRect();
+    const ratio = (clientX - rect.left) / Math.max(1, rect.width);
+    const snapped = snapRatioToEffortLevel(levels, ratio);
+    if (snapped && snapped !== activeEffort) {
+      onSelectEffort(snapped, scope);
+    }
   };
 
-  const effectiveDefaultEffortLabel = defaultEffort ? effortShortLabels[defaultEffort] : null;
-  const displayedEffortShort =
-    activeEffort === "default"
-      ? (effectiveDefaultEffortLabel ?? gt("Default", { $context: "silan thinking effort" }))
-      : effortShortLabels[activeEffort];
-  const effortPillText = expanded
-    ? gt("Thinking: {level}", { level: displayedEffortShort })
-    : displayedEffortShort;
+  const handleRailPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragging(true);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not carry a capturable pointerId.
+    }
+    selectEffortAtClientX(event.clientX);
+  };
 
-  if (!activeModelLabel && choices.length === 0) return null;
+  const handleRailPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    selectEffortAtClientX(event.clientX);
+  };
+
+  const handleRailPointerEnd = () => {
+    setDragging(false);
+  };
+
+  const handleRailKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const next = stepEffortRailByKey(levels, activeEffort, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    if (next !== activeEffort) {
+      onSelectEffort(next, scope);
+    }
+  };
+
+  if (!activeModelLabel) return null;
+
+  const isDarkDocument =
+    typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+
+  const popoverBody = (
+    <div
+      ref={popoverRef}
+      data-silan-model-popover=""
+      data-surface={viewport.isNarrow ? "drawer" : "popover"}
+      role="dialog"
+      aria-label={gt("Model and thinking depth")}
+    >
+      {viewport.isNarrow ? <div data-silan-drawer-handle="" aria-hidden="true" /> : null}
+
+      {/* 1. Lightweight borderless search across all configured models */}
+      <div data-silan-pop-search="">
+        <SearchIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <input
+          ref={searchInputRef}
+          type="text"
+          data-silan-pop-search-input=""
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={gt("Search models")}
+          aria-label={gt("Search models")}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {query.length > 0 ? (
+          <button
+            type="button"
+            data-silan-pop-search-clear=""
+            aria-label={gt("Clear search")}
+            onClick={() => {
+              setQuery("");
+              searchInputRef.current?.focus();
+            }}
+          >
+            <XIcon aria-hidden="true" className="size-3" />
+          </button>
+        ) : null}
+      </div>
+
+      {/* 2. Favorites first, then MRU */}
+      <div data-silan-pop-list="" role="listbox" aria-label={gt("Models")}>
+        {orderedModels.items.length === 0 ? (
+          <div data-silan-pop-empty="">{gt("No matching models")}</div>
+        ) : (
+          orderedModels.items.map((choice) => {
+            const selected = choice.id === activeModelId;
+            const starred = favoriteSet.has(choice.id);
+            return (
+              <div
+                key={choice.id}
+                data-silan-pop-row=""
+                data-selected={selected ? "true" : undefined}
+              >
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  data-silan-pop-row-btn=""
+                  onClick={() => {
+                    onSelectModel(choice.id, scope);
+                    onOpenPopoverChange(null);
+                  }}
+                >
+                  <ModelVendorIcon modelId={choice.id} className="size-3.5 shrink-0" />
+                  <span data-silan-pop-row-name="" data-silan-mono="">
+                    {renderHighlightedModelName(choice.label, query)}
+                  </span>
+                </button>
+                {canToggleFavorite && onToggleFavorite ? (
+                  <button
+                    type="button"
+                    data-silan-pop-star=""
+                    data-starred={starred ? "true" : undefined}
+                    aria-label={
+                      starred
+                        ? gt("Unfavorite {model}", { model: choice.label })
+                        : gt("Favorite {model}", { model: choice.label })
+                    }
+                    aria-pressed={starred}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onToggleFavorite(choice.id);
+                    }}
+                  >
+                    <StarIcon
+                      aria-hidden="true"
+                      className="size-3.5"
+                      fill={starred ? "currentColor" : "none"}
+                    />
+                  </button>
+                ) : null}
+                <span data-silan-pop-chk="" aria-hidden="true">
+                  {selected ? <CheckIcon className="size-3.5" strokeWidth={2} /> : null}
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* 3. ② Label-less Precision Rail / Binary Switch / Hidden for non-thinking */}
+      {hasThinking ? (
+        isBinary ? (
+          <div data-silan-rail-sec="" data-kind="binary">
+            <span data-silan-rail-lbl="">
+              {gt("Thinking", { $context: "composer binary thinking" })}
+            </span>
+            <div
+              data-silan-binary-switch=""
+              role="group"
+              aria-label={gt("Thinking", { $context: "composer binary thinking" })}
+            >
+              <button
+                type="button"
+                data-silan-binary-btn=""
+                data-active={activeEffort === "none" ? "true" : undefined}
+                aria-pressed={activeEffort === "none"}
+                onClick={() => onSelectEffort("none", scope)}
+              >
+                {gt("Off", { $context: "composer binary thinking" })}
+              </button>
+              <button
+                type="button"
+                data-silan-binary-btn=""
+                data-active={
+                  activeEffort !== "none" && activeEffort !== "default" ? "true" : undefined
+                }
+                aria-pressed={activeEffort !== "none" && activeEffort !== "default"}
+                onClick={() => onSelectEffort(levels[levels.length - 1] ?? "high", scope)}
+              >
+                {gt("On", { $context: "composer binary thinking" })}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div data-silan-rail-sec="" data-kind="rail">
+            <div data-silan-rail-hd="">
+              <div data-silan-rail-hd-left="">
+                <span data-silan-rail-lbl="">{gt("Thinking depth")}</span>
+                <span
+                  data-silan-rail-word=""
+                  data-state={isDefaultEffort ? "default" : isOffEffort ? "off" : "active"}
+                >
+                  {activeDepthWord}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-silan-rail-reset=""
+                aria-pressed={isDefaultEffort}
+                onClick={() => onSelectEffort("default", scope)}
+              >
+                <RotateCcwIcon aria-hidden="true" className="size-2.5" strokeWidth={2} />
+                <span>{gt("Default")}</span>
+              </button>
+            </div>
+            <div
+              ref={railHitRef}
+              data-silan-rail-hit=""
+              data-dragging={dragging ? "true" : undefined}
+              role="slider"
+              tabIndex={0}
+              aria-label={gt("Thinking depth")}
+              aria-valuemin={0}
+              aria-valuemax={Math.max(0, levels.length - 1)}
+              aria-valuenow={railIndex}
+              aria-valuetext={activeDepthWord}
+              onPointerDown={handleRailPointerDown}
+              onPointerMove={handleRailPointerMove}
+              onPointerUp={handleRailPointerEnd}
+              onPointerCancel={handleRailPointerEnd}
+              onLostPointerCapture={handleRailPointerEnd}
+              onKeyDown={handleRailKeyDown}
+            >
+              <div ref={railTrackRef} data-silan-rail-track="">
+                <div
+                  data-silan-rail-fill=""
+                  style={{ width: `${isDefaultEffort || isOffEffort ? 0 : pct}%` }}
+                />
+                <div data-silan-rail-notches="">
+                  {levels.map((level, index) => (
+                    <span
+                      key={level}
+                      data-silan-rail-notch=""
+                      data-active={
+                        !isDefaultEffort && !isOffEffort && index <= railIndex ? "true" : undefined
+                      }
+                    />
+                  ))}
+                </div>
+                <div
+                  data-silan-rail-knob=""
+                  data-state={isDefaultEffort ? "default" : isOffEffort ? "off" : "active"}
+                  style={{ left: `${pct}%` }}
+                >
+                  {dragging && !isDefaultEffort ? (
+                    <span data-silan-rail-bubble="">{activeDepthWord}</span>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </div>
+        )
+      ) : null}
+
+      {/* 4. Slim Footer: Manage models + Scope segmented toggle */}
+      <div data-silan-pop-foot="">
+        <Link
+          to="/settings/silan-model"
+          data-silan-pop-manage=""
+          onClick={() => onOpenPopoverChange(null)}
+        >
+          <span>{gt("Manage models")}</span>
+          <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+        </Link>
+        <div data-silan-scope-seg="" role="group" aria-label={gt("Apply scope")}>
+          <button
+            type="button"
+            data-silan-scope-btn=""
+            data-active={scope === "topic" ? "true" : undefined}
+            aria-pressed={scope === "topic"}
+            onClick={() => setScope("topic")}
+          >
+            {gt("This topic")}
+          </button>
+          <button
+            type="button"
+            data-silan-scope-btn=""
+            data-active={scope === "once" ? "true" : undefined}
+            aria-pressed={scope === "once"}
+            onClick={() => setScope("once")}
+          >
+            {gt("This turn")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 
   return (
-    <div ref={containerRef} className="relative inline-flex items-center gap-1.5">
-      {/* Model pill (⌘⇧M) */}
+    <>
       <button
+        ref={capsuleRef}
         type="button"
-        data-silan-pill-chip=""
-        data-variant="model"
-        data-open={openPopover === "model" ? "true" : undefined}
-        aria-haspopup="menu"
-        aria-expanded={openPopover === "model"}
-        aria-label={gt("Her chat model")}
-        onClick={() => onOpenPopoverChange(openPopover === "model" ? null : "model")}
+        data-silan-model-capsule=""
+        data-open={isOpen ? "true" : undefined}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        aria-label={
+          hasThinking
+            ? gt("Model {model}, thinking depth {depth}", {
+                model: activeModelLabel,
+                depth: activeDepthWord,
+              })
+            : gt("Model {model}", { model: activeModelLabel })
+        }
+        onClick={handleOpenToggle}
       >
-        <ModelVendorIcon modelId={activeModelId} className="size-3.5" />
-        <span className="max-w-36 truncate">{activeModelLabel}</span>
-        {modelIsOnce ? <span data-silan-once-tag="">{gt("Once")}</span> : null}
-        <ChevronDownIcon aria-hidden="true" className="size-3 opacity-75" strokeWidth={1.75} />
+        <ModelVendorIcon modelId={activeModelId} className="size-3.5 shrink-0" />
+        <span data-silan-model-capsule-name="">{activeModelLabel}</span>
+        {hasThinking ? (
+          <>
+            <span data-silan-model-capsule-sep="" aria-hidden="true" />
+            <CapsuleMicroRail ratio={railRatio} isDefault={isDefaultEffort} isOff={isOffEffort} />
+            {!isDefaultEffort ? (
+              <span data-silan-model-capsule-word="" data-tone={isOffEffort ? "muted" : undefined}>
+                {activeDepthWord}
+              </span>
+            ) : null}
+          </>
+        ) : null}
       </button>
 
-      {/* Effort pill (⌘⇧E) — completely hidden when active model lacks thinking capability */}
-      {supportedEfforts.length > 0 ? (
-        <button
-          type="button"
-          data-silan-pill-chip=""
-          data-open={openPopover === "effort" ? "true" : undefined}
-          aria-haspopup="menu"
-          aria-expanded={openPopover === "effort"}
-          aria-label={gt("Thinking effort")}
-          onClick={() => onOpenPopoverChange(openPopover === "effort" ? null : "effort")}
-        >
-          <span>{effortPillText}</span>
-          {effortIsOnce ? <span data-silan-once-tag="">{gt("Once")}</span> : null}
-          <ChevronDownIcon aria-hidden="true" className="size-3 opacity-75" strokeWidth={1.75} />
-        </button>
-      ) : null}
-
-      {/* Model Popover */}
-      {openPopover === "model" ? (
-        <div role="menu" aria-label={gt("Her chat model")} data-silan-pill-popover="">
-          <div data-silan-pop-hd="">
-            <span>{gt("Her chat model")}</span>
-            <span data-silan-mono="">⌘⇧M</span>
-          </div>
-          <div data-silan-pop-list="">
-            {choices.map((choice) => {
-              const selected = choice.id === activeModelId;
-              return (
-                <button
-                  key={choice.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  data-silan-pop-item=""
-                  data-selected={selected ? "true" : undefined}
-                  onClick={() => {
-                    onSelectModel(choice.id, modelScope);
-                    onOpenPopoverChange(null);
-                  }}
-                >
-                  <span className="inline-flex min-w-0 items-center gap-2">
-                    <ModelVendorIcon modelId={choice.id} className="size-3.5" />
-                    <span className="min-w-0 truncate">{choice.label}</span>
-                  </span>
-                  <span data-silan-pop-meta="">
-                    {choice.capabilities.vision ? (
-                      <EyeIcon aria-label={gt("Vision")} className="size-3" strokeWidth={1.6} />
-                    ) : null}
-                    {choice.capabilities.thinking ? (
-                      <SunIcon aria-label={gt("Thinking")} className="size-3" strokeWidth={1.6} />
-                    ) : null}
-                    {!choice.capabilities.vision && !choice.capabilities.thinking ? (
-                      <span>{gt("Text only")}</span>
-                    ) : !choice.capabilities.thinking ? (
-                      <span>{gt("No thinking")}</span>
-                    ) : null}
-                    {selected ? (
-                      <CheckIcon aria-hidden="true" className="size-3.5" strokeWidth={2} />
-                    ) : null}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <div data-silan-pop-sep="" />
-          <div data-silan-scope-row="">
-            <span>{gt("Applies to")}</span>
-            <span data-silan-scope-opts="">
-              <button
-                type="button"
-                data-silan-scope-btn=""
-                data-active={modelScope === "topic" ? "true" : undefined}
-                onClick={() => setModelScope("topic")}
+      {isOpen
+        ? viewport.isNarrow && typeof document !== "undefined"
+          ? createPortal(
+              <div
+                data-silan-composer-drawer-root=""
+                className={isDarkDocument ? "dark" : undefined}
               >
-                {gt("For this topic")}
-              </button>
-              <button
-                type="button"
-                data-silan-scope-btn=""
-                data-active={modelScope === "once" ? "true" : undefined}
-                onClick={() => setModelScope("once")}
-              >
-                {gt("Just this message")}
-              </button>
-            </span>
-          </div>
-          <div data-silan-pop-sep="" />
-          <Link
-            to="/settings/silan-model"
-            data-silan-pop-item=""
-            data-tone="link"
-            onClick={() => onOpenPopoverChange(null)}
-          >
-            <span>{gt("Manage models in Settings…")}</span>
-            <ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          </Link>
-        </div>
-      ) : null}
-
-      {/* Effort Popover */}
-      {openPopover === "effort" && supportedEfforts.length > 0 ? (
-        <div role="menu" aria-label={gt("Thinking effort")} data-silan-pill-popover="">
-          <div data-silan-pop-hd="">
-            <span className="truncate">
-              {gt("Thinking · {model}", { model: activeModelLabel })}
-            </span>
-            <span data-silan-mono="">⌘⇧E</span>
-          </div>
-          <div data-silan-pop-list="">
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={activeEffort === "default"}
-              data-silan-pop-item=""
-              data-selected={activeEffort === "default" ? "true" : undefined}
-              onClick={() => {
-                onSelectEffort("default", effortScope);
-                onOpenPopoverChange(null);
-              }}
-            >
-              <span>
-                {effectiveDefaultEffortLabel
-                  ? gt("Follow default ({level})", { level: effectiveDefaultEffortLabel })
-                  : gt("Follow default")}
-              </span>
-              <span data-silan-pop-meta="">
-                <span>{gt("From settings")}</span>
-                {activeEffort === "default" ? (
-                  <CheckIcon aria-hidden="true" className="size-3.5" strokeWidth={2} />
-                ) : null}
-              </span>
-            </button>
-            {supportedEfforts.map((level) => {
-              const selected = activeEffort === level;
-              return (
-                <button
-                  key={level}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  data-silan-pop-item=""
-                  data-selected={selected ? "true" : undefined}
-                  onClick={() => {
-                    onSelectEffort(level, effortScope);
-                    onOpenPopoverChange(null);
-                  }}
-                >
-                  <span>{effortShortLabels[level]}</span>
-                  <span data-silan-pop-meta="">
-                    <span>{effortDescriptions[level]}</span>
-                    {selected ? (
-                      <CheckIcon aria-hidden="true" className="size-3.5" strokeWidth={2} />
-                    ) : null}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <div data-silan-pop-sep="" />
-          <div data-silan-scope-row="">
-            <span>{gt("Applies to")}</span>
-            <span data-silan-scope-opts="">
-              <button
-                type="button"
-                data-silan-scope-btn=""
-                data-active={effortScope === "topic" ? "true" : undefined}
-                onClick={() => setEffortScope("topic")}
-              >
-                {gt("For this topic")}
-              </button>
-              <button
-                type="button"
-                data-silan-scope-btn=""
-                data-active={effortScope === "once" ? "true" : undefined}
-                onClick={() => setEffortScope("once")}
-              >
-                {gt("Just this message")}
-              </button>
-            </span>
-          </div>
-        </div>
-      ) : null}
-    </div>
+                <div
+                  data-silan-drawer-scrim=""
+                  aria-hidden="true"
+                  onClick={() => onOpenPopoverChange(null)}
+                />
+                {popoverBody}
+              </div>,
+              document.body,
+            )
+          : popoverBody
+        : null}
+    </>
   );
 }

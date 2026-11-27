@@ -59,10 +59,14 @@ import {
   applyComposerEffortSelection,
   applyComposerModelSelection,
   buildSilanComposerModelChoices,
+  buildSilanModelSettingsWriteWithFavorites,
   buildSilanRunRequestOverrides,
   isSilanComposerExpanded,
+  readRecentSilanModels,
+  recordRecentSilanModel,
   resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
+  toggleFavoriteSilanModel,
   type SilanComposerOverrideState,
 } from "../../components/silan/silanComposerPill.logic";
 import { SilanGroupDetailsCard } from "../../components/silan/SilanGroupDetailsCard";
@@ -161,6 +165,7 @@ const NO_SPACE_SENTINEL = "__no_space__";
 const emptySilanStateAtom = Atom.make(null);
 const emptyRunsAtom = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
 const emptyConfigAtom = Atom.make(null);
+const emptyPermissionAtom = Atom.make(false);
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
 const emptyStreamErrorAtom = Atom.make<"access-denied" | "failed" | null>(null);
 const emptyReadinessAtom = Atom.make<{ readonly status: "loading" }>({ status: "loading" });
@@ -1652,6 +1657,42 @@ export function SilanGroupPage({
   const groupDispatchRef = useRef<((text: string) => Promise<unknown>) | null>(null);
 
   const savedModel = serverConfig?.settings.silanModel ?? null;
+  const canUpdateSilanModel = useAtomValue(
+    environmentId !== null
+      ? serverEnvironment.updateSilanModelSettings.permissionAtom(environmentId)
+      : emptyPermissionAtom,
+  );
+  const updateSilanModelSettings = useAtomCommand(serverEnvironment.updateSilanModelSettings, {
+    reportFailure: false,
+  });
+  const savedFavorites = savedModel?.favoriteModels ?? [];
+  const savedFavoritesKey = savedFavorites.join("\0");
+  const [optimisticFavorites, setOptimisticFavorites] = useState<{
+    readonly baseKey: string;
+    readonly items: ReadonlyArray<string>;
+  } | null>(null);
+  const effectiveFavorites =
+    optimisticFavorites && optimisticFavorites.baseKey === savedFavoritesKey
+      ? optimisticFavorites.items
+      : savedFavorites;
+  const envKey = environmentId !== null ? String(environmentId) : "";
+  const [recentState, setRecentState] = useState<{
+    readonly envId: string;
+    readonly items: ReadonlyArray<string>;
+  }>(() => ({
+    envId: envKey,
+    items: envKey ? readRecentSilanModels(envKey) : [],
+  }));
+  const recentModelIds =
+    recentState.envId === envKey ? recentState.items : envKey ? readRecentSilanModels(envKey) : [];
+  const handleToggleFavoriteModel = (modelId: string) => {
+    if (!environmentId || !savedModel || !canUpdateSilanModel) return;
+    const nextFavorites = toggleFavoriteSilanModel(effectiveFavorites, modelId);
+    const payload = buildSilanModelSettingsWriteWithFavorites(savedModel, nextFavorites);
+    if (!payload) return;
+    setOptimisticFavorites({ baseKey: savedFavoritesKey, items: nextFavorites });
+    void updateSilanModelSettings({ environmentId, input: { model: payload } });
+  };
   const modelChoices = buildSilanComposerModelChoices(savedModel);
   const resolvedComposerModel = resolveEffectiveComposerSelection({
     state: composerOverrides,
@@ -3032,6 +3073,7 @@ export function SilanGroupPage({
                         ref={composerFormRef}
                         data-silan-composer=""
                         data-pill-layout={composerExpanded ? "expanded" : "idle"}
+                        data-popover-open={openPillPopover !== null ? "true" : undefined}
                         data-steering={silanReplying ? "" : undefined}
                         onSubmit={(event) => {
                           event.preventDefault();
@@ -3040,138 +3082,157 @@ export function SilanGroupPage({
                       >
                         <div data-silan-pill-top="" />
 
-                        <button
-                          type="button"
-                          data-silan-pill-ic=""
-                          data-size={composerExpanded ? "sm" : undefined}
-                          aria-label={gt("Attach image or document")}
-                          disabled={sending}
-                          onClick={() => {
-                            composerRef.current?.focus();
-                          }}
-                        >
-                          <PlusIcon aria-hidden="true" className="size-4" strokeWidth={1.8} />
-                        </button>
-
-                        <textarea
-                          ref={composerRef}
-                          data-silan-composer-input=""
-                          aria-label={composerPlaceholder}
-                          placeholder={composerPlaceholder}
-                          value={composerText}
-                          disabled={sending}
-                          maxLength={32000}
-                          rows={1}
-                          spellCheck={false}
-                          className={SILAN_COMPOSER_TEXTAREA_CLASS}
-                          onChange={(event) => {
-                            const nextValue = event.target.value;
-                            setComposerText(nextValue);
-                            setCaretOffset(event.target.selectionStart ?? nextValue.length);
-                            setActiveAtIndex(0);
-                            setDismissedAtKey(null);
-                            if (openPillPopover !== null) setOpenPillPopover(null);
-                          }}
-                          onSelect={(event) => {
-                            setCaretOffset(event.currentTarget.selectionStart ?? 0);
-                          }}
-                          onKeyDown={(event) => {
-                            if (
-                              activeAtTrigger &&
-                              filteredAtOptions.length > 0 &&
-                              !event.nativeEvent.isComposing
-                            ) {
-                              if (event.key === "ArrowDown") {
-                                event.preventDefault();
-                                setActiveAtIndex((prev) => (prev + 1) % filteredAtOptions.length);
-                                return;
-                              }
-                              if (event.key === "ArrowUp") {
-                                event.preventDefault();
-                                setActiveAtIndex((prev) =>
-                                  prev <= 0 ? filteredAtOptions.length - 1 : prev - 1,
-                                );
-                                return;
-                              }
-                              if (event.key === "Enter" || event.key === "Tab") {
-                                event.preventDefault();
-                                const chosen = filteredAtOptions[clampedAtIndex];
-                                if (chosen) selectAtOption(chosen);
-                                return;
-                              }
-                              if (event.key === "Escape") {
-                                event.preventDefault();
-                                setDismissedAtKey(atTriggerKey);
-                                return;
-                              }
-                            }
-                            if (
-                              event.key === "Enter" &&
-                              !event.shiftKey &&
-                              !event.nativeEvent.isComposing &&
-                              event.keyCode !== 229
-                            ) {
-                              event.preventDefault();
-                              composerFormRef.current?.requestSubmit();
-                            }
-                          }}
-                        />
-
-                        <div data-silan-pill-trailing="">
-                          {composerExpanded ? <span className="flex-1" /> : null}
-                          <SilanComposerModelEffortPills
-                            expanded={composerExpanded}
-                            choices={modelChoices}
-                            activeModelId={resolvedComposerModel.activeModelId}
-                            activeModelLabel={resolvedComposerModel.activeModelLabel}
-                            modelIsOnce={resolvedComposerModel.modelIsOnce}
-                            supportedEfforts={resolvedComposerModel.supportedEfforts}
-                            activeEffort={resolvedComposerModel.activeEffort}
-                            effortIsOnce={resolvedComposerModel.effortIsOnce}
-                            defaultEffort={resolvedComposerModel.defaultEffort}
-                            openPopover={openPillPopover}
-                            onOpenPopoverChange={(next) => {
-                              if (next !== null && atTriggerKey) setDismissedAtKey(atTriggerKey);
-                              setOpenPillPopover(next);
+                        <div data-silan-composer-input-wrap="">
+                          <textarea
+                            ref={composerRef}
+                            data-silan-composer-input=""
+                            aria-label={composerPlaceholder}
+                            placeholder=""
+                            value={composerText}
+                            disabled={sending}
+                            maxLength={32000}
+                            rows={1}
+                            spellCheck={false}
+                            className={SILAN_COMPOSER_TEXTAREA_CLASS}
+                            onChange={(event) => {
+                              const nextValue = event.target.value;
+                              setComposerText(nextValue);
+                              setCaretOffset(event.target.selectionStart ?? nextValue.length);
+                              setActiveAtIndex(0);
+                              setDismissedAtKey(null);
+                              if (openPillPopover !== null) setOpenPillPopover(null);
                             }}
-                            onSelectModel={(modelId, scope) =>
-                              setComposerOverrides((prev) =>
-                                applyComposerModelSelection(prev, modelId, scope),
-                              )
-                            }
-                            onSelectEffort={(effort, scope) =>
-                              setComposerOverrides((prev) =>
-                                applyComposerEffortSelection(prev, effort, scope),
-                              )
-                            }
+                            onSelect={(event) => {
+                              setCaretOffset(event.currentTarget.selectionStart ?? 0);
+                            }}
+                            onKeyDown={(event) => {
+                              if (
+                                activeAtTrigger &&
+                                filteredAtOptions.length > 0 &&
+                                !event.nativeEvent.isComposing
+                              ) {
+                                if (event.key === "ArrowDown") {
+                                  event.preventDefault();
+                                  setActiveAtIndex((prev) => (prev + 1) % filteredAtOptions.length);
+                                  return;
+                                }
+                                if (event.key === "ArrowUp") {
+                                  event.preventDefault();
+                                  setActiveAtIndex((prev) =>
+                                    prev <= 0 ? filteredAtOptions.length - 1 : prev - 1,
+                                  );
+                                  return;
+                                }
+                                if (event.key === "Enter" || event.key === "Tab") {
+                                  event.preventDefault();
+                                  const chosen = filteredAtOptions[clampedAtIndex];
+                                  if (chosen) selectAtOption(chosen);
+                                  return;
+                                }
+                                if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  setDismissedAtKey(atTriggerKey);
+                                  return;
+                                }
+                              }
+                              if (
+                                event.key === "Enter" &&
+                                !event.shiftKey &&
+                                !event.nativeEvent.isComposing &&
+                                event.keyCode !== 229
+                              ) {
+                                event.preventDefault();
+                                composerFormRef.current?.requestSubmit();
+                              }
+                            }}
                           />
-                          {groupReplying && composerText.trim().length === 0 ? (
+                        </div>
+
+                        <div data-silan-composer-toolbar="">
+                          <div data-silan-composer-toolbar-left="">
                             <button
                               type="button"
-                              data-silan-pill-send=""
-                              data-state="stop"
-                              aria-label={gt("Stop")}
-                              disabled={stoppingGroup}
-                              onClick={() => void handleStopGroupActive()}
+                              data-silan-pill-ic=""
+                              aria-label={gt("Attach image or document")}
+                              disabled={sending}
+                              onClick={() => {
+                                composerRef.current?.focus();
+                              }}
                             >
-                              <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+                              <PlusIcon aria-hidden="true" className="size-4" strokeWidth={1.8} />
                             </button>
-                          ) : (
-                            <button
-                              type="submit"
-                              data-silan-pill-send=""
-                              data-state={
-                                sending || composerText.trim().length === 0 ? "disabled" : "ready"
+                          </div>
+
+                          <div data-silan-pill-trailing="">
+                            <SilanComposerModelEffortPills
+                              expanded={composerExpanded}
+                              choices={modelChoices}
+                              activeModelId={resolvedComposerModel.activeModelId}
+                              activeModelLabel={resolvedComposerModel.activeModelLabel}
+                              modelIsOnce={resolvedComposerModel.modelIsOnce}
+                              supportedEfforts={resolvedComposerModel.supportedEfforts}
+                              thinking={resolvedComposerModel.thinking}
+                              activeEffort={resolvedComposerModel.activeEffort}
+                              effortIsOnce={resolvedComposerModel.effortIsOnce}
+                              defaultEffort={resolvedComposerModel.defaultEffort}
+                              favoriteModelIds={effectiveFavorites}
+                              recentModelIds={recentModelIds}
+                              canToggleFavorite={Boolean(
+                                environmentId && savedModel && canUpdateSilanModel,
+                              )}
+                              openPopover={openPillPopover}
+                              onOpenPopoverChange={(next) => {
+                                if (next !== null && atTriggerKey) setDismissedAtKey(atTriggerKey);
+                                setOpenPillPopover(next);
+                              }}
+                              onSelectModel={(modelId, scope) => {
+                                if (envKey) {
+                                  const nextRecent = recordRecentSilanModel(envKey, modelId);
+                                  setRecentState({ envId: envKey, items: nextRecent });
+                                }
+                                setComposerOverrides((prev) =>
+                                  applyComposerModelSelection(prev, modelId, scope),
+                                );
+                              }}
+                              onSelectEffort={(effort, scope) =>
+                                setComposerOverrides((prev) =>
+                                  applyComposerEffortSelection(prev, effort, scope),
+                                )
                               }
-                              aria-label={
-                                groupReplying ? gt("Add to queue") : gt("Send Group message")
-                              }
-                              aria-busy={sending}
-                              disabled={sending || composerText.trim().length === 0}
-                            >
-                              <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
-                            </button>
-                          )}
+                              onToggleFavorite={handleToggleFavoriteModel}
+                            />
+                            {groupReplying && composerText.trim().length === 0 ? (
+                              <button
+                                type="button"
+                                data-silan-pill-send=""
+                                data-state="stop"
+                                aria-label={gt("Stop")}
+                                disabled={stoppingGroup}
+                                onClick={() => void handleStopGroupActive()}
+                              >
+                                <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+                              </button>
+                            ) : (
+                              <button
+                                type="submit"
+                                data-silan-pill-send=""
+                                data-state={
+                                  sending || composerText.trim().length === 0 ? "disabled" : "ready"
+                                }
+                                aria-label={
+                                  groupReplying ? gt("Add to queue") : gt("Send Group message")
+                                }
+                                aria-busy={sending}
+                                disabled={sending || composerText.trim().length === 0}
+                              >
+                                <ArrowUpIcon
+                                  aria-hidden="true"
+                                  className="size-4"
+                                  strokeWidth={2}
+                                />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </form>
                     </div>

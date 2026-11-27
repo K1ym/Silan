@@ -76,6 +76,9 @@ export function SilanProjectPickerChip({
   );
 }
 
+/**
+ * Shared Silan composer card (fixed 2-tier frosted glass, zero placeholder text, zero divider).
+ */
 export function SilanComposerBox({
   textareaRef,
   value,
@@ -134,55 +137,54 @@ export function SilanComposerBox({
             <div className="flex flex-wrap items-center gap-1.5">{headerSlot}</div>
           ) : null}
         </div>
-        <textarea
-          ref={textareaRef}
-          data-silan-composer-input=""
-          aria-label={ariaLabel ?? placeholder}
-          placeholder={placeholder}
-          value={value}
-          disabled={disabled}
-          maxLength={32000}
-          rows={1}
-          spellCheck={false}
-          className={SILAN_COMPOSER_TEXTAREA_CLASS}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (
-              shouldSubmitSilanComposerKeyDown({
-                key: event.key,
-                shiftKey: event.shiftKey,
-                metaKey: event.metaKey,
-                ctrlKey: event.ctrlKey,
-                altKey: event.altKey,
-                isComposing: event.nativeEvent.isComposing,
-                keyCode: event.keyCode,
-                sendShortcut,
-                text: value,
-                platform: typeof navigator === "undefined" ? "" : navigator.platform,
-              })
-            ) {
-              event.preventDefault();
-              formRef.current?.requestSubmit();
-            }
-          }}
-        />
-        <div data-silan-pill-trailing="">
-          {expanded ? (
-            <>
-              {footerStartSlot}
-              <span className="flex-1" />
-            </>
-          ) : null}
-          <button
-            type="submit"
-            data-silan-pill-send=""
-            data-state={isSendDisabled ? "disabled" : "ready"}
-            aria-label={submitLabel}
-            aria-busy={busy}
-            disabled={isSendDisabled}
-          >
-            <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
-          </button>
+        <div data-silan-composer-input-wrap="">
+          <textarea
+            ref={textareaRef}
+            data-silan-composer-input=""
+            aria-label={ariaLabel ?? placeholder}
+            placeholder=""
+            value={value}
+            disabled={disabled}
+            maxLength={32000}
+            rows={1}
+            spellCheck={false}
+            className={SILAN_COMPOSER_TEXTAREA_CLASS}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                shouldSubmitSilanComposerKeyDown({
+                  key: event.key,
+                  shiftKey: event.shiftKey,
+                  metaKey: event.metaKey,
+                  ctrlKey: event.ctrlKey,
+                  altKey: event.altKey,
+                  isComposing: event.nativeEvent.isComposing,
+                  keyCode: event.keyCode,
+                  sendShortcut,
+                  text: value,
+                  platform: typeof navigator === "undefined" ? "" : navigator.platform,
+                })
+              ) {
+                event.preventDefault();
+                formRef.current?.requestSubmit();
+              }
+            }}
+          />
+        </div>
+        <div data-silan-composer-toolbar="">
+          <div data-silan-composer-toolbar-left="">{footerStartSlot}</div>
+          <div data-silan-pill-trailing="">
+            <button
+              type="submit"
+              data-silan-pill-send=""
+              data-state={isSendDisabled ? "disabled" : "ready"}
+              aria-label={submitLabel}
+              aria-busy={busy}
+              disabled={isSendDisabled}
+            >
+              <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
+            </button>
+          </div>
         </div>
       </form>
     </div>

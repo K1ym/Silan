@@ -654,4 +654,27 @@ describe("Silan first-output timeout contract", () => {
       telemetryEnabled: false,
     });
   });
+
+  it("decodes silanModel.favoriteModels and enforces saved model bounds", () => {
+    const valid = decodeServerSettings({
+      silanModel: {
+        protocol: "chatCompletions",
+        baseUrl: "https://silan.example.test/v1",
+        model: "gpt-5.4",
+        models: ["gpt-5.4", "claude-sonnet-4-6"],
+        favoriteModels: ["gpt-5.4"],
+      },
+    });
+    expect(valid.silanModel?.favoriteModels).toEqual(["gpt-5.4"]);
+    expect(() =>
+      decodeServerSettings({
+        silanModel: {
+          protocol: "chatCompletions",
+          baseUrl: "https://silan.example.test/v1",
+          model: "gpt-5.4",
+          favoriteModels: ["   "],
+        },
+      }),
+    ).toThrow();
+  });
 });
