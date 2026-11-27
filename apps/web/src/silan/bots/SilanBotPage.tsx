@@ -1985,6 +1985,7 @@ export function SilanBotPage({
                 <nav
                   role="tablist"
                   aria-label={gt("Bot sections")}
+                  data-h-scroll-fade=""
                   className="flex items-center gap-6 overflow-x-auto"
                 >
                   {(

@@ -1964,7 +1964,8 @@ export class GhosttyTerminalSurface {
             state,
             Math.max(0, this.mount.clientHeight - CONTENT_PADDING * 2),
           );
-    this.scrollbar.hidden = geometry === null;
+    // Scrollbars stay visually hidden app-wide; wheel, trackpad, and keyboard scrolling remain active.
+    this.scrollbar.hidden = true;
     if (state === null || geometry === null) return;
     this.scrollbar.setAttribute("aria-valuemin", "0");
     this.scrollbar.setAttribute("aria-valuemax", String(geometry.maxOffset));

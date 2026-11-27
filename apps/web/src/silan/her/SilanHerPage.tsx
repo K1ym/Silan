@@ -707,7 +707,10 @@ function SilanHerConnectedView({
           </section>
 
           {/* Tabs + Desktop Search */}
-          <div className="flex shrink-0 items-center gap-5 overflow-x-auto border-b border-border px-3.5 md:gap-6 md:px-8 lg:px-14">
+          <div
+            data-h-scroll-fade=""
+            className="flex shrink-0 items-center gap-5 overflow-x-auto border-b border-border px-3.5 md:gap-6 md:px-8 lg:px-14"
+          >
             <button
               type="button"
               data-silan-her-tab=""
@@ -785,6 +788,7 @@ function SilanHerConnectedView({
                   <div
                     role="group"
                     aria-label={gt("Filter by space")}
+                    data-h-scroll-fade=""
                     className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap"
                   >
                     {view.spaceChips.map((chip) => {

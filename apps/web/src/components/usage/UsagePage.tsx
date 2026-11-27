@@ -1002,6 +1002,7 @@ function UsageOverview({
           </table>
         ) : (
           <div
+            data-h-scroll-fade=""
             className="overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             role="region"
             aria-label={gt("Usage breakdown by time")}

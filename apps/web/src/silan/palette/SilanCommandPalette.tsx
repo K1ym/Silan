@@ -679,6 +679,7 @@ export function SilanCommandPaletteDialog(props: {
       {submode === "search" ? (
         <div
           data-silan-palette-filters=""
+          data-h-scroll-fade=""
           role="tablist"
           aria-label={gt("Search scope")}
           className="flex items-center gap-1.25 overflow-x-auto px-2.5 py-1.75 sm:px-3.5 sm:py-2"

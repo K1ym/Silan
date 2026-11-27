@@ -12,7 +12,7 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { useState } from "react";
 import { getDesktopSnapShotBridge } from "../../lib/desktopSnapShot";
-import { resolveDiffThemeName } from "../../lib/diffRendering";
+import { DIFF_SURFACE_THEME_UNSAFE_CSS, resolveDiffThemeName } from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -188,6 +188,7 @@ export function CaptureShortcutConfig({
                   theme: resolveDiffThemeName(resolvedTheme),
                   overflow: "wrap",
                   preferredHighlighter: PREFERRED_HIGHLIGHTER,
+                  unsafeCSS: DIFF_SURFACE_THEME_UNSAFE_CSS,
                 }}
               />
             </div>

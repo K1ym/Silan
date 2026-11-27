@@ -124,6 +124,7 @@ export default function Spreadsheet(props: {
       <div
         role="tablist"
         aria-label={gt("Sheets")}
+        data-h-scroll-fade=""
         className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-t border-border px-2"
         onKeyDown={(event) => {
           const current = opened.tabs.findIndex(
@@ -727,6 +728,7 @@ function SpreadsheetGrid(props: {
         aria-rowcount={lastCell.row + 1}
         aria-colcount={lastCell.col + 1}
         aria-activedescendant={`office-cell-${active.row}-${active.col}`}
+        data-h-scroll-fade=""
         className="relative min-h-0 min-w-0 flex-1 select-none overflow-auto bg-white outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <div

@@ -17,6 +17,8 @@ export const PIERRE_TREE_UNSAFE_CSS = `
     svg[data-icon-name='t3-tree-icon-loading'] { animation: t3-tree-spin 1s linear infinite; }
   }
   @keyframes t3-tree-spin { to { transform: rotate(360deg); } }
+  :host, * { scrollbar-width: none !important; -ms-overflow-style: none !important; }
+  :host::-webkit-scrollbar, *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
 `;
 
 export function pierreTreeStyle(colorScheme: "light" | "dark"): CSSProperties {

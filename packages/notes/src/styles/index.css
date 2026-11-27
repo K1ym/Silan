@@ -262,6 +262,63 @@ html.dark :where([data-silan-notes-surface], [data-silan-notes-portal])[data-the
   &,
   * {
     box-sizing: border-box;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  &::-webkit-scrollbar,
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  --h-scroll-fade: 24px;
+
+  @media (max-width: 639px) {
+    --h-scroll-fade: 16px;
+  }
+
+  [data-scroll-fade="right"] {
+    mask-image: linear-gradient(
+      to right,
+      #000 0,
+      #000 calc(100% - var(--h-scroll-fade)),
+      transparent 100%
+    );
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 0,
+      #000 calc(100% - var(--h-scroll-fade)),
+      transparent 100%
+    );
+  }
+
+  [data-scroll-fade="left"] {
+    mask-image: linear-gradient(to right, transparent 0, #000 var(--h-scroll-fade), #000 100%);
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--h-scroll-fade),
+      #000 100%
+    );
+  }
+
+  [data-scroll-fade="both"] {
+    mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--h-scroll-fade),
+      #000 calc(100% - var(--h-scroll-fade)),
+      transparent 100%
+    );
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--h-scroll-fade),
+      #000 calc(100% - var(--h-scroll-fade)),
+      transparent 100%
+    );
   }
 
   &::selection,
@@ -337,54 +394,6 @@ html.dark :where([data-silan-notes-surface], [data-silan-notes-portal])[data-the
 
   .scroller {
     overflow: auto;
-    scrollbar-color: transparent transparent;
-    scrollbar-width: thin;
-  }
-
-  .scroller:hover,
-  .scroller:focus-within {
-    scrollbar-color: var(--fill-control) transparent;
-  }
-
-  .scroller::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-
-  .scroller::-webkit-scrollbar-thumb {
-    border: 3px solid transparent;
-    border-radius: 8px;
-    background: transparent;
-    background-clip: content-box;
-  }
-
-  .scroller:hover::-webkit-scrollbar-thumb,
-  .scroller:focus-within::-webkit-scrollbar-thumb {
-    background: var(--fill-control);
-    background-clip: content-box;
-  }
-
-  @media (prefers-contrast: more) {
-    .scroller,
-    .scroller:hover,
-    .scroller:focus-within {
-      scrollbar-color: var(--ink-2) transparent;
-    }
-
-    .scroller::-webkit-scrollbar-thumb,
-    .scroller:hover::-webkit-scrollbar-thumb,
-    .scroller:focus-within::-webkit-scrollbar-thumb {
-      background: var(--ink-2);
-      background-clip: content-box;
-    }
-  }
-
-  :is(.db__table-wrap, .stbl__scroll, .board, pre.block__editable) {
-    scrollbar-width: none;
-  }
-
-  :is(.db__table-wrap, .stbl__scroll, .board, pre.block__editable)::-webkit-scrollbar {
-    display: none;
   }
 
   .btn {
@@ -486,7 +495,6 @@ html.dark :where([data-silan-notes-surface], [data-silan-notes-portal])[data-the
     padding: 6px;
     overflow-y: auto;
     outline: 0;
-    scrollbar-width: thin;
   }
 
   .menu__section + .menu__section {

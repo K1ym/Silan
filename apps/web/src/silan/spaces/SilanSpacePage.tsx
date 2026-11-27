@@ -1216,6 +1216,7 @@ export function SilanSpacePage({
           <nav
             aria-label={gt("Space sections")}
             data-silan-space-tabs=""
+            data-h-scroll-fade=""
             className="flex items-center gap-4 overflow-x-auto border-b border-border/75 text-xs whitespace-nowrap sm:gap-5"
           >
             {tabs.map((tabItem) => {

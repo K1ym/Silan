@@ -377,4 +377,61 @@ export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
     light-dark(var(--info-foreground), var(--diffs-modified-base))
   ) !important;
 }
+
+:host,
+* {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+:host::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+[data-code][data-scroll-fade="right"] {
+  mask-image: linear-gradient(
+    to right,
+    #000 0,
+    #000 calc(100% - var(--h-scroll-fade, 24px)),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 0,
+    #000 calc(100% - var(--h-scroll-fade, 24px)),
+    transparent 100%
+  );
+}
+[data-code][data-scroll-fade="left"] {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--h-scroll-fade, 24px),
+    #000 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--h-scroll-fade, 24px),
+    #000 100%
+  );
+}
+[data-code][data-scroll-fade="both"] {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--h-scroll-fade, 24px),
+    #000 calc(100% - var(--h-scroll-fade, 24px)),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--h-scroll-fade, 24px),
+    #000 calc(100% - var(--h-scroll-fade, 24px)),
+    transparent 100%
+  );
+}
 `;

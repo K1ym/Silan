@@ -20,6 +20,7 @@ import {
   isVideoAttachment,
 } from "../../types";
 import {
+  DIFF_SURFACE_THEME_UNSAFE_CSS,
   getRenderablePatch,
   resolveDiffThemeName,
   resolveFileDiffPath,
@@ -642,13 +643,14 @@ function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentConte
                 diffStyle: "unified",
                 theme: resolveDiffThemeName(renderedAppearance),
                 preferredHighlighter: PREFERRED_HIGHLIGHTER,
+                unsafeCSS: DIFF_SURFACE_THEME_UNSAFE_CSS,
               }}
             />
           ))}
         </DiffWorkerPoolProvider>
       )}
       {renderablePatch?.kind === "raw" && (
-        <pre className="overflow-x-auto rounded-md bg-muted/40 p-2 text-xs">
+        <pre data-h-scroll-fade="" className="overflow-x-auto rounded-md bg-muted/40 p-2 text-xs">
           {renderablePatch.text}
         </pre>
       )}

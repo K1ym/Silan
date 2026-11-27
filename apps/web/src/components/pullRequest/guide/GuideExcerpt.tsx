@@ -39,11 +39,7 @@ import { excerptLoader } from "./GuideExcerpt.logic";
 import { GuideNoteMarker } from "./GuideNotes";
 import { GuideProse } from "./GuideProse";
 
-const EXCERPT_UNSAFE_CSS = `${DIFF_VIEW_UNSAFE_CSS}
-[data-code]::-webkit-scrollbar-thumb {
-  background-color: var(--diffs-bg-context);
-}
-`;
+const EXCERPT_UNSAFE_CSS = DIFF_VIEW_UNSAFE_CSS;
 
 export interface ExcerptNoteMarker {
   readonly line: number;

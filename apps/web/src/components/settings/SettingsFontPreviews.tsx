@@ -90,6 +90,29 @@ const DIFF_PREVIEW_THEME_BRIDGE = `
     background-color: var(--code-background);
     color: var(--code-foreground);
   }
+  :host,
+  * {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+  }
+  :host::-webkit-scrollbar,
+  *::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+  }
+  [data-code][data-scroll-fade="right"] {
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - var(--h-scroll-fade, 24px)), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - var(--h-scroll-fade, 24px)), transparent 100%);
+  }
+  [data-code][data-scroll-fade="left"] {
+    mask-image: linear-gradient(to right, transparent 0, #000 var(--h-scroll-fade, 24px), #000 100%);
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--h-scroll-fade, 24px), #000 100%);
+  }
+  [data-code][data-scroll-fade="both"] {
+    mask-image: linear-gradient(to right, transparent 0, #000 var(--h-scroll-fade, 24px), #000 calc(100% - var(--h-scroll-fade, 24px)), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--h-scroll-fade, 24px), #000 calc(100% - var(--h-scroll-fade, 24px)), transparent 100%);
+  }
 `;
 
 // Each host is keyed by its html, so the ref callback runs once per document.
@@ -103,7 +126,7 @@ function StaticDiffHtml({ html }: { html: string }) {
     bridge.textContent = DIFF_PREVIEW_THEME_BRIDGE;
     shadow.append(bridge);
   };
-  return <div ref={attachHtml} />;
+  return <div ref={attachHtml} data-diff-preview-host="" />;
 }
 
 const diffPreviewHtmlAtom = Atom.family((theme: DiffThemeName) =>

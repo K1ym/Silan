@@ -4674,7 +4674,6 @@
     flex-direction: column;
     padding: 4px;
     overflow-y: auto;
-    scrollbar-width: thin;
   }
   .multi-pick__line {
     position: relative;
@@ -5061,7 +5060,6 @@
     flex-direction: column;
     padding: 5px;
     overflow-y: auto;
-    scrollbar-width: thin;
   }
 
   .status-menu__group + .status-menu__group {
