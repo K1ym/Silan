@@ -9,6 +9,7 @@ import {
 import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts";
 import {
   ForwardCompatibleArray,
+  ForwardCompatibleOptional,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -227,6 +228,9 @@ export const ServerProviderUpdateState = Schema.Struct({
 });
 export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
 
+export const ProviderInstallSource = Schema.Literals(["local", "managed", "custom", "bundled"]);
+export type ProviderInstallSource = typeof ProviderInstallSource.Type;
+
 export const ServerProvider = Schema.Struct({
   // Only instanceId is stable enough for provider routing.
   instanceId: ProviderInstanceId,
@@ -246,6 +250,10 @@ export const ServerProvider = Schema.Struct({
     Schema.Struct({
       canAuthenticate: Schema.Boolean,
       canInstall: Schema.Boolean,
+      canUninstall: Schema.optionalKey(Schema.Boolean),
+      installSource: ForwardCompatibleOptional(Schema.NullOr(ProviderInstallSource)),
+      managedRuntimeBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+      executablePath: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
       documentationUrl: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
     }),
   ),

@@ -13,7 +13,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { resolveProviderBinaryPath } from "@t3tools/provider-core/server/pathExpansion";
 import { makeMuseTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { makeMuseAdapterV2 } from "./adapter.ts";
@@ -92,10 +92,18 @@ export const MuseDriver: ProviderDriver<
       environment,
       makeMuseEnvironment(hostEnvironment),
     );
+    const managedBinaryPath = host.resolveManagedBinary
+      ? yield* host.resolveManagedBinary(DRIVER_KIND)
+      : null;
     const effectiveConfig = {
       ...config,
       enabled,
-      binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+      binaryPath: resolveProviderBinaryPath({
+        configuredBinaryPath: config.binaryPath,
+        defaultBinaryName: "muse",
+        homeDirectory: yield* HostProcess.HomeDirectory,
+        managedBinaryPath,
+      }),
     } satisfies MuseSettings;
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,

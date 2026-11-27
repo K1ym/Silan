@@ -24,8 +24,10 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeUtil from "node:util";
 
 import * as ModelManifest from "./ModelManifest.ts";
+import { ManagedCliInstallRegistry } from "./ManagedCliReleaseResolvers.ts";
 import { resolveProviderCompatibility } from "./providerCompatibility.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
 import {
@@ -325,6 +327,10 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
+  const managedCliRegistry = yield* Effect.serviceOption(ManagedCliInstallRegistry);
+  const instanceMutator = yield* Effect.serviceOption(
+    ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
+  );
   const runMaintenanceCommand = (
     update: ProviderMaintenanceCommandAction,
     onProgress: (line: string) => Effect.Effect<void>,
@@ -431,6 +437,118 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         : (target.instanceId ?? defaultInstanceIdForDriver(provider));
     const targetVersion = typeof target === "string" ? undefined : target.targetVersion;
     const targetKey = `instance:${instanceId}`;
+
+    // If this instance is running a Silan-managed CLI binary, update through the managed installer.
+    const managedCli = Option.isSome(managedCliRegistry)
+      ? managedCliRegistry.value.get(provider)
+      : undefined;
+    if (managedCli !== undefined && targetVersion === undefined) {
+      const currentInstall = yield* managedCli.state;
+      const currentSnapshot = (yield* providerRegistry.getProviders).find(
+        (candidate) => candidate.instanceId === instanceId,
+      );
+      if (
+        currentInstall.source === "managed" &&
+        currentInstall.installedVersion !== null &&
+        currentSnapshot?.setup?.installSource !== "custom"
+      ) {
+        const startedAt = yield* nowIso;
+        const setUpdateState = (state: ServerProviderUpdateState | null) =>
+          providerRegistry.setProviderMaintenanceActionState({
+            instanceId,
+            action: "update",
+            state,
+          });
+        return yield* commandCoordinator.withCommandLock({
+          targetKey,
+          lockKey: `managed:${provider}`,
+          onQueued: setUpdateState(
+            makeUpdateState({
+              status: "queued",
+              startedAt: null,
+              finishedAt: null,
+              message: "Waiting for another provider update to finish.",
+            }),
+          ).pipe(Effect.asVoid),
+          run: Effect.gen(function* () {
+            yield* setUpdateState(
+              makeUpdateState({
+                status: "running",
+                startedAt,
+                finishedAt: null,
+                message: `Updating ${managedCli.displayName}`,
+              }),
+            );
+            const finalState = yield* installationGate.update(
+              [instanceId],
+              Effect.gen(function* () {
+                const started = yield* managedCli.start;
+                if (started.operationId === null) {
+                  return started;
+                }
+                const terminal = yield* managedCli.changes.pipe(
+                  Stream.filter(
+                    (state) =>
+                      state.operationId !== started.operationId ||
+                      state.phase === "succeeded" ||
+                      state.phase === "failed" ||
+                      state.phase === "cancelled",
+                  ),
+                  Stream.runHead,
+                );
+                return Option.getOrElse(terminal, () => started);
+              }),
+            );
+            const finishedAt = yield* nowIso;
+            if (finalState.phase !== "succeeded") {
+              const providers = yield* setUpdateState(
+                makeUpdateState({
+                  status: "failed",
+                  startedAt,
+                  finishedAt,
+                  message: finalState.message ?? `Could not update ${managedCli.displayName}.`,
+                }),
+              );
+              return { providers };
+            }
+            if (Option.isSome(instanceMutator)) {
+              const sameDriverIds = (yield* providerRegistry.getProviders)
+                .filter((candidate) => candidate.driver === provider)
+                .map((candidate) => candidate.instanceId);
+              if (sameDriverIds.length > 0) {
+                yield* instanceMutator.value.rebuild(sameDriverIds);
+              }
+            }
+            yield* providerRegistry.refreshAfterUpdate(provider, instanceId);
+            const providers = yield* setUpdateState(
+              makeUpdateState({
+                status: "succeeded",
+                startedAt,
+                finishedAt,
+                message: "Provider updated.",
+              }),
+            );
+            return { providers };
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.gen(function* () {
+                const failure = Cause.squash(cause);
+                const providers = yield* setUpdateState(
+                  makeUpdateState({
+                    status: "failed",
+                    startedAt,
+                    finishedAt: yield* nowIso,
+                    message: failure instanceof Error ? failure.message : "Update failed.",
+                  }),
+                );
+                return { providers };
+              }),
+            ),
+          ),
+        });
+      }
+    }
+
     const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
       instanceId,
       provider,

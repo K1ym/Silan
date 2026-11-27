@@ -3,11 +3,14 @@ import {
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   ProviderDriverKind,
+  type ProviderInstallSource,
+  type ProviderInstanceConfig,
   type ProviderInstanceId,
   type SecretReference,
   type ServerProvider,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
+import { isCustomProviderBinaryPath } from "@t3tools/provider-core/server/pathExpansion";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -31,7 +34,15 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettingsModule from "../serverSettings.ts";
 import { refreshWindowsPath } from "../os-jank.ts";
+import * as AntigravityInstallation from "./AntigravityInstallation.ts";
+import * as CodexInstallation from "./CodexInstallation.ts";
+import { computeDirectoryBytes } from "./ManagedBinaryArchiveInstaller.ts";
+import {
+  DEFAULT_CLI_BINARY_NAME_BY_DRIVER,
+  ManagedCliInstallRegistry,
+} from "./ManagedCliReleaseResolvers.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import {
@@ -448,6 +459,16 @@ export const layer = Layer.effect(
     const config = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const managedCliRegistry = yield* Effect.serviceOption(ManagedCliInstallRegistry);
+    const codexInstallation = yield* Effect.serviceOption(CodexInstallation.CodexInstallation);
+    const antigravityInstallation = yield* Effect.serviceOption(
+      AntigravityInstallation.AntigravityInstallation,
+    );
+    const serverSettings = yield* Effect.serviceOption(ServerSettingsModule.ServerSettingsService);
+    const hasSetupEnrichmentDeps =
+      Option.isSome(managedCliRegistry) ||
+      Option.isSome(codexInstallation) ||
+      Option.isSome(antigravityInstallation);
 
     const changesPubSub = yield* Effect.acquireRelease(
       PubSub.unbounded<ReadonlyArray<ServerProvider>>(),
@@ -589,6 +610,191 @@ export const layer = Layer.effect(
       };
     });
 
+    const applyProviderSetupMetadata = Effect.fn("ProviderRegistry.applyProviderSetupMetadata")(
+      function* (
+        provider: ServerProvider,
+        instanceConfigs: Readonly<Record<string, ProviderInstanceConfig>>,
+      ) {
+        if (!hasSetupEnrichmentDeps) return provider;
+        const baseSetup = provider.setup ?? { canAuthenticate: false, canInstall: false };
+        const instanceConfig = instanceConfigs[provider.instanceId];
+        const rawConfig =
+          instanceConfig?.config !== null && typeof instanceConfig?.config === "object"
+            ? (instanceConfig.config as Record<string, unknown>)
+            : null;
+        const driverStr = String(provider.driver);
+
+        if (driverStr === "cursor") {
+          return {
+            ...provider,
+            setup: {
+              ...baseSetup,
+              canInstall: false,
+              canUninstall: false,
+              installSource: "bundled" as ProviderInstallSource,
+              managedRuntimeBytes: null,
+            },
+          };
+        }
+
+        if (driverStr === "acpRegistry") {
+          const customCommandPath =
+            typeof rawConfig?.commandPath === "string" && rawConfig.commandPath.trim().length > 0
+              ? rawConfig.commandPath.trim()
+              : null;
+          if (rawConfig?.source === "local" || customCommandPath !== null) {
+            return {
+              ...provider,
+              setup: {
+                ...baseSetup,
+                canUninstall: false,
+                installSource: "custom" as ProviderInstallSource,
+                managedRuntimeBytes: null,
+                executablePath: customCommandPath,
+              },
+            };
+          }
+          const agentId = typeof rawConfig?.agentId === "string" ? rawConfig.agentId.trim() : "";
+          const agentDir = agentId ? path.join(config.baseDir, "tools", agentId) : null;
+          const bytes =
+            agentDir === null
+              ? 0
+              : yield* computeDirectoryBytes(agentDir).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                );
+          const isManaged = bytes > 0;
+          return {
+            ...provider,
+            setup: {
+              ...baseSetup,
+              canUninstall: isManaged,
+              installSource: (isManaged
+                ? "managed"
+                : provider.installed
+                  ? "local"
+                  : null) as ProviderInstallSource | null,
+              managedRuntimeBytes: isManaged ? bytes : null,
+            },
+          };
+        }
+
+        const binaryPath = typeof rawConfig?.binaryPath === "string" ? rawConfig.binaryPath : "";
+        const defaultName = DEFAULT_CLI_BINARY_NAME_BY_DRIVER[driverStr] ?? driverStr;
+        const hasExternalOpenCodeServer =
+          driverStr === "opencode" &&
+          typeof rawConfig?.serverUrl === "string" &&
+          rawConfig.serverUrl.trim().length > 0;
+        if (hasExternalOpenCodeServer || isCustomProviderBinaryPath(binaryPath, defaultName)) {
+          return {
+            ...provider,
+            setup: {
+              ...baseSetup,
+              canInstall: false,
+              canUninstall: false,
+              installSource: "custom" as ProviderInstallSource,
+              managedRuntimeBytes: null,
+              executablePath: binaryPath.trim() || null,
+            },
+          };
+        }
+
+        if (driverStr === "codex" && Option.isSome(codexInstallation)) {
+          const setupMode = rawConfig?.setupMode;
+          const isManagedMode = setupMode === undefined || setupMode === "managed";
+          const installState = yield* codexInstallation.value.state;
+          const canUninstall = isManagedMode && installState.canRemove;
+          const bytes = canUninstall
+            ? yield* computeDirectoryBytes(codexInstallation.value.managedDirectory).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+              )
+            : null;
+          const installSource: ProviderInstallSource | null =
+            isManagedMode && installState.source === "managed"
+              ? "managed"
+              : provider.installed
+                ? "local"
+                : null;
+          return {
+            ...provider,
+            setup: {
+              ...baseSetup,
+              canInstall: isManagedMode ? true : baseSetup.canInstall,
+              canUninstall,
+              installSource,
+              managedRuntimeBytes: bytes,
+              executablePath: installState.executablePath ?? null,
+            },
+          };
+        }
+
+        if (driverStr === "antigravity" && Option.isSome(antigravityInstallation)) {
+          const installState = yield* antigravityInstallation.value.state;
+          const canUninstall = installState.canRemove;
+          const bytes = canUninstall
+            ? yield* computeDirectoryBytes(antigravityInstallation.value.managedDirectory).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+              )
+            : null;
+          const installSource: ProviderInstallSource | null =
+            installState.installedVersion !== null
+              ? "managed"
+              : provider.installed
+                ? "local"
+                : null;
+          return {
+            ...provider,
+            setup: {
+              ...baseSetup,
+              canInstall: true,
+              canUninstall,
+              installSource,
+              managedRuntimeBytes: bytes,
+              executablePath: installState.executablePath ?? null,
+            },
+          };
+        }
+
+        if (Option.isSome(managedCliRegistry)) {
+          const managed = managedCliRegistry.value.get(provider.driver);
+          if (managed !== undefined) {
+            const installState = yield* managed.state;
+            const isManaged =
+              installState.source === "managed" && installState.installedVersion !== null;
+            return {
+              ...provider,
+              setup: {
+                ...baseSetup,
+                canInstall: managed.isSupportedOnHost,
+                canUninstall: installState.canRemove,
+                installSource: (isManaged
+                  ? "managed"
+                  : provider.installed
+                    ? "local"
+                    : null) as ProviderInstallSource | null,
+                managedRuntimeBytes: installState.canRemove
+                  ? (installState.managedRuntimeBytes ?? null)
+                  : null,
+                executablePath: installState.executablePath ?? null,
+              },
+            };
+          }
+        }
+
+        return {
+          ...provider,
+          setup: {
+            ...baseSetup,
+            canUninstall: false,
+            installSource: (provider.installed ? "local" : null) as ProviderInstallSource | null,
+            managedRuntimeBytes: null,
+          },
+        };
+      },
+    );
+
     const upsertProviders = Effect.fn("upsertProviders")(function* (
       nextProviders: ReadonlyArray<ServerProvider>,
       options?: {
@@ -598,9 +804,19 @@ export const layer = Layer.effect(
       },
     ) {
       const manifest = yield* manifestService.current;
+      const instanceConfigs =
+        hasSetupEnrichmentDeps && Option.isSome(serverSettings)
+          ? yield* serverSettings.value.getSettings.pipe(
+              Effect.map((current) => current.providerInstances),
+              Effect.orElseSucceed((): Readonly<Record<string, ProviderInstanceConfig>> => ({})),
+            )
+          : {};
       const nextProvidersWithUpdateState = yield* Effect.forEach(
         nextProviders,
-        applyProviderUpdateState,
+        (provider) =>
+          applyProviderUpdateState(provider).pipe(
+            Effect.flatMap((updated) => applyProviderSetupMetadata(updated, instanceConfigs)),
+          ),
         {
           concurrency: "unbounded",
         },

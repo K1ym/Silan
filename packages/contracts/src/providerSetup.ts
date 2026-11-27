@@ -151,6 +151,11 @@ export type ProviderAuthCancelInput = typeof ProviderAuthCancelInput.Type;
 
 const ByteCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
+const PositiveStepNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+export const ProviderInstallStep = Schema.Literals(["node", "provider"]);
+export type ProviderInstallStep = typeof ProviderInstallStep.Type;
+
 export const ProviderInstallState = Schema.Struct({
   driver: ProviderDriverKind,
   operationId: Schema.NullOr(SetupOperationId),
@@ -168,7 +173,11 @@ export const ProviderInstallState = Schema.Struct({
   version: Schema.NullOr(TrimmedNonEmptyString),
   installedVersion: Schema.NullOr(TrimmedNonEmptyString),
   executablePath: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
-  source: Schema.optionalKey(Schema.NullOr(Schema.Literals(["managed", "local"]))),
+  source: ForwardCompatibleOptional(Schema.NullOr(Schema.Literals(["managed", "local", "custom"]))),
+  step: ForwardCompatibleOptional(Schema.NullOr(ProviderInstallStep)),
+  stepIndex: Schema.optionalKey(Schema.NullOr(PositiveStepNumber)),
+  stepTotal: Schema.optionalKey(Schema.NullOr(PositiveStepNumber)),
+  managedRuntimeBytes: Schema.optionalKey(Schema.NullOr(ByteCount)),
   canRemove: Schema.Boolean,
   message: Schema.NullOr(Schema.String),
 });

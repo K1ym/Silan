@@ -14,6 +14,7 @@ import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DocumentText from "./DocumentText.ts";
+import * as ManagedCliReleaseResolvers from "./ManagedCliReleaseResolvers.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 
 export const layer = Layer.effect(
@@ -31,6 +32,9 @@ export const layer = Layer.effect(
     );
     // Optional so hosts built without the preview layer still construct.
     const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
+    const managedCliInstallRegistry = yield* Effect.serviceOption(
+      ManagedCliReleaseResolvers.ManagedCliInstallRegistry,
+    );
     return ProviderHost.ProviderHost.of({
       paths: {
         cwd: config.cwd,
@@ -63,6 +67,10 @@ export const layer = Layer.effect(
         },
         Effect.provideService(FileSystem.FileSystem, fileSystem),
       ),
+      ...Option.match(managedCliInstallRegistry, {
+        onNone: () => ({}),
+        onSome: (registry) => ({ resolveManagedBinary: registry.resolveExecutablePath }),
+      }),
       credentials: Effect.fn("ProviderHost.credentials")(function (namespace, bindingId) {
         return ProviderCredentialStore.make(namespace, bindingId).pipe(
           Effect.map((store) => ({

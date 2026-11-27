@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderInstallState,
@@ -21,6 +22,7 @@ import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderInstallation from "./providerInstallation.ts";
+import { ManagedCliInstallRegistry } from "./ManagedCliReleaseResolvers.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
@@ -327,5 +329,123 @@ describe("provider installation routing", () => {
       assert.include(harness.protectedPaths(), executable);
       assert.deepEqual(harness.calls, ["remove", "refresh"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "routes generic managed CLI installs and reference-counts cleanupRemovedInstanceRuntime",
+    () =>
+      Effect.gen(function* () {
+        const opencodeDriver = ProviderDriverKind.make("opencode");
+        const opencodeId = ProviderInstanceId.make("opencode");
+        const opencodeWorkId = ProviderInstanceId.make("opencode_work");
+        const fxDriver = ProviderDriverKind.make("fx");
+        const fxId = ProviderInstanceId.make("fx");
+        const calls: string[] = [];
+        const opencodeState: ProviderInstallState = {
+          ...state,
+          driver: opencodeDriver,
+        };
+        const fxState: ProviderInstallState = {
+          ...state,
+          driver: fxDriver,
+        };
+        const all = [instance(opencodeDriver, opencodeId), instance(fxDriver, fxId)];
+        const managedLayer = Layer.succeed(ManagedCliInstallRegistry, {
+          get: (kind) =>
+            kind === opencodeDriver
+              ? {
+                  driver: opencodeDriver,
+                  displayName: "OpenCode",
+                  managedDirectory: "/unused/opencode",
+                  isSupportedOnHost: true,
+                  resolve: Effect.succeed(null),
+                  managedRuntimeBytes: Effect.succeed(null),
+                  start: Effect.sync(() => {
+                    calls.push("opencode-start");
+                    return { ...opencodeState, operationId: "op-1", phase: "downloading" as const };
+                  }),
+                  cancel: () => Effect.succeed(opencodeState),
+                  state: Effect.succeed(opencodeState),
+                  changes: Stream.succeed({
+                    ...opencodeState,
+                    operationId: "op-1",
+                    phase: "succeeded" as const,
+                  }),
+                  checkForUpdate: Effect.void,
+                  remove: () =>
+                    Effect.sync(() => {
+                      calls.push("opencode-remove");
+                    }),
+                }
+              : kind === fxDriver
+                ? {
+                    driver: fxDriver,
+                    displayName: "fx",
+                    managedDirectory: "/unused/fx",
+                    isSupportedOnHost: false,
+                    resolve: Effect.succeed(null),
+                    managedRuntimeBytes: Effect.succeed(null),
+                    start: Effect.die("unsupported host must not start"),
+                    cancel: () => Effect.succeed(fxState),
+                    state: Effect.succeed(fxState),
+                    changes: Stream.succeed(fxState),
+                    checkForUpdate: Effect.void,
+                    remove: () => Effect.void,
+                  }
+                : undefined,
+          list: [],
+          resolveExecutablePath: () => Effect.succeed(null),
+        });
+        const dependencies = Layer.mergeAll(
+          ServerSettings.layerTest(),
+          managedLayer,
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            getInstance: (id) => Effect.succeed(all.find((entry) => entry.instanceId === id)),
+            listInstances: Effect.succeed(all),
+          }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            refreshInstance: () => Effect.succeed([]),
+          }),
+          Layer.mock(CodexInstallation.CodexInstallation)({ managedDirectory: "/unused-codex" }),
+          Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+            managedDirectory: "/unused-agy",
+          }),
+        );
+        const router = yield* ProviderInstallation.ProviderInstallation.pipe(
+          Effect.provide(ProviderInstallation.layer.pipe(Layer.provide(dependencies))),
+        );
+
+        yield* router.start({ instanceId: opencodeId });
+        assert.include(calls, "opencode-start");
+
+        const unsupportedError = yield* Effect.flip(router.start({ instanceId: fxId }));
+        assert.include(unsupportedError.detail, "not supported on this host");
+
+        // Another instance still uses OpenCode managed runtime -> must NOT remove it.
+        yield* router.cleanupRemovedInstanceRuntime!({
+          instanceId: opencodeId,
+          removedInstance: { driver: opencodeDriver, enabled: true },
+          remainingSettings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {
+              [opencodeWorkId]: { driver: opencodeDriver, enabled: true },
+            },
+            dismissedProviderInstances: [opencodeId],
+          },
+        });
+        assert.notInclude(calls, "opencode-remove");
+
+        // Last instance removed -> removes managed runtime.
+        yield* router.cleanupRemovedInstanceRuntime!({
+          instanceId: opencodeWorkId,
+          removedInstance: { driver: opencodeDriver, enabled: true },
+          remainingSettings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {},
+            dismissedProviderInstances: [opencodeId],
+          },
+        });
+        assert.include(calls, "opencode-remove");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

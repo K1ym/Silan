@@ -15,7 +15,11 @@ import * as NodeHttp from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts";
+import {
+  EnvironmentHttpApi,
+  type ProviderDriverKind,
+  type RepositoryIdentity,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
@@ -124,8 +128,10 @@ import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
+import * as ManagedCliReleaseResolvers from "./provider/ManagedCliReleaseResolvers.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import * as ProviderInstanceRegistryMutator from "./provider/ProviderInstanceRegistryMutator.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
@@ -648,27 +654,52 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
   Effect.gen(function* () {
     const antigravity = yield* AntigravityInstallation.AntigravityInstallation;
     const codex = yield* CodexInstallation.CodexInstallation;
+    const managedClis = yield* ManagedCliReleaseResolvers.ManagedCliInstallRegistry;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const mutator = yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const providers = yield* ProviderRegistry.ProviderRegistry;
-    yield* Stream.merge(
-      antigravity.changes.pipe(
+    const watchVersionChanges = (
+      changes: Stream.Stream<{
+        readonly driver: ProviderDriverKind;
+        readonly installedVersion: string | null;
+      }>,
+    ) =>
+      changes.pipe(
         Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),
         Stream.drop(1),
-      ),
-      codex.changes.pipe(
-        Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),
-        Stream.drop(1),
-      ),
+      );
+    const managedCliStreams = managedClis.list.map((installation) =>
+      watchVersionChanges(installation.changes),
+    );
+    yield* Stream.mergeAll(
+      [
+        watchVersionChanges(antigravity.changes),
+        watchVersionChanges(codex.changes),
+        ...managedCliStreams,
+      ],
+      { concurrency: "unbounded" },
     ).pipe(
       Stream.runForEach((state) =>
         instances.listInstances.pipe(
-          Effect.flatMap((entries) =>
-            Effect.forEach(
-              entries.filter((instance) => instance.driverKind === state.driver),
-              (instance) => providers.refreshInstance(instance.instanceId),
-              { discard: true },
-            ),
-          ),
+          Effect.flatMap((entries) => {
+            const matching = entries.filter((instance) => instance.driverKind === state.driver);
+            const isManagedCli = managedClis.get(state.driver) !== undefined;
+            return (
+              isManagedCli && matching.length > 0
+                ? mutator.rebuild(matching.map((instance) => instance.instanceId))
+                : Effect.void
+            ).pipe(
+              Effect.andThen(
+                Effect.forEach(
+                  matching,
+                  (instance) => providers.refreshInstance(instance.instanceId),
+                  {
+                    discard: true,
+                  },
+                ),
+              ),
+            );
+          }),
         ),
       ),
       Effect.forkScoped,
@@ -765,6 +796,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
         Layer.provide(layerServerSettings),
       ),
       CodexInstallation.CodexInstallation.layer,
+      ManagedCliReleaseResolvers.ManagedCliInstallRegistry.layer,
     ),
   ),
 );

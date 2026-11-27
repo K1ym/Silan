@@ -1,6 +1,7 @@
 import type {
   BackgroundScope,
   ChatAttachment,
+  ProviderDriverKind,
   ServerSettings,
   ServerSettingsError,
 } from "@t3tools/contracts";
@@ -49,6 +50,8 @@ export class ProviderHost extends Context.Service<
     /** Absolute attachment path, or null if the ID does not resolve inside attachmentsDir. */
     readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
+    /** Returns the Silan-managed executable path for a driver when installed on disk. */
+    readonly resolveManagedBinary?: (driver: ProviderDriverKind) => Effect.Effect<string | null>;
     /**
      * Counts a running agent for local server discovery, so listeners carrying its
      * T3CODE_THREAD_ID show under its thread. Call the returned function when it stops.

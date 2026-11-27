@@ -57,6 +57,7 @@ import {
   OrchestrationSearchThreadsError,
   OrchestrationV2SearchThreadError,
   OrchestrationGetTurnDiffError,
+  ProviderDriverKind,
   ORCHESTRATION_V2_WS_METHODS,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   CLIENT_CAPABILITIES_QUERY_PARAM,
@@ -2816,9 +2817,36 @@ export const layerWsRpc = (
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
+            const removedInstance =
+              providerInstanceMutation?.operation === "remove" &&
+              providerInstanceMutation.deleteManagedRuntime === true
+                ? yield* serverSettings.getSettings.pipe(
+                    Effect.map(
+                      (current) =>
+                        current.providerInstances[providerInstanceMutation.instanceId] ?? {
+                          driver: ProviderDriverKind.make(providerInstanceMutation.instanceId),
+                        },
+                    ),
+                    Effect.orElseSucceed(() => undefined),
+                  )
+                : undefined;
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            if (
+              providerInstanceMutation?.operation === "remove" &&
+              providerInstanceMutation.deleteManagedRuntime === true &&
+              removedInstance !== undefined &&
+              providerInstallation.cleanupRemovedInstanceRuntime !== undefined
+            ) {
+              yield* providerInstallation
+                .cleanupRemovedInstanceRuntime({
+                  instanceId: providerInstanceMutation.instanceId,
+                  removedInstance,
+                  remainingSettings: settings,
+                })
+                .pipe(Effect.ignore({ log: true }));
+            }
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
         [WS_METHODS.serverUpdateSilanModelSettings]: ({ model }) =>
