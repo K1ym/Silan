@@ -231,6 +231,38 @@ export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
 export const ProviderInstallSource = Schema.Literals(["local", "managed", "custom", "bundled"]);
 export type ProviderInstallSource = typeof ProviderInstallSource.Type;
 
+export const ProviderDiscoveryNotice = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  displayName: TrimmedNonEmptyString,
+  executablePath: TrimmedNonEmptyString,
+  detectedAt: IsoDateTime,
+});
+export type ProviderDiscoveryNotice = typeof ProviderDiscoveryNotice.Type;
+
+export const ServerDiscoverProvidersInput = Schema.Struct({
+  force: Schema.optionalKey(Schema.Boolean),
+});
+export type ServerDiscoverProvidersInput = typeof ServerDiscoverProvidersInput.Type;
+
+export const ServerDiscoverProvidersResult = Schema.Struct({
+  discoveries: Schema.Array(ProviderDiscoveryNotice),
+});
+export type ServerDiscoverProvidersResult = typeof ServerDiscoverProvidersResult.Type;
+
+export const ServerAcknowledgeProviderDiscoveriesInput = Schema.Struct({
+  ids: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ServerAcknowledgeProviderDiscoveriesInput =
+  typeof ServerAcknowledgeProviderDiscoveriesInput.Type;
+
+export const ServerAcknowledgeProviderDiscoveriesResult = Schema.Struct({
+  discoveries: Schema.Array(ProviderDiscoveryNotice),
+});
+export type ServerAcknowledgeProviderDiscoveriesResult =
+  typeof ServerAcknowledgeProviderDiscoveriesResult.Type;
+
 export const ServerProvider = Schema.Struct({
   // Only instanceId is stable enough for provider routing.
   instanceId: ProviderInstanceId,
@@ -752,6 +784,8 @@ export const ServerConfig = Schema.Struct({
   providers: ServerProviders,
   /** Drivers unsupported on the target server's OS/arch; clients hide them without reading browser UA. */
   unsupportedProviderDrivers: Schema.optionalKey(Schema.Array(ProviderDriverKind)),
+  /** Unread one-shot notices for locally installed CLIs auto-discovered by the host. */
+  providerDiscoveries: Schema.optionalKey(Schema.Array(ProviderDiscoveryNotice)),
   availableEditors: ForwardCompatibleArray(EditorId),
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
   /** Hints only; verify each address answers as this environment. */
@@ -994,6 +1028,20 @@ export const ServerConfigStreamUsageLimitSourcesUpdatedEvent = Schema.Struct({
 export type ServerConfigStreamUsageLimitSourcesUpdatedEvent =
   typeof ServerConfigStreamUsageLimitSourcesUpdatedEvent.Type;
 
+export const ServerConfigProviderDiscoveriesUpdatedPayload = Schema.Struct({
+  discoveries: Schema.Array(ProviderDiscoveryNotice),
+});
+export type ServerConfigProviderDiscoveriesUpdatedPayload =
+  typeof ServerConfigProviderDiscoveriesUpdatedPayload.Type;
+
+export const ServerConfigStreamProviderDiscoveriesUpdatedEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("providerDiscoveriesUpdated"),
+  payload: ServerConfigProviderDiscoveriesUpdatedPayload,
+});
+export type ServerConfigStreamProviderDiscoveriesUpdatedEvent =
+  typeof ServerConfigStreamProviderDiscoveriesUpdatedEvent.Type;
+
 export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSnapshotEvent,
   ServerConfigStreamKeybindingsUpdatedEvent,
@@ -1002,6 +1050,7 @@ export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSettingsUpdatedEvent,
   ServerConfigStreamEnvironmentThemesUpdatedEvent,
   ServerConfigStreamUsageLimitSourcesUpdatedEvent,
+  ServerConfigStreamProviderDiscoveriesUpdatedEvent,
 ]);
 export type ServerConfigStreamEvent = typeof ServerConfigStreamEvent.Type;
 

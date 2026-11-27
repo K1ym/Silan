@@ -42,7 +42,7 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m as resolveNow, type MessageResolver } from "../../i18n/messages";
 
@@ -649,6 +649,9 @@ export function EnvironmentProviderSettings({
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const discoverServerProviders = useAtomCommand(serverEnvironment.discoverProviders, {
+    reportFailure: false,
+  });
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider, {
     reportFailure: false,
   });
@@ -723,12 +726,21 @@ export function EnvironmentProviderSettings({
   );
   const defaultProviderHealthRefreshIntervalSeconds = durationToSeconds(providerHealthPreset);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- trigger throttled host CLI discovery when Provider settings opens
+  useEffect(() => {
+    if (readOnly || !readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+    void discoverServerProviders({ environmentId, input: {} });
+  }, [discoverServerProviders, environmentId, readOnly]);
+
   const refreshProviders = () => {
     if (refreshingRef.current || !readEnvironmentScope(environmentId, AuthOrchestrationReadScope))
       return;
     refreshingRef.current = true;
     setIsRefreshingProviders(true);
     void (async () => {
+      if (!readOnly && readEnvironmentScope(environmentId, AuthProvidersManageScope)) {
+        await discoverServerProviders({ environmentId, input: { force: true } });
+      }
       const result = await refreshServerProviders({
         environmentId,
         input: { refreshModels: true, reloadSecrets: true },

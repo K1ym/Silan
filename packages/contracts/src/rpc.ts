@@ -466,6 +466,10 @@ import {
   ServerPrepareTriageResult,
   OtlpEndpointCheckResult,
   ServerConfig,
+  ServerAcknowledgeProviderDiscoveriesInput,
+  ServerAcknowledgeProviderDiscoveriesResult,
+  ServerDiscoverProvidersInput,
+  ServerDiscoverProvidersResult,
   ServerProviderUpdateError,
   ServerProviderUpdateInput,
   ServerLifecycleStreamEvent,
@@ -657,6 +661,8 @@ export const WS_METHODS = {
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
+  serverDiscoverProviders: "server.discoverProviders",
+  serverAcknowledgeProviderDiscoveries: "server.acknowledgeProviderDiscoveries",
   serverUpdateProvider: "server.updateProvider",
   serverUpdateServer: "server.updateServer",
   serverUpdateServerWithProgress: "server.updateServerWithProgress",
@@ -1058,6 +1064,21 @@ const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourc
   success: SourceControlDiscoveryResult,
   error: EnvironmentAuthorizationError,
 });
+
+const WsServerDiscoverProvidersRpc = Rpc.make(WS_METHODS.serverDiscoverProviders, {
+  payload: ServerDiscoverProvidersInput,
+  success: ServerDiscoverProvidersResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsServerAcknowledgeProviderDiscoveriesRpc = Rpc.make(
+  WS_METHODS.serverAcknowledgeProviderDiscoveries,
+  {
+    payload: ServerAcknowledgeProviderDiscoveriesInput,
+    success: ServerAcknowledgeProviderDiscoveriesResult,
+    error: EnvironmentAuthorizationError,
+  },
+);
 
 const WsServerCheckSecretSourceRpc = Rpc.make(WS_METHODS.serverCheckSecretSource, {
   payload: Schema.Struct({ source: SecretReference }),
@@ -2276,6 +2297,8 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
     /** Opt-in protects older clients that reject unknown theme event types. */
     environmentThemes: Schema.optional(Schema.Boolean),
     usageLimitSources: Schema.optional(Schema.Boolean),
+    /** Opt-in protects older clients that reject unknown discovery notice events. */
+    providerDiscoveries: Schema.optional(Schema.Boolean),
     /** Advertise client handling before the server offers /usage-limits, or older clients send it as a prompt. */
     usageLimitsCommand: Schema.optional(Schema.Boolean),
     /** Omit per-cwd provider snapshots; the client fetches its cwd through `server.refreshProviders`. */
@@ -2771,6 +2794,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
+  WsServerDiscoverProvidersRpc,
+  WsServerAcknowledgeProviderDiscoveriesRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,
   WsProviderAuthStartRpc,

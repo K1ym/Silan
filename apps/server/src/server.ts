@@ -126,6 +126,7 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
+import * as ProviderAutoDiscovery from "./provider/ProviderAutoDiscovery.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ManagedCliReleaseResolvers from "./provider/ManagedCliReleaseResolvers.ts";
@@ -763,6 +764,17 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const lifecycle = yield* ServerLifecycleEvents.ServerLifecycleEvents;
+      const discovery = yield* ProviderAutoDiscovery.ProviderAutoDiscovery;
+      yield* lifecycle.awaitReady.pipe(
+        Effect.andThen(discovery.scan({ force: true })),
+        Effect.ignore({ log: true }),
+        Effect.forkScoped,
+      );
+    }),
+  ),
   ProviderInstallation.layer,
   ReplayMarkers.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
@@ -781,7 +793,13 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
   Layer.provideMerge(layerPersistence),
   Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
-  Layer.provideMerge(ProviderRegistry.layer),
+  Layer.provideMerge(ProviderRegistry.layer.pipe(Layer.provide(layerServerSettings))),
+  Layer.provideMerge(
+    ProviderAutoDiscovery.ProviderAutoDiscovery.layer.pipe(
+      Layer.provide(layerServerSettings),
+      Layer.provide(ManagedPolicy.layer),
+    ),
+  ),
   Layer.provideMerge(
     ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(SqlitePersistence.layerConfig)),
   ),

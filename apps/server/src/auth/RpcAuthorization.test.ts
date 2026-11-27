@@ -45,6 +45,8 @@ describe("RPC authorization scopes", () => {
   it.each([
     [WS_METHODS.serverUpdateSilanModelSettings, AuthSettingsWriteScope],
     [WS_METHODS.serverListSilanModels, AuthSettingsWriteScope],
+    [WS_METHODS.serverDiscoverProviders, AuthProvidersManageScope],
+    [WS_METHODS.serverAcknowledgeProviderDiscoveries, AuthProvidersManageScope],
     [WS_METHODS.silanConfigureMcp, AuthSettingsWriteScope],
     [WS_METHODS.silanForkConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.silanCreateConversation, AuthOrchestrationOperateScope],

@@ -7,6 +7,7 @@ import {
 } from "../errors/translatable.ts";
 import {
   type EnvironmentId,
+  type ProviderDiscoveryNotice,
   type ProviderInstanceId,
   type ServerConfig,
   type ServerConfigStreamEvent,
@@ -452,6 +453,7 @@ export interface ServerConfigSubscriptionOptions {
   readonly environmentThemes?: boolean;
   readonly usageLimitSources?: boolean;
   readonly usageLimitsCommand?: boolean;
+  readonly providerDiscoveries?: boolean;
   readonly providerCatalogsOnDemand?: boolean;
   readonly providerCatalogDigests?: boolean;
   readonly providerStatusDeltas?: boolean;
@@ -568,6 +570,7 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
       const {
         environmentThemes: _themes,
         usageLimitSources: _sources,
+        providerDiscoveries: _discoveries,
         lastEventLoopStall: _stall,
         serverTime: _serverTime,
         ...cacheable
@@ -624,6 +627,7 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
       ...(subscription.environmentThemes === true ? { environmentThemes: true } : {}),
       ...(subscription.usageLimitSources === true ? { usageLimitSources: true } : {}),
       ...(subscription.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
+      ...(subscription.providerDiscoveries === true ? { providerDiscoveries: true } : {}),
       ...(subscription.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
       ...(subscription.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
       ...(subscription.providerStatusDeltas === true ? { providerStatusDeltas: true } : {}),
@@ -923,6 +927,7 @@ export function createServerEnvironmentAtoms<R, E>(
     readonly environmentThemes?: boolean;
     readonly usageLimitSources?: boolean;
     readonly usageLimitsCommand?: boolean;
+    readonly providerDiscoveries?: boolean;
     readonly providerCatalogsOnDemand?: boolean;
     readonly providerCatalogDigests?: boolean;
     readonly providerStatusDeltas?: boolean;
@@ -951,6 +956,7 @@ export function createServerEnvironmentAtoms<R, E>(
             ...(options.environmentThemes === true ? { environmentThemes: true } : {}),
             ...(options.usageLimitSources === true ? { usageLimitSources: true } : {}),
             ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
+            ...(options.providerDiscoveries === true ? { providerDiscoveries: true } : {}),
             ...(options.providerCatalogsOnDemand === true
               ? { providerCatalogsOnDemand: true }
               : {}),
@@ -979,6 +985,10 @@ export function createServerEnvironmentAtoms<R, E>(
   const emptyConfigAtom = Atom.make<ServerConfig | null>(null).pipe(
     Atom.withLabel("environment-data:server:config:empty"),
   );
+  const emptyProviderDiscoveries: ReadonlyArray<ProviderDiscoveryNotice> = [];
+  const emptyProviderDiscoveriesAtom = Atom.make<ReadonlyArray<ProviderDiscoveryNotice>>(
+    emptyProviderDiscoveries,
+  ).pipe(Atom.withLabel("environment-data:server:provider-discoveries:empty"));
   const configValueAtom = Atom.family((environmentId: EnvironmentId | null) => {
     if (environmentId === null) {
       return emptyConfigAtom;
@@ -1003,6 +1013,15 @@ export function createServerEnvironmentAtoms<R, E>(
       previousProviders = reuseUnchanged(previousProviders, merged.providers);
       return { ...merged, providers: previousProviders };
     }).pipe(Atom.withLabel(`environment-data:server:config:${environmentId}`));
+  });
+  const providerDiscoveriesAtom = Atom.family((environmentId: EnvironmentId | null) => {
+    if (environmentId === null) {
+      return emptyProviderDiscoveriesAtom;
+    }
+    return Atom.make(
+      (get): ReadonlyArray<ProviderDiscoveryNotice> =>
+        get(configValueAtom(environmentId))?.providerDiscoveries ?? emptyProviderDiscoveries,
+    ).pipe(Atom.withLabel(`environment-data:server:provider-discoveries:${environmentId}`));
   });
   const updateStateValueAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) =>
@@ -1634,6 +1653,7 @@ export function createServerEnvironmentAtoms<R, E>(
       staleTimeMs: 5 * 60_000,
     }),
     configProjection,
+    providerDiscoveriesAtom,
     welcome,
     legacyThreadMigration: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:legacy-thread-migration",
@@ -1913,6 +1933,22 @@ export function createServerEnvironmentAtoms<R, E>(
     listSilanModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-silan-models",
       tag: WS_METHODS.serverListSilanModels,
+    }),
+    discoverProviders: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:discover-providers",
+      tag: WS_METHODS.serverDiscoverProviders,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId }) => environmentId,
+      },
+    }),
+    acknowledgeProviderDiscoveries: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:acknowledge-provider-discoveries",
+      tag: WS_METHODS.serverAcknowledgeProviderDiscoveries,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId }) => environmentId,
+      },
     }),
     retryResourceTelemetry: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:retry-resource-telemetry",

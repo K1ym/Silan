@@ -188,6 +188,7 @@ import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/s
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import * as ProviderAutoDiscovery from "./provider/ProviderAutoDiscovery.ts";
 import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
@@ -1568,6 +1569,9 @@ export const layerWsRpc = (
       const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
       const providerAuth = yield* ProviderAuthService.ProviderAuthService;
       const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
+      const providerAutoDiscovery = yield* Effect.serviceOption(
+        ProviderAutoDiscovery.ProviderAutoDiscovery,
+      );
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
       const npmRelease = yield* NpmRelease.NpmRelease;
       const config = yield* ServerConfig.ServerConfig;
@@ -1875,6 +1879,10 @@ export const layerWsRpc = (
             : directEndpoints.resolve(),
         });
 
+        const providerDiscoveries = Option.isSome(providerAutoDiscovery)
+          ? yield* providerAutoDiscovery.value.currentDiscoveries
+          : undefined;
+
         return {
           environment,
           silanConversations: true,
@@ -1902,6 +1910,7 @@ export const layerWsRpc = (
             BUILT_IN_DRIVERS.map((driver) => driver.driverKind),
             environment.platform,
           ),
+          ...(providerDiscoveries === undefined ? {} : { providerDiscoveries }),
           ...discovery,
           observability: {
             logsDirectoryPath: config.logsDir,
@@ -2864,6 +2873,18 @@ export const layerWsRpc = (
               ),
             ),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
+        [WS_METHODS.serverDiscoverProviders]: (input) =>
+          Option.isSome(providerAutoDiscovery)
+            ? providerAutoDiscovery.value
+                .scan(input.force === undefined ? {} : { force: input.force })
+                .pipe(Effect.map((discoveries) => ({ discoveries })))
+            : Effect.succeed({ discoveries: [] }),
+        [WS_METHODS.serverAcknowledgeProviderDiscoveries]: (input) =>
+          Option.isSome(providerAutoDiscovery)
+            ? providerAutoDiscovery.value
+                .acknowledge(input.ids)
+                .pipe(Effect.map((discoveries) => ({ discoveries })))
+            : Effect.succeed({ discoveries: [] }),
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
@@ -3618,6 +3639,17 @@ export const layerWsRpc = (
                       })),
                     )
                   : Stream.empty;
+              const providerDiscoveryUpdates =
+                input.providerDiscoveries === true && Option.isSome(providerAutoDiscovery)
+                  ? providerAutoDiscovery.value.changes.pipe(
+                      Stream.drop(1),
+                      Stream.map((discoveries) => ({
+                        version: 1 as const,
+                        type: "providerDiscoveriesUpdated" as const,
+                        payload: { discoveries },
+                      })),
+                    )
+                  : Stream.empty;
               const settingsUpdates = settingsChanges.pipe(
                 Stream.map((settings) =>
                   ServerSettings.redactServerSettingsForClient(settings, settingsClient),
@@ -3637,7 +3669,10 @@ export const layerWsRpc = (
                   providerStatuses,
                   Stream.merge(
                     settingsUpdates,
-                    Stream.merge(environmentThemeUpdates, usageLimitSourceUpdates),
+                    Stream.merge(
+                      environmentThemeUpdates,
+                      Stream.merge(usageLimitSourceUpdates, providerDiscoveryUpdates),
+                    ),
                   ),
                 ),
               );

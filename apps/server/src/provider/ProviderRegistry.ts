@@ -46,6 +46,7 @@ import {
   DEFAULT_CLI_BINARY_NAME_BY_DRIVER,
   ManagedCliInstallRegistry,
 } from "./ManagedCliReleaseResolvers.ts";
+import * as ProviderAutoDiscovery from "./ProviderAutoDiscovery.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import {
@@ -468,14 +469,13 @@ export const layer = Layer.effect(
       AntigravityInstallation.AntigravityInstallation,
     );
     const serverSettings = yield* Effect.serviceOption(ServerSettingsModule.ServerSettingsService);
+    const autoDiscovery = yield* Effect.serviceOption(ProviderAutoDiscovery.ProviderAutoDiscovery);
     const hostPlatform = executionEnvironmentPlatformFromNode(
       yield* HostProcess.Platform,
       yield* HostProcess.Architecture,
     );
     const hasSetupEnrichmentDeps =
-      Option.isSome(managedCliRegistry) ||
-      Option.isSome(codexInstallation) ||
-      Option.isSome(antigravityInstallation);
+      Option.isSome(managedCliRegistry) || Option.isSome(autoDiscovery);
 
     const changesPubSub = yield* Effect.acquireRelease(
       PubSub.unbounded<ReadonlyArray<ServerProvider>>(),
@@ -624,11 +624,16 @@ export const layer = Layer.effect(
       ) {
         if (!hasSetupEnrichmentDeps) return provider;
         const supportedOnHost = isProviderDriverSupportedOnPlatform(provider.driver, hostPlatform);
+        const localExecutablePath =
+          provider.installed && Option.isSome(autoDiscovery)
+            ? yield* autoDiscovery.value.getDetectedLocalExecutablePath(provider.driver)
+            : null;
         const withHostSupport = (
           setup: NonNullable<ServerProvider["setup"]>,
         ): NonNullable<ServerProvider["setup"]> => ({
           ...setup,
           canInstall: supportedOnHost ? setup.canInstall : false,
+          executablePath: setup.executablePath ?? localExecutablePath,
           supportedOnHost,
         });
         const baseSetup = provider.setup ?? { canAuthenticate: false, canInstall: false };

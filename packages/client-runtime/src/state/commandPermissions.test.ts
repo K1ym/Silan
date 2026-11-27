@@ -101,6 +101,41 @@ describe("command permissions", () => {
     }),
   );
 
+  it.effect(
+    "requires provider management grant to discover or acknowledge discovered providers",
+    () =>
+      Effect.gen(function* () {
+        const registry = yield* setup;
+        const discover = createCommandPermissions(runtime, WS_METHODS.serverDiscoverProviders);
+        const ack = createCommandPermissions(
+          runtime,
+          WS_METHODS.serverAcknowledgeProviderDiscoveries,
+        );
+        registry.set(
+          sessions(env),
+          AsyncResult.success({
+            ...grant(false),
+            scopes: [AuthOrchestrationReadScope],
+            permissions: [AuthOrchestrationReadScope],
+          }),
+        );
+        expect(registry.get(discover.permissionAtom(env))).toBe(false);
+        expect(registry.get(ack.permissionAtom(env))).toBe(false);
+        registry.set(
+          sessions(env),
+          AsyncResult.success({
+            ...grant(false),
+            scopes: [AuthProvidersManageScope],
+            permissions: [AuthProvidersManageScope],
+          }),
+        );
+        expect(registry.get(discover.permissionAtom(env))).toBe(true);
+        expect(registry.get(ack.permissionAtom(env))).toBe(true);
+        yield* discover.authorize(registry, env);
+        yield* ack.authorize(registry, env);
+      }),
+  );
+
   it.effect("requires the destination preview grant to close a browser tab", () =>
     Effect.gen(function* () {
       const registry = yield* setup;

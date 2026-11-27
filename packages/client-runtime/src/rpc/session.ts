@@ -106,12 +106,17 @@ type UsageLimitSourcesUpdatedEvent = Extract<
   ServerConfigStreamEvent,
   { readonly type: "usageLimitSourcesUpdated" }
 >;
+type ProviderDiscoveriesUpdatedEvent = Extract<
+  ServerConfigStreamEvent,
+  { readonly type: "providerDiscoveriesUpdated" }
+>;
 
 interface ServerConfigReplayState {
   readonly projection: ServerConfigProjection;
   readonly revision: number;
   readonly themesEvent: EnvironmentThemesUpdatedEvent | undefined;
   readonly sourcesEvent: UsageLimitSourcesUpdatedEvent | undefined;
+  readonly discoveriesEvent: ProviderDiscoveriesUpdatedEvent | undefined;
 }
 
 interface BufferedServerConfigEvent {
@@ -132,6 +137,7 @@ function serverConfigReplayEvents(
     snapshot,
     ...(state.themesEvent === undefined ? [] : [state.themesEvent]),
     ...(state.sourcesEvent === undefined ? [] : [state.sourcesEvent]),
+    ...(state.discoveriesEvent === undefined ? [] : [state.discoveriesEvent]),
   ];
 }
 
@@ -338,6 +344,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
                 event.type === "usageLimitSourcesUpdated"
                   ? event
                   : Option.getOrUndefined(current)?.sourcesEvent,
+              discoveriesEvent:
+                event.type === "providerDiscoveriesUpdated"
+                  ? event
+                  : Option.getOrUndefined(current)?.discoveriesEvent,
             } satisfies ServerConfigReplayState;
             return [
               Option.some({ event, replay: next, revision: next.revision }),
