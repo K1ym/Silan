@@ -511,6 +511,50 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "dismisses deleted default provider slots, blocks fallback, and clears dismissal on re-add",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const codexId = ProviderInstanceId.make("codex");
+        const secondaryId = ProviderInstanceId.make("codex_work");
+
+        yield* serverSettings.updateProviderInstance({
+          operation: "create",
+          instanceId: secondaryId,
+          instance: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        });
+        yield* serverSettings.updateProviderInstance({
+          operation: "remove",
+          instanceId: secondaryId,
+        });
+        assert.deepEqual((yield* serverSettings.getSettings).dismissedProviderInstances, []);
+
+        const afterDelete = yield* serverSettings.updateProviderInstance({
+          operation: "remove",
+          instanceId: codexId,
+        });
+        assert.deepEqual(afterDelete.dismissedProviderInstances, [codexId]);
+        assert.isUndefined(afterDelete.providerInstances[codexId]);
+        assert.equal(afterDelete.textGenerationModelSelection.instanceId, "claudeAgent");
+
+        const persisted = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.deepEqual(persisted.dismissedProviderInstances, [codexId]);
+
+        const afterReAdd = yield* serverSettings.updateProviderInstance({
+          operation: "create",
+          instanceId: codexId,
+          instance: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        });
+        assert.deepEqual(afterReAdd.dismissedProviderInstances, []);
+        assert.equal(afterReAdd.providerInstances[codexId]?.enabled, true);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("creates provider instances atomically without overwriting a concurrent add", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
@@ -2804,6 +2848,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         });
         yield* service.updateProviderInstance({ operation: "remove", instanceId: cursorId });
         assert.isUndefined((yield* service.getSettings).providerInstances[cursorId]);
+
+        // Disallowed default slots can also be disabled or removed, and cannot be re-enabled afterwards.
+        const defaultCursorId = ProviderInstanceId.make("cursor");
+        yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId: defaultCursorId,
+          instance: { driver: cursor, enabled: false },
+        });
+        yield* service.updateProviderInstance({ operation: "remove", instanceId: defaultCursorId });
+        assert.include((yield* service.getSettings).dismissedProviderInstances, defaultCursorId);
+        const reEnableRejected = yield* service
+          .updateProviderInstance({
+            operation: "create",
+            instanceId: defaultCursorId,
+            instance: { driver: cursor, enabled: true },
+          })
+          .pipe(Effect.flip);
+        assert.equal(reEnableRejected.operation, "use-disallowed-provider");
       }).pipe(Effect.provide(layerServerSettings(policy))),
     );
 

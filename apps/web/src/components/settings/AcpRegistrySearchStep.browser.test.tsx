@@ -136,9 +136,18 @@ it("bounds pasted registry searches before debounce and submission", async () =>
 
 it("leaves out Registry agents that T3 Code supports as their own providers", async () => {
   setup();
-  state.result = { agents: [gemini, { ...gemini, id: "codex-acp", name: "Codex" }] };
+  state.result = {
+    agents: [
+      gemini,
+      { ...gemini, id: "codex-acp", name: "Codex" },
+      { ...gemini, id: "kiro", name: "Kiro" },
+      { ...gemini, id: "muse-code", name: "Muse Code" },
+    ],
+  };
   await using _screen = await render(<Step />);
 
   expect(page.getByRole("button", { name: "Add Gemini CLI" }).query()).not.toBeNull();
   expect(page.getByRole("button", { name: "Add Codex" }).query()).toBeNull();
+  expect(page.getByRole("button", { name: "Add Kiro" }).query()).toBeNull();
+  expect(page.getByRole("button", { name: "Add Muse Code" }).query()).toBeNull();
 });

@@ -2083,31 +2083,64 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
                   }),
               ),
             );
-            if (!existed) return { agentId: safeAgentId, removed: false };
 
             let removed = false;
             yield* Effect.gen(function* () {
-              for (const version of yield* fileSystem.readDirectory(agentRoot)) {
-                const versionRoot = path.join(agentRoot, version);
-                for (const entry of yield* fileSystem.readDirectory(versionRoot)) {
-                  if (!/^(?:darwin|linux|windows)-(?:aarch64|x86_64)$/u.test(entry)) continue;
-                  yield* fileSystem.remove(path.join(versionRoot, entry), {
-                    recursive: true,
-                    force: true,
-                  });
+              if (existed) {
+                for (const version of yield* fileSystem.readDirectory(agentRoot)) {
+                  const versionRoot = path.join(agentRoot, version);
+                  for (const entry of yield* fileSystem.readDirectory(versionRoot)) {
+                    if (
+                      !/^(?:darwin|linux|windows)-(?:aarch64|x86_64)$/u.test(entry) &&
+                      entry !== "npm" &&
+                      entry !== "python"
+                    ) {
+                      continue;
+                    }
+                    yield* fileSystem.remove(path.join(versionRoot, entry), {
+                      recursive: true,
+                      force: true,
+                    });
+                    removed = true;
+                  }
+                  if ((yield* fileSystem.readDirectory(versionRoot)).length === 0)
+                    yield* fileSystem.remove(versionRoot, { recursive: true });
+                }
+                if ((yield* fileSystem.readDirectory(agentRoot)).length === 0)
+                  yield* fileSystem.remove(agentRoot, { recursive: true });
+              }
+
+              if (yield* fileSystem.exists(packageReceiptsDirectory)) {
+                const receiptPrefix = `${safeAgentId}-`;
+                const receiptPattern = new RegExp(
+                  `^${safeAgentId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}-[0-9a-f]{16}\\.json$`,
+                  "u",
+                );
+                for (const receiptFile of yield* fileSystem.readDirectory(
+                  packageReceiptsDirectory,
+                )) {
+                  if (!receiptFile.startsWith(receiptPrefix) || !receiptFile.endsWith(".json")) {
+                    continue;
+                  }
+                  const receiptPath = path.join(packageReceiptsDirectory, receiptFile);
+                  const decoded = yield* fileSystem.readFileString(receiptPath).pipe(
+                    Effect.map(decodePackageInstallReceipt),
+                    Effect.orElseSucceed(() => Option.none()),
+                  );
+                  const belongsToAgent = Option.isSome(decoded)
+                    ? decoded.value.agentId === safeAgentId
+                    : receiptPattern.test(receiptFile);
+                  if (!belongsToAgent) continue;
+                  yield* fileSystem.remove(receiptPath, { force: true });
                   removed = true;
                 }
-                if ((yield* fileSystem.readDirectory(versionRoot)).length === 0)
-                  yield* fileSystem.remove(versionRoot, { recursive: true });
               }
-              if ((yield* fileSystem.readDirectory(agentRoot)).length === 0)
-                yield* fileSystem.remove(agentRoot, { recursive: true });
             }).pipe(
               Effect.mapError(
                 (cause) =>
                   new AcpRegistryError({
                     reason: "install_failed",
-                    detail: `Could not remove managed binaries for ACP Registry agent ${safeAgentId}.`,
+                    detail: `Could not remove managed files for ACP Registry agent ${safeAgentId}.`,
                     cause,
                   }),
               ),

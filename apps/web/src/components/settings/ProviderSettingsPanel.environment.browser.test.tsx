@@ -512,14 +512,14 @@ describe("EnvironmentProviderSettings account email", () => {
 });
 
 describe("EnvironmentProviderSettings instance removal", () => {
-  it("resets a configured default instance only once the user confirms", async () => {
+  it("resets a configured default instance only once the user confirms without re-enabling a disabled provider", async () => {
     await setup();
     state.settings = {
       ...DEFAULT_UNIFIED_SETTINGS,
       providerInstances: {
         [codexId]: {
           driver: ProviderDriverKind.make("codex"),
-          enabled: true,
+          enabled: false,
           config: { binaryPath: "/opt/codex/bin/codex" },
         },
       },
@@ -536,37 +536,34 @@ describe("EnvironmentProviderSettings instance removal", () => {
     await userEvent.click(reset);
     await vi.waitFor(() =>
       expect(state.mutateProviderInstance).toHaveBeenCalledWith({
-        operation: "remove",
+        operation: "upsert",
         instanceId: codexId,
+        instance: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: false,
+        },
       }),
     );
   });
 
-  it("warns that resetting an enabled default-off provider turns it off", async () => {
+  it("deletes a default provider slot once the user confirms", async () => {
     await setup();
-    const antigravityId = ProviderInstanceId.make("antigravity");
-    const antigravity = ProviderDriverKind.make("antigravity");
-    state.settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
-      providerInstances: {
-        [antigravityId]: {
-          driver: antigravity,
-          enabled: true,
-          config: { binaryPath: "/opt/antigravity/bin/agy" },
-        },
-      },
-    };
-    await setProviders([{ ...provider(), instanceId: antigravityId, driver: antigravity }]);
-    await using _screen = await render(panel({ targetInstanceId: antigravityId }));
-    await userEvent.click(page.getByRole("button", { name: /^Reset .* provider settings/ }));
+    await setProviders([provider()]);
+    await using _screen = await render(panel({ targetInstanceId: codexId }));
+    const remove = page.getByRole("button", { name: `Delete instance ${codexId}` });
+    await userEvent.click(remove);
 
-    expect(state.confirm).toHaveBeenCalledWith(
-      expect.stringContaining("It will also be turned off."),
-      {
-        variant: "destructive",
-      },
-    );
     expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+    expect(state.confirm).toHaveBeenCalledOnce();
+
+    state.confirm.mockResolvedValue(true);
+    await userEvent.click(remove);
+    await vi.waitFor(() =>
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith({
+        operation: "remove",
+        instanceId: codexId,
+      }),
+    );
   });
 
   it("deletes a custom instance only once the user confirms", async () => {

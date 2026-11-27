@@ -1,6 +1,7 @@
 import {
   AuthProvidersManageScope,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -8,6 +9,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildProviderInstanceOverridePatch,
+  buildResetDefaultProviderInstanceMutation,
+  hasCustomProviderInstanceSettings,
+  isDefaultProviderInstanceVisibleInList,
   resolveRemoteOperateAccess,
 } from "./ProviderSettingsPanel.logic";
 
@@ -110,5 +114,106 @@ describe("remote operate access", () => {
         hasError: false,
       }),
     ).toBe("denied");
+  });
+});
+
+describe("default provider instance settings state", () => {
+  const codexDriver = ProviderDriverKind.make("codex");
+  const claudeDriver = ProviderDriverKind.make("claudeAgent");
+  const opencodeDriver = ProviderDriverKind.make("opencode");
+  const codexId = ProviderInstanceId.make("codex");
+  const claudeId = ProviderInstanceId.make("claudeAgent");
+  const opencodeId = ProviderInstanceId.make("opencode");
+
+  it("does not mark a merely disabled provider instance as dirty", () => {
+    expect(hasCustomProviderInstanceSettings(undefined)).toBe(false);
+    expect(hasCustomProviderInstanceSettings({ driver: codexDriver, enabled: false })).toBe(false);
+    expect(
+      hasCustomProviderInstanceSettings({
+        driver: opencodeDriver,
+        enabled: false,
+        config: { enabled: false, binaryPath: "", customModels: [] },
+      }),
+    ).toBe(false);
+    expect(
+      hasCustomProviderInstanceSettings({
+        driver: codexDriver,
+        enabled: false,
+        config: { binaryPath: "/opt/codex/bin/codex" },
+      }),
+    ).toBe(true);
+    expect(
+      hasCustomProviderInstanceSettings({
+        driver: claudeDriver,
+        enabled: true,
+        displayName: "Work Claude",
+      }),
+    ).toBe(true);
+  });
+
+  it("resets custom settings while keeping a disabled Codex or Claude disabled", () => {
+    expect(
+      buildResetDefaultProviderInstanceMutation(codexDriver, {
+        driver: codexDriver,
+        enabled: false,
+        displayName: "Custom",
+        config: { binaryPath: "/opt/codex" },
+      }),
+    ).toEqual({
+      operation: "upsert",
+      instanceId: codexId,
+      instance: { driver: codexDriver, enabled: false },
+    });
+
+    expect(
+      buildResetDefaultProviderInstanceMutation(claudeDriver, {
+        driver: claudeDriver,
+        enabled: true,
+        config: { binaryPath: "/opt/claude" },
+      }),
+    ).toEqual({
+      operation: "upsert",
+      instanceId: claudeId,
+      instance: { driver: claudeDriver, enabled: true },
+    });
+  });
+
+  it("hides dismissed default slots including Codex and Claude until re-added", () => {
+    expect(
+      isDefaultProviderInstanceVisibleInList({
+        driver: codexDriver,
+        defaultInstanceId: codexId,
+        hasDefaultInstance: true,
+        explicitInstance: undefined,
+        dismissedProviderInstances: [],
+      }),
+    ).toBe(true);
+    expect(
+      isDefaultProviderInstanceVisibleInList({
+        driver: codexDriver,
+        defaultInstanceId: codexId,
+        hasDefaultInstance: true,
+        explicitInstance: undefined,
+        dismissedProviderInstances: [codexId],
+      }),
+    ).toBe(false);
+    expect(
+      isDefaultProviderInstanceVisibleInList({
+        driver: opencodeDriver,
+        defaultInstanceId: opencodeId,
+        hasDefaultInstance: true,
+        explicitInstance: undefined,
+        dismissedProviderInstances: [],
+      }),
+    ).toBe(false);
+    expect(
+      isDefaultProviderInstanceVisibleInList({
+        driver: opencodeDriver,
+        defaultInstanceId: opencodeId,
+        hasDefaultInstance: true,
+        explicitInstance: { driver: opencodeDriver, enabled: false },
+        dismissedProviderInstances: [],
+      }),
+    ).toBe(true);
   });
 });

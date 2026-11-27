@@ -7,7 +7,9 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
+  isBuiltInDefaultProviderInstanceId,
   isProviderDriverKind,
+  isProviderInstanceDismissed,
   ProviderDriverKind,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
@@ -188,12 +190,28 @@ export function applyProviderInstanceMutation(
   mutation: ProviderInstanceMutation,
 ): ServerSettings {
   const providerInstances = { ...settings.providerInstances };
+  let dismissedProviderInstances = settings.dismissedProviderInstances;
   if (mutation.operation === "upsert" || mutation.operation === "create") {
     providerInstances[mutation.instanceId] = mutation.instance;
+    if (dismissedProviderInstances.includes(mutation.instanceId)) {
+      dismissedProviderInstances = dismissedProviderInstances.filter(
+        (id) => id !== mutation.instanceId,
+      );
+    }
   } else {
+    const existing = Object.hasOwn(providerInstances, mutation.instanceId)
+      ? providerInstances[mutation.instanceId]
+      : undefined;
     delete providerInstances[mutation.instanceId];
+    const shouldDismiss =
+      isBuiltInDefaultProviderInstanceId(mutation.instanceId) ||
+      (existing !== undefined &&
+        defaultInstanceIdForDriver(existing.driver) === mutation.instanceId);
+    if (shouldDismiss && !dismissedProviderInstances.includes(mutation.instanceId)) {
+      dismissedProviderInstances = [...dismissedProviderInstances, mutation.instanceId].toSorted();
+    }
   }
-  return { ...settings, providerInstances };
+  return { ...settings, providerInstances, dismissedProviderInstances };
 }
 
 const secretProviderConfigGuards = new Map(
@@ -476,7 +494,12 @@ function migrateLegacyProviderSettings(
     if (Array.isArray(blob)) continue;
     const driver = kind;
     const instanceId = defaultInstanceIdForDriver(driver);
-    if (Object.hasOwn(providerInstances, instanceId)) continue;
+    if (
+      Object.hasOwn(providerInstances, instanceId) ||
+      isProviderInstanceDismissed(settings, instanceId)
+    ) {
+      continue;
+    }
 
     const { enabled: rawEnabled, ...config } = blob as Record<string, unknown>;
     const explicitEnabled = typeof rawEnabled === "boolean" ? rawEnabled : undefined;
@@ -535,6 +558,10 @@ function fallbackTextGenerationProvider(
     settings.providerInstances,
     (instanceId, driver) =>
       // A default instance id can be configured with another driver.
+      !(
+        !Object.hasOwn(settings.providerInstances, instanceId) &&
+        isProviderInstanceDismissed(settings, instanceId)
+      ) &&
       isDriverAllowed(settings.providerInstances[instanceId]?.driver ?? driver) &&
       resolveProviderInstanceEnabled(
         settings.providerInstances[instanceId] ?? { driver, config: {} },

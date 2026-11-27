@@ -1881,38 +1881,78 @@ describe("AcpRegistrySupport", () => {
     },
   );
 
-  it.effect("keeps managed package installs when removing the same agent's binaries", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-acp-uninstall-packages-",
-      });
-      const versionRoot = `${cacheDir}/tools/example-agent/1.2.3`;
-      yield* fileSystem.makeDirectory(`${versionRoot}/linux-x86_64`, { recursive: true });
-      yield* fileSystem.writeFileString(`${versionRoot}/linux-x86_64/agent`, "binary");
-      yield* fileSystem.makeDirectory(`${versionRoot}/npm/bin`, { recursive: true });
-      yield* fileSystem.writeFileString(`${versionRoot}/npm/bin/agent`, "package command");
-      const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
-        cacheDir,
-        toolsDir: `${cacheDir}/tools`,
-        registryUrl,
-      });
-      expect(yield* resolver.uninstallManagedBinary({ agentId: "example-agent" })).toEqual({
-        agentId: "example-agent",
-        removed: true,
-      });
-      expect(yield* fileSystem.exists(`${versionRoot}/linux-x86_64`)).toBe(false);
-      expect(yield* fileSystem.readFileString(`${versionRoot}/npm/bin/agent`)).toBe(
-        "package command",
-      );
-      expect(yield* resolver.uninstallManagedBinary({ agentId: "example-agent" })).toEqual({
-        agentId: "example-agent",
-        removed: false,
-      });
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(layerResolver(() => Effect.die("unexpected HTTP request"))),
-    ),
+  it.effect(
+    "removes managed package installs and receipts alongside binaries for an unreferenced agent",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-acp-uninstall-packages-",
+        });
+        const versionRoot = `${cacheDir}/tools/example-agent/1.2.3`;
+        const receiptsDir = `${cacheDir}/acp-registry/package-installs`;
+        const ownReceipt = `${receiptsDir}/example-agent-0123456789abcdef.json`;
+        const siblingReceipt = `${receiptsDir}/example-agent-v2-fedcba9876543210.json`;
+        yield* fileSystem.makeDirectory(`${versionRoot}/linux-x86_64`, { recursive: true });
+        yield* fileSystem.writeFileString(`${versionRoot}/linux-x86_64/agent`, "binary");
+        yield* fileSystem.makeDirectory(`${versionRoot}/npm/bin`, { recursive: true });
+        yield* fileSystem.writeFileString(`${versionRoot}/npm/bin/agent`, "package command");
+        yield* fileSystem.makeDirectory(`${versionRoot}/python/bin`, { recursive: true });
+        yield* fileSystem.writeFileString(`${versionRoot}/python/bin/agent`, "uv command");
+        yield* fileSystem.makeDirectory(receiptsDir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          ownReceipt,
+          JSON.stringify({
+            agentId: "example-agent",
+            agentVersion: "1.2.3",
+            distribution: "npx",
+            packageSpec: "@example/acp@1.2.3",
+            managerPath: "/usr/bin/npm",
+            binDirectory: `${versionRoot}/npm/bin`,
+            executablePath: `${versionRoot}/npm/bin/agent`,
+          }),
+        );
+        yield* fileSystem.writeFileString(
+          siblingReceipt,
+          JSON.stringify({
+            agentId: "example-agent-v2",
+            agentVersion: "2.0.0",
+            distribution: "npx",
+            packageSpec: "@example/acp-v2@2.0.0",
+            managerPath: "/usr/bin/npm",
+            binDirectory: `${cacheDir}/tools/example-agent-v2/2.0.0/npm/bin`,
+            executablePath: `${cacheDir}/tools/example-agent-v2/2.0.0/npm/bin/agent`,
+          }),
+        );
+        const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+          cacheDir,
+          toolsDir: `${cacheDir}/tools`,
+          registryUrl,
+        });
+        expect(yield* resolver.uninstallManagedBinary({ agentId: "example-agent" })).toEqual({
+          agentId: "example-agent",
+          removed: true,
+        });
+        expect(yield* fileSystem.exists(`${cacheDir}/tools/example-agent`)).toBe(false);
+        expect(yield* fileSystem.exists(ownReceipt)).toBe(false);
+        expect(yield* fileSystem.exists(siblingReceipt)).toBe(true);
+        expect(yield* resolver.uninstallManagedBinary({ agentId: "example-agent" })).toEqual({
+          agentId: "example-agent",
+          removed: false,
+        });
+
+        // Also clean orphan receipts when the tools directory is already gone.
+        yield* fileSystem.writeFileString(ownReceipt, JSON.stringify({ agentId: "example-agent" }));
+        expect(yield* resolver.uninstallManagedBinary({ agentId: "example-agent" })).toEqual({
+          agentId: "example-agent",
+          removed: true,
+        });
+        expect(yield* fileSystem.exists(ownReceipt)).toBe(false);
+        expect(yield* fileSystem.exists(siblingReceipt)).toBe(true);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerResolver(() => Effect.die("unexpected HTTP request"))),
+      ),
   );
 
   it.effect("keeps a binary prepared by another client while an uninstall is waiting", () => {

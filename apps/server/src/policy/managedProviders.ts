@@ -394,7 +394,12 @@ export function makeManagedProviders(
     for (const driver of pins.keys()) {
       const instanceId = defaultInstanceIdForDriver(driver);
       if (KNOWN_DRIVERS.get(driver)?.hasDefaultInstance === false) continue;
-      if (providerInstances[instanceId] === undefined) providerInstances[instanceId] = { driver };
+      if (
+        providerInstances[instanceId] === undefined &&
+        !settings.dismissedProviderInstances.includes(instanceId)
+      ) {
+        providerInstances[instanceId] = { driver };
+      }
     }
     for (const [instanceId, instance] of Object.entries(providerInstances)) {
       const rule = rules.get(instance.driver);
@@ -541,7 +546,8 @@ export function makeManagedProviders(
       const wasEnabled =
         stored !== undefined
           ? stored.driver === instance.driver && resolveProviderInstanceEnabled(stored)
-          : instanceId === defaultInstanceIdForDriver(instance.driver);
+          : instanceId === defaultInstanceIdForDriver(instance.driver) &&
+            !current.dismissedProviderInstances.includes(instanceId as ProviderInstanceId);
       if (
         !isDriverAllowed(instance.driver) &&
         resolveProviderInstanceEnabled(instance) &&

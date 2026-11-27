@@ -7,6 +7,7 @@ export const museClient = defineProviderClient({
   driverKind: ProviderDriverKind.make("muse"),
   label: "Muse Code",
   modelFamilies: ["Muse "],
+  acpRegistryAgentIds: ["muse-code"],
   settingsSchema: MuseSettings,
   icon: {
     viewBox: "0 0 287.56 191",

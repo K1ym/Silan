@@ -1745,6 +1745,10 @@ export const ServerSettings = Schema.Struct({
   providerInstances: Schema.Record(ProviderInstanceId, ProviderInstanceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /** Default or auto-discovered provider instance ids the user explicitly deleted. */
+  dismissedProviderInstances: Schema.Array(ProviderInstanceId).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   sourceControlHosts: Schema.Record(Schema.String, SourceControlHostSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -1809,8 +1813,21 @@ const DEFAULT_ENABLED_DEFAULT_INSTANCES: ReadonlySet<ProviderInstanceId> = new S
   ["codex", "claudeAgent"].map((instanceId) => ProviderInstanceId.make(instanceId)),
 );
 
+const BUILT_IN_DEFAULT_PROVIDER_INSTANCE_IDS: ReadonlySet<ProviderInstanceId> = new Set([
+  ...DEFAULT_ENABLED_DEFAULT_INSTANCES,
+  ...[...DEFAULT_DISABLED_PROVIDER_DRIVERS].map((driver) => ProviderInstanceId.make(driver)),
+]);
+
+export const isBuiltInDefaultProviderInstanceId = (instanceId: ProviderInstanceId): boolean =>
+  BUILT_IN_DEFAULT_PROVIDER_INSTANCE_IDS.has(instanceId);
+
 export const isUnconfiguredDefaultInstanceEnabled = (instanceId: ProviderInstanceId): boolean =>
   DEFAULT_ENABLED_DEFAULT_INSTANCES.has(instanceId);
+
+export const isProviderInstanceDismissed = (
+  settings: { readonly dismissedProviderInstances?: ReadonlyArray<ProviderInstanceId> | undefined },
+  instanceId: ProviderInstanceId,
+): boolean => settings.dismissedProviderInstances?.includes(instanceId) === true;
 
 const defaultEnabledForDriver = (driver: ProviderDriverKind): boolean =>
   !DEFAULT_DISABLED_PROVIDER_DRIVERS.has(driver);
@@ -1826,18 +1843,23 @@ export const resolveProviderInstanceEnabled = (
 };
 
 export const resolveProjectProviderInstanceEnabled = (
-  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
+  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> & {
+    readonly dismissedProviderInstances?: ServerSettings["dismissedProviderInstances"] | undefined;
+  },
   projectId: ProjectId | null,
   instanceId: ProviderInstanceId,
 ): boolean => {
+  const instanceConfig = Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
+  if (instanceConfig === undefined && isProviderInstanceDismissed(settings, instanceId)) {
+    return false;
+  }
   const override =
     projectId === null
       ? undefined
       : settings.projectSettingsOverrides[projectId]?.providerInstances?.[instanceId]?.enabled;
   if (override !== undefined) return override;
-  const instanceConfig = Object.hasOwn(settings.providerInstances, instanceId)
-    ? settings.providerInstances[instanceId]
-    : undefined;
   return instanceConfig !== undefined
     ? resolveProviderInstanceEnabled(instanceConfig)
     : isUnconfiguredDefaultInstanceEnabled(instanceId);
@@ -2152,6 +2174,7 @@ export const ServerSettingsPatch = Schema.Struct({
   offeredSourceControlProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   // Replace whole maps to avoid half-merged driver configs.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
+  dismissedProviderInstances: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
   // Merge per source to avoid racing other edits; null removes an entry.
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
@@ -2202,6 +2225,7 @@ export function requiredScopesForServerSettingsPatch(
     } else if (
       key === "providers" ||
       key === "providerInstances" ||
+      key === "dismissedProviderInstances" ||
       key === "usageLimitSources" ||
       key === "textGenerators" ||
       key === "secretProviders"

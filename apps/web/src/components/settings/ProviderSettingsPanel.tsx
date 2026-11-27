@@ -126,7 +126,10 @@ import {
 import {
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
+  buildResetDefaultProviderInstanceMutation,
   classifyProviderEnvironmentAccess,
+  hasCustomProviderInstanceSettings,
+  isDefaultProviderInstanceVisibleInList,
   isProviderSettingsEnvironmentAvailable,
   type ProviderEnvironmentAccess,
   type ProviderOperateAccess,
@@ -699,6 +702,9 @@ export function EnvironmentProviderSettings({
   const visibleProviderSettings = PROVIDER_SETTINGS.filter(
     (providerSettings) =>
       providerSettings.provider !== "cursor" ||
+      settings.providerInstances?.[
+        defaultInstanceIdForDriver(ProviderDriverKind.make("cursor"))
+      ] !== undefined ||
       serverProviders.some(
         (provider) =>
           provider.instanceId === defaultInstanceIdForDriver(ProviderDriverKind.make("cursor")),
@@ -818,15 +824,16 @@ export function EnvironmentProviderSettings({
     const driver = providerSettings.provider;
     const defaultInstanceId = defaultInstanceIdForDriver(driver);
     const explicitInstance = settings.providerInstances?.[defaultInstanceId];
-    const isDirty = explicitInstance !== undefined;
-    const hasDefaultSlot = providerSettings.hasDefaultInstance || explicitInstance !== undefined;
+    const isDirty = hasCustomProviderInstanceSettings(explicitInstance);
     if (
-      hasDefaultSlot &&
-      (driver === "codex" ||
-        driver === "claudeAgent" ||
-        isDirty ||
-        resolveProviderInstanceEnabled(explicitInstance ?? { driver }) ||
-        defaultInstanceId === targetInstanceId)
+      isDefaultProviderInstanceVisibleInList({
+        driver,
+        defaultInstanceId,
+        hasDefaultInstance: providerSettings.hasDefaultInstance,
+        explicitInstance,
+        dismissedProviderInstances: settings.dismissedProviderInstances,
+        targetInstanceId,
+      })
     ) {
       rows.push({
         instanceId: defaultInstanceId,
@@ -973,17 +980,18 @@ export function EnvironmentProviderSettings({
   const resetDefaultInstance = useStableCallback(async (driverKind: ProviderDriverKind) => {
     const instanceId = defaultInstanceIdForDriver(driverKind);
     const instance = settings.providerInstances?.[instanceId] ?? { driver: driverKind };
-    const turnsOff =
-      resolveProviderInstanceEnabled(instance) &&
-      !resolveProviderInstanceEnabled({ driver: driverKind });
     const confirmed = await confirmProviderInstanceRemoval(
       gt("Reset the {provider} provider to its defaults?", {
         provider: providerInstanceName(instance),
       }),
-      turnsOff ? ` ${gt("It will also be turned off.")}` : "",
     );
     if (!confirmed) return;
-    const result = await persistProviderInstance({ operation: "remove", instanceId });
+    const result = await persistProviderInstance(
+      buildResetDefaultProviderInstanceMutation(
+        driverKind,
+        settings.providerInstances?.[instanceId],
+      ),
+    );
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
@@ -1500,11 +1508,7 @@ function ProviderInstanceRow({
         ) : null
       }
       onUpdate={(next) => actions.updateInstance(instanceId, instance, next)}
-      onDelete={
-        mode === "editor" && !isDefault
-          ? () => actions.deleteInstance(instanceId, instance)
-          : undefined
-      }
+      onDelete={mode === "editor" ? () => actions.deleteInstance(instanceId, instance) : undefined}
       headerAction={
         mode === "editor" && isDefault && isDirty ? (
           <SettingResetButton

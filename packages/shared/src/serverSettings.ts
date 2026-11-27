@@ -7,6 +7,7 @@ import {
   globalIdleCompaction,
   type IdleCompactionMode,
   isProviderAvailable,
+  isProviderInstanceDismissed,
   isUnconfiguredDefaultInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -56,6 +57,9 @@ export function isModelSelectionProviderEnabled(
     : undefined;
   if (instanceConfig !== undefined) {
     return resolveProviderInstanceEnabled(instanceConfig);
+  }
+  if (isProviderInstanceDismissed(settings, selection.instanceId)) {
+    return false;
   }
 
   return isUnconfiguredDefaultInstanceEnabled(selection.instanceId);
@@ -545,6 +549,11 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.providerInstances !== undefined
       ? { providerInstances: patch.providerInstances }
+      : {}),
+    ...(patch.dismissedProviderInstances !== undefined
+      ? {
+          dismissedProviderInstances: [...new Set(patch.dismissedProviderInstances)].toSorted(),
+        }
       : {}),
     ...(patch.worktreesDirectory !== undefined &&
     patch.worktreesDirectory !== current.worktreesDirectory

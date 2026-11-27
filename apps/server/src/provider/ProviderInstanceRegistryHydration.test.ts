@@ -104,6 +104,23 @@ describe("deriveProviderInstanceConfigMap", () => {
 
     expect(merged[instanceId]).toBe(settings.providerInstances[instanceId]);
   });
+
+  it("omits dismissed default instances and does not revive them through project overrides", () => {
+    const codexId = ProviderInstanceId.make("codex");
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+    const settings = settingsWith({
+      providerInstances: {},
+      dismissedProviderInstances: [codexId],
+      projectSettingsOverrides: {
+        [projectId]: { providerInstances: { [codexId]: { enabled: true } } },
+      },
+    });
+
+    const merged = deriveProviderInstanceConfigMap(settings);
+
+    expect(merged[codexId]).toBeUndefined();
+    expect(merged[claudeId]).toEqual({ driver: ProviderDriverKind.make("claudeAgent") });
+  });
 });
 
 describe("seedDevReplayInstance", () => {

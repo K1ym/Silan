@@ -19,6 +19,7 @@ export const kiroClient = defineProviderClient({
   label: "Kiro",
   featured: false,
   badgeLabel: "Early Access",
+  acpRegistryAgentIds: ["kiro"],
   settingsSchema: KiroSettings,
   environmentFields: [
     {

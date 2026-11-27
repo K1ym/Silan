@@ -22,6 +22,7 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
   isManagedDriverAllowed,
+  isProviderInstanceDismissed,
 } from "@t3tools/contracts";
 
 import {
@@ -200,11 +201,11 @@ export function AddProviderInstanceDialog({
   const [isSaving, setIsSaving] = useState(false);
   const [createdInstanceId, setCreatedInstanceId] = useState<ProviderInstanceId | null>(null);
 
-  // Reserve Codex/Claude default ids because they run before configuration; other unconfigured slots are
-  // available.
+  // Reserve active default Codex/Claude ids; once deleted (dismissed), they can be re-added directly.
   const existingIds = new Set([
-    "codex",
-    "claudeAgent",
+    ...["codex", "claudeAgent"].filter(
+      (id) => !isProviderInstanceDismissed(settings, ProviderInstanceId.make(id)),
+    ),
     ...Object.keys(settings.providerInstances ?? {}),
   ]);
 
