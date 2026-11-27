@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   formatSilanRunnerName,
+  resolveSilanSurfaceGate,
   SILAN_FLOWER_PATH,
   type SilanNowDecisionAction,
   type SilanNowDoneFact,
@@ -25,14 +26,18 @@ import { useGT, useLocale } from "gt-react";
 import { CheckIcon, ChevronDownIcon, CornerDownLeftIcon } from "lucide-react";
 import { useState } from "react";
 
+import { exitHostedPreview, useCloudAuthSnapshot } from "../../cloud/cloudAuthBridge";
+import { hasCloudPublicConfig } from "../../cloud/publicConfig";
+import { AddEnvironmentDialog } from "../../components/settings/AddEnvironmentDialog";
 import { InlineButton } from "../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
 import { useSidebar } from "../../components/ui/sidebar";
 import { environmentCatalog } from "../../connection/catalog";
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { cn, randomUUID } from "../../lib/utils";
-import { useEnvironments } from "../../state/environments";
+import { useEnvironments, useRelayEnvironmentDiscovery } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
+import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useEnvironmentScope } from "../../state/session";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -55,6 +60,7 @@ import {
   useSilanShellEnvironmentState,
 } from "./silanShellState";
 import { recordSilanExpandToThread } from "./silanThreadReturn";
+import { resolveSilanUnconnectedNowMode } from "./silanUnconnectedSidebar.logic";
 
 const noPermissionAtom = Atom.make(false);
 const emptyConvStateAtom = Atom.make<{
@@ -69,7 +75,7 @@ const emptyConvStateAtom = Atom.make<{
   >;
 }>({ conversations: [], details: new Map() });
 
-type CornerFlowerKind = "idle" | "off" | "wait" | "work" | "err";
+type CornerFlowerKind = "idle" | "off" | "wait" | "work" | "err" | "signed-out";
 
 function NowCornerFlower({ kind }: { readonly kind: CornerFlowerKind }) {
   return (
@@ -79,7 +85,9 @@ function NowCornerFlower({ kind }: { readonly kind: CornerFlowerKind }) {
       viewBox="-1.06 -1.06 1.06 1.06"
       className="pointer-events-none absolute right-0 bottom-0 select-none"
     >
-      {kind === "wait" ? (
+      {kind === "signed-out" ? (
+        <path d={SILAN_FLOWER_PATH} fill="var(--silan-white)" />
+      ) : kind === "wait" ? (
         <>
           <path d={SILAN_FLOWER_PATH} fill="var(--silan-ochre-400)" />
           <g transform="scale(0.94)">
@@ -537,10 +545,17 @@ export function SilanNow({
   const decideBotRequest = useAtomCommand(silan.decideBotRequest, { reportFailure: false });
   const mutateBot = useAtomCommand(silan.mutateBot, { reportFailure: false });
   const retryConnection = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
+  const refreshRelayEnvironments = useAtomCommand(relayEnvironmentDiscovery.refresh, {
+    reportFailure: false,
+  });
+  const discovery = useRelayEnvironmentDiscovery();
+  const cloudAuth = useCloudAuthSnapshot();
 
   const [selectedIndexByKind, setSelectedIndexByKind] = useState<Record<string, number>>({});
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
+  const [pairingOpen, setPairingOpen] = useState(false);
+  const [pairingError, setPairingError] = useState<string | null>(null);
 
   const selectedEnvironment = environments.find((env) => env.environmentId === environmentId);
   const machineLabel = resolveSilanMachineDisplayLabel(
@@ -711,6 +726,133 @@ export function SilanNow({
 
   const lookLabel = gt("Look", { $context: "silan now jump action" });
   const compactDrawer = isMobile && surface === "sidebar";
+  const unconnectedMode = resolveSilanUnconnectedNowMode({
+    surfaceGate: resolveSilanSurfaceGate(selection, true),
+    cloudEnabled: hasCloudPublicConfig(),
+    clerkLoaded: cloudAuth.loaded,
+    clerkSignedIn: cloudAuth.signedIn,
+  });
+
+  if (unconnectedMode !== "connected") {
+    const openPairing = () => {
+      setPairingError(null);
+      setPairingOpen(true);
+    };
+
+    const handleSignIn = () => {
+      closeSurfaces();
+      if (cloudAuth.openSignIn) {
+        cloudAuth.openSignIn();
+      } else {
+        exitHostedPreview();
+      }
+    };
+
+    return (
+      <>
+        {unconnectedMode === "signed-out" ? (
+          <section
+            aria-label={gt("Now", { $context: "silan now region" })}
+            data-silan-now="signed-out"
+            className="relative isolate"
+          >
+            <div
+              data-silan-now-card="cobalt"
+              className="relative z-10 flex flex-col gap-1 overflow-hidden"
+            >
+              <div
+                data-silan-now-sub="cobalt"
+                className="flex items-center gap-1.5 text-2xs leading-3.75"
+              >
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-white" />
+                <span>
+                  {gt("Now · Not signed in", { $context: "silan now signed out eyebrow" })}
+                </span>
+              </div>
+              <div data-silan-now-hl="" className="relative z-10 wrap-anywhere">
+                {gt("Sign in to reach your computer", {
+                  $context: "silan now signed out headline",
+                })}
+              </div>
+              <div
+                data-silan-now-sub="cobalt"
+                className="relative z-10 text-xs leading-4.5 wrap-anywhere"
+              >
+                {gt("Browse only until you sign in", {
+                  $context: "silan now signed out subtitle",
+                })}
+              </div>
+              <div className="relative z-10 flex flex-wrap items-center gap-1.5 pt-1.5">
+                <button type="button" data-silan-now-btn="primary" onClick={handleSignIn}>
+                  {gt("Sign in", { $context: "silan now sign in button" })}
+                </button>
+                <button type="button" data-silan-now-btn="secondary" onClick={openPairing}>
+                  {gt("Pairing code", { $context: "silan pairing code action" })}
+                </button>
+              </div>
+              <NowCornerFlower kind="signed-out" />
+            </div>
+          </section>
+        ) : (
+          <section
+            aria-label={gt("Now", { $context: "silan now region" })}
+            data-silan-now="no-computer"
+            className="relative isolate"
+          >
+            <div
+              data-silan-now-card="paper"
+              className="relative z-10 flex flex-col gap-1 overflow-hidden"
+            >
+              <div className="flex items-center gap-1.5 text-2xs leading-3.75 text-muted-foreground">
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full border border-muted-foreground/80"
+                />
+                <span>
+                  {gt("Now · No computer online", {
+                    $context: "silan now no online computer eyebrow",
+                  })}
+                </span>
+              </div>
+              <div data-silan-now-hl="" className="relative z-10 text-foreground wrap-anywhere">
+                {gt("Open Silan on your computer to connect", {
+                  $context: "silan now no online computer headline",
+                })}
+              </div>
+              <div className="relative z-10 flex flex-wrap items-center gap-3 pt-1 text-xs">
+                <InlineButton
+                  tone="default"
+                  disabled={discovery.refreshing}
+                  onClick={() => void refreshRelayEnvironments()}
+                >
+                  {discovery.refreshing
+                    ? gt("Refreshing…", { $context: "silan now refreshing" })
+                    : gt("Refresh", { $context: "silan now refresh" })}
+                </InlineButton>
+                <InlineButton tone="muted" onClick={openPairing}>
+                  {gt("Pairing code", { $context: "silan pairing code action" })}
+                </InlineButton>
+              </div>
+              <NowCornerFlower kind="idle" />
+            </div>
+          </section>
+        )}
+
+        {pairingOpen ? (
+          <AddEnvironmentDialog
+            open
+            routeTarget={null}
+            error={pairingError}
+            savedEnvironments={[]}
+            showTrigger={false}
+            initialAdvancedOpen
+            onOpenChange={setPairingOpen}
+            onErrorChange={setPairingError}
+          />
+        ) : null}
+      </>
+    );
+  }
 
   if (nowState.kind === "idle") {
     if (!onSilanRoute) {

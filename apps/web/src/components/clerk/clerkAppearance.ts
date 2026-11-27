@@ -66,18 +66,3 @@ export const clerkAppearance = {
   signIn: { elements: authFlowElements },
   signUp: { elements: authFlowElements },
 } satisfies NonNullable<ClerkProviderProps["appearance"]>;
-
-/** Inline hosted sign-in appearance: frameless on paper, aligned edges, Silan display heading. */
-export const hostedInlineClerkAppearance = {
-  ...clerkAppearance,
-  elements: {
-    ...clerkAppearance.elements,
-    rootBox: "w-full",
-    cardBox: "w-full max-w-none overflow-visible rounded-none border-0 bg-transparent shadow-none",
-    card: "w-full gap-5 overflow-visible border-0 bg-transparent p-0 shadow-none",
-    header: "items-start gap-1.5 text-start",
-    headerTitle: "text-2xl font-medium tracking-tight leading-tight text-foreground text-wrap",
-    footer: "border-0 bg-transparent bg-none pt-1 shadow-none",
-    footerAction: "bg-transparent",
-  },
-} satisfies NonNullable<ClerkProviderProps["appearance"]>;

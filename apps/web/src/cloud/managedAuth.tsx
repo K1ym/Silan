@@ -1,4 +1,4 @@
-import { useClerk } from "@clerk/react";
+import { useAuth, useClerk } from "@clerk/react";
 import {
   createCloudAccountService,
   ManagedRelay,
@@ -11,11 +11,15 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useEffectEvent, type ReactNode } from "react";
 
+import { resolveClerkSignInProps } from "../components/clerk/authRedirect";
+import { retryClerkLoad } from "../components/clerk/clerkLoadFailure";
 import { environmentCatalog } from "../connection/catalog";
+import { isElectron } from "../env";
 import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { setCloudAuthSnapshot } from "./cloudAuthBridge";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
 
 export function deactivateManagedRelayAuthentication(): void {
@@ -68,7 +72,27 @@ export function ManagedRelayAuthProvider({ children }: { readonly children: Reac
   // ClerkProvider creates the Clerk instance and owns its lifetime, so the
   // account service observes it for as long as this provider is mounted.
   const clerk = useClerk();
+  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const openSignIn = useEffectEvent(() => {
+    if (clerk.status === "error") {
+      retryClerkLoad();
+      return;
+    }
+    const baseProps = resolveClerkSignInProps(window.location.href, isElectron);
+    clerk.openSignIn(baseProps);
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches the Clerk instance to the managed relay account service for the provider's lifetime
   useEffect(() => managedRelayAccountService.attach(clerk), [clerk]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors Clerk auth readiness and sign-in trigger into a Clerk-free atom for shell components
+  useEffect(() => {
+    setCloudAuthSnapshot({
+      loaded: isLoaded,
+      signedIn: Boolean(isSignedIn),
+      openSignIn: () => openSignIn(),
+    });
+    return () => {
+      setCloudAuthSnapshot({ loaded: false, signedIn: false, openSignIn: null });
+    };
+  }, [isLoaded, isSignedIn]);
   return children;
 }

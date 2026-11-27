@@ -1,4 +1,4 @@
-/* Hosted four-state surfaces: loading screen, full-page sign-in, stateless sidebar, and empty page. */
+/* Hosted states: quiet loading screen, preview mode bar & frosted composer, and signed-in empty checklist. */
 
 [data-silan-hosted-loading] {
   position: relative;
@@ -96,165 +96,74 @@
   }
 }
 
-/* State 2: Hosted unauthenticated full-page sign-in */
-[data-silan-hosted-signin] {
-  display: grid;
-  grid-template-columns: 1.1fr 0.9fr;
-  gap: 10px;
-  width: 100%;
-  height: 100dvh;
-  min-height: 0;
-  padding: 10px;
-  background: var(--silan-tray);
-  color: var(--foreground);
-}
-
-[data-silan-hosted-signin-art] {
-  position: relative;
-  overflow: hidden;
-  border-radius: 14px;
-  background: var(--silan-side-panel);
-}
-
-[data-silan-hosted-signin-img] {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 64% 50%;
-}
-
-[data-silan-hosted-plate-tag] {
-  position: absolute;
-  top: 18px;
-  right: 20px;
-  z-index: 2;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.06em;
-  color: color-mix(in srgb, var(--silan-white) 70%, transparent);
-  text-shadow: 0 1px 4px color-mix(in srgb, var(--silan-ink) 35%, transparent);
-}
-
-[data-silan-hosted-signin-paper] {
-  position: relative;
-  overflow-y: auto;
+/* Preview mode: quiet single-line mist bar + native frosted composer shell. */
+[data-silan-preview-bar] {
   display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 26px 34px 24px;
-  border-radius: 14px;
-  background: var(--silan-paper);
-  box-shadow:
-    inset 0 0 0 1px var(--silan-paper-border),
-    var(--silan-paper-lift);
-}
-
-[data-silan-hosted-lang] {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--silan-mist-surface);
-  box-shadow: inset 0 0 0 1px var(--border);
-  font-size: 12px;
-}
-
-[data-silan-hosted-lang-btn] {
-  display: inline-flex;
+  height: 32px;
+  flex-shrink: 0;
   align-items: center;
-  justify-content: center;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 6px;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  transition: color 120ms ease-out;
-}
-
-[data-silan-hosted-lang-btn]:hover {
-  color: var(--foreground);
-}
-
-[data-silan-hosted-lang-btn][aria-pressed="true"] {
-  background: var(--silan-paper);
-  color: var(--foreground);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--silan-ink) 8%, transparent),
-    inset 0 0 0 1px var(--border);
-}
-
-[data-silan-hosted-signin-clerk] {
-  width: 100%;
-  max-width: 360px;
-}
-
-/* Ensure Clerk's inline form sits flat on the paper panel without clipping button/input borders. */
-[data-silan-hosted-signin-clerk] .cl-rootBox,
-[data-silan-hosted-signin-clerk] .cl-signIn-root,
-[data-silan-hosted-signin-clerk] .cl-main {
-  width: 100%;
-  max-width: 100%;
-  overflow: visible;
-}
-
-[data-silan-hosted-signin-clerk] .cl-cardBox {
-  width: 100%;
-  max-width: 100%;
-  overflow: visible;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-[data-silan-hosted-signin-clerk] .cl-card {
-  box-sizing: border-box;
-  width: 100%;
-  margin: 0;
-  overflow: visible;
-  padding: 2px;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-[data-silan-hosted-signin-clerk] .cl-socialButtonsBlockButton,
-[data-silan-hosted-signin-clerk] .cl-formFieldInput,
-[data-silan-hosted-signin-clerk] .cl-formButtonPrimary {
-  box-sizing: border-box;
-  width: 100%;
-  margin-inline: 0;
-}
-
-[data-silan-hosted-signin-clerk] .cl-headerTitle {
-  font-family: var(--font-silan-display);
-  font-weight: 500;
-}
-
-[data-silan-hosted-signin-clerk] .cl-footer {
-  margin-top: 8px;
-  overflow: visible;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-[data-silan-hosted-signin-clerk] .cl-footerAction {
-  padding-inline: 0;
-}
-
-[data-silan-hosted-err-box] {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border-radius: 12px;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 12px;
   background: var(--silan-mist-surface);
-  box-shadow: inset 0 0 0 1px var(--border);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--silan-type-meta-size);
+  line-height: 16px;
 }
 
-/* Tablet (640px - 959px) & Phone (< 640px): artwork on top, paper sheet rises cleanly over it. */
+[data-silan-preview-composer] {
+  width: 100%;
+  max-width: 560px;
+  border-radius: 18px;
+  padding: 12px 12px 10px 14px;
+  background: color-mix(in srgb, var(--silan-paper) 82%, transparent);
+  box-shadow:
+    0 10px 28px color-mix(in srgb, var(--silan-ink) 8%, transparent),
+    0 0 0 1px var(--silan-paper-border);
+  backdrop-filter: blur(16px) saturate(155%);
+}
+
+.dark [data-silan-preview-composer] {
+  background: color-mix(in srgb, var(--silan-side-panel) 84%, transparent);
+  box-shadow:
+    0 10px 28px color-mix(in srgb, black 34%, transparent),
+    0 0 0 1px var(--silan-paper-border);
+}
+
+[data-silan-preview-pill] {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 999px;
+  padding-inline: 10px;
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 28%, transparent);
+  font-size: var(--silan-type-control-size);
+  line-height: var(--silan-type-control-lh);
+  font-weight: var(--silan-font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 120ms ease-out;
+}
+
+.dark [data-silan-preview-pill] {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 34%, transparent);
+}
+
+[data-silan-preview-pill]:hover {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+[data-silan-preview-pill]:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
 @media (max-width: 959px) {
   [data-silan-hosted-loading] {
     padding: 0;
@@ -265,54 +174,9 @@
     border-radius: 0;
     box-shadow: none;
   }
-
-  [data-silan-hosted-signin] {
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-    padding: 0;
-    height: auto;
-    min-height: 100dvh;
-    background: var(--silan-paper);
-  }
-
-  [data-silan-hosted-signin-art] {
-    flex-shrink: 0;
-    height: 400px;
-    border-radius: 0;
-  }
-
-  [data-silan-hosted-signin-img] {
-    object-position: 60% 45%;
-  }
-
-  [data-silan-hosted-signin-paper] {
-    position: relative;
-    z-index: 2;
-    flex: 1;
-    margin-top: -26px;
-    padding: 26px 40px 26px;
-    border-radius: 24px 24px 0 0;
-    box-shadow: 0 -1px 0 var(--silan-paper-border);
-    overflow: visible;
-  }
 }
 
-@media (max-width: 639px) {
-  [data-silan-hosted-signin-art] {
-    height: 260px;
-  }
-
-  [data-silan-hosted-signin-img] {
-    object-position: 64% 45%;
-  }
-
-  [data-silan-hosted-signin-paper] {
-    padding: 22px 22px 20px;
-  }
-}
-
-/* State 4: Hosted empty ("No computer connected yet") checklist card */
+/* Signed-in hosted empty ("No computer connected yet") checklist card */
 [data-silan-hosted-checklist] {
   width: 100%;
   border-radius: 12px;
@@ -348,9 +212,4 @@
   font-size: 12px;
   color: var(--foreground);
   cursor: pointer;
-  transition: background-color 120ms ease-out;
-}
-
-[data-silan-hosted-cmd-chip]:hover {
-  background: var(--color-silan-row);
 }

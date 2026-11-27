@@ -3,32 +3,45 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, Var } from "gt-react";
 import {
+  ArrowUpIcon,
   CheckIcon,
   CopyIcon,
   DownloadIcon,
   HelpCircleIcon,
+  InboxIcon,
   Link2Icon,
+  PlusIcon,
   RefreshCwIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import { DESKTOP_DOWNLOAD_URL } from "~/branding";
+import { exitHostedPreview } from "~/cloud/cloudAuthBridge";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "../env";
+import { isHostedStaticApp } from "../hostedPairing";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
+import { SilanWordmark } from "../silan/onboarding/SilanBrandMarks";
+import { SilanComputerGatePopover } from "../silan/shell/SilanComputerGatePopover";
 import { SilanEmptyIllustration } from "../silan/silanEmptyIllustration";
 import { useRelayEnvironmentDiscovery } from "../state/environments";
 import { relayEnvironmentDiscovery } from "../state/relay";
 import { useAtomCommand } from "../state/use-atom-command";
+import { useT3ConnectAuthPrompt } from "./clerk/useT3ConnectAuthPrompt";
 import { CloudEnvironmentConnectRows } from "./cloud/CloudEnvironmentConnectList";
 import { SILAN_CONNECT_HELP_URL, SilanCornerWatermark } from "./cloud/hostedBrandMarks";
+import { resolveHostedPreviewMode } from "./cloud/hostedSignInGate.logic";
 import { AddEnvironmentDialog } from "./settings/AddEnvironmentDialog";
 import { Button } from "./ui/button";
 import { SidebarInset } from "./ui/sidebar";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import "./cloud/hostedFourStates.css";
+
+// Mirrors assets/silan/symbol/silan-quarter.svg (viewBox -1 -1 1 1).
+const SILAN_QUARTER_MARK_PATH =
+  "M-0.4261 -0.5864C-0.4315 -0.6224 -0.4329 -0.6576 -0.4295 -0.6913C-0.4235 -0.7518 -0.4017 -0.8073 -0.3641 -0.8536C-0.3265 -0.8998 -0.2732 -0.9369 -0.2098 -0.9619C-0.1688 -0.9782 -0.1236 -0.9893 -0.0769 -0.9952C-0.0554 -0.9794 -0.0288 -0.97 0 -0.97L0 -0.2C-0.1105 -0.2 -0.2 -0.1105 -0.2 0L-0.9623 0C-0.9717 -0.0305 -0.9776 -0.0634 -0.9797 -0.0977C-0.9824 -0.1418 -0.9791 -0.1882 -0.9703 -0.2344C-0.9375 -0.258 -0.9162 -0.2964 -0.9162 -0.3399C-0.9162 -0.3542 -0.9185 -0.3679 -0.9227 -0.3807C-0.9027 -0.4233 -0.8781 -0.4628 -0.85 -0.4968C-0.8066 -0.5493 -0.7549 -0.5886 -0.6993 -0.61C-0.6436 -0.6315 -0.5842 -0.6351 -0.5248 -0.6222C-0.4917 -0.615 -0.4586 -0.6027 -0.4261 -0.5864Z";
 
 /** Home screen for the hosted app before any computer is added. */
 export function HostedEmptyState() {
@@ -59,7 +72,7 @@ function LocalEnvironmentOffState() {
         </WorkspacePageHeader>
 
         <div className="scrollbar-gutter-both relative flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-5 py-8">
-          <SilanCornerWatermark className="size-30 md:size-75" />
+          <SilanCornerWatermark className="hidden size-65 md:block" />
           <div className="relative z-10 flex w-full max-w-md flex-col items-center text-center">
             <SilanEmptyIllustration id="offline" maxWidthPx={isPhone ? 150 : 180} />
             <h1
@@ -83,10 +96,131 @@ function LocalEnvironmentOffState() {
   );
 }
 
+function HostedPreviewStage({ onSignIn }: { readonly onSignIn: () => void }) {
+  const gt = useGT();
+  const [now] = useState(() => new Date());
+  const hour = now.getHours();
+  const period: "morning" | "afternoon" | "evening" =
+    hour >= 5 && hour < 12 ? "morning" : hour >= 12 && hour < 18 ? "afternoon" : "evening";
+  const greeting =
+    period === "morning"
+      ? gt("Good morning", { $context: "silan empty stage greeting" })
+      : period === "afternoon"
+        ? gt("Good afternoon", { $context: "silan empty stage greeting" })
+        : gt("Good evening", { $context: "silan empty stage greeting" });
+
+  return (
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+      <div
+        data-silan-hosted-preview=""
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--silan-paper)"
+      >
+        <WorkspacePageHeader electron={isElectron}>
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+            <div className="flex items-center md:hidden">
+              <SilanWordmark height={16} className="text-foreground" />
+            </div>
+            <span className="hidden md:block" />
+            <div className="flex items-center gap-1 md:hidden">
+              <SilanComputerGatePopover
+                feature="inbox"
+                side="bottom"
+                align="end"
+                trigger={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt("Needs you", { $context: "silan sidebar header button" })}
+                    data-silan-gated="no-computer"
+                  >
+                    <InboxIcon className="opacity-45" strokeWidth={1.5} />
+                  </Button>
+                }
+              />
+            </div>
+          </div>
+        </WorkspacePageHeader>
+
+        <div data-silan-preview-bar="">
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+            <span className="truncate sm:hidden">
+              <T context="hosted preview bar compact">Not signed in · Can&apos;t connect</T>
+            </span>
+            <span className="hidden truncate sm:inline">
+              <T context="hosted preview bar">
+                Not signed in · Browsing only, can&apos;t connect a computer
+              </T>
+            </span>
+          </span>
+          <button
+            type="button"
+            data-silan-preview-signin=""
+            onClick={onSignIn}
+            className="shrink-0 cursor-pointer text-xs leading-4 font-medium whitespace-nowrap text-primary transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <T context="hosted preview bar sign in">Sign in</T>
+          </button>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-between px-4 py-5 sm:justify-center sm:px-8 sm:py-8">
+          <div className="h-2 sm:hidden" />
+          <div className="flex w-full flex-col items-center">
+            <div data-silan-nt-header="">
+              <div data-silan-nt-lockup="">
+                <svg viewBox="-1 -1 1 1" aria-hidden="true" data-silan-nt-mark="">
+                  <path d={SILAN_QUARTER_MARK_PATH} fill="currentColor" />
+                </svg>
+                <h1 data-silan-nt-greeting="" className="text-foreground">
+                  {greeting}
+                </h1>
+              </div>
+            </div>
+
+            <div data-silan-preview-composer="" className="flex flex-col gap-3">
+              <div className="min-h-6" />
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  aria-hidden="true"
+                  className="inline-grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground/55"
+                >
+                  <PlusIcon className="size-4" strokeWidth={1.6} />
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button type="button" data-silan-preview-pill="" onClick={onSignIn}>
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-primary"
+                    />
+                    <span className="sm:hidden">
+                      <T context="hosted preview composer pill compact">Not connected · Sign in</T>
+                    </span>
+                    <span className="hidden sm:inline">
+                      <T context="hosted preview composer pill">No computer · Sign in</T>
+                    </span>
+                  </button>
+                  <span
+                    aria-hidden="true"
+                    className="inline-grid size-7 shrink-0 place-items-center rounded-full bg-silan-mist text-muted-foreground/55"
+                  >
+                    <ArrowUpIcon className="size-3.5" strokeWidth={1.7} />
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="h-2 sm:hidden" />
+        </div>
+      </div>
+    </SidebarInset>
+  );
+}
+
 function CloudHostedEmptyState() {
   const { isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
   const { user } = useUser();
   const clerk = useClerk();
+  const { openAuthPrompt } = useT3ConnectAuthPrompt();
   const discovery = useRelayEnvironmentDiscovery();
   const refreshRelayEnvironments = useAtomCommand(relayEnvironmentDiscovery.refresh, {
     reportFailure: false,
@@ -100,9 +234,30 @@ function CloudHostedEmptyState() {
   const discoverySettled =
     discovered.length > 0 && discovered.every(({ availability }) => availability !== "checking");
 
-  const accountEmail = isSignedIn
-    ? (user?.primaryEmailAddress?.emailAddress ?? user?.fullName ?? user?.username ?? null)
-    : null;
+  if (
+    resolveHostedPreviewMode({
+      isHostedStatic: isHostedStaticApp(),
+      isElectron,
+      cloudEnabled: true,
+      onlineEnvironmentCount: 0,
+      clerkSignedIn: Boolean(isSignedIn),
+    })
+  ) {
+    return (
+      <HostedPreviewStage
+        onSignIn={() => {
+          if (clerk.status === "error") {
+            exitHostedPreview();
+            return;
+          }
+          openAuthPrompt();
+        }}
+      />
+    );
+  }
+
+  const accountEmail =
+    user?.primaryEmailAddress?.emailAddress ?? user?.fullName ?? user?.username ?? null;
 
   return (
     <HostedEmptyStateFrame
@@ -180,8 +335,9 @@ function HostedEmptyStateFrame({
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div
         data-silan-hosted-empty=""
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-(--silan-paper)"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--silan-paper)"
       >
+        <SilanCornerWatermark className="hidden size-65 md:block" />
         <WorkspacePageHeader electron={isElectron} className="border-b border-border md:border-b-0">
           <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
             <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-silan-row px-2.5 text-2xs font-medium text-muted-foreground md:hidden">
@@ -218,9 +374,7 @@ function HostedEmptyStateFrame({
           </div>
         </WorkspacePageHeader>
 
-        <div className="scrollbar-gutter-both relative flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-4.5 py-6 sm:px-10 sm:py-9">
-          <SilanCornerWatermark className="size-30 md:size-75" />
-
+        <div className="scrollbar-gutter-both relative z-10 flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-4.5 py-6 sm:px-10 sm:py-9">
           <div className="relative z-10 flex w-full max-w-lg flex-col items-center text-center">
             <SilanEmptyIllustration id="offline" maxWidthPx={isPhone ? 150 : 180} />
 

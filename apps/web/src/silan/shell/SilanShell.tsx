@@ -1,13 +1,22 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   resolveSilanSidebarBots,
+  resolveSilanSurfaceGate,
   type SilanHeaderFlowerKind,
 } from "@t3tools/client-runtime/state/silan";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { FileTextIcon, MessageCircleIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
+import {
+  FileTextIcon,
+  LockIcon,
+  MessageCircleIcon,
+  PanelLeftIcon,
+  SettingsIcon,
+} from "lucide-react";
 import { lazy, Suspense, useState, type ReactElement, type ReactNode } from "react";
 
+import { useCloudAuthSnapshot } from "../../cloud/cloudAuthBridge";
+import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import type { AppSidebarShell } from "../../components/AppSidebarLayout";
 import { SettingsSidebarNav } from "../../components/settings/SettingsSidebarNav";
 import { isSettingsPath } from "../../components/sidebar/mainAppLocation";
@@ -22,7 +31,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { isElectron } from "../../env";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn, isMacPlatform } from "../../lib/utils";
-import { useEnvironments } from "../../state/environments";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { SilanCompanionAvatar } from "../silanAvatars";
 import { SilanNotesSidebar } from "../notes/SilanNotesSidebar";
@@ -30,20 +38,22 @@ import {
   navigateToSilanCompanion,
   parseActiveSilanCompanionRoute,
 } from "./silanCompanionNavigation";
+import {
+  SilanComputerGatePopover,
+  SilanUnconnectedSidebarSkeleton,
+} from "./SilanComputerGatePopover";
 import { SilanNow } from "./SilanNow";
 import { SilanSidebarHeader } from "./SilanSidebarHeader";
 import { SilanSidebarList } from "./SilanSidebarList";
 import { rememberSilanRouteSelection, useSilanShellEnvironmentState } from "./silanShellState";
+import {
+  isSilanComputerGated,
+  resolveSilanUnconnectedNowMode,
+} from "./silanUnconnectedSidebar.logic";
 
 const SilanMobileDrawerAccountBar = lazy(() =>
   import("../../components/clerk/T3ConnectSidebarSignIn").then((module) => ({
     default: module.SilanMobileDrawerAccountBar,
-  })),
-);
-
-const SilanUnconnectedSidebarFooter = lazy(() =>
-  import("../../components/clerk/T3ConnectSidebarSignIn").then((module) => ({
-    default: module.SilanUnconnectedSidebarFooter,
   })),
 );
 
@@ -97,12 +107,14 @@ function SilanRail() {
     explicitEnvironmentId,
     environmentId,
     activeConversationId,
+    selection,
     offline,
     projects,
     botRoster,
     waitingCount,
     headerState,
   } = useSilanShellEnvironmentState();
+  const isNoComputer = isSilanComputerGated(selection);
   const collapsed = !isMobile && state === "collapsed";
   const [nowPopoverOpen, setNowPopoverOpen] = useState(false);
   const effectiveNowPopoverOpen = collapsed && nowPopoverOpen;
@@ -201,19 +213,38 @@ function SilanRail() {
         </RailTooltip>
       )}
       <span aria-hidden className="h-1 shrink-0" />
-      <RailTooltip label={gt("Notes")}>
-        <Link
-          to="/notes"
-          data-silan-rail-btn=""
-          data-active={notesRailActive ? "" : undefined}
-          aria-label={gt("Notes")}
-          aria-current={current(notesRailActive)}
-          className={railItemClass}
-          onClick={handleRailNavigate}
-        >
-          <FileTextIcon className="size-4.5" strokeWidth={1.5} />
-        </Link>
-      </RailTooltip>
+      {isNoComputer ? (
+        <SilanComputerGatePopover
+          feature="notes"
+          side="right"
+          align="start"
+          trigger={
+            <button
+              type="button"
+              data-silan-rail-btn=""
+              data-silan-gated="no-computer"
+              aria-label={gt("Notes")}
+              className={cn(railItemClass, "opacity-45 hover:opacity-75")}
+            >
+              <FileTextIcon className="size-4.5" strokeWidth={1.5} />
+            </button>
+          }
+        />
+      ) : (
+        <RailTooltip label={gt("Notes")}>
+          <Link
+            to="/notes"
+            data-silan-rail-btn=""
+            data-active={notesRailActive ? "" : undefined}
+            aria-label={gt("Notes")}
+            aria-current={current(notesRailActive)}
+            className={railItemClass}
+            onClick={handleRailNavigate}
+          >
+            <FileTextIcon className="size-4.5" strokeWidth={1.5} />
+          </Link>
+        </RailTooltip>
+      )}
       {railBusyBots.length > 0 ? (
         <>
           <span aria-hidden className="h-3.5 shrink-0" />
@@ -293,8 +324,9 @@ function SilanDrawerBottomBar() {
   const gt = useGT();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { setOpenMobile } = useSidebar();
-  const { onSilanRoute, explicitEnvironmentId, environmentId, activeConversationId } =
+  const { onSilanRoute, explicitEnvironmentId, environmentId, activeConversationId, selection } =
     useSilanShellEnvironmentState();
+  const isNoComputer = isSilanComputerGated(selection);
 
   const chatActive = isSilanWorkspaceRailActive(pathname);
   const notesActive = isNotesPath(pathname);
@@ -324,16 +356,36 @@ function SilanDrawerBottomBar() {
           <MessageCircleIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.6} />
           <span>{gt("Chat", { $context: "silan drawer bottom nav" })}</span>
         </Link>
-        <Link
-          to="/notes"
-          data-silan-drawer-seg-btn=""
-          data-active={notesActive ? "" : undefined}
-          aria-current={notesActive ? "page" : undefined}
-          onClick={handleNavigate}
-        >
-          <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.6} />
-          <span>{gt("Notes")}</span>
-        </Link>
+        {isNoComputer ? (
+          <SilanComputerGatePopover
+            feature="notes"
+            side="top"
+            align="start"
+            onAfterAction={() => setOpenMobile(false)}
+            trigger={
+              <button
+                type="button"
+                data-silan-drawer-seg-btn=""
+                data-silan-gated="no-computer"
+                data-gated="true"
+              >
+                <LockIcon aria-hidden="true" className="size-3 shrink-0" strokeWidth={1.6} />
+                <span>{gt("Notes")}</span>
+              </button>
+            }
+          />
+        ) : (
+          <Link
+            to="/notes"
+            data-silan-drawer-seg-btn=""
+            data-active={notesActive ? "" : undefined}
+            aria-current={notesActive ? "page" : undefined}
+            onClick={handleNavigate}
+          >
+            <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.6} />
+            <span>{gt("Notes")}</span>
+          </Link>
+        )}
       </div>
       <Link
         to="/settings"
@@ -358,8 +410,14 @@ function SilanSidebarPanel({
   readonly mobileDrawerFooter?: ReactNode;
 } = {}) {
   const { isMobile, setOpenMobile } = useSidebar();
-  const { environments } = useEnvironments();
-  const noComputerConnected = environments.length === 0;
+  const { selection } = useSilanShellEnvironmentState();
+  const cloudAuth = useCloudAuthSnapshot();
+  const unconnectedMode = resolveSilanUnconnectedNowMode({
+    surfaceGate: resolveSilanSurfaceGate(selection, true),
+    cloudEnabled: hasCloudPublicConfig(),
+    clerkLoaded: cloudAuth.loaded,
+    clerkSignedIn: cloudAuth.signedIn,
+  });
   const pathname = useLocation({ select: (location) => location.pathname });
   const isNotesRoute = pathname === "/notes";
   const isSettingsRoute = isSettingsPath(pathname);
@@ -373,21 +431,21 @@ function SilanSidebarPanel({
         <div className="min-h-0 flex-1 overflow-hidden">
           <SettingsSidebarNav pathname={pathname} />
         </div>
-      ) : noComputerConnected ? (
+      ) : unconnectedMode !== "connected" ? (
         <>
           <SilanSidebarHeader {...(machineSlot !== undefined ? { machineSlot } : {})} />
-          <div className="min-h-0 flex-1" data-silan-sidebar-empty="" />
-          {mobileDrawerFooter && isMobile ? (
-            mobileDrawerFooter
-          ) : (
-            <Suspense fallback={null}>
-              <SilanUnconnectedSidebarFooter
-                onNavigatePairing={() => {
-                  if (isMobile) setOpenMobile(false);
-                }}
-              />
-            </Suspense>
-          )}
+          <div
+            data-silan-sidebar-scroll=""
+            className={cn(
+              "min-h-0 flex-1 overflow-x-hidden overflow-y-auto",
+              isMobile ? "px-2.5 pt-1 pb-2.5" : "px-3 pt-1 pb-4",
+            )}
+          >
+            <div className={cn(isMobile ? "pb-2.5" : "pb-3")}>
+              <SilanNow />
+            </div>
+            <SilanUnconnectedSidebarSkeleton mode={unconnectedMode} isMobile={isMobile} />
+          </div>
         </>
       ) : (
         <>

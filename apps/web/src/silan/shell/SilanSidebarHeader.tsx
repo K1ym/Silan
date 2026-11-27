@@ -22,6 +22,8 @@ import { isElectron } from "../../env";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
 import { silan } from "../../state/silan";
+import { SilanWordmark } from "../onboarding/SilanBrandMarks";
+import { SilanComputerGatePopover } from "./SilanComputerGatePopover";
 import { SilanMachineMenu } from "./SilanMachineMenu";
 import { resolveSilanMachineDisplayLabel } from "./silanMachineLabel.logic";
 import {
@@ -29,6 +31,7 @@ import {
   setSilanActivePanel,
   useSilanShellEnvironmentState,
 } from "./silanShellState";
+import { isSilanComputerGated } from "./silanUnconnectedSidebar.logic";
 
 const noCapability = Atom.make(false);
 
@@ -144,7 +147,8 @@ export function SilanSidebarHeader({
   }
 
   const selectedEnvironment = environments.find((env) => env.environmentId === environmentId);
-  const noComputerConnected = environments.length === 0;
+  const isNoComputer = isSilanComputerGated(selection);
+  const noComputerConnected = isNoComputer || environments.length === 0;
   const showEnvironmentSwitcher = environments.length > 0;
   const machineLabel = resolveSilanMachineDisplayLabel(
     selectedEnvironment?.label,
@@ -431,6 +435,69 @@ export function SilanSidebarHeader({
         <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0" />
       </button>
     );
+
+  if (isNoComputer) {
+    return (
+      <header
+        data-silan-header=""
+        data-drawer={isMobile ? "true" : undefined}
+        data-unconnected="true"
+        className={cn(
+          "relative flex h-11 shrink-0 items-center justify-between gap-2",
+          isMobile ? "px-3.5" : "px-3.5",
+          isElectron && "drag-region",
+        )}
+      >
+        <SilanWordmark height={18} className="text-foreground" />
+        <div className="[-webkit-app-region:no-drag] flex shrink-0 items-center gap-0.5">
+          <SilanComputerGatePopover
+            feature="inbox"
+            side="bottom"
+            align="end"
+            onAfterAction={closeMobile}
+            trigger={
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={needsYouLabel}
+                data-silan-gated="no-computer"
+              >
+                <InboxIcon className="opacity-45" strokeWidth={1.5} />
+              </Button>
+            }
+          />
+          <SilanComputerGatePopover
+            feature="memories"
+            side="bottom"
+            align="end"
+            onAfterAction={closeMobile}
+            trigger={
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={remembersLabel}
+                data-silan-gated="no-computer"
+              >
+                <BookIcon className="opacity-45" strokeWidth={1.5} />
+              </Button>
+            }
+          />
+          {isMobile ? (
+            <HeaderIconTooltip label={closeSidebarLabel}>
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={closeSidebarLabel}
+                onClick={() => setOpenMobile(false)}
+              >
+                <XIcon strokeWidth={1.6} />
+              </Button>
+            </HeaderIconTooltip>
+          ) : null}
+        </div>
+      </header>
+    );
+  }
 
   if (isMobile) {
     return (

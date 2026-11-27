@@ -113,7 +113,7 @@ vi.mock(import("./silanShellState"), () => {
               modelConfigured: true,
               environmentId: mockState.environmentId,
             }
-          : mockState.status === "offline" && mockState.environmentId !== null
+          : mockState.status === "offline"
             ? { status: "offline" as const, environmentId: mockState.environmentId }
             : { status: "loading" as const, environmentId: mockState.environmentId },
       threads: mockState.threads as never,
@@ -282,11 +282,11 @@ describe("SilanSidebarHeader", () => {
     });
   });
 
-  it("shows the stateless unconnected capsule, calm sentence, and disabled actions when no computer is connected", async () => {
+  it("renders the clean unconnected header with no dashed flower and opens the computer-gate popover on dimmed Inbox", async () => {
     setup({
       environments: [],
       environmentId: null,
-      status: "loading",
+      status: "offline",
     });
 
     await using screen = await render(
@@ -296,18 +296,13 @@ describe("SilanSidebarHeader", () => {
       { router: "/silan" },
     );
 
-    const pill = screen.getByRole("button", { name: "No computer connected" });
-    await expect.element(pill).toBeVisible();
-    await expect
-      .element(
-        screen.getByText(
-          "No computer connected yet. Once connected, your spaces and conversations will appear here.",
-        ),
-      )
-      .toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "New topic" })).toBeDisabled();
-    const flower = screen.getByRole("img", { name: "Offline" });
-    expect(flower.element().querySelectorAll("path[data-rotating]")).toHaveLength(0);
-    expect(flower.element().querySelector("path")?.getAttribute("stroke-dasharray")).toBe("3 4");
+    expect(screen.container.querySelector("[data-silan-header-flower]")).toBeNull();
+    expect(screen.container.querySelector("[data-silan-header-sentence]")).toBeNull();
+    expect(screen.container.querySelector('[data-silan-machine-pill="unconnected"]')).toBeNull();
+
+    const inboxButton = screen.getByRole("button", { name: "Needs you" });
+    await expect.element(inboxButton).toHaveAttribute("data-silan-gated", "no-computer");
+    await userEvent.click(inboxButton);
+    await expect.element(page.getByText("Inbox needs a computer")).toBeVisible();
   });
 });
