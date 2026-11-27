@@ -81,6 +81,7 @@ import {
   type SilanQueueTargetMention,
 } from "../../components/silan/silanQueueCloud.logic";
 import { selectSilanQueueState, useSilanQueueStore } from "../../components/silan/silanQueueStore";
+import { resolveSilanRightPanelOpenAction } from "../../components/silan/SilanRightPanel.logic";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
 import { Button } from "../../components/ui/button";
 import {
@@ -2192,11 +2193,11 @@ export function SilanGroupPage({
       store.close(hostRef);
       return;
     }
-    if (rightPanelState.surfaces.length > 0) {
-      store.show(hostRef);
-      return;
-    }
-    if (groupAssignments[0]) {
+    const action = resolveSilanRightPanelOpenAction({
+      surfaceCount: rightPanelState.surfaces.length,
+      hasAssociatedWork: Boolean(groupAssignments[0]),
+    });
+    if (action === "open-work" && groupAssignments[0]) {
       openAssignmentInPanel(groupAssignments[0], "diff");
       return;
     }

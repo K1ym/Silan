@@ -220,7 +220,11 @@ import {
   type SilanCitationEntity,
   type SilanCitationSpaceScope,
 } from "./SilanEntityChip";
-import { SILAN_PINNED_TOPICS_STORAGE_KEY, togglePinnedTopicId } from "./SilanRightPanel.logic";
+import {
+  resolveSilanRightPanelOpenAction,
+  SILAN_PINNED_TOPICS_STORAGE_KEY,
+  togglePinnedTopicId,
+} from "./SilanRightPanel.logic";
 import { SilanRightPanelHost } from "./SilanRightPanelHost";
 import { SilanTopicDetailsCard, type TopicBotSummary } from "./SilanTopicDetailsCard";
 import { SilanTopicsPopover } from "./SilanTopicsPopover";
@@ -472,16 +476,12 @@ export function SilanConversation({
       store.close(hostRef);
       return;
     }
-    if (rightPanelState.surfaces.length > 0) {
-      store.show(hostRef);
-      return;
-    }
-    if (topicWorks.length > 0) {
-      openWorkInPanel(topicWorks[0]!);
-      return;
-    }
-    if (notesSupported && defaultNotePageId) {
-      openNoteInPanel(defaultNotePageId);
+    const action = resolveSilanRightPanelOpenAction({
+      surfaceCount: rightPanelState.surfaces.length,
+      hasAssociatedWork: topicWorks.length > 0,
+    });
+    if (action === "open-work" && topicWorks[0]) {
+      openWorkInPanel(topicWorks[0]);
       return;
     }
     store.show(hostRef);

@@ -23,6 +23,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_SILAN_TOPIC_DETAILS_VISIBILITY,
   filterAndGroupSilanTopics,
+  resolveSilanRightPanelOpenAction,
   summarizeSilanTopicUsage,
   togglePinnedTopicId,
   toggleSilanTopicDetailsItem,
@@ -215,5 +216,35 @@ describe("SilanRightPanel.logic", () => {
 
     const attemptedAllOff = toggleSilanTopicDetailsItem(current, "usage");
     expect(attemptedAllOff.usage).toBe(true);
+  });
+
+  it("resolves right panel open action: restore surfaces, else open topic work, else open empty without auto-opening a note", () => {
+    expect(
+      resolveSilanRightPanelOpenAction({
+        surfaceCount: 2,
+        hasAssociatedWork: true,
+      }),
+    ).toBe("restore");
+
+    expect(
+      resolveSilanRightPanelOpenAction({
+        surfaceCount: 1,
+        hasAssociatedWork: false,
+      }),
+    ).toBe("restore");
+
+    expect(
+      resolveSilanRightPanelOpenAction({
+        surfaceCount: 0,
+        hasAssociatedWork: true,
+      }),
+    ).toBe("open-work");
+
+    expect(
+      resolveSilanRightPanelOpenAction({
+        surfaceCount: 0,
+        hasAssociatedWork: false,
+      }),
+    ).toBe("open-empty");
   });
 });

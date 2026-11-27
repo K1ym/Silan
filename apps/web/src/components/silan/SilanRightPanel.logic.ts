@@ -11,6 +11,26 @@ import { classifySilanWork } from "./WorkApproval.logic";
 export const SILAN_PINNED_TOPICS_STORAGE_KEY = "silan:pinned-topics:v1";
 export const SILAN_TOPIC_DETAILS_ITEMS_STORAGE_KEY = "silan:topic-details-items:v1";
 
+export type SilanRightPanelOpenAction = "restore" | "open-work" | "open-empty";
+
+/**
+ * Decides what opening the Silan right panel should show:
+ * restore existing tabs first, else open topic-associated work, else open an empty picker
+ * without injecting an unrelated note.
+ */
+export function resolveSilanRightPanelOpenAction(input: {
+  readonly surfaceCount: number;
+  readonly hasAssociatedWork: boolean;
+}): SilanRightPanelOpenAction {
+  if (input.surfaceCount > 0) {
+    return "restore";
+  }
+  if (input.hasAssociatedWork) {
+    return "open-work";
+  }
+  return "open-empty";
+}
+
 const SILAN_TOPIC_DETAILS_ITEMS = [
   "workspace",
   "understanding",

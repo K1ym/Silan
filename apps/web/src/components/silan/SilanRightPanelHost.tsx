@@ -60,6 +60,7 @@ import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
 import { Button } from "../ui/button";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { resolveSilanRightPanelOpenAction } from "./SilanRightPanel.logic";
 import {
   estimateInitialSilanAvailableMainWidth,
   resolveSilanRightPanelInlineBounds,
@@ -265,13 +266,19 @@ export function SilanRightPanelHost({
       if (panelState.isOpen) {
         store.setMaximized(hostRef, false);
         store.close(hostRef);
-      } else if (panelState.surfaces.length === 0 && onAddSilanNote && silanNoteAvailable) {
-        onAddSilanNote();
-      } else if (panelState.surfaces.length === 0 && onAddSilanWork && silanWorkAvailable) {
-        onAddSilanWork();
+        return;
+      }
+      const action = resolveSilanRightPanelOpenAction({
+        surfaceCount: panelState.surfaces.length,
+        hasAssociatedWork: Boolean(onAddSilanWork && silanWorkAvailable),
+      });
+      if (action === "open-work") {
+        onAddSilanWork?.();
       } else {
-        store.toggleVisibility(hostRef);
-        focusActivePanelTerminal(hostRef);
+        store.show(hostRef);
+        if (action === "restore") {
+          focusActivePanelTerminal(hostRef);
+        }
       }
       return;
     }

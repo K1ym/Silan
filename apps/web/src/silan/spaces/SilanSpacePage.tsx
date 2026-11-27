@@ -40,7 +40,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { cn, randomUUID } from "../../lib/utils";
-import { silanTopicPanelRef, useRightPanelStore } from "../../rightPanelStore";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
@@ -477,9 +477,10 @@ export function SilanSpacePage({
     });
     if (outcome._tag === "Success") {
       notesQuery.refresh();
-      useRightPanelStore.getState().openSilanNote(silanTopicPanelRef(environmentId, null), {
-        pageId: newObjectId,
-        title: noteTitle,
+      useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { pageId: newObjectId });
+      void navigate({
+        to: "/notes",
+        ...(search.environmentId ? { search: { environmentId: search.environmentId } } : {}),
       });
     }
   };
