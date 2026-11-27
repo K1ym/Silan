@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off
-// Launches a packaged desktop app against a seeded T3 home, opens a thread, and checks its
-// messages render. Release jobs run it so a build whose backend or bundle cannot start fails
-// before it is published.
+// Launches a packaged desktop app against a seeded database, completes first-run onboarding, and
+// checks that the live Silan shell renders. Release jobs run it so a build whose backend, DB
+// migration, or bundle cannot start fails before it is published.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -12,8 +12,6 @@ import { _electron, type ElectronApplication } from "playwright-core";
 // A snapshot from an older build on purpose: the packaged server must migrate it forward, as it
 // does for every upgrading user. It holds one project and two threads, nothing else.
 const FIXTURE_DB = NodePath.join(import.meta.dirname, "fixtures/desktop-launch/statev2.sqlite");
-const THREAD_TITLE = "Release launch check";
-const THREAD_MESSAGE = "The release opens and shows this thread.";
 const STEP_TIMEOUT_MS = 60_000;
 
 const { values } = NodeUtil.parseArgs({
@@ -55,17 +53,23 @@ try {
     },
     timeout: STEP_TIMEOUT_MS,
   });
-  // A backend that never starts leaves no window, or only the "could not start" window, so the
-  // thread wait below fails either way and its screenshot shows the startup error.
+  // A backend that never starts or fails DB migration leaves no window, the startup error window,
+  // or FirstRunRecovery — FirstRunGate only enters onboarding once serverConfig and the live shell
+  // arrive, and SilanShell only renders data-silan-sidebar-list once the local environment is live.
   step = "waiting for the first window";
   const page = await app.firstWindow({ timeout: STEP_TIMEOUT_MS });
   try {
-    step = `finding "${THREAD_TITLE}" in the sidebar`;
-    const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
-    await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
-    step = "opening the thread";
-    await thread.click();
-    await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
+    step = "waiting for the Silan onboarding cover";
+    await page.locator('main[data-silan-onboarding="cover"]').waitFor({ timeout: STEP_TIMEOUT_MS });
+    step = "advancing past the Silan onboarding cover";
+    await page.locator("[data-silan-onboarding-start]").click({ timeout: STEP_TIMEOUT_MS });
+    await page.locator('[data-silan-onboarding="setup"]').waitFor({ timeout: STEP_TIMEOUT_MS });
+    step = "entering the Silan main shell from onboarding";
+    await page.locator("[data-silan-onboarding-browse]").click({ timeout: STEP_TIMEOUT_MS });
+    step = "waiting for the Silan navigation rail";
+    await page.locator("nav[data-silan-rail]").waitFor({ timeout: STEP_TIMEOUT_MS });
+    step = "waiting for the live Silan sidebar";
+    await page.locator("div[data-silan-sidebar-list]").waitFor({ timeout: STEP_TIMEOUT_MS });
   } catch (error) {
     NodeFS.mkdirSync(artifactsDir, { recursive: true });
     await page
@@ -73,7 +77,9 @@ try {
       .catch(() => {});
     throw error;
   }
-  console.log("Desktop launch check passed: the app opened and showed the seeded thread.");
+  console.log(
+    "Desktop launch check passed: the app migrated the seeded DB and opened the Silan shell.",
+  );
 } catch (error) {
   console.error(`Desktop launch check failed while ${step}.`);
   NodeFS.mkdirSync(artifactsDir, { recursive: true });

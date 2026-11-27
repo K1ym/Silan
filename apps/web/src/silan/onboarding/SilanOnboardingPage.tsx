@@ -286,6 +286,7 @@ export function SilanOnboardingPage({
             <div className="mt-6 flex flex-col gap-3 sm:mt-10.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-6">
               <button
                 type="button"
+                data-silan-onboarding-start=""
                 onClick={() => setStep("setup")}
                 className="inline-flex h-10 w-full cursor-pointer items-center justify-center rounded-lg bg-(--silan-cover-fg) px-7 text-sm font-medium text-(--silan-cover-bg) transition-opacity hover:opacity-92 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--silan-protagonist-border) sm:w-auto"
               >
@@ -1119,6 +1120,7 @@ function SilanOnboardingSetupStep({
             <div className="grid w-full grid-cols-2 items-center gap-2.5 sm:flex sm:w-auto">
               <button
                 type="button"
+                data-silan-onboarding-browse=""
                 disabled={saving}
                 onClick={() => void handleBrowseFirst()}
                 className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-lg bg-silan-row px-3.5 text-sm font-medium whitespace-nowrap text-foreground transition-colors hover:bg-silan-row-on focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"

@@ -144,7 +144,10 @@ const browserTestProject = {
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
+      provider: playwright({
+        // Linux CI containers cap /dev/shm; long browser shards crash Chromium without this flag.
+        launchOptions: { args: ["--disable-dev-shm-usage"] },
+      }),
       instances: [{ browser: "chromium" }],
       screenshotFailures: false,
       commands: {

@@ -33,9 +33,11 @@ import {
   InvalidMacPasskeyRpDomainError,
   InvalidMacPasskeyPublishableKeyError,
   UnsupportedDesktopBuildArchitectureError,
+  MacDesktopBuildPrerequisitesMissingError,
   MacPasskeySigningConfigurationResolutionError,
   MissingMacPasskeyProvisioningProfileError,
   packWindowsServerAsar,
+  preflightMacDesktopBuild,
   preflightWindowsDesktopBuild,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
@@ -1159,6 +1161,77 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
         assert.instanceOf(error, WindowsDesktopBuildPrerequisitesMissingError);
         assert.deepStrictEqual(error.missing, ["python"]);
+      }),
+    ),
+  );
+
+  it.effect("probes macOS universal lipo via xcrun --find and fails when missing", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const calls: Array<ReadonlyArray<string>> = [];
+        const makeSpawner = (lipoFound: boolean) =>
+          Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              const child = command as unknown as {
+                readonly command: string;
+                readonly args: ReadonlyArray<string>;
+              };
+              const argv = [child.command, ...child.args];
+              calls.push(argv);
+              if (child.command === "lipo") {
+                return Effect.succeed(mockProcess(1));
+              }
+              if (
+                child.command === "xcrun" &&
+                child.args[0] === "--find" &&
+                child.args[1] === "lipo"
+              ) {
+                return Effect.succeed(mockProcess(lipoFound ? 0 : 1));
+              }
+              return Effect.succeed(mockProcess(0));
+            }),
+          );
+
+        yield* preflightMacDesktopBuild("universal").pipe(
+          Effect.provide(
+            Layer.merge(
+              makeSpawner(true),
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true" } }),
+              ),
+            ),
+          ),
+        );
+        assert.isTrue(
+          calls.some((argv) => argv[0] === "xcrun" && argv[1] === "--find" && argv[2] === "lipo"),
+        );
+        assert.isFalse(calls.some((argv) => argv[0] === "lipo"));
+
+        const missingError = yield* preflightMacDesktopBuild("universal").pipe(
+          Effect.provide(
+            Layer.merge(
+              makeSpawner(false),
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true" } }),
+              ),
+            ),
+          ),
+          Effect.flip,
+        );
+        assert.instanceOf(missingError, MacDesktopBuildPrerequisitesMissingError);
+        assert.deepStrictEqual(missingError.missing, ["lipo"]);
+
+        yield* preflightMacDesktopBuild("arm64").pipe(
+          Effect.provide(
+            Layer.merge(
+              makeSpawner(false),
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true" } }),
+              ),
+            ),
+          ),
+        );
       }),
     ),
   );

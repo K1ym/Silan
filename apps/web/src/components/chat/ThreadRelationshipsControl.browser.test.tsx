@@ -6,8 +6,6 @@ import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import "~/index.css";
-
 const state = vi.hoisted(() => ({
   projection: null as unknown,
   commandSucceeds: false,
@@ -93,7 +91,8 @@ it.each([
 ])("reports a rejected %s command and clears the busy state", async (action, title) => {
   setup();
   await using screen = await render(
-    <ToastProvider timeout={0}>
+    // Place the non-dismissing test toast at the bottom so it does not cover the top-right action button.
+    <ToastProvider position="bottom-right" timeout={0}>
       <ThreadRelationshipsPanel
         environmentId={environmentId}
         threadId={threadId}
@@ -126,7 +125,7 @@ it.each([
 ])("clears the previous %s error after a successful retry", async (action, title) => {
   setup();
   await using screen = await render(
-    <ToastProvider timeout={0}>
+    <ToastProvider position="bottom-right" timeout={0}>
       <ThreadRelationshipsPanel
         environmentId={environmentId}
         threadId={threadId}
