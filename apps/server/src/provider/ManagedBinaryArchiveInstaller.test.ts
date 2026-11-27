@@ -4,6 +4,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Cause from "effect/Cause";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -144,7 +146,21 @@ describe("ManagedBinaryArchiveInstaller", () => {
       hex256,
     );
     assert.equal(normalizeChecksumExpectedHex({ algorithm: "sha512", value: sri512 }), hex512);
+    assert.equal(
+      normalizeChecksumExpectedHex({
+        algorithm: "sha512",
+        value: `SHA512-${sri512.slice("sha512-".length)}`,
+      }),
+      hex512,
+    );
     assert.isNull(normalizeChecksumExpectedHex({ algorithm: "sha256", value: "not-hex" }));
+    assert.isNull(normalizeChecksumExpectedHex({ algorithm: "sha512", value: "sha512-!!!bad!!!" }));
+    assert.isNull(
+      normalizeChecksumExpectedHex({
+        algorithm: "sha512",
+        value: `sha512-!${sri512.slice("sha512-".length)}!`,
+      }),
+    );
   });
 
   it.effect(
@@ -246,7 +262,7 @@ describe("ManagedBinaryArchiveInstaller", () => {
   );
 
   it.effect(
-    "extracts zip archives via yauzl with SHA-256 verification and rejects checksum mismatches",
+    "extracts zip archives via yauzl with SHA-256 verification and rejects missing or mismatched checksums",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -255,14 +271,16 @@ describe("ManagedBinaryArchiveInstaller", () => {
         const binBytes = new TextEncoder().encode("#!/bin/sh\necho opencode 2.1.0\n");
         const zipBytes = makeStoredZip([{ name: "bin/opencode", bytes: binBytes, mode: 0o755 }]);
 
-        let expectedHash = "0".repeat(64);
+        let expectedHash: string | undefined = undefined;
+        let downloadRequests = 0;
         const httpLayer = Layer.succeed(
           HttpClient.HttpClient,
-          HttpClient.make((request) =>
-            Effect.succeed(
+          HttpClient.make((request) => {
+            downloadRequests += 1;
+            return Effect.succeed(
               HttpClientResponse.fromWeb(request, new Response(new Uint8Array(zipBytes))),
-            ),
-          ),
+            );
+          }),
         );
 
         const installer = yield* makeManagedBinaryArchiveInstaller({
@@ -276,18 +294,36 @@ describe("ManagedBinaryArchiveInstaller", () => {
               url: "https://downloads.test/opencode.zip",
               format: "zip",
               executableNames: ["opencode"],
-              checksum: { algorithm: "sha256", value: expectedHash },
+              ...(expectedHash === undefined
+                ? {}
+                : { checksum: { algorithm: "sha256" as const, value: expectedHash } }),
             }),
         }).pipe(Effect.provide(httpLayer));
 
-        // First attempt with wrong checksum must fail and install nothing.
+        // Missing checksum must be refused before downloading or writing anything to disk.
+        const missingExit = yield* Effect.exit(installer.start);
+        assert.isTrue(Exit.isFailure(missingExit));
+        if (Exit.isFailure(missingExit)) {
+          const error = Cause.findErrorOption(missingExit.cause);
+          assert.isTrue(Option.isSome(error));
+          if (Option.isSome(error)) {
+            assert.include(error.value.detail, "checksum");
+            assert.include(error.value.detail, "custom");
+          }
+        }
+        assert.equal(downloadRequests, 0);
+        assert.isFalse(yield* fs.exists(installer.managedDirectory));
+        assert.isNull(yield* installer.resolve);
+
+        // Wrong checksum must fail and install nothing.
+        expectedHash = "0".repeat(64);
         const badStart = yield* installer.start;
         const badDone = yield* awaitTerminal(installer, badStart.operationId!);
         assert.equal(badDone.phase, "failed");
         assert.include(badDone.message ?? "", "checksum");
         assert.isNull(yield* installer.resolve);
 
-        // Second attempt with matching checksum succeeds via pure-JS yauzl extraction.
+        // Matching checksum succeeds via pure-JS yauzl extraction.
         expectedHash = sha256Hex(zipBytes);
         const okStart = yield* installer.start;
         const okDone = yield* awaitTerminal(installer, okStart.operationId!);
@@ -466,6 +502,10 @@ describe("ManagedCliReleaseResolvers", () => {
         );
         assert.equal(grok.format, "tar.gz");
         assert.equal(grok.checksum?.algorithm, "sha512");
+        assert.equal(
+          normalizeChecksumExpectedHex(grok.checksum!),
+          Buffer.alloc(64, 1).toString("hex"),
+        );
 
         const muse = yield* resolveMuseReleaseAsset({ platform: "linux", arch: "x64" }).pipe(
           Effect.provide(mockHttp),
@@ -490,6 +530,53 @@ describe("ManagedCliReleaseResolvers", () => {
         );
         assert.equal(kiro.version, "1.9.0");
         assert.equal(kiro.checksum?.value, dummyHash);
+
+        // Missing upstream checksums must be rejected by every resolver instead of silently downgrading.
+        const noChecksumHttp = withMockHttp((url) => {
+          if (url.includes("registry.npmjs.org")) {
+            return Response.json({
+              version: "1.2.0",
+              dist: { tarball: "https://registry.test/grok.tgz" },
+            });
+          }
+          if (url.includes("api.meta.ai/muse-code")) {
+            return Response.json({ version: "1.4.6-R1" });
+          }
+          if (url === "https://releases.fx.sh/latest.txt") return new Response("0.18.0\n");
+          if (url.includes("kiro.dev")) {
+            return Response.json({
+              version: "1.9.0",
+              packages: [
+                {
+                  os: "linux",
+                  architecture: "x86_64",
+                  download: "kiro-cli-linux-x86_64.tar.gz",
+                },
+              ],
+            });
+          }
+          return new Response("not found", { status: 404 });
+        });
+        for (const err of [
+          yield* resolveGrokReleaseAsset({ platform: "darwin", arch: "arm64" }).pipe(
+            Effect.provide(noChecksumHttp),
+            Effect.flip,
+          ),
+          yield* resolveMuseReleaseAsset({ platform: "linux", arch: "x64" }).pipe(
+            Effect.provide(noChecksumHttp),
+            Effect.flip,
+          ),
+          yield* resolveFxReleaseAsset({ platform: "linux", arch: "x64" }).pipe(
+            Effect.provide(noChecksumHttp),
+            Effect.flip,
+          ),
+          yield* resolveKiroReleaseAsset({ platform: "linux", arch: "x64" }).pipe(
+            Effect.provide(noChecksumHttp),
+            Effect.flip,
+          ),
+        ]) {
+          assert.include(err.detail, "checksum");
+        }
       }),
   );
 });

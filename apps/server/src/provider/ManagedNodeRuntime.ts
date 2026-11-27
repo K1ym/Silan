@@ -342,7 +342,6 @@ export const makeManagedNodeRuntime = Effect.fn("ManagedNodeRuntime.make")(funct
       yield* decodeSafeNodeVersion(spec.version).pipe(
         Effect.mapError(wrapNodeError("verify", "Managed Node.js version format is unsafe.")),
       );
-      yield* fs.makeDirectory(managedDirectory, { recursive: true });
       const destination = path.join(managedDirectory, spec.version);
 
       const activate = Effect.fn("ManagedNodeRuntime.activate")(
@@ -392,18 +391,26 @@ export const makeManagedNodeRuntime = Effect.fn("ManagedNodeRuntime.make")(funct
         yield* fs.remove(destination, { recursive: true, force: true });
       }
 
-      const checksumResponse = yield* http
-        .execute(HttpClientRequest.get(spec.checksumsUrl))
-        .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
-      const checksumText = yield* checksumResponse.text;
+      const checksumText = yield* http.execute(HttpClientRequest.get(spec.checksumsUrl)).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap((response) => response.text),
+        Effect.mapError((cause) =>
+          makeNodeError(
+            "verify",
+            `Cannot verify the download checksum for Node.js ${spec.version} (SHASUMS256.txt is unavailable), so managed installation is unavailable. Install Node.js locally instead.`,
+            cause,
+          ),
+        ),
+      );
       const expectedSha256 = parseChecksums(checksumText).get(spec.archiveName);
       if (expectedSha256 === undefined) {
         return yield* makeNodeError(
           "verify",
-          `SHASUMS256.txt did not list ${spec.archiveName}. Refusing to install unverified Node.js.`,
+          `Cannot verify the download checksum for Node.js ${spec.version} (SHASUMS256.txt did not list ${spec.archiveName}), so managed installation is unavailable. Install Node.js locally instead.`,
         );
       }
 
+      yield* fs.makeDirectory(managedDirectory, { recursive: true });
       const staging = yield* fs.makeTempDirectoryScoped({
         directory: managedDirectory,
         prefix: ".install-",

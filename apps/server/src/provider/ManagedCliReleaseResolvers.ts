@@ -10,7 +10,10 @@ import * as ServerConfig from "../config.ts";
 import {
   makeManagedBinaryArchiveInstaller,
   ManagedCliInstallationError,
+  missingChecksumErrorMessage,
+  normalizeChecksumExpectedHex,
   type ManagedArchiveFormat,
+  type ManagedAssetChecksum,
   type ManagedCliInstallation,
   type ManagedCliReleaseAsset,
 } from "./ManagedBinaryArchiveInstaller.ts";
@@ -99,6 +102,36 @@ const resolverError = (driver: string, detail: string, cause?: unknown) =>
     detail,
     ...(cause === undefined ? {} : { cause }),
   });
+
+const requireChecksum = (
+  driver: string,
+  displayName: string,
+  checksum: ManagedAssetChecksum | undefined,
+): Effect.Effect<ManagedAssetChecksum, ManagedCliInstallationError> => {
+  if (checksum === undefined || normalizeChecksumExpectedHex(checksum) === null) {
+    return Effect.fail(resolverError(driver, missingChecksumErrorMessage(displayName)));
+  }
+  return Effect.succeed(checksum);
+};
+
+const parseNpmIntegrityChecksum = (
+  integrity: string | undefined,
+): ManagedAssetChecksum | undefined => {
+  if (!integrity) return undefined;
+  const tokens = integrity
+    .trim()
+    .split(/\s+/u)
+    .filter((token) => token.length > 0);
+  for (const algorithm of ["sha512", "sha256"] as const) {
+    const token = tokens.find((entry) => entry.toLowerCase().startsWith(`${algorithm}-`));
+    if (token === undefined) continue;
+    const candidate: ManagedAssetChecksum = { algorithm, value: token };
+    if (normalizeChecksumExpectedHex(candidate) !== null) {
+      return candidate;
+    }
+  }
+  return undefined;
+};
 
 const fetchText = Effect.fn("ManagedCliReleaseResolvers.fetchText")(function* (
   driver: string,
@@ -222,13 +255,17 @@ export const resolveClaudeReleaseAsset = Effect.fn(
       `Claude Code release ${version} does not include ${key}.`,
     );
   }
+  const checksum = yield* requireChecksum("claudeAgent", "Claude Code", {
+    algorithm: "sha256",
+    value: entry.checksum,
+  });
   const binaryName = input.platform === "win32" ? "claude.exe" : "claude";
   return {
     version,
     url: `${baseUrl}/${encodeURIComponent(version)}/${key}/${binaryName}`,
     format: "raw",
     executableNames: [binaryName],
-    checksum: { algorithm: "sha256", value: entry.checksum },
+    checksum,
     archiveBytes: entry.size ?? null,
   } satisfies ManagedCliReleaseAsset;
 });
@@ -278,12 +315,17 @@ export const resolveOpenCodeReleaseAsset = Effect.fn(
     );
   }
   const sha256 = yield* lookupChecksumFromAssets("opencode", release.assets, asset);
+  const checksum = yield* requireChecksum(
+    "opencode",
+    "OpenCode",
+    sha256 === undefined ? undefined : { algorithm: "sha256", value: sha256 },
+  );
   return {
     version,
     url: asset.browser_download_url,
     format: formatFromAssetName(asset.name),
     executableNames: input.platform === "win32" ? ["opencode.exe"] : ["opencode"],
-    ...(sha256 !== undefined ? { checksum: { algorithm: "sha256" as const, value: sha256 } } : {}),
+    checksum,
     archiveBytes: asset.size ?? null,
   } satisfies ManagedCliReleaseAsset;
 });
@@ -323,14 +365,17 @@ export const resolvePiReleaseAsset = Effect.fn("ManagedCliReleaseResolvers.resol
       );
     }
     const sha256 = yield* lookupChecksumFromAssets("pi", release.assets, asset);
+    const checksum = yield* requireChecksum(
+      "pi",
+      "Pi",
+      sha256 === undefined ? undefined : { algorithm: "sha256", value: sha256 },
+    );
     return {
       version,
       url: asset.browser_download_url,
       format: formatFromAssetName(asset.name),
       executableNames: input.platform === "win32" ? ["pi.exe"] : ["pi"],
-      ...(sha256 !== undefined
-        ? { checksum: { algorithm: "sha256" as const, value: sha256 } }
-        : {}),
+      checksum,
       archiveBytes: asset.size ?? null,
     } satisfies ManagedCliReleaseAsset;
   },
@@ -358,15 +403,17 @@ export const resolveGrokReleaseAsset = Effect.fn(
     `https://registry.npmjs.org/${encodeURIComponent(pkgName)}/latest`,
     NpmPackageLatestSchema,
   );
-  const checksum = meta.dist.integrity?.trim()
-    ? ({ algorithm: "sha512", value: meta.dist.integrity.trim() } as const)
-    : undefined;
+  const checksum = yield* requireChecksum(
+    "grok",
+    "Grok",
+    parseNpmIntegrityChecksum(meta.dist.integrity),
+  );
   return {
     version: stripLeadingV(meta.version),
     url: meta.dist.tarball,
     format: "tar.gz",
     executableNames: input.platform === "win32" ? ["grok.exe"] : ["grok"],
-    ...(checksum !== undefined ? { checksum } : {}),
+    checksum,
   } satisfies ManagedCliReleaseAsset;
 });
 
@@ -397,14 +444,17 @@ export const resolveMuseReleaseAsset = Effect.fn(
   const version = channel.version.trim();
   const fileName = `muse-${archToken}-${osSuffix}`;
   const checksumValue = channel.sha256?.[fileName] ?? channel.checksums?.[fileName];
+  const checksum = yield* requireChecksum(
+    "muse",
+    "Muse Code",
+    checksumValue === undefined ? undefined : { algorithm: "sha256", value: checksumValue },
+  );
   return {
     version,
     url: `https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=${encodeURIComponent(version)}&file=${encodeURIComponent(fileName)}`,
     format: "raw",
     executableNames: input.platform === "win32" ? ["muse.exe"] : ["muse"],
-    ...(checksumValue !== undefined
-      ? { checksum: { algorithm: "sha256" as const, value: checksumValue } }
-      : {}),
+    checksum,
   } satisfies ManagedCliReleaseAsset;
 });
 
@@ -425,21 +475,23 @@ export const resolveFxReleaseAsset = Effect.fn("ManagedCliReleaseResolvers.resol
     const version = stripLeadingV(yield* fetchText("fx", "https://releases.fx.sh/latest.txt"));
     const archiveName = `fx-${osToken}-${archToken}.tar.gz`;
     const url = `https://releases.fx.sh/${encodeURIComponent(version)}/${archiveName}`;
-    // Check optional companion checksum file when published.
     const checksumBody = yield* fetchText("fx", `${url}.sha256`).pipe(
       Effect.orElseSucceed(() => ""),
     );
     const parsedChecksums = parseChecksums(checksumBody);
     const bareHash = /^([0-9a-fA-F]{64})\b/u.exec(checksumBody.trim())?.[1]?.toLowerCase();
     const sha256 = parsedChecksums.get(archiveName) ?? bareHash;
+    const checksum = yield* requireChecksum(
+      "fx",
+      "fx",
+      sha256 === undefined ? undefined : { algorithm: "sha256", value: sha256 },
+    );
     return {
       version,
       url,
       format: "tar.gz",
       executableNames: ["fx"],
-      ...(sha256 !== undefined
-        ? { checksum: { algorithm: "sha256" as const, value: sha256 } }
-        : {}),
+      checksum,
     } satisfies ManagedCliReleaseAsset;
   },
 );
@@ -484,14 +536,17 @@ export const resolveKiroReleaseAsset = Effect.fn(
   const downloadUrl = /^https?:\/\//iu.test(pkg.download)
     ? pkg.download
     : `https://prod.download.cli.kiro.dev/stable/latest/${pkg.download.replace(/^\/+/u, "")}`;
+  const checksum = yield* requireChecksum(
+    "kiro",
+    "Kiro CLI",
+    pkg.sha256 === undefined ? undefined : { algorithm: "sha256", value: pkg.sha256 },
+  );
   return {
     version,
     url: downloadUrl,
     format: formatFromAssetName(pkg.download),
     executableNames: ["kiro-cli"],
-    ...(pkg.sha256 !== undefined
-      ? { checksum: { algorithm: "sha256" as const, value: pkg.sha256 } }
-      : {}),
+    checksum,
     archiveBytes: pkg.size ?? null,
   } satisfies ManagedCliReleaseAsset;
 });

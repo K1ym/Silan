@@ -110,15 +110,21 @@ const makeInstallError = (driver: string, operation: string, detail: string, cau
 const wrapInstallError = (driver: string, operation: string, detail: string) => (cause: unknown) =>
   isManagedInstallError(cause) ? cause : makeInstallError(driver, operation, detail, cause);
 
+export const missingChecksumErrorMessage = (displayName: string): string =>
+  `Cannot verify the download checksum for ${displayName}, so managed installation is unavailable. Use an existing local installation or configure a custom executable path instead.`;
+
 export function normalizeChecksumExpectedHex(checksum: ManagedAssetChecksum): string | null {
   const trimmed = checksum.value.trim();
   const sriPrefix = `${checksum.algorithm}-`;
   if (trimmed.toLowerCase().startsWith(sriPrefix)) {
     const base64 = trimmed.slice(sriPrefix.length).trim();
-    if (base64.length === 0) return null;
+    if (base64.length === 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(base64)) return null;
     const decoded = Buffer.from(base64, "base64");
     const expectedBytes = checksum.algorithm === "sha256" ? 32 : 64;
     if (decoded.byteLength !== expectedBytes) return null;
+    if (decoded.toString("base64").replace(/=+$/u, "") !== base64.replace(/=+$/u, "")) {
+      return null;
+    }
     return decoded.toString("hex");
   }
   const hexLength = checksum.algorithm === "sha256" ? 64 : 128;
@@ -594,6 +600,24 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
       .withPermitsIfAvailable(1)(refreshLatestRelease(false).pipe(Effect.asVoid, Effect.ignore))
       .pipe(Effect.asVoid);
 
+    const requireValidChecksum = (asset: ManagedCliReleaseAsset) => {
+      if (asset.checksum === undefined) {
+        return Effect.fail(
+          makeInstallError(driverName, "verify", missingChecksumErrorMessage(spec.displayName)),
+        );
+      }
+      const expectedHex = normalizeChecksumExpectedHex(asset.checksum);
+      if (expectedHex === null) {
+        return Effect.fail(
+          makeInstallError(driverName, "verify", missingChecksumErrorMessage(spec.displayName)),
+        );
+      }
+      return Effect.succeed({
+        algorithm: asset.checksum.algorithm,
+        expectedHex,
+      });
+    };
+
     const installAsset = Effect.fn("ManagedBinaryArchiveInstaller.installAsset")(
       function* (asset: ManagedCliReleaseAsset) {
         yield* decodeSafeVersion(asset.version).pipe(
@@ -601,15 +625,8 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
             wrapInstallError(driverName, "verify", "The release version format is unsafe."),
           ),
         );
-        const expectedChecksumHex =
-          asset.checksum === undefined ? null : normalizeChecksumExpectedHex(asset.checksum);
-        if (asset.checksum !== undefined && expectedChecksumHex === null) {
-          return yield* makeInstallError(
-            driverName,
-            "verify",
-            `The release checksum format for ${spec.displayName} is invalid.`,
-          );
-        }
+        const { algorithm: hashAlgorithm, expectedHex: expectedChecksumHex } =
+          yield* requireValidChecksum(asset);
 
         yield* fs.makeDirectory(managedDirectory, { recursive: true });
         yield* SubscriptionRef.update(stateRef, (current) => ({ ...current, canRemove: true }));
@@ -674,8 +691,7 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
         const runtimeDir = path.join(staging, "runtime");
         yield* fs.makeDirectory(runtimeDir, { recursive: true });
 
-        const hashAlgorithm = asset.checksum?.algorithm ?? null;
-        const hash = hashAlgorithm === null ? null : NodeCrypto.createHash(hashAlgorithm);
+        const hash = NodeCrypto.createHash(hashAlgorithm);
         const maxBytes = asset.archiveBytes ?? MAX_ARCHIVE_BYTES;
         let downloadedBytes = 0;
         let lastProgressAt = yield* Clock.currentTimeMillis;
@@ -704,7 +720,7 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
                   `The ${spec.displayName} download exceeded the maximum allowed size.`,
                 );
               }
-              hash?.update(chunk);
+              hash.update(chunk);
               const now = yield* Clock.currentTimeMillis;
               if (now - lastProgressAt >= 250 || downloadedBytes === totalBytes) {
                 lastProgressAt = now;
@@ -731,12 +747,12 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
           );
         }
 
-        const actualDigest = hash?.digest("hex") ?? null;
-        if (expectedChecksumHex !== null && actualDigest !== expectedChecksumHex) {
+        const actualDigest = hash.digest("hex");
+        if (actualDigest !== expectedChecksumHex) {
           return yield* makeInstallError(
             driverName,
             "verify",
-            `The ${spec.displayName} download failed its ${hashAlgorithm?.toUpperCase()} checksum verification. Nothing was installed.`,
+            `The ${spec.displayName} download failed its ${hashAlgorithm.toUpperCase()} checksum verification. Nothing was installed.`,
           );
         }
 
@@ -852,6 +868,7 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
             );
           }
           const asset = yield* refreshLatestRelease(true);
+          yield* requireValidChecksum(asset);
           const operationId = yield* random.uuidV4();
           const next: ProviderInstallState = {
             ...current,

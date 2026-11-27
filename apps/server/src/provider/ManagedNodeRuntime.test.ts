@@ -249,6 +249,34 @@ describe("ManagedNodeRuntime", () => {
       ]);
       const validDigest = sha256Hex(zipBytes);
 
+      const missingChecksumsHttp = HttpClient.make((request) => {
+        if (request.url.endsWith("/SHASUMS256.txt")) {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response("Not found", { status: 404 })),
+          );
+        }
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(new Uint8Array(zipBytes), { status: 200 }),
+          ),
+        );
+      });
+      const missingRuntime = yield* makeManagedNodeRuntime({
+        baseDir: path.join(root, "missing-checksum-base"),
+        providerStatusCacheDir: path.join(root, "missing-checksum-cache"),
+        version,
+        distBaseUrl: "https://node.test/dist",
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, missingChecksumsHttp),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(HostProcess.Architecture, "x64"),
+      );
+      const missingFailure = yield* Effect.flip(missingRuntime.ensureInstalled);
+      expect(missingFailure.detail).toContain("SHASUMS256.txt");
+      expect(yield* fs.exists(missingRuntime.managedDirectory)).toBe(false);
+      expect(yield* missingRuntime.resolveInstalled).toBeNull();
+
       const badHttp = HttpClient.make((request) => {
         if (request.url.endsWith("/SHASUMS256.txt")) {
           return Effect.succeed(
