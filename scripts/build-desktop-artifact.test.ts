@@ -689,8 +689,25 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.isTrue(String(unsigned.afterPack).endsWith("scripts/mac-after-pack.ts"));
       assert.isTrue(String(signed.afterPack).endsWith("scripts/prepare-server-compile-cache.cjs"));
       assert.isUndefined((unsigned.mac as Record<string, unknown>).sign);
+      assert.isUndefined((unsigned.mac as Record<string, unknown>).x64ArchFiles);
       assert.isTrue(
         String((signed.mac as Record<string, unknown>).sign).endsWith("scripts/sign-macos.ts"),
+      );
+
+      const universal = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "1.0.0",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "universal",
+      );
+      assert.equal(
+        (universal.mac as Record<string, unknown>).x64ArchFiles,
+        "Contents/Resources/{app.asar.unpacked,node_modules}/**",
       );
     }),
   );

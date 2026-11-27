@@ -63,7 +63,19 @@ export function adHocSignMacApp(
   return true;
 }
 
+const UNIVERSAL_TEMP_DIR_PATTERN = /(?:^|-)(?:x64|arm64)-temp$/u;
+
+export function isUniversalTempOutDir(appOutDir: string): boolean {
+  return UNIVERSAL_TEMP_DIR_PATTERN.test(NodePath.basename(appOutDir));
+}
+
 export default async function afterPack(context: MacAfterPackContext): Promise<void> {
+  // electron-builder's doUniversalPack runs afterPack on intermediate x64/arm64 temp slices before
+  // @electron/universal merges them and again on the final universal app; mutating or signing the
+  // temp slices creates non-binary SHA mismatches (CodeResources / server-compile-cache).
+  if (isUniversalTempOutDir(context.appOutDir)) {
+    return;
+  }
   await prepareServerCompileCache(context);
   if (context.electronPlatformName !== "darwin") {
     return;

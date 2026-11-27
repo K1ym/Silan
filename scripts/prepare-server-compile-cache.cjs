@@ -15,15 +15,25 @@ module.exports = async ({ appOutDir, electronPlatformName, arch, packager }) => 
     console.log("[server-compile-cache] Skipping untrusted bundle");
     return;
   }
+  if (appOutDir && /(?:^|-)(?:x64|arm64)-temp$/u.test(path.basename(appOutDir))) {
+    console.log(
+      `[server-compile-cache] Skipping intermediate universal slice ${path.basename(appOutDir)}`,
+    );
+    return;
+  }
   const targetArch = ["ia32", "x64", "armv7l", "arm64", "universal"][arch];
   const runsWithRosetta =
     electronPlatformName === "darwin" &&
     process.platform === "darwin" &&
     process.arch === "arm64" &&
     targetArch === "x64";
+  const runsUniversalNatively =
+    electronPlatformName === "darwin" &&
+    process.platform === "darwin" &&
+    targetArch === "universal";
   if (
     electronPlatformName !== process.platform ||
-    (targetArch !== process.arch && !runsWithRosetta)
+    (targetArch !== process.arch && !runsWithRosetta && !runsUniversalNatively)
   ) {
     console.log(
       `[server-compile-cache] Skipping unexecutable target ${electronPlatformName}/${targetArch}`,

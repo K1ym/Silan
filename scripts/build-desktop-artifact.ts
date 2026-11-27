@@ -2924,6 +2924,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           role: "Viewer",
         },
       ],
+      ...(arch === "universal"
+        ? {
+            // Native addons under Resources ship paired darwin-arm64/darwin-x64 single-arch binaries
+            // selected by process.arch at runtime; Electron frameworks and app binaries still lipo.
+            x64ArchFiles: "Contents/Resources/{app.asar.unpacked,node_modules}/**",
+          }
+        : {}),
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
       ...(macPasskeySigning
         ? {
@@ -4167,8 +4174,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   ) {
     yield* validateLinuxPackagedPayload({ stageDistDir, verbose: options.verbose });
   }
-  // x64 builds on arm64 runners; the arm64 check covers the shared JS bundle.
-  if (options.platform === "mac" && options.arch === "arm64" && hostPlatform === "darwin") {
+  // x64 builds on arm64 runners; arm64 and universal checks cover the shared JS bundle.
+  if (
+    options.platform === "mac" &&
+    (options.arch === "arm64" || options.arch === "universal") &&
+    hostPlatform === "darwin"
+  ) {
     yield* validateMacPackagedPayload({ stageDistDir, verbose: options.verbose });
   }
 

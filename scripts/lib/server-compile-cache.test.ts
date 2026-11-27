@@ -11,9 +11,16 @@ it.each([
   { platform: "linux", hostArch: "x64", arch: 3, reason: "unexecutable target linux/arm64" },
   { platform: "linux", hostArch: "arm64", arch: 1, reason: "unexecutable target linux/x64" },
   { platform: "darwin", hostArch: "arm64", arch: 3, reason: "untrusted bundle", untrusted: true },
+  {
+    platform: "darwin",
+    hostArch: "arm64",
+    arch: 1,
+    appOutDir: "/tmp/dist/mac-universal-x64-temp",
+    reason: "intermediate universal slice mac-universal-x64-temp",
+  },
 ])(
   "skips cache generation for $reason",
-  async ({ platform, hostArch, arch, reason, untrusted }) => {
+  async ({ platform, hostArch, arch, reason, untrusted, appOutDir }) => {
     const { spawnSync } = await import("node:child_process");
     const hook = NodeURL.fileURLToPath(
       new URL("../prepare-server-compile-cache.cjs", import.meta.url),
@@ -24,7 +31,7 @@ it.each([
         "-e",
         `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
        Object.defineProperty(process, "arch", { value: ${JSON.stringify(hostArch)} });
-       require(${JSON.stringify(hook)})({ electronPlatformName: ${JSON.stringify(platform)}, arch: ${arch} }).catch(error => { console.error(error); process.exitCode = 1; });`,
+       require(${JSON.stringify(hook)})({ appOutDir: ${JSON.stringify(appOutDir)}, electronPlatformName: ${JSON.stringify(platform)}, arch: ${arch} }).catch(error => { console.error(error); process.exitCode = 1; });`,
       ],
       {
         encoding: "utf8",

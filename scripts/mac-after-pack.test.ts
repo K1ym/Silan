@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { adHocSignMacApp } from "./mac-after-pack.ts";
+import afterPack, { adHocSignMacApp, isUniversalTempOutDir } from "./mac-after-pack.ts";
 
 describe("mac-after-pack", () => {
   it("skips ad-hoc signing off macOS", () => {
@@ -39,5 +39,22 @@ describe("mac-after-pack", () => {
         runCommand: () => ({ status: 1, stderr: "code object is not signed at all" }),
       }),
     ).toThrow(/Ad-hoc codesign failed/);
+  });
+
+  it("skips intermediate universal temp directories before merging", async () => {
+    expect(isUniversalTempOutDir("/tmp/dist/mac-universal-x64-temp")).toBe(true);
+    expect(isUniversalTempOutDir("/tmp/dist/mac-universal-arm64-temp")).toBe(true);
+    expect(isUniversalTempOutDir("/tmp/dist/mac-universal")).toBe(false);
+    expect(isUniversalTempOutDir("/tmp/dist/mac-arm64")).toBe(false);
+
+    // Must return without touching the filesystem or invoking codesign.
+    await expect(
+      afterPack({
+        appOutDir: "/nonexistent/dist/mac-universal-x64-temp",
+        electronPlatformName: "darwin",
+        arch: 1,
+        packager: { appInfo: { productFilename: "Silan" } },
+      }),
+    ).resolves.toBeUndefined();
   });
 });

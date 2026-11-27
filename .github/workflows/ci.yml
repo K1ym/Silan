@@ -300,7 +300,15 @@ jobs:
           fi
 
       - name: Test
-        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          # Separate unit and browser runs and recycle Chromium every ~33 files so a single
+          # renderer does not accumulate ~1.8+ GB across isolated Vitest browser iframes.
+          shard=${{ matrix.shard }}
+          total=${{ strategy.job-total }}
+          vp run --filter @t3tools/web test:unit --shard "${shard}/${total}"
+          browser_total=$((total * 2))
+          vp run --filter @t3tools/web test:browser --shard "$((shard * 2 - 1))/${browser_total}"
+          vp run --filter @t3tools/web test:browser --shard "$((shard * 2))/${browser_total}"
 
   test_server:
     permissions:
