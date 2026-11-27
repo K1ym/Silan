@@ -5,6 +5,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderAuthState,
+  type ProviderInstallState,
   type ServerProvider,
   type UnifiedSettings,
 } from "@t3tools/contracts";
@@ -22,6 +23,8 @@ const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   providerAuthQuery: null as unknown,
   providerAuth: null as ProviderAuthState | null,
+  providerInstallQuery: null as unknown,
+  providerInstall: null as ProviderInstallState | null,
   settings: null as unknown as UnifiedSettings,
   canManageProviders: true,
   canWriteSettings: true,
@@ -49,6 +52,8 @@ vi.mock(import("../../state/server"), async (original) => {
   const providerDiscoveries = Atom.make([]);
   const providerAuth = Atom.make(null);
   state.providerAuthQuery = providerAuth;
+  const providerInstall = Atom.make(null);
+  state.providerInstallQuery = providerInstall;
   const commandLabels = {
     refreshProviders: "refresh",
     updateProvider: "update",
@@ -70,6 +75,7 @@ vi.mock(import("../../state/server"), async (original) => {
       configValueAtom: (() => config) as never,
       providerDiscoveriesAtom: (() => providerDiscoveries) as never,
       providerAuthState: (() => providerAuth) as never,
+      providerInstallState: (() => providerInstall) as never,
       providersValueAtom: (() => providers) as never,
     } as never,
   };
@@ -95,7 +101,12 @@ vi.mock(import("~/localApi"), async (original) => {
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: ((query: unknown) => ({
-    data: query === state.providerAuthQuery ? state.providerAuth : null,
+    data:
+      query === state.providerAuthQuery
+        ? state.providerAuth
+        : query === state.providerInstallQuery
+          ? state.providerInstall
+          : null,
     error: null,
     isPending: false,
     refresh: vi.fn(),
@@ -227,8 +238,6 @@ function panel(options?: {
   );
 }
 
-// The section header and the end of the provider list both offer Add provider.
-
 async function setup() {
   await page.viewport(1280, 900);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
@@ -236,6 +245,7 @@ async function setup() {
   state.canWriteSettings = true;
   state.searchTargetId = null;
   state.providerAuth = null;
+  state.providerInstall = null;
   state.readEnvironmentIds = [];
   state.updateEnvironmentIds = [];
   state.mutationEnvironmentIds = [];
@@ -592,6 +602,58 @@ describe("EnvironmentProviderSettings instance removal", () => {
         instanceId: customId,
       }),
     );
+  });
+
+  it("shows missing-checksum refusal error with local-version and custom-path exits", async () => {
+    await setup();
+    const checksumMessage =
+      "Cannot verify the download checksum for OpenCode, so managed installation is unavailable. Use an existing local installation or configure a custom executable path instead.";
+    const opencodeId = ProviderInstanceId.make("opencode");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [opencodeId]: { driver: ProviderDriverKind.make("opencode"), enabled: true },
+      },
+    };
+    state.providerInstall = {
+      driver: ProviderDriverKind.make("opencode"),
+      operationId: "op-checksum",
+      phase: "failed",
+      downloadedBytes: 0,
+      totalBytes: null,
+      version: null,
+      installedVersion: null,
+      canRemove: false,
+      message: checksumMessage,
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId: opencodeId,
+        driver: ProviderDriverKind.make("opencode"),
+        installed: false,
+        status: "warning",
+        setup: { canAuthenticate: false, canInstall: true },
+      },
+    ]);
+
+    await using _screen = await render(panel({ targetInstanceId: opencodeId }));
+    await expect.element(page.getByText(checksumMessage)).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Use local installed version" }))
+      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Specify custom path" })).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Use local installed version" }));
+    await vi.waitFor(() =>
+      expect(state.refresh).toHaveBeenCalledWith({
+        environmentId,
+        input: { instanceId: opencodeId },
+      }),
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Specify custom path" }));
+    await expect.element(page.getByRole("button", { name: "Hide paths" })).toBeVisible();
   });
 });
 

@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderInstallState,
@@ -49,11 +50,11 @@ function makeHostConfig(
 ): Pick<ServerConfig, "environment" | "unsupportedProviderDrivers"> {
   return {
     environment: {
-      environmentId: "env-local" as ServerConfig["environment"]["environmentId"],
+      environmentId: EnvironmentId.make("env-local"),
       label: "Local",
       platform: { os, arch: "x64", machine: "laptop" },
       serverVersion: "0.1.0",
-      capabilities: { terminalPanel: true },
+      capabilities: { repositoryIdentity: true },
     },
     ...(unsupportedProviderDrivers ? { unsupportedProviderDrivers } : {}),
   };

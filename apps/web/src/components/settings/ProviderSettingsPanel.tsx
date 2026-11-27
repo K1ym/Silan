@@ -1196,7 +1196,7 @@ export function EnvironmentProviderSettings({
     acknowledgeDiscoveries([notice.id]);
   });
 
-  const useLocalInstalledVersion = useStableCallback(
+  const switchToLocalInstalledVersion = useStableCallback(
     async (instanceId: ProviderInstanceId, instance: ProviderInstanceConfig) => {
       const rawConfig =
         instance.config !== null && typeof instance.config === "object"
@@ -1302,7 +1302,7 @@ export function EnvironmentProviderSettings({
     startManagedInstall,
     cancelManagedInstall,
     removeManagedRuntimeOnly,
-    useLocalInstalledVersion,
+    switchToLocalInstalledVersion,
     writeProjectOverride,
     updateModelPreferences: stableUpdateModelPreferences,
     toggleModelFavorite: stableToggleModelFavorite,
@@ -1861,7 +1861,7 @@ interface ProviderInstanceRowActions {
     instanceId: ProviderInstanceId,
     displayName: string,
   ) => Promise<void>;
-  readonly useLocalInstalledVersion: (
+  readonly switchToLocalInstalledVersion: (
     instanceId: ProviderInstanceId,
     instance: ProviderInstanceConfig,
   ) => Promise<void>;
@@ -2024,7 +2024,9 @@ function ProviderInstanceRow({
           : undefined
       }
       onUseLocalVersion={
-        !readOnly ? () => void actions.useLocalInstalledVersion(instanceId, instance) : undefined
+        !readOnly
+          ? () => void actions.switchToLocalInstalledVersion(instanceId, instance)
+          : undefined
       }
       onSwitchToManaged={
         canSwitchCodexToManaged

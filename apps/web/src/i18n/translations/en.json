@@ -9118,6 +9118,8 @@
   ],
   "6b1da89bf7daab6e": "Update",
   "b848773fd942cc02": "Install",
+  "430a8c795b5c8a5d": "Use local installed version",
+  "19d128f801652b71": "Specify custom path",
   "1d5fb1c49556e013": "Custom path",
   "ffd0f4c59c9d50ea": "Configuration is read-only; you can still disable or delete this provider.",
   "2368cb3565c53f79": "Paused from chats and model pickers. Settings and sign-in state are kept.",
@@ -9251,16 +9253,13 @@
   "5b39dc5c8173ee94": "The provider update command could not be started.",
   "53e1e3591fc1abc9": "Could not update provider instance",
   "f0a89c94137fa080": "Could not delete provider instance",
-  "c973a5fed2f69d5b": "Provider deleted, but managed files remain",
-  "fb74557390ec3874": "Managed binary cleanup failed.",
-  "7ff0b57a11419524": "Managed runtime cleanup failed.",
   "645c01974c7f9b1c": "Reset the {provider} provider to its defaults?",
-  "1d93f73e64764962": "It will also be turned off.",
   "44eac2e9f0540171": "Could not reset provider instance",
   "e47ddc7d7ab47330": "Could not start installation",
   "ab8e1e94ee6bd0b6": "The installation request failed.",
   "673db2dd849b9f7b": "Remove the downloaded {provider} runtime files from {environment}? Your settings and sign-in state are kept.",
   "adbc1edcbf16e8da": "Could not remove runtime files",
+  "7ff0b57a11419524": "Managed runtime cleanup failed.",
   "2757a250104b4b7e": "Advanced",
   "c90bd517f29d4a2c": "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.",
   "08b2d74b51b081f6": "Refresh provider status, versions, and models in the background. Set to 0 to disable.",
@@ -9277,8 +9276,9 @@
   "8188ba79577edefb": "Cursor account",
   "bf587581b2a3d24d": "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.",
   "b0481e41f335f1d2": "Reset {provider} provider settings to default",
-  "ba35d71254d885a6": [
-    "Found newly installed ",
+  "2f3395e7479f0ce1": [
+    "Found newly installed",
+    " ",
     {
       "t": "strong",
       "i": 1,
@@ -9288,7 +9288,8 @@
         "v": "v"
       }
     },
-    " on this device and enabled it automatically."
+    " ",
+    "on this device and enabled it automatically."
   ],
   "00513a3b28638818": "View",
   "8a135e63b19b5636": "Settings",

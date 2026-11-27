@@ -208,9 +208,7 @@ export function resolveProviderInstallProgress(
   );
   const totalMb =
     installState.totalBytes !== null && installState.totalBytes > 0
-      ? (installState.totalBytes / 1_000_000).toFixed(
-          installState.totalBytes >= 10_000_000 ? 0 : 1,
-        )
+      ? (installState.totalBytes / 1_000_000).toFixed(installState.totalBytes >= 10_000_000 ? 0 : 1)
       : null;
   const percent =
     installState.totalBytes !== null && installState.totalBytes > 0

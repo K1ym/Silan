@@ -143,21 +143,10 @@ export function AddProviderDialog({
         );
 
     const existingRecord = settings.providerInstances?.[targetId];
-    const nextConfig =
-      driver === "codex" && useDefaultSlot
-        ? {
-            ...(existingRecord?.config !== null && typeof existingRecord?.config === "object"
-              ? (existingRecord.config as Record<string, unknown>)
-              : {}),
-            setupMode: "managed",
-          }
-        : existingRecord?.config;
-
     const nextInstance: ProviderInstanceConfig = {
       ...(existingRecord ?? { driver }),
       driver,
       enabled: true,
-      ...(nextConfig !== undefined ? { config: nextConfig } : {}),
     };
 
     setAddingKey(String(driver));
