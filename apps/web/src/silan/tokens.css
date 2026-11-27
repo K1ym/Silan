@@ -396,8 +396,12 @@ html[data-theme-id="silan-white"] {
     padding-inline-start: var(--workspace-titlebar-content-left);
   }
 
+  [data-silan-nested-shell]:has([data-silan-settings-shell]) [data-sidebar-control] {
+    display: none;
+  }
+
   [data-silan-nested-shell] [data-silan-settings-shell] > main {
-    padding-top: var(--workspace-topbar-height);
+    padding-top: 0;
   }
 
   [data-silan-her-hero] {
