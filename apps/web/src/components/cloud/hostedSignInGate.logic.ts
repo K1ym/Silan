@@ -56,8 +56,12 @@ export interface HostedSignInGateInput {
   readonly environmentsReady: boolean;
   /** Currently connected computers; saved-but-offline computers must not bypass the gate. */
   readonly onlineEnvironmentCount: number;
-  /** Saved computers still on their first connect attempt (excludes reconnecting/offline/error). */
+  /** Computers reconnecting after a transient drop (treated as previously online, not offline). */
+  readonly reconnectingEnvironmentCount?: number;
+  /** Saved computers still on their first connect attempt (excludes offline/error). */
   readonly connectingEnvironmentCount?: number;
+  /** True once this session has been admitted by an online computer so drops don't kick back to cover. */
+  readonly admittedByComputer?: boolean;
   readonly clerkLoaded: boolean;
   readonly clerkSignedIn: boolean;
   readonly clerkLoadFailed: boolean;
@@ -82,7 +86,12 @@ export function resolveHostedSignInGate(input: HostedSignInGateInput): HostedSig
     return "app";
   }
 
-  if (input.onlineEnvironmentCount > 0 || input.clerkSignedIn) {
+  if (
+    input.admittedByComputer ||
+    input.onlineEnvironmentCount > 0 ||
+    (input.reconnectingEnvironmentCount ?? 0) > 0 ||
+    input.clerkSignedIn
+  ) {
     return "app";
   }
 

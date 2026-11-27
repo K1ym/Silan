@@ -1,6 +1,6 @@
 import { useAuth } from "@clerk/react";
 import { useLocation } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import {
   enterHostedPreview,
@@ -27,6 +27,7 @@ export default function HostedSignInGate({ children }: { readonly children: Reac
   const { environments, isReady: environmentsReady } = useEnvironments();
   const previewDismissed = useHostedPreviewDismissed();
   const { openAuthPrompt } = useT3ConnectAuthPrompt();
+  const [admittedByComputer, setAdmittedByComputer] = useState(false);
 
   // Clear stored browse-first choice once signed in so a future sign-out returns to the cover.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears localStorage preview flag when Clerk auth transitions to signed in
@@ -39,9 +40,18 @@ export default function HostedSignInGate({ children }: { readonly children: Reac
   const onlineEnvironmentCount = environments.filter(
     (env) => env.connection.phase === "connected",
   ).length;
+  const reconnectingEnvironmentCount = environments.filter(
+    (env) => env.connection.phase === "reconnecting",
+  ).length;
   const connectingEnvironmentCount = environments.filter(
     (env) => env.connection.phase === "connecting",
   ).length;
+
+  // Latch once a signed-out session is admitted via a paired online computer so later drops
+  // do not unmount the app and throw the user back to the sign-in cover.
+  if (!isSignedIn && onlineEnvironmentCount > 0 && !admittedByComputer) {
+    setAdmittedByComputer(true);
+  }
 
   const mode = resolveHostedSignInGate({
     isHostedStatic: isHostedStaticApp(),
@@ -50,7 +60,9 @@ export default function HostedSignInGate({ children }: { readonly children: Reac
     pathname,
     environmentsReady,
     onlineEnvironmentCount,
+    reconnectingEnvironmentCount,
     connectingEnvironmentCount,
+    admittedByComputer,
     clerkLoaded: isLoaded,
     clerkSignedIn: Boolean(isSignedIn),
     clerkLoadFailed: loadFailed,

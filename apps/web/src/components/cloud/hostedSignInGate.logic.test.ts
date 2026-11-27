@@ -19,7 +19,9 @@ function baseInput(overrides: Partial<HostedSignInGateInput> = {}): HostedSignIn
     pathname: "/",
     environmentsReady: true,
     onlineEnvironmentCount: 0,
+    reconnectingEnvironmentCount: 0,
     connectingEnvironmentCount: 0,
+    admittedByComputer: false,
     clerkLoaded: true,
     clerkSignedIn: false,
     clerkLoadFailed: false,
@@ -69,10 +71,37 @@ describe("resolveHostedSignInGate", () => {
     ).toBe("app");
   });
 
-  it("still gates signed-out visitors when saved computers exist but none are online", () => {
+  it("keeps a session admitted by an online computer in the app when it later drops offline or reconnects", () => {
     expect(
       resolveHostedSignInGate(
-        baseInput({ onlineEnvironmentCount: 0, connectingEnvironmentCount: 0 }),
+        baseInput({
+          admittedByComputer: true,
+          onlineEnvironmentCount: 0,
+          reconnectingEnvironmentCount: 0,
+          connectingEnvironmentCount: 0,
+        }),
+      ),
+    ).toBe("app");
+    expect(
+      resolveHostedSignInGate(
+        baseInput({
+          admittedByComputer: false,
+          onlineEnvironmentCount: 0,
+          reconnectingEnvironmentCount: 1,
+        }),
+      ),
+    ).toBe("app");
+  });
+
+  it("still gates signed-out visitors on cold start when saved computers are offline without prior admission", () => {
+    expect(
+      resolveHostedSignInGate(
+        baseInput({
+          admittedByComputer: false,
+          onlineEnvironmentCount: 0,
+          reconnectingEnvironmentCount: 0,
+          connectingEnvironmentCount: 0,
+        }),
       ),
     ).toBe("sign-in");
   });
