@@ -2265,4 +2265,111 @@ describe("acpRegistryManagedBinaryDirectories", () => {
       expect(missing).toEqual([]);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.live(
+    "discovers, prepares, resolves, and cleans up npx agents via managed Node when host npm is absent",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDirectory = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-acp-managed-node-",
+        });
+        const fakeNpm = yield* makeFakeNpmToolchain(rootDirectory);
+        const managedNodeBin = path.dirname(fakeNpm.npmPath);
+        let managedNodeInstalled = false;
+        let ensureCalls = 0;
+        let cleanupCalls = 0;
+
+        // Host environment intentionally omits fake-node/bin so npm is NOT on host PATH.
+        const hostWithoutNpm: NodeJS.ProcessEnv = {
+          ...fakeNpm.environment,
+          PATH: "/bin:/usr/bin",
+        };
+
+        const agent = makeAgent({
+          npx: {
+            package: "@example/acp@1.2.3",
+            args: ["--stdio"],
+          },
+        });
+        const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+          cacheDir: path.join(rootDirectory, "cache"),
+          toolsDir: path.join(rootDirectory, "tools"),
+          registryUrl,
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              TestProviderHost.layer({
+                managedNode: {
+                  isSupported: true,
+                  resolveBinDirectory: Effect.sync(() =>
+                    managedNodeInstalled ? managedNodeBin : null,
+                  ),
+                  ensureBinDirectory: Effect.sync(() => {
+                    ensureCalls++;
+                    managedNodeInstalled = true;
+                    return managedNodeBin;
+                  }),
+                  cleanupIfUnused: () =>
+                    Effect.sync(() => {
+                      cleanupCalls++;
+                      return { removed: true };
+                    }),
+                },
+              }).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+              Layer.succeed(HostProcess.Platform, "linux"),
+              Layer.succeed(HostProcess.Architecture, "x64"),
+              Layer.succeed(HostProcess.Environment, hostWithoutNpm),
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make((request) =>
+                  Effect.succeed(
+                    HttpClientResponse.fromWeb(
+                      request,
+                      new Response(makeRegistry(agent), { status: 200 }),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // Search still surfaces npx agents when managed Node is supported.
+        const searched = yield* catalog.search({ query: "example" });
+        expect(searched.agents.map((entry) => entry.id)).toEqual(["example-agent"]);
+
+        // Before managed Node is downloaded, inspect reports unprepared instead of missing_runner.
+        expect(yield* catalog.inspect(settings())).toMatchObject({
+          status: "unprepared",
+          distribution: "npx",
+        });
+
+        // Preparing invokes managed Node on demand and installs the npm package.
+        const prepared = yield* catalog.prepare({ agentId: "example-agent" });
+        expect(prepared).toMatchObject({
+          agentId: "example-agent",
+          distribution: "npx",
+          prepared: true,
+        });
+        expect(ensureCalls).toBe(1);
+
+        // After managed Node is present, inspect reports ready and resolve injects managed Node into child PATH only.
+        expect(yield* catalog.inspect(settings())).toMatchObject({
+          status: "ready",
+          distribution: "npx",
+        });
+        const resolved = yield* catalog.resolve(settings(), rootDirectory, hostWithoutNpm);
+        expect(resolved.spawn.env?.PATH).toContain(managedNodeBin);
+        expect(hostWithoutNpm.PATH).toBe("/bin:/usr/bin");
+
+        // Uninstalling triggers managed Node ref-counted cleanup.
+        const uninstalled = yield* catalog.uninstallManagedBinary({ agentId: "example-agent" });
+        expect(uninstalled.removed).toBe(true);
+        expect(cleanupCalls).toBe(1);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

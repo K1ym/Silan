@@ -198,7 +198,7 @@ const pipeReadableToFile = (
   });
 
 /** Extracts a `.zip` archive using pure-JS `yauzl` with strict path traversal & symlink checks. */
-const extractZipArchive = Effect.fn("ManagedBinaryArchiveInstaller.extractZipArchive")(
+export const extractZipArchive = Effect.fn("ManagedBinaryArchiveInstaller.extractZipArchive")(
   function* (input: {
     readonly driver: string;
     readonly archivePath: string;

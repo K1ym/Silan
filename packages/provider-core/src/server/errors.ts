@@ -26,3 +26,15 @@ export class ProviderCredentialError extends Schema.TaggedError<ProviderCredenti
     return `Could not ${this.operation} stored provider credentials.`;
   }
 }
+
+export class ProviderManagedNodeError extends Schema.TaggedError<ProviderManagedNodeError>()(
+  "ProviderManagedNodeError",
+  {
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}

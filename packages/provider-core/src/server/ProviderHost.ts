@@ -11,7 +11,7 @@ import type * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
-import type { ProviderCredentialError } from "./errors.ts";
+import type { ProviderCredentialError, ProviderManagedNodeError } from "./errors.ts";
 
 export interface ProviderHostPaths {
   readonly cwd: string;
@@ -52,6 +52,15 @@ export class ProviderHost extends Context.Service<
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
     /** Returns the Silan-managed executable path for a driver when installed on disk. */
     readonly resolveManagedBinary?: (driver: ProviderDriverKind) => Effect.Effect<string | null>;
+    /** On-demand portable Node.js runtime managed by Silan for npx-only providers. */
+    readonly managedNode?: {
+      readonly isSupported: boolean;
+      readonly resolveBinDirectory: Effect.Effect<string | null>;
+      readonly ensureBinDirectory: Effect.Effect<string, ProviderManagedNodeError>;
+      readonly cleanupIfUnused: (
+        settings: ServerSettings,
+      ) => Effect.Effect<{ readonly removed: boolean }>;
+    };
     /**
      * Counts a running agent for local server discovery, so listeners carrying its
      * T3CODE_THREAD_ID show under its thread. Call the returned function when it stops.

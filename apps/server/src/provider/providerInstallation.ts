@@ -14,14 +14,20 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { isCustomProviderBinaryPath } from "@t3tools/provider-core/server/pathExpansion";
 import { resolveCommandPath } from "@t3tools/shared/shell";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
@@ -31,6 +37,7 @@ import {
   DEFAULT_CLI_BINARY_NAME_BY_DRIVER,
   ManagedCliInstallRegistry,
 } from "./ManagedCliReleaseResolvers.ts";
+import * as ManagedNodeRuntime from "./ManagedNodeRuntime.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
@@ -99,6 +106,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   const antigravityInstallation = yield* AntigravityInstallation.AntigravityInstallation;
   const codexInstallation = yield* CodexInstallation.CodexInstallation;
   const managedCliRegistry = yield* Effect.serviceOption(ManagedCliInstallRegistry);
+  const managedNodeRuntime = yield* Effect.serviceOption(ManagedNodeRuntime.ManagedNodeRuntime);
   const acpRegistryCatalog = yield* Effect.serviceOption(AcpRegistrySupport.AcpRegistryCatalog);
   const instanceMutator = yield* Effect.serviceOption(
     ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
@@ -108,9 +116,73 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   const settings = yield* ServerSettingsModule.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Effect.scope;
   // A start during a running install joins it, so one operation is checked once whichever instance asked.
   let accountCheckOperation: string | undefined;
+
+  interface AcpInstallTracker {
+    readonly stateRef: SubscriptionRef.SubscriptionRef<ProviderInstallState>;
+    readonly gate: Semaphore.Semaphore;
+    running?:
+      | {
+          readonly operationId: string;
+          readonly fiber: Fiber.Fiber<void, never>;
+        }
+      | undefined;
+  }
+  const acpTrackers = new Map<ProviderInstanceId, AcpInstallTracker>();
+
+  const getOrCreateAcpTracker = Effect.fn("ProviderInstallation.getOrCreateAcpTracker")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const existing = acpTrackers.get(instanceId);
+    if (existing !== undefined) return existing;
+    const stateRef = yield* SubscriptionRef.make<ProviderInstallState>({
+      driver: ACP_REGISTRY,
+      operationId: null,
+      phase: "idle",
+      downloadedBytes: 0,
+      totalBytes: null,
+      version: null,
+      installedVersion: null,
+      executablePath: null,
+      source: null,
+      step: null,
+      stepIndex: null,
+      stepTotal: null,
+      managedRuntimeBytes: null,
+      canRemove: false,
+      message: null,
+    });
+    const gate = yield* Semaphore.make(1);
+    const tracker: AcpInstallTracker = { stateRef, gate };
+    acpTrackers.set(instanceId, tracker);
+    return tracker;
+  });
+
+  const extractAcpAgentId = (
+    instanceId: ProviderInstanceId,
+    operation: string,
+    config: unknown,
+  ): Effect.Effect<string, ProviderSetupError> => {
+    const cfg =
+      config !== null && typeof config === "object" ? (config as Record<string, unknown>) : null;
+    const agentId = typeof cfg?.agentId === "string" ? cfg.agentId.trim() : "";
+    if (cfg === null || cfg.source === "local" || !agentId) {
+      return Effect.fail(
+        new ProviderSetupError({
+          instanceId,
+          operation,
+          detail: "Managed installation is only available for ACP Registry agents.",
+        }),
+      );
+    }
+    return Effect.succeed(agentId);
+  };
+
+  const isRunningPhase = (phase: ProviderInstallState["phase"]): boolean =>
+    phase === "downloading" || phase === "extracting" || phase === "verifying";
 
   const readEntries = Effect.fn("ProviderInstallation.readEntries")(function* (
     instanceId: ProviderInstanceId,
@@ -305,7 +377,165 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
     }
   });
 
+  const startAcpInstall = Effect.fn("ProviderInstallation.startAcpInstall")(function* (
+    instanceId: ProviderInstanceId,
+    agentId: string,
+  ) {
+    if (Option.isNone(acpRegistryCatalog)) {
+      return yield* new ProviderSetupError({
+        instanceId,
+        operation: "install",
+        detail: "ACP Registry catalog is unavailable on this server.",
+      });
+    }
+    const catalog = acpRegistryCatalog.value;
+    const tracker = yield* getOrCreateAcpTracker(instanceId);
+    return yield* tracker.gate.withPermit(
+      Effect.gen(function* () {
+        const current = yield* SubscriptionRef.get(tracker.stateRef);
+        if (isRunningPhase(current.phase)) return current;
+        const operationId = yield* random.uuidV4();
+        const needsManagedNode = yield* Effect.gen(function* () {
+          if (Option.isNone(managedNodeRuntime) || !managedNodeRuntime.value.isSupported) {
+            return false;
+          }
+          const existingManagedNode = yield* managedNodeRuntime.value.resolveBinDirectory;
+          if (existingManagedNode !== null) return false;
+          const inspection = yield* catalog
+            .inspect({
+              source: "registry",
+              enabled: true,
+              agentId,
+              distribution: "auto",
+              commandPath: "",
+              commandArgs: [],
+              authMethodId: "",
+              customModels: [],
+            })
+            .pipe(Effect.option);
+          return (
+            Option.isSome(inspection) &&
+            inspection.value.status === "unprepared" &&
+            inspection.value.distribution === "npx"
+          );
+        });
+        const initial: ProviderInstallState = {
+          ...current,
+          operationId,
+          phase: "downloading",
+          downloadedBytes: 0,
+          totalBytes: null,
+          step: needsManagedNode ? "node" : "provider",
+          stepIndex: 1,
+          stepTotal: needsManagedNode ? 2 : 1,
+          message: needsManagedNode
+            ? "Downloading Node.js runtime."
+            : `Installing ACP agent ${agentId}.`,
+        };
+        yield* SubscriptionRef.set(tracker.stateRef, initial);
+
+        const work = Effect.gen(function* () {
+          if (needsManagedNode && Option.isSome(managedNodeRuntime)) {
+            const nodeRuntime = managedNodeRuntime.value;
+            const mirrorFiber = yield* nodeRuntime.changes.pipe(
+              Stream.runForEach((nodeState) =>
+                SubscriptionRef.update(tracker.stateRef, (value): ProviderInstallState => {
+                  if (value.operationId !== operationId || value.step !== "node") return value;
+                  return {
+                    ...value,
+                    phase:
+                      nodeState.phase === "extracting" || nodeState.phase === "verifying"
+                        ? nodeState.phase
+                        : "downloading",
+                    downloadedBytes: nodeState.downloadedBytes,
+                    totalBytes: nodeState.totalBytes,
+                    message: nodeState.message ?? "Downloading Node.js runtime.",
+                  };
+                }),
+              ),
+              Effect.forkScoped,
+            );
+            yield* nodeRuntime.ensureBinDirectory.pipe(
+              Effect.ensuring(Fiber.interrupt(mirrorFiber)),
+            );
+            yield* SubscriptionRef.update(tracker.stateRef, (value): ProviderInstallState => ({
+              ...value,
+              phase: "downloading",
+              downloadedBytes: 0,
+              totalBytes: null,
+              step: "provider",
+              stepIndex: 2,
+              stepTotal: 2,
+              message: `Installing ACP agent ${agentId}.`,
+            }));
+          }
+
+          const prepared = yield* catalog.prepare({ agentId });
+          yield* SubscriptionRef.update(tracker.stateRef, (value): ProviderInstallState => ({
+            ...value,
+            phase: "succeeded",
+            source: "managed",
+            version: prepared.version,
+            installedVersion: prepared.version,
+            canRemove: true,
+            step: null,
+            stepIndex: null,
+            stepTotal: null,
+            message: null,
+          }));
+          yield* providers.refreshInstance(instanceId).pipe(Effect.ignore({ log: true }));
+        }).pipe(
+          Effect.scoped,
+          Effect.onExit((exit) =>
+            Exit.isFailure(exit)
+              ? SubscriptionRef.update(tracker.stateRef, (value): ProviderInstallState => {
+                  if (value.operationId !== operationId || value.phase === "succeeded") {
+                    return value;
+                  }
+                  const cancelled = Cause.hasInterruptsOnly(exit.cause);
+                  const error = Cause.findErrorOption(exit.cause);
+                  const detail =
+                    Option.isSome(error) &&
+                    typeof (error.value as { detail?: unknown }).detail === "string"
+                      ? (error.value as { detail: string }).detail
+                      : `Could not install ACP agent ${agentId}.`;
+                  return {
+                    ...value,
+                    phase: cancelled ? "cancelled" : "failed",
+                    step: null,
+                    stepIndex: null,
+                    stepTotal: null,
+                    message: cancelled ? "Installation cancelled." : detail,
+                  };
+                })
+              : Effect.void,
+          ),
+          Effect.ignoreCause,
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (tracker.running?.operationId === operationId) tracker.running = undefined;
+            }),
+          ),
+        );
+
+        const fiber = yield* Effect.forkIn(Effect.interruptible(work), scope);
+        tracker.running = { operationId, fiber };
+        return initial;
+      }).pipe(Effect.uninterruptible),
+    );
+  });
+
   const start = Effect.fn("ProviderInstallation.start")(function* (input: ProviderSetupInput) {
+    const instance = yield* instances.getInstance(input.instanceId);
+    if (instance?.driverKind === ACP_REGISTRY) {
+      const entries = yield* readEntries(input.instanceId, "install");
+      const agentId = yield* extractAcpAgentId(
+        input.instanceId,
+        "install",
+        entries[input.instanceId]?.config,
+      );
+      return yield* startAcpInstall(input.instanceId, agentId);
+    }
     const { installation, driver, kind } = yield* requireInstance(
       input.instanceId,
       "install",
@@ -366,6 +596,27 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   const cancel = Effect.fn("ProviderInstallation.cancel")(function* (
     input: ProviderInstallCancelInput,
   ) {
+    const instance = yield* instances.getInstance(input.instanceId);
+    if (instance?.driverKind === ACP_REGISTRY) {
+      const tracker = yield* getOrCreateAcpTracker(input.instanceId);
+      return yield* tracker.gate.withPermit(
+        Effect.gen(function* () {
+          const current = yield* SubscriptionRef.get(tracker.stateRef);
+          if (current.operationId !== input.operationId) {
+            return yield* new ProviderSetupError({
+              instanceId: input.instanceId,
+              operation: "cancel-install",
+              detail:
+                "This installation is no longer current. Refresh its status before cancelling.",
+            });
+          }
+          if (tracker.running?.operationId === input.operationId && isRunningPhase(current.phase)) {
+            yield* Fiber.interrupt(tracker.running.fiber);
+          }
+          return yield* SubscriptionRef.get(tracker.stateRef);
+        }),
+      );
+    }
     const { installation } = yield* requireInstance(input.instanceId, "cancel-install");
     return yield* installation
       .cancel(input.operationId)
@@ -376,22 +627,70 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   // lookup runs then, in the background, unless update checks are off.
   const subscribe = (input: ProviderSetupInput) =>
     Stream.unwrap(
-      requireInstance(input.instanceId, "observe-install").pipe(
-        Effect.tap(({ installation }) =>
-          settings.getSettings.pipe(
-            Effect.flatMap((current) =>
-              current.enableProviderUpdateChecks
-                ? Effect.forkDetach(installation.checkForUpdate)
-                : Effect.void,
+      instances.getInstance(input.instanceId).pipe(
+        Effect.flatMap((instance) => {
+          if (instance?.driverKind === ACP_REGISTRY) {
+            return getOrCreateAcpTracker(input.instanceId).pipe(
+              Effect.map((tracker) => SubscriptionRef.changes(tracker.stateRef)),
+            );
+          }
+          return requireInstance(input.instanceId, "observe-install").pipe(
+            Effect.tap(({ installation }) =>
+              settings.getSettings.pipe(
+                Effect.flatMap((current) =>
+                  current.enableProviderUpdateChecks
+                    ? Effect.forkDetach(installation.checkForUpdate)
+                    : Effect.void,
+                ),
+                Effect.ignore,
+              ),
             ),
-            Effect.ignore,
-          ),
-        ),
-        Effect.map(({ installation }) => installation.changes),
+            Effect.map(({ installation }) => installation.changes),
+          );
+        }),
       ),
     );
 
   const remove = Effect.fn("ProviderInstallation.remove")(function* (input: ProviderSetupInput) {
+    const instance = yield* instances.getInstance(input.instanceId);
+    if (instance?.driverKind === ACP_REGISTRY) {
+      const entries = yield* readEntries(input.instanceId, "remove-install");
+      const agentId = yield* extractAcpAgentId(
+        input.instanceId,
+        "remove-install",
+        entries[input.instanceId]?.config,
+      );
+      if (Option.isSome(acpRegistryCatalog)) {
+        yield* acpRegistryCatalog.value.uninstallManagedBinary({ agentId }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderSetupError({
+                instanceId: input.instanceId,
+                operation: "remove-install",
+                detail: cause.detail,
+              }),
+          ),
+        );
+      }
+      const tracker = yield* getOrCreateAcpTracker(input.instanceId);
+      yield* SubscriptionRef.update(tracker.stateRef, (current): ProviderInstallState => ({
+        ...current,
+        operationId: null,
+        phase: "idle",
+        downloadedBytes: 0,
+        totalBytes: null,
+        installedVersion: null,
+        source: null,
+        step: null,
+        stepIndex: null,
+        stepTotal: null,
+        managedRuntimeBytes: null,
+        canRemove: false,
+        message: null,
+      }));
+      yield* providers.refreshInstance(input.instanceId);
+      return yield* SubscriptionRef.get(tracker.stateRef);
+    }
     const { installation, driver, kind } = yield* requireInstance(
       input.instanceId,
       "remove-install",
@@ -433,6 +732,11 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       yield* acpRegistryCatalog.value
         .uninstallManagedBinary({ agentId })
         .pipe(Effect.ignore({ log: true }));
+      if (Option.isSome(managedNodeRuntime)) {
+        yield* managedNodeRuntime.value
+          .removeIfUnused(input.remainingSettings)
+          .pipe(Effect.ignore({ log: true }));
+      }
       return;
     }
 

@@ -7,7 +7,6 @@ import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as EffectNodeStream from "@effect/platform-node/NodeStream";
 import { ProviderDriverKind, type ProviderInstallState } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
@@ -605,14 +604,6 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       // Existing installation records use 64-character IDs, including native SHA-512 prefixes.
       const releaseId = cli ? asset.sha512.slice(0, 64) : asset.sha256;
       const archiveBytes = cli ? null : asset.archiveBytes;
-      yield* resolveNodeExecutable("Antigravity", environment).pipe(
-        Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.provideService(Path.Path, path),
-        Effect.provideService(HostProcess.Platform, platform),
-        Effect.mapError((cause) =>
-          installationError("verify", nodeRuntimeUnavailableMessage("Antigravity"), cause),
-        ),
-      );
       if (!cli && platform === "linux" && arch === "arm64") {
         const pageSize = yield* spawner
           .string(ChildProcess.make("getconf", ["PAGESIZE"], { stdin: "ignore", stderr: "ignore" }))

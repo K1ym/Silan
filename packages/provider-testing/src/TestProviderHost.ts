@@ -13,6 +13,7 @@ export interface TestProviderHostOptions {
   readonly cwd?: string;
   readonly settings?: ServerSettings;
   readonly runBackgroundWork?: boolean;
+  readonly managedNode?: ProviderHost.ProviderHost["Service"]["managedNode"];
 }
 
 export class TestProviderHostSettings extends Context.Service<
@@ -60,6 +61,7 @@ export const layer = (
           return Effect.succeed(options.runBackgroundWork ?? true);
         }),
         resolveAttachmentPath: (attachment) => path.join(attachmentsDir, attachment.id),
+        ...(options.managedNode === undefined ? {} : { managedNode: options.managedNode }),
         credentials: Effect.fn("ProviderHost.credentials")(function (namespace, bindingId) {
           return Effect.sync(() => {
             const key = `${namespace}:${bindingId}`;

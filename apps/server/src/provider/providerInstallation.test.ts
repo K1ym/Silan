@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -6,6 +7,7 @@ import {
   ProviderInstanceId,
   type ProviderInstallState,
 } from "@t3tools/contracts";
+import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -23,8 +25,11 @@ import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderInstallation from "./providerInstallation.ts";
 import { ManagedCliInstallRegistry } from "./ManagedCliReleaseResolvers.ts";
+import * as ManagedNodeRuntime from "./ManagedNodeRuntime.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+
+const testPlatformLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
 const instanceId = ProviderInstanceId.make("antigravity");
 const driver = ProviderDriverKind.make("antigravity");
@@ -223,7 +228,7 @@ describe("provider installation routing", () => {
           harness.calls,
           expectedChecks > 0 ? ["start", "start", "refresh"] : ["start", "start"],
         );
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(testPlatformLayer)),
   );
 
   it.effect(
@@ -278,7 +283,7 @@ describe("provider installation routing", () => {
         assert.deepEqual(checked, [work.instanceId, personal.instanceId]);
         assert.deepEqual(harness.refreshedInstances, [work.instanceId, personal.instanceId]);
         assert.strictEqual(harness.watches(), 1);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(testPlatformLayer)),
   );
 
   it.effect("keeps external installs manual without hiding shared install status", () =>
@@ -300,7 +305,7 @@ describe("provider installation routing", () => {
       const observed = yield* Stream.runCollect(harness.router.subscribe({ instanceId }));
       assert.deepEqual(Array.from(observed), [state]);
       assert.deepEqual(harness.calls, []);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(testPlatformLayer)),
   );
 
   it.effect("protects another instance's binary found through its own PATH", () =>
@@ -328,7 +333,7 @@ describe("provider installation routing", () => {
       yield* harness.router.remove({ instanceId });
       assert.include(harness.protectedPaths(), executable);
       assert.deepEqual(harness.calls, ["remove", "refresh"]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(testPlatformLayer)),
   );
 
   it.effect(
@@ -411,8 +416,11 @@ describe("provider installation routing", () => {
             managedDirectory: "/unused-agy",
           }),
         );
+        const context = yield* Layer.build(
+          ProviderInstallation.layer.pipe(Layer.provide(dependencies)),
+        );
         const router = yield* ProviderInstallation.ProviderInstallation.pipe(
-          Effect.provide(ProviderInstallation.layer.pipe(Layer.provide(dependencies))),
+          Effect.provide(context),
         );
 
         yield* router.start({ instanceId: opencodeId });
@@ -446,6 +454,109 @@ describe("provider installation routing", () => {
           },
         });
         assert.include(calls, "opencode-remove");
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(testPlatformLayer)),
+  );
+
+  it.effect(
+    "emits two-stage node -> provider progress when installing an npx ACP agent via managed Node",
+    () =>
+      Effect.gen(function* () {
+        const acpDriver = ProviderDriverKind.make("acpRegistry");
+        const acpId = ProviderInstanceId.make("acp_gemini");
+        const nodeReady = yield* Deferred.make<void>();
+        const prepareReady = yield* Deferred.make<void>();
+        const nodeStateRef = yield* SubscriptionRef.make<ProviderInstallState>({
+          ...state,
+          driver: acpDriver,
+          step: "node",
+          stepIndex: 1,
+          stepTotal: 2,
+          phase: "downloading",
+          downloadedBytes: 512,
+          totalBytes: 1024,
+        });
+        const all = [instance(acpDriver, acpId)];
+        const dependencies = Layer.mergeAll(
+          ServerSettings.layerTest({
+            providerInstances: {
+              [acpId]: {
+                driver: acpDriver,
+                config: { source: "registry", agentId: "gemini" },
+              },
+            },
+          }),
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            getInstance: (id) => Effect.succeed(all.find((entry) => entry.instanceId === id)),
+            listInstances: Effect.succeed(all),
+          }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            refreshInstance: () => Effect.succeed([]),
+          }),
+          Layer.mock(CodexInstallation.CodexInstallation)({ managedDirectory: "/unused-codex" }),
+          Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+            managedDirectory: "/unused-agy",
+          }),
+          Layer.mock(ManagedNodeRuntime.ManagedNodeRuntime)({
+            isSupported: true,
+            managedDirectory: "/unused-node",
+            resolveBinDirectory: Effect.succeed(null),
+            ensureBinDirectory: Deferred.await(nodeReady).pipe(Effect.as("/unused-node/bin")),
+            changes: SubscriptionRef.changes(nodeStateRef),
+            removeIfUnused: () => Effect.succeed({ removed: false }),
+          }),
+          Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
+            inspect: () =>
+              Effect.succeed({
+                status: "unprepared" as const,
+                agentId: "gemini",
+                version: "1.0.0",
+                distribution: "npx" as const,
+              }),
+            prepare: () =>
+              Deferred.await(prepareReady).pipe(
+                Effect.as({
+                  agentId: "gemini",
+                  version: "1.0.0",
+                  distribution: "npx" as const,
+                  prepared: true,
+                }),
+              ),
+          }),
+        );
+        const context = yield* Layer.build(
+          ProviderInstallation.layer.pipe(Layer.provide(dependencies)),
+        );
+        const router = yield* ProviderInstallation.ProviderInstallation.pipe(
+          Effect.provide(context),
+        );
+
+        const started = yield* router.start({ instanceId: acpId });
+        assert.strictEqual(started.step, "node");
+        assert.strictEqual(started.stepIndex, 1);
+        assert.strictEqual(started.stepTotal, 2);
+        assert.strictEqual(started.phase, "downloading");
+
+        yield* Deferred.succeed(nodeReady, undefined);
+        const providerStep = yield* router.subscribe({ instanceId: acpId }).pipe(
+          Stream.filter((entry) => entry.step === "provider"),
+          Stream.runHead,
+        );
+        assert.isTrue(providerStep._tag === "Some");
+        if (providerStep._tag === "Some") {
+          assert.strictEqual(providerStep.value.stepIndex, 2);
+          assert.strictEqual(providerStep.value.stepTotal, 2);
+        }
+
+        yield* Deferred.succeed(prepareReady, undefined);
+        const finished = yield* router.subscribe({ instanceId: acpId }).pipe(
+          Stream.filter((entry) => entry.phase === "succeeded"),
+          Stream.runHead,
+        );
+        assert.isTrue(finished._tag === "Some");
+        if (finished._tag === "Some") {
+          assert.strictEqual(finished.value.installedVersion, "1.0.0");
+          assert.isNull(finished.value.step);
+        }
+      }).pipe(Effect.scoped, Effect.provide(testPlatformLayer)),
   );
 });

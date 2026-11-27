@@ -541,16 +541,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
-  it.effect("reports missing Node before downloading the standalone provider runtime", () =>
+  it.effect("installs the standalone provider runtime without host Node on SEA builds", () =>
     Effect.gen(function* () {
       const { installation, requests, validations } = yield* makeHarness();
       yield* installation.start;
       expect(yield* terminalState(installation)).toMatchObject({
-        phase: "failed",
-        message: expect.stringContaining("Install Node.js"),
+        phase: "succeeded",
+        installedVersion: "fixture-new",
       });
-      expect(requests).toEqual([]);
-      expect(validations).toEqual([]);
+      expect(requests.length).toBeGreaterThan(0);
+      expect(validations.length).toBe(1);
     }).pipe(Effect.provideService(HostProcess.IsExecutable, true)),
   );
 

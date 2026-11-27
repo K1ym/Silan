@@ -1,5 +1,8 @@
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { ProviderCredentialError } from "@t3tools/provider-core/server/errors";
+import {
+  ProviderCredentialError,
+  ProviderManagedNodeError,
+} from "@t3tools/provider-core/server/errors";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -15,6 +18,7 @@ import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DocumentText from "./DocumentText.ts";
 import * as ManagedCliReleaseResolvers from "./ManagedCliReleaseResolvers.ts";
+import * as ManagedNodeRuntime from "./ManagedNodeRuntime.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 
 export const layer = Layer.effect(
@@ -35,6 +39,7 @@ export const layer = Layer.effect(
     const managedCliInstallRegistry = yield* Effect.serviceOption(
       ManagedCliReleaseResolvers.ManagedCliInstallRegistry,
     );
+    const managedNodeRuntime = yield* Effect.serviceOption(ManagedNodeRuntime.ManagedNodeRuntime);
     return ProviderHost.ProviderHost.of({
       paths: {
         cwd: config.cwd,
@@ -70,6 +75,21 @@ export const layer = Layer.effect(
       ...Option.match(managedCliInstallRegistry, {
         onNone: () => ({}),
         onSome: (registry) => ({ resolveManagedBinary: registry.resolveExecutablePath }),
+      }),
+      ...Option.match(managedNodeRuntime, {
+        onNone: () => ({}),
+        onSome: (runtime) => ({
+          managedNode: {
+            isSupported: runtime.isSupported,
+            resolveBinDirectory: runtime.resolveBinDirectory,
+            ensureBinDirectory: runtime.ensureBinDirectory.pipe(
+              Effect.mapError(
+                (cause) => new ProviderManagedNodeError({ detail: cause.detail, cause }),
+              ),
+            ),
+            cleanupIfUnused: runtime.removeIfUnused,
+          },
+        }),
       }),
       credentials: Effect.fn("ProviderHost.credentials")(function (namespace, bindingId) {
         return ProviderCredentialStore.make(namespace, bindingId).pipe(

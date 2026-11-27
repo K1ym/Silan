@@ -3,11 +3,12 @@ import * as NodeFSP from "node:fs/promises";
 
 import type { AntigravityAuthMethod, ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
+import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -57,6 +58,20 @@ const browserHelperSource =
   `"${ANTIGRAVITY_AUTH_BROWSER_MARKER}"+JSON.stringify(process.argv[1])+"\\n",` +
   `()=>process.exit(0))`;
 const browserPreflightUrl = "https://example.invalid/t3-antigravity-browser-preflight";
+// Pure POSIX /bin/sh builtins so SEA builds without Node or PATH still suppress browser launches.
+const posixBrowserHelperScript =
+  `#!/bin/sh\n` +
+  `u="$1"\n` +
+  `case "$u" in\n` +
+  `  *\\"*|*\\\\*) exit 0 ;;\n` +
+  `esac\n` +
+  `printf '%s"%s"\\n' '${ANTIGRAVITY_AUTH_BROWSER_MARKER}' "$u" >&2 2>/dev/null || true\n` +
+  `exit 0\n`;
+const windowsBrowserHelperScript =
+  `@echo off\r\n` +
+  `setlocal disabledelayedexpansion\r\n` +
+  `>&2 echo ${ANTIGRAVITY_AUTH_BROWSER_MARKER}"%~1"\r\n` +
+  `exit /b 0\r\n`;
 
 const removedEnvironmentKeys = new Set([
   "GEMINI_API_KEY",
@@ -327,20 +342,51 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       input.baseEnv ?? process.env,
       yield* HostProcess.HomeDirectory,
     );
-  const runtimeExecutablePath =
-    input.runtimeExecutablePath ??
-    (yield* resolveNodeExecutable("Antigravity sign-in", input.baseEnv).pipe(
-      Effect.mapError(
-        (cause) =>
-          new AcpErrors.AcpTransportError({
-            detail: nodeRuntimeUnavailableMessage("Antigravity sign-in"),
-            cause,
-          }),
-      ),
-    ));
-  const helperExecutable =
-    platform === "win32" ? runtimeExecutablePath.replaceAll("\\", "/") : runtimeExecutablePath;
-  const browserArguments = [helperExecutable, "-e", browserHelperSource, "--", "%s"];
+  const resolvedNodeExecutable =
+    input.runtimeExecutablePath !== undefined
+      ? Option.some(input.runtimeExecutablePath)
+      : yield* resolveNodeExecutable("Antigravity sign-in", input.baseEnv).pipe(Effect.option);
+
+  const geminiHome = path.resolve(input.profileDirectory);
+  const acpDirectory = path.join(geminiHome, "antigravity-acp");
+  const tempDirectory = input.tempDirectory ?? path.join(acpDirectory, "tmp");
+  const profileExistedBefore = yield* fs.exists(geminiHome).pipe(Effect.orElseSucceed(() => false));
+
+  let helperExecutable: string;
+  let preflightCommand: string;
+  let preflightArgs: ReadonlyArray<string>;
+  let browserArguments: ReadonlyArray<string>;
+  let helperScriptPath: string | null = null;
+
+  if (Option.isSome(resolvedNodeExecutable)) {
+    helperExecutable =
+      platform === "win32"
+        ? resolvedNodeExecutable.value.replaceAll("\\", "/")
+        : resolvedNodeExecutable.value;
+    browserArguments = [helperExecutable, "-e", browserHelperSource, "--", "%s"];
+    preflightCommand = helperExecutable;
+    preflightArgs = ["-e", browserHelperSource, "--", browserPreflightUrl];
+  } else {
+    const scriptFileName = platform === "win32" ? "t3-browser-helper.cmd" : "t3-browser-helper.sh";
+    helperScriptPath = path.join(acpDirectory, scriptFileName);
+    helperExecutable =
+      platform === "win32" ? helperScriptPath.replaceAll("\\", "/") : helperScriptPath;
+    if (platform === "win32") {
+      const cmdExe = (
+        input.baseEnv?.ComSpec ??
+        input.baseEnv?.COMSPEC ??
+        "C:\\Windows\\System32\\cmd.exe"
+      ).replaceAll("\\", "/");
+      browserArguments = [cmdExe, "/d", "/c", helperExecutable, "%s"];
+      preflightCommand = cmdExe;
+      preflightArgs = ["/d", "/c", helperScriptPath, browserPreflightUrl];
+    } else {
+      browserArguments = [helperExecutable, "%s"];
+      preflightCommand = helperScriptPath;
+      preflightArgs = [browserPreflightUrl];
+    }
+  }
+
   const browserCommand = browserArguments.map(quoteBrowserArgument).join(" ");
   if (
     browserCommand.includes(platform === "win32" ? ";" : ":") ||
@@ -354,9 +400,6 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     );
   }
 
-  const geminiHome = path.resolve(input.profileDirectory);
-  const acpDirectory = path.join(geminiHome, "antigravity-acp");
-  const tempDirectory = input.tempDirectory ?? path.join(acpDirectory, "tmp");
   let caBundlePath: string | undefined;
   if (platform === "linux") {
     // Bundled Python may look for certificates at paths absent on this distribution.
@@ -387,10 +430,57 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     browserCommand,
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
   };
+
+  const ensureProfileDirectories = Effect.gen(function* () {
+    for (const directory of [geminiHome, acpDirectory, tempDirectory]) {
+      yield* fs
+        .makeDirectory(directory, { recursive: true, mode: 0o700 })
+        .pipe(
+          Effect.mapError(() =>
+            authSupportError("The Antigravity profile directory could not be created."),
+          ),
+        );
+      if (platform !== "win32") {
+        yield* fs
+          .chmod(directory, 0o700)
+          .pipe(
+            Effect.mapError(() =>
+              authSupportError("The Antigravity profile directory permissions could not be set."),
+            ),
+          );
+      }
+    }
+  });
+
+  if (helperScriptPath !== null) {
+    yield* ensureProfileDirectories;
+    yield* fs
+      .writeFileString(
+        helperScriptPath,
+        platform === "win32" ? windowsBrowserHelperScript : posixBrowserHelperScript,
+      )
+      .pipe(
+        Effect.mapError(() =>
+          authSupportError("The Antigravity browser suppression helper could not be written."),
+        ),
+      );
+    if (platform !== "win32") {
+      yield* fs
+        .chmod(helperScriptPath, 0o700)
+        .pipe(
+          Effect.mapError(() =>
+            authSupportError(
+              "The Antigravity browser suppression helper permissions could not be set.",
+            ),
+          ),
+        );
+    }
+  }
+
   const environment = antigravityEnvironment(profile, input.baseEnv ?? process.env, auth);
   yield* Effect.gen(function* () {
     const child = yield* spawner.spawn(
-      ChildProcess.make(helperExecutable, ["-e", browserHelperSource, "--", browserPreflightUrl], {
+      ChildProcess.make(preflightCommand, preflightArgs, {
         env: environment,
         extendEnv: false,
         shell: false,
@@ -409,7 +499,8 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       stdout.bytes !== 0 ||
       stdout.truncated ||
       stderr.truncated ||
-      stderr.text !== `${ANTIGRAVITY_AUTH_BROWSER_MARKER}"${browserPreflightUrl}"\n`
+      stderr.text.replaceAll("\r\n", "\n") !==
+        `${ANTIGRAVITY_AUTH_BROWSER_MARKER}"${browserPreflightUrl}"\n`
     ) {
       return yield* authSupportError("Antigravity browser suppression could not be verified.");
     }
@@ -425,25 +516,15 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         ? error
         : authSupportError("Antigravity browser suppression could not be verified."),
     ),
+    Effect.tapError(() =>
+      !profileExistedBefore && helperScriptPath !== null
+        ? fs.remove(geminiHome, { recursive: true, force: true }).pipe(Effect.ignore)
+        : Effect.void,
+    ),
   );
 
-  for (const directory of [geminiHome, acpDirectory, tempDirectory]) {
-    yield* fs
-      .makeDirectory(directory, { recursive: true, mode: 0o700 })
-      .pipe(
-        Effect.mapError(() =>
-          authSupportError("The Antigravity profile directory could not be created."),
-        ),
-      );
-    if (platform !== "win32") {
-      yield* fs
-        .chmod(directory, 0o700)
-        .pipe(
-          Effect.mapError(() =>
-            authSupportError("The Antigravity profile directory permissions could not be set."),
-          ),
-        );
-    }
+  if (helperScriptPath === null) {
+    yield* ensureProfileDirectories;
   }
   yield* fs
     .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))

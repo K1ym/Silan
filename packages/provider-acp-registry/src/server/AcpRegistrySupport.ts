@@ -506,7 +506,7 @@ export type AcpRegistryInspection =
       readonly status: "unprepared";
       readonly agentId: string;
       readonly version: string;
-      readonly distribution: "binary";
+      readonly distribution: "binary" | "npx";
     }
   | {
       readonly status: "ready";
@@ -669,7 +669,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
   const path = yield* Path.Path;
   const httpClient = yield* HttpClient.HttpClient;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const { settings: hostSettings } = yield* ProviderHost.ProviderHost;
+  const { settings: hostSettings, managedNode } = yield* ProviderHost.ProviderHost;
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
   const hostEnvironment = yield* HostProcess.Environment;
@@ -1314,7 +1314,22 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     environment: NodeJS.ProcessEnv,
   ) {
     const managerName = packageManagerFor(distribution)!;
-    const managerPath = resolveExecutable(managerName, platform, environment);
+    let effectiveEnvironment = environment;
+    let managerPath = resolveExecutable(managerName, platform, effectiveEnvironment);
+    if (managerPath === undefined && distribution === "npx" && managedNode?.isSupported) {
+      const managedBin = yield* managedNode.ensureBinDirectory.pipe(
+        Effect.mapError(
+          (cause) =>
+            new AcpRegistryError({
+              reason: "install_failed",
+              detail: cause.detail,
+              cause,
+            }),
+        ),
+      );
+      effectiveEnvironment = withPreferredPath(environment, managedBin, platform);
+      managerPath = resolveExecutable(managerName, platform, effectiveEnvironment);
+    }
     if (managerPath === undefined) {
       return yield* new AcpRegistryError({
         reason: "runner_unavailable",
@@ -1337,9 +1352,9 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     );
     const packageEnvironment =
       distribution === "npx"
-        ? { ...withoutNpmPrefix(environment, platform), npm_config_prefix: packageRoot }
+        ? { ...withoutNpmPrefix(effectiveEnvironment, platform), npm_config_prefix: packageRoot }
         : {
-            ...environment,
+            ...effectiveEnvironment,
             UV_TOOL_DIR: packageRoot,
             UV_TOOL_BIN_DIR: packageBinDirectory(agent, distribution),
           };
@@ -1751,7 +1766,8 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
           distribution === undefined ? undefined : packageManagerFor(distribution.kind);
         const packageManagerAvailable =
           packageManager === undefined ||
-          resolveExecutable(packageManager, platform, hostEnvironment) !== undefined;
+          resolveExecutable(packageManager, platform, hostEnvironment) !== undefined ||
+          (distribution?.kind === "npx" && managedNode?.isSupported === true);
         return distribution === undefined || rank === undefined || !packageManagerAvailable
           ? []
           : [{ agent, distribution, rank }];
@@ -1918,8 +1934,29 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       }
 
       const runner = packageManagerFor(distribution.kind)!;
-      const available =
-        resolveExecutable(runner, platform, environment ?? hostEnvironment) !== undefined;
+      const inspectEnvironment = environment ?? hostEnvironment;
+      let available = resolveExecutable(runner, platform, inspectEnvironment) !== undefined;
+      if (!available && distribution.kind === "npx" && managedNode !== undefined) {
+        const managedBin = yield* managedNode.resolveBinDirectory.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (managedBin !== null) {
+          available =
+            resolveExecutable(
+              runner,
+              platform,
+              withPreferredPath(inspectEnvironment, managedBin, platform),
+            ) !== undefined;
+        }
+        if (!available && managedNode.isSupported) {
+          return {
+            status: "unprepared",
+            agentId,
+            version: agent.version,
+            distribution: distribution.kind,
+          } as const;
+        }
+      }
       return available
         ? ({
             status: "ready",
@@ -1976,6 +2013,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       let command: string;
       let args: ReadonlyArray<string>;
       let commandBinDirectory: string | undefined;
+      let runtimeBinDirectory: string | undefined;
       const effectiveEnvironment = environment ?? hostEnvironment;
       const commandOverride = settings.commandPath.trim();
       if (commandOverride.length > 0) {
@@ -2000,6 +2038,9 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         command = installed.executablePath;
         args = distribution.args;
         commandBinDirectory = installed.binDirectory;
+        if (distribution.kind === "npx") {
+          runtimeBinDirectory = yield* managerBinDirectory(installed.managerPath);
+        }
       } else {
         const target = distribution.binaryTarget!;
         command = yield* withInstallPermit(agent.id)(
@@ -2014,10 +2055,14 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         ...effectiveEnvironment,
         ...distribution.env,
       };
+      const withRuntimePath =
+        runtimeBinDirectory === undefined
+          ? baseSpawnEnvironment
+          : withPreferredPath(baseSpawnEnvironment, runtimeBinDirectory, platform);
       const pathEnvironment =
         commandBinDirectory === undefined
-          ? baseSpawnEnvironment
-          : withPreferredPath(baseSpawnEnvironment, commandBinDirectory, platform);
+          ? withRuntimePath
+          : withPreferredPath(withRuntimePath, commandBinDirectory, platform);
       const spawnEnvironment =
         runtimeTempDir !== undefined && UNPACKING_AGENT_IDS.has(agent.id)
           ? yield* acquireRuntimeTempEnvironment(runtimeTempDir, pathEnvironment)
@@ -2145,6 +2190,9 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
                   }),
               ),
             );
+            if (removed && managedNode !== undefined) {
+              yield* managedNode.cleanupIfUnused(settings).pipe(Effect.ignore);
+            }
             return { agentId: safeAgentId, removed };
           }),
         ),

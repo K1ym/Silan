@@ -129,6 +129,7 @@ import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts"
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ManagedCliReleaseResolvers from "./provider/ManagedCliReleaseResolvers.ts";
+import * as ManagedNodeRuntime from "./provider/ManagedNodeRuntime.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./provider/ProviderInstanceRegistryMutator.ts";
@@ -796,7 +797,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
         Layer.provide(layerServerSettings),
       ),
       CodexInstallation.CodexInstallation.layer,
-      ManagedCliReleaseResolvers.ManagedCliInstallRegistry.layer,
     ),
   ),
 );
@@ -804,6 +804,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerPtyAdapter),
   Layer.provideMerge(AcpRegistrySupport.layerFromHost.pipe(Layer.provide(ProviderHostLive.layer))),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      ManagedCliReleaseResolvers.ManagedCliInstallRegistry.layer,
+      ManagedNodeRuntime.ManagedNodeRuntime.layer,
+    ),
+  ),
   Layer.provideMerge(
     Layer.mergeAll(
       layerProviderEventLoggers,
