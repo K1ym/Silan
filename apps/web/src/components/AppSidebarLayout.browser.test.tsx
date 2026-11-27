@@ -59,9 +59,7 @@ describe("Silan shell", () => {
       return rail.getByRole(collapsed ? "button" : "link", { name: "Silan" });
     };
 
-    await expect
-      .element(rail.getByRole("link", { name: "Notes" }))
-      .toHaveAttribute("aria-current", "page");
+    await expect.element(rail.getByLabelText("Notes")).toHaveAttribute("aria-current", "page");
     await expect.element(silanItem()).not.toHaveAttribute("aria-current");
 
     // The open state persists across tests, so assert each flip rather than a start state.

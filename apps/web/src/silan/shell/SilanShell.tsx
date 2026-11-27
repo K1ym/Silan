@@ -223,7 +223,9 @@ function SilanRail() {
               type="button"
               data-silan-rail-btn=""
               data-silan-gated="no-computer"
+              data-active={notesRailActive ? "" : undefined}
               aria-label={gt("Notes")}
+              aria-current={current(notesRailActive)}
               className={cn(railItemClass, "opacity-45 hover:opacity-75")}
             >
               <FileTextIcon className="size-4.5" strokeWidth={1.5} />
