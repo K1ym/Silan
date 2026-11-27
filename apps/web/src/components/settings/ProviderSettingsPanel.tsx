@@ -1793,16 +1793,6 @@ export function EnvironmentProviderSettings({
                     <T>No providers added yet.</T>
                   </p>
                 ) : null}
-                {canAddProvider ? (
-                  <button
-                    type="button"
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    onClick={() => setIsAddDialogOpen(true)}
-                  >
-                    <PlusIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <T>Add provider</T>
-                  </button>
-                ) : null}
               </div>
             </ScrollArea>
           </div>
