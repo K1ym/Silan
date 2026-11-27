@@ -143,6 +143,7 @@ export function SilanComposerBox({
           disabled={disabled}
           maxLength={32000}
           rows={1}
+          spellCheck={false}
           className={SILAN_COMPOSER_TEXTAREA_CLASS}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {

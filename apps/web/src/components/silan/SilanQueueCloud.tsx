@@ -119,6 +119,7 @@ function CloudInlineEditor({
           value={value}
           maxLength={32000}
           rows={1}
+          spellCheck={false}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;

@@ -3179,6 +3179,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
                 contextIsolation: true,
                 nodeIntegration: false,
                 sandbox: true,
+                spellcheck: false,
               },
             }),
         );

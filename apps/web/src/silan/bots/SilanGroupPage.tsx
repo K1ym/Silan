@@ -3062,6 +3062,7 @@ export function SilanGroupPage({
                           disabled={sending}
                           maxLength={32000}
                           rows={1}
+                          spellCheck={false}
                           className={SILAN_COMPOSER_TEXTAREA_CLASS}
                           onChange={(event) => {
                             const nextValue = event.target.value;

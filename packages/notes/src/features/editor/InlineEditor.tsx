@@ -123,9 +123,7 @@ export const InlineEditor = memo(function InlineEditor({
       aria-multiline="true"
       aria-label={definition.label}
       data-placeholder={definition.placeholder}
-      // Code is never checked; words follow the member's spellcheck, which
-      // the document element holds (Settings).
-      spellCheck={code ? false : undefined}
+      spellCheck={false}
       onInput={(event: FormEvent<HTMLElement>) => {
         const element = event.currentTarget;
         const text = element.textContent ?? "";

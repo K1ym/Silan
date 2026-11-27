@@ -465,6 +465,7 @@ export function RichField({
         className={`title-field ${className}`}
         contentEditable={!readOnly}
         suppressContentEditableWarning
+        spellCheck={false}
         role="textbox"
         aria-label={label}
         aria-multiline={grammar.lines}
