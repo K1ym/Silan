@@ -40,6 +40,29 @@ const layer = SilanModelDriver.layer.pipe(
   Layer.provideMerge(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
 );
 
+function readSystemContent(request: RequestBody): string {
+  return request.messages
+    .filter((message) => message.role === "system" && typeof message.content === "string")
+    .map((message) => message.content)
+    .join("\n\n");
+}
+
+function readDynamicContext<T>(request: RequestBody): T {
+  for (const section of readSystemContent(request).split("\n\n")) {
+    const trimmed = section.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if ("conversation" in parsed || "userEvidence" in parsed || "noteReference" in parsed) {
+        return parsed as T;
+      }
+    } catch {
+      continue;
+    }
+  }
+  throw new Error("Missing dynamic system context JSON in Chat Completions request");
+}
+
 function frame(delta: Record<string, unknown>, reason: "stop" | "tool_calls") {
   return new Response(
     `data: ${JSON.stringify({ model, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`,
@@ -126,9 +149,9 @@ it.effect("runs inference cases and a bare control through the same mocked model
       requests.push(request);
       const last = request.messages.at(-1);
       if (request.tools && last?.role === "user" && last.content?.includes("bullet")) {
-        const dynamic = JSON.parse(request.messages[1]?.content ?? "{}") as {
-          userEvidence: { current: string };
-        };
+        const dynamic = readDynamicContext<{ readonly userEvidence: { readonly current: string } }>(
+          request,
+        );
         const describesStatusReports = request.tools
           .find(({ function: definition }) => definition.name === "proposeWorkingRule")
           ?.function.description?.includes(
@@ -155,7 +178,7 @@ it.effect("runs inference cases and a bare control through the same mocked model
     const silan = yield* run("silan");
     expect(silan.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
     expect(
-      requests.some(({ messages }) => messages[1]?.content?.includes('"workingDefaults"')),
+      requests.some((request) => readSystemContent(request).includes('"workingDefaults"')),
     ).toBe(true);
     const startsBare = requests.length;
     const bare = yield* run("bare");
@@ -410,7 +433,7 @@ it.effect.each([
         ]),
       );
       if (step === 0) {
-        expect(request.messages[1]?.content).toContain('"noteReference"');
+        expect(readSystemContent(request)).toContain('"noteReference"');
         return tool(
           "readNote",
           conflict ? { objectId, expectedRevision: 1 } : { objectId },
