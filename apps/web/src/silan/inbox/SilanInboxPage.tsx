@@ -4,6 +4,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   SILAN_FLOWER_PATH,
   summarizeSilanEnvironmentFacts,
+  resolveSilanSurfaceGate,
 } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
@@ -95,15 +96,17 @@ export function SilanInboxPage({ search }: { readonly search: SilanInboxSearch }
   const workSupported = useAtomValue(
     environmentId === null ? noCapability : silan.workCapability(environmentId),
   );
-  const available = selection.status === "ready" || selection.status === "offline";
+  const gate = resolveSilanSurfaceGate(selection, workSupported);
   const unavailableMessage =
-    selection.status === "select-environment"
+    gate === "select-environment"
       ? gt("Choose a computer for Silan.")
-      : selection.status === "loading" || environmentId === null
+      : gate === "connecting"
         ? gt("Connecting to Silan…")
-        : !available || !workSupported
-          ? gt("Needs-you items are not available on this computer.")
-          : null;
+        : gate === "no-computer"
+          ? gt("No computer connected", { $context: "silan unconnected capsule" })
+          : gate === "unavailable"
+            ? gt("Needs-you items are not available on this computer.")
+            : null;
 
   if (unavailableMessage !== null || environmentId === null) {
     return (

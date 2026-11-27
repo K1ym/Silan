@@ -3,6 +3,7 @@ import {
   resolveSilanDayPeriod,
   SILAN_FLOWER_PATH,
   type SilanDayPeriod,
+  resolveSilanSurfaceGate,
 } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import {
@@ -120,15 +121,17 @@ export function SilanHerPage({ search }: { readonly search: SilanHerSearch }) {
   const memorySupported = useAtomValue(
     environmentId === null ? noCapability : silan.memoryCapability(environmentId),
   );
-  const available = selection.status === "ready" || selection.status === "offline";
+  const gate = resolveSilanSurfaceGate(selection, memorySupported);
   const unavailableMessage =
-    selection.status === "select-environment"
+    gate === "select-environment"
       ? gt("Choose a computer for Silan.")
-      : selection.status === "loading" || environmentId === null
+      : gate === "connecting"
         ? gt("Connecting to Silan…")
-        : !available || !memorySupported
-          ? gt("Memories are not available on this computer.")
-          : null;
+        : gate === "no-computer"
+          ? gt("No computer connected", { $context: "silan unconnected capsule" })
+          : gate === "unavailable"
+            ? gt("Memories are not available on this computer.")
+            : null;
 
   return (
     <SidebarInset

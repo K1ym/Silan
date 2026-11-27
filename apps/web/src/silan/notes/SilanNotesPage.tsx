@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { resolveSilanSurfaceGate } from "@t3tools/client-runtime/state/silan";
 import { useGT } from "gt-react";
 import { Atom } from "effect/reactivity";
 import { lazy, Suspense } from "react";
@@ -24,17 +25,19 @@ export function SilanNotesPage({ search }: { readonly search: SilanSearch }) {
   const notesSupported = useAtomValue(
     environmentId === null ? noCapability : silan.notesCapability(environmentId),
   );
-  const available = selection.status === "ready" || selection.status === "offline";
+  const gate = resolveSilanSurfaceGate(selection, notesSupported);
   const message =
-    selection.status === "select-environment"
+    gate === "select-environment"
       ? gt("Choose a computer for Silan.", { $context: "silan notes select computer" })
-      : selection.status === "loading" || environmentId === null
+      : gate === "connecting"
         ? gt("Connecting to Silan…")
-        : !available || !notesSupported
-          ? gt("Notes are not available on this computer.", {
-              $context: "silan notes computer unavailable",
-            })
-          : null;
+        : gate === "no-computer"
+          ? gt("No computer connected", { $context: "silan unconnected capsule" })
+          : gate === "unavailable"
+            ? gt("Notes are not available on this computer.", {
+                $context: "silan notes computer unavailable",
+              })
+            : null;
 
   const notesPanelRef = environmentId !== null ? silanNotesPanelRef(environmentId) : null;
 

@@ -106,6 +106,24 @@ export function resolveSilanEnvironment(input: {
     : { status: "offline", environmentId: null };
 }
 
+export type SilanSurfaceGate =
+  | "select-environment"
+  | "connecting"
+  | "no-computer"
+  | "unavailable"
+  | "open";
+
+export function resolveSilanSurfaceGate(
+  selection: ReturnType<typeof resolveSilanEnvironment>,
+  capabilitySupported: boolean,
+): SilanSurfaceGate {
+  if (selection.status === "select-environment") return "select-environment";
+  if (selection.status === "loading") return "connecting";
+  if (selection.environmentId === null) return "no-computer";
+  if (selection.status !== "ready" && selection.status !== "offline") return "unavailable";
+  return capabilitySupported ? "open" : "unavailable";
+}
+
 interface SilanDetail {
   readonly conversation: SilanConversation | null;
   readonly messages: ReadonlyArray<SilanConversationMessage>;

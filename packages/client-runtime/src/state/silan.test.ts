@@ -47,6 +47,7 @@ import {
   mergeSilanMessagePage,
   resolveSilanEnvironment,
   resolveSilanReadiness,
+  resolveSilanSurfaceGate,
   seedSilanWorkProgress,
 } from "./silan.ts";
 
@@ -320,6 +321,20 @@ describe("Silan environment readiness", () => {
     expect(resolve(undefined, otherEnvironmentId)).toEqual({ environmentId, ...ready });
     environments.clear();
     expect(resolve(undefined, null)).toEqual({ status: "offline", environmentId: null });
+  });
+
+  it("gates Silan surfaces on the computer connection", () => {
+    const gate = (selection: Parameters<typeof resolveSilanSurfaceGate>[0], supported = true) =>
+      resolveSilanSurfaceGate(selection, supported);
+    expect(gate({ status: "offline", environmentId: null })).toBe("no-computer");
+    expect(gate({ status: "loading", environmentId })).toBe("connecting");
+    expect(gate({ status: "loading", environmentId: null })).toBe("connecting");
+    expect(gate({ status: "select-environment" })).toBe("select-environment");
+    expect(gate({ status: "unsupported", environmentId })).toBe("unavailable");
+    expect(gate({ status: "ready", environmentId, modelConfigured: true }, false)).toBe(
+      "unavailable",
+    );
+    expect(gate({ status: "offline", environmentId })).toBe("open");
   });
 
   it("uses the server's Silan model readiness", () => {

@@ -1191,7 +1191,9 @@ export function SilanBotPage({
             <EmptyTitle>
               {selection.status === "select-environment"
                 ? gt("Choose a connected computer for Silan.")
-                : gt("Connecting to Silan…")}
+                : selection.status === "loading"
+                  ? gt("Connecting to Silan…")
+                  : gt("No computer connected", { $context: "silan unconnected capsule" })}
             </EmptyTitle>
           </EmptyHeader>
         </Empty>
