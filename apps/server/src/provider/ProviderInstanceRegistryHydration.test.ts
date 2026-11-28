@@ -29,6 +29,8 @@ import {
   providerHostLayer,
   seedDevReplayInstance,
 } from "./ProviderInstanceRegistryHydration.ts";
+import * as ManagedNodeRuntime from "./ManagedNodeRuntime.ts";
+import * as ProviderAutoDiscovery from "./ProviderAutoDiscovery.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import { ProviderInstanceRegistryMutator } from "./ProviderInstanceRegistryMutator.ts";
 
@@ -279,6 +281,49 @@ describe("providerHostLayer", () => {
         expect(seen.size).toBe(2);
         expect(seen.get("early")?.trackAgent).toBeUndefined();
         expect(seen.get("hydrated")?.trackAgent).toBeTypeOf("function");
+      }),
+  );
+
+  effectIt.effect(
+    "gives fresh ProviderHost consumers managedNode and local discovery fallback even after an early host build",
+    () =>
+      Effect.gen(function* () {
+        const seen = new Map<string, ProviderHost.ProviderHost["Service"]>();
+        const capture = (label: string) =>
+          Layer.effectDiscard(
+            Effect.map(ProviderHost.ProviderHost, (host) => {
+              seen.set(label, host);
+            }),
+          );
+        const early = capture("usage").pipe(
+          Layer.provide(Layer.fresh(ProviderHostLive.layer)),
+          Layer.provide(layerHostDeps),
+        );
+        const acpHost = capture("acp").pipe(
+          Layer.provide(Layer.fresh(ProviderHostLive.layer)),
+          Layer.provide(
+            Layer.mock(ManagedNodeRuntime.ManagedNodeRuntime)({
+              isSupported: true,
+              managedDirectory: "/tmp/test-node",
+              resolveBinDirectory: Effect.succeed(null),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderAutoDiscovery.ProviderAutoDiscovery)({
+              resolveLocalExecutablePath: (driver) =>
+                Effect.succeed(String(driver) === "pi" ? "/home/test/.pi/agent/bin/pi" : null),
+            }),
+          ),
+          Layer.provide(layerHostDeps),
+        );
+        const memoMap = yield* Layer.makeMemoMap;
+        const scope = yield* Effect.scope;
+        yield* Layer.buildWithMemoMap(early, memoMap, scope);
+        yield* Layer.buildWithMemoMap(acpHost, memoMap, scope);
+        expect(seen.get("usage")?.managedNode).toBeUndefined();
+        expect(seen.get("acp")?.managedNode?.isSupported).toBe(true);
+        const piPath = yield* seen.get("acp")!.resolveManagedBinary!(ProviderDriverKind.make("pi"));
+        expect(piPath).toBe("/home/test/.pi/agent/bin/pi");
       }),
   );
 });

@@ -109,6 +109,11 @@ describe("ProviderAutoDiscovery", () => {
             includeSystemDirs: false,
           });
 
+          // On-demand local lookup finds non-PATH common-dir CLIs even before the first scan.
+          expect(yield* discovery.resolveLocalExecutablePath(ProviderDriverKind.make("pi"))).toBe(
+            piBin,
+          );
+
           const first = yield* discovery.scan({ force: true });
           expect(first.map((entry) => entry.instanceId).toSorted()).toEqual([opencodeId, piId]);
           expect(first.find((entry) => entry.instanceId === opencodeId)?.executablePath).toBe(

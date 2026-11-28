@@ -629,7 +629,6 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
           yield* requireValidChecksum(asset);
 
         yield* fs.makeDirectory(managedDirectory, { recursive: true });
-        yield* SubscriptionRef.update(stateRef, (current) => ({ ...current, canRemove: true }));
 
         const destination = path.join(managedDirectory, asset.version);
         const activate = Effect.fn("ManagedBinaryArchiveInstaller.activate")(
@@ -867,8 +866,19 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
               `${spec.displayName} is not supported on ${platform}-${arch}.`,
             );
           }
-          const asset = yield* refreshLatestRelease(true);
-          yield* requireValidChecksum(asset);
+          const failBeforeStart = (error: ManagedCliInstallationError) =>
+            SubscriptionRef.update(stateRef, (value): ProviderInstallState => ({
+              ...value,
+              phase: "failed",
+              step: null,
+              stepIndex: null,
+              stepTotal: null,
+              canRemove: value.installedVersion !== null,
+              message: error.detail,
+            })).pipe(Effect.andThen(Effect.fail(error)));
+
+          const asset = yield* refreshLatestRelease(true).pipe(Effect.catch(failBeforeStart));
+          yield* requireValidChecksum(asset).pipe(Effect.catch(failBeforeStart));
           const operationId = yield* random.uuidV4();
           const next: ProviderInstallState = {
             ...current,
@@ -886,24 +896,35 @@ export const makeManagedBinaryArchiveInstaller = Effect.fn("makeManagedBinaryArc
           const work = installAsset(asset).pipe(
             Effect.onExit((exit) =>
               Exit.isFailure(exit)
-                ? SubscriptionRef.update(stateRef, (value) => {
-                    if (value.operationId !== operationId || value.phase === "succeeded") {
-                      return value;
+                ? Effect.gen(function* () {
+                    const remainingEntries = yield* fs
+                      .readDirectory(managedDirectory)
+                      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+                    if (remainingEntries.length === 0) {
+                      yield* fs
+                        .remove(managedDirectory, { recursive: true, force: true })
+                        .pipe(Effect.ignore);
                     }
-                    const error = Cause.findErrorOption(exit.cause);
-                    const cancelled = Cause.hasInterruptsOnly(exit.cause);
-                    return {
-                      ...value,
-                      phase: cancelled ? "cancelled" : "failed",
-                      step: null,
-                      stepIndex: null,
-                      stepTotal: null,
-                      message: cancelled
-                        ? "Installation cancelled. The previous runtime is unchanged."
-                        : Option.isSome(error)
-                          ? error.value.detail
-                          : `Could not finish installing ${spec.displayName}.`,
-                    } satisfies ProviderInstallState;
+                    yield* SubscriptionRef.update(stateRef, (value) => {
+                      if (value.operationId !== operationId || value.phase === "succeeded") {
+                        return value;
+                      }
+                      const error = Cause.findErrorOption(exit.cause);
+                      const cancelled = Cause.hasInterruptsOnly(exit.cause);
+                      return {
+                        ...value,
+                        phase: cancelled ? "cancelled" : "failed",
+                        step: null,
+                        stepIndex: null,
+                        stepTotal: null,
+                        canRemove: value.installedVersion !== null || remainingEntries.length > 0,
+                        message: cancelled
+                          ? "Installation cancelled. The previous runtime is unchanged."
+                          : Option.isSome(error)
+                            ? error.value.detail
+                            : `Could not finish installing ${spec.displayName}.`,
+                      } satisfies ProviderInstallState;
+                    });
                   })
                 : Effect.void,
             ),

@@ -221,6 +221,7 @@ interface ProviderAutoDiscoveryShape {
   readonly getDetectedLocalExecutablePath: (
     driver: ProviderDriverKind,
   ) => Effect.Effect<string | null>;
+  readonly resolveLocalExecutablePath: (driver: ProviderDriverKind) => Effect.Effect<string | null>;
 }
 
 export class ProviderAutoDiscovery extends Context.Service<
@@ -333,6 +334,10 @@ export const makeProviderAutoDiscovery = Effect.fn("ProviderAutoDiscovery.make")
           });
 
           const nextDetected = new Map<ProviderDriverKind, string>();
+          const detectedSpecs: Array<{
+            readonly spec: CliDriverProbeSpec;
+            readonly executablePath: string;
+          }> = [];
           const newlyDiscovered: Array<ProviderDiscoveryNotice> = [];
           const detectedAt = DateTime.formatIso(yield* DateTime.now);
 
@@ -343,7 +348,13 @@ export const makeProviderAutoDiscovery = Effect.fn("ProviderAutoDiscovery.make")
             const executablePath = yield* probeExecutable(spec, sharedDirs);
             if (executablePath === null) continue;
             nextDetected.set(spec.driver, executablePath);
+            detectedSpecs.push({ spec, executablePath });
+          }
 
+          // Publish detected local paths BEFORE creating instances so immediate hydration sees them.
+          yield* Ref.set(detectedPathsRef, nextDetected);
+
+          for (const { spec, executablePath } of detectedSpecs) {
             const instanceId: ProviderInstanceId = defaultInstanceIdForDriver(spec.driver);
             // Codex and Claude Code are already enabled by default unless dismissed.
             if (ALWAYS_ACTIVE_DEFAULT_INSTANCE_IDS.has(instanceId)) continue;
@@ -375,8 +386,6 @@ export const makeProviderAutoDiscovery = Effect.fn("ProviderAutoDiscovery.make")
               detectedAt,
             });
           }
-
-          yield* Ref.set(detectedPathsRef, nextDetected);
 
           // Drop notices for instances that no longer exist in settings (e.g. deleted before ack).
           const activeIds = new Set(Object.keys(settings.providerInstances));
@@ -415,6 +424,34 @@ export const makeProviderAutoDiscovery = Effect.fn("ProviderAutoDiscovery.make")
       );
     });
 
+    const resolveLocalExecutablePath = Effect.fn(
+      "ProviderAutoDiscovery.resolveLocalExecutablePath",
+    )(function* (driver: ProviderDriverKind) {
+      const cached = (yield* Ref.get(detectedPathsRef)).get(driver);
+      if (cached !== undefined) return cached;
+      if ((yield* Ref.get(lastScanAtRef)) !== null) return null;
+      const spec = CLI_DRIVER_PROBE_SPECS.find((entry) => entry.driver === driver);
+      if (spec === undefined) return null;
+      if (!isProviderDriverSupportedOnPlatform(spec.driver, hostPlatform)) return null;
+      if (!isDriverAllowedByPolicy(spec.driver)) return null;
+      const sharedDirs = commonSearchDirectories({
+        homeDir,
+        env,
+        platform,
+        path,
+        includeSystemDirs,
+      });
+      const detected = yield* probeExecutable(spec, sharedDirs);
+      if (detected !== null) {
+        yield* Ref.update(detectedPathsRef, (current) => {
+          const next = new Map(current);
+          next.set(driver, detected);
+          return next;
+        });
+      }
+      return detected;
+    });
+
     return {
       scan,
       acknowledge,
@@ -422,6 +459,7 @@ export const makeProviderAutoDiscovery = Effect.fn("ProviderAutoDiscovery.make")
       changes: SubscriptionRef.changes(discoveriesRef),
       getDetectedLocalExecutablePath: (driver) =>
         Ref.get(detectedPathsRef).pipe(Effect.map((map) => map.get(driver) ?? null)),
+      resolveLocalExecutablePath,
     } satisfies ProviderAutoDiscoveryShape;
   },
 );

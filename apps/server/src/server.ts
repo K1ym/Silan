@@ -325,7 +325,12 @@ const layerUsage = UsageService.layer.pipe(
       MuseUsageHome.layer,
       CodexUsageHistory.layer,
       CursorUsageAccounts.layer.pipe(Layer.provide(CursorAccountReader.layer)),
-    ).pipe(Layer.provide(ProviderHostLive.layer.pipe(Layer.provide(ServerSecretStore.layer)))),
+    ).pipe(
+      // Fresh host so early usage-layer construction never memoizes a ProviderHost missing managed runtimes.
+      Layer.provide(
+        Layer.fresh(ProviderHostLive.layer).pipe(Layer.provide(ServerSecretStore.layer)),
+      ),
+    ),
   ),
   Layer.provide(layerServerSettings),
 );
@@ -795,12 +800,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
   Layer.provideMerge(ProviderRegistry.layer.pipe(Layer.provide(layerServerSettings))),
   Layer.provideMerge(
-    ProviderAutoDiscovery.ProviderAutoDiscovery.layer.pipe(
-      Layer.provide(layerServerSettings),
-      Layer.provide(ManagedPolicy.layer),
-    ),
-  ),
-  Layer.provideMerge(
     ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(SqlitePersistence.layerConfig)),
   ),
   // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
@@ -821,11 +820,17 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
 
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerPtyAdapter),
-  Layer.provideMerge(AcpRegistrySupport.layerFromHost.pipe(Layer.provide(ProviderHostLive.layer))),
+  Layer.provideMerge(
+    AcpRegistrySupport.layerFromHost.pipe(Layer.provide(Layer.fresh(ProviderHostLive.layer))),
+  ),
   Layer.provideMerge(
     Layer.mergeAll(
       ManagedCliReleaseResolvers.ManagedCliInstallRegistry.layer,
       ManagedNodeRuntime.ManagedNodeRuntime.layer,
+      ProviderAutoDiscovery.ProviderAutoDiscovery.layer.pipe(
+        Layer.provide(layerServerSettings),
+        Layer.provide(ManagedPolicy.layer),
+      ),
     ),
   ),
   Layer.provideMerge(

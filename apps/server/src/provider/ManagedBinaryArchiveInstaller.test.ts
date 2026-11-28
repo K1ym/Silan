@@ -300,7 +300,8 @@ describe("ManagedBinaryArchiveInstaller", () => {
             }),
         }).pipe(Effect.provide(httpLayer));
 
-        // Missing checksum must be refused before downloading or writing anything to disk.
+        // Missing checksum must be refused before downloading or writing anything to disk,
+        // while persisting the failure state so inline recovery guidance stays visible.
         const missingExit = yield* Effect.exit(installer.start);
         assert.isTrue(Exit.isFailure(missingExit));
         if (Exit.isFailure(missingExit)) {
@@ -311,16 +312,22 @@ describe("ManagedBinaryArchiveInstaller", () => {
             assert.include(error.value.detail, "custom");
           }
         }
+        const missingState = yield* installer.state;
+        assert.equal(missingState.phase, "failed");
+        assert.isFalse(missingState.canRemove);
+        assert.include(missingState.message ?? "", "checksum");
         assert.equal(downloadRequests, 0);
         assert.isFalse(yield* fs.exists(installer.managedDirectory));
         assert.isNull(yield* installer.resolve);
 
-        // Wrong checksum must fail and install nothing.
+        // Wrong checksum must fail, install nothing, clean up empty dir, and keep canRemove false.
         expectedHash = "0".repeat(64);
         const badStart = yield* installer.start;
         const badDone = yield* awaitTerminal(installer, badStart.operationId!);
         assert.equal(badDone.phase, "failed");
+        assert.isFalse(badDone.canRemove);
         assert.include(badDone.message ?? "", "checksum");
+        assert.isFalse(yield* fs.exists(installer.managedDirectory));
         assert.isNull(yield* installer.resolve);
 
         // Matching checksum succeeds via pure-JS yauzl extraction.

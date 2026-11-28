@@ -19,6 +19,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DocumentText from "./DocumentText.ts";
 import * as ManagedCliReleaseResolvers from "./ManagedCliReleaseResolvers.ts";
 import * as ManagedNodeRuntime from "./ManagedNodeRuntime.ts";
+import * as ProviderAutoDiscovery from "./ProviderAutoDiscovery.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 
 export const layer = Layer.effect(
@@ -40,6 +41,7 @@ export const layer = Layer.effect(
       ManagedCliReleaseResolvers.ManagedCliInstallRegistry,
     );
     const managedNodeRuntime = yield* Effect.serviceOption(ManagedNodeRuntime.ManagedNodeRuntime);
+    const autoDiscovery = yield* Effect.serviceOption(ProviderAutoDiscovery.ProviderAutoDiscovery);
     return ProviderHost.ProviderHost.of({
       paths: {
         cwd: config.cwd,
@@ -72,10 +74,23 @@ export const layer = Layer.effect(
         },
         Effect.provideService(FileSystem.FileSystem, fileSystem),
       ),
-      ...Option.match(managedCliInstallRegistry, {
-        onNone: () => ({}),
-        onSome: (registry) => ({ resolveManagedBinary: registry.resolveExecutablePath }),
-      }),
+      ...(Option.isSome(managedCliInstallRegistry) || Option.isSome(autoDiscovery)
+        ? {
+            resolveManagedBinary: Effect.fn("ProviderHost.resolveManagedBinary")(
+              function* (driver) {
+                if (Option.isSome(managedCliInstallRegistry)) {
+                  const managedPath =
+                    yield* managedCliInstallRegistry.value.resolveExecutablePath(driver);
+                  if (managedPath !== null) return managedPath;
+                }
+                if (Option.isSome(autoDiscovery)) {
+                  return yield* autoDiscovery.value.resolveLocalExecutablePath(driver);
+                }
+                return null;
+              },
+            ),
+          }
+        : {}),
       ...Option.match(managedNodeRuntime, {
         onNone: () => ({}),
         onSome: (runtime) => ({
