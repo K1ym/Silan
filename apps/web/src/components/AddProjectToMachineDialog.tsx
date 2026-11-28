@@ -22,6 +22,7 @@ import {
 import { ArrowRightIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { T, useGT, Var } from "gt-react";
+import { usePostHog } from "@posthog/react";
 import { create } from "zustand";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
@@ -97,6 +98,7 @@ export function AddProjectToMachineDialogHost() {
 }
 
 function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRequest }) {
+  const posthog = usePostHog();
   const gt = useGT();
   const id = useId();
   const project = useProject(request.projectRef);
@@ -233,6 +235,10 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
         remoteUrl,
         destinationPath: destinationPath.trim(),
         files: [...selectedFiles.keys()],
+      });
+      posthog.capture("project_clone_started", {
+        clone_protocol: protocol ?? "unspecified",
+        selected_ignored_files_count: selectedFiles.size,
       });
       close();
       openClonedProject(scopeProjectRef(target.environmentId, projectId));

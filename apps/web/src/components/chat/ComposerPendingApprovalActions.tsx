@@ -4,6 +4,7 @@ import {
   type RuntimeRequestId,
 } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
+import { usePostHog } from "@posthog/react";
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
@@ -49,6 +50,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   options = DEFAULT_APPROVAL_OPTIONS,
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
+  const posthog = usePostHog();
   const gt = useGT();
   const m = useMessages();
   // Provider options carry server-authored labels; only the built-in defaults are translated.
@@ -59,6 +61,14 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   const moreOptions = options.filter(
     (option) => option.decision !== "decline" && option.decision !== "accept",
   );
+  const submitApproval = (decision: ProviderApprovalDecision) => {
+    if (disabled || isResponding || !canRespond) return;
+    posthog.capture("approval_response_submitted", {
+      decision,
+      presentation,
+    });
+    void onRespondToApproval(requestId, decision);
+  };
 
   return (
     <>
@@ -66,11 +76,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
         const buttonProps = {
           disabled: disabled || isResponding || !canRespond,
           "aria-description": option.warning,
-          onClick: () => {
-            if (!disabled && !isResponding && canRespond) {
-              void onRespondToApproval(requestId, option.decision);
-            }
-          },
+          onClick: () => submitApproval(option.decision),
         };
         const content = (
           <>
@@ -133,10 +139,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                   key={option.decision}
                   disabled={disabled || isResponding || !canRespond}
                   aria-description={option.warning}
-                  onClick={() => {
-                    if (!disabled && !isResponding && canRespond)
-                      void onRespondToApproval(requestId, option.decision);
-                  }}
+                  onClick={() => submitApproval(option.decision)}
                 >
                   {option.warning ? <TriangleAlertIcon className="size-3 text-warning" /> : null}
                   <span className="min-w-0 whitespace-normal wrap-break-word">

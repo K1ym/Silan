@@ -27,6 +27,7 @@ import type {
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { memo, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { usePostHog } from "@posthog/react";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { flushSync } from "react-dom";
@@ -426,6 +427,7 @@ interface PublishRepositoryDialogProps {
 }
 
 export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
+  const posthog = usePostHog();
   const gt = useGT();
   const messages = useMessages();
   const openLink = useOpenLink(props.threadRef);
@@ -558,6 +560,11 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
         return;
       }
 
+      posthog.capture("repository_published", {
+        provider: publishProvider,
+        visibility: publishVisibility,
+        result_status: result.value.status,
+      });
       flushSync(() => {
         setPublishResult(result.value);
         setPublishWizardStep(2);
@@ -969,6 +976,7 @@ function CheckoutGitActionsControl({
   onOpenChanges,
   workspaceMutationId = null,
 }: GitActionsControlProps) {
+  const posthog = usePostHog();
   const gt = useGT();
   const messages = useMessages();
   const progressLabelId = useId();
@@ -1339,6 +1347,12 @@ function CheckoutGitActionsControl({
     const actionResult = result.value;
     syncThreadBranchAfterGitAction(actionResult);
     const createdPullRequest = actionResult.pr.status === "created";
+    posthog.capture("git_action_completed", {
+      action,
+      created_pull_request: createdPullRequest,
+      feature_branch: featureBranch,
+      selected_file_count: filePaths?.length ?? null,
+    });
     setInlineSuccess({
       title: createdPullRequest
         ? gt("Created {term, select, mr {MR} cr {change request} other {PR}}", {

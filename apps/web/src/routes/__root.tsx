@@ -1,5 +1,6 @@
 import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import {
   Outlet,
   Link,
@@ -11,7 +12,8 @@ import {
 } from "@tanstack/react-router";
 import { msg, T, useGT, Var } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { lazy, Suspense, useEffect, useEffectEvent, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { usePostHog } from "@posthog/react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
@@ -63,6 +65,7 @@ import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
 import { observeHorizontalScrollFades } from "../lib/horizontalScrollFade.logic";
 import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
+import { PostHogProvider } from "../PostHogProvider";
 
 const HostedSignInGate = lazy(() => import("../components/cloud/HostedSignInGate"));
 
@@ -147,12 +150,48 @@ function RootRouteView() {
   // Above every branch: app services raise toasts for the whole page, so the surface they write to
   // must not unmount when the root switches branches (for example /welcome to the app shell).
   return (
-    <ToastProvider>
-      <AnchoredToastProvider>
-        <RootRouteBranch />
-      </AnchoredToastProvider>
-    </ToastProvider>
+    <PostHogProvider identity={<PostHogIdentity />}>
+      <ToastProvider>
+        <AnchoredToastProvider>
+          <RootRouteBranch />
+        </AnchoredToastProvider>
+      </ToastProvider>
+    </PostHogProvider>
   );
+}
+
+function PostHogIdentity() {
+  const posthog = usePostHog();
+  const session = useAtomValue(managedRelaySessionAtom);
+  const accountId = session?.accountId ?? null;
+  const identifiedAccountId = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps PostHog's browser identity aligned with the Clerk-backed managed relay account
+  useEffect(() => {
+    if (accountId === null) {
+      if (identifiedAccountId.current !== null) {
+        posthog.logger.info("managed relay session ended", {
+          event: "managed_relay_session_ended",
+          client_surface: isElectron ? "desktop" : "web",
+        });
+        posthog.reset();
+        identifiedAccountId.current = null;
+      }
+      return;
+    }
+
+    if (identifiedAccountId.current === accountId) return;
+    if (identifiedAccountId.current !== null) posthog.reset();
+
+    posthog.identify(accountId);
+    posthog.logger.info("managed relay session identified", {
+      event: "managed_relay_session_identified",
+      client_surface: isElectron ? "desktop" : "web",
+    });
+    identifiedAccountId.current = accountId;
+  }, [accountId, posthog]);
+
+  return null;
 }
 
 function RootRouteBranch() {

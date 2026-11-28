@@ -71,6 +71,7 @@ import {
   useState,
 } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { usePostHog } from "@posthog/react";
 import { flushSync } from "react-dom";
 import {
   clampCollapsedComposerCursor,
@@ -494,6 +495,7 @@ const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
 
 export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
+  const posthog = usePostHog();
   const gt = useGT();
   const m = useMessages();
   const {
@@ -2231,18 +2233,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event,
       onSend: (sendEvent) => {
         providerInputRejectedRef.current = false;
-        onSend(
-          sendEvent,
+        const resolvedDispatchMode =
           dispatchMode ??
-            resolveComposerDispatchMode({
-              running: phase === "running" || phase === "connecting",
-              alternateModifier: false,
-              activeTurnDefault: followUpBehavior,
-              canSteer,
-            }),
-          submissionIntent,
-        );
-        return !providerInputRejectedRef.current;
+          resolveComposerDispatchMode({
+            running: phase === "running" || phase === "connecting",
+            alternateModifier: false,
+            activeTurnDefault: followUpBehavior,
+            canSteer,
+          });
+        onSend(sendEvent, resolvedDispatchMode, submissionIntent);
+        if (providerInputRejectedRef.current) return false;
+        posthog.capture("chat_prompt_submitted", {
+          dispatch_mode: resolvedDispatchMode,
+          route_kind: routeKind,
+          runtime_mode: compatibleRuntimeMode,
+          provider: selectedProvider,
+          has_attachments: composerImages.length + composerFiles.length > 0,
+          has_context:
+            composerTerminalContexts.length +
+              composerPreviewAnnotations.length +
+              composerReviewComments.length +
+              composerThreadContexts.length +
+              composerEnvironmentContexts.length >
+            0,
+        });
+        return true;
       },
     });
     setComposerSubmissionError(submission.validationMessage);
