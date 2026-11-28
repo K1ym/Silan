@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderInstallState,
+  type ServerConfig,
   type ServerProvider,
   type SilanCodingProviderSetupCard,
   type SilanRunActivity,
@@ -37,6 +38,23 @@ function makeProvider(
     slashCommands: [],
     skills: [],
     ...rest,
+  };
+}
+
+function makeHostConfig(
+  os: "windows" | "darwin" | "linux",
+  arch: "x64" | "arm64" = "x64",
+  unsupportedProviderDrivers?: ReadonlyArray<ProviderDriverKind>,
+): Pick<ServerConfig, "environment" | "unsupportedProviderDrivers"> {
+  return {
+    environment: {
+      environmentId: envId,
+      label: "Local",
+      platform: { os, arch, machine: "laptop" },
+      serverVersion: "1.0.0",
+      capabilities: { repositoryIdentity: true },
+    },
+    ...(unsupportedProviderDrivers ? { unsupportedProviderDrivers } : {}),
   };
 }
 
@@ -127,63 +145,102 @@ describe("managed install progress helpers", () => {
 });
 
 describe("buildCodingProviderSetupRows", () => {
-  it("orders Codex, Antigravity, and Claude Code by default and respects card options including settingsOnly", () => {
-    const defaultResult = buildCodingProviderSetupRows({
+  it("pins locally detected providers to the top, reports availableCount, and keeps bundled Cursor below installable options", () => {
+    const result = buildCodingProviderSetupRows({
       providers: [
+        makeProvider({
+          driver: "claudeAgent",
+          installed: true,
+          enabled: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          version: "v1.0.36",
+          setup: { canAuthenticate: false, canInstall: true, installSource: "local" },
+        }),
+        makeProvider({
+          driver: "opencode",
+          installed: true,
+          enabled: true,
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          version: "0.4.2",
+          setup: { canAuthenticate: true, canInstall: true, installSource: "local" },
+        }),
         makeProvider({
           driver: "codex",
           installed: false,
-          setup: { canInstall: true, canAuthenticate: true },
+          enabled: true,
+          setup: { canAuthenticate: true, canInstall: true },
         }),
         makeProvider({
-          driver: "antigravity",
-          installed: true,
-          auth: { status: "unauthenticated" },
-          status: "warning",
+          driver: "cursor",
+          installed: false,
+          enabled: false,
+          status: "disabled",
+          setup: { canAuthenticate: true, canInstall: false, installSource: "bundled" },
         }),
-        makeProvider({ driver: "claudeAgent", enabled: false, installed: false }),
       ],
       settings: {
         providerInstances: {
-          [ProviderInstanceId.make("antigravity")]: {
-            driver: ProviderDriverKind.make("antigravity"),
+          [ProviderInstanceId.make("opencode")]: {
+            driver: ProviderDriverKind.make("opencode"),
             enabled: true,
           },
         },
         projectSettingsOverrides: {},
       },
+      serverConfig: makeHostConfig("linux"),
     });
 
-    expect(defaultResult.readyProviders).toEqual([]);
-    expect(defaultResult.rows.map((row) => [row.driver, row.kind, row.status])).toEqual([
-      ["codex", "managed", "notInstalled"],
-      ["antigravity", "managed", "signIn"],
-      ["claudeAgent", "terminal", "disabled"],
+    expect(result.detectedCount).toBe(2);
+    expect(result.availableCount).toBe(2);
+    expect(result.readyProviders).toEqual([
+      { instanceId: "claudeAgent", driver: "claudeAgent", displayName: "Claude Code" },
     ]);
-
-    const cardResult = buildCodingProviderSetupRows({
-      providers: [makeProvider({ driver: "cursor", installed: false })],
-      settings: { providerInstances: {}, projectSettingsOverrides: {} },
-      card: makeCard({
-        options: [
-          {
-            instanceId: ProviderInstanceId.make("cursor"),
-            driver: "cursor",
-            displayName: "Cursor",
-            installed: false,
-            authenticated: false,
-            installMethod: "settingsOnly",
-            settingsPath: "/settings/providers",
-          },
-        ],
-      }),
-    });
-    expect(cardResult.rows.map((row) => [row.driver, row.kind])).toEqual([
-      ["cursor", "settingsOnly"],
+    expect(
+      result.rows.map((row) => [row.driver, row.detectedOnHost, row.status, row.isBundled]),
+    ).toEqual([
+      ["claudeAgent", true, "ready", false],
+      ["opencode", true, "signIn", false],
+      ["codex", false, "notInstalled", false],
+      ["antigravity", false, "notInstalled", false],
+      ["cursor", false, "disabled", true],
     ]);
   });
 
-  it("offers direct one-click install for unconfigured, uninstalled managed providers", () => {
+  it("filters out host-unsupported providers via unsupportedProviderDrivers and setup.supportedOnHost", () => {
+    const result = buildCodingProviderSetupRows({
+      providers: [
+        makeProvider({
+          driver: "fx",
+          installed: false,
+          setup: { canAuthenticate: false, canInstall: true, supportedOnHost: false },
+        }),
+        makeProvider({
+          driver: "cursor",
+          installed: false,
+          enabled: false,
+          setup: { canAuthenticate: true, canInstall: false },
+        }),
+        makeProvider({
+          driver: "opencode",
+          installed: false,
+          setup: { canAuthenticate: false, canInstall: true },
+        }),
+      ],
+      settings: { providerInstances: {}, projectSettingsOverrides: {} },
+      serverConfig: makeHostConfig("windows", "arm64", [
+        ProviderDriverKind.make("fx"),
+        ProviderDriverKind.make("cursor"),
+      ]),
+    });
+
+    expect(result.rows.some((row) => row.driver === "fx")).toBe(false);
+    expect(result.rows.some((row) => row.driver === "cursor")).toBe(false);
+    expect(result.rows.some((row) => row.driver === "opencode")).toBe(true);
+  });
+
+  it("offers direct install for unconfigured, uninstalled managed providers", () => {
     const result = buildCodingProviderSetupRows({
       providers: [
         makeProvider({
@@ -197,7 +254,10 @@ describe("buildCodingProviderSetupRows", () => {
       settings: { providerInstances: {}, projectSettingsOverrides: {} },
     });
 
-    expect(result.rows.find((row) => row.driver === "antigravity")?.status).toBe("notInstalled");
+    expect(result.rows.find((row) => row.driver === "antigravity")).toMatchObject({
+      kind: "managed",
+      status: "notInstalled",
+    });
   });
 
   it("uses isBotExecutionProviderReady to exclude devReplay and unauthenticated auth-capable providers", () => {
@@ -240,6 +300,7 @@ describe("buildCodingProviderSetupRows", () => {
     expect(result.readyProviders).toEqual([
       { instanceId: "codex", driver: "codex", displayName: "Codex" },
     ]);
+    expect(result.rows.some((row) => row.driver === "devReplay")).toBe(false);
     expect(result.rows.find((row) => row.driver === "codex")?.status).toBe("ready");
     expect(result.rows.find((row) => row.driver === "antigravity")?.status).toBe("signIn");
   });

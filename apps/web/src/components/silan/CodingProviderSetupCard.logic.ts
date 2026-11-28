@@ -3,12 +3,16 @@ import {
   defaultInstanceIdForDriver,
   isBotExecutionProviderReady,
   isManagedDriverAllowed,
+  isProviderDriverSupportedOnConfig,
+  isProviderInstanceDismissed,
   ProviderDriverKind,
   resolveProjectProviderInstanceEnabled,
   type EnvironmentId,
   type ManagedPolicySummary,
+  type ProviderInstallSource,
   type ProviderInstallState,
   type ProviderInstanceId,
+  type ServerConfig,
   type ServerProvider,
   type ServerSettings,
   type SilanCodingProviderInstallMethod,
@@ -17,6 +21,9 @@ import {
 } from "@t3tools/contracts";
 
 import { welcomeAgentState } from "../../onboarding/welcomePage.logic";
+import { formatShortProviderVersion } from "../../silan/onboarding/silanOnboarding.logic";
+import { providerClients } from "../settings/providerDriverMeta";
+import { inferProviderInstallSource } from "../settings/providerManagement.logic";
 
 export interface CodingProviderSetupReadyItem {
   readonly instanceId: ProviderInstanceId;
@@ -35,9 +42,15 @@ export interface CodingProviderSetupRow {
   readonly driver: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId;
   readonly displayName: string;
+  readonly version: string | null;
   readonly kind: SilanCodingProviderInstallMethod;
   readonly status: CodingProviderSetupRowStatus;
   readonly provider: ServerProvider | undefined;
+  readonly installed: boolean;
+  readonly enabled: boolean;
+  readonly detectedOnHost: boolean;
+  readonly isBundled: boolean;
+  readonly installSource: ProviderInstallSource | null;
   readonly terminalCommand?: string | null | undefined;
   readonly settingsSearch?:
     | {
@@ -47,15 +60,45 @@ export interface CodingProviderSetupRow {
     | undefined;
 }
 
-const DEFAULT_SETUP_CARD_DRIVERS: ReadonlyArray<{
+const RECOMMENDED_SETUP_DRIVERS: ReadonlyArray<{
   readonly driver: ProviderDriverKind;
   readonly displayName: string;
-  readonly kind: SilanCodingProviderInstallMethod;
+  readonly fallbackMethod: SilanCodingProviderInstallMethod;
 }> = [
-  { driver: ProviderDriverKind.make("codex"), displayName: "Codex", kind: "managed" },
-  { driver: ProviderDriverKind.make("antigravity"), displayName: "Antigravity", kind: "managed" },
-  { driver: ProviderDriverKind.make("claudeAgent"), displayName: "Claude Code", kind: "terminal" },
+  {
+    driver: ProviderDriverKind.make("claudeAgent"),
+    displayName: "Claude Code",
+    fallbackMethod: "terminal",
+  },
+  { driver: ProviderDriverKind.make("codex"), displayName: "Codex", fallbackMethod: "managed" },
+  {
+    driver: ProviderDriverKind.make("opencode"),
+    displayName: "OpenCode",
+    fallbackMethod: "managed",
+  },
+  {
+    driver: ProviderDriverKind.make("antigravity"),
+    displayName: "Antigravity",
+    fallbackMethod: "managed",
+  },
+  {
+    driver: ProviderDriverKind.make("cursor"),
+    displayName: "Cursor",
+    fallbackMethod: "settingsOnly",
+  },
 ];
+
+const RECOMMENDED_DRIVER_ORDER = new Map<string, number>(
+  RECOMMENDED_SETUP_DRIVERS.map((entry, index) => [String(entry.driver), index]),
+);
+
+const DISPLAY_LABEL_OVERRIDES: Readonly<Record<string, string>> = {
+  claudeAgent: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+  cursor: "Cursor",
+};
 
 export function extractCodingProviderSetupCard(
   activity: ReadonlyArray<SilanRunActivity> | null | undefined,
@@ -92,9 +135,58 @@ export function computeManagedInstallPercent(
   return Math.max(0, Math.min(100, pct));
 }
 
+function resolveDisplayName(
+  driver: ProviderDriverKind,
+  instanceId: ProviderInstanceId,
+  provider: ServerProvider | undefined,
+  explicitLabel?: string,
+): string {
+  const defaultId = defaultInstanceIdForDriver(driver);
+  const customName = instanceId !== defaultId ? provider?.displayName?.trim() : undefined;
+  return (
+    customName ||
+    explicitLabel ||
+    DISPLAY_LABEL_OVERRIDES[driver] ||
+    provider?.displayName?.trim() ||
+    providerClients.get(driver)?.label ||
+    (provider ? resolveProviderInstanceDisplayName(provider) : String(driver))
+  );
+}
+
+function isDriverSupported(
+  driver: ProviderDriverKind,
+  provider: ServerProvider | undefined,
+  serverConfig: Pick<ServerConfig, "environment" | "unsupportedProviderDrivers"> | null | undefined,
+): boolean {
+  if (provider?.setup?.supportedOnHost !== undefined) {
+    return provider.setup.supportedOnHost;
+  }
+  return isProviderDriverSupportedOnConfig(serverConfig, driver);
+}
+
+function resolveInstallKind(input: {
+  readonly driver: ProviderDriverKind;
+  readonly isBundled: boolean;
+  readonly provider: ServerProvider | undefined;
+  readonly fallbackMethod?: SilanCodingProviderInstallMethod | undefined;
+}): SilanCodingProviderInstallMethod {
+  const { driver, isBundled, provider, fallbackMethod } = input;
+  if (isBundled) return "settingsOnly";
+  if (provider?.setup?.canInstall === true) return "managed";
+  if (provider?.setup?.canInstall === false) {
+    return fallbackMethod === "settingsOnly" ? "settingsOnly" : "terminal";
+  }
+  if (fallbackMethod !== undefined) return fallbackMethod;
+  if (driver === "codex" || driver === "antigravity") return "managed";
+  return "terminal";
+}
+
 function resolveRowStatus(input: {
   readonly providers: ReadonlyArray<ServerProvider> | null | undefined;
   readonly provider: ServerProvider | undefined;
+  readonly isBundled: boolean;
+  readonly installed: boolean;
+  readonly enabled: boolean;
   readonly kind: SilanCodingProviderInstallMethod;
   readonly settings:
     | Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">
@@ -103,46 +195,82 @@ function resolveRowStatus(input: {
   readonly fallbackInstalled?: boolean | undefined;
   readonly fallbackAuthenticated?: boolean | undefined;
 }): CodingProviderSetupRowStatus {
-  const { providers, provider, kind, settings, fallbackInstalled, fallbackAuthenticated } = input;
+  const {
+    providers,
+    provider,
+    isBundled,
+    installed,
+    enabled,
+    kind,
+    settings,
+    fallbackInstalled,
+    fallbackAuthenticated,
+  } = input;
+
   if (providers == null) {
     if (fallbackInstalled) return fallbackAuthenticated ? "ready" : "signIn";
     return "checking";
   }
+
   if (provider === undefined) {
+    if (isBundled) return enabled ? "signIn" : "disabled";
     if (fallbackInstalled) return fallbackAuthenticated ? "ready" : "signIn";
     return "notInstalled";
   }
-  if (
-    isBotExecutionProviderReady(provider) &&
-    (!settings || resolveProjectProviderInstanceEnabled(settings, null, provider.instanceId))
-  ) {
+
+  if (isBotExecutionProviderReady(provider) && enabled) {
+    return "ready";
+  }
+
+  if (isBundled) {
+    if (!enabled) return "disabled";
+    return provider.auth.status === "authenticated" && provider.status === "ready"
+      ? "ready"
+      : "signIn";
+  }
+
+  if (installed) {
+    if (!enabled) return "disabled";
+    if (
+      provider.auth.status === "unauthenticated" ||
+      (provider.setup?.canAuthenticate && provider.auth.status !== "authenticated")
+    ) {
+      return "signIn";
+    }
     return "ready";
   }
 
   const state = welcomeAgentState(provider, settings);
   if (state === "checking") return "checking";
   if (state === "disabled") {
-    // Managed providers like Antigravity start disabled when unconfigured; offer one-click
-    // install directly (which enables + installs in one click) rather than a two-step Turn on.
-    return kind === "managed" && !provider.installed && provider.setup?.canInstall !== false
-      ? "notInstalled"
-      : "disabled";
+    // Uninstalled providers with managed install offer one-click Install directly.
+    return kind === "managed" ? "notInstalled" : "disabled";
   }
   if (state === "signIn") return "signIn";
-  if (
-    provider.installed &&
-    provider.setup?.canAuthenticate &&
-    provider.auth.status !== "authenticated"
-  ) {
-    return "signIn";
-  }
   return "notInstalled";
+}
+
+function rowSortRank(row: CodingProviderSetupRow): number {
+  if (row.installed && row.enabled && row.status === "ready") return 0;
+  if (row.installed && row.enabled && row.status === "signIn") return 1;
+  if (row.installed && !row.enabled) return 2;
+  if (row.isBundled && row.enabled) return 3;
+  if (!row.installed && !row.isBundled) return 4;
+  return 5;
 }
 
 export function buildCodingProviderSetupRows(input: {
   readonly providers: ReadonlyArray<ServerProvider> | null | undefined;
   readonly settings:
-    | Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">
+    | (Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> & {
+        readonly dismissedProviderInstances?:
+          | ServerSettings["dismissedProviderInstances"]
+          | undefined;
+      })
+    | null
+    | undefined;
+  readonly serverConfig?:
+    | Pick<ServerConfig, "environment" | "unsupportedProviderDrivers">
     | null
     | undefined;
   readonly policy?: ManagedPolicySummary | undefined;
@@ -150,84 +278,219 @@ export function buildCodingProviderSetupRows(input: {
 }): {
   readonly rows: ReadonlyArray<CodingProviderSetupRow>;
   readonly readyProviders: ReadonlyArray<CodingProviderSetupReadyItem>;
+  readonly availableCount: number;
+  readonly detectedCount: number;
+  readonly isScanning: boolean;
 } {
-  const { providers, settings, policy, card } = input;
+  const { providers, settings, serverConfig, policy, card } = input;
+  const isScanning = providers == null;
 
   const readyProviders: CodingProviderSetupReadyItem[] = [];
   for (const provider of providers ?? []) {
+    if (provider.instanceId === "devReplay" || provider.driver === "devReplay") continue;
     if (!isManagedDriverAllowed(policy, provider.driver)) continue;
-    if (settings && !resolveProjectProviderInstanceEnabled(settings, null, provider.instanceId)) {
+    if (!isDriverSupported(provider.driver, provider, serverConfig)) continue;
+    const explicitInstance = settings?.providerInstances[provider.instanceId];
+    const providerEnabled =
+      explicitInstance !== undefined && settings
+        ? resolveProjectProviderInstanceEnabled(settings, null, provider.instanceId)
+        : provider.enabled;
+    if (!providerEnabled) {
       continue;
     }
     if (!isBotExecutionProviderReady(provider)) continue;
     readyProviders.push({
       instanceId: provider.instanceId,
       driver: provider.driver,
-      displayName: resolveProviderInstanceDisplayName(provider),
+      displayName: resolveDisplayName(provider.driver, provider.instanceId, provider),
     });
   }
 
+  interface CandidateRow {
+    readonly driver: ProviderDriverKind;
+    readonly instanceId: ProviderInstanceId;
+    readonly provider: ServerProvider | undefined;
+    readonly explicitLabel?: string | undefined;
+    readonly fallbackMethod?: SilanCodingProviderInstallMethod | undefined;
+    readonly fallbackInstalled?: boolean | undefined;
+    readonly fallbackAuthenticated?: boolean | undefined;
+    readonly terminalCommand?: string | null | undefined;
+    readonly settingsSearch?:
+      | {
+          readonly environmentId?: EnvironmentId | undefined;
+          readonly instanceId?: ProviderInstanceId | undefined;
+        }
+      | undefined;
+  }
+
+  const candidates = new Map<ProviderInstanceId, CandidateRow>();
+  const cardOptionsByInstance = new Map<
+    ProviderInstanceId,
+    SilanCodingProviderSetupCard["options"][number]
+  >();
+  for (const option of card?.options ?? []) {
+    cardOptionsByInstance.set(option.instanceId, option);
+  }
+
+  // 1. Always surface locally detected / explicitly configured providers first.
+  for (const provider of providers ?? []) {
+    if (provider.instanceId === "devReplay" || provider.driver === "devReplay") continue;
+    if (!isManagedDriverAllowed(policy, provider.driver)) continue;
+    if (!isDriverSupported(provider.driver, provider, serverConfig)) continue;
+    const explicitInstance = settings?.providerInstances[provider.instanceId];
+    const dismissed =
+      settings !== null &&
+      settings !== undefined &&
+      explicitInstance === undefined &&
+      isProviderInstanceDismissed(settings, provider.instanceId);
+    if (dismissed) continue;
+
+    const isBundled = provider.driver === "cursor";
+    const isInstalledLocalOrManaged = !isBundled && provider.installed;
+    if (!isInstalledLocalOrManaged && explicitInstance === undefined) continue;
+
+    const cardOption = cardOptionsByInstance.get(provider.instanceId);
+    candidates.set(provider.instanceId, {
+      driver: provider.driver,
+      instanceId: provider.instanceId,
+      provider,
+      explicitLabel: cardOption?.displayName,
+      fallbackMethod: cardOption?.installMethod,
+      fallbackInstalled: cardOption?.installed,
+      fallbackAuthenticated: cardOption?.authenticated,
+      terminalCommand: cardOption?.terminalCommand,
+      settingsSearch: cardOption?.settingsSearch,
+    });
+  }
+
+  // 2. Include explicit card options (chat delegation) or recommended defaults (onboarding / modal).
   if (card && card.options.length > 0) {
-    const rows: CodingProviderSetupRow[] = [];
     for (const option of card.options) {
       const driver = ProviderDriverKind.make(option.driver);
       if (!isManagedDriverAllowed(policy, driver)) continue;
       const provider =
         providers?.find((candidate) => candidate.instanceId === option.instanceId) ??
         providers?.find((candidate) => candidate.driver === driver);
-      const status = resolveRowStatus({
-        providers,
+      if (!isDriverSupported(driver, provider, serverConfig)) continue;
+      const instanceId = provider?.instanceId ?? option.instanceId;
+      if (candidates.has(instanceId)) continue;
+      candidates.set(instanceId, {
+        driver,
+        instanceId,
         provider,
-        kind: option.installMethod,
-        settings,
+        explicitLabel: option.displayName,
+        fallbackMethod: option.installMethod,
         fallbackInstalled: option.installed,
         fallbackAuthenticated: option.authenticated,
-      });
-      rows.push({
-        driver,
-        instanceId: provider?.instanceId ?? option.instanceId,
-        displayName: option.displayName,
-        kind: option.installMethod,
-        status,
-        provider,
-        ...(option.terminalCommand !== undefined
-          ? { terminalCommand: option.terminalCommand }
-          : {}),
-        ...(option.settingsSearch !== undefined ? { settingsSearch: option.settingsSearch } : {}),
+        terminalCommand: option.terminalCommand,
+        settingsSearch: option.settingsSearch,
       });
     }
-    return { rows, readyProviders };
+  } else {
+    for (const spec of RECOMMENDED_SETUP_DRIVERS) {
+      if (!isManagedDriverAllowed(policy, spec.driver)) continue;
+      const defaultId = defaultInstanceIdForDriver(spec.driver);
+      const provider =
+        providers?.find((candidate) => candidate.instanceId === defaultId) ??
+        providers?.find((candidate) => candidate.driver === spec.driver);
+      if (!isDriverSupported(spec.driver, provider, serverConfig)) continue;
+      const instanceId = provider?.instanceId ?? defaultId;
+      if (candidates.has(instanceId)) continue;
+      candidates.set(instanceId, {
+        driver: spec.driver,
+        instanceId,
+        provider,
+        explicitLabel: spec.displayName,
+        fallbackMethod: spec.fallbackMethod,
+      });
+    }
   }
 
-  const rows: CodingProviderSetupRow[] = DEFAULT_SETUP_CARD_DRIVERS.filter((spec) =>
-    isManagedDriverAllowed(policy, spec.driver),
-  ).map((spec) => {
-    const defaultId = defaultInstanceIdForDriver(spec.driver);
-    const provider =
-      providers?.find((candidate) => candidate.instanceId === defaultId) ??
-      providers?.find((candidate) => candidate.driver === spec.driver);
-    const customLabel =
-      provider && provider.instanceId !== defaultId ? provider.displayName?.trim() : undefined;
-    const displayName =
-      customLabel ||
-      spec.displayName ||
-      provider?.displayName?.trim() ||
-      (provider ? resolveProviderInstanceDisplayName(provider) : String(spec.driver));
+  const rows: CodingProviderSetupRow[] = [];
+  for (const candidate of candidates.values()) {
+    const isBundled = candidate.driver === "cursor";
+    const explicitInstance = settings?.providerInstances[candidate.instanceId];
+    const installed = !isBundled && candidate.provider?.installed === true;
+    const enabled =
+      explicitInstance !== undefined && settings
+        ? resolveProjectProviderInstanceEnabled(settings, null, candidate.instanceId)
+        : (candidate.provider?.enabled ?? false);
+    const kind = resolveInstallKind({
+      driver: candidate.driver,
+      isBundled,
+      provider: candidate.provider,
+      fallbackMethod: candidate.fallbackMethod,
+    });
+    const status = resolveRowStatus({
+      providers,
+      provider: candidate.provider,
+      isBundled,
+      installed,
+      enabled,
+      kind,
+      settings,
+      fallbackInstalled: candidate.fallbackInstalled,
+      fallbackAuthenticated: candidate.fallbackAuthenticated,
+    });
+    const installSource = inferProviderInstallSource({
+      driver: candidate.driver,
+      config: explicitInstance?.config,
+      liveProvider: candidate.provider,
+    });
+    const detectedOnHost = installed && installSource !== "managed" && installSource !== "custom";
+    const version =
+      providers == null
+        ? null
+        : formatShortProviderVersion(
+            candidate.provider?.installedVersion ?? candidate.provider?.version,
+          );
 
-    return {
-      driver: spec.driver,
-      instanceId: provider?.instanceId ?? defaultId,
-      displayName,
-      kind: spec.kind,
-      status: resolveRowStatus({
-        providers,
-        provider,
-        kind: spec.kind,
-        settings,
-      }),
-      provider,
-    };
+    rows.push({
+      driver: candidate.driver,
+      instanceId: candidate.instanceId,
+      displayName: resolveDisplayName(
+        candidate.driver,
+        candidate.instanceId,
+        candidate.provider,
+        candidate.explicitLabel,
+      ),
+      version,
+      kind,
+      status,
+      provider: candidate.provider,
+      installed,
+      enabled,
+      detectedOnHost,
+      isBundled,
+      installSource,
+      ...(candidate.terminalCommand !== undefined
+        ? { terminalCommand: candidate.terminalCommand }
+        : {}),
+      ...(candidate.settingsSearch !== undefined
+        ? { settingsSearch: candidate.settingsSearch }
+        : {}),
+    });
+  }
+
+  const sortedRows = rows.toSorted((left, right) => {
+    const rankDiff = rowSortRank(left) - rowSortRank(right);
+    if (rankDiff !== 0) return rankDiff;
+    const leftOrder = RECOMMENDED_DRIVER_ORDER.get(String(left.driver)) ?? 99;
+    const rightOrder = RECOMMENDED_DRIVER_ORDER.get(String(right.driver)) ?? 99;
+    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+    return left.displayName.localeCompare(right.displayName);
   });
 
-  return { rows, readyProviders };
+  const detectedCount = sortedRows.filter((row) => row.installed).length;
+  const availableCount = sortedRows.filter(
+    (row) => (row.installed && row.enabled) || row.status === "ready",
+  ).length;
+
+  return {
+    rows: sortedRows,
+    readyProviders,
+    availableCount,
+    detectedCount,
+    isScanning,
+  };
 }

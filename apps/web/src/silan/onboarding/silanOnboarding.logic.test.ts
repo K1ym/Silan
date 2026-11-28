@@ -8,7 +8,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { applySilanModelPreset, createInitialSilanModelDraft } from "./silanModelCard.logic";
 import {
-  buildSilanCommonProviderCells,
   formatShortProviderVersion,
   listSilanReadyProviders,
   resolveSilanOnboardingSetupState,
@@ -31,68 +30,22 @@ function makeProvider(driver: string, overrides: Partial<ServerProvider> = {}): 
   };
 }
 
-describe("buildSilanCommonProviderCells", () => {
-  it("builds the 6 common providers in order with Claude Code naming and managed Codex sign-in", () => {
+describe("silanOnboarding.logic", () => {
+  it("lists ready non-devReplay providers with Claude Code naming", () => {
     const providers: ReadonlyArray<ServerProvider> = [
-      makeProvider("codex", {
-        installed: false,
-        version: null,
-        status: "error",
-        auth: { status: "unauthenticated" },
-        setup: {
-          canAuthenticate: true,
-          canInstall: false,
-        },
-      }),
+      makeProvider("devReplay"),
       makeProvider("claudeAgent", { version: "v2.1.4-linux" }),
       makeProvider("cursor", {
         status: "warning",
         auth: { status: "unauthenticated" },
         version: "0.49.1",
       }),
-      makeProvider("opencode", {
-        installed: false,
-        version: null,
-        status: "error",
-        auth: { status: "unknown" },
-      }),
-      makeProvider("grok", {
-        enabled: false,
-        installed: false,
-        version: null,
-        status: "disabled",
-        auth: { status: "unknown" },
-      }),
     ];
-
-    const settings = {
-      providerInstances: {
-        cursor: { driver: ProviderDriverKind.make("cursor"), enabled: true },
-        opencode: { driver: ProviderDriverKind.make("opencode"), enabled: true },
-      },
-      projectSettingsOverrides: {},
-    };
-
-    const cells = buildSilanCommonProviderCells({
-      providers,
-      settings,
-    });
-
-    expect(cells.map((cell) => [cell.driver, cell.displayName, cell.status, cell.version])).toEqual(
-      [
-        ["codex", "Codex", "signIn", null],
-        ["claudeAgent", "Claude Code", "ready", "2.1.4"],
-        ["cursor", "Cursor", "signIn", "0.49.1"],
-        ["opencode", "OpenCode", "notInstalled", null],
-        ["antigravity", "Antigravity", "checking", null],
-        ["grok", "Grok", "disabled", null],
-      ],
-    );
 
     expect(
       listSilanReadyProviders({
         providers,
-        settings,
+        settings: { providerInstances: {}, projectSettingsOverrides: {} },
       }),
     ).toEqual([
       {

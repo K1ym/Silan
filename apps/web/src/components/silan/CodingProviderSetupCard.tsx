@@ -20,10 +20,9 @@ import {
   ArrowUpRightIcon,
   CheckIcon,
   CopyIcon,
-  DownloadIcon,
+  PlusIcon,
   RefreshCwIcon,
   ShieldIcon,
-  TerminalIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
@@ -44,17 +43,20 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { AddProviderDialog } from "../settings/AddProviderDialog";
+import { AddProviderInstanceDialog } from "../settings/AddProviderInstanceDialog";
 import { CodexSetupSection } from "../settings/CodexSetupSection";
 import { readCodexSetupMode } from "../settings/CodexSetupSection.logic";
 import { ProviderAuthenticationSection } from "../settings/ProviderAuthenticationSection";
 import { ProviderInstallTerminal } from "../settings/ProviderCliInstallSection";
+import { resolveProviderInstallProgress } from "../settings/providerManagement.logic";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
 import {
   buildCodingProviderSetupRows,
-  computeManagedInstallPercent,
   extractCodingProviderSetupCard,
-  isManagedInstallActive,
   type CodingProviderSetupReadyItem,
   type CodingProviderSetupRow,
 } from "./CodingProviderSetupCard.logic";
@@ -64,8 +66,8 @@ export type { CodingProviderSetupReadyItem };
 
 interface CodingProviderSetupCardProps {
   readonly environmentId: EnvironmentId;
-  /** `"chat"` matches prototype (3a) inline card; `"modal"` matches prototype (3b) embedded block inside Create Bot modal. */
-  readonly variant: "chat" | "modal";
+  /** `"onboarding"` matches Prototype 06; `"chat"` is inline delegation; `"modal"` is embedded in Create Bot. */
+  readonly variant: "onboarding" | "chat" | "modal";
   readonly card?: SilanCodingProviderSetupCard | null | undefined;
   readonly botName?: string | undefined;
   /** Fires once when at least one coding provider transitions into ready state. */
@@ -97,19 +99,26 @@ export function CodingProviderSetupCard({
   const effectiveEnvironmentId = card?.environmentId ?? environmentId;
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(effectiveEnvironmentId));
   const providers = useAtomValue(serverEnvironment.providersValueAtom(effectiveEnvironmentId));
+  // Subscribing keeps live discovery updates flowing while the setup surface is open.
+  useAtomValue(serverEnvironment.providerDiscoveriesAtom(effectiveEnvironmentId));
   const canManageProviders = useEnvironmentScope(effectiveEnvironmentId, AuthProvidersManageScope);
   const canOperateTerminal = useEnvironmentScope(effectiveEnvironmentId, AuthTerminalOperateScope);
   const canRefresh = useEnvironmentScope(effectiveEnvironmentId, AuthOrchestrationReadScope);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const discoverProviders = useAtomCommand(serverEnvironment.discoverProviders, {
+    reportFailure: false,
+  });
   const persistProviderInstance =
     usePersistEnvironmentProviderInstanceMutation(effectiveEnvironmentId);
 
   const [checking, setChecking] = useState(false);
-  const [turningOnId, setTurningOnId] = useState<ProviderInstanceId | null>(null);
+  const [togglingId, setTogglingId] = useState<ProviderInstanceId | null>(null);
   const [expandedAuthId, setExpandedAuthId] = useState<ProviderInstanceId | null>(null);
-  const [terminalOpenDriver, setTerminalOpenDriver] = useState<string | null>(null);
+  const [terminalOpenId, setTerminalOpenId] = useState<ProviderInstanceId | null>(null);
+  const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [advancedWizardOpen, setAdvancedWizardOpen] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
 
   const environmentLabel =
@@ -122,13 +131,24 @@ export function CodingProviderSetupCard({
       ? livePlatformOs
       : (card?.platformOs ?? "unknown");
 
-  const { rows, readyProviders } = buildCodingProviderSetupRows({
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- trigger throttled local CLI discovery on mount
+  useEffect(() => {
+    if (!readEnvironmentScope(effectiveEnvironmentId, AuthProvidersManageScope)) return;
+    void discoverProviders({ environmentId: effectiveEnvironmentId, input: {} });
+  }, [discoverProviders, effectiveEnvironmentId]);
+
+  const { rows, readyProviders, availableCount, isScanning } = buildCodingProviderSetupRows({
     providers,
     settings: serverConfig?.settings,
+    serverConfig,
     policy: serverConfig?.managedPolicy,
     card,
   });
   const isReady = readyProviders.length > 0;
+
+  const activeInstanceIds = new Set<ProviderInstanceId>(
+    rows.filter((row) => row.installed || row.enabled).map((row) => row.instanceId),
+  );
 
   const notifiedReadyRef = useRef(false);
   const notifyReady = useEffectEvent((ready: ReadonlyArray<CodingProviderSetupReadyItem>) => {
@@ -148,29 +168,42 @@ export function CodingProviderSetupCard({
     if (checking || !canRefresh) return;
     setChecking(true);
     setRowError(null);
+    if (canManageProviders) {
+      await discoverProviders({ environmentId: effectiveEnvironmentId, input: { force: true } });
+    }
     await refreshProviders({ environmentId: effectiveEnvironmentId, input: {} });
     setChecking(false);
   };
 
-  const handleTurnOn = async (row: CodingProviderSetupRow) => {
-    if (!serverConfig || !canManageProviders || turningOnId !== null) return;
-    setTurningOnId(row.instanceId);
+  const handleToggleEnabled = async (row: CodingProviderSetupRow, nextEnabled: boolean) => {
+    if (!serverConfig || !canManageProviders || togglingId !== null) return;
+    setTogglingId(row.instanceId);
     setRowError(null);
     const existing = serverConfig.settings.providerInstances[row.instanceId] ?? {
       driver: row.driver,
     };
+    const nextInstance = nextEnabled ? turnedOnInstance(existing) : { ...existing, enabled: false };
     const result = await persistProviderInstance({
       operation: "upsert",
       instanceId: row.instanceId,
-      instance: turnedOnInstance(existing),
+      instance: nextInstance,
     });
-    setTurningOnId(null);
+    setTogglingId(null);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         const cause = squashAtomCommandFailure(result);
-        setRowError(cause instanceof Error ? cause.message : gt("Could not enable provider."));
+        setRowError(
+          cause instanceof Error
+            ? cause.message
+            : nextEnabled
+              ? gt("Could not enable provider.")
+              : gt("Could not disable provider."),
+        );
       }
       return;
+    }
+    if (!nextEnabled && expandedAuthId === row.instanceId) {
+      setExpandedAuthId(null);
     }
     void refreshProviders({
       environmentId: effectiveEnvironmentId,
@@ -178,9 +211,83 @@ export function CodingProviderSetupCard({
     });
   };
 
+  const switchToLocalVersion = async (row: CodingProviderSetupRow) => {
+    if (!canManageProviders) return;
+    setRowError(null);
+    const existing = serverConfig?.settings.providerInstances[row.instanceId];
+    if (existing?.config !== null && typeof existing?.config === "object") {
+      const nextConfig = { ...(existing.config as Record<string, unknown>) };
+      let changed = false;
+      if (row.driver === "codex" && nextConfig.setupMode === "managed") {
+        nextConfig.setupMode = "existing";
+        changed = true;
+      }
+      if ("binaryPath" in nextConfig && nextConfig.binaryPath) {
+        delete nextConfig.binaryPath;
+        changed = true;
+      }
+      if (changed) {
+        const { config: _omit, ...rest } = existing;
+        await persistProviderInstance({
+          operation: "upsert",
+          instanceId: row.instanceId,
+          instance: {
+            ...rest,
+            enabled: true,
+            ...(Object.keys(nextConfig).length > 0 ? { config: nextConfig } : {}),
+          },
+        });
+      }
+    }
+    await discoverProviders({ environmentId: effectiveEnvironmentId, input: { force: true } });
+    if (canRefresh) {
+      await refreshProviders({
+        environmentId: effectiveEnvironmentId,
+        input: { instanceId: row.instanceId },
+      });
+    }
+  };
+
   const readyNames = readyProviders.map((entry) => entry.displayName).join(" · ");
 
-  if (isReady) {
+  const addDialogs = (
+    <>
+      {addDialogOpen && canManageProviders ? (
+        <AddProviderDialog
+          open
+          isNarrow={false}
+          environmentId={effectiveEnvironmentId}
+          activeInstanceIds={activeInstanceIds}
+          serverProviders={providers ?? []}
+          onOpenChange={setAddDialogOpen}
+          onAdded={(instanceId) => {
+            void refreshProviders({
+              environmentId: effectiveEnvironmentId,
+              input: { instanceId },
+            });
+          }}
+          onOpenAdvancedWizard={() => setAdvancedWizardOpen(true)}
+        />
+      ) : null}
+      {advancedWizardOpen && canManageProviders ? (
+        <AddProviderInstanceDialog
+          open
+          environmentId={effectiveEnvironmentId}
+          environmentLabel={environmentLabel}
+          onOpenChange={setAdvancedWizardOpen}
+          onCreated={(instanceId) => {
+            void refreshProviders({
+              environmentId: effectiveEnvironmentId,
+              input: { instanceId },
+            });
+          }}
+        />
+      ) : null}
+    </>
+  );
+
+  // Chat delegation & Create Bot modal collapse cleanly once a coding provider is ready.
+  if (isReady && variant !== "onboarding") {
     return (
       <section
         data-silan-provider-setup-card={variant}
@@ -249,63 +356,115 @@ export function CodingProviderSetupCard({
   }
 
   const providerList = (
-    <div className="overflow-hidden rounded-lg bg-(--silan-paper) ring-1 ring-inset ring-border divide-y divide-border">
-      {rows.map((row) =>
-        row.kind === "managed" ? (
-          <ManagedProviderSetupRow
-            key={row.instanceId}
-            environmentId={effectiveEnvironmentId}
-            environmentLabel={environmentLabel}
-            row={row}
-            serverConfig={serverConfig}
-            platformOs={platformOs}
-            canManageProviders={canManageProviders}
-            canOperateTerminal={canOperateTerminal}
-            turningOn={turningOnId === row.instanceId}
-            authExpanded={expandedAuthId === row.instanceId}
-            onToggleAuth={() =>
-              setExpandedAuthId((current) => (current === row.instanceId ? null : row.instanceId))
-            }
-            onTurnOn={() => void handleTurnOn(row)}
-            onError={setRowError}
-          />
-        ) : row.kind === "terminal" ? (
-          <TerminalProviderSetupRow
-            key={row.instanceId}
-            environmentId={effectiveEnvironmentId}
-            row={row}
-            serverConfig={serverConfig}
-            platformOs={platformOs}
-            canManageProviders={canManageProviders}
-            canOperateTerminal={canOperateTerminal}
-            canRefresh={canRefresh}
-            checking={checking}
-            turningOn={turningOnId === row.instanceId}
-            terminalOpen={terminalOpenDriver === row.instanceId}
-            onToggleTerminal={() =>
-              setTerminalOpenDriver((current) =>
-                current === row.instanceId ? null : row.instanceId,
-              )
-            }
-            onTurnOn={() => void handleTurnOn(row)}
-            onRecheck={() => void handleRecheck()}
-            onCommandFinished={() =>
-              void refreshProviders({
-                environmentId: effectiveEnvironmentId,
-                input: { instanceId: row.instanceId },
-              })
-            }
-          />
-        ) : (
-          <SettingsOnlyProviderSetupRow
-            key={row.instanceId}
-            environmentId={effectiveEnvironmentId}
-            row={row}
-          />
-        ),
-      )}
+    <div className="flex flex-col gap-2">
+      {rows.map((row) => (
+        <UnifiedProviderSetupRow
+          key={row.instanceId}
+          environmentId={effectiveEnvironmentId}
+          environmentLabel={environmentLabel}
+          row={row}
+          serverConfig={serverConfig}
+          platformOs={platformOs}
+          canManageProviders={canManageProviders}
+          canOperateTerminal={canOperateTerminal}
+          canRefresh={canRefresh}
+          checking={checking}
+          toggling={togglingId === row.instanceId}
+          authExpanded={expandedAuthId === row.instanceId}
+          terminalOpen={terminalOpenId === row.instanceId}
+          onToggleEnabled={(checked) => void handleToggleEnabled(row, checked)}
+          onToggleAuth={() => {
+            setTerminalOpenId(null);
+            setExpandedAuthId((current) => (current === row.instanceId ? null : row.instanceId));
+          }}
+          onToggleTerminal={() => {
+            setExpandedAuthId(null);
+            setTerminalOpenId((current) => (current === row.instanceId ? null : row.instanceId));
+          }}
+          onRecheck={() => void handleRecheck()}
+          onUseLocalVersion={() => void switchToLocalVersion(row)}
+          onCommandFinished={() =>
+            void refreshProviders({
+              environmentId: effectiveEnvironmentId,
+              input: { instanceId: row.instanceId },
+            })
+          }
+          onError={setRowError}
+        />
+      ))}
     </div>
   );
+
+  if (variant === "onboarding") {
+    const headline = isScanning
+      ? gt("Scanning for coding providers on this device…")
+      : availableCount > 0
+        ? gt("{count} available on this device", { count: availableCount })
+        : gt("No coding providers found on this device");
+    const subtitle = isScanning
+      ? null
+      : availableCount > 0
+        ? gt("Detected and enabled automatically; install more in one click, or start right away.")
+        : gt(
+            "Install one below in a single click, enable built-in support, or skip for now and add later in Settings.",
+          );
+
+    return (
+      <section
+        data-silan-provider-setup-card="onboarding"
+        data-available-count={availableCount}
+        aria-label={headline}
+        className={cn("flex flex-col gap-3", className)}
+      >
+        <div className="space-y-0.5">
+          <h2 className="text-base leading-6 font-medium text-foreground">{headline}</h2>
+          {subtitle ? (
+            <p className="text-xs leading-4.5 text-muted-foreground">{subtitle}</p>
+          ) : null}
+        </div>
+
+        {providerList}
+
+        {rowError ? (
+          <p role="alert" className="text-xs leading-4.5 text-destructive-foreground">
+            {rowError}
+          </p>
+        ) : null}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          {canManageProviders ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-muted"
+              onClick={() => setAddDialogOpen(true)}
+            >
+              <PlusIcon className="size-3.5" aria-hidden="true" />
+              <T>Add more providers</T>
+            </Button>
+          ) : (
+            <span />
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            disabled={checking || !canRefresh}
+            onClick={() => void handleRecheck()}
+          >
+            <RefreshCwIcon
+              className={cn("size-3", checking && "animate-spin")}
+              aria-hidden="true"
+            />
+            <T>Scan again</T>
+          </Button>
+        </div>
+
+        {footerSlot}
+        {addDialogs}
+      </section>
+    );
+  }
 
   if (variant === "modal") {
     return (
@@ -316,25 +475,28 @@ export function CodingProviderSetupCard({
         className={cn("flex flex-col gap-2.5", className)}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm leading-5 font-medium text-foreground">
-            <T>A coding tool is needed to run this Bot</T>
-          </span>
+          <div className="min-w-0">
+            <span className="text-sm leading-5 font-medium text-foreground">
+              {availableCount > 0
+                ? gt("{count} available on this device", { count: availableCount })
+                : gt("A coding tool is needed to run this Bot")}
+            </span>
+          </div>
           <div className="flex items-center gap-2">
             {!canOperateTerminal ? (
-              <button
+              <Button
                 type="button"
+                size="xs"
+                variant="outline"
                 disabled={checking || !canRefresh}
                 onClick={() => void handleRecheck()}
-                className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
               >
                 <RefreshCwIcon
-                  className={cn("size-3 shrink-0", checking && "animate-spin")}
+                  className={cn("size-3", checking && "animate-spin")}
                   aria-hidden="true"
                 />
-                <span>
-                  <T>Check again</T>
-                </span>
-              </button>
+                <T>Check again</T>
+              </Button>
             ) : null}
             <Link
               to="/settings/providers"
@@ -357,7 +519,22 @@ export function CodingProviderSetupCard({
           </p>
         ) : null}
 
+        {canManageProviders ? (
+          <div className="flex items-center justify-start">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-muted"
+              onClick={() => setAddDialogOpen(true)}
+            >
+              <PlusIcon className="size-3.5" aria-hidden="true" />
+              <T>Add more providers</T>
+            </Button>
+          </div>
+        ) : null}
+
         {footerSlot}
+        {addDialogs}
       </section>
     );
   }
@@ -377,7 +554,11 @@ export function CodingProviderSetupCard({
           <img src={silanIconSmallUrl} alt="" className="size-6 shrink-0" />
           <div className="min-w-0">
             <div className="text-sm leading-5 font-medium text-foreground">
-              <T>Set up a coding tool</T>
+              {availableCount > 0 ? (
+                gt("{count} available on this device", { count: availableCount })
+              ) : (
+                <T>Set up a coding tool</T>
+              )}
             </div>
             <p className="text-xs leading-4.5 text-muted-foreground">
               <T>Runs only when you click; sign-in and keys stay off the model.</T>
@@ -401,32 +582,44 @@ export function CodingProviderSetupCard({
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
-        <span className="text-xs leading-4.5 text-muted-foreground">
-          {resolvedBotName
-            ? gt("Auto-detects once ready so you can continue creating “{name}” here.", {
-                name: resolvedBotName,
-              })
-            : gt("Auto-detects once ready so you can continue here.")}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {canManageProviders ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-muted"
+              onClick={() => setAddDialogOpen(true)}
+            >
+              <PlusIcon className="size-3.5" aria-hidden="true" />
+              <T>Add more providers</T>
+            </Button>
+          ) : null}
+          <span className="text-xs leading-4.5 text-muted-foreground">
+            {resolvedBotName
+              ? gt("Auto-detects once ready so you can continue creating “{name}” here.", {
+                  name: resolvedBotName,
+                })
+              : gt("Auto-detects once ready so you can continue here.")}
+          </span>
+        </div>
         <div className="flex shrink-0 items-center gap-2">
-          <button
+          <Button
             type="button"
+            size="xs"
+            variant="outline"
             disabled={checking || !canRefresh}
             onClick={() => void handleRecheck()}
-            className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
           >
             <RefreshCwIcon
-              className={cn("size-3 shrink-0", checking && "animate-spin")}
+              className={cn("size-3", checking && "animate-spin")}
               aria-hidden="true"
             />
-            <span>
-              <T>Check again</T>
-            </span>
-          </button>
+            <T>Check again</T>
+          </Button>
           <Link
             to="/settings/providers"
             search={{ environmentId: effectiveEnvironmentId }}
-            className="inline-flex h-7.5 items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-primary ring-1 ring-inset ring-border transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-primary ring-1 ring-inset ring-border transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring"
           >
             <span>
               <T>Settings → Coding providers</T>
@@ -437,11 +630,12 @@ export function CodingProviderSetupCard({
       </div>
 
       {footerSlot}
+      {addDialogs}
     </section>
   );
 }
 
-function ManagedProviderSetupRow({
+function UnifiedProviderSetupRow({
   environmentId,
   environmentLabel,
   row,
@@ -449,10 +643,17 @@ function ManagedProviderSetupRow({
   platformOs,
   canManageProviders,
   canOperateTerminal,
-  turningOn,
+  canRefresh,
+  checking,
+  toggling,
   authExpanded,
+  terminalOpen,
+  onToggleEnabled,
   onToggleAuth,
-  onTurnOn,
+  onToggleTerminal,
+  onRecheck,
+  onUseLocalVersion,
+  onCommandFinished,
   onError,
 }: {
   readonly environmentId: EnvironmentId;
@@ -462,17 +663,37 @@ function ManagedProviderSetupRow({
   readonly platformOs: ServerConfig["environment"]["platform"]["os"];
   readonly canManageProviders: boolean;
   readonly canOperateTerminal: boolean;
-  readonly turningOn: boolean;
+  readonly canRefresh: boolean;
+  readonly checking: boolean;
+  readonly toggling: boolean;
   readonly authExpanded: boolean;
+  readonly terminalOpen: boolean;
+  readonly onToggleEnabled: (enabled: boolean) => void;
   readonly onToggleAuth: () => void;
-  readonly onTurnOn: () => void;
+  readonly onToggleTerminal: () => void;
+  readonly onRecheck: () => void;
+  readonly onUseLocalVersion: () => void;
+  readonly onCommandFinished: () => void;
   readonly onError: (message: string | null) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const shouldQueryInstallState =
+    !row.isBundled &&
+    (row.kind === "managed" ||
+      row.driver === "codex" ||
+      row.driver === "antigravity" ||
+      row.provider?.setup?.canInstall === true ||
+      row.installSource === "managed");
   const target = { environmentId, input: { instanceId: row.instanceId } };
-  const installQuery = useEnvironmentQuery(serverEnvironment.providerInstallState(target), m);
+  const installQuery = useEnvironmentQuery(
+    shouldQueryInstallState ? serverEnvironment.providerInstallState(target) : null,
+    m,
+  );
   const installation = installQuery.data;
+  const installProgress = resolveProviderInstallProgress(installation);
+  const installing = installProgress?.active === true;
+
   const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, {
     reportFailure: false,
     reportDefect: false,
@@ -490,11 +711,19 @@ function ManagedProviderSetupRow({
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
 
-  const installing = isManagedInstallActive(installation);
-  const percent = computeManagedInstallPercent(installation);
-  const installed = row.provider?.installed === true || installation?.installedVersion != null;
-  const canManagedInstall = canManageProviders && row.provider?.setup?.canInstall !== false;
-  const fallbackCliCommand = resolveProviderCliInstallCommand(row.driver, platformOs);
+  const installed = row.installed || (!row.isBundled && installation?.installedVersion != null);
+  const canManagedInstall =
+    !row.isBundled &&
+    canManageProviders &&
+    (row.provider?.setup?.canInstall === true ||
+      (row.provider?.setup?.canInstall !== false && row.kind === "managed"));
+  const cliInstallCommand =
+    row.terminalCommand?.trim() || resolveProviderCliInstallCommand(row.driver, platformOs) || "";
+  const cliLoginCommand =
+    row.provider && serverConfig
+      ? resolveOnboardingProviderLoginCommand(row.provider, serverConfig.settings, platformOs)
+      : "";
+  const canUseEmbeddedTerminal = canOperateTerminal && serverConfig !== null;
 
   const handleStartManagedInstall = async () => {
     if (pendingRef.current || !canManageProviders) return;
@@ -576,20 +805,73 @@ function ManagedProviderSetupRow({
     setPending(false);
   };
 
-  const subtitle = installing
-    ? installation?.phase === "downloading"
-      ? gt("Managed install · Downloading components")
-      : installation?.phase === "extracting"
-        ? gt("Managed install · Extracting")
-        : gt("Managed install · Verifying")
-    : row.status === "disabled"
-      ? gt("Turned off on this machine")
-      : installed || row.status === "signIn"
-        ? gt("Installed · Sign in to finish")
-        : installation?.phase === "failed" && installation.message
-          ? installation.message
-          : gt("Managed install · One-click setup");
+  const versionPrefix = row.version ? `v${row.version}` : null;
+  const subtitle = (() => {
+    if (installing && installProgress) {
+      if (installProgress.stepTotal && installProgress.stepTotal > 1) {
+        return installProgress.step === "node"
+          ? gt("1. Download Node.js → 2. Install {provider}", { provider: row.displayName })
+          : gt("2/2 · Installing {provider}…", { provider: row.displayName });
+      }
+      if (installProgress.phase === "extracting") {
+        return gt("Extracting {provider}…", { provider: row.displayName });
+      }
+      if (installProgress.phase === "verifying") {
+        return gt("Verifying runtime…");
+      }
+      return installProgress.totalMb
+        ? gt("Downloading {downloaded} / {total} MB", {
+            downloaded: installProgress.downloadedMb,
+            total: installProgress.totalMb,
+          })
+        : gt("Downloading {downloaded} MB…", { downloaded: installProgress.downloadedMb });
+    }
+    if (installed) {
+      const stateText = !row.enabled
+        ? gt("Disabled", { $context: "provider status" })
+        : row.status === "signIn"
+          ? gt("Enabled automatically")
+          : gt("Signed in, ready to use");
+      return versionPrefix ? `${versionPrefix} · ${stateText}` : stateText;
+    }
+    if (row.isBundled) {
+      if (row.enabled && row.status === "ready") {
+        return gt("Built-in support · Signed in, ready to use");
+      }
+      if (row.enabled) {
+        return gt("Built-in support · Sign in to finish");
+      }
+      return gt("Built-in support · Sign in after enabling");
+    }
+    if (canManagedInstall) {
+      return gt("Not installed · One-click managed install");
+    }
+    if (cliInstallCommand) {
+      return canUseEmbeddedTerminal
+        ? gt("Not installed · Run official command in terminal")
+        : gt("Not installed · Copy official command, then check again");
+    }
+    return gt("Configure in Settings → Coding providers");
+  })();
 
+  const sourceBadge = installed ? (
+    row.detectedOnHost || row.installSource === "local" ? (
+      <Badge variant="success" size="sm">
+        <T>Found on this device</T>
+      </Badge>
+    ) : row.installSource === "managed" ? (
+      <Badge variant="secondary" size="sm">
+        <T>Managed by Silan</T>
+      </Badge>
+    ) : row.installSource === "custom" ? (
+      <Badge variant="secondary" size="sm">
+        <T>Custom path</T>
+      </Badge>
+    ) : null
+  ) : null;
+
+  const isHighlighted = (installed || row.isBundled) && row.enabled;
+  const showSwitch = installed || (row.isBundled && row.enabled);
   const existingInstance = serverConfig?.settings.providerInstances[row.instanceId] ?? {
     driver: row.driver,
     config: {},
@@ -598,12 +880,23 @@ function ManagedProviderSetupRow({
     existingInstance.config !== null && typeof existingInstance.config === "object"
       ? existingInstance.config
       : {};
+  const displayCliInstallCommand =
+    platformOs === "windows" && cliInstallCommand ? `PS> ${cliInstallCommand}` : cliInstallCommand;
 
   return (
-    <div data-silan-provider-row={row.driver} className="flex flex-col gap-2 px-3 py-2.5">
+    <div
+      data-silan-provider-row={row.driver}
+      data-detected={installed ? "true" : "false"}
+      className={cn(
+        "flex flex-col gap-2.5 rounded-xl border px-3.5 py-2.5 transition-colors",
+        isHighlighted
+          ? "border-primary/30 bg-background"
+          : "border-border bg-(--silan-side-panel)/60",
+      )}
+    >
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="flex min-w-36 flex-1 items-center gap-2.5">
-          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-silan-mist ring-1 ring-inset ring-border">
+        <div className="flex min-w-44 flex-1 items-center gap-2.5">
+          <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-background">
             <ProviderInstanceIcon
               driverKind={row.driver}
               displayName={row.displayName}
@@ -613,8 +906,11 @@ function ManagedProviderSetupRow({
           </span>
 
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm leading-5 font-medium text-foreground">
-              {row.displayName}
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm leading-5 font-medium text-foreground">
+                {row.displayName}
+              </span>
+              {sourceBadge}
             </div>
             <div className="truncate text-xs leading-4.5 text-muted-foreground">{subtitle}</div>
           </div>
@@ -623,283 +919,201 @@ function ManagedProviderSetupRow({
         <div className="flex shrink-0 items-center gap-2">
           {installing ? (
             <>
-              <div className="inline-flex items-center gap-2">
-                {percent !== null ? (
-                  <>
-                    <progress
-                      aria-label={gt("{name} download progress", { name: row.displayName })}
-                      value={percent}
-                      max={100}
-                      className="block h-1.5 w-20 appearance-none overflow-hidden rounded-full bg-silan-mist [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-bar]:bg-silan-mist [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-primary"
-                    />
-                    <span
-                      data-silan-mono=""
-                      className="text-xs font-medium text-primary tabular-nums"
-                    >
-                      {percent}%
-                    </span>
-                  </>
-                ) : (
-                  <Spinner className="size-3.5" />
-                )}
-              </div>
+              {installProgress?.percent !== null && installProgress?.percent !== undefined ? (
+                <span data-silan-mono="" className="text-xs font-medium text-primary tabular-nums">
+                  {installProgress.percent}%
+                </span>
+              ) : (
+                <Spinner className="size-3.5" />
+              )}
               {installation?.operationId ? (
-                <button
+                <Button
                   type="button"
+                  size="xs"
+                  variant="outline"
                   disabled={pending}
                   onClick={() => void handleCancelInstall()}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-(--silan-paper) px-2 text-xs font-medium text-muted-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
                 >
-                  <XIcon className="size-3 shrink-0" aria-hidden="true" />
-                  <span>
-                    <T>Cancel</T>
-                  </span>
-                </button>
+                  <XIcon className="size-3" aria-hidden="true" />
+                  <T>Cancel</T>
+                </Button>
               ) : null}
             </>
-          ) : row.status === "disabled" ? (
+          ) : showSwitch ? (
+            <>
+              {row.enabled && row.status === "signIn" ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="link"
+                  disabled={!canManageProviders}
+                  onClick={onToggleAuth}
+                >
+                  {authExpanded ? <T>Hide sign-in</T> : <T context="silan onboarding">Sign in</T>}
+                </Button>
+              ) : null}
+              <Switch
+                checked={row.enabled}
+                disabled={!canManageProviders || toggling}
+                aria-label={gt("Enable {provider}", { provider: row.displayName })}
+                onCheckedChange={(checked) => onToggleEnabled(Boolean(checked))}
+              />
+            </>
+          ) : row.isBundled ? (
             <Button
               type="button"
               size="xs"
               variant="outline"
-              disabled={!canManageProviders || turningOn}
-              onClick={onTurnOn}
+              disabled={!canManageProviders || toggling}
+              onClick={() => onToggleEnabled(true)}
             >
-              <T>Turn on</T>
+              <T context="verb, enables a built-in provider">Enable</T>
             </Button>
-          ) : installed || row.status === "signIn" ? (
-            <button
-              type="button"
-              disabled={!canManageProviders}
-              onClick={onToggleAuth}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-silan-action px-2.5 text-xs font-medium whitespace-nowrap text-silan-action-foreground transition-colors hover:bg-silan-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
-            >
-              {authExpanded ? <T>Hide sign-in</T> : <T>Sign in</T>}
-            </button>
           ) : canManagedInstall ? (
-            <button
+            <Button
               type="button"
+              size="xs"
+              variant="outline"
               disabled={pending}
               onClick={() => void handleStartManagedInstall()}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-silan-action px-2.5 text-xs font-medium whitespace-nowrap text-silan-action-foreground transition-colors hover:bg-silan-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
             >
-              {pending ? (
-                <Spinner className="size-3" />
-              ) : (
-                <DownloadIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              )}
-              <span>
-                <T>One-click install</T>
-              </span>
-            </button>
-          ) : fallbackCliCommand ? (
-            <button
-              type="button"
-              onClick={() => copyToClipboard(fallbackCliCommand)}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row"
-            >
-              {isCopied ? (
-                <CheckIcon className="size-3 text-silan-ok-foreground" aria-hidden="true" />
-              ) : (
-                <CopyIcon className="size-3" aria-hidden="true" />
-              )}
-              <span>{isCopied ? <T>Copied</T> : <T>Copy command</T>}</span>
-            </button>
+              {pending ? <Spinner className="size-3" /> : null}
+              <T>Install</T>
+            </Button>
+          ) : cliInstallCommand ? (
+            canUseEmbeddedTerminal ? (
+              <Button type="button" size="xs" variant="outline" onClick={onToggleTerminal}>
+                {terminalOpen ? <T>Hide terminal</T> : <T>Install</T>}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={checking || !canRefresh}
+                onClick={onRecheck}
+              >
+                <RefreshCwIcon
+                  className={cn("size-3", checking && "animate-spin")}
+                  aria-hidden="true"
+                />
+                <T>Check again</T>
+              </Button>
+            )
           ) : (
-            <Link
-              to="/settings/providers"
-              search={{ environmentId, instanceId: row.instanceId }}
-              className="text-xs font-medium text-primary hover:underline"
-            >
-              <T>Set up</T>
-            </Link>
-          )}
-        </div>
-      </div>
-
-      {authExpanded && row.provider && row.driver === "codex" ? (
-        <div className="rounded-lg border border-border bg-background p-2">
-          <CodexSetupSection
-            presentation="onboarding"
-            environmentId={environmentId}
-            instanceId={row.instanceId}
-            provider={row.provider}
-            mode={readCodexSetupMode(existingConfig)}
-            enabled={row.provider.enabled}
-            readOnly={!canManageProviders}
-            existingCliDisabled={!canOperateTerminal}
-            displayName={row.displayName}
-            onModeChange={(setupMode) => {
-              if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-              void persistProviderInstance({
-                operation: "upsert",
-                instanceId: row.instanceId,
-                instance: {
-                  ...existingInstance,
-                  enabled: true,
-                  config: { ...existingConfig, enabled: true, setupMode },
-                },
-              }).then(() => {
-                void refreshProviders({ environmentId, input: { instanceId: row.instanceId } });
-              });
-            }}
-          />
-        </div>
-      ) : null}
-
-      {authExpanded && row.provider && row.driver === "antigravity" ? (
-        <div className="rounded-lg border border-border bg-background px-3 py-1">
-          <ProviderAuthenticationSection
-            environmentId={environmentId}
-            environmentLabel={environmentLabel}
-            instanceId={row.instanceId}
-            provider={row.provider}
-            readOnly={!canManageProviders}
-          />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function TerminalProviderSetupRow({
-  environmentId,
-  row,
-  serverConfig,
-  platformOs,
-  canManageProviders,
-  canOperateTerminal,
-  canRefresh,
-  checking,
-  turningOn,
-  terminalOpen,
-  onToggleTerminal,
-  onTurnOn,
-  onRecheck,
-  onCommandFinished,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly row: CodingProviderSetupRow;
-  readonly serverConfig: ServerConfig | null;
-  readonly platformOs: ServerConfig["environment"]["platform"]["os"];
-  readonly canManageProviders: boolean;
-  readonly canOperateTerminal: boolean;
-  readonly canRefresh: boolean;
-  readonly checking: boolean;
-  readonly turningOn: boolean;
-  readonly terminalOpen: boolean;
-  readonly onToggleTerminal: () => void;
-  readonly onTurnOn: () => void;
-  readonly onRecheck: () => void;
-  readonly onCommandFinished: () => void;
-}) {
-  const gt = useGT();
-  const { isCopied, copyToClipboard } = useCopyToClipboard();
-
-  const needsSignInOnly = row.provider?.installed === true && row.status === "signIn";
-  const command = needsSignInOnly
-    ? serverConfig
-      ? resolveOnboardingProviderLoginCommand(row.provider!, serverConfig.settings, platformOs)
-      : ""
-    : row.terminalCommand?.trim() || resolveProviderCliInstallCommand(row.driver, platformOs) || "";
-  const displayCommand =
-    platformOs === "windows" && !needsSignInOnly && command ? `PS> ${command}` : command;
-  const canUseEmbeddedTerminal = canOperateTerminal && serverConfig !== null && command.length > 0;
-
-  const subtitle =
-    row.status === "disabled"
-      ? gt("Turned off on this machine")
-      : needsSignInOnly
-        ? canUseEmbeddedTerminal
-          ? gt("Installed · Sign in via built-in terminal")
-          : gt("Installed · Copy sign-in command and check again")
-        : canUseEmbeddedTerminal
-          ? gt("Run official script in built-in terminal")
-          : gt("Copy official command to run locally, then check again");
-
-  return (
-    <div data-silan-provider-row={row.driver} className="flex flex-col gap-2 px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <div className="flex min-w-36 flex-1 items-center gap-2.5">
-          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-silan-mist ring-1 ring-inset ring-border">
-            <ProviderInstanceIcon
-              driverKind={row.driver}
-              displayName={row.displayName}
-              badgeContent="none"
-              iconClassName="size-4"
-            />
-          </span>
-
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm leading-5 font-medium text-foreground">
-              {row.displayName}
-            </div>
-            <div className="truncate text-xs leading-4.5 text-muted-foreground">{subtitle}</div>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {row.status === "disabled" ? (
             <Button
-              type="button"
               size="xs"
               variant="outline"
-              disabled={!canManageProviders || turningOn}
-              onClick={onTurnOn}
+              render={
+                <Link
+                  to="/settings/providers"
+                  search={{
+                    environmentId: row.settingsSearch?.environmentId ?? environmentId,
+                    instanceId: row.settingsSearch?.instanceId ?? row.instanceId,
+                  }}
+                />
+              }
             >
-              <T>Turn on</T>
+              <T>Set up</T>
             </Button>
-          ) : canUseEmbeddedTerminal ? (
-            <button
-              type="button"
-              onClick={onToggleTerminal}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <TerminalIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {terminalOpen ? (
-                  <T>Hide terminal</T>
-                ) : needsSignInOnly ? (
-                  <T>Sign in in terminal</T>
-                ) : (
-                  <T>Terminal install</T>
-                )}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={checking || !canRefresh}
-              onClick={onRecheck}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
-            >
-              <RefreshCwIcon
-                className={cn("size-3 shrink-0", checking && "animate-spin")}
-                aria-hidden="true"
-              />
-              <span>
-                <T>Check again</T>
-              </span>
-            </button>
           )}
         </div>
       </div>
 
-      {command && row.status !== "disabled" ? (
+      {installing && installProgress ? (
+        <div className="space-y-1.5">
+          {installProgress.stepTotal && installProgress.stepTotal > 1 ? (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+              <span
+                className={cn(
+                  installProgress.stepIndex === 1
+                    ? "font-medium text-primary"
+                    : "text-muted-foreground",
+                )}
+              >
+                {installProgress.stepIndex === 1 && installProgress.totalMb
+                  ? gt("1. Download Node.js ({downloaded} / {total} MB)", {
+                      downloaded: installProgress.downloadedMb,
+                      total: installProgress.totalMb,
+                    })
+                  : gt("1. Download Node.js")}
+              </span>
+              <span className="text-muted-foreground" aria-hidden="true">
+                →
+              </span>
+              <span
+                className={cn(
+                  installProgress.stepIndex === 2
+                    ? "font-medium text-primary"
+                    : "text-muted-foreground",
+                )}
+              >
+                {installProgress.stepIndex === 2 && installProgress.totalMb
+                  ? gt("2. Install {provider} ({downloaded} / {total} MB)", {
+                      provider: row.displayName,
+                      downloaded: installProgress.downloadedMb,
+                      total: installProgress.totalMb,
+                    })
+                  : gt("2. Install {provider}", { provider: row.displayName })}
+              </span>
+            </div>
+          ) : null}
+          <div className="h-1.5 overflow-hidden rounded-full bg-silan-mist">
+            <div
+              className="h-full rounded-full bg-primary transition-[width] duration-150"
+              style={{ width: `${installProgress.percent ?? 20}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {installProgress?.failed ? (
+        <div
+          role="alert"
+          data-provider-missing-checksum={installProgress.missingChecksum ? "" : undefined}
+          className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground"
+        >
+          <p className="leading-relaxed [overflow-wrap:anywhere]">
+            {installProgress.message ?? gt("Installation failed. No incomplete files were kept.")}
+          </p>
+          {installProgress.missingChecksum && canManageProviders ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="xs" variant="outline" onClick={onUseLocalVersion}>
+                <T>Use local installed version</T>
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                render={
+                  <Link
+                    to="/settings/providers"
+                    search={{ environmentId, instanceId: row.instanceId }}
+                  />
+                }
+              >
+                <T>Specify custom path</T>
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!installed && !row.isBundled && !canManagedInstall && cliInstallCommand && !installing ? (
         <div
           data-silan-provider-cmd={row.driver}
-          className="flex items-center justify-between gap-2 rounded-lg bg-(--silan-side-panel) px-2.5 py-1.5 ring-1 ring-inset ring-border"
+          className="flex items-center justify-between gap-2 rounded-lg bg-(--silan-paper) px-2.5 py-1.5 ring-1 ring-inset ring-border"
         >
           <code
             data-silan-mono=""
             className="min-w-0 flex-1 truncate text-xs leading-4.5 text-foreground"
           >
-            {displayCommand}
+            {displayCliInstallCommand}
           </code>
-          <button
+          <Button
             type="button"
-            onClick={() => copyToClipboard(command)}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            size="xs"
+            variant="ghost-muted"
+            onClick={() => copyToClipboard(cliInstallCommand)}
           >
             {isCopied ? (
               <CheckIcon className="size-3 text-silan-ok-foreground" aria-hidden="true" />
@@ -907,19 +1121,19 @@ function TerminalProviderSetupRow({
               <CopyIcon className="size-3" aria-hidden="true" />
             )}
             <span>{isCopied ? <T>Copied</T> : <T>Copy</T>}</span>
-          </button>
+          </Button>
         </div>
       ) : null}
 
-      {terminalOpen && canUseEmbeddedTerminal ? (
+      {terminalOpen && canUseEmbeddedTerminal && cliInstallCommand ? (
         <ProviderInstallTerminal
-          key={`${environmentId}:${row.instanceId}:${row.driver}:${needsSignInOnly ? "login" : "install"}`}
+          key={`${environmentId}:${row.instanceId}:${row.driver}:install`}
           environmentId={environmentId}
           providerInstanceId={row.instanceId}
           driver={row.driver}
           displayName={row.displayName}
           cwd={serverConfig.cwd}
-          command={command}
+          command={cliInstallCommand}
           keybindings={serverConfig.keybindings}
           onCommandFinished={onCommandFinished}
           onClose={() => {
@@ -928,55 +1142,100 @@ function TerminalProviderSetupRow({
           }}
         />
       ) : null}
-    </div>
-  );
-}
 
-function SettingsOnlyProviderSetupRow({
-  environmentId,
-  row,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly row: CodingProviderSetupRow;
-}) {
-  const targetEnvironmentId = row.settingsSearch?.environmentId ?? environmentId;
-  const targetInstanceId = row.settingsSearch?.instanceId ?? row.instanceId;
-
-  return (
-    <div
-      data-silan-provider-row={row.driver}
-      className="flex flex-wrap items-center gap-2.5 px-3 py-2.5"
-    >
-      <div className="flex min-w-36 flex-1 items-center gap-2.5">
-        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-silan-mist ring-1 ring-inset ring-border">
-          <ProviderInstanceIcon
-            driverKind={row.driver}
+      {authExpanded && row.provider ? (
+        row.driver === "codex" ? (
+          <div className="rounded-lg border border-border bg-background p-2">
+            <CodexSetupSection
+              presentation="onboarding"
+              environmentId={environmentId}
+              instanceId={row.instanceId}
+              provider={row.provider}
+              mode={readCodexSetupMode(existingConfig)}
+              enabled={row.provider.enabled}
+              readOnly={!canManageProviders}
+              existingCliDisabled={!canOperateTerminal}
+              displayName={row.displayName}
+              onModeChange={(setupMode) => {
+                if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+                void persistProviderInstance({
+                  operation: "upsert",
+                  instanceId: row.instanceId,
+                  instance: {
+                    ...existingInstance,
+                    enabled: true,
+                    config: { ...existingConfig, enabled: true, setupMode },
+                  },
+                }).then(() => {
+                  void refreshProviders({ environmentId, input: { instanceId: row.instanceId } });
+                });
+              }}
+            />
+          </div>
+        ) : row.provider.setup?.canAuthenticate === true ? (
+          <div className="rounded-lg border border-border bg-background px-3 py-1">
+            <ProviderAuthenticationSection
+              environmentId={environmentId}
+              environmentLabel={environmentLabel}
+              instanceId={row.instanceId}
+              provider={row.provider}
+              readOnly={!canManageProviders}
+            />
+          </div>
+        ) : cliLoginCommand && canUseEmbeddedTerminal ? (
+          <ProviderInstallTerminal
+            key={`${environmentId}:${row.instanceId}:${row.driver}:login`}
+            environmentId={environmentId}
+            providerInstanceId={row.instanceId}
+            driver={row.driver}
             displayName={row.displayName}
-            badgeContent="none"
-            iconClassName="size-4"
+            cwd={serverConfig.cwd}
+            command={cliLoginCommand}
+            keybindings={serverConfig.keybindings}
+            onCommandFinished={onCommandFinished}
+            onClose={() => {
+              onToggleAuth();
+              onCommandFinished();
+            }}
           />
-        </span>
-
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm leading-5 font-medium text-foreground">
-            {row.displayName}
+        ) : cliLoginCommand ? (
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-(--silan-paper) px-2.5 py-1.5 ring-1 ring-inset ring-border">
+            <code
+              data-silan-mono=""
+              className="min-w-0 flex-1 truncate text-xs leading-4.5 text-foreground"
+            >
+              {cliLoginCommand}
+            </code>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-muted"
+              onClick={() => copyToClipboard(cliLoginCommand)}
+            >
+              {isCopied ? (
+                <CheckIcon className="size-3 text-silan-ok-foreground" aria-hidden="true" />
+              ) : (
+                <CopyIcon className="size-3" aria-hidden="true" />
+              )}
+              <span>{isCopied ? <T>Copied</T> : <T>Copy</T>}</span>
+            </Button>
           </div>
-          <div className="truncate text-xs leading-4.5 text-muted-foreground">
-            <T>Configure in Settings → Coding providers</T>
+        ) : (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
+            <span>
+              <T>Complete sign-in in Settings → Coding providers.</T>
+            </span>
+            <Link
+              to="/settings/providers"
+              search={{ environmentId, instanceId: row.instanceId }}
+              className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
+            >
+              <T>Open settings</T>
+              <ArrowUpRightIcon className="size-3" aria-hidden="true" />
+            </Link>
           </div>
-        </div>
-      </div>
-
-      <Link
-        to="/settings/providers"
-        search={{ environmentId: targetEnvironmentId, instanceId: targetInstanceId }}
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-primary ring-1 ring-inset ring-border transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        <span>
-          <T>Set up</T>
-        </span>
-        <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
-      </Link>
+        )
+      ) : null}
     </div>
   );
 }

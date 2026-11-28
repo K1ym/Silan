@@ -17,6 +17,7 @@ import { render } from "../../../test/render";
 const state = vi.hoisted(() => ({
   providers: null as unknown,
   config: null as unknown,
+  discoveries: null as unknown,
   canSaveModel: null as unknown,
   canTestModel: null as unknown,
   onboardingCompletedAt: null as string | null,
@@ -57,6 +58,17 @@ vi.mock(import("../../state/session"), async (original) => ({
   readEnvironmentScope: (() => true) as never,
 }));
 
+vi.mock(import("../../state/query"), async (original) => ({
+  ...(await original()),
+  useEnvironmentQuery: (() => ({
+    data: null,
+    error: null,
+    isPending: false,
+    isRefreshing: false,
+    refetch: vi.fn(),
+  })) as never,
+}));
+
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   return {
@@ -65,6 +77,9 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       providersValueAtom: (() => state.providers) as never,
       configValueAtom: (() => state.config) as never,
+      providerDiscoveriesAtom: (() => state.discoveries) as never,
+      providerInstallState: (() => "providerInstallState") as never,
+      discoverProviders: "discoverProviders" as never,
       refreshProviders: "refreshProviders" as never,
       updateSilanModelSettings: Object.assign("updateSilanModel", {
         permissionAtom: () => state.canSaveModel,
@@ -118,9 +133,10 @@ const readyCodex: ServerProvider = {
 function setup() {
   state.onboardingCompletedAt = null;
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([readyCodex]).pipe(Atom.keepAlive);
+  state.discoveries = Atom.make([]).pipe(Atom.keepAlive);
   state.config = Atom.make({
     cwd: "/home/dev/project",
-    environment: { environmentId: primaryId, platform: { os: "linux" } },
+    environment: { environmentId: primaryId, platform: { os: "linux", arch: "x64" } },
     keybindings: [],
     silanModelSettings: true,
     silanRuns: { modelConfigured: false },
@@ -128,6 +144,7 @@ function setup() {
       silanModel: null,
       providerInstances: {},
       projectSettingsOverrides: {},
+      dismissedProviderInstances: [],
     },
   }).pipe(Atom.keepAlive);
   state.canSaveModel = Atom.make(true).pipe(Atom.keepAlive);

@@ -20,11 +20,13 @@ import { render } from "../../../test/render";
 const state = vi.hoisted(() => ({
   providers: null as unknown,
   config: null as unknown,
+  discoveries: null as unknown,
   scopes: new Set<string>(),
   installStates: new Map<string, ProviderInstallState | null>(),
   startProviderInstall: vi.fn(),
   cancelProviderInstall: vi.fn(),
   refreshProviders: vi.fn(),
+  discoverProviders: vi.fn(),
   persistProviderInstance: vi.fn(),
   onReady: vi.fn(),
   onContinue: vi.fn(),
@@ -71,11 +73,13 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       providersValueAtom: (() => state.providers) as never,
       configValueAtom: (() => state.config) as never,
+      providerDiscoveriesAtom: (() => state.discoveries) as never,
       providerInstallState: ((target: { input: { instanceId: string } }) =>
         `installState:${target.input.instanceId}`) as never,
       startProviderInstall: "startProviderInstall" as never,
       cancelProviderInstall: "cancelProviderInstall" as never,
       refreshProviders: "refreshProviders" as never,
+      discoverProviders: "discoverProviders" as never,
     },
   };
 });
@@ -87,6 +91,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     if (key === "startProviderInstall") return state.startProviderInstall;
     if (key === "cancelProviderInstall") return state.cancelProviderInstall;
     if (key === "refreshProviders") return state.refreshProviders;
+    if (key === "discoverProviders") return state.discoverProviders;
     return vi.fn().mockResolvedValue(AsyncResult.success(undefined));
   }) as never,
 }));
@@ -117,7 +122,7 @@ import { CodingProviderSetupCard } from "./CodingProviderSetupCard";
 const primaryId = EnvironmentId.make("primary");
 
 function makeProvider(
-  driver: "codex" | "antigravity" | "claudeAgent",
+  driver: "codex" | "antigravity" | "claudeAgent" | "opencode" | "cursor" | "fx",
   overrides: Partial<ServerProvider> = {},
 ): ServerProvider {
   return {
@@ -139,18 +144,26 @@ function makeProvider(
 function setup(options?: {
   providers?: ReadonlyArray<ServerProvider>;
   os?: "linux" | "darwin" | "windows";
+  unsupportedProviderDrivers?: ReadonlyArray<ProviderDriverKind>;
   allowTerminal?: boolean;
   installStates?: Record<string, ProviderInstallState | null>;
 }) {
   const providers = options?.providers ?? [
-    makeProvider("codex"),
-    makeProvider("antigravity"),
-    makeProvider("claudeAgent"),
+    makeProvider("codex", { setup: { canAuthenticate: true, canInstall: true } }),
+    makeProvider("antigravity", { setup: { canAuthenticate: true, canInstall: true } }),
+    makeProvider("claudeAgent", { setup: { canAuthenticate: false, canInstall: false } }),
   ];
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>(providers).pipe(Atom.keepAlive);
+  state.discoveries = Atom.make([]).pipe(Atom.keepAlive);
   state.config = Atom.make({
     cwd: "/home/dev/project",
-    environment: { environmentId: primaryId, platform: { os: options?.os ?? "windows" } },
+    environment: {
+      environmentId: primaryId,
+      platform: { os: options?.os ?? "windows", arch: "x64" },
+    },
+    ...(options?.unsupportedProviderDrivers
+      ? { unsupportedProviderDrivers: options.unsupportedProviderDrivers }
+      : {}),
     keybindings: [],
     silanModelSettings: true,
     silanRuns: { modelConfigured: true },
@@ -158,6 +171,7 @@ function setup(options?: {
       silanModel: null,
       providerInstances: {},
       projectSettingsOverrides: {},
+      dismissedProviderInstances: [],
     },
   }).pipe(Atom.keepAlive);
   state.scopes = new Set<string>([
@@ -172,12 +186,13 @@ function setup(options?: {
   state.startProviderInstall.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.cancelProviderInstall.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.discoverProviders.mockReset().mockResolvedValue(AsyncResult.success({ discoveries: [] }));
   state.persistProviderInstance.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.onReady.mockReset();
   state.onContinue.mockReset();
 }
 
-it("renders chat (3a) card with one-click install, live progress bar + cancel, terminal install + OS command, and only runs on explicit click", async () => {
+it("renders chat card with managed install, two-step progress + cancel, terminal install, and only installs on explicit click", async () => {
   setup({
     os: "windows",
     installStates: {
@@ -185,11 +200,14 @@ it("renders chat (3a) card with one-click install, live progress bar + cancel, t
         driver: ProviderDriverKind.make("antigravity"),
         phase: "downloading",
         operationId: "op-ag-1",
-        downloadedBytes: 64,
-        totalBytes: 100,
+        downloadedBytes: 64_000_000,
+        totalBytes: 100_000_000,
         version: "1.0.0",
         installedVersion: null,
         source: null,
+        step: "node",
+        stepIndex: 1,
+        stepTotal: 2,
         canRemove: false,
         message: null,
       },
@@ -253,16 +271,20 @@ it("renders chat (3a) card with one-click install, live progress bar + cancel, t
   await expect.element(screen.getByText("Antigravity")).toBeInTheDocument();
   await expect.element(screen.getByText("Claude Code")).toBeInTheDocument();
   await expect.element(screen.getByText("64%")).toBeInTheDocument();
+  await expect.element(screen.getByText("1. Download Node.js (64 / 100 MB)")).toBeInTheDocument();
   await expect
     .element(screen.getByText(/PS> irm https:\/\/claude\.ai\/install\.ps1/))
     .toBeInTheDocument();
 
-  // Security boundary: nothing runs automatically on mount.
+  // Security boundary: installs never run automatically on mount.
   expect(state.startProviderInstall).not.toHaveBeenCalled();
   expect(state.cancelProviderInstall).not.toHaveBeenCalled();
   expect(state.onReady).not.toHaveBeenCalled();
 
-  await userEvent.click(screen.getByRole("button", { name: "One-click install" }));
+  const codexRow = screen.container.querySelector('[data-silan-provider-row="codex"]');
+  const codexInstallBtn = codexRow?.querySelector("button");
+  expect(codexInstallBtn?.textContent).toContain("Install");
+  await userEvent.click(codexInstallBtn as HTMLElement);
   expect(state.persistProviderInstance).toHaveBeenCalledTimes(1);
   expect(state.startProviderInstall).toHaveBeenCalledWith({
     environmentId: primaryId,
@@ -275,10 +297,71 @@ it("renders chat (3a) card with one-click install, live progress bar + cancel, t
     input: { instanceId: ProviderInstanceId.make("antigravity"), operationId: "op-ag-1" },
   });
 
-  await userEvent.click(screen.getByRole("button", { name: "Terminal install" }));
+  const claudeRow = screen.container.querySelector('[data-silan-provider-row="claudeAgent"]');
+  const claudeInstallBtn = claudeRow?.querySelector("button");
+  await userEvent.click(claudeInstallBtn as HTMLElement);
   await expect.element(screen.getByTestId("mock-install-terminal")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Finish terminal" }));
   expect(state.refreshProviders).toHaveBeenCalled();
+});
+
+it("renders onboarding variant matching Prototype 06: detected on top, Sign in + Switch, Enable for Cursor, and host OS filtering", async () => {
+  setup({
+    os: "windows",
+    unsupportedProviderDrivers: [ProviderDriverKind.make("fx")],
+    providers: [
+      makeProvider("claudeAgent", {
+        installed: true,
+        enabled: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        version: "1.0.36",
+        setup: { canAuthenticate: false, canInstall: true, installSource: "local" },
+      }),
+      makeProvider("opencode", {
+        installed: true,
+        enabled: true,
+        status: "warning",
+        auth: { status: "unauthenticated" },
+        version: "0.4.2",
+        setup: { canAuthenticate: true, canInstall: true, installSource: "local" },
+      }),
+      makeProvider("codex", {
+        installed: false,
+        enabled: true,
+        setup: { canAuthenticate: true, canInstall: true },
+      }),
+      makeProvider("cursor", {
+        installed: false,
+        enabled: false,
+        status: "disabled",
+        setup: { canAuthenticate: true, canInstall: false, installSource: "bundled" },
+      }),
+      makeProvider("fx", {
+        installed: false,
+        setup: { canAuthenticate: false, canInstall: true, supportedOnHost: false },
+      }),
+    ],
+  });
+
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <CodingProviderSetupCard environmentId={primaryId} variant="onboarding" />
+    </RegistryContext.Provider>,
+    { router: "/welcome" },
+  );
+
+  await expect.element(screen.getByText("2 available on this device")).toBeInTheDocument();
+  expect(screen.container.querySelector('[data-silan-provider-row="fx"]')).toBeNull();
+  const rows = [...screen.container.querySelectorAll("[data-silan-provider-row]")].map((el) =>
+    el.getAttribute("data-silan-provider-row"),
+  );
+  expect(rows.slice(0, 2)).toEqual(["claudeAgent", "opencode"]);
+  await expect.element(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Enable" })).toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Add more providers" }))
+    .toBeInTheDocument();
 });
 
 it("falls back to copy-command + Check again when terminal scope is unavailable", async () => {
@@ -294,10 +377,6 @@ it("falls back to copy-command + Check again when terminal scope is unavailable"
   await expect
     .element(screen.getByText(/curl -fsSL https:\/\/claude\.ai\/install\.sh/))
     .toBeInTheDocument();
-  expect(screen.container.querySelector("button")?.textContent).not.toContain("Terminal install");
-  await expect
-    .element(screen.getByRole("button", { name: "Terminal install" }))
-    .not.toBeInTheDocument();
 
   const claudeRow = screen.container.querySelector('[data-silan-provider-row="claudeAgent"]');
   expect(claudeRow).not.toBeNull();
@@ -307,11 +386,11 @@ it("falls back to copy-command + Check again when terminal scope is unavailable"
   expect(state.refreshProviders).toHaveBeenCalled();
 });
 
-it("renders modal (3b) variant and transitions to ready + invokes onReady and onContinue when a provider becomes ready", async () => {
+it("renders modal variant and transitions to ready + invokes onReady and onContinue when a provider becomes ready", async () => {
   const providersAtom = Atom.make<ReadonlyArray<ServerProvider>>([
-    makeProvider("codex"),
-    makeProvider("antigravity"),
-    makeProvider("claudeAgent"),
+    makeProvider("codex", { setup: { canAuthenticate: true, canInstall: true } }),
+    makeProvider("antigravity", { setup: { canAuthenticate: true, canInstall: true } }),
+    makeProvider("claudeAgent", { setup: { canAuthenticate: false, canInstall: false } }),
   ]).pipe(Atom.keepAlive);
 
   setup({ os: "linux" });

@@ -1,81 +1,30 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { silanModelConfigured } from "@t3tools/client-runtime/state/silan";
 import {
-  AuthProvidersManageScope,
-  AuthTerminalOperateScope,
-  ThreadId,
   type EnvironmentId,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-  type ResolvedKeybindingsConfig,
   type ServerConfig,
-  type ServerProvider,
   type SilanModelSettingsWrite,
 } from "@t3tools/contracts";
-import { Link, useNavigate } from "@tanstack/react-router";
-import * as Schema from "effect/Schema";
 import { T, useGT, useLocale } from "gt-react";
 import {
-  CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  CopyIcon,
-  DownloadIcon,
   LaptopIcon,
   ShieldIcon,
-  TerminalIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
-import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
 import { AddEnvironmentDialog } from "../../components/settings/AddEnvironmentDialog";
-import { AddProviderInstanceDialog } from "../../components/settings/AddProviderInstanceDialog";
-import { CodexSetupSection } from "../../components/settings/CodexSetupSection";
-import { readCodexSetupMode } from "../../components/settings/CodexSetupSection.logic";
-import { ProviderAuthenticationSection } from "../../components/settings/ProviderAuthenticationSection";
-import { ProviderCliInstallSection } from "../../components/settings/ProviderCliInstallSection";
-import {
-  ProviderSetupSection,
-  readAntigravityAuthMethod,
-} from "../../components/settings/ProviderSetupSection";
-import { TerminalViewport } from "../../components/ThreadTerminalDrawer";
-import { Button, InlineButton } from "../../components/ui/button";
+import { CodingProviderSetupCard } from "../../components/silan/CodingProviderSetupCard";
+import { buildCodingProviderSetupRows } from "../../components/silan/CodingProviderSetupCard.logic";
 import { ScrollArea } from "../../components/ui/scroll-area";
-import { toastManager } from "../../components/ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isElectron } from "../../env";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
-import {
-  persistClientSettingsUpdate,
-  useClientSettings,
-  usePersistEnvironmentProviderInstanceMutation,
-} from "../../hooks/useSettings";
-import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
+import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { completeOnboarding } from "../../onboarding/firstRun";
-import {
-  resolveOnboardingProviderInstallCommand,
-  resolveOnboardingProviderLoginCommand,
-  resolveProviderCliInstallCommand,
-} from "../../onboarding/providerReadiness.logic";
-import {
-  cliTerminalStep,
-  codexCardProvider,
-  codexNeedsSetup,
-  turnedOnInstance,
-} from "../../onboarding/welcomePage.logic";
 import { useEnvironments } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import { terminalEnvironment } from "../../state/terminal";
-import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SilanCoverFlower, SilanSpineFlower, SilanWordmark } from "./SilanBrandMarks";
 import { SilanModelCard } from "./SilanModelCard";
@@ -85,32 +34,8 @@ import {
   type SilanModelDraft,
   type SilanModelValidationError,
 } from "./silanModelCard.logic";
-import {
-  buildSilanCommonProviderCells,
-  listSilanReadyProviders,
-  resolveSilanOnboardingSetupState,
-  type SilanCommonProviderCell,
-} from "./silanOnboarding.logic";
+import { resolveSilanOnboardingSetupState } from "./silanOnboarding.logic";
 import "./silanOnboarding.css";
-
-const ONBOARDING_TERMINAL_THREAD_ID = ThreadId.make("silan-onboarding-provider-setup");
-
-type TerminalLoginDriver = "codex" | "claudeAgent";
-
-interface ProviderTerminalSession {
-  readonly environmentId: EnvironmentId;
-  readonly driver: TerminalLoginDriver;
-  readonly providerInstanceId: ProviderInstanceId;
-  readonly cwd: string;
-  readonly command: string;
-  readonly keybindings: ResolvedKeybindingsConfig;
-}
-
-function asTerminalLoginDriver(driver: ProviderDriverKind): TerminalLoginDriver | null {
-  if (driver === "codex") return "codex";
-  if (driver === "claudeAgent") return "claudeAgent";
-  return null;
-}
 
 function SilanLanguageSwitch({
   isChinese,
@@ -353,11 +278,7 @@ function SilanOnboardingSetupStep({
   readonly onDone: () => void | Promise<void>;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
   const { environments } = useEnvironments();
-  const computerLabel =
-    environments.find((candidate) => candidate.environmentId === environmentId)?.label ??
-    gt("this computer");
 
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
@@ -366,9 +287,6 @@ function SilanOnboardingSetupStep({
   const updateSilanModel = useAtomCommand(serverEnvironment.updateSilanModelSettings, {
     reportFailure: false,
   });
-  const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
-  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
-  const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const canSaveModel = useAtomValue(
     serverEnvironment.updateSilanModelSettings.permissionAtom(environmentId),
   );
@@ -401,14 +319,12 @@ function SilanOnboardingSetupStep({
     })),
   });
 
-  const [addingMoreOpen, setAddingMoreOpen] = useState(false);
-  const [turningOnId, setTurningOnId] = useState<ProviderInstanceId | null>(null);
-  const [codexSetupId, setCodexSetupId] = useState<ProviderInstanceId | null>(null);
-  const [antigravitySetupId, setAntigravitySetupId] = useState<ProviderInstanceId | null>(null);
-  const [cliInstallCell, setCliInstallCell] = useState<SilanCommonProviderCell | null>(null);
-  const [cliTerminalFor, setCliTerminalFor] = useState<ProviderInstanceId | null>(null);
-  const [authInstanceId, setAuthInstanceId] = useState<ProviderInstanceId | null>(null);
-  const [terminalSession, setTerminalSession] = useState<ProviderTerminalSession | null>(null);
+  const { rows: providerRows, availableCount } = buildCodingProviderSetupRows({
+    providers,
+    settings: serverConfig?.settings,
+    serverConfig,
+    policy: serverConfig?.managedPolicy,
+  });
 
   const handleAutoSaveModel = async (value: SilanModelSettingsWrite): Promise<boolean> => {
     if (!canSaveModel || serverConfig?.silanModelSettings !== true) return false;
@@ -425,116 +341,6 @@ function SilanOnboardingSetupStep({
     }
     setSaveError(gt("Could not save the Silan model settings."));
     return false;
-  };
-
-  const [lastCodex, setLastCodex] = useState<ServerProvider | null>(null);
-  const listedCodex =
-    codexSetupId === null
-      ? undefined
-      : providers?.find((provider) => provider.instanceId === codexSetupId);
-  if (listedCodex !== undefined && listedCodex !== lastCodex) setLastCodex(listedCodex);
-  const codexSetupProvider = codexCardProvider({
-    providers,
-    instanceId: codexSetupId,
-    last: lastCodex,
-    settings: serverConfig?.settings,
-  });
-  if (listedCodex !== undefined && codexSetupProvider === null) setCodexSetupId(null);
-
-  const startTerminalLogin = (provider: ServerProvider) => {
-    const loginDriver = asTerminalLoginDriver(provider.driver);
-    if (
-      loginDriver === null ||
-      serverConfig === null ||
-      !readEnvironmentScope(environmentId, AuthTerminalOperateScope)
-    ) {
-      return;
-    }
-    setTerminalSession({
-      environmentId,
-      driver: loginDriver,
-      providerInstanceId: provider.instanceId,
-      cwd: serverConfig.cwd,
-      command: provider.installed
-        ? resolveOnboardingProviderLoginCommand(
-            provider,
-            serverConfig.settings,
-            serverConfig.environment.platform.os,
-          )
-        : resolveOnboardingProviderInstallCommand(
-            loginDriver,
-            serverConfig.environment.platform.os,
-          ),
-      keybindings: serverConfig.keybindings,
-    });
-  };
-
-  const cliProvider =
-    cliTerminalFor === null
-      ? undefined
-      : providers?.find((provider) => provider.instanceId === cliTerminalFor);
-  const cliStep =
-    cliProvider === undefined ? "done" : cliTerminalStep(cliProvider, serverConfig?.settings);
-  if (cliProvider !== undefined && cliStep !== "wait") {
-    setCliTerminalFor(null);
-    if (cliStep === "open") startTerminalLogin(cliProvider);
-  }
-
-  const handleTurnOnProvider = async (provider: ServerProvider) => {
-    if (serverConfig === null || turningOnId !== null) return;
-    setTurningOnId(provider.instanceId);
-    const instance = serverConfig.settings.providerInstances[provider.instanceId] ?? {
-      driver: provider.driver,
-    };
-    const result = await persistProviderInstance({
-      operation: "upsert",
-      instanceId: provider.instanceId,
-      instance: turnedOnInstance(instance),
-    });
-    setTurningOnId(null);
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        const cause = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: gt("Could not enable provider"),
-          ...(cause instanceof Error ? { description: cause.message } : {}),
-        });
-      }
-      return;
-    }
-    void refreshProviders({ environmentId, input: { instanceId: provider.instanceId } });
-  };
-
-  const handleSignInClick = (cell: SilanCommonProviderCell) => {
-    const { provider } = cell;
-    if (!provider) return;
-    if (serverConfig !== null && codexNeedsSetup(provider, serverConfig.settings)) {
-      setAuthInstanceId(null);
-      setCodexSetupId((current) => (current === provider.instanceId ? null : provider.instanceId));
-      return;
-    }
-    if (
-      asTerminalLoginDriver(provider.driver) !== null &&
-      canOperateTerminal &&
-      serverConfig !== null
-    ) {
-      setCodexSetupId(null);
-      setAuthInstanceId(null);
-      startTerminalLogin(provider);
-      return;
-    }
-    if (provider.setup?.canAuthenticate === true && canManageProviders) {
-      setCodexSetupId(null);
-      setAuthInstanceId((current) =>
-        current === provider.instanceId ? null : provider.instanceId,
-      );
-      return;
-    }
-    void navigate({
-      to: "/settings/providers",
-      search: { environmentId, instanceId: provider.instanceId },
-    });
   };
 
   const completeAndExit = async () => {
@@ -572,37 +378,6 @@ function SilanOnboardingSetupStep({
     const error = strict.kind === "invalid" ? strict.error : "missingApiKey";
     setValidationError(error);
     focusModelField(error);
-  };
-
-  const handleInstallClick = (cell: SilanCommonProviderCell) => {
-    const { provider } = cell;
-    if (cell.driver === "codex" && provider) {
-      setAntigravitySetupId(null);
-      setCliInstallCell(null);
-      setAuthInstanceId(null);
-      setCodexSetupId((current) => (current === provider.instanceId ? null : provider.instanceId));
-      return;
-    }
-    if (cell.driver === "antigravity") {
-      setCodexSetupId(null);
-      setCliInstallCell(null);
-      setAuthInstanceId(null);
-      setAntigravitySetupId((current) => (current === cell.instanceId ? null : cell.instanceId));
-      return;
-    }
-    const platform = serverConfig?.environment.platform.os ?? "unknown";
-    if (resolveProviderCliInstallCommand(cell.driver, platform) !== null) {
-      setCodexSetupId(null);
-      setAntigravitySetupId(null);
-      setAuthInstanceId(null);
-      setTerminalSession(null);
-      setCliInstallCell((current) => (current?.instanceId === cell.instanceId ? null : cell));
-      return;
-    }
-    void navigate({
-      to: "/settings/providers",
-      search: { environmentId, instanceId: cell.instanceId },
-    });
   };
 
   const handleFinish = async () => {
@@ -657,40 +432,6 @@ function SilanOnboardingSetupStep({
     setSaveError(null);
     await completeAndExit();
   };
-
-  const commonCells = buildSilanCommonProviderCells({
-    providers,
-    settings: serverConfig?.settings,
-    policy: serverConfig?.managedPolicy,
-  });
-  const readyProviders = listSilanReadyProviders({
-    providers,
-    settings: serverConfig?.settings,
-    policy: serverConfig?.managedPolicy,
-  });
-  const activeAuthProvider =
-    authInstanceId === null
-      ? undefined
-      : providers?.find((candidate) => candidate.instanceId === authInstanceId);
-  if (activeAuthProvider?.auth.status === "authenticated") {
-    setAuthInstanceId(null);
-  }
-  const activeAntigravityProvider =
-    antigravitySetupId === null
-      ? undefined
-      : providers?.find((candidate) => candidate.instanceId === antigravitySetupId);
-  const activeAntigravityInstance =
-    antigravitySetupId !== null
-      ? serverConfig?.settings.providerInstances[antigravitySetupId]
-      : undefined;
-  const activeCliInstallProvider =
-    cliInstallCell !== null
-      ? providers?.find((candidate) => candidate.instanceId === cliInstallCell.instanceId)
-      : undefined;
-  if (cliInstallCell !== null && activeCliInstallProvider?.installed) {
-    setCliInstallCell(null);
-  }
-  const platformOs = serverConfig?.environment.platform.os ?? "unknown";
 
   return (
     <div
@@ -752,6 +493,27 @@ function SilanOnboardingSetupStep({
                   </span>
                 </div>
               )}
+            </div>
+
+            <div className="min-w-0">
+              <div className="text-xs text-muted-foreground">
+                <T>Coding providers</T>
+              </div>
+              <div className="mt-1.5 text-xs leading-5 text-muted-foreground">
+                {providers == null ? (
+                  <T>Scanning…</T>
+                ) : availableCount > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 text-foreground">
+                    <span
+                      className="size-1.75 shrink-0 rounded-full bg-silan-ok"
+                      aria-hidden="true"
+                    />
+                    <span>{gt("{count} available on this device", { count: availableCount })}</span>
+                  </span>
+                ) : (
+                  <T>Optional · add anytime in Settings</T>
+                )}
+              </div>
             </div>
 
             <div className="min-w-0">
@@ -918,25 +680,23 @@ function SilanOnboardingSetupStep({
                 </button>
               </div>
 
-              {/* Bottom Optional Collapsible Strip: Coding & Task Tools */}
+              {/* Bottom Optional Collapsible Strip: Coding Providers (Prototype 06) */}
               <div
                 data-silan-onboarding-tools=""
                 className="overflow-hidden rounded-xl bg-background ring-1 ring-inset ring-border"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                   <div className="min-w-0 flex-1">
                     <div className="text-sm leading-5 font-medium text-foreground">
                       <T>Coding & task tools (optional)</T>
                     </div>
-                    {providers == null ? (
+                    {!toolsExpanded ? (
                       <p className="text-xs leading-4.5 text-muted-foreground">
-                        <T>Checking…</T>
-                      </p>
-                    ) : readyProviders.length > 0 ? (
-                      <p className="text-xs leading-4.5 text-muted-foreground">
-                        {gt("Ready: {names}", {
-                          names: readyProviders.map((entry) => entry.displayName).join(" · "),
-                        })}
+                        {providers == null
+                          ? gt("Scanning…")
+                          : availableCount > 0
+                            ? gt("{count} available on this device", { count: availableCount })
+                            : gt("No coding providers found on this device")}
                       </p>
                     ) : null}
                   </div>
@@ -950,7 +710,7 @@ function SilanOnboardingSetupStep({
                       {toolsExpanded ? (
                         <T>Hide tools</T>
                       ) : (
-                        gt("Show {count} tools", { count: commonCells.length })
+                        gt("Show {count} tools", { count: providerRows.length })
                       )}
                     </span>
                     {toolsExpanded ? (
@@ -962,147 +722,8 @@ function SilanOnboardingSetupStep({
                 </div>
 
                 {toolsExpanded ? (
-                  <div className="border-t border-border px-3.5 pt-2.5 pb-3">
-                    <div className="mb-2 flex items-center justify-end text-xs">
-                      <InlineButton
-                        tone="default"
-                        disabled={!canManageProviders}
-                        onClick={() => setAddingMoreOpen(true)}
-                      >
-                        <T>+ More providers…</T>
-                      </InlineButton>
-                    </div>
-
-                    <div className="grid grid-cols-1 border-y border-border sm:grid-cols-2">
-                      {commonCells.map((cell, index) => (
-                        <div
-                          key={cell.driver}
-                          className={cn(
-                            "flex h-12 min-w-0 items-center gap-2.5 border-border",
-                            index > 0 && "max-sm:border-t",
-                            index >= 2 && "sm:border-t",
-                            index % 2 === 0 ? "sm:border-r sm:pe-4 sm:ps-0.5" : "sm:pe-0.5 sm:ps-4",
-                          )}
-                        >
-                          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-silan-mist ring-1 ring-inset ring-foreground/6">
-                            <ProviderInstanceIcon
-                              driverKind={cell.driver}
-                              displayName={cell.displayName}
-                              badgeContent="none"
-                              iconClassName="size-4"
-                            />
-                          </span>
-                          <span className="min-w-0 truncate text-sm font-medium text-foreground">
-                            {cell.displayName}
-                          </span>
-                          {cell.version ? (
-                            <span
-                              data-silan-mono=""
-                              className="shrink-0 text-xs leading-4 text-muted-foreground"
-                            >
-                              {cell.version}
-                            </span>
-                          ) : null}
-                          <span className="flex-1" />
-                          <SilanCommonProviderStatusAction
-                            environmentId={environmentId}
-                            cell={cell}
-                            platform={platformOs}
-                            turningOn={turningOnId === cell.instanceId}
-                            canManageProviders={canManageProviders}
-                            canOperateTerminal={canOperateTerminal}
-                            onSignIn={() => handleSignInClick(cell)}
-                            onInstall={() => handleInstallClick(cell)}
-                            onTurnOn={() => {
-                              if (cell.provider) void handleTurnOnProvider(cell.provider);
-                            }}
-                          />
-                        </div>
-                      ))}
-                    </div>
-
-                    {codexSetupProvider !== null && serverConfig !== null ? (
-                      <div className="mt-3">
-                        <OnboardingCodexInlineSetup
-                          environmentId={environmentId}
-                          provider={codexSetupProvider}
-                          serverConfig={serverConfig}
-                          onUseCliChange={(useCli) =>
-                            setCliTerminalFor(useCli ? codexSetupProvider.instanceId : null)
-                          }
-                        />
-                      </div>
-                    ) : null}
-
-                    {antigravitySetupId !== null && serverConfig !== null ? (
-                      <div className="mt-3 rounded-xl border border-border bg-background px-3 py-1">
-                        <ProviderSetupSection
-                          environmentId={environmentId}
-                          environmentLabel={computerLabel}
-                          instanceId={antigravitySetupId}
-                          provider={activeAntigravityProvider}
-                          binaryPath={
-                            activeAntigravityInstance?.config !== null &&
-                            typeof activeAntigravityInstance?.config === "object" &&
-                            "binaryPath" in activeAntigravityInstance.config &&
-                            typeof activeAntigravityInstance.config.binaryPath === "string"
-                              ? activeAntigravityInstance.config.binaryPath.trim()
-                              : ""
-                          }
-                          authMethod={readAntigravityAuthMethod(activeAntigravityInstance?.config)}
-                          enabled={activeAntigravityProvider?.enabled ?? true}
-                          readOnly={!canManageProviders}
-                          onEnable={() => {
-                            if (activeAntigravityProvider) {
-                              void handleTurnOnProvider(activeAntigravityProvider);
-                            }
-                          }}
-                        />
-                      </div>
-                    ) : null}
-
-                    {cliInstallCell !== null ? (
-                      <div className="mt-3 overflow-hidden rounded-xl border border-border">
-                        <ProviderCliInstallSection
-                          environmentId={environmentId}
-                          instanceId={cliInstallCell.instanceId}
-                          driver={cliInstallCell.driver}
-                          displayName={cliInstallCell.displayName}
-                          readOnly={!canManageProviders}
-                          compact
-                        />
-                      </div>
-                    ) : null}
-
-                    {activeAuthProvider !== undefined ? (
-                      <div className="mt-3 rounded-xl border border-border bg-background px-3 py-1">
-                        <ProviderAuthenticationSection
-                          key={`${environmentId}:${activeAuthProvider.instanceId}`}
-                          environmentId={environmentId}
-                          environmentLabel={computerLabel}
-                          instanceId={activeAuthProvider.instanceId}
-                          provider={activeAuthProvider}
-                          readOnly={!canManageProviders}
-                        />
-                      </div>
-                    ) : null}
-
-                    {terminalSession !== null ? (
-                      <OnboardingProviderTerminal
-                        key={`${terminalSession.environmentId}:${terminalSession.providerInstanceId}:${terminalSession.driver}`}
-                        session={terminalSession}
-                        onCommandFinished={() =>
-                          void refreshProviders({
-                            environmentId,
-                            input: { instanceId: terminalSession.providerInstanceId },
-                          })
-                        }
-                        onClose={() => {
-                          setTerminalSession(null);
-                          void refreshProviders({ environmentId, input: {} });
-                        }}
-                      />
-                    ) : null}
+                  <div className="border-t border-border px-4 pt-3 pb-3.5">
+                    <CodingProviderSetupCard environmentId={environmentId} variant="onboarding" />
                   </div>
                 ) : null}
               </div>
@@ -1149,396 +770,6 @@ function SilanOnboardingSetupStep({
           </footer>
         </form>
       </main>
-
-      {addingMoreOpen ? (
-        <AddProviderInstanceDialog
-          open
-          environmentId={environmentId}
-          environmentLabel={computerLabel}
-          showMoreProviders
-          onOpenChange={setAddingMoreOpen}
-          onCreated={() => {
-            void refreshProviders({ environmentId, input: {} });
-          }}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function SilanCommonProviderStatusAction({
-  environmentId,
-  cell,
-  platform,
-  turningOn,
-  canManageProviders,
-  canOperateTerminal,
-  onSignIn,
-  onInstall,
-  onTurnOn,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly cell: SilanCommonProviderCell;
-  readonly platform: ServerConfig["environment"]["platform"]["os"];
-  readonly turningOn: boolean;
-  readonly canManageProviders: boolean;
-  readonly canOperateTerminal: boolean;
-  readonly onSignIn: () => void;
-  readonly onInstall: () => void;
-  readonly onTurnOn: () => void;
-}) {
-  const gt = useGT();
-  const { isCopied, copyToClipboard } = useCopyToClipboard();
-  const cliInstallCommand = resolveProviderCliInstallCommand(cell.driver, platform);
-  const supportsManagedInstall =
-    cell.driver === "antigravity" || cell.provider?.setup?.canInstall === true;
-
-  switch (cell.status) {
-    case "checking":
-      return (
-        <span className="shrink-0 text-xs text-muted-foreground">
-          <T>Checking…</T>
-        </span>
-      );
-    case "ready":
-      return (
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-silan-ok-foreground">
-          <span className="size-1.5 rounded-full bg-silan-ok" aria-hidden="true" />
-          <T>Ready</T>
-        </span>
-      );
-    case "signIn":
-      return (
-        <span className="inline-flex shrink-0 items-center gap-2 text-xs">
-          <span className="text-silan-ochre-foreground">
-            <T>Not signed in</T>
-          </span>
-          <InlineButton tone="default" onClick={onSignIn}>
-            <T context="silan onboarding">Sign in</T>
-          </InlineButton>
-        </span>
-      );
-    case "disabled":
-      return (
-        <span className="inline-flex shrink-0 items-center gap-2 text-xs">
-          <span className="text-muted-foreground">
-            <T context="provider status">Off</T>
-          </span>
-          <InlineButton
-            tone="default"
-            disabled={!canManageProviders || turningOn}
-            onClick={onTurnOn}
-          >
-            <T>Turn on</T>
-          </InlineButton>
-        </span>
-      );
-    case "attention":
-      return (
-        <span className="shrink-0 text-xs">
-          <InlineButton
-            tone="default"
-            render={
-              <Link
-                to="/settings/providers"
-                search={{ environmentId, instanceId: cell.instanceId }}
-              />
-            }
-          >
-            <T>Set up</T>
-          </InlineButton>
-        </span>
-      );
-    case "notInstalled":
-      if (supportsManagedInstall) {
-        return (
-          <button
-            type="button"
-            disabled={!canManageProviders}
-            onClick={onInstall}
-            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-primary ring-1 ring-inset ring-primary/45 transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
-          >
-            <DownloadIcon className="size-3 shrink-0" aria-hidden="true" />
-            <span>
-              <T>One-click install</T>
-            </span>
-          </button>
-        );
-      }
-      if (cliInstallCommand) {
-        return (
-          <span className="inline-flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onInstall}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-(--silan-paper) px-2.5 text-xs font-medium whitespace-nowrap text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <TerminalIcon className="size-3 shrink-0" aria-hidden="true" />
-              <span>{canOperateTerminal ? <T>Terminal install</T> : <T>Install</T>}</span>
-            </button>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={gt("Copy {name} install command", { name: cell.displayName })}
-                    onClick={() => copyToClipboard(cliInstallCommand)}
-                    className="grid size-7 cursor-pointer place-items-center rounded-lg bg-(--silan-paper) text-muted-foreground ring-1 ring-inset ring-border transition-colors hover:bg-silan-row hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                  >
-                    {isCopied ? (
-                      <CheckIcon className="size-3 text-silan-ok-foreground" aria-hidden="true" />
-                    ) : (
-                      <CopyIcon className="size-3" aria-hidden="true" />
-                    )}
-                  </button>
-                }
-              />
-              <TooltipPopup side="top">
-                {isCopied ? gt("Copied") : gt("Copy install command")}
-              </TooltipPopup>
-            </Tooltip>
-          </span>
-        );
-      }
-      return (
-        <span className="shrink-0 text-xs">
-          <InlineButton
-            tone="default"
-            render={
-              <Link
-                to="/settings/providers"
-                search={{ environmentId, instanceId: cell.instanceId }}
-              />
-            }
-          >
-            <T>Set up</T>
-          </InlineButton>
-        </span>
-      );
-  }
-}
-
-function OnboardingCodexInlineSetup({
-  environmentId,
-  provider,
-  serverConfig,
-  onUseCliChange,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly provider: ServerProvider;
-  readonly serverConfig: ServerConfig;
-  readonly onUseCliChange: (useCli: boolean) => void;
-}) {
-  const gt = useGT();
-  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
-  const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
-  const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
-  const instanceId = provider.instanceId;
-  const instance = serverConfig.settings.providerInstances[instanceId] ?? {
-    driver: provider.driver,
-    config: {},
-  };
-  const config =
-    instance.config !== null && typeof instance.config === "object" ? instance.config : {};
-  const mode = readCodexSetupMode(config);
-  const changeMode = (setupMode: "managed" | "existing") => {
-    onUseCliChange(setupMode === "existing");
-    const unchanged = mode === setupMode && provider.enabled;
-    if (unchanged || !readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-    void persistProviderInstance({
-      operation: "upsert",
-      instanceId,
-      instance: { ...instance, enabled: true, config: { ...config, enabled: true, setupMode } },
-    }).then((result) => {
-      if (result._tag === "Failure") {
-        onUseCliChange(false);
-        if (!isAtomCommandInterrupted(result)) {
-          const cause = squashAtomCommandFailure(result);
-          toastManager.add({
-            type: "error",
-            title: gt("Could not save Codex setup"),
-            ...(cause instanceof Error ? { description: cause.message } : {}),
-          });
-        }
-      }
-    });
-  };
-  return (
-    <CodexSetupSection
-      presentation="onboarding"
-      environmentId={environmentId}
-      instanceId={instanceId}
-      provider={provider}
-      mode={mode}
-      enabled={provider.enabled}
-      readOnly={!canManageProviders}
-      existingCliDisabled={!canOperateTerminal}
-      displayName="Codex"
-      onModeChange={changeMode}
-    />
-  );
-}
-
-function OnboardingProviderTerminal({
-  session,
-  onCommandFinished,
-  onClose,
-}: {
-  readonly session: ProviderTerminalSession;
-  readonly onCommandFinished: () => void;
-  readonly onClose: () => void;
-}) {
-  const { command, cwd, driver, environmentId, keybindings, providerInstanceId } = session;
-  const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
-  const gt = useGT();
-  const [advancedTypography] = useLocalStorage(
-    TYPOGRAPHY_ADVANCED_STORAGE_KEY,
-    false,
-    Schema.Boolean,
-  );
-  const openTerminal = useAtomCommand(terminalEnvironment.open, { reportFailure: false });
-  const writeTerminal = useAtomCommand(terminalEnvironment.write, { reportFailure: false });
-  const closeTerminal = useAtomCommand(terminalEnvironment.close, { reportFailure: false });
-  const setupQueueRef = useRef(Promise.resolve());
-  const setupGenerationRef = useRef(0);
-  const activeSetupGenerationRef = useRef<number | null>(null);
-  const [terminalId] = useState(() => `silan-onboarding-${driver}-${randomUUID()}`);
-  const threadRef = scopeThreadRef(environmentId, ONBOARDING_TERMINAL_THREAD_ID);
-  const [setupAttempt, setSetupAttempt] = useState(0);
-  const [setupState, setSetupState] = useState<
-    "preparing" | "ready" | "openFailed" | "writeFailed"
-  >("preparing");
-  const terminalReady = setupState === "ready" || setupState === "writeFailed";
-  const commandRunning = useThreadRunningTerminalIds({
-    environmentId,
-    threadId: ONBOARDING_TERMINAL_THREAD_ID,
-  }).includes(terminalId);
-  const commandStartedRef = useRef(false);
-  const handleCommandFinished = useEffectEvent(onCommandFinished);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider status after the login command finishes
-  useEffect(() => {
-    if (commandRunning) {
-      commandStartedRef.current = true;
-    } else if (commandStartedRef.current) {
-      commandStartedRef.current = false;
-      handleCommandFinished();
-    }
-  }, [commandRunning]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens PTY session, writes sign-in command, and cleans up on unmount
-  useEffect(() => {
-    const generation = setupGenerationRef.current + 1;
-    setupGenerationRef.current = generation;
-    activeSetupGenerationRef.current = generation;
-    // oxlint-disable-next-line react/set-state-in-effect -- resets terminal status on retry
-    setSetupState("preparing");
-
-    setupQueueRef.current = setupQueueRef.current.then(async () => {
-      if (activeSetupGenerationRef.current !== generation) return;
-      if (!readEnvironmentScope(environmentId, AuthTerminalOperateScope)) {
-        setSetupState("openFailed");
-        return;
-      }
-      const opened = await openTerminal({
-        environmentId,
-        input: {
-          threadId: ONBOARDING_TERMINAL_THREAD_ID,
-          terminalId,
-          cwd,
-          providerInstanceId,
-        },
-      });
-      if (opened._tag !== "Success") {
-        if (activeSetupGenerationRef.current === generation) setSetupState("openFailed");
-        return;
-      }
-      if (activeSetupGenerationRef.current !== generation) return;
-      if (!readEnvironmentScope(environmentId, AuthTerminalOperateScope)) {
-        setSetupState("writeFailed");
-        return;
-      }
-      const wrote = await writeTerminal({
-        environmentId,
-        input: { threadId: ONBOARDING_TERMINAL_THREAD_ID, terminalId, data: command },
-      });
-      if (activeSetupGenerationRef.current !== generation) return;
-      setSetupState(wrote._tag === "Success" ? "ready" : "writeFailed");
-    });
-
-    return () => {
-      if (activeSetupGenerationRef.current === generation) {
-        activeSetupGenerationRef.current = null;
-      }
-      setupQueueRef.current = setupQueueRef.current.then(async () => {
-        if (!readEnvironmentScope(environmentId, AuthTerminalOperateScope)) return;
-        await closeTerminal({
-          environmentId,
-          input: { threadId: ONBOARDING_TERMINAL_THREAD_ID, terminalId, deleteHistory: true },
-        });
-      });
-    };
-  }, [
-    closeTerminal,
-    command,
-    cwd,
-    environmentId,
-    openTerminal,
-    providerInstanceId,
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- retry counter triggers PTY reopen
-    setupAttempt,
-    terminalId,
-    writeTerminal,
-  ]);
-
-  return (
-    <div
-      data-thread-terminal-drawer
-      className="mt-4 overflow-hidden rounded-xl border border-border bg-background text-foreground"
-    >
-      <div className="flex items-center justify-between border-b border-border px-3 py-1.5">
-        <span className="text-xs text-muted-foreground">
-          {!canOperateTerminal
-            ? gt("This connection cannot control terminals.")
-            : setupState === "ready"
-              ? gt("Review the command, then press Enter to run it.")
-              : setupState === "openFailed"
-                ? gt("Could not open the setup terminal.")
-                : gt("Preparing command...")}
-        </span>
-        <div className="flex items-center gap-1">
-          {setupState === "openFailed" ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={!canOperateTerminal}
-              onClick={() => setSetupAttempt((value) => value + 1)}
-            >
-              <T>Retry</T>
-            </Button>
-          ) : null}
-          <Button size="xs" variant="ghost-muted" onClick={onClose}>
-            <T>Close</T>
-          </Button>
-        </div>
-      </div>
-      <div className="h-56">
-        {terminalReady ? (
-          <TerminalViewport
-            threadRef={threadRef}
-            threadId={ONBOARDING_TERMINAL_THREAD_ID}
-            terminalId={terminalId}
-            terminalLabel={gt("Sign in: {agent}", { agent: driver })}
-            cwd={cwd}
-            providerInstanceId={providerInstanceId}
-            advancedTypography={advancedTypography}
-            onSessionExited={onClose}
-            autoFocus
-            visible
-            keybindings={keybindings}
-          />
-        ) : null}
-      </div>
     </div>
   );
 }
