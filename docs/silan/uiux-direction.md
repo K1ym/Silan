@@ -4,7 +4,7 @@
 
 ## 0. 总览（2026-11-25 更新）
 
-**原型位置：** 原型体积大，不进仓库，**现行版本**全部放在主检出的 `/home/ubuntu/.t3/projects/eremion/.t3/handoff/alice-uiux-prototypes/`（根目录仅留 49 份现行 HTML，完整页面与前端窗口映射见目录内 `README.md`；已取代的旧原型已移入 `archive/`，前端禁止参考）。
+**原型位置：** 原型体积大，不进仓库，**现行版本**全部放在维护者本地主检出的 `.t3/handoff/alice-uiux-prototypes/`（根目录仅留 49 份现行 HTML，完整页面与前端窗口映射见目录内 `README.md`；已取代的旧原型已移入 `archive/`，前端禁止参考）。
 
 **配套规范：**
 
