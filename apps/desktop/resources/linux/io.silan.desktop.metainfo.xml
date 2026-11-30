@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.silan.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Silan</name>
+  <summary>Desktop GUI for coding agents</summary>
+  <developer id="io.silan">
+    <name>Silan</name>
+  </developer>
+  <description>
+    <p>
+      Silan is an open-source local-first AI companion and coding workbench for
+      macOS, Windows, and Linux. Work with your existing agent subscriptions,
+      review code changes, and run commands in your projects.
+    </p>
+  </description>
+  <launchable type="desktop-id">silan.desktop</launchable>
+  <icon type="stock">silan</icon>
+  <provides>
+    <binary>silan</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <url type="homepage">https://silan.io</url>
+  <url type="bugtracker">https://github.com/K1ym/Silan/issues</url>
+  <url type="vcs-browser">https://github.com/K1ym/Silan</url>
+</component>

@@ -1,0 +1,17 @@
+export const SILAN_APP_BASE_NAME = "Silan";
+export const SILAN_APP_ID = "io.silan.desktop";
+export const SILAN_DEV_APP_ID = "io.silan.desktop.dev";
+export const SILAN_HOME_DIR_NAME = ".silan";
+export const SILAN_HOME_ENV = "SILAN_HOME";
+export const SILAN_PROTOCOL_SCHEME = "silan";
+export const SILAN_DEV_PROTOCOL_SCHEME = "silan-dev";
+export const SILAN_USER_DATA_DIR_NAME = "silan";
+export const SILAN_DEV_USER_DATA_DIR_NAME = "silan-dev";
+export const SILAN_LINUX_DESKTOP_ENTRY_NAME = "Silan.desktop";
+export const SILAN_LINUX_DEV_DESKTOP_ENTRY_NAME = "Silan.Development.desktop";
+export const SILAN_GITHUB_REPOSITORY = "K1ym/Silan";
+export const SILAN_REPOSITORY_URL = `https://github.com/${SILAN_GITHUB_REPOSITORY}`;
+export const SILAN_RELEASES_URL = `${SILAN_REPOSITORY_URL}/releases`;
+export const SILAN_ISSUES_URL = `${SILAN_REPOSITORY_URL}/issues`;
+export const SILAN_DOWNLOAD_URL = `https://github.com/${SILAN_GITHUB_REPOSITORY}/releases`;
+export const SILAN_PRIVACY_URL = `${SILAN_REPOSITORY_URL}/blob/main/docs/user/telemetry.md`;

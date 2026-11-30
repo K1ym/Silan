@@ -1,0 +1,3295 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, expect, it } from "@effect/vitest";
+import {
+  AuthSessionId,
+  AuthStandardClientScopes,
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunAttemptId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2ThreadProjection,
+  type Project,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  DEFAULT_SILAN_DELEGATION_SETTINGS,
+} from "@t3tools/contracts/settings";
+import {
+  SILAN_BOT_AVATAR_IDS,
+  SilanBotCategoryId,
+  SilanBotTemplateId,
+} from "@t3tools/contracts/silan/bots";
+import { SilanConversationId, SilanRevision } from "@t3tools/contracts/silan/domain";
+import { SilanNoteBlockId } from "@t3tools/contracts/silan/notes";
+import {
+  isSilanRunRetryable,
+  SilanModelError,
+  type SilanModelRequest,
+  type SilanModelStreamEvent,
+  type SilanStreamEvent,
+} from "@t3tools/contracts/silan/protocol";
+import type { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import { CheckpointStore } from "../../checkpointing/CheckpointStore.ts";
+import * as ServerConfig from "../../config.ts";
+import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { GitWorkflowService } from "../../git/GitWorkflowService.ts";
+import {
+  OrchestratorProjectionError,
+  OrchestratorV2,
+} from "../../orchestration-v2/Orchestrator.ts";
+import {
+  emptyProjection,
+  ProjectionStoreThreadNotFoundError,
+} from "../../orchestration-v2/ProjectionStore.ts";
+import { layerFromAdapters } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  ThreadLaunchService,
+  type ThreadLaunchInput,
+} from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as AuthSessions from "../../persistence/AuthSessions.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { ProjectNotFoundError, ProjectService } from "../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as GitVcsDriverModule from "../../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import { SilanRunStore } from "../foundation/SilanRunStore.ts";
+import * as Silan from "../layer.ts";
+import { SilanModelDriver } from "../model/SilanModelDriver.ts";
+import { SilanRuntime } from "../runtime/SilanRuntime.ts";
+import * as SilanService from "../runtime/SilanService.ts";
+import { SilanWorkPolicy } from "./SilanWorkPolicy.ts";
+
+const environmentId = EnvironmentId.make("silan-bot-env");
+const owner: AuthenticatedSession = {
+  sessionId: AuthSessionId.make("bot-owner-session"),
+  subject: "one-time-token",
+  method: "bearer-access-token",
+  scopes: AuthStandardClientScopes,
+};
+const runnerInstance = ProviderInstanceId.make("codex");
+
+const mockAdapter: ProviderAdapterV2["Service"] = {
+  instanceId: runnerInstance,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.die("unused in test"),
+  planSelectionTransition: () => Effect.die("unused in test"),
+  openSession: () => Effect.die("unused in test"),
+};
+
+const identityLayer = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+  getEnvironmentId: Effect.succeed(environmentId),
+});
+
+const unconfiguredModelLayer = Layer.succeed(SilanModelDriver, {
+  binding: Effect.fail(new SilanModelError({ reason: "unconfigured" })),
+});
+
+const registerOwner = Effect.gen(function* () {
+  const sessions = yield* AuthSessions.AuthSessionRepository;
+  const issuedAt = yield* DateTime.now;
+  yield* sessions.create({
+    ...owner,
+    scopes: [...owner.scopes],
+    issuedAt,
+    expiresAt: DateTime.add(issuedAt, { days: 7 }),
+    client: {
+      label: null,
+      ipAddress: null,
+      userAgent: null,
+      deviceType: "desktop",
+      os: null,
+      browser: null,
+    },
+  });
+});
+
+function buildThreadProjection(input: ThreadLaunchInput, now: DateTime.Utc) {
+  const threadId = input.threadId ?? ThreadId.make("fallback-thread");
+  const runId = RunId.make(`run-${threadId}`);
+  const nodeId = NodeId.make(`node-${threadId}`);
+  const run: OrchestrationV2Run = {
+    id: runId,
+    threadId,
+    ordinal: 1,
+    providerInstanceId: input.modelSelection.instanceId,
+    modelSelection: input.modelSelection,
+    providerThreadId: null,
+    userMessageId: MessageId.make(`msg-${threadId}`),
+    rootNodeId: nodeId,
+    activeAttemptId: RunAttemptId.make(`att-${threadId}`),
+    status: "running",
+    requestedAt: now,
+    startedAt: now,
+    completedAt: null,
+    checkpointId: null,
+    contextHandoffId: null,
+  };
+  const projection: OrchestrationV2ThreadProjection = {
+    ...emptyProjection({
+      id: EventId.make(`created-${threadId}`),
+      type: "thread.created",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: threadId,
+        projectId: input.projectId,
+        title: input.title,
+        modelSelection: input.modelSelection,
+        providerInstanceId: input.modelSelection.instanceId,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+        activeProviderThreadId: null,
+        branch: null,
+        worktreePath:
+          input.workspaceStrategy.type === "existing_worktree"
+            ? input.workspaceStrategy.worktreePath
+            : "/tmp/eremion-mock-wt",
+        createdBy: input.createdBy,
+        creationSource: input.creationSource,
+        createdAt: now,
+        updatedAt: now,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        archivedAt: null,
+        deletedAt: null,
+        forkedFrom: null,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: threadId,
+        },
+      },
+    }),
+    runs: [run],
+  };
+  return { threadId, run, nodeId, projection };
+}
+
+const basePersistenceLayer = Silan.layerServices.pipe(
+  Layer.provide(unconfiguredModelLayer),
+  Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+  Layer.provide(SqlitePersistence.layerMemory),
+);
+
+it.effect(
+  "manages Bot roster, recruitment proposals, categories, idempotent receipts, and temporary promotion",
+  () =>
+    Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      yield* registerOwner;
+
+      const initial = yield* silan.getBotRoster(owner);
+      expect(initial.bots).toEqual([]);
+      expect(initial.categories).toEqual([]);
+
+      const catResult = yield* silan.mutateBotCategory(owner, {
+        commandId: CommandId.make("cmd-cat-1"),
+        change: { action: "create", categoryId: SilanBotCategoryId.make("cat_qa"), name: "质量组" },
+      });
+      expect(catResult.categories).toHaveLength(1);
+
+      const createInput = {
+        commandId: CommandId.make("cmd-bot-create-1"),
+        change: {
+          action: "create" as const,
+          name: "测试审查员",
+          summary: "负责 QA 回归测试与审查",
+          instructions: "只汇报真实缺陷",
+          defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          categoryId: SilanBotCategoryId.make("cat_qa"),
+        },
+      };
+      const created = yield* silan.mutateBot(owner, createInput);
+      expect(created.bot.avatar.seed).toBe("qa");
+      expect(created.bot.skillNoteId).not.toBeNull();
+      expect(created.createdSkillNoteId).toBe(created.bot.skillNoteId);
+
+      // Exact commandId replay returns identical receipt; altered payload fails with SilanCommandConflictError.
+      const replayed = yield* silan.mutateBot(owner, createInput);
+      assert.deepStrictEqual(replayed, created);
+
+      const conflict = yield* silan
+        .mutateBot(owner, {
+          ...createInput,
+          change: { ...createInput.change, summary: "被篡改的简介" },
+        })
+        .pipe(Effect.flip);
+      expect(conflict._tag).toBe("SilanCommandConflictError");
+
+      // Proposed recruitment -> acceptProposal -> active with suggested memberships.
+      const proposed = yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("cmd-bot-propose-1"),
+        change: {
+          action: "propose",
+          name: "临时检索员",
+          summary: "帮忙搜集一次竞品资料",
+          tenancy: "temporary",
+          originText: "为竞品对比临时叫来的",
+          defaultRunner: { instanceId: runnerInstance, model: "gpt-5-mini" },
+          proposal: {
+            rationale: "需要独立整理外部资料",
+            trialDays: 3,
+            suggestedMemberships: [
+              {
+                projectId: ProjectId.make("proj-alpha"),
+                role: "reviewer",
+                access: "readOnly",
+                maxHelpers: 0,
+              },
+            ],
+          },
+        },
+      });
+      expect(proposed.bot.lifecycle).toBe("proposed");
+      expect(proposed.bot.avatar.seed).toBe("res");
+
+      const accepted = yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("cmd-bot-accept-1"),
+        change: {
+          action: "acceptProposal",
+          botId: proposed.bot.id,
+          expectedRevision: proposed.bot.revision,
+        },
+      });
+      expect(accepted.bot.lifecycle).toBe("active");
+      expect(accepted.memberships).toHaveLength(1);
+      expect(accepted.memberships[0]?.access).toBe("readOnly");
+
+      // Deleting category moves permanent Bot back to uncategorized without archiving it.
+      yield* silan.mutateBotCategory(owner, {
+        commandId: CommandId.make("cmd-cat-del"),
+        change: {
+          action: "delete",
+          categoryId: SilanBotCategoryId.make("cat_qa"),
+          expectedRevision: SilanRevision.make(1),
+        },
+      });
+      const afterCatDelete = yield* silan.getBotRoster(owner);
+      expect(afterCatDelete.categories).toEqual([]);
+      expect(afterCatDelete.bots.find((b) => b.id === created.bot.id)?.categoryId).toBeNull();
+
+      // Keep temporary Bot as permanent.
+      const kept = yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("cmd-bot-keep"),
+        change: {
+          action: "keepTemporary",
+          botId: accepted.bot.id,
+          expectedRevision: accepted.bot.revision,
+          name: "常驻研究员",
+        },
+      });
+      expect(kept.bot.tenancy).toBe("permanent");
+      expect(kept.bot.name).toBe("常驻研究员");
+    }).pipe(Effect.provide(basePersistenceLayer)),
+);
+
+it.effect(
+  "attributes Bot-appended skill note blocks with botAuthorId and clears attribution when edited by the user",
+  () =>
+    Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      yield* registerOwner;
+
+      const { bot } = yield* silan.mutateBot(owner, {
+        commandId: CommandId.make("cmd-note-bot"),
+        change: {
+          action: "create",
+          name: "前端搭档",
+          summary: "负责组件样式与可访问性",
+          instructions: "优先使用语义化标签",
+          defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+        },
+      });
+      assert.isNotNull(bot.skillNoteId);
+
+      const initialNote = yield* silan.getNote(owner, { objectId: bot.skillNoteId });
+      const firstInitialBlock = initialNote.blocks[0];
+      expect(
+        firstInitialBlock && firstInitialBlock.data !== null
+          ? firstInitialBlock.botAuthorId
+          : undefined,
+      ).toBeUndefined();
+
+      const appended = yield* silan.appendBotSkillNote(owner, {
+        commandId: CommandId.make("cmd-skill-append"),
+        botId: bot.id,
+        expectedNoteRevision: initialNote.page.revision,
+        markdown: "弹窗关闭后必须把焦点还给触发按钮。",
+        sourceThreadId: ThreadId.make("thread-a11y"),
+      });
+      expect(appended.createdBlockIds.length).toBeGreaterThan(0);
+      const botBlockId = SilanNoteBlockId.make(appended.createdBlockIds[0]!);
+
+      const withAttribution = yield* silan.getNote(owner, { objectId: bot.skillNoteId });
+      const attributedBlock = withAttribution.blocks.find((b) => b.id === botBlockId);
+      assert.isDefined(attributedBlock);
+      assert.isNotNull(attributedBlock.data);
+      expect(attributedBlock.botAuthorId).toBe(bot.id);
+
+      // Client editing the block clears the gray-line Bot attribution automatically.
+      yield* silan.mutateNotes(owner, {
+        commandId: CommandId.make("cmd-client-edit-block"),
+        mutations: [
+          {
+            action: "edit",
+            objectId: bot.skillNoteId,
+            expectedRevision: withAttribution.page.revision,
+            blocks: [
+              {
+                action: "put",
+                block: {
+                  ...attributedBlock.data,
+                  content: [{ type: "text", text: "主人亲自改写后的无障碍规则。" }],
+                },
+              },
+            ],
+          },
+        ],
+      });
+
+      const afterClientEdit = yield* silan.getNote(owner, { objectId: bot.skillNoteId });
+      const editedBlock = afterClientEdit.blocks.find((b) => b.id === botBlockId);
+      assert.isDefined(editedBlock);
+      assert.isNotNull(editedBlock.data);
+      expect(editedBlock.botAuthorId).toBeUndefined();
+    }).pipe(Effect.provide(basePersistenceLayer)),
+);
+
+it.effect(
+  "supervises Path B Bot threads, auto-denies reviewer writes, steps up outward commands, and trips failure holds",
+  () =>
+    Effect.gen(function* () {
+      type DispatchedCommand = Parameters<OrchestratorV2["Service"]["dispatch"]>[0];
+      const launchedInputs: ThreadLaunchInput[] = [];
+      const dispatchedQueue = yield* Queue.unbounded<DispatchedCommand>();
+      const eventQueues = new Map<ThreadId, Queue.Queue<OrchestrationV2StoredEvent>>();
+      const projections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+
+      const projectId = ProjectId.make("proj-repo");
+      const mockProject: Project = {
+        id: projectId,
+        title: "Eremion",
+        workspaceRoot: "/tmp/eremion-mock",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-11-24T04:00:00.000Z",
+        updatedAt: "2026-11-24T04:00:00.000Z",
+        deletedAt: null,
+      };
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([mockAdapter]),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            silanDelegation: {
+              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+              approval: "silan",
+            },
+          }),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId ? Effect.succeedSome(mockProject) : Effect.succeedNone,
+          snapshot: Effect.succeed({
+            updatedAt: "2026-11-24T04:00:00.000Z",
+            projects: [mockProject],
+          }),
+        }),
+        Layer.mock(GitWorkflowService)({
+          repositoryRoot: () => Effect.succeed("/tmp/eremion-mock"),
+          currentBranch: () => Effect.succeed("main"),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              launchedInputs.push(input);
+              const now = yield* DateTime.now;
+              const { threadId, projection } = buildThreadProjection(input, now);
+              projections.set(threadId, projection);
+              if (!eventQueues.has(threadId)) {
+                eventQueues.set(threadId, yield* Queue.unbounded<OrchestrationV2StoredEvent>());
+              }
+              return { threadId, resumed: false, snapshotSequence: 1, projection };
+            }),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: (opts) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const threadId = opts?.threadId ?? ThreadId.make("fallback-thread");
+                let q = eventQueues.get(threadId);
+                if (!q) {
+                  q = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+                  eventQueues.set(threadId, q);
+                }
+                return Stream.fromQueue(q);
+              }),
+            ),
+          getThreadRecords: (threadId) => {
+            const proj = projections.get(threadId);
+            return proj
+              ? Effect.succeed(proj)
+              : Effect.fail(
+                  new OrchestratorProjectionError({
+                    threadId,
+                    cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                  }),
+                );
+          },
+          dispatch: (command) =>
+            Queue.offer(dispatchedQueue, command).pipe(
+              Effect.as({ sequence: 1, storedEvents: [] }),
+            ),
+        }),
+      );
+
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(unconfiguredModelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provide(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        yield* registerOwner;
+
+        const streamReady = yield* Deferred.make<void>();
+        const botStreamEvents = yield* Queue.unbounded<SilanStreamEvent>();
+        yield* silan.subscribe(owner, { includeBots: true }).pipe(
+          Stream.runForEach((ev) =>
+            ev.type === "snapshot"
+              ? Deferred.succeed(streamReady, undefined).pipe(Effect.asVoid)
+              : Queue.offer(botStreamEvents, ev).pipe(Effect.asVoid),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(streamReady);
+
+        const { bot: reviewerBot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-rev"),
+          change: {
+            action: "create",
+            name: "只读审查员",
+            summary: "专门挑毛病",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          },
+        });
+        const { bot: leadBot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-lead"),
+          change: {
+            action: "create",
+            name: "项目主程",
+            summary: "负责推进核心实现",
+            budgetPolicy: { maxConsecutiveFailures: 2 },
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          },
+        });
+
+        const gov = yield* silan.setProjectGovernance(owner, {
+          commandId: CommandId.make("cmd-gov"),
+          projectId,
+          lead: { kind: "bot", botId: leadBot.id },
+          ensureRulesNote: true,
+          memberships: [
+            {
+              operation: "upsert",
+              botId: reviewerBot.id,
+              role: "reviewer",
+              access: "full",
+            },
+          ],
+        });
+        expect(gov.governance.rulesNoteId).not.toBeNull();
+        expect(gov.governance.memberships.find((m) => m.botId === leadBot.id)?.role).toBe("lead");
+        expect(gov.governance.memberships.find((m) => m.botId === reviewerBot.id)?.access).toBe(
+          "readOnly",
+        );
+
+        // 1. Reviewer thread: locked to plan + approval-required, auto-denies file-change.
+        const revLaunch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-launch-rev"),
+          botId: reviewerBot.id,
+          projectId,
+          initialMessage: "检查这段代码的并发安全",
+        });
+        expect(launchedInputs[0]?.interactionMode).toBe("plan");
+        expect(launchedInputs[0]?.runtimeMode).toBe("approval-required");
+
+        const now = yield* DateTime.now;
+        const revProj = projections.get(revLaunch.threadId)!;
+        const revRun = revProj.runs[0]!;
+        const revReqId = RuntimeRequestId.make("req-rev-write");
+        projections.set(revLaunch.threadId, {
+          ...revProj,
+          turnItems: [
+            {
+              type: "approval_request",
+              requestId: revReqId,
+              requestKind: "file-change",
+              prompt: "Modify src/ws.ts",
+            } as never,
+          ],
+        });
+        const revQueue = eventQueues.get(revLaunch.threadId)!;
+        yield* Queue.offer(revQueue, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-rev-req"),
+            threadId: revLaunch.threadId,
+            runId: revRun.id,
+            occurredAt: now,
+            type: "runtime-request.updated",
+            payload: {
+              id: revReqId,
+              nodeId: revRun.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "file-change",
+              status: "pending",
+              createdAt: now,
+              resolvedAt: null,
+              responseCapability: { type: "approval" },
+            } as never,
+          },
+        });
+        const denyCmd = yield* Queue.take(dispatchedQueue);
+        expect(denyCmd).toMatchObject({
+          type: "runtime-request.respond",
+          requestId: revReqId,
+          decision: "decline",
+        });
+
+        // 2. Lead thread: worktree strategy, steps up outward git push, user approves via decideBotRequest.
+        const leadLaunch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-launch-lead"),
+          botId: leadBot.id,
+          projectId,
+          initialMessage: "实现新接口并跑测试",
+        });
+        expect(launchedInputs[1]?.workspaceStrategy.type).toBe("worktree");
+
+        const leadProj = projections.get(leadLaunch.threadId)!;
+        const leadRun = leadProj.runs[0]!;
+        const pushReqId = RuntimeRequestId.make("req-lead-push");
+        projections.set(leadLaunch.threadId, {
+          ...leadProj,
+          turnItems: [
+            {
+              type: "approval_request",
+              requestId: pushReqId,
+              requestKind: "command",
+              prompt: "git push origin main",
+            } as never,
+          ],
+        });
+        const leadQueue = eventQueues.get(leadLaunch.threadId)!;
+        yield* Queue.offer(leadQueue, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-lead-push"),
+            threadId: leadLaunch.threadId,
+            runId: leadRun.id,
+            occurredAt: now,
+            type: "runtime-request.updated",
+            payload: {
+              id: pushReqId,
+              nodeId: leadRun.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              createdAt: now,
+              resolvedAt: null,
+              responseCapability: { type: "approval" },
+            } as never,
+          },
+        });
+
+        // Wait for the botActivityChanged event carrying pendingDecision.
+        yield* Stream.fromQueue(botStreamEvents).pipe(
+          Stream.filter(
+            (ev) =>
+              ev.type === "botActivityChanged" &&
+              ev.botId === leadBot.id &&
+              ev.activity.state === "needsYou",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+
+        const roster = yield* silan.getBotRoster(owner);
+        expect(roster.pendingDecisions).toHaveLength(1);
+        const pendingDec = roster.pendingDecisions[0]!;
+        expect(roster.bots.find((b) => b.id === leadBot.id)?.activity.state).toBe("needsYou");
+
+        const decided = yield* silan.decideBotRequest(owner, {
+          commandId: CommandId.make("cmd-approve-push"),
+          decisionId: pendingDec.id,
+          decision: "approve",
+        });
+        expect(decided.decision.verdict).toBe("userApproved");
+        const approveCmd = yield* Queue.take(dispatchedQueue);
+        expect(approveCmd).toMatchObject({
+          type: "runtime-request.respond",
+          requestId: pushReqId,
+          decision: "accept",
+        });
+
+        // 3. Fail 2 runs consecutively -> circuit breaker pauses leadBot with consecutiveFailures hold.
+        yield* Queue.offer(leadQueue, {
+          sequence: 3,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-lead-fail-1"),
+            threadId: leadLaunch.threadId,
+            runId: leadRun.id,
+            occurredAt: now,
+            type: "run.updated",
+            payload: { ...leadRun, status: "failed", completedAt: now },
+          },
+        });
+        yield* Stream.fromQueue(botStreamEvents).pipe(
+          Stream.filter((ev) => ev.type === "botActivityChanged" && ev.botId === leadBot.id),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+
+        const leadLaunch2 = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-launch-lead-2"),
+          botId: leadBot.id,
+          projectId,
+          initialMessage: "第二次尝试",
+        });
+        const leadProj2 = projections.get(leadLaunch2.threadId)!;
+        const leadRun2 = leadProj2.runs[0]!;
+        const leadQueue2 = eventQueues.get(leadLaunch2.threadId)!;
+        yield* Queue.offer(leadQueue2, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-lead-fail-2"),
+            threadId: leadLaunch2.threadId,
+            runId: leadRun2.id,
+            occurredAt: now,
+            type: "run.updated",
+            payload: { ...leadRun2, status: "failed", completedAt: now },
+          },
+        });
+        yield* Stream.fromQueue(botStreamEvents).pipe(
+          Stream.filter(
+            (ev) => ev.type === "botsChanged" && (ev.botIds?.includes(leadBot.id) ?? false),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+
+        const pausedBot = (yield* silan.getBotRoster(owner)).bots.find((b) => b.id === leadBot.id)!;
+        expect(pausedBot.lifecycle).toBe("paused");
+        expect(pausedBot.holds[0]?.reason).toBe("consecutiveFailures");
+
+        const blocked = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-launch-blocked"),
+            botId: leadBot.id,
+            projectId,
+            initialMessage: "被刹车拦截",
+          })
+          .pipe(Effect.flip);
+        expect(blocked).toMatchObject({ _tag: "SilanBotError", reason: "botPaused" });
+      }).pipe(Effect.provide(testLayer));
+    }),
+);
+
+it.live(
+  "provisions isolated Git projectWorktree for Path A SilanWork with botId, keeps pending cards single-owned, and hashes only changed files",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "silan-bot-wt-test-" });
+      const repoDir = path.join(tempRoot, "repo");
+      const homeDir = path.join(tempRoot, "home");
+      yield* fs.makeDirectory(repoDir, { recursive: true });
+      yield* fs.makeDirectory(homeDir, { recursive: true });
+
+      const git = yield* GitVcsDriverModule.GitVcsDriver;
+      yield* git.execute({ operation: "test.init", cwd: repoDir, args: ["init"] });
+      yield* git.execute({
+        operation: "test.cfg.name",
+        cwd: repoDir,
+        args: ["config", "user.name", "Test"],
+      });
+      yield* git.execute({
+        operation: "test.cfg.email",
+        cwd: repoDir,
+        args: ["config", "user.email", "test@example.com"],
+      });
+      yield* fs.writeFileString(path.join(repoDir, "README.md"), "# Unchanged Repo File\n");
+      yield* git.execute({ operation: "test.add", cwd: repoDir, args: ["add", "README.md"] });
+      yield* git.execute({
+        operation: "test.commit",
+        cwd: repoDir,
+        args: ["commit", "-m", "initial"],
+      });
+
+      const canonicalRepoDir = yield* fs.realPath(repoDir);
+      const projectId = ProjectId.make("proj-real-git");
+      const mockProject: Project = {
+        id: projectId,
+        title: "Real Git Project",
+        workspaceRoot: canonicalRepoDir,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-11-24T04:00:00.000Z",
+        updatedAt: "2026-11-24T04:00:00.000Z",
+        deletedAt: null,
+      };
+
+      const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+      const subscribed = yield* Deferred.make<void>();
+      let activeProjection: OrchestrationV2ThreadProjection | undefined;
+
+      const delegationDeps = Layer.mergeAll(
+        layerFromAdapters([mockAdapter]),
+        Layer.succeed(GitVcsDriverModule.GitVcsDriver, git),
+        Layer.mock(CheckpointStore)({
+          hasCheckpointRef: () => Effect.succeed(false),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            silanDelegation: {
+              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+              approval: "silan",
+            },
+          }),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId
+              ? Effect.succeedSome(mockProject)
+              : Effect.fail(new ProjectNotFoundError({ projectId: id }) as never),
+          snapshot: Effect.succeed({
+            updatedAt: "2026-11-24T04:00:00.000Z",
+            projects: [mockProject],
+          }),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              const now = yield* DateTime.now;
+              const built = buildThreadProjection(input, now);
+              activeProjection = built.projection;
+              return {
+                threadId: built.threadId,
+                resumed: false,
+                snapshotSequence: 1,
+                projection: built.projection,
+              };
+            }),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: () =>
+            Stream.unwrap(
+              Deferred.succeed(subscribed, undefined).pipe(Effect.as(Stream.fromQueue(events))),
+            ),
+          getThreadRecords: (threadId) =>
+            activeProjection
+              ? Effect.succeed(activeProjection)
+              : Effect.fail(
+                  new OrchestratorProjectionError({
+                    threadId,
+                    cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                  }),
+                ),
+          dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+        }),
+      );
+
+      const liveLayer = Silan.layerServicesWithDelegation.pipe(
+        Layer.provide(delegationDeps),
+        Layer.provide(unconfiguredModelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(homeDir, "silan.sqlite"))),
+        Layer.provide(ServerConfig.layerTest(canonicalRepoDir, homeDir)),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const policy = yield* SilanWorkPolicy;
+        const runStore = yield* SilanRunStore;
+        yield* registerOwner;
+
+        const streamReady = yield* Deferred.make<void>();
+        const liveStreamEvents = yield* Queue.unbounded<SilanStreamEvent>();
+        yield* silan.subscribe(owner, { includeWork: true, includeBots: true }).pipe(
+          Stream.runForEach((ev) =>
+            ev.type === "snapshot"
+              ? Deferred.succeed(streamReady, undefined).pipe(Effect.asVoid)
+              : Queue.offer(liveStreamEvents, ev).pipe(Effect.asVoid),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(streamReady);
+
+        const { bot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-work-bot"),
+          change: {
+            action: "create",
+            name: "仓库实干员",
+            summary: "负责在独立 worktree 中完成特性开发",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            memberships: [{ projectId, role: "member", access: "workspaceWrite" }],
+          },
+        });
+
+        const conv = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-conv-wt"),
+          conversationId: SilanConversationId.make("conv-wt"),
+          title: "Repo feature",
+          initialMessage: {
+            content: "Add feature.ts",
+            runRequest: { materials: [{ name: "spec.txt", text: "Export answer = 42;" }] },
+          },
+        });
+        assert.isDefined(conv.runId);
+        const mats = yield* runStore.materials(conv.runId, true);
+
+        const ownerResolved = {
+          environmentId,
+          ownerScope: conv.conversation.ownerScope,
+          principalId: conv.conversation.createdByPrincipalId,
+        };
+        const proposed = yield* policy.propose(
+          Effect.succeed(ownerResolved),
+          { id: conv.runId, conversationId: conv.conversation.id },
+          CommandId.make("cmd-propose-wt"),
+          {
+            title: "Implement feature.ts",
+            goal: "Create src/feature.ts exporting answer = 42",
+            categories: ["read", "write"],
+            budget: 2,
+            botId: bot.id,
+            projectId,
+            askUser: false,
+            expiresInMinutes: 30,
+            materialIds: [mats[0]!.materialId],
+          },
+        );
+        const approvedWork = proposed.result.work;
+        expect(approvedWork.status).toBe("approved");
+        expect(approvedWork.resource.kind).toBe("projectWorktree");
+        if (approvedWork.resource.kind !== "projectWorktree") return;
+
+        // Pinned input is excluded via .git/worktrees/.../info/exclude so git status stays clean!
+        const statusOut = yield* git.execute({
+          operation: "test.status",
+          cwd: approvedWork.resource.directory,
+          args: ["status", "--porcelain"],
+        });
+        expect(statusOut.stdout.trim()).toBe("");
+
+        const started = yield* silan.startWork(owner, {
+          commandId: CommandId.make("cmd-start-wt"),
+          conversationId: conv.conversation.id,
+          workId: approvedWork.id,
+          expectedRevision: approvedWork.revision,
+          instanceId: runnerInstance,
+          model: "gpt-5",
+        });
+        expect(started.work.delegation?.status).toBe("starting");
+        yield* Deferred.await(subscribed);
+
+        // Drain initial startWork workChanged event before asserting clarification.
+        yield* Stream.fromQueue(liveStreamEvents).pipe(
+          Stream.filter((ev) => ev.type === "workChanged"),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+
+        // Emit outward command request ("git push") -> SilanWork enters clarification,
+        // while getBotRoster().pendingDecisions stays empty (single-observer invariant!).
+        const now = yield* DateTime.now;
+        const proj = activeProjection!;
+        const projRun = proj.runs[0]!;
+        const pushReqId = RuntimeRequestId.make("req-path-a-push");
+        activeProjection = {
+          ...proj,
+          turnItems: [
+            {
+              type: "approval_request",
+              requestId: pushReqId,
+              requestKind: "command",
+              prompt: "git push origin HEAD",
+            } as never,
+          ],
+        };
+        yield* Queue.offer(events, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-pa-push"),
+            threadId: proj.thread.id,
+            runId: projRun.id,
+            occurredAt: now,
+            type: "runtime-request.updated",
+            payload: {
+              id: pushReqId,
+              nodeId: projRun.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              createdAt: now,
+              resolvedAt: null,
+              responseCapability: { type: "approval" },
+            } as never,
+          },
+        });
+
+        yield* Stream.fromQueue(liveStreamEvents).pipe(
+          Stream.filter((ev) => ev.type === "workChanged"),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+
+        const worksMid = (yield* silan.listWork(owner, { conversationId: conv.conversation.id }))
+          .works;
+        expect(worksMid[0]?.delegation?.status).toBe("clarification");
+        const rosterDuringClarification = yield* silan.getBotRoster(owner);
+        expect(rosterDuringClarification.pendingDecisions).toEqual([]);
+        expect(rosterDuringClarification.bots.find((b) => b.id === bot.id)?.activity.state).toBe(
+          "needsYou",
+        );
+
+        // Agent writes src/feature.ts inside the worktree and completes the run.
+        yield* fs.makeDirectory(path.join(approvedWork.resource.directory, "src"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(approvedWork.resource.directory, "src", "feature.ts"),
+          "export const answer = 42;\n",
+        );
+
+        const completedRun: OrchestrationV2Run = {
+          ...projRun,
+          status: "completed",
+          completedAt: now,
+        };
+        activeProjection = {
+          ...proj,
+          runs: [completedRun],
+          turnItems: [
+            {
+              type: "assistant_message",
+              text: "Added src/feature.ts.",
+              streaming: false,
+            } as never,
+          ],
+        };
+        yield* Queue.offer(events, {
+          sequence: 3,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-pa-done"),
+            threadId: proj.thread.id,
+            runId: projRun.id,
+            occurredAt: now,
+            type: "run.updated",
+            payload: completedRun,
+          },
+        });
+
+        yield* Stream.fromQueue(liveStreamEvents).pipe(
+          Stream.filter((ev) => ev.type === "workChanged"),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+
+        const finalWorks = (yield* silan.listWork(owner, { conversationId: conv.conversation.id }))
+          .works;
+        expect(finalWorks[0]?.status).toBe("completed");
+        // Only the Git-changed file is collected — unchanged README.md and .t3-silan-inputs are omitted!
+        expect(finalWorks[0]?.delegation?.result?.files.map((f) => f.path)).toEqual([
+          "src/feature.ts",
+        ]);
+      }).pipe(Effect.provide(liveLayer));
+    }).pipe(
+      Effect.provide(
+        GitVcsDriverModule.layer.pipe(
+          Layer.provide(VcsProcess.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "silan-git-outer-" })),
+          Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "exposes availableBots in SilanRuntime context and executes proposeBot and proposeWork(botId, projectId)",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriverModule.GitVcsDriver;
+      const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "silan-bot-rt-home-" });
+      const repoDir = yield* fs.makeTempDirectoryScoped({ prefix: "silan-bot-runtime-" });
+      yield* git.execute({ operation: "test.init", cwd: repoDir, args: ["init", "-b", "main"] });
+      yield* git.execute({
+        operation: "test.cfg.name",
+        cwd: repoDir,
+        args: ["config", "user.name", "Test"],
+      });
+      yield* git.execute({
+        operation: "test.cfg.email",
+        cwd: repoDir,
+        args: ["config", "user.email", "test@example.com"],
+      });
+      yield* fs.writeFileString(path.join(repoDir, "README.md"), "# Runtime Repo\n");
+      yield* git.execute({ operation: "test.add", cwd: repoDir, args: ["add", "README.md"] });
+      yield* git.execute({
+        operation: "test.commit",
+        cwd: repoDir,
+        args: ["commit", "-m", "initial"],
+      });
+
+      const canonicalRepoDir = yield* fs.realPath(repoDir);
+      const projectId = ProjectId.make("proj-runtime-bot");
+      const projectRecord: Project = {
+        id: projectId,
+        title: "Runtime Project",
+        workspaceRoot: canonicalRepoDir,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-11-24T04:00:00.000Z",
+        updatedAt: "2026-11-24T04:00:00.000Z",
+        deletedAt: null,
+      };
+
+      const seenDynamicMessages: string[] = [];
+      let callPhase = 0;
+      let activeBotId = "";
+
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: {
+            instanceId: ProviderInstanceId.make("silan-model"),
+            model: "gpt-5",
+          },
+          stream: (request: SilanModelRequest) => {
+            seenDynamicMessages.push(request.messages[1]?.content ?? "");
+            callPhase += 1;
+            if (callPhase === 1) {
+              const events: ReadonlyArray<SilanModelStreamEvent> = [
+                { type: "responseStarted", model: "gpt-5" },
+                { type: "textDelta", text: "还没有招募任何 Bot。" },
+                { type: "completed", finishReason: "stop" },
+              ];
+              return Stream.fromIterable(events);
+            }
+            if (callPhase === 2) {
+              const events: ReadonlyArray<SilanModelStreamEvent> = [
+                { type: "responseStarted", model: "gpt-5" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: "tc-propose-bot",
+                  toolName: "proposeBot",
+                  arguments: {
+                    name: "多语言翻译审校",
+                    summary: "负责多语言文案与本地化审校",
+                    rationale: "后续每个版本都需要持续校对多语言文案",
+                    tenancy: "permanent",
+                    suggestedProjects: [{ projectId, role: "reviewer" }],
+                  },
+                },
+                {
+                  type: "toolCallCompleted",
+                  index: 1,
+                  toolCallId: "tc-propose-work",
+                  toolName: "proposeWork",
+                  arguments: {
+                    title: "补充运行时单测",
+                    goal: "在仓库中补充 Bot 运行时工具测试",
+                    askUser: true,
+                    approvalReason: "确认由主程 Bot 在项目仓库执行",
+                    categories: ["read", "write"],
+                    budget: 2,
+                    expiresInMinutes: 60,
+                    botId: activeBotId,
+                    projectId,
+                    acceptance: [
+                      {
+                        description: "单测文件存在",
+                        check: { kind: "fileExists", path: "src/bot.test.ts" },
+                      },
+                    ],
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ];
+              return Stream.fromIterable(events);
+            }
+            const events: ReadonlyArray<SilanModelStreamEvent> = [
+              { type: "responseStarted", model: "gpt-5" },
+              { type: "textDelta", text: "已提交新协作人建议，并把任务指派给项目主程。" },
+              { type: "completed", finishReason: "stop" },
+            ];
+            return Stream.fromIterable(events);
+          },
+        }),
+      });
+
+      const runtimeDeps = Layer.mergeAll(
+        layerFromAdapters([mockAdapter]),
+        Layer.succeed(GitVcsDriverModule.GitVcsDriver, git),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            silanDelegation: {
+              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+              approval: "user",
+            },
+          }),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId
+              ? Effect.succeedSome(projectRecord)
+              : Effect.fail(new ProjectNotFoundError({ projectId: id }) as never),
+          snapshot: Effect.succeed({
+            updatedAt: "2026-11-24T04:00:00.000Z",
+            projects: [projectRecord],
+          }),
+        }),
+      );
+
+      const runtimeLayer = Silan.layerServices.pipe(
+        Layer.provide(runtimeDeps),
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(homeDir, "silan.sqlite"))),
+        Layer.provide(ServerConfig.layerTest(canonicalRepoDir, homeDir)),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner;
+
+        const convId = SilanConversationId.make("conv-bot-rt");
+        const created = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-rt-conv"),
+          conversationId: convId,
+          initialMessage: {
+            content: "先看看当前状态",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+        // Turn 1 had zero Bots -> availableBots is completely omitted from dynamicMessage!
+        expect(seenDynamicMessages[0]).not.toContain("availableBots");
+
+        const { bot: engBot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-rt-eng"),
+          change: {
+            action: "create",
+            name: "后端工程师",
+            summary: "负责服务端开发与单测",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            memberships: [{ projectId, role: "lead", access: "workspaceWrite" }],
+          },
+        });
+        activeBotId = engBot.id;
+
+        const secondTurn = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-rt-turn2"),
+          conversationId: convId,
+          expectedRevision: created.conversation.revision,
+          content: "帮我招一个长期做多语言审校的协作人，并让后端工程师补单测",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        // Turn 2 saw availableBots with the active engineer Bot and its project membership!
+        expect(seenDynamicMessages[1]).toContain('"availableBots"');
+        expect(seenDynamicMessages[1]).toContain(engBot.id);
+        expect(seenDynamicMessages[1]).toContain(projectId);
+
+        const roster = yield* silan.getBotRoster(owner);
+        const proposedBot = roster.bots.find((b) => b.lifecycle === "proposed");
+        expect(proposedBot).toBeDefined();
+        expect(proposedBot?.name).toBe("多语言翻译审校");
+        expect(proposedBot?.source).toBe("silanRecruited");
+        expect(proposedBot?.avatar.seed).toBe("tr");
+        expect(proposedBot?.proposal?.suggestedMemberships).toEqual([
+          {
+            projectId,
+            role: "reviewer",
+            access: "readOnly",
+            maxHelpers: 0,
+          },
+        ]);
+
+        const works = (yield* silan.listWork(owner, { conversationId: convId })).works;
+        expect(works).toHaveLength(1);
+        expect(works[0]?.botId).toBe(engBot.id);
+        expect(works[0]?.projectId).toBe(projectId);
+
+        const detail = yield* silan.getConversation(owner, {
+          conversationId: convId,
+          includeRuns: true,
+        });
+        const turn2Run = detail.runs?.find((r) => r.id === secondTurn.runId);
+        expect(turn2Run?.text).toBe("已提交新协作人建议，并把任务指派给项目主程。");
+        expect(turn2Run?.activity).toContainEqual(
+          expect.objectContaining({
+            kind: "bot",
+            action: "propose",
+            botId: proposedBot!.id,
+            name: "多语言翻译审校",
+          }),
+        );
+        expect(turn2Run?.activity).toContainEqual(
+          expect.objectContaining({
+            kind: "tool",
+            tool: "proposeWork",
+            target: "补充运行时单测",
+            mutating: true,
+          }),
+        );
+        // Runs that proposed a Bot are side-effecting and never auto-retryable on failure.
+        expect(
+          isSilanRunRetryable({
+            ...turn2Run!,
+            status: "failed",
+            failure: "modelTimeout",
+          }),
+        ).toBe(false);
+      }).pipe(Effect.provide(runtimeLayer));
+    }).pipe(
+      Effect.provide(
+        GitVcsDriverModule.layer.pipe(
+          Layer.provide(VcsProcess.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "silan-git-rt-" })),
+          Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "selects first ready provider and its default model in proposeFromRun, fails with providerUnavailable when none are ready, and gates launchBotThread preflight",
+  () =>
+    Effect.gen(function* () {
+      const claudeInstance = ProviderInstanceId.make("claudeAgent");
+      const claudeAdapter: ProviderAdapterV2["Service"] = {
+        instanceId: claudeInstance,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        getCapabilities: () => Effect.die("unused in test"),
+        planSelectionTransition: () => Effect.die("unused in test"),
+        openSession: () => Effect.die("unused in test"),
+      };
+      const projectId = ProjectId.make("proj-w21");
+      const projectRecord: Project = {
+        id: projectId,
+        title: "W21 Project",
+        workspaceRoot: "/tmp/w21-project",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-11-25T00:00:00.000Z",
+        updatedAt: "2026-11-25T00:00:00.000Z",
+        deletedAt: null,
+      };
+
+      const unreadyCodexSnapshot: ServerProvider = {
+        instanceId: runnerInstance,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: false,
+        version: null,
+        status: "error",
+        auth: { status: "unauthenticated" },
+        checkedAt: "2026-11-25T00:00:00.000Z",
+        message: "Codex CLI not installed",
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      const readyClaudeSnapshot: ServerProvider = {
+        instanceId: claudeInstance,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-25T00:00:00.000Z",
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      let currentProviders: ReadonlyArray<ServerProvider> = [
+        unreadyCodexSnapshot,
+        readyClaudeSnapshot,
+      ];
+      let launchCalls = 0;
+      const seenToolResults: string[] = [];
+      let modelRound = 0;
+
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: {
+            instanceId: ProviderInstanceId.make("silan-model"),
+            model: "gemini-4-pro",
+          },
+          stream: (request: SilanModelRequest) => {
+            const toolMsg = [...request.messages].toReversed().find((m) => m.role === "tool");
+            if (toolMsg && typeof toolMsg.content === "string") {
+              seenToolResults.push(toolMsg.content);
+            }
+            modelRound += 1;
+            if (modelRound === 1 || modelRound === 3) {
+              const name = modelRound === 1 ? "代码审查助手" : "无可用执行器时的助手";
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: `tc-w21-${modelRound}`,
+                  toolName: "proposeBot",
+                  arguments: {
+                    name,
+                    summary: "负责审查提交",
+                    rationale: "持续把关质量",
+                    tenancy: "permanent",
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gemini-4-pro" },
+              {
+                type: "textDelta",
+                text: modelRound === 2 ? "已提议代码审查助手。" : "当前没有已就绪的执行器可用。",
+              },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          },
+        }),
+      });
+
+      const deps = Layer.mergeAll(
+        // Both adapters exist in V2 registry, while ProviderRegistry carries live readiness!
+        layerFromAdapters([mockAdapter, claudeAdapter]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => currentProviders),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId
+              ? Effect.succeedSome(projectRecord)
+              : Effect.fail(new ProjectNotFoundError({ projectId: id }) as never),
+          snapshot: Effect.succeed({
+            updatedAt: "2026-11-25T00:00:00.000Z",
+            projects: [projectRecord],
+          }),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              launchCalls += 1;
+              const now = yield* DateTime.now;
+              const built = buildThreadProjection(input, now);
+              return {
+                threadId: built.threadId,
+                resumed: false,
+                snapshotSequence: 1,
+                projection: built.projection,
+              };
+            }),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: (threadId) =>
+            Effect.fail(
+              new OrchestratorProjectionError({
+                threadId,
+                cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+              }),
+            ),
+          dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+        }),
+      );
+
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner;
+
+        // 1. Codex is unready, Claude is ready with default model claude-opus-4-6.
+        const convId = SilanConversationId.make("conv-w21");
+        const created = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-w21-c1"),
+          conversationId: convId,
+          initialMessage: {
+            content: "招一个代码审查助手",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+
+        const rosterAfterReady = yield* silan.getBotRoster(owner);
+        const proposed = rosterAfterReady.bots.find((b) => b.name === "代码审查助手");
+        expect(proposed?.defaultRunner).toEqual({
+          instanceId: claudeInstance,
+          model: "claude-opus-4-6",
+        });
+
+        // Turn 1 tool result & run activity must carry the structured inline draft card.
+        const draftToolResult = JSON.parse(seenToolResults[0]!) as {
+          readonly botId?: string;
+          readonly draft?: {
+            readonly botId: string;
+            readonly name: string;
+            readonly defaultRunner: { readonly instanceId: string; readonly model: string };
+          };
+        };
+        expect(draftToolResult.draft?.botId).toBe(proposed?.id);
+        expect(draftToolResult.draft?.name).toBe("代码审查助手");
+        expect(draftToolResult.draft?.defaultRunner).toEqual({
+          instanceId: claudeInstance,
+          model: "claude-opus-4-6",
+        });
+        const msgsAfterTurn1 = yield* silan.listMessages(owner, {
+          conversationId: convId,
+          includeRuns: true,
+        });
+        const draftActivity = (msgsAfterTurn1.runs ?? [])
+          .flatMap((run) => run.activity ?? [])
+          .find((entry) => entry.kind === "bot" && entry.action === "propose");
+        expect(draftActivity?.kind).toBe("bot");
+        if (draftActivity?.kind === "bot") {
+          expect(draftActivity.draft?.botId).toBe(proposed?.id);
+        }
+
+        // Accept the proposed Bot with an updated avatar and add it to the project.
+        const { bot: activeBot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-w21-accept"),
+          change: {
+            action: "acceptProposal",
+            botId: proposed!.id,
+            expectedRevision: proposed!.revision,
+            avatar: { seed: "pool-07" },
+            memberships: [{ projectId, role: "reviewer" }],
+          },
+        });
+        expect(activeBot.avatar).toEqual({ seed: "pool-07" });
+
+        // 2. Now make ALL providers unready (including auth.status === "unknown" with canAuthenticate: true):
+        // proposeBot must return a structured needsCodingProvider setup card + providerSetup activity,
+        // and launchBotThread must reject in preflight without calling launch or tripping holds.
+        currentProviders = [
+          unreadyCodexSnapshot,
+          {
+            ...readyClaudeSnapshot,
+            status: "ready",
+            auth: { status: "unknown" },
+            setup: { canAuthenticate: true, canInstall: false },
+          },
+        ];
+
+        yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w21-c2"),
+          conversationId: convId,
+          expectedRevision: created.conversation.revision,
+          content: "再招一个助手",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const setupToolResult = JSON.parse(seenToolResults.at(-1)!) as {
+          readonly status?: string;
+          readonly reason?: string;
+          readonly card?: {
+            readonly requestedBotName?: string;
+            readonly options: ReadonlyArray<{
+              readonly instanceId: string;
+              readonly installMethod: string;
+              readonly settingsPath: string;
+            }>;
+          };
+        };
+        expect(setupToolResult.status).toBe("needsCodingProvider");
+        expect(setupToolResult.reason).toBe("providerUnavailable");
+        expect(setupToolResult.card?.requestedBotName).toBe("无可用执行器时的助手");
+        expect(setupToolResult.card?.options.length).toBeGreaterThanOrEqual(2);
+        expect(
+          setupToolResult.card?.options.some(
+            (opt) => opt.instanceId === runnerInstance && opt.installMethod === "managed",
+          ),
+        ).toBe(true);
+        expect(
+          setupToolResult.card?.options.every((opt) => opt.settingsPath === "/settings/providers"),
+        ).toBe(true);
+
+        const msgsAfterTurn2 = yield* silan.listMessages(owner, {
+          conversationId: convId,
+          includeRuns: true,
+        });
+        const setupActivity = (msgsAfterTurn2.runs ?? [])
+          .flatMap((run) => run.activity ?? [])
+          .find((entry) => entry.kind === "providerSetup");
+        expect(setupActivity?.kind).toBe("providerSetup");
+        if (setupActivity?.kind === "providerSetup") {
+          expect(setupActivity.reason).toBe("needsCodingProvider");
+          expect(setupActivity.card.requestedBotName).toBe("无可用执行器时的助手");
+        }
+
+        const rosterAfterNoneReady = yield* silan.getBotRoster(owner);
+        expect(
+          rosterAfterNoneReady.bots.find((b) => b.name === "无可用执行器时的助手"),
+        ).toBeUndefined();
+
+        const preflightRejected = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-w21-launch-unready"),
+            botId: activeBot.id,
+            projectId,
+            initialMessage: "审查最新改动",
+          })
+          .pipe(Effect.flip);
+        expect(preflightRejected).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "providerUnavailable",
+        });
+        expect(launchCalls).toBe(0);
+
+        const rosterAfterRejectedLaunch = yield* silan.getBotRoster(owner);
+        expect(rosterAfterRejectedLaunch.threadAssignments).toEqual([]);
+        expect(rosterAfterRejectedLaunch.bots.find((b) => b.id === activeBot.id)?.holds).toEqual(
+          [],
+        );
+      }).pipe(Effect.provide(testLayer));
+    }),
+);
+
+it.effect(
+  "projects scoped nowSurface (attention, recentUserDecisions, selfState) and cross-turn action recall",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-w11");
+      const projectRecord: Project = {
+        id: projectId,
+        title: "Silan W11",
+        workspaceRoot: "/tmp/silan-w11",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-11-25T00:00:00.000Z",
+        updatedAt: "2026-11-25T00:00:00.000Z",
+        deletedAt: null,
+      };
+      const readyCodex: ServerProvider = {
+        instanceId: runnerInstance,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-25T00:00:00.000Z",
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      const seenRequests: SilanModelRequest[] = [];
+      let turnIndex = 0;
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: { instanceId: runnerInstance, model: "gemini-4-pro" },
+          stream: (request: SilanModelRequest) => {
+            seenRequests.push(request);
+            const hasTool = request.messages.some((m) => m.role === "tool");
+            const lastUser = [...request.messages].toReversed().find((m) => m.role === "user");
+            if (!hasTool && lastUser?.content === "第一轮提议") {
+              turnIndex += 1;
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: `tc-w11-bot-${turnIndex}`,
+                  toolName: "proposeBot",
+                  arguments: {
+                    name: "代码审查官",
+                    summary: "审查关键改动",
+                    rationale: "保障代码质量",
+                    tenancy: "permanent",
+                  },
+                },
+                {
+                  type: "toolCallCompleted",
+                  index: 1,
+                  toolCallId: `tc-w11-work-${turnIndex}`,
+                  toolName: "proposeWork",
+                  arguments: {
+                    title: "清理旧脚本",
+                    goal: "删除废弃脚本",
+                    askUser: true,
+                    approvalReason: "涉及删除文件",
+                    categories: ["read", "write"],
+                    budget: 1,
+                    expiresInMinutes: 60,
+                    acceptance: [
+                      {
+                        description: "旧脚本已清理",
+                        check: { kind: "fileExists", path: "cleanup.log" },
+                      },
+                    ],
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gemini-4-pro" },
+              { type: "textDelta", text: "已经安排好了。" },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          },
+        }),
+      });
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([mockAdapter]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([readyCodex]),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId
+              ? Effect.succeedSome(projectRecord)
+              : Effect.fail(new ProjectNotFoundError({ projectId: id }) as never),
+          snapshot: Effect.succeed({
+            updatedAt: "2026-11-25T00:00:00.000Z",
+            projects: [projectRecord],
+          }),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: () => Effect.die("unused"),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: (threadId) =>
+            Effect.fail(
+              new OrchestratorProjectionError({
+                threadId,
+                cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+              }),
+            ),
+          dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+        }),
+      );
+
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-11-25T01:30:00.000Z"));
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const sql = yield* SqlClient.SqlClient;
+        yield* registerOwner;
+
+        // Seed a proposed Bot under another owner_scope to verify strict SQL scope isolation.
+        const foreignBotJson = JSON.stringify({
+          id: "bot_foreign_scope",
+          environmentId,
+          ownerScope: "personal:other-owner",
+          revision: 1,
+          name: "外部租户助手",
+          avatar: { seed: "eng" },
+          summary: "不该泄漏到主用户上下文",
+          instructions: "",
+          source: "silanRecruited",
+          tenancy: "permanent",
+          originText: null,
+          leaveAt: null,
+          lifecycle: "proposed",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 100,
+          proposal: { rationale: "隔离校验", suggestedMemberships: [] },
+          createdAt: "2026-11-25T01:30:00.000Z",
+          updatedAt: "2026-11-25T01:30:00.000Z",
+        });
+        yield* sql`
+          INSERT INTO silan_scope_states (
+            environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
+          ) VALUES (
+            ${environmentId}, 'personal:other-owner', 'other-owner', 0, 0,
+            '2026-11-25T01:30:00.000Z', '2026-11-25T01:30:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_bots (
+            environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, category_id,
+            leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at
+          ) VALUES (
+            ${environmentId}, 'personal:other-owner', 'bot_foreign_scope', 1, 'proposed', 'permanent', NULL,
+            NULL, 100, 0, ${foreignBotJson}, '2026-11-25T01:30:00.000Z', '2026-11-25T01:30:00.000Z'
+          )
+        `;
+
+        // Turn 1: empty state for owner -> nowSurface is completely omitted.
+        const convId = SilanConversationId.make("conv-w11");
+        const t1 = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-w11-t1"),
+          conversationId: convId,
+          initialMessage: { content: "第一轮提议", runRequest: { materials: [] } },
+        });
+        yield* runtime.drain("foreground");
+
+        const dyn1 = JSON.parse(seenRequests[0]?.messages[1]?.content ?? "{}") as Record<
+          string,
+          unknown
+        >;
+        expect(dyn1).not.toHaveProperty("nowSurface");
+
+        // Add 3 extra proposed Bots so pending attention items (> 4 total) exercise the 4-item cap.
+        for (const [idx, label] of (["待审A", "待审B", "待审C"] as const).entries()) {
+          yield* TestClock.adjust("10 seconds");
+          yield* silan.mutateBot(owner, {
+            commandId: CommandId.make(`cmd-w11-extra-${idx}`),
+            change: {
+              action: "propose",
+              name: label,
+              summary: `摘要 ${label}`,
+              tenancy: idx === 0 ? "temporary" : "permanent",
+              defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+              proposal: { rationale: `理由 ${label}`, suggestedMemberships: [] },
+            },
+          });
+        }
+
+        // Turn 2: includes client timeZone; sees capped attention (max 4), Chinese labels,
+        // selfState, zero cross-scope leakage, zero avatar.seed, AND Turn 1 cross-turn action recall!
+        yield* TestClock.adjust("1 minute");
+        const t2 = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w11-t2"),
+          conversationId: convId,
+          expectedRevision: t1.conversation.revision,
+          content: "刚才你做了什么？",
+          clientMetadata: { surface: "web", timeZone: "Asia/Shanghai", uiLocale: "zh-CN" },
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const req2 = seenRequests.at(-1)!;
+        const dyn2Text = req2.messages[1]?.content ?? "";
+        const dyn2 = JSON.parse(dyn2Text) as {
+          nowSurface?: {
+            attention?: ReadonlyArray<Record<string, unknown>>;
+            recentUserDecisions?: ReadonlyArray<Record<string, unknown>>;
+            selfState?: {
+              localTimeOfDay?: string;
+              uiLocale?: string;
+              bots?: Record<string, number>;
+            };
+          };
+        };
+        expect(dyn2Text).not.toContain("外部租户助手");
+        expect(dyn2Text).not.toContain("avatar");
+        expect(dyn2.nowSurface?.attention?.length).toBe(4);
+        expect(
+          dyn2.nowSurface?.attention?.some(
+            (item) => item.kind === "botProposal" && item.tenancy === "临时",
+          ),
+        ).toBe(true);
+        expect(dyn2.nowSurface?.recentUserDecisions).toBeUndefined();
+        expect(dyn2.nowSurface?.selfState).toEqual({
+          localTimeOfDay: "上午 09:31",
+          uiLocale: "zh-CN",
+          bots: { permanent: 0, temporary: 0, proposed: 4, paused: 0 },
+        });
+        const assistantHistory = req2.messages
+          .filter((m) => m.role === "assistant")
+          .map((m) => m.content);
+        expect(assistantHistory[0]).toContain("已经安排好了。");
+        expect(assistantHistory[0]).toContain("（本轮动作：");
+        expect(assistantHistory[0]).toContain("拟了 Bot 草案「代码审查官」");
+        expect(assistantHistory[0]).toContain("发起了任务提案「清理旧脚本」");
+
+        // User decides Bot proposals and revokes the pending Work strictly AFTER Turn 2.
+        const roster = yield* silan.getBotRoster(owner);
+        const reviewerBot = roster.bots.find((b) => b.name === "代码审查官")!;
+        const extraBotA = roster.bots.find((b) => b.name === "待审A")!;
+        const works = (yield* silan.listWork(owner, { conversationId: convId })).works;
+        const scriptWork = works.find((w) => w.title === "清理旧脚本")!;
+
+        yield* TestClock.adjust("2 minutes");
+        yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-w11-accept-reviewer"),
+          change: {
+            action: "acceptProposal",
+            botId: reviewerBot.id,
+            expectedRevision: reviewerBot.revision,
+          },
+        });
+        yield* TestClock.adjust("5 seconds");
+        yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-w11-reject-a"),
+          change: {
+            action: "rejectProposal",
+            botId: extraBotA.id,
+            expectedRevision: extraBotA.revision,
+          },
+        });
+        yield* TestClock.adjust("5 seconds");
+        yield* silan.revokeWork(owner, {
+          commandId: CommandId.make("cmd-w11-revoke-work"),
+          conversationId: convId,
+          workId: scriptWork.id,
+          expectedRevision: scriptWork.revision,
+        });
+
+        // Turn 3: sees the 3 user decisions made after Turn 2 and within 30 min.
+        yield* TestClock.adjust("1 minute");
+        const t3 = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w11-t3"),
+          conversationId: convId,
+          expectedRevision: t2.conversation.revision,
+          content: "我刚刚点完按钮了",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const dyn3 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+          nowSurface?: {
+            attention?: ReadonlyArray<Record<string, unknown>>;
+            recentUserDecisions?: ReadonlyArray<{
+              kind: string;
+              outcome: string;
+              titleOrName: string;
+            }>;
+            selfState?: { bots?: Record<string, number> };
+          };
+        };
+        expect(
+          dyn3.nowSurface?.recentUserDecisions?.map(({ kind, outcome, titleOrName }) => ({
+            kind,
+            outcome,
+            titleOrName,
+          })),
+        ).toEqual([
+          { kind: "work", outcome: "已撤销", titleOrName: "清理旧脚本" },
+          { kind: "botProposal", outcome: "已拒绝", titleOrName: "待审A" },
+          { kind: "botProposal", outcome: "已接受", titleOrName: "代码审查官" },
+        ]);
+        expect(dyn3.nowSurface?.selfState?.bots).toEqual({
+          permanent: 1,
+          temporary: 0,
+          proposed: 2,
+          paused: 0,
+        });
+
+        // Turn 4: no new user clicks after Turn 3 -> recentUserDecisions omitted!
+        yield* TestClock.adjust("1 minute");
+        const t4 = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w11-t4"),
+          conversationId: convId,
+          expectedRevision: t3.conversation.revision,
+          content: "继续聊别的",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const dyn4 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+          nowSurface?: { recentUserDecisions?: unknown };
+        };
+        expect(dyn4.nowSurface?.recentUserDecisions).toBeUndefined();
+
+        // User decides another Bot, then > 30 minutes elapse -> outside 30-min window -> omitted!
+        const extraBotB = (yield* silan.getBotRoster(owner)).bots.find((b) => b.name === "待审B")!;
+        yield* TestClock.adjust("1 minute");
+        yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-w11-reject-b"),
+          change: {
+            action: "rejectProposal",
+            botId: extraBotB.id,
+            expectedRevision: extraBotB.revision,
+          },
+        });
+        yield* TestClock.adjust("31 minutes");
+        yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-w11-t5"),
+          conversationId: convId,
+          expectedRevision: t4.conversation.revision,
+          content: "半小时后再来问",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const dyn5 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+          nowSurface?: { recentUserDecisions?: unknown };
+        };
+        expect(dyn5.nowSurface?.recentUserDecisions).toBeUndefined();
+      }).pipe(Effect.provide(testLayer));
+    }),
+);
+
+it.effect(
+  "launches read-only Bot threads in an isolated managed discussion folder for mountless groups without touching user repositories",
+  () =>
+    Effect.gen(function* () {
+      const realRepoProjectId = ProjectId.make("proj-user-real-repo");
+      const nowIso = "2026-11-26T01:00:00.000Z";
+      const projectStore = new Map<ProjectId, Project>([
+        [
+          realRepoProjectId,
+          {
+            id: realRepoProjectId,
+            title: "User Real Repo",
+            workspaceRoot: "/tmp/user-real-repo-do-not-touch",
+            defaultModelSelection: null,
+            scripts: [],
+            archivedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            deletedAt: null,
+          },
+        ],
+      ]);
+      const launchedInputs: ThreadLaunchInput[] = [];
+      const dispatchedQueue = yield* Queue.unbounded<Record<string, unknown>>();
+      const projections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+      const threadEventQueues = new Map<ThreadId, Queue.Queue<OrchestrationV2StoredEvent>>();
+      const readyCodex: ServerProvider = {
+        instanceId: runnerInstance,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: nowIso,
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      const projectLayer = Layer.succeed(ProjectService, {
+        create: (input) =>
+          Effect.sync(() => {
+            const record: Project = {
+              id: input.projectId,
+              title: input.title,
+              workspaceRoot: input.workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              archivedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            projectStore.set(record.id, record);
+            return record;
+          }),
+        bootstrap: (input) =>
+          Effect.sync(() => {
+            const existing = [...projectStore.values()].find(
+              (project) =>
+                project.deletedAt === null && project.workspaceRoot === input.workspaceRoot,
+            );
+            if (existing) return { project: existing, created: false };
+            const record: Project = {
+              id: input.projectId,
+              title: input.title,
+              workspaceRoot: input.workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              archivedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              deletedAt: null,
+            };
+            projectStore.set(record.id, record);
+            return { project: record, created: true };
+          }),
+        update: (input) =>
+          Effect.gen(function* () {
+            const current = projectStore.get(input.projectId);
+            if (!current) {
+              return yield* new ProjectNotFoundError({ projectId: input.projectId });
+            }
+            const next: Project = {
+              ...current,
+              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(input.archived === undefined
+                ? {}
+                : { archivedAt: input.archived ? nowIso : null }),
+              updatedAt: nowIso,
+            };
+            projectStore.set(next.id, next);
+            return next;
+          }),
+        delete: (input) => Effect.fail(new ProjectNotFoundError({ projectId: input.projectId })),
+        getById: (id) => Effect.sync(() => Option.fromUndefinedOr(projectStore.get(id))),
+        getByWorkspaceRoot: (workspaceRoot) =>
+          Effect.sync(() =>
+            Option.fromUndefinedOr(
+              [...projectStore.values()].find((project) => project.workspaceRoot === workspaceRoot),
+            ),
+          ),
+        workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+        snapshot: Effect.sync(() => ({
+          updatedAt: nowIso,
+          projects: [...projectStore.values()],
+        })),
+        listPage: () =>
+          Effect.sync(() => ({
+            projects: [...projectStore.values()],
+            nextCursor: null,
+          })),
+        getShell: () => Effect.succeedNone,
+        listShells: () => Effect.succeed([]),
+      });
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([mockAdapter]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([readyCodex]),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            silanDelegation: {
+              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+              approval: "silan",
+            },
+          }),
+        }),
+        projectLayer,
+        Layer.mock(GitWorkflowService)({
+          repositoryRoot: (cwd) =>
+            cwd === "/tmp/user-real-repo-do-not-touch" ? Effect.succeed(cwd) : Effect.succeed(null),
+          currentBranch: () => Effect.succeed("main"),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              launchedInputs.push(input);
+              const tid = input.threadId ?? ThreadId.make("fallback-discussion-thread");
+              if (!threadEventQueues.has(tid)) {
+                threadEventQueues.set(tid, yield* Queue.unbounded<OrchestrationV2StoredEvent>());
+              }
+              const now = yield* DateTime.now;
+              const built = buildThreadProjection(input, now);
+              projections.set(tid, built.projection);
+              return {
+                threadId: tid,
+                projection: built.projection,
+                resumed: false,
+              };
+            }),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: (opts) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const threadId = opts?.threadId ?? ThreadId.make("fallback-discussion-thread");
+                let q = threadEventQueues.get(threadId);
+                if (!q) {
+                  q = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+                  threadEventQueues.set(threadId, q);
+                }
+                return Stream.fromQueue(q);
+              }),
+            ),
+          getThreadRecords: (threadId) => {
+            const found = projections.get(threadId);
+            return found
+              ? Effect.succeed(found)
+              : Effect.fail(
+                  new OrchestratorProjectionError({
+                    threadId,
+                    cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                  }),
+                );
+          },
+          dispatch: (command) =>
+            Queue.offer(dispatchedQueue, command as unknown as Record<string, unknown>).pipe(
+              Effect.as({ sequence: 1, storedEvents: [] }),
+            ),
+        }),
+      );
+
+      const base = Layer.mergeAll(
+        SqlitePersistence.layerMemory,
+        identityLayer,
+        ServerConfig.layerTest(process.cwd(), { prefix: "silan-group-discuss-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
+        NodeServices.layer,
+        NodeCrypto.layer,
+      );
+      const auth = AuthSessions.layer.pipe(Layer.provide(base));
+      const silanLayer = Silan.layerServices.pipe(
+        Layer.provide(unconfiguredModelLayer),
+        Layer.provideMerge(Layer.mergeAll(base, auth, deps)),
+      );
+
+      return yield* Effect.gen(function* () {
+        yield* registerOwner;
+        const silan = yield* SilanService.SilanService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+
+        const bot = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-discuss-bot"),
+          change: {
+            action: "create",
+            name: "讨论搭档",
+            summary: "帮忙梳理想法与方案",
+            tenancy: "permanent",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          },
+        })).bot;
+        const outsiderBot = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-discuss-outsider"),
+          change: {
+            action: "create",
+            name: "群外助手",
+            summary: "未入群的助手",
+            tenancy: "permanent",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          },
+        })).bot;
+
+        const researchSpace = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-discuss-space"),
+          change: {
+            action: "create",
+            title: "纯研究空间",
+            goal: "无挂载研究讨论",
+          },
+        })).space;
+        const otherSpace = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-discuss-other-space"),
+          change: {
+            action: "create",
+            title: "其他空间",
+            goal: "隔离测试目标",
+          },
+        })).space;
+        const tempBot = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-discuss-temp-bot"),
+          change: {
+            action: "create",
+            name: "空间临时工",
+            summary: "仅限其他空间",
+            tenancy: "temporary",
+            spaceId: otherSpace.id,
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          },
+        })).bot;
+
+        const standaloneGroup = (yield* silan.mutateBotGroup(owner, {
+          commandId: CommandId.make("cmd-discuss-grp-standalone"),
+          change: {
+            action: "create",
+            title: "不知道",
+            goal: "纯聊天讨论",
+            spaceId: null,
+            projectId: null,
+            members: [{ botId: bot.id, role: "helper" }],
+          },
+        })).group;
+        const researchGroup = (yield* silan.mutateBotGroup(owner, {
+          commandId: CommandId.make("cmd-discuss-grp-research"),
+          change: {
+            action: "create",
+            title: "研究讨论群",
+            goal: "梳理竞品结论",
+            spaceId: researchSpace.id,
+            projectId: null,
+            members: [{ botId: bot.id, role: "helper" }],
+          },
+        })).group;
+
+        // 1. Standalone pure discussion group (0 mounts, no space, no project) launches cleanly.
+        const standaloneLaunch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-discuss-launch-standalone"),
+          botId: bot.id,
+          groupId: standaloneGroup.id,
+          roleInTask: "helper",
+          autoJoinRole: "member",
+          initialMessage: "@讨论搭档 你好",
+        });
+        expect(standaloneLaunch.assignment.projectId).not.toBe(realRepoProjectId);
+        expect(standaloneLaunch.assignment.spaceId).toBeNull();
+        expect(standaloneLaunch.assignment.mountId).toBeNull();
+        expect(standaloneLaunch.assignment.effectiveAccess).toBe("readOnly");
+
+        const launch1 = launchedInputs[0];
+        expect(launch1).toBeDefined();
+        expect(launch1?.projectId).toBe(ProjectId.make(`silan-group-discuss:${environmentId}`));
+        expect(launch1?.runtimeMode).toBe("approval-required");
+        expect(launch1?.interactionMode).toBe("default");
+        expect(launch1?.workspaceStrategy.type).toBe("existing_worktree");
+        const dir1 =
+          launch1?.workspaceStrategy.type === "existing_worktree"
+            ? launch1.workspaceStrategy.worktreePath
+            : "";
+        expect(dir1).toContain("group-discussions");
+        expect(dir1).not.toContain("user-real-repo-do-not-touch");
+        expect(yield* fs.exists(dir1)).toBe(true);
+        const baseReal = yield* fs.realPath(config.baseDir);
+        expect(dir1.startsWith(baseReal)).toBe(true);
+        expect(launch1?.initialMessage?.text).toContain("no mounted code repository");
+
+        // Internal discussion project is archived and excluded from mountable projects.
+        const internalProj = projectStore.get(
+          ProjectId.make(`silan-group-discuss:${environmentId}`),
+        );
+        expect(internalProj?.archivedAt).not.toBeNull();
+        const mountables = yield* silan.listMountableProjects(owner, {});
+        expect(mountables.projects.map((p) => p.projectId)).toEqual([realRepoProjectId]);
+
+        // Read-only governance auto-declines mutating file-change requests on the discussion thread.
+        const now = yield* DateTime.now;
+        const discussProj = projections.get(standaloneLaunch.threadId)!;
+        const discussRun = discussProj.runs[0]!;
+        const discussReqId = RuntimeRequestId.make("req-discuss-write");
+        projections.set(standaloneLaunch.threadId, {
+          ...discussProj,
+          turnItems: [
+            {
+              type: "approval_request",
+              requestId: discussReqId,
+              requestKind: "file-change",
+              prompt: "Write file outside discussion",
+            } as never,
+          ],
+        });
+        yield* Queue.offer(threadEventQueues.get(standaloneLaunch.threadId)!, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-discuss-req"),
+            threadId: standaloneLaunch.threadId,
+            runId: discussRun.id,
+            occurredAt: now,
+            type: "runtime-request.updated",
+            payload: {
+              id: discussReqId,
+              nodeId: discussRun.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "file-change",
+              status: "pending",
+              createdAt: now,
+              resolvedAt: null,
+              responseCapability: { type: "approval" },
+            } as never,
+          },
+        });
+        const denyCmd = yield* Queue.take(dispatchedQueue);
+        expect(denyCmd).toMatchObject({
+          type: "runtime-request.respond",
+          requestId: discussReqId,
+          decision: "decline",
+        });
+
+        // 2. Pure research space group (spaceId set, 0 mounts) launches in its own group folder.
+        const researchLaunch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-discuss-launch-research"),
+          botId: bot.id,
+          spaceId: researchSpace.id,
+          groupId: researchGroup.id,
+          roleInTask: "helper",
+          autoJoinRole: "member",
+          initialMessage: "@讨论搭档 帮我看下",
+        });
+        expect(researchLaunch.assignment.spaceId).toBe(researchSpace.id);
+        expect(researchLaunch.assignment.mountId).toBeNull();
+        expect(researchLaunch.assignment.effectiveAccess).toBe("readOnly");
+        const launch2 = launchedInputs[1];
+        expect(launch2?.workspaceStrategy.type).toBe("existing_worktree");
+        const dir2 =
+          launch2?.workspaceStrategy.type === "existing_worktree"
+            ? launch2.workspaceStrategy.worktreePath
+            : "";
+        expect(dir2).not.toBe(dir1);
+        expect(yield* fs.exists(dir2)).toBe(true);
+
+        // 3. Invariants: non-group launches still require mount/project; outsiders and cross-space still blocked.
+        const noGroupSpaceErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-nogrp-space"),
+            botId: bot.id,
+            spaceId: researchSpace.id,
+            initialMessage: "非群聊在0挂载空间直接拉起",
+          })
+          .pipe(Effect.flip);
+        expect(noGroupSpaceErr).toMatchObject({ _tag: "SilanBotError", reason: "mountRequired" });
+
+        const noGroupStandaloneErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-nogrp-none"),
+            botId: bot.id,
+            initialMessage: "非群聊无项目直接拉起",
+          })
+          .pipe(Effect.flip);
+        expect(noGroupStandaloneErr).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "projectNotFound",
+        });
+
+        const outsiderErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-outsider-err"),
+            botId: outsiderBot.id,
+            groupId: standaloneGroup.id,
+            autoJoinRole: "member",
+            initialMessage: "未入群尝试发消息",
+          })
+          .pipe(Effect.flip);
+        expect(outsiderErr).toMatchObject({ _tag: "SilanBotError", reason: "notProjectMember" });
+
+        const crossSpaceGroupErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-cross-space"),
+            botId: bot.id,
+            spaceId: otherSpace.id,
+            groupId: researchGroup.id,
+            autoJoinRole: "member",
+            initialMessage: "跨空间伪造 groupId",
+          })
+          .pipe(Effect.flip);
+        expect(crossSpaceGroupErr).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "crossSpaceForbidden",
+        });
+
+        const tempLockedErr = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-discuss-temp-locked"),
+            botId: tempBot.id,
+            groupId: standaloneGroup.id,
+            autoJoinRole: "member",
+            initialMessage: "临时Bot越界到独立群",
+          })
+          .pipe(Effect.flip);
+        expect(tempLockedErr).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "crossSpaceForbidden",
+        });
+      }).pipe(Effect.provide(silanLayer));
+    }),
+);
+
+it.effect(
+  "validates Bot defaultRunner updates under W-21, supports per-conversation/group temporary runner overrides with reset, and switches idle threads without interrupting active runs",
+  () =>
+    Effect.gen(function* () {
+      const codexId = ProviderInstanceId.make("codex");
+      const claudeId = ProviderInstanceId.make("claude");
+      const cursorId = ProviderInstanceId.make("cursor");
+      const projectId = ProjectId.make("proj-switch");
+      const nowIso = "2026-11-26T02:00:00.000Z";
+      const mockProject: Project = {
+        id: projectId,
+        title: "Switch Test Repo",
+        workspaceRoot: "/tmp/switch-test-repo",
+        defaultModelSelection: null,
+        scripts: [],
+        archivedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        deletedAt: null,
+      };
+      const readyCodex: ServerProvider = {
+        instanceId: codexId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: nowIso,
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const readyClaude: ServerProvider = {
+        instanceId: claudeId,
+        driver: ProviderDriverKind.make("claude"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: nowIso,
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const unauthCursor: ServerProvider = {
+        instanceId: cursorId,
+        driver: ProviderDriverKind.make("cursor"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "warning",
+        auth: { status: "unauthenticated" },
+        checkedAt: nowIso,
+        models: [
+          {
+            slug: "cursor-fast",
+            name: "Cursor Fast",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+
+      let currentProviders: ReadonlyArray<ServerProvider> = [readyCodex, readyClaude, unauthCursor];
+      const launchedInputs: ThreadLaunchInput[] = [];
+      const dispatchedCommands: Array<Record<string, unknown>> = [];
+      const projections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+      const eventQueues = new Map<ThreadId, Queue.Queue<OrchestrationV2StoredEvent>>();
+
+      const makeAdapter = (
+        instanceId: ProviderInstanceId,
+        driver: string,
+      ): ProviderAdapterV2["Service"] => ({
+        instanceId,
+        driver: ProviderDriverKind.make(driver),
+        getCapabilities: () => Effect.die("unused"),
+        planSelectionTransition: () => Effect.die("unused"),
+        openSession: () => Effect.die("unused"),
+      });
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([
+          makeAdapter(codexId, "codex"),
+          makeAdapter(claudeId, "claude"),
+          makeAdapter(cursorId, "cursor"),
+        ]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => currentProviders),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            silanDelegation: {
+              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+              approval: "silan",
+            },
+          }),
+        }),
+        Layer.mock(ProjectService)({
+          getById: (id) =>
+            id === projectId ? Effect.succeedSome(mockProject) : Effect.succeedNone,
+          snapshot: Effect.succeed({ updatedAt: nowIso, projects: [mockProject] }),
+        }),
+        Layer.mock(GitWorkflowService)({
+          repositoryRoot: () => Effect.succeed("/tmp/switch-test-repo"),
+          currentBranch: () => Effect.succeed("main"),
+        }),
+        Layer.mock(ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              launchedInputs.push(input);
+              const tid = input.threadId ?? ThreadId.make("fallback-switch-thread");
+              const now = yield* DateTime.now;
+              const built = buildThreadProjection(input, now);
+              projections.set(tid, built.projection);
+              if (!eventQueues.has(tid)) {
+                eventQueues.set(tid, yield* Queue.unbounded<OrchestrationV2StoredEvent>());
+              }
+              return { threadId: tid, projection: built.projection, resumed: false };
+            }),
+        }),
+        Layer.mock(OrchestratorV2)({
+          streamStoredEventsFrom: (opts) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const tid = opts?.threadId ?? ThreadId.make("fallback-switch-thread");
+                let q = eventQueues.get(tid);
+                if (!q) {
+                  q = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+                  eventQueues.set(tid, q);
+                }
+                return Stream.fromQueue(q);
+              }),
+            ),
+          getThreadRecords: (threadId) => {
+            const found = projections.get(threadId);
+            return found
+              ? Effect.succeed(found)
+              : Effect.fail(
+                  new OrchestratorProjectionError({
+                    threadId,
+                    cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                  }),
+                );
+          },
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatchedCommands.push(command as unknown as Record<string, unknown>);
+              return { sequence: 1, storedEvents: [] };
+            }),
+        }),
+      );
+
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(unconfiguredModelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      );
+
+      return yield* Effect.gen(function* () {
+        yield* registerOwner;
+        const silan = yield* SilanService.SilanService;
+        const streamReady = yield* Deferred.make<void>();
+        const settledEvents = yield* Queue.unbounded<SilanStreamEvent>();
+        yield* silan.subscribe(owner, { includeBots: true }).pipe(
+          Stream.runForEach((ev) =>
+            ev.type === "snapshot"
+              ? Deferred.succeed(streamReady, undefined).pipe(Effect.asVoid)
+              : ev.type === "botActivityChanged" && ev.activity.state === "idle"
+                ? Queue.offer(settledEvents, ev).pipe(Effect.asVoid)
+                : Effect.void,
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(streamReady);
+
+        const space = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-sw-space"),
+          change: { action: "create", title: "换模型测试空间", goal: "验证换模型" },
+        })).space;
+
+        // 1. Create Bot on ready Codex with skill note & space membership.
+        const created = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sw-create"),
+          change: {
+            action: "create",
+            name: "全栈搭档",
+            summary: "负责前后端排查",
+            instructions: "优先写最小测试",
+            tenancy: "permanent",
+            defaultRunner: { instanceId: codexId, model: "gpt-5.4" },
+            createSkillNote: true,
+            spaceMemberships: [{ spaceId: space.id, role: "member", access: "workspaceWrite" }],
+            memberships: [{ projectId, role: "member", access: "workspaceWrite" }],
+          },
+        });
+        const bot = created.bot;
+        expect(bot.skillNoteId).not.toBeNull();
+
+        // 2. Updating defaultRunner to an unauthenticated provider or unadvertised model is rejected (W-21).
+        const unauthErr = yield* silan
+          .mutateBot(owner, {
+            commandId: CommandId.make("cmd-sw-unauth"),
+            change: {
+              action: "update",
+              botId: bot.id,
+              expectedRevision: bot.revision,
+              defaultRunner: { instanceId: cursorId, model: "cursor-fast" },
+            },
+          })
+          .pipe(Effect.flip);
+        expect(unauthErr).toMatchObject({ _tag: "SilanBotError", reason: "providerUnavailable" });
+
+        const badModelErr = yield* silan
+          .mutateBot(owner, {
+            commandId: CommandId.make("cmd-sw-bad-model"),
+            change: {
+              action: "update",
+              botId: bot.id,
+              expectedRevision: bot.revision,
+              defaultRunner: { instanceId: claudeId, model: "nonexistent-model" },
+            },
+          })
+          .pipe(Effect.flip);
+        expect(badModelErr).toMatchObject({ _tag: "SilanBotError", reason: "providerUnavailable" });
+
+        // 3. Switching defaultRunner to ready Claude succeeds and preserves identity, spaces, and skillNote.
+        const switched = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sw-claude"),
+          change: {
+            action: "update",
+            botId: bot.id,
+            expectedRevision: bot.revision,
+            defaultRunner: { instanceId: claudeId, model: "claude-sonnet-4-6" },
+          },
+        });
+        expect(switched.bot.id).toBe(bot.id);
+        expect(switched.bot.defaultRunner).toEqual({
+          instanceId: claudeId,
+          model: "claude-sonnet-4-6",
+        });
+        expect(switched.bot.skillNoteId).toBe(bot.skillNoteId);
+        expect(switched.bot.instructions).toBe("优先写最小测试");
+        expect(switched.spaceMemberships?.map((m) => m.spaceId)).toEqual([space.id]);
+
+        // Non-runner profile update still succeeds even if current defaultRunner later signs out.
+        currentProviders = [
+          readyCodex,
+          { ...readyClaude, auth: { status: "unauthenticated" } },
+          unauthCursor,
+        ];
+        const renamed = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sw-rename"),
+          change: {
+            action: "update",
+            botId: bot.id,
+            expectedRevision: switched.bot.revision,
+            name: "全栈搭档 v2",
+          },
+        });
+        expect(renamed.bot.name).toBe("全栈搭档 v2");
+        currentProviders = [readyCodex, readyClaude, unauthCursor];
+
+        // 4. Session-level temporary override (group + conversation) without altering defaultRunner.
+        const conv1 = (yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-sw-conv1"),
+          title: "群讨论",
+        })).conversation;
+        const conv2 = (yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-sw-conv2"),
+          title: "独立话题",
+        })).conversation;
+        const grp = (yield* silan.mutateBotGroup(owner, {
+          commandId: CommandId.make("cmd-sw-grp"),
+          change: {
+            action: "create",
+            title: "换模型群",
+            projectId,
+            conversationId: conv1.id,
+            members: [{ botId: bot.id, role: "helper" }],
+          },
+        })).group;
+
+        // Unauthenticated override rejected under W-21.
+        const unauthOverrideErr = yield* silan
+          .setBotRunnerOverride(owner, {
+            commandId: CommandId.make("cmd-sw-ovr-unauth"),
+            scope: { kind: "group", groupId: grp.id },
+            botId: bot.id,
+            runner: { instanceId: cursorId, model: "cursor-fast" },
+          })
+          .pipe(Effect.flip);
+        expect(unauthOverrideErr).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "providerUnavailable",
+        });
+
+        // Set temporary group override to Codex -> defaultRunner stays Claude.
+        const setGroupOvr = yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-ovr-grp"),
+          scope: { kind: "group", groupId: grp.id },
+          botId: bot.id,
+          runner: { instanceId: codexId, model: "gpt-5.4" },
+        });
+        expect(setGroupOvr.override?.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+        expect(setGroupOvr.effectiveRunner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+
+        const rosterAfterOvr = yield* silan.getBotRoster(owner);
+        expect(rosterAfterOvr.bots.find((b) => b.id === bot.id)?.defaultRunner).toEqual({
+          instanceId: claudeId,
+          model: "claude-sonnet-4-6",
+        });
+        expect(rosterAfterOvr.runnerOverrides).toEqual([
+          expect.objectContaining({
+            scope: { kind: "group", groupId: grp.id },
+            botId: bot.id,
+            runner: { instanceId: codexId, model: "gpt-5.4" },
+          }),
+        ]);
+
+        // launchBotThread in this group picks up the temporary Codex override automatically.
+        const groupLaunch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-sw-launch-grp"),
+          botId: bot.id,
+          projectId,
+          groupId: grp.id,
+          conversationId: conv1.id,
+          initialMessage: "@全栈搭档 v2 用临时 Codex 帮我看下",
+        });
+        expect(launchedInputs.at(-1)?.modelSelection).toEqual({
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
+        expect(groupLaunch.assignment.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+
+        // 5. While that thread is active (starting/running), resetting override to default does NOT interrupt or mutate the running thread.
+        dispatchedCommands.length = 0;
+        const resetWhileRunning = yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-reset-busy"),
+          scope: { kind: "group", groupId: grp.id },
+          botId: bot.id,
+          runner: null,
+        });
+        expect(resetWhileRunning.override).toBeNull();
+        expect(resetWhileRunning.effectiveRunner).toEqual({
+          instanceId: claudeId,
+          model: "claude-sonnet-4-6",
+        });
+        expect(resetWhileRunning.affectedThreadIds).toEqual([]);
+        expect(dispatchedCommands).toEqual([]);
+
+        // 6. Once the thread settles (completed), switching override dispatches thread.model-selection.set on the same thread/worktree.
+        const grpProj = projections.get(groupLaunch.threadId)!;
+        const grpRun = grpProj.runs[0]!;
+        const completedAt = yield* DateTime.now;
+        yield* Queue.offer(eventQueues.get(groupLaunch.threadId)!, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-sw-done"),
+            threadId: groupLaunch.threadId,
+            runId: grpRun.id,
+            occurredAt: completedAt,
+            type: "run.updated",
+            payload: { ...grpRun, status: "completed", completedAt } as never,
+          },
+        });
+        yield* Queue.take(settledEvents);
+
+        const switchIdle = yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-idle-codex"),
+          scope: { kind: "group", groupId: grp.id },
+          botId: bot.id,
+          runner: { instanceId: codexId, model: "gpt-5.4" },
+        });
+        expect(switchIdle.affectedThreadIds).toEqual([groupLaunch.threadId]);
+        expect(dispatchedCommands).toContainEqual(
+          expect.objectContaining({
+            type: "thread.model-selection.set",
+            threadId: groupLaunch.threadId,
+            modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          }),
+        );
+
+        // 7. Conversation-level override is isolated to conv2 and does not affect defaultRunner or grp.
+        const setConv2Ovr = yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-conv2-ovr"),
+          scope: { kind: "conversation", conversationId: conv2.id },
+          botId: bot.id,
+          runner: { instanceId: codexId, model: "gpt-5.4" },
+        });
+        expect(setConv2Ovr.override?.scope).toEqual({
+          kind: "conversation",
+          conversationId: conv2.id,
+        });
+        const conv2Launch = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-sw-launch-conv2"),
+          botId: bot.id,
+          projectId,
+          conversationId: conv2.id,
+          initialMessage: "独立会话临时用 Codex",
+        });
+        expect(launchedInputs.at(-1)?.modelSelection).toEqual({
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
+        expect(conv2Launch.assignment.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+
+        // 8. Updating bot.defaultRunner switches idle non-overridden threads without clobbering overridden scopes.
+        dispatchedCommands.length = 0;
+        // grp still has a Codex override (from step 6), so changing defaultRunner from Claude -> Codex -> Claude
+        // must NOT clobber grp while grp has an explicit override, and once grp override is cleared, updating
+        // defaultRunner switches the idle grp thread via thread.model-selection.set.
+        yield* silan.setBotRunnerOverride(owner, {
+          commandId: CommandId.make("cmd-sw-grp-clear-2"),
+          scope: { kind: "group", groupId: grp.id },
+          botId: bot.id,
+          runner: null,
+        });
+        dispatchedCommands.length = 0;
+        const switchDefaultBackToCodex = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sw-default-codex"),
+          change: {
+            action: "update",
+            botId: bot.id,
+            expectedRevision: renamed.bot.revision,
+            defaultRunner: { instanceId: codexId, model: "gpt-5.4" },
+          },
+        });
+        expect(switchDefaultBackToCodex.bot.defaultRunner).toEqual({
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
+        expect(dispatchedCommands).toContainEqual(
+          expect.objectContaining({
+            type: "thread.model-selection.set",
+            threadId: groupLaunch.threadId,
+            modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          }),
+        );
+      }).pipe(Effect.provide(testLayer));
+    }),
+);
+
+it.effect(
+  "lists built-in Bot templates, creates Bots from templates via RPC and Silan tools, rejects duplicate space memberships, and ignores categoryId for temporary Bots",
+  () =>
+    Effect.gen(function* () {
+      const codexInstance = ProviderInstanceId.make("codex");
+      const claudeInstance = ProviderInstanceId.make("claudeAgent");
+      const codexAdapter: ProviderAdapterV2["Service"] = {
+        instanceId: codexInstance,
+        driver: ProviderDriverKind.make("codex"),
+        getCapabilities: () => Effect.die("unused in test"),
+        planSelectionTransition: () => Effect.die("unused in test"),
+        openSession: () => Effect.die("unused in test"),
+      };
+      const claudeAdapter: ProviderAdapterV2["Service"] = {
+        instanceId: claudeInstance,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        getCapabilities: () => Effect.die("unused in test"),
+        planSelectionTransition: () => Effect.die("unused in test"),
+        openSession: () => Effect.die("unused in test"),
+      };
+
+      const readyCodex: ServerProvider = {
+        instanceId: codexInstance,
+        driver: ProviderDriverKind.make("codex"),
+        availability: "available",
+        enabled: true,
+        installed: true,
+        version: "0.2.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-26T00:00:00.000Z",
+        slashCommands: [],
+        skills: [],
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      };
+      const readyClaude: ServerProvider = {
+        instanceId: claudeInstance,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        availability: "available",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-26T00:00:00.000Z",
+        slashCommands: [],
+        skills: [],
+        models: [
+          {
+            slug: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      };
+
+      let currentProviders: ReadonlyArray<ServerProvider> = [readyCodex, readyClaude];
+      const seenToolResults: string[] = [];
+      let round = 0;
+
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: {
+            instanceId: ProviderInstanceId.make("silan-model"),
+            model: "gemini-4-pro",
+          },
+          stream: (request: SilanModelRequest) => {
+            const toolMsg = [...request.messages].toReversed().find((m) => m.role === "tool");
+            if (toolMsg && typeof toolMsg.content === "string") {
+              seenToolResults.push(toolMsg.content);
+            }
+            round += 1;
+            if (round === 1) {
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: "tc-tpl-list",
+                  toolName: "listBotTemplates",
+                  arguments: {},
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            if (round === 2) {
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: "tc-tpl-create",
+                  toolName: "createBotFromTemplate",
+                  arguments: {
+                    templateId: "aesthetic-designer",
+                    locale: "zh",
+                    name: "页面审美把关",
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            if (round === 4) {
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: "gemini-4-pro" },
+                {
+                  type: "toolCallCompleted",
+                  index: 0,
+                  toolCallId: "tc-tpl-setup",
+                  toolName: "createBotFromTemplate",
+                  arguments: {
+                    templateId: "code-reviewer",
+                  },
+                },
+                { type: "completed", finishReason: "tool_calls" },
+              ]);
+            }
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gemini-4-pro" },
+              { type: "textDelta", text: "完成。" },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          },
+        }),
+      });
+
+      const deps = Layer.mergeAll(
+        layerFromAdapters([codexAdapter, claudeAdapter]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => currentProviders),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+      );
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(deps),
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner;
+
+        // 1. listBotTemplates returns 10 built-in templates mapped to valid avatar presets.
+        const { templates } = yield* silan.listBotTemplates(owner);
+        expect(templates).toHaveLength(10);
+        const avatarSet = new Set<string>(SILAN_BOT_AVATAR_IDS);
+        const usedPresets = new Set<string>();
+        for (const template of templates) {
+          expect(avatarSet.has(template.avatarPresetId)).toBe(true);
+          usedPresets.add(template.avatarPresetId);
+        }
+        expect(usedPresets.size).toBe(10);
+
+        // Create a space to test spaceMemberships & temporary tenancy.
+        const { space } = yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-tpl-space"),
+          change: { action: "create", title: "测试空间", goal: "验证模板与空间归属" },
+        });
+
+        // 2. createBotFromTemplate honors runnerPreference (aesthetic-designer prefers claudeAgent; code-reviewer prefers codex).
+        const reviewer = yield* silan.createBotFromTemplate(owner, {
+          commandId: CommandId.make("cmd-tpl-reviewer"),
+          templateId: SilanBotTemplateId.make("code-reviewer"),
+          locale: "en",
+          spaceMemberships: [{ spaceId: space.id, role: "reviewer" }],
+        });
+        expect(reviewer.bot.name).toBe("Code Reviewer");
+        expect(reviewer.bot.templateId).toBe("code-reviewer");
+        expect(reviewer.bot.avatar).toEqual({ seed: "qa" });
+        expect(reviewer.bot.defaultRunner).toEqual({
+          instanceId: codexInstance,
+          model: "gpt-5.4",
+        });
+        expect(reviewer.bot.skillNoteId).not.toBeNull();
+
+        // 3. Unknown templateId fails with templateNotFound.
+        const missingTemplate = yield* silan
+          .createBotFromTemplate(owner, {
+            commandId: CommandId.make("cmd-tpl-missing"),
+            templateId: SilanBotTemplateId.make("nonexistent-template"),
+          })
+          .pipe(Effect.flip);
+        expect(missingTemplate).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "templateNotFound",
+        });
+
+        // 4. Duplicate spaceMemberships fail with duplicateSpaceMembership (both createBotFromTemplate and mutateBot).
+        const dupTemplate = yield* silan
+          .createBotFromTemplate(owner, {
+            commandId: CommandId.make("cmd-tpl-dup-space"),
+            templateId: SilanBotTemplateId.make("researcher"),
+            spaceMemberships: [
+              { spaceId: space.id, role: "reviewer" },
+              { spaceId: space.id, role: "member" },
+            ],
+          })
+          .pipe(Effect.flip);
+        expect(dupTemplate).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "duplicateSpaceMembership",
+        });
+
+        const dupManual = yield* silan
+          .mutateBot(owner, {
+            commandId: CommandId.make("cmd-manual-dup-space"),
+            change: {
+              action: "create",
+              name: "重复空间测试",
+              summary: "测试重复空间校验",
+              spaceMemberships: [
+                { spaceId: space.id, role: "member" },
+                { spaceId: space.id, role: "reviewer" },
+              ],
+            },
+          })
+          .pipe(Effect.flip);
+        expect(dupManual).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "duplicateSpaceMembership",
+        });
+
+        // 5. mutateBot("create") with omitted defaultRunner auto-picks ready runner,
+        // and temporary Bot ignores a nonexistent categoryId (forcing categoryId: null).
+        const tempBot = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-temp-ignore-cat"),
+          change: {
+            action: "create",
+            name: "临时帮手",
+            summary: "只帮这一次",
+            tenancy: "temporary",
+            spaceId: space.id,
+            categoryId: SilanBotCategoryId.make("nonexistent-category"),
+          },
+        });
+        expect(tempBot.bot.tenancy).toBe("temporary");
+        expect(tempBot.bot.categoryId).toBeNull();
+        expect(tempBot.bot.defaultRunner).toEqual({
+          instanceId: codexInstance,
+          model: "gpt-5.4",
+        });
+
+        // 6. Silan tools listBotTemplates + createBotFromTemplate work end-to-end.
+        const convId = SilanConversationId.make("conv-tpl-tools");
+        const createdConv = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-tpl-conv"),
+          conversationId: convId,
+          initialMessage: {
+            content: "帮我从模板创建一个审美设计师 Bot",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+
+        const listedFromTool = JSON.parse(seenToolResults[0]!) as {
+          readonly templates: ReadonlyArray<{ readonly id: string }>;
+        };
+        expect(listedFromTool.templates).toHaveLength(10);
+
+        const createdFromTool = JSON.parse(seenToolResults[1]!) as {
+          readonly name: string;
+          readonly templateId: string;
+          readonly status: string;
+        };
+        expect(createdFromTool).toMatchObject({
+          name: "页面审美把关",
+          templateId: "aesthetic-designer",
+          status: "active",
+        });
+        const rosterAfterTool = yield* silan.getBotRoster(owner);
+        const designer = rosterAfterTool.bots.find((b) => b.name === "页面审美把关");
+        expect(designer?.defaultRunner).toEqual({
+          instanceId: claudeInstance,
+          model: "claude-opus-4-6",
+        });
+
+        // 7. When 0 coding providers are ready, createBotFromTemplate tool returns needsCodingProvider setup card.
+        currentProviders = [
+          {
+            ...readyCodex,
+            installed: false,
+            status: "error",
+            auth: { status: "unauthenticated" },
+            setup: { canAuthenticate: true, canInstall: true },
+          },
+          {
+            ...readyClaude,
+            installed: false,
+            status: "error",
+            auth: { status: "unauthenticated" },
+            setup: { canAuthenticate: true, canInstall: false },
+          },
+        ];
+        yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-tpl-conv-2"),
+          conversationId: convId,
+          expectedRevision: createdConv.conversation.revision,
+          content: "再从模板建一个代码审查 Bot",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const setupResult = JSON.parse(seenToolResults.at(-1)!) as {
+          readonly status?: string;
+          readonly card?: {
+            readonly requestedTemplateId?: string;
+            readonly options: ReadonlyArray<{
+              readonly instanceId: string;
+              readonly installMethod: string;
+              readonly terminalCommand?: string;
+            }>;
+          };
+        };
+        expect(setupResult.status).toBe("needsCodingProvider");
+        expect(setupResult.card?.requestedTemplateId).toBe("code-reviewer");
+        expect(
+          setupResult.card?.options.find((opt) => opt.instanceId === codexInstance)?.installMethod,
+        ).toBe("managed");
+        expect(
+          setupResult.card?.options.find((opt) => opt.instanceId === claudeInstance)?.installMethod,
+        ).toBe("terminal");
+        expect(
+          setupResult.card?.options.find((opt) => opt.instanceId === claudeInstance)
+            ?.terminalCommand,
+        ).toContain("claude.ai/install");
+      }).pipe(Effect.provide(testLayer));
+    }),
+);

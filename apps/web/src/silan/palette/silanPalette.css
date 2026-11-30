@@ -1,0 +1,166 @@
+/* Silan ⌘K Space-native Command Palette tokens & geometry (ui-palette.html). */
+:root {
+  --silan-palette-bar: var(--silan-side-panel);
+  --silan-palette-cobalt-tint: color-mix(in srgb, var(--silan-cobalt-50) 88%, var(--background));
+  --silan-palette-ochre-ink: var(--color-silan-ochre-foreground);
+  --silan-palette-scrim: color-mix(in srgb, var(--silan-ink) 22%, transparent);
+  --silan-palette-shadow:
+    0 20px 56px color-mix(in srgb, var(--silan-ink) 18%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--silan-ink) 8%, transparent);
+
+  @variant dark {
+    --silan-palette-cobalt-tint: var(--color-silan-accent-surface);
+    --silan-palette-scrim: color-mix(in srgb, black 50%, transparent);
+    --silan-palette-shadow:
+      0 24px 64px color-mix(in srgb, black 62%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--silan-white) 10%, transparent);
+  }
+}
+
+[data-slot="command-dialog-backdrop"]:has(
+  + [data-slot="command-dialog-viewport"] [data-silan-palette-popup]
+) {
+  background: var(--silan-palette-scrim);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+[data-slot="command-dialog-viewport"]:has([data-silan-palette-popup]) {
+  padding-top: max(4.75rem, calc(var(--command-titlebar-height, 0px) + 0.5rem));
+  padding-bottom: 1.5rem;
+}
+
+[data-silan-palette-popup] {
+  width: 100%;
+  max-width: 39.5rem;
+  max-height: calc(100dvh - 6.25rem);
+  border-radius: 1rem;
+  background: var(--background);
+  box-shadow: var(--silan-palette-shadow);
+}
+
+@media (max-width: 39.99rem) {
+  [data-slot="command-dialog-viewport"]:has([data-silan-palette-popup]) {
+    padding: 0.625rem;
+  }
+
+  [data-silan-palette-popup] {
+    max-height: calc(100dvh - 1.25rem);
+    border-radius: 0.875rem;
+  }
+
+  [data-silan-palette-esc] {
+    display: none;
+  }
+}
+
+[data-silan-palette-filters] {
+  background: var(--silan-palette-bar);
+  border-bottom: 1px solid var(--border);
+}
+
+[data-silan-palette-chip] {
+  display: inline-flex;
+  height: 1.5rem;
+  align-items: center;
+  padding-inline: 0.5625rem;
+  border-radius: 9999px;
+  font-size: 0.71875rem;
+  line-height: 1;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+[data-silan-palette-chip]:hover {
+  color: var(--foreground);
+}
+
+[data-silan-palette-chip][data-active] {
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+[data-silan-palette-row] {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  height: 2.375rem;
+  width: 100%;
+  align-items: center;
+  gap: 0.625rem;
+  padding-inline: 0.625rem;
+  border-radius: 0.5625rem;
+  font-size: 0.84375rem;
+  line-height: 1.25rem;
+  color: var(--foreground);
+  text-align: start;
+  cursor: pointer;
+}
+
+[data-silan-palette-row][data-highlighted] {
+  background: var(--color-silan-row);
+}
+
+[data-silan-palette-ochre] {
+  color: var(--silan-palette-ochre-ink);
+}
+
+@media (max-width: 39.99rem) {
+  [data-silan-palette-row] {
+    height: 2.5rem;
+    font-size: 0.8125rem;
+  }
+}
+
+[data-silan-palette-act-icon="cobalt"] {
+  background: var(--silan-palette-cobalt-tint);
+  color: var(--primary);
+}
+
+[data-silan-palette-act-badge] {
+  display: inline-flex;
+  height: 1.5rem;
+  align-items: center;
+  gap: 0.25rem;
+  padding-inline: 0.5rem;
+  border-radius: 0.4375rem;
+  background: var(--silan-palette-cobalt-tint);
+  color: var(--primary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-silan-palette-kbd] {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.3125rem;
+  border-radius: 0.25rem;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-family: var(--font-silan-mono);
+  font-size: 0.65625rem;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--muted-foreground);
+}
+
+[data-silan-palette-footer] {
+  height: 2.375rem;
+  background: var(--silan-palette-bar);
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 39.99rem) {
+  [data-silan-palette-kbd][data-silan-palette-esc] {
+    display: none;
+  }
+}

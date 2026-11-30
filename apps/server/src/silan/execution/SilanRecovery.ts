@@ -1,0 +1,28 @@
+import type { OrchestrationV2Run } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
+import type { SilanOutbox } from "../foundation/SilanOutbox.ts";
+import type { SilanRunStore } from "../foundation/SilanRunStore.ts";
+
+export const recoverRuns = Effect.fn("SilanRecovery.recoverRuns")(function* (
+  runs: SilanRunStore["Service"],
+  outbox: SilanOutbox["Service"],
+) {
+  yield* outbox.transaction(
+    Effect.gen(function* () {
+      const classified = yield* outbox.recoverActions();
+      yield* runs.recover(classified);
+      yield* outbox.recover();
+    }),
+  );
+});
+
+export function isLiveWorkRun(status: OrchestrationV2Run["status"]) {
+  return (
+    status === "preparing" ||
+    status === "queued" ||
+    status === "starting" ||
+    status === "running" ||
+    status === "waiting"
+  );
+}

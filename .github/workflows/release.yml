@@ -1,0 +1,1118 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "!v*-preview.*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel (preview builds stay draft and never publish to npm)"
+        required: false
+        default: preview
+        type: choice
+        options:
+          - preview
+          - stable
+      version:
+        description: "Version override for manual stable runs (for example 1.0.0)"
+        required: false
+        type: string
+      targets:
+        description: "Target platforms to build (use web for standalone app.silan.io deploy, or mac-and-win-x64 / mac / win-x64 for low-cost private test runs)"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - mac-and-win-x64
+          - mac
+          - win-x64
+          - linux-x64
+          - linux-arm64
+          - win-arm64
+          - web
+      skip_tests:
+        description: "Skip quality/test gates on manual preview or web-only dispatches (ignored on tag pushes)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ inputs.channel == 'preview' && 'prerelease' || 'stable' }}
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  actions: read
+  contents: read
+  id-token: none
+
+jobs:
+  resolve_commit:
+    name: Resolve release commit
+    if: github.repository == 'K1ym/Silan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+    steps:
+      - id: resolve
+        name: Resolve release commit
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+        with:
+          retries: 3
+          script: |
+            const releaseChannel = context.eventName === 'workflow_dispatch'
+              ? (process.env.DISPATCH_CHANNEL || 'preview')
+              : 'stable';
+
+            if (releaseChannel !== 'preview') {
+              if (releaseChannel !== 'stable') {
+                throw new Error(`Unsupported release channel: ${releaseChannel}`);
+              }
+              const defaultBranch = context.payload.repository?.default_branch;
+              if (!defaultBranch) {
+                throw new Error('GitHub did not provide the repository default branch.');
+              }
+              if (context.eventName === 'workflow_dispatch' && context.ref !== `refs/heads/${defaultBranch}`) {
+                throw new Error(
+                  `stable releases must be dispatched from ${defaultBranch}; selected ${context.ref}. Use the preview channel for branch builds.`,
+                );
+              }
+              const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+                ...context.repo,
+                basehead: `${context.sha}...${defaultBranch}`,
+                per_page: 1,
+              });
+              if (comparison.status !== 'ahead' && comparison.status !== 'identical') {
+                throw new Error(
+                  `Release commit ${context.sha} is not contained in ${defaultBranch} (${comparison.status}).`,
+                );
+              }
+            }
+
+            core.setOutput('ref', context.sha);
+
+  preflight:
+    name: Preflight
+    needs: [resolve_commit]
+    if: needs.resolve_commit.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      release_channel: ${{ steps.release_meta.outputs.release_channel }}
+      version: ${{ steps.release_meta.outputs.version }}
+      tag: ${{ steps.release_meta.outputs.tag }}
+      release_name: ${{ steps.release_meta.outputs.name }}
+      short_sha: ${{ steps.release_meta.outputs.short_sha }}
+      previous_tag: ${{ steps.previous_tag.outputs.previous_tag }}
+      cli_dist_tag: ${{ steps.release_meta.outputs.cli_dist_tag }}
+      is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
+      make_latest: ${{ steps.release_meta.outputs.make_latest }}
+      ref: ${{ needs.resolve_commit.outputs.ref }}
+      run_tests: ${{ steps.targets.outputs.run_tests }}
+      run_mac: ${{ steps.targets.outputs.run_mac }}
+      run_linux_x64: ${{ steps.targets.outputs.run_linux_x64 }}
+      run_linux_arm64: ${{ steps.targets.outputs.run_linux_arm64 }}
+      run_win_x64: ${{ steps.targets.outputs.run_win_x64 }}
+      run_win_arm64: ${{ steps.targets.outputs.run_win_arm64 }}
+      run_web: ${{ steps.targets.outputs.run_web }}
+      has_release_artifacts: ${{ steps.targets.outputs.has_release_artifacts }}
+      embed_wsl_x64: ${{ steps.targets.outputs.embed_wsl_x64 }}
+      embed_wsl_arm64: ${{ steps.targets.outputs.embed_wsl_arm64 }}
+      full_release: ${{ steps.targets.outputs.full_release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve_commit.outputs.ref }}
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
+
+      - id: targets
+        name: Resolve target matrix
+        shell: bash
+        env:
+          DISPATCH_TARGETS: ${{ github.event.inputs.targets }}
+          DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
+          SKIP_TESTS: ${{ github.event.inputs.skip_tests }}
+        run: |
+          set -euo pipefail
+          targets="${DISPATCH_TARGETS:-all}"
+          if [[ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
+            targets="all"
+          fi
+
+          run_mac=false
+          run_linux_x64=false
+          run_linux_arm64=false
+          run_win_x64=false
+          run_win_arm64=false
+          run_web=false
+          has_release_artifacts=true
+
+          case "$targets" in
+            all)
+              run_mac=true
+              run_linux_x64=true
+              run_linux_arm64=true
+              run_win_x64=true
+              run_win_arm64=true
+              run_web=true
+              ;;
+            mac-and-win-x64)
+              run_mac=true
+              run_win_x64=true
+              ;;
+            mac)
+              run_mac=true
+              ;;
+            win-x64)
+              run_win_x64=true
+              ;;
+            linux-x64)
+              run_linux_x64=true
+              ;;
+            linux-arm64)
+              run_linux_arm64=true
+              ;;
+            win-arm64)
+              run_win_arm64=true
+              ;;
+            web)
+              if [[ "${DISPATCH_CHANNEL:-preview}" != "stable" ]]; then
+                echo "::error::targets=web deploys production https://app.silan.io and requires channel=stable (dispatched from main)." >&2
+                exit 1
+              fi
+              run_web=true
+              has_release_artifacts=false
+              ;;
+            *)
+              echo "Unsupported targets value: $targets" >&2
+              exit 1
+              ;;
+          esac
+
+          run_tests=true
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${SKIP_TESTS:-false}" == "true" ]]; then
+            if [[ "${DISPATCH_CHANNEL:-preview}" == "preview" || "$targets" == "web" ]]; then
+              run_tests=false
+            fi
+          fi
+
+          {
+            echo "run_tests=$run_tests"
+            echo "run_mac=$run_mac"
+            echo "run_linux_x64=$run_linux_x64"
+            echo "run_linux_arm64=$run_linux_arm64"
+            echo "run_win_x64=$run_win_x64"
+            echo "run_win_arm64=$run_win_arm64"
+            echo "run_web=$run_web"
+            echo "has_release_artifacts=$has_release_artifacts"
+            echo "embed_wsl_x64=$run_linux_x64"
+            echo "embed_wsl_arm64=$run_linux_arm64"
+            echo "full_release=$([[ "$targets" == "all" ]] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - id: release_meta
+        name: Resolve release version
+        shell: bash
+        env:
+          DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
+          DISPATCH_VERSION: ${{ github.event.inputs.version }}
+          PREVIEW_DATE: ${{ github.run_started_at }}
+          PREVIEW_SHA: ${{ needs.resolve_commit.outputs.ref }}
+          PREVIEW_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "preview" ]]; then
+            preview_date="$(date -u -d "$PREVIEW_DATE" +%Y%m%d)"
+            short_sha="${PREVIEW_SHA:0:12}"
+            pkg_version="$(node -p 'require("./apps/desktop/package.json").version')"
+            base_core="${pkg_version%%[-+]*}"
+            if [[ ! "$base_core" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "Invalid desktop package version: $pkg_version" >&2
+              exit 1
+            fi
+            next_patch="$((BASH_REMATCH[3] + 1))"
+            base_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${next_patch}"
+            version="${base_version}-preview.${preview_date}.${PREVIEW_RUN_NUMBER}"
+            {
+              echo "release_channel=preview"
+              echo "version=$version"
+              echo "tag=v$version"
+              echo "name=Silan Preview $version ($short_sha)"
+              echo "short_sha=$short_sha"
+              echo "cli_dist_tag=preview"
+              echo "is_prerelease=true"
+              echo "make_latest=false"
+            } >> "$GITHUB_OUTPUT"
+          else
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              raw="${DISPATCH_VERSION:-$(node -p 'require("./apps/desktop/package.json").version')}"
+            else
+              raw="${GITHUB_REF_NAME}"
+            fi
+
+            version="${raw#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "Invalid release version: $raw" >&2
+              exit 1
+            fi
+
+            echo "release_channel=stable" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
+            echo "name=Silan v$version" >> "$GITHUB_OUTPUT"
+            echo "cli_dist_tag=latest" >> "$GITHUB_OUTPUT"
+            if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+              echo "make_latest=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+              echo "make_latest=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - id: previous_tag
+        name: Resolve previous release tag
+        run: |
+          node scripts/resolve-previous-release-tag.ts \
+            --channel "${{ steps.release_meta.outputs.release_channel }}" \
+            --current-tag "${{ steps.release_meta.outputs.tag }}" \
+            --github-output
+
+      - name: Upload dependency verification
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dependency-verification
+          path: ${{ runner.temp }}/pnpm-metadata/lockfile-verified.jsonl
+
+  quality:
+    name: Release quality checks
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Check
+        run: vp check
+
+      - name: Typecheck
+        run: vp run typecheck
+
+  test:
+    name: Release tests
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Install browser secret helper build libraries
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config build-essential
+
+      - name: Test
+        run: vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test
+
+  test_web:
+    name: Release web tests ${{ matrix.shard }}
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        id: chromium_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+
+      - name: Install Chromium for web browser tests
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
+        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
+
+      - name: Test
+        run: |
+          # Separate unit and browser runs and recycle Chromium every ~33 files so a single
+          # renderer does not accumulate ~1.8+ GB across isolated Vitest browser iframes.
+          shard=${{ matrix.shard }}
+          total=${{ strategy.job-total }}
+          vp run --filter @t3tools/web test:unit --shard "${shard}/${total}"
+          browser_total=$((total * 2))
+          vp run --filter @t3tools/web test:browser --shard "$((shard * 2 - 1))/${browser_total}"
+          vp run --filter @t3tools/web test:browser --shard "$((shard * 2))/${browser_total}"
+
+      - name: Boot the built web client
+        if: matrix.shard == 1
+        run: |
+          vp run --filter @t3tools/web build
+          node apps/web/scripts/verify-built-boot.ts
+
+  test_server:
+    name: Release server tests ${{ matrix.shard }}
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Install Chromium for server browser integration tests
+        run: node apps/server/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
+
+      - name: Test
+        run: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # Reads Silan Connect's public Clerk & Relay variables from GitHub Actions
+  # Variables (production environment for stable, repository variables for
+  # preview). No Cloudflare or Axiom secrets are needed here.
+  relay_public_config:
+    name: Resolve Silan Connect public config
+    needs: [resolve_commit]
+    if: needs.resolve_commit.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.channel != 'preview' && 'production' || '' }}
+    outputs:
+      clerk_publishable_key: ${{ steps.public_config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ steps.public_config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ steps.public_config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ steps.public_config.outputs.relay_url }}
+      telemetry_key: ${{ steps.public_config.outputs.telemetry_key }}
+      telemetry_host: ${{ steps.public_config.outputs.telemetry_host }}
+    env:
+      T3CODE_CLERK_PUBLISHABLE_KEY: ${{ vars.T3CODE_CLERK_PUBLISHABLE_KEY || vars.CLERK_PUBLISHABLE_KEY }}
+      T3CODE_CLERK_JWT_TEMPLATE: ${{ vars.T3CODE_CLERK_JWT_TEMPLATE || vars.CLERK_JWT_TEMPLATE }}
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID || vars.CLERK_CLI_OAUTH_CLIENT_ID }}
+      T3CODE_RELAY_URL: ${{ vars.T3CODE_RELAY_URL }}
+      RELAY_DOMAIN: ${{ vars.RELAY_DOMAIN }}
+      RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
+      SILAN_TELEMETRY_KEY: ${{ vars.SILAN_TELEMETRY_KEY }}
+      SILAN_TELEMETRY_HOST: ${{ vars.SILAN_TELEMETRY_HOST }}
+    steps:
+      - id: public_config
+        name: Resolve Silan Connect public config
+        shell: bash
+        env:
+          PREVIEW: ${{ inputs.channel == 'preview' }}
+        run: |
+          set -euo pipefail
+
+          clerk_publishable_key="${T3CODE_CLERK_PUBLISHABLE_KEY:-}"
+          clerk_jwt_template="${T3CODE_CLERK_JWT_TEMPLATE:-silan-relay}"
+          clerk_cli_oauth_client_id="${T3CODE_CLERK_CLI_OAUTH_CLIENT_ID:-}"
+          relay_url="${T3CODE_RELAY_URL:-}"
+          telemetry_key="${SILAN_TELEMETRY_KEY:-}"
+          telemetry_host="${SILAN_TELEMETRY_HOST:-}"
+          if [[ -z "$relay_url" ]]; then
+            relay_domain="${RELAY_DOMAIN:-}"
+            if [[ -z "$relay_domain" && -n "${RELAY_API_ZONE_NAME:-}" ]]; then
+              relay_domain="relay.${RELAY_API_ZONE_NAME}"
+            fi
+            if [[ -n "$relay_domain" ]]; then
+              relay_url="https://${relay_domain}"
+            fi
+          fi
+
+          missing=()
+          [[ -z "$clerk_publishable_key" ]] && missing+=("T3CODE_CLERK_PUBLISHABLE_KEY")
+          [[ -z "$clerk_jwt_template" ]] && missing+=("T3CODE_CLERK_JWT_TEMPLATE")
+          [[ -z "$relay_url" ]] && missing+=("T3CODE_RELAY_URL")
+
+          if (( ${#missing[@]} > 0 )); then
+            if [[ "$PREVIEW" == "true" ]]; then
+              echo "::warning::Preview build missing Silan Connect variables (${missing[*]}). Building with Silan Connect disabled."
+            else
+              printf '::error::Missing required Silan Connect variables in GitHub Actions: %s\n' "${missing[*]}" >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "clerk_publishable_key=$clerk_publishable_key"
+            echo "clerk_jwt_template=$clerk_jwt_template"
+            echo "clerk_cli_oauth_client_id=$clerk_cli_oauth_client_id"
+            echo "relay_url=$relay_url"
+            echo "telemetry_key=$telemetry_key"
+            echo "telemetry_host=$telemetry_host"
+          } >> "$GITHUB_OUTPUT"
+
+  build_bundle:
+    name: Build JS bundle
+    needs: [preflight, relay_public_config]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.preflight.outputs.has_release_artifacts == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      npm_launcher_artifact_id: ${{ steps.npm_launcher.outputs.artifact-id }}
+    env:
+      T3CODE_CLERK_PUBLISHABLE_KEY: ${{ needs.relay_public_config.outputs.clerk_publishable_key }}
+      T3CODE_CLERK_JWT_TEMPLATE: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
+      T3CODE_RELAY_URL: ${{ needs.relay_public_config.outputs.relay_url }}
+      SILAN_TELEMETRY_KEY: ${{ needs.relay_public_config.outputs.telemetry_key }}
+      SILAN_TELEMETRY_HOST: ${{ needs.relay_public_config.outputs.telemetry_host }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Download dependency verification
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dependency-verification
+          path: ${{ runner.temp }}/pnpm-metadata
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "${{ needs.preflight.outputs.version }}"
+
+      - name: Build JS bundle
+        env:
+          T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'K1ym/Silan' && needs.preflight.outputs.release_channel || 'dev' }}
+          SILAN_DESKTOP_UPDATE_REPOSITORY: ${{ needs.preflight.outputs.release_channel != 'preview' && 'K1ym/Silan' || '' }}
+        run: vp run build:desktop:bundle
+
+      - name: Upload JS bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: js-bundle
+          path: |
+            apps/server/dist
+            apps/desktop/dist-electron
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Build the @eremion/silan npm launcher
+        run: node scripts/build-npm-launcher.ts --version "${{ needs.preflight.outputs.version }}" --output-dir npm-packages
+
+      - name: Upload the @eremion/silan npm launcher
+        id: npm_launcher
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-launcher
+          path: npm-packages/silan.tgz
+          if-no-files-found: error
+          retention-days: 30
+
+  # Single macOS universal build (Apple Silicon + Intel) plus the darwin-arm64
+  # standalone `silan` CLI archive. Ad-hoc signed without notarization.
+  desktop_mac:
+    name: Desktop macOS universal
+    needs: [preflight, relay_public_config, build_bundle]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_mac == 'true' }}
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      ref: ${{ needs.preflight.outputs.ref }}
+      release_channel: ${{ needs.preflight.outputs.release_channel }}
+      clerk_publishable_key: ${{ needs.relay_public_config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
+      telemetry_key: ${{ needs.relay_public_config.outputs.telemetry_key }}
+      telemetry_host: ${{ needs.relay_public_config.outputs.telemetry_host }}
+      label: macOS universal
+      runner: macos-15
+      platform: mac
+      target: dmg
+      arch: universal
+      rust_target: aarch64-apple-darwin
+      resource_key: darwin-arm64
+      cli_archive: true
+      cli_arch: arm64
+      launch_check: true
+
+  desktop_linux_x64:
+    name: Desktop Linux x64
+    needs: [preflight, relay_public_config, build_bundle]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_linux_x64 == 'true' }}
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      ref: ${{ needs.preflight.outputs.ref }}
+      release_channel: ${{ needs.preflight.outputs.release_channel }}
+      clerk_publishable_key: ${{ needs.relay_public_config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
+      telemetry_key: ${{ needs.relay_public_config.outputs.telemetry_key }}
+      telemetry_host: ${{ needs.relay_public_config.outputs.telemetry_host }}
+      label: Linux x64
+      runner: ubuntu-24.04
+      platform: linux
+      target: AppImage
+      arch: x64
+      rust_target: x86_64-unknown-linux-gnu
+      resource_key: linux-x64
+      cli_archive: true
+      launch_check: true
+
+  # Uses GitHub's arm64 Ubuntu runner (free for public repos; on private repos
+  # without arm64 runners, fall back to the local arm64 container build).
+  desktop_linux_arm64:
+    name: Desktop Linux arm64
+    needs: [preflight, relay_public_config, build_bundle]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_linux_arm64 == 'true' }}
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      ref: ${{ needs.preflight.outputs.ref }}
+      release_channel: ${{ needs.preflight.outputs.release_channel }}
+      clerk_publishable_key: ${{ needs.relay_public_config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
+      telemetry_key: ${{ needs.relay_public_config.outputs.telemetry_key }}
+      telemetry_host: ${{ needs.relay_public_config.outputs.telemetry_host }}
+      label: Linux arm64
+      runner: ubuntu-24.04-arm
+      platform: linux
+      target: AppImage
+      arch: arm64
+      rust_target: aarch64-unknown-linux-gnu
+      resource_key: linux-arm64
+      cli_archive: true
+
+  desktop_win_x64:
+    name: Desktop Windows x64
+    needs: [preflight, relay_public_config, build_bundle]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_win_x64 == 'true' }}
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      ref: ${{ needs.preflight.outputs.ref }}
+      release_channel: ${{ needs.preflight.outputs.release_channel }}
+      clerk_publishable_key: ${{ needs.relay_public_config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
+      telemetry_key: ${{ needs.relay_public_config.outputs.telemetry_key }}
+      telemetry_host: ${{ needs.relay_public_config.outputs.telemetry_host }}
+      label: Windows x64
+      runner: ubuntu-24.04
+      verify_runner: windows-2025
+      platform: win
+      target: nsis
+      arch: x64
+      rust_target: x86_64-pc-windows-msvc
+      resource_key: win32-x64
+      cli_archive: true
+      embed_wsl_runtime: ${{ needs.preflight.outputs.embed_wsl_x64 == 'true' }}
+      signpath_enabled: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+      signpath_organization_id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      signpath_project_slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      signpath_signing_policy_slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+      signpath_artifact_configuration_slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+
+  desktop_win_arm64:
+    name: Desktop Windows arm64
+    needs: [preflight, relay_public_config, build_bundle]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.relay_public_config.result == 'success' && needs.build_bundle.result == 'success' && needs.preflight.outputs.run_win_arm64 == 'true' }}
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      ref: ${{ needs.preflight.outputs.ref }}
+      release_channel: ${{ needs.preflight.outputs.release_channel }}
+      clerk_publishable_key: ${{ needs.relay_public_config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.relay_public_config.outputs.relay_url }}
+      telemetry_key: ${{ needs.relay_public_config.outputs.telemetry_key }}
+      telemetry_host: ${{ needs.relay_public_config.outputs.telemetry_host }}
+      label: Windows arm64
+      runner: ubuntu-24.04
+      verify_runner: windows-11-arm
+      platform: win
+      target: nsis
+      arch: arm64
+      rust_target: aarch64-pc-windows-msvc
+      resource_key: win32-arm64
+      cli_archive: true
+      embed_wsl_runtime: ${{ needs.preflight.outputs.embed_wsl_arm64 == 'true' }}
+      signpath_enabled: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+      signpath_organization_id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      signpath_project_slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      signpath_signing_policy_slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+      signpath_artifact_configuration_slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+
+  release:
+    name: Publish GitHub Release
+    needs:
+      [
+        preflight,
+        relay_public_config,
+        build_bundle,
+        quality,
+        test,
+        test_web,
+        test_server,
+        desktop_mac,
+        desktop_linux_x64,
+        desktop_linux_arm64,
+        desktop_win_x64,
+        desktop_win_arm64,
+      ]
+    if: >-
+      always() && !cancelled() &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.has_release_artifacts == 'true' &&
+      needs.relay_public_config.result == 'success' &&
+      needs.build_bundle.result == 'success' &&
+      (needs.quality.result == 'success' || needs.quality.result == 'skipped') &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+      (needs.test_web.result == 'success' || needs.test_web.result == 'skipped') &&
+      (needs.test_server.result == 'success' || needs.test_server.result == 'skipped') &&
+      (needs.desktop_mac.result == 'success' || needs.desktop_mac.result == 'skipped') &&
+      (needs.desktop_linux_x64.result == 'success' || needs.desktop_linux_x64.result == 'skipped') &&
+      (needs.desktop_linux_arm64.result == 'success' || needs.desktop_linux_arm64.result == 'skipped') &&
+      (needs.desktop_win_x64.result == 'success' || needs.desktop_win_x64.result == 'skipped') &&
+      (needs.desktop_win_arm64.result == 'success' || needs.desktop_win_arm64.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        if: needs.preflight.outputs.release_channel != 'preview'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts...
+
+      - name: Download all desktop artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Download all CLI archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Stage CLI installer scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/install.sh release-assets/install.sh
+          cp scripts/install.ps1 release-assets/install.ps1
+
+      - name: Write CLI archive checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          shopt -s nullglob
+          archives=(silan-*.tar.gz silan-*.zip)
+          if [[ ${#archives[@]} -eq 0 ]]; then
+            echo "No CLI archives were produced." >&2
+            exit 1
+          fi
+          sha256sum "${archives[@]}" > SHA256SUMS
+          cat SHA256SUMS
+
+      # Preview builds stay drafts without a feed; refuse updater metadata on them.
+      - name: Refuse updater metadata on preview releases
+        if: needs.preflight.outputs.release_channel == 'preview'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob extglob
+          updater_files=(release-assets/!(builder-debug).yml release-assets/*.blockmap)
+          if [[ ${#updater_files[@]} -ne 0 ]]; then
+            printf 'Preview releases must not carry updater metadata, found: %s\n' "${updater_files[*]}" >&2
+            exit 1
+          fi
+
+      - name: Merge desktop updater manifests
+        if: needs.preflight.outputs.release_channel != 'preview'
+        run: >-
+          node scripts/merge-release-update-manifests.ts
+          ${{ needs.preflight.outputs.full_release == 'true' && '--require-win-pair' || '' }}
+          release-assets
+
+      - id: release_files
+        name: Resolve release asset list
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          patterns=(
+            'release-assets/*.dmg'
+            'release-assets/*.zip'
+            'release-assets/*.AppImage'
+            'release-assets/*.deb'
+            'release-assets/*.exe'
+            'release-assets/*.tar.gz'
+            'release-assets/install.sh'
+            'release-assets/install.ps1'
+            'release-assets/SHA256SUMS'
+          )
+          if [[ "${{ needs.preflight.outputs.release_channel }}" != "preview" ]]; then
+            patterns+=('release-assets/*.blockmap' 'release-assets/*.yml')
+          fi
+          {
+            echo 'files<<EOF'
+            for pattern in "${patterns[@]}"; do
+              for f in $pattern; do
+                if [[ "$(basename "$f")" == "builder-debug.yml" ]]; then
+                  continue
+                fi
+                echo "$f"
+              done
+            done
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Write release notes
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.preflight.outputs.release_channel }}
+          REF_SHA: ${{ needs.preflight.outputs.ref }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+        run: |
+          if [[ "$CHANNEL" == "preview" ]]; then
+            cat > release-notes.md <<EOF
+          > [!WARNING]
+          > **This is a maintainer preview build (${VERSION}).**
+          >
+          > Preview builds stay as drafts and are intended to verify the release pipeline.
+
+          Built from \`${REF_SHA}\`.
+          EOF
+          else
+            cat > release-notes.md <<EOF
+          ## Download & install
+
+          - **macOS (Universal — Apple Silicon & Intel):** Open \`Silan-${VERSION}-universal.dmg\` and drag **Silan** into Applications. Builds are ad-hoc signed without Apple notarization: on **macOS 15+**, open Silan once, click **Done**, then allow it in **System Settings → Privacy & Security → Open Anyway** (系统设置 → 隐私与安全性 → 仍要打开).
+          - **Windows (\`x64\` & \`arm64\`):** Run \`Silan-${VERSION}-x64.exe\` (or \`arm64.exe\`).$([[ "$SIGNPATH_ENABLED" != "true" ]] && printf ' Builds are currently unsigned: on the SmartScreen prompt click **More info → Run anyway** (更多信息 → 仍要运行).')
+          - **Linux (\`x86_64\` & \`arm64\`, \`glibc >= 2.39\`):** Install \`.deb\` (\`sudo apt install ./Silan-*.deb\`) or run \`.AppImage\` (\`chmod +x ./Silan-*.AppImage && ./Silan-*.AppImage\`).
+          - **Server / CLI (\`silan\`):**
+            - macOS / Linux: \`curl -fsSL https://github.com/K1ym/Silan/releases/latest/download/install.sh | sh\`
+            - Windows PowerShell: \`irm https://github.com/K1ym/Silan/releases/latest/download/install.ps1 | iex\`
+            - npm: \`npm install -g @eremion/silan\`
+
+          See the [Install & first launch guide](https://github.com/K1ym/Silan/blob/main/docs/user/install.md) for illustrated Gatekeeper & SmartScreen walkthroughs.
+          EOF
+          fi
+
+      - name: Publish release
+        if: needs.preflight.outputs.previous_tag != ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ needs.preflight.outputs.ref }}
+          name: ${{ needs.preflight.outputs.release_name }}
+          generate_release_notes: ${{ needs.preflight.outputs.release_channel != 'preview' }}
+          body_path: release-notes.md
+          previous_tag: ${{ needs.preflight.outputs.previous_tag }}
+          prerelease: ${{ needs.preflight.outputs.is_prerelease }}
+          draft: ${{ needs.preflight.outputs.is_prerelease }}
+          make_latest: ${{ needs.preflight.outputs.make_latest }}
+          files: ${{ steps.release_files.outputs.files }}
+          fail_on_unmatched_files: true
+          token: ${{ github.token }}
+
+      - name: Publish first release
+        if: needs.preflight.outputs.previous_tag == ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ needs.preflight.outputs.ref }}
+          name: ${{ needs.preflight.outputs.release_name }}
+          generate_release_notes: ${{ needs.preflight.outputs.release_channel != 'preview' }}
+          body_path: release-notes.md
+          prerelease: ${{ needs.preflight.outputs.is_prerelease }}
+          draft: ${{ needs.preflight.outputs.is_prerelease }}
+          make_latest: ${{ needs.preflight.outputs.make_latest }}
+          files: ${{ steps.release_files.outputs.files }}
+          fail_on_unmatched_files: true
+          token: ${{ github.token }}
+
+      - name: Publish prerelease
+        if: needs.preflight.outputs.is_prerelease == 'true' && needs.preflight.outputs.release_channel != 'preview'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: gh release edit "$RELEASE_TAG" --draft=false
+
+  # Publishes `@eremion/silan` (CLI command `silan`) once the GitHub Release
+  # archives exist. Skipped for preview and partial-target test runs.
+  publish_cli:
+    name: Publish @eremion/silan to npm
+    needs: [preflight, build_bundle, release]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.release.result == 'success' && needs.preflight.outputs.release_channel != 'preview' && needs.preflight.outputs.full_release == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /.github/actions/setup-ci-deps/
+            /package.json
+            /pnpm-workspace.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Check the npm launcher artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.build_bundle.outputs.npm_launcher_artifact_id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::build_bundle gave no valid npm-launcher artifact ID: '$ARTIFACT_ID'." >&2
+            exit 1
+          fi
+
+      - name: Download the npm launcher
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build_bundle.outputs.npm_launcher_artifact_id }}
+          path: npm-packages
+          digest-mismatch: error
+
+      - name: Check the npm launcher manifest
+        env:
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          pkg_name="$(tar -xzOf npm-packages/silan.tgz package/package.json | jq -r .name)"
+          built="$(tar -xzOf npm-packages/silan.tgz package/package.json | jq -r .version)"
+          if [[ "$pkg_name" != "@eremion/silan" ]]; then
+            echo "::error::npm-launcher holds package '$pkg_name', expected '@eremion/silan'." >&2
+            exit 1
+          fi
+          if [[ "$built" != "$RELEASE_VERSION" ]]; then
+            echo "::error::npm-launcher holds @eremion/silan@$built, expected @eremion/silan@$RELEASE_VERSION." >&2
+            exit 1
+          fi
+
+      - name: Publish @eremion/silan to npm
+        env:
+          DIST_TAG: ${{ needs.preflight.outputs.cli_dist_tag }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
+          RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NPM_TOKEN:-}" ]]; then
+            if [[ "$RELEASE_CHANNEL" == "stable" ]]; then
+              echo "::error::NPM_TOKEN secret is not configured in the 'production' environment." >&2
+              exit 1
+            fi
+            echo "::warning::NPM_TOKEN secret is not configured; skipping npm publish for $RELEASE_CHANNEL."
+            exit 0
+          fi
+
+          npmrc="$RUNNER_TEMP/.npmrc"
+          trap 'rm -f "$npmrc"' EXIT
+          printf '//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n' "$NPM_TOKEN" > "$npmrc"
+          chmod 600 "$npmrc"
+
+          extra_args=()
+          if [[ "$IS_PRIVATE_REPO" == "false" ]]; then
+            extra_args+=(--provenance)
+          fi
+
+          npm publish \
+            --userconfig "$npmrc" \
+            --access public \
+            --tag "$DIST_TAG" \
+            "${extra_args[@]}" \
+            ./npm-packages/silan.tgz
+
+  # Deploys the hosted static web app to https://app.silan.io (Cloudflare Workers
+  # Static Assets) on full stable releases or standalone `targets=web` dispatches.
+  deploy_web:
+    name: Deploy hosted web app (app.silan.io)
+    needs: [preflight, relay_public_config, quality, test, test_web, test_server, release]
+    if: >-
+      always() && !cancelled() &&
+      needs.preflight.result == 'success' &&
+      needs.relay_public_config.result == 'success' &&
+      needs.preflight.outputs.release_channel == 'stable' &&
+      needs.preflight.outputs.run_web == 'true' &&
+      (needs.quality.result == 'success' || needs.quality.result == 'skipped') &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+      (needs.test_web.result == 'success' || needs.test_web.result == 'skipped') &&
+      (needs.test_server.result == 'success' || needs.test_server.result == 'skipped') &&
+      (needs.release.result == 'success' || (needs.preflight.outputs.has_release_artifacts == 'false' && needs.release.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production
+    permissions:
+      contents: read
+      id-token: none
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      T3CODE_CLERK_PUBLISHABLE_KEY: ${{ needs.relay_public_config.outputs.clerk_publishable_key }}
+      T3CODE_CLERK_JWT_TEMPLATE: ${{ needs.relay_public_config.outputs.clerk_jwt_template }}
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ needs.relay_public_config.outputs.clerk_cli_oauth_client_id }}
+      T3CODE_RELAY_URL: ${{ needs.relay_public_config.outputs.relay_url }}
+      VITE_HOSTED_APP_URL: ${{ vars.T3CODE_HOSTED_APP_URL || 'https://app.silan.io' }}
+      VITE_HOSTED_APP_CHANNEL: latest
+      VITE_CLERK_PASSKEYS_ENABLED: ${{ vars.VITE_CLERK_PASSKEYS_ENABLED }}
+      APP_VERSION: ${{ needs.preflight.outputs.version }}
+      T3CODE_WEB_SOURCEMAP: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Download dependency verification
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dependency-verification
+          path: ${{ runner.temp }}/pnpm-metadata
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/web... --filter=@t3tools/scripts...
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "${{ needs.preflight.outputs.version }}"
+
+      - name: Build and deploy hosted web app to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: bash infra/web/deploy.sh

@@ -1,0 +1,381 @@
+import { EnvironmentId } from "@t3tools/contracts";
+import {
+  SilanConversationId,
+  SilanExperienceId,
+  SilanMemoryId,
+  SilanMessageId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanUnderstandingId,
+  type SilanMemory,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanListUnderstandingResult } from "@t3tools/contracts/silan/protocol";
+import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+import { Atom } from "effect/reactivity";
+import { page, userEvent } from "vite-plus/test/browser";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { SidebarProvider } from "../../components/ui/sidebar";
+import { render } from "../../../test/render";
+
+const { ENV_ID, CONV_ID, commandCalls, mockData } = vi.hoisted(() => ({
+  ENV_ID: "env-local" as EnvironmentId,
+  CONV_ID: "cccccccccccccccccccccccccccccccc" as SilanConversationId,
+  commandCalls: [] as Array<{ readonly label: string; readonly payload: unknown }>,
+  mockData: {
+    memories: [] as SilanMemory[],
+    understandings: [] as SilanListUnderstandingResult["entries"][number][],
+    spaces: [] as SilanSpaceEntry[],
+  },
+}));
+
+const OWNER_SCOPE = SilanScopeId.make("s".repeat(32));
+const PRINCIPAL_ID = SilanPrincipalId.make("p".repeat(32));
+const SPACE_RELEASE = SilanSpaceId.make("a".repeat(32));
+const SPACE_ESP = SilanSpaceId.make("b".repeat(32));
+
+function setup(overrides: Partial<typeof mockData> = {}) {
+  commandCalls.length = 0;
+  Object.assign(mockData, {
+    memories: [],
+    understandings: [],
+    spaces: [
+      {
+        id: SPACE_RELEASE,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        authorPrincipalId: PRINCIPAL_ID,
+        revision: SilanRevision.make(1),
+        title: "Silan 1 Release",
+        goal: "Public launch",
+        progressSummary: null,
+        blocker: null,
+        nextStep: null,
+        origin: "userStated",
+        status: "active",
+        adopted: true,
+        originConversationId: null,
+        source: null,
+        createdAt: "2026-11-18T00:00:00.000Z",
+        updatedAt: "2026-11-18T00:00:00.000Z",
+        mounts: [],
+      },
+      {
+        id: SPACE_ESP,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        authorPrincipalId: PRINCIPAL_ID,
+        revision: SilanRevision.make(1),
+        title: "ESP32 Display",
+        goal: "Desk display",
+        progressSummary: null,
+        blocker: null,
+        nextStep: null,
+        origin: "userStated",
+        status: "active",
+        adopted: true,
+        originConversationId: null,
+        source: null,
+        createdAt: "2026-11-18T00:00:00.000Z",
+        updatedAt: "2026-11-18T00:00:00.000Z",
+        mounts: [],
+      },
+    ],
+    ...overrides,
+  });
+}
+
+vi.mock(import("../shell/silanShellState"), () => ({
+  silanEnvironmentSelectionAtom: () =>
+    Atom.make({ status: "ready" as const, modelConfigured: true, environmentId: ENV_ID }),
+  rememberSilanRouteSelection: () => {},
+}));
+
+vi.mock(import("../../state/silan"), () => {
+  const trueAtom = Atom.make(true);
+  const stateAtom = Atom.make({
+    conversations: [{ id: CONV_ID, title: "Release Retro" }],
+    understandingSequence: 1,
+    workSequence: 1,
+  });
+  const makeCmd = (label: string) => ({
+    label,
+    permissionAtom: () => trueAtom,
+  });
+  return {
+    silan: {
+      memoryCapability: () => trueAtom,
+      understandingCapability: () => trueAtom,
+      mattersCapability: () => trueAtom,
+      workCapability: () => trueAtom,
+      stateAtom: () => stateAtom,
+      listAtom: () => ({ tag: "list" }),
+      memoryAtom: () => ({ tag: "memories" }),
+      mattersAtom: () => ({ tag: "matters" }),
+      mutateMemory: makeCmd("mutateMemory"),
+      mutateUnderstanding: makeCmd("mutateUnderstanding"),
+      mutateMatter: makeCmd("mutateMatter"),
+      revokeWork: makeCmd("revokeWork"),
+    } as never,
+    silanDrafts: {} as never,
+  };
+});
+
+vi.mock("./silanHerQueries", () => ({
+  silanOwnerUnderstandingQueryAtom: () => ({ tag: "understandings" }),
+  silanOwnerWorkQueryAtom: () => ({ tag: "works" }),
+}));
+
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (atom: { readonly tag?: string } | null) => {
+    const refresh = () => {};
+    if (!atom) return { data: null, error: null, isPending: false, isSuccess: false, refresh };
+    switch (atom.tag) {
+      case "memories":
+        return {
+          data: { entries: mockData.memories, nextCursor: null },
+          error: null,
+          isPending: false,
+          isSuccess: true,
+          refresh,
+        };
+      case "understandings":
+        return {
+          data: { entries: mockData.understandings, nextCursor: null },
+          error: null,
+          isPending: false,
+          isSuccess: true,
+          refresh,
+        };
+      case "matters":
+        return {
+          data: { entries: [], nextCursor: null },
+          error: null,
+          isPending: false,
+          isSuccess: true,
+          refresh,
+        };
+      case "works":
+        return {
+          data: { works: [] },
+          error: null,
+          isPending: false,
+          isSuccess: true,
+          refresh,
+        };
+      default:
+        return { data: {}, error: null, isPending: false, isSuccess: true, refresh };
+    }
+  },
+}));
+
+vi.mock(import("../spaces/silanSpacesQuery"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useSilanSpaces: () => ({
+      spaces: mockData.spaces,
+      spacesById: new Map(mockData.spaces.map((space) => [space.id, space])),
+      isPending: false,
+      error: null,
+      refresh: () => {},
+    }),
+  };
+});
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: { readonly label: string }) => async (payload: unknown) => {
+    commandCalls.push({ label: cmd.label, payload });
+    return { _tag: "Success" as const, value: {} };
+  },
+}));
+
+import { SilanHerPage } from "./SilanHerPage";
+
+describe("SilanHerPage", () => {
+  it("supports candidate confirmation, citation focus highlight, inline revision, space move, pause/resume, and quick-keep", async () => {
+    const memReleaseId = SilanMemoryId.make("1".repeat(32));
+    const memPausedId = SilanMemoryId.make("2".repeat(32));
+    const undCandidateId = SilanUnderstandingId.make("3".repeat(32));
+    const expId = SilanExperienceId.make("e".repeat(32));
+
+    setup({
+      memories: [
+        {
+          id: memReleaseId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          conversationId: CONV_ID,
+          authorPrincipalId: PRINCIPAL_ID,
+          revision: SilanRevision.make(1),
+          text: "Check rollback script before schema migration",
+          kind: "practical",
+          origin: "userStated",
+          status: "active",
+          source: { experienceId: expId, experienceRevision: SilanRevision.make(1) },
+          reference: { kind: "space", id: SPACE_RELEASE, revision: SilanRevision.make(1) },
+          supersededBy: null,
+          createdAt: "2026-11-18T10:00:00.000Z",
+          updatedAt: "2026-11-18T10:00:00.000Z",
+        },
+        {
+          id: memPausedId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          conversationId: null,
+          authorPrincipalId: PRINCIPAL_ID,
+          revision: SilanRevision.make(2),
+          text: "Skip hardware news in morning brief",
+          kind: "practical",
+          origin: "userStated",
+          status: "paused",
+          source: null,
+          reference: null,
+          supersededBy: null,
+          createdAt: "2026-11-17T10:00:00.000Z",
+          updatedAt: "2026-11-17T10:00:00.000Z",
+        },
+      ],
+      understandings: [
+        {
+          understanding: {
+            id: undCandidateId,
+            environmentId: ENV_ID,
+            ownerScope: OWNER_SCOPE,
+            conversationId: CONV_ID,
+            authorPrincipalId: PRINCIPAL_ID,
+            revision: SilanRevision.make(1),
+            text: "Prefer low-power standby displays",
+            scope: "owner",
+            origin: "silanInferred",
+            status: "candidate",
+            confirmed: false,
+            spaceId: SPACE_ESP,
+            source: { experienceId: expId, experienceRevision: SilanRevision.make(1) },
+            supersededBy: null,
+            createdAt: "2026-11-20T10:00:00.000Z",
+            updatedAt: "2026-11-20T10:00:00.000Z",
+          },
+          experience: {
+            id: expId,
+            environmentId: ENV_ID,
+            ownerScope: OWNER_SCOPE,
+            revision: SilanRevision.make(1),
+            lifecycle: "active",
+            kind: "userMessage",
+            conversationId: CONV_ID,
+            messageId: SilanMessageId.make("m".repeat(32)),
+            messageRevision: SilanRevision.make(1),
+            authorPrincipalId: PRINCIPAL_ID,
+            occurredAt: "2026-11-20T09:59:00.000Z",
+            excerpt: "Prefer low-power standby displays",
+            createdAt: "2026-11-20T09:59:00.000Z",
+            updatedAt: "2026-11-20T09:59:00.000Z",
+          },
+          blocked: false,
+          expired: false,
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanHerPage search={{ focus: `memory:${memReleaseId}` }} />
+      </SidebarProvider>,
+      { router: `/her?focus=memory:${memReleaseId}` },
+    );
+
+    await expect.element(screen.getByText("From chat citation")).toBeVisible();
+    await expect.element(screen.getByText("Paused · Not active")).toBeVisible();
+
+    // Confirm candidate understanding
+    await userEvent.click(screen.getByRole("button", { name: "Yes, keep it" }));
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "mutateUnderstanding",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "revise",
+            confirm: true,
+            understandingId: undCandidateId,
+          },
+        },
+      },
+    });
+
+    // Resume paused memory
+    await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "mutateMemory",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "resume",
+            memoryId: memPausedId,
+          },
+        },
+      },
+    });
+
+    // Inline revise active memory
+    await userEvent.click(screen.getByRole("button", { name: "Revise" }));
+    const editor = screen.getByRole("textbox", { name: "Memory text" });
+    await userEvent.clear(editor);
+    await userEvent.type(editor, "Always add CONCURRENTLY to large index migrations");
+    await userEvent.click(screen.getByRole("button", { name: "Save revision" }));
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "mutateMemory",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "revise",
+            memoryId: memReleaseId,
+            text: "Always add CONCURRENTLY to large index migrations",
+          },
+        },
+      },
+    });
+
+    // Move memory to another Space
+    await userEvent.click(screen.getByRole("button", { name: "Move space…" }));
+    await userEvent.click(page.getByRole("menuitem", { name: /ESP32 Display/ }));
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "mutateMemory",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "revise",
+            memoryId: memReleaseId,
+            spaceId: SPACE_ESP,
+          },
+        },
+      },
+    });
+
+    // Quick-record a new memory from the search/keep input
+    const searchInputs = page.getByRole("searchbox", {
+      name: "Search memories, or write one for her to keep…",
+    });
+    await userEvent.type(searchInputs.first(), "Hold non-urgent items after 11 PM");
+    await userEvent.click(page.getByRole("button", { name: "Keep" }).first());
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "mutateMemory",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "record",
+            origin: "userStated",
+            text: "Hold non-urgent items after 11 PM",
+          },
+        },
+      },
+    });
+  });
+});

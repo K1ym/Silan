@@ -1,0 +1,215 @@
+/* Hosted states: quiet loading screen, preview mode bar & frosted composer, and signed-in empty checklist. */
+
+[data-silan-hosted-loading] {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100dvh;
+  padding: var(--silan-shell-pad);
+  background: var(--silan-tray);
+  color: var(--foreground);
+}
+
+[data-silan-hosted-load-frame] {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--silan-panel-radius);
+  background: var(--silan-paper);
+  box-shadow:
+    inset 0 0 0 1px var(--silan-paper-border),
+    var(--silan-paper-lift);
+}
+
+[data-silan-hosted-bg-flower] {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+[data-silan-hosted-bg-flower-wash] {
+  fill: var(--silan-empty-wash);
+}
+
+[data-silan-hosted-bg-flower-outline] {
+  fill: none;
+  stroke: var(--silan-ochre-400);
+  stroke-width: 0.011;
+  opacity: 0.5;
+}
+
+@keyframes silan-hosted-mark-rot {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(72deg);
+  }
+}
+
+@keyframes silan-hosted-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+[data-silan-hosted-mark-live] [data-silan-plate="white"],
+[data-silan-hosted-mark-live] [data-silan-plate="colour"] {
+  transform-origin: 0px 0px;
+}
+
+[data-silan-hosted-mark-live] [data-silan-plate="white"] {
+  animation: silan-hosted-mark-rot 0.9s linear infinite;
+}
+
+[data-silan-hosted-mark-live] [data-silan-plate="colour"] {
+  animation: silan-hosted-mark-rot 0.9s linear infinite;
+  animation-delay: -0.78s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-hosted-mark-live] [data-silan-plate="white"] {
+    animation: none;
+    transform: none;
+  }
+
+  [data-silan-hosted-mark-live] [data-silan-plate="colour"] {
+    animation: none;
+    transform: translate(0.035px, 0.035px);
+  }
+
+  [data-silan-hosted-load-stack] {
+    animation: silan-hosted-fade-in 280ms ease-out 1 both;
+  }
+}
+
+/* Preview mode: quiet single-line mist bar + native frosted composer shell. */
+[data-silan-preview-bar] {
+  display: flex;
+  height: 32px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 12px;
+  background: var(--silan-mist-surface);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--silan-type-meta-size);
+  line-height: 16px;
+}
+
+[data-silan-preview-composer] {
+  width: 100%;
+  max-width: 560px;
+  border-radius: 18px;
+  padding: 12px 12px 10px 14px;
+  background: color-mix(in srgb, var(--silan-paper) 82%, transparent);
+  box-shadow:
+    0 10px 28px color-mix(in srgb, var(--silan-ink) 8%, transparent),
+    0 0 0 1px var(--silan-paper-border);
+  backdrop-filter: blur(16px) saturate(155%);
+}
+
+.dark [data-silan-preview-composer] {
+  background: color-mix(in srgb, var(--silan-side-panel) 84%, transparent);
+  box-shadow:
+    0 10px 28px color-mix(in srgb, black 34%, transparent),
+    0 0 0 1px var(--silan-paper-border);
+}
+
+[data-silan-preview-pill] {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 999px;
+  padding-inline: 10px;
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 28%, transparent);
+  font-size: var(--silan-type-control-size);
+  line-height: var(--silan-type-control-lh);
+  font-weight: var(--silan-font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 120ms ease-out;
+}
+
+.dark [data-silan-preview-pill] {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 34%, transparent);
+}
+
+[data-silan-preview-pill]:hover {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+[data-silan-preview-pill]:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
+@media (max-width: 959px) {
+  [data-silan-hosted-loading] {
+    padding: 0;
+    background: var(--silan-paper);
+  }
+
+  [data-silan-hosted-load-frame] {
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+/* Signed-in hosted empty ("No computer connected yet") checklist card */
+[data-silan-hosted-checklist] {
+  width: 100%;
+  border-radius: 12px;
+  background: var(--silan-paper);
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    var(--silan-paper-lift);
+  text-align: left;
+}
+
+[data-silan-hosted-checklist-row] {
+  display: flex;
+  gap: 14px;
+  padding: 14px 18px;
+  align-items: flex-start;
+}
+
+[data-silan-hosted-checklist-row] + [data-silan-hosted-checklist-row] {
+  border-top: 1px solid var(--border);
+}
+
+[data-silan-hosted-cmd-chip] {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 9px;
+  margin-top: 7px;
+  border-radius: 6px;
+  background: var(--silan-mist-surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--foreground);
+  cursor: pointer;
+}

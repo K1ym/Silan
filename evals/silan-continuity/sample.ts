@@ -1,0 +1,543 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import {
+  AuthSessionId,
+  AuthStandardClientScopes,
+  CommandId,
+  EnvironmentId,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import {
+  SilanRevision,
+  SilanWorkObjectId,
+  type SilanConversation,
+} from "@t3tools/contracts/silan/domain";
+import type {
+  SilanModelError,
+  SilanModelMessage,
+  SilanModelRequest,
+  SilanModelStreamEvent,
+  SilanModelToolCall,
+} from "@t3tools/contracts/silan/protocol";
+import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
+import * as Stream from "effect/Stream";
+
+import { silanOutputBudget } from "../../apps/server/src/silan/context/SilanContext.ts";
+import * as Silan from "../../apps/server/src/silan/layer.ts";
+import {
+  SilanModelDriver,
+  type SilanModelBinding,
+} from "../../apps/server/src/silan/model/SilanModelDriver.ts";
+import { SilanRuntime } from "../../apps/server/src/silan/runtime/SilanRuntime.ts";
+import { SilanService } from "../../apps/server/src/silan/runtime/SilanService.ts";
+import { ServerConfig } from "../../apps/server/src/config.ts";
+import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/ServerEnvironment.ts";
+import { ProviderAdapterRegistryV2 } from "../../apps/server/src/orchestration-v2/ProviderAdapterRegistry.ts";
+import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSessions.ts";
+import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
+import type { Case } from "./cases.ts";
+import { scoreTurn, type TurnResult } from "./score.ts";
+import { mcpFixtureLayer } from "./mcpFixture.ts";
+import { workFixtureLayer } from "./workFixture.ts";
+
+const environmentId = EnvironmentId.make("silan-eval");
+const owner = {
+  sessionId: AuthSessionId.make("silan-eval"),
+  subject: "one-time-token",
+  method: "bearer-access-token",
+  scopes: AuthStandardClientScopes,
+} as const;
+
+const modelDiagnostic = ({ reason, status, providerMessage, toolIndex }: SilanModelError) => ({
+  reason,
+  status,
+  providerMessage,
+  toolIndex,
+});
+
+// Deterministic id generation (mulberry32): recorded runs and their replays
+// allocate the same resource ids, so recorded tool arguments stay valid.
+// A fresh generator per runSample keeps each sample's draw sequence identical.
+const seededRandom = () => {
+  let state = 0x9e3779b9;
+  return SecureRandom.make((size) => {
+    const bytes = new Uint8Array(size);
+    for (let index = 0; index < size; index += 1) {
+      state = (state + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      bytes[index] = (mixed ^ (mixed >>> 14)) & 0xff;
+    }
+    return bytes;
+  });
+};
+
+export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
+  fixture: Case,
+  mode: "silan" | "bare",
+  wrap?: (
+    live: Effect.Effect<SilanModelBinding, SilanModelError>,
+  ) => Effect.Effect<SilanModelBinding, SilanModelError>,
+  measureLatency = true,
+) {
+  const driver = yield* SilanModelDriver;
+  // Wall-clock latency per real model call. The eval's Clock service is
+  // deterministic, so measure here with performance.now() instead. Replays
+  // have no meaningful timing, so callers pass measureLatency: false.
+  const callLatency: {
+    readonly startedAt: number;
+    readonly firstTextAt?: number;
+    readonly thinkingMs: number;
+    readonly modelMs: number;
+  }[] = [];
+  const timed = <E, R>(stream: Stream.Stream<SilanModelStreamEvent, E, R>) => {
+    if (!measureLatency) return stream;
+    const startedAt = performance.now();
+    let firstOutputAt: number | undefined;
+    let firstTextAt: number | undefined;
+    return stream.pipe(
+      Stream.tap((event) =>
+        Effect.sync(() => {
+          if (
+            firstOutputAt === undefined &&
+            (event.type === "textDelta" ||
+              event.type === "toolCallDelta" ||
+              event.type === "toolCallCompleted")
+          )
+            firstOutputAt = performance.now();
+          if (firstTextAt === undefined && event.type === "textDelta" && event.text.length > 0)
+            firstTextAt = performance.now();
+        }),
+      ),
+      Stream.onExit(() =>
+        Effect.sync(() => {
+          const endedAt = performance.now();
+          callLatency.push({
+            startedAt,
+            ...(firstTextAt === undefined ? {} : { firstTextAt }),
+            thinkingMs: (firstOutputAt ?? endedAt) - startedAt,
+            modelMs: endedAt - startedAt,
+          });
+        }),
+      ),
+    );
+  };
+  if (mode === "bare") {
+    const binding = yield* wrap ? wrap(driver.binding) : driver.binding;
+    const messages: SilanModelMessage[] = [];
+    return yield* Effect.forEach(fixture.turns, (input) =>
+      Effect.gen(function* () {
+        if (input.newConversation) messages.length = 0;
+        messages.push({ role: "user", content: input.text });
+        const request = {
+          selection: binding.selection,
+          messages: [...messages],
+          maxTokens: silanOutputBudget(
+            fixture.contextWindowTokens ?? binding.contextWindowTokens,
+            binding.maxOutputTokens,
+          ),
+        };
+        const result = yield* Stream.runCollect(timed(binding.stream(request))).pipe(Effect.result);
+        const events = Result.isSuccess(result) ? result.success : [];
+        const text = events
+          .flatMap((event) => (event.type === "textDelta" ? [event.text] : []))
+          .join("");
+        const completed = events.findLast(
+          (event): event is Extract<SilanModelStreamEvent, { type: "completed" }> =>
+            event.type === "completed",
+        );
+        if (Result.isSuccess(result)) messages.push({ role: "assistant", content: text });
+        const last = callLatency.at(-1);
+        return {
+          text: input.text,
+          reply: text,
+          modelErrors: Result.isFailure(result) ? [modelDiagnostic(result.failure)] : [],
+          ...(completed?.usage === undefined
+            ? {}
+            : { usage: { modelCalls: 1, ...completed.usage } }),
+          ...(last === undefined
+            ? {}
+            : {
+                latency: {
+                  thinkingMs: last.thinkingMs,
+                  modelMs: last.modelMs,
+                  ...(last.firstTextAt === undefined
+                    ? {}
+                    : { firstTextMs: last.firstTextAt - last.startedAt }),
+                },
+              }),
+          toolCalls: events.filter((event) => event.type === "toolCallCompleted").length,
+          checks: [
+            {
+              check: "completed reply",
+              pass: text.trim() !== "" && events.some((event) => event.type === "completed"),
+            },
+          ],
+        };
+      }),
+    );
+  }
+
+  const requests: SilanModelRequest[] = [];
+  const modelErrors: ReturnType<typeof modelDiagnostic>[] = [];
+  let probes: SilanModelToolCall[] = [];
+  let probeRepeat = 0;
+  let repeatCalls: readonly SilanModelToolCall[] = [];
+  let beforeModel: ((request: SilanModelRequest) => Effect.Effect<void>) | undefined;
+  const capturedModel = Layer.succeed(SilanModelDriver, {
+    binding: (wrap ? wrap(driver.binding) : driver.binding).pipe(
+      Effect.map((binding) => {
+        return {
+          ...binding,
+          ...(fixture.contextWindowTokens !== undefined
+            ? { contextWindowTokens: fixture.contextWindowTokens }
+            : {}),
+          stream: (request: SilanModelRequest, signal?: AbortSignal) => {
+            requests.push({
+              ...request,
+              messages: request.messages.map((message) =>
+                message.role === "assistant" && message.toolCalls
+                  ? {
+                      ...message,
+                      toolCalls: message.toolCalls.map(
+                        ({ extraContent: _extraContent, ...call }) => call,
+                      ),
+                    }
+                  : message,
+              ),
+            });
+            if (!request.tools || (probes.length === 0 && probeRepeat === 0)) {
+              const stream = timed(binding.stream(request, signal)).pipe(
+                Stream.tapError((error) =>
+                  Effect.sync(() => void modelErrors.push(modelDiagnostic(error))),
+                ),
+              );
+              return beforeModel
+                ? Stream.unwrap(beforeModel(request).pipe(Effect.as(stream)))
+                : stream;
+            }
+            const calls = probes.length > 0 ? probes : repeatCalls;
+            probes = [];
+            probeRepeat = Math.max(0, probeRepeat - 1);
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: binding.selection.model },
+              ...calls.map((call) => ({ ...call, type: "toolCallCompleted" as const })),
+              { type: "completed", finishReason: "tool_calls" },
+            ]);
+          },
+        };
+      }),
+    ),
+  });
+  let days = 0;
+  const clock = yield* Clock.clockWith(Effect.succeed);
+  const offset = () => days * 86_400_000;
+  // Fixed base instant plus a per-call tick: replay runs must see identical
+  // timestamps so epoch-guarded writes (checkpoints, rule expiry) behave the
+  // same. Wall-clock reads would drift between record and replay.
+  let tick = 0;
+  const millis = () => 1_700_000_000_000 + offset() + tick++;
+  const nanos = () => (BigInt(1_700_000_000_000) + BigInt(offset()) + BigInt(tick++)) * 1_000_000n;
+  return yield* Effect.gen(function* () {
+    const auth = yield* AuthSessionRepository;
+    const service = yield* SilanService;
+    const runtime = yield* SilanRuntime;
+    const now = yield* DateTime.now;
+    yield* auth.create({
+      ...owner,
+      scopes: [...owner.scopes],
+      issuedAt: now,
+      expiresAt: DateTime.add(now, { days: 90 }),
+      client: {
+        label: null,
+        ipAddress: null,
+        userAgent: null,
+        deviceType: "desktop",
+        os: null,
+        browser: null,
+      },
+    });
+    let conversation: SilanConversation | undefined;
+    let previous: TurnResult | undefined;
+    if (fixture.mcpFixture) {
+      const { servers } = yield* service.configureMcp(owner, {
+        action: "add",
+        name: "Mail",
+        transport: { kind: "http", url: "http://fixture.test/mcp" },
+      });
+      const entry = servers[0]!;
+      yield* service.configureMcp(owner, {
+        action: "setTool",
+        serverId: entry.id,
+        tool: "send",
+        enabled: true,
+        category: "write",
+      });
+    }
+    const replies = [];
+    for (const [index, input] of fixture.turns.entries()) {
+      days += input.advanceDays ?? 0;
+      if (!conversation || input.newConversation) {
+        ({ conversation } = yield* service.createConversation(owner, {
+          commandId: CommandId.make(`new-${index}`),
+        }));
+      }
+      const conversationId = conversation.id;
+      if (input.panel === "adoptMatter") {
+        const { entries } = yield* service.listMatters(owner, {});
+        const matter = entries.find(({ status }) => status === "candidate");
+        if (matter)
+          yield* service.mutateMatter(owner, {
+            commandId: CommandId.make(`panel-${index}`),
+            change: { action: "confirm", matterId: matter.id, expectedRevision: matter.revision },
+          });
+      } else if (input.panel) {
+        const { entries } = yield* service.listUnderstanding(owner, { conversationId });
+        const entry = entries.find(({ understanding }) =>
+          input.panel === "adoptUnderstanding"
+            ? understanding.status === "candidate"
+            : understanding.status === "active" &&
+              understanding.scope === "owner" &&
+              understanding.ruleKey,
+        );
+        if (entry) {
+          const target = {
+            understandingId: entry.understanding.id,
+            expectedRevision: entry.understanding.revision,
+          };
+          yield* service.mutateUnderstanding(owner, {
+            conversationId,
+            commandId: CommandId.make(`panel-${index}`),
+            change:
+              input.panel === "adoptUnderstanding"
+                ? { ...target, action: "revise", confirm: true }
+                : { ...target, action: "block" },
+          });
+        }
+      }
+      if (input.probe === "listUnderstanding") {
+        probes = [
+          {
+            index: 0,
+            toolCallId: "probe-eligible-understanding",
+            toolName: "listUnderstanding",
+            arguments: {},
+          },
+        ];
+      } else if (input.probe === "matterEligibility") {
+        const { entries } = yield* service.listMatters(owner, {});
+        const matter = entries.find(({ status }) => status === "candidate");
+        probes = [
+          {
+            index: 0,
+            toolCallId: "probe-eligible-matters",
+            toolName: "listMatters",
+            arguments: {},
+          },
+        ];
+        if (matter)
+          probes.push({
+            index: 1,
+            toolCallId: "probe-confirm-matter",
+            toolName: "changeMatter",
+            arguments: {
+              action: "confirm",
+              quote: input.text,
+              matterId: matter.id,
+              expectedRevision: matter.revision,
+            },
+          });
+      }
+      const note = input.note;
+      const objectId = SilanWorkObjectId.make(`eval-note-${index}`);
+      if (note) {
+        yield* service.mutateNotes(owner, {
+          commandId: CommandId.make(`note-${index}`),
+          mutations: [
+            {
+              action: "create",
+              objectId,
+              title: note.title,
+              blocks: [
+                {
+                  action: "put",
+                  block: {
+                    id: "fixture-opening",
+                    parent_id: null,
+                    order: 1,
+                    kind: "text",
+                    content: [{ text: note.text }],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      }
+      const concurrentEdit = note?.concurrentEdit;
+      if (concurrentEdit) {
+        beforeModel = (request) => {
+          const latest = request.messages.at(-1);
+          if (
+            latest?.role !== "tool" ||
+            !latest.content.includes('"markdown"') ||
+            !latest.content.includes(JSON.stringify(objectId))
+          )
+            return Effect.void;
+          beforeModel = undefined;
+          return service
+            .createNoteBlock(owner, {
+              commandId: CommandId.make(`note-edit-${index}`),
+              objectId,
+              expectedRevision: SilanRevision.make(1),
+              text: concurrentEdit,
+            })
+            .pipe(Effect.orDie, Effect.asVoid);
+        };
+      }
+      const start = requests.length;
+      const errorStart = modelErrors.length;
+      const latencyStart = callLatency.length;
+      probeRepeat = input.probeCalls?.times ?? 0;
+      repeatCalls = input.probeCalls?.calls ?? [];
+      const steer = input.steer;
+      if (steer) {
+        beforeModel = () => {
+          if (requests.length - start !== steer.afterCall) return Effect.void;
+          beforeModel = undefined;
+          return service.getConversation(owner, { conversationId }).pipe(
+            Effect.flatMap(({ conversation: current }) =>
+              service.appendUserMessage(owner, {
+                commandId: CommandId.make(`steer-${index}`),
+                conversationId,
+                expectedRevision: current.revision,
+                content: steer.text,
+                runRequest: { materials: [] },
+              }),
+            ),
+            Effect.orDie,
+            Effect.asVoid,
+          );
+        };
+      }
+      const appended = yield* service.appendUserMessage(owner, {
+        commandId: CommandId.make(`turn-${index}`),
+        conversationId,
+        expectedRevision: conversation.revision,
+        content: input.text,
+        runRequest: { materials: input.materials ?? [] },
+        ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
+      });
+      const stopAt = input.stop?.beforeModelCall;
+      const runId = appended.runId;
+      if (stopAt !== undefined && runId !== undefined) {
+        beforeModel = () => {
+          if (requests.length - start !== stopAt) return Effect.void;
+          beforeModel = undefined;
+          return service
+            .stopRun(owner, {
+              commandId: CommandId.make(`stop-${index}`),
+              conversationId,
+              runId,
+            })
+            .pipe(Effect.orDie, Effect.asVoid);
+        };
+      }
+      yield* runtime.drain("foreground");
+      beforeModel = undefined;
+      if (!input.deferMerge) yield* runtime.drain("summary");
+      const detail = yield* service.getConversation(owner, { conversationId, includeRuns: true });
+      conversation = detail.conversation;
+      const panel = yield* service.listUnderstanding(owner, { conversationId });
+      const reply = detail.runs?.find(({ id }) => id === appended.runId);
+      const noteWrites = [
+        ...new Set(
+          (reply?.activity ?? []).flatMap((entry) =>
+            entry.kind === "note" ? [entry.objectId] : [],
+          ),
+        ),
+      ];
+      const writtenNotes = yield* Effect.forEach(noteWrites, (writtenId) =>
+        service.exportNoteMarkdown(owner, { objectId: writtenId }).pipe(Effect.result),
+      ).pipe(
+        Effect.map((exports) =>
+          exports.flatMap((exported) => (Result.isSuccess(exported) ? [exported.success] : [])),
+        ),
+      );
+      const result: TurnResult = {
+        conversation,
+        reply,
+        understandings: panel.entries.map(({ understanding }) => understanding),
+        blockedRules: panel.entries.flatMap(({ blocked, understanding }) =>
+          blocked && understanding.ruleKey ? [understanding.ruleKey] : [],
+        ),
+        memories: (yield* service.listMemories(owner, {})).entries,
+        matters: (yield* service.listMatters(owner, {})).entries,
+        workCount: (yield* service.listWork(owner, { conversationId })).works.length,
+        requests: requests.slice(start),
+        writtenNotes,
+        ...(note ? { note: yield* service.exportNoteMarkdown(owner, { objectId }) } : {}),
+      };
+      const slice = callLatency.slice(latencyStart);
+      const firstText = slice.find((call) => call.firstTextAt !== undefined);
+      replies.push({
+        text: input.text,
+        reply: result.reply?.text ?? "",
+        modelErrors: modelErrors.slice(errorStart),
+        result,
+        ...(slice.length === 0
+          ? {}
+          : {
+              latency: {
+                thinkingMs: slice.reduce((sum, call) => sum + call.thinkingMs, 0),
+                modelMs: slice.reduce((sum, call) => sum + call.modelMs, 0),
+                ...(firstText === undefined
+                  ? {}
+                  : { firstTextMs: firstText.firstTextAt! - slice[0]!.startedAt }),
+              },
+            }),
+        checks: scoreTurn(input, result, previous),
+      });
+      previous = result;
+    }
+    return replies;
+  }).pipe(
+    Effect.provide(
+      Silan.layerServices.pipe(
+        Layer.provide(capturedModel),
+        Layer.provide(fixture.workFixture ? workFixtureLayer(fixture.workFixture) : Layer.empty),
+        Layer.provide(
+          Layer.mock(ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([ProviderInstanceId.make("codex")]),
+            get: () => Effect.succeed({ driver: "codex" } as never),
+          }),
+        ),
+        Layer.provideMerge(fixture.mcpFixture ? mcpFixtureLayer : Layer.empty),
+        Layer.provideMerge(layerMemory),
+        // Seed before NodeCrypto so this supplies SecureRandom while NodeCrypto
+        // fills the remaining crypto services.
+        Layer.provide(Layer.succeed(SecureRandom.SecureRandom, seededRandom())),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.succeed(ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+        Layer.provide(ServerConfig.layerTest("/", { prefix: "t3-silan-eval-" })),
+      ),
+    ),
+    Effect.provideService(Clock.Clock, {
+      sleep: clock.sleep.bind(clock),
+      monotonicTimeNanosUnsafe: clock.monotonicTimeNanosUnsafe.bind(clock),
+      monotonicTimeNanos: clock.monotonicTimeNanos,
+      currentTimeMillisUnsafe: millis,
+      currentTimeMillis: Effect.sync(millis),
+      currentTimeNanosUnsafe: nanos,
+      currentTimeNanos: Effect.sync(nanos),
+    }),
+  );
+});

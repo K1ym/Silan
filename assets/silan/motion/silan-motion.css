@@ -1,0 +1,322 @@
+/* Silan motion — port of the approved states recipes (013).
+   Put class="silan-mark" on the svg, then drive it with:
+     data-silan-state="idle|thinking|working|done|error|waiting"   (corner mark)
+     data-silan-voice="entering|listening|speaking|exiting" (whole flower; wins over state;
+     not shipping yet — kept for the future voice surface)
+   Colour way in via custom properties on the svg or an ancestor:
+     --silan-field  icon field colour        (default #2F5FA8)
+     --silan-fg     "white" plate colour     (default #FFFFFF; use #2F5FA8 on ink)
+     --silan-accent colour plate colour     (default #C8963E)
+   --silan-level (0–1): speech level for [data-silan-voice="speaking"]; the app sets it
+   from the audio envelope. Colour plate expands up to +12%, white plate +3.6% (damped ×0.3).
+   Transforms only — no filters. Rotation origin is the flower centre (local 0,0). */
+.silan-field {
+  fill: var(--silan-field, #2f5fa8);
+}
+.silan-flower-c {
+  fill: var(--silan-accent, #c8963e);
+}
+.silan-flower-w {
+  fill: var(--silan-fg, #ffffff);
+  stroke: var(--silan-fg, #ffffff);
+}
+.silan-plate-colour,
+.silan-plate-white,
+.silan-voice {
+  transform-origin: 0px 0px;
+}
+.silan-corner {
+  display: inline;
+}
+.silan-voice {
+  display: none;
+  transform: translate(512px, 525.32px) scale(333.0336);
+  clip-path: inset(0px);
+}
+[data-silan-voice]:not([data-silan-voice=""]) .silan-corner {
+  display: none;
+}
+[data-silan-voice]:not([data-silan-voice=""]) .silan-voice {
+  display: inline;
+}
+
+/* idle: no animation at all — the default aligned pose */
+
+/* thinking: white plate orbits r=.035 around the flower, colour plate stays → the
+   misregistration direction rotates once per 4.8s; the flower itself does not rotate */
+@keyframes silan-think-orbit {
+  0% {
+    transform: translate(0.035px, 0px);
+  }
+  2.78% {
+    transform: translate(0.0345px, 0.0061px);
+  }
+  5.56% {
+    transform: translate(0.0329px, 0.012px);
+  }
+  8.33% {
+    transform: translate(0.0303px, 0.0175px);
+  }
+  11.11% {
+    transform: translate(0.0268px, 0.0225px);
+  }
+  13.89% {
+    transform: translate(0.0225px, 0.0268px);
+  }
+  16.67% {
+    transform: translate(0.0175px, 0.0303px);
+  }
+  19.44% {
+    transform: translate(0.012px, 0.0329px);
+  }
+  22.22% {
+    transform: translate(0.0061px, 0.0345px);
+  }
+  25% {
+    transform: translate(0px, 0.035px);
+  }
+  27.78% {
+    transform: translate(-0.0061px, 0.0345px);
+  }
+  30.56% {
+    transform: translate(-0.012px, 0.0329px);
+  }
+  33.33% {
+    transform: translate(-0.0175px, 0.0303px);
+  }
+  36.11% {
+    transform: translate(-0.0225px, 0.0268px);
+  }
+  38.89% {
+    transform: translate(-0.0268px, 0.0225px);
+  }
+  41.67% {
+    transform: translate(-0.0303px, 0.0175px);
+  }
+  44.44% {
+    transform: translate(-0.0329px, 0.012px);
+  }
+  47.22% {
+    transform: translate(-0.0345px, 0.0061px);
+  }
+  50% {
+    transform: translate(-0.035px, 0px);
+  }
+  52.78% {
+    transform: translate(-0.0345px, -0.0061px);
+  }
+  55.56% {
+    transform: translate(-0.0329px, -0.012px);
+  }
+  58.33% {
+    transform: translate(-0.0303px, -0.0175px);
+  }
+  61.11% {
+    transform: translate(-0.0268px, -0.0225px);
+  }
+  63.89% {
+    transform: translate(-0.0225px, -0.0268px);
+  }
+  66.67% {
+    transform: translate(-0.0175px, -0.0303px);
+  }
+  69.44% {
+    transform: translate(-0.012px, -0.0329px);
+  }
+  72.22% {
+    transform: translate(-0.0061px, -0.0345px);
+  }
+  75% {
+    transform: translate(0px, -0.035px);
+  }
+  77.78% {
+    transform: translate(0.0061px, -0.0345px);
+  }
+  80.56% {
+    transform: translate(0.012px, -0.0329px);
+  }
+  83.33% {
+    transform: translate(0.0175px, -0.0303px);
+  }
+  86.11% {
+    transform: translate(0.0225px, -0.0268px);
+  }
+  88.89% {
+    transform: translate(0.0268px, -0.0225px);
+  }
+  91.67% {
+    transform: translate(0.0303px, -0.0175px);
+  }
+  94.44% {
+    transform: translate(0.0329px, -0.012px);
+  }
+  97.22% {
+    transform: translate(0.0345px, -0.0061px);
+  }
+  100% {
+    transform: translate(0.035px, 0px);
+  }
+}
+[data-silan-state="thinking"] .silan-corner .silan-plate-white {
+  animation: silan-think-orbit 4.8s linear infinite;
+}
+
+/* working: both plates rotate 0→72° (one petal) in 3s, sawtooth; colour plate lags
+   2.82s of the 3s cycle (= 0.18s / 4.32°) so colour drags behind the petals */
+@keyframes silan-work-rot {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(72deg);
+  }
+}
+[data-silan-state="working"] .silan-corner .silan-plate-white {
+  animation: silan-work-rot 3s linear infinite;
+}
+[data-silan-state="working"] .silan-corner .silan-plate-colour {
+  animation: silan-work-rot 3s linear infinite;
+  animation-delay: -2.82s;
+}
+
+/* done: plays once (3.4s). White 0→72° eased out over the first 60%, colour catches up
+   from -8° by 68%; both hold at 72° = one petal = aligned with idle. fill forwards. */
+@keyframes silan-done-white {
+  0% {
+    transform: rotate(0deg);
+    animation-timing-function: cubic-bezier(0.15, 0.7, 0.3, 1);
+  }
+  60% {
+    transform: rotate(72deg);
+    animation-timing-function: linear;
+  }
+  100% {
+    transform: rotate(72deg);
+  }
+}
+@keyframes silan-done-colour {
+  0% {
+    transform: rotate(-8deg);
+    animation-timing-function: cubic-bezier(0.15, 0.7, 0.3, 1);
+  }
+  68% {
+    transform: rotate(72deg);
+    animation-timing-function: linear;
+  }
+  100% {
+    transform: rotate(72deg);
+  }
+}
+[data-silan-state="done"] .silan-corner .silan-plate-white {
+  animation: silan-done-white 3.4s 1 normal forwards;
+}
+[data-silan-state="done"] .silan-corner .silan-plate-colour {
+  animation: silan-done-colour 3.4s 1 normal forwards;
+}
+
+/* error: static. Colour plate turns brick and sits at the reduced-motion offset;
+   everything else is idle. Leaving error realigns instantly (no transition). */
+[data-silan-state="error"] .silan-corner .silan-flower-c {
+  fill: #ab4235;
+}
+[data-silan-state="error"] .silan-corner .silan-plate-colour {
+  transform: translate(0.035px, 0.035px);
+}
+
+/* waiting: paused until approval — static, same under reduced motion. Colour plate
+   stays ochre and aligned; the white plate steps back to 0.94 about the flower
+   centre so an even ochre rim shows all the way round. 150ms ease-out on entry. */
+[data-silan-state="waiting"] .silan-corner .silan-plate-white {
+  transform: scale(0.94);
+  transition: transform 0.15s ease-out;
+}
+
+/* voice — the whole flower comes out of the corner (~1.1s each way, as 013) */
+@keyframes silan-voice-in {
+  from {
+    transform: translate(880.64px, 880.64px) scale(409.6);
+    clip-path: inset(0px 143.36px 143.36px 0px);
+  }
+  to {
+    transform: translate(512px, 525.32px) scale(333.0336);
+    clip-path: inset(0px);
+  }
+}
+@keyframes silan-voice-out {
+  from {
+    transform: translate(512px, 525.32px) scale(333.0336);
+    clip-path: inset(0px);
+  }
+  to {
+    transform: translate(880.64px, 880.64px) scale(409.6);
+    clip-path: inset(0px 143.36px 143.36px 0px);
+  }
+}
+[data-silan-voice="entering"] .silan-voice {
+  animation: silan-voice-in 1.12s cubic-bezier(0.5, 0, 0.1, 1) both;
+}
+[data-silan-voice="exiting"] .silan-voice {
+  animation: silan-voice-out 1.12s cubic-bezier(0.5, 0, 0.1, 1) both;
+}
+
+/* listening: whole flower breathes 1→1.035→1 over 3.2s; colour plate runs 3s ahead
+   in the cycle so the colour breathes at the flower's outer edge */
+@keyframes silan-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.035);
+  }
+}
+[data-silan-voice="listening"] .silan-voice .silan-plate-white {
+  animation: silan-breathe 3.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+[data-silan-voice="listening"] .silan-voice .silan-plate-colour {
+  animation: silan-breathe 3.2s cubic-bezier(0.45, 0, 0.55, 1) -3s infinite;
+}
+
+/* speaking: expansion driven by --silan-level (0–1); colour +12%, white damped ×0.3 */
+[data-silan-voice="speaking"] .silan-voice .silan-plate-colour {
+  transform: scale(calc(1 + var(--silan-level, 0) * 0.12));
+  transition: transform 0.09s linear;
+}
+[data-silan-voice="speaking"] .silan-voice .silan-plate-white {
+  transform: scale(calc(1 + var(--silan-level, 0) * 0.036));
+  transition: transform 0.09s linear;
+}
+
+/* reduced motion: no rotation, no orbit, no breathing. thinking/working keep a static
+   misregistration — colour plate offset by the think recipe's max offset, bottom-right.
+   done/idle aligned; error unchanged; voice stays centred with no motion. */
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-state] .silan-corner .silan-plate-colour,
+  [data-silan-state] .silan-corner .silan-plate-white,
+  [data-silan-voice] .silan-voice .silan-plate-colour,
+  [data-silan-voice] .silan-voice .silan-plate-white {
+    animation: none;
+  }
+  [data-silan-state="thinking"] .silan-corner .silan-plate-colour,
+  [data-silan-state="working"] .silan-corner .silan-plate-colour {
+    transform: translate(0.035px, 0.035px);
+  }
+  [data-silan-voice="speaking"] .silan-voice .silan-plate-colour,
+  [data-silan-voice="speaking"] .silan-voice .silan-plate-white {
+    transform: none;
+  }
+}
+.silan-reduced[data-silan-state] .silan-corner .silan-plate-colour,
+.silan-reduced[data-silan-state] .silan-corner .silan-plate-white,
+.silan-reduced[data-silan-voice] .silan-voice .silan-plate-colour,
+.silan-reduced[data-silan-voice] .silan-voice .silan-plate-white {
+  animation: none;
+}
+.silan-reduced[data-silan-state="thinking"] .silan-corner .silan-plate-colour,
+.silan-reduced[data-silan-state="working"] .silan-corner .silan-plate-colour {
+  transform: translate(0.035px, 0.035px);
+}
+.silan-reduced[data-silan-voice="speaking"] .silan-voice .silan-plate-colour,
+.silan-reduced[data-silan-voice="speaking"] .silan-voice .silan-plate-white {
+  transform: none;
+}

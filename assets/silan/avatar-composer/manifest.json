@@ -1,0 +1,316 @@
+{
+  "version": 2,
+  "style": "ink-woodblock-companion-composer",
+  "orientation": "3/4-right",
+  "seedPrefix": "mod:",
+  "seedFormat": "mod:<b00..b08>-<c01..c08>-<h00..h08>-<f01..f08>-<g00..g08>",
+  "seedRegex": "^mod:(b0[0-8])-(c0[1-8])-(h0[0-8])-(f0[1-8])-(g0[0-8])$",
+  "spriteDir": "parts",
+  "spriteCount": 57,
+  "totalSpriteBytes": 335038,
+  "canvas": {
+    "width": 216,
+    "height": 288
+  },
+  "crop": {
+    "background": "#FFFFFF",
+    "centerX": 98,
+    "tallBackHairIds": ["b02", "b03"],
+    "lg": {
+      "diameter": 84,
+      "renderPx": 168,
+      "sourceSide": 210,
+      "sourceX": -7,
+      "sourceY": 28,
+      "sourceYTall": 12
+    },
+    "sm": {
+      "diameter": 24,
+      "renderPx": 96,
+      "sourceSide": 174,
+      "sourceX": 11,
+      "sourceY": 26,
+      "sourceYTall": 8
+    }
+  },
+  "zOrder": [
+    {
+      "z": 10,
+      "slot": "b",
+      "sprite": "{b}.webp",
+      "when": "b !== 'b00'"
+    },
+    {
+      "z": 20,
+      "slot": "f",
+      "sprite": "{f}.webp",
+      "when": "always"
+    },
+    {
+      "z": 30,
+      "slot": "c",
+      "sprite": "{c}.webp",
+      "when": "always"
+    },
+    {
+      "z": 35,
+      "slot": "b",
+      "sprite": "b06-front.webp",
+      "when": "b === 'b06'"
+    },
+    {
+      "z": 40,
+      "slot": "f",
+      "sprite": "{f}-head.webp",
+      "when": "always"
+    },
+    {
+      "z": 44,
+      "slot": "b",
+      "sprite": "{b}-crown.webp",
+      "when": "b !== 'b00' && h === 'h00'"
+    },
+    {
+      "z": 48,
+      "slot": "g",
+      "sprite": "{g}.webp",
+      "when": "g !== 'g00'"
+    },
+    {
+      "z": 55,
+      "slot": "h",
+      "sprite": "{h}.webp",
+      "when": "h !== 'h00'"
+    }
+  ],
+  "invariants": {
+    "forbidBald": {
+      "when": { "b": ["b00"] },
+      "forbidH": ["h00"],
+      "fallbackH": "h01"
+    },
+    "forbidTallBunWithHat": {
+      "when": { "h": ["h05", "h08"] },
+      "forbidB": ["b01", "b02", "b03"],
+      "fallbackB": "b00"
+    }
+  },
+  "catalog": {
+    "b": [
+      { "id": "b00", "labelZh": "无后发", "labelEn": "None" },
+      { "id": "b01", "labelZh": "紧致盘卷后发", "labelEn": "Coiled Updo", "conflictWithHat": true },
+      {
+        "id": "b02",
+        "labelZh": "墨黑高发髻",
+        "labelEn": "Ink Top Bun",
+        "tallCrop": true,
+        "conflictWithHat": true
+      },
+      {
+        "id": "b03",
+        "labelZh": "银白高发髻",
+        "labelEn": "Silver Top Bun",
+        "tallCrop": true,
+        "conflictWithHat": true
+      },
+      { "id": "b04", "labelZh": "齐颌内扣波波", "labelEn": "Chin Bob" },
+      { "id": "b05", "labelZh": "及肩微卷披发", "labelEn": "Shoulder Waves" },
+      {
+        "id": "b06",
+        "labelZh": "侧肩单麻花辫",
+        "labelEn": "Side Braid",
+        "hasFront": true
+      },
+      { "id": "b07", "labelZh": "银白及肩卷发", "labelEn": "Silver Curls" },
+      { "id": "b08", "labelZh": "耳后低编发髻", "labelEn": "Low Chignon" }
+    ],
+    "c": [
+      { "id": "c01", "labelZh": "蓝毛衣白衬领", "labelEn": "Cobalt Crew & White Collar" },
+      { "id": "c02", "labelZh": "蓝领黑衬衫", "labelEn": "Ink Shirt & Cobalt Collar" },
+      { "id": "c03", "labelZh": "蓝青果领开衫", "labelEn": "Cobalt Shawl Cardigan" },
+      { "id": "c04", "labelZh": "黑马甲蓝领带", "labelEn": "Ink Vest & Cobalt Tie" },
+      { "id": "c05", "labelZh": "黑半高领毛衣", "labelEn": "Ink Mock Turtleneck" },
+      { "id": "c06", "labelZh": "蓝人字呢西装", "labelEn": "Cobalt Herringbone Blazer" },
+      { "id": "c07", "labelZh": "黑立领拉链衫", "labelEn": "Ink Zip Pullover" },
+      { "id": "c08", "labelZh": "黑立领蓝门襟", "labelEn": "Mandarin Collar & Cobalt Placket" }
+    ],
+    "f": [
+      { "id": "f01", "labelZh": "均衡鹅蛋侧颌", "labelEn": "Balanced Oval Jaw" },
+      { "id": "f02", "labelZh": "利落折角侧颌", "labelEn": "Crisp Angled Jaw" },
+      { "id": "f03", "labelZh": "温润圆弧侧颌", "labelEn": "Soft Rounded Jaw" },
+      { "id": "f04", "labelZh": "沉稳方正侧颌", "labelEn": "Steady Square Jaw" },
+      { "id": "f05", "labelZh": "清瘦收尖侧颌", "labelEn": "Slender Tapered Jaw" },
+      { "id": "f06", "labelZh": "成熟微敛侧颌", "labelEn": "Composed Contoured Jaw" },
+      { "id": "f07", "labelZh": "专注微敛眼神", "labelEn": "Focused Gaze" },
+      { "id": "f08", "labelZh": "柔和修长眼神", "labelEn": "Gentle Tall Gaze" }
+    ],
+    "h": [
+      { "id": "h00", "labelZh": "随发髻自然露额", "labelEn": "Open Forehead" },
+      { "id": "h01", "labelZh": "利落碎刘海短发", "labelEn": "Textured Crop" },
+      { "id": "h02", "labelZh": "三七侧分微卷", "labelEn": "Side-Parted Wave" },
+      { "id": "h03", "labelZh": "眉上齐刘海", "labelEn": "Blunt Micro Bangs" },
+      { "id": "h04", "labelZh": "银白背头纹理", "labelEn": "Swept Silver Hair" },
+      { "id": "h05", "labelZh": "钴蓝罗纹冷帽", "labelEn": "Cobalt Knit Beanie", "isHat": true },
+      { "id": "h06", "labelZh": "贴服中分黑发", "labelEn": "Center-Parted Sleek" },
+      { "id": "h07", "labelZh": "蓬松微卷短发", "labelEn": "Curly Short Crop" },
+      { "id": "h08", "labelZh": "蓝带工装鸭舌帽", "labelEn": "Work Cap", "isHat": true }
+    ],
+    "g": [
+      { "id": "g00", "labelZh": "无配饰", "labelEn": "None" },
+      { "id": "g01", "labelZh": "细黑方框镜", "labelEn": "Thin Ink Rectangular Glasses" },
+      { "id": "g02", "labelZh": "粗蓝方框镜", "labelEn": "Bold Cobalt Rectangular Glasses" },
+      { "id": "g03", "labelZh": "经典黑圆框", "labelEn": "Classic Ink Round Glasses" },
+      { "id": "g04", "labelZh": "黑猫眼框", "labelEn": "Ink Cat-Eye Glasses" },
+      { "id": "g05", "labelZh": "半月阅读镜", "labelEn": "Half-Moon Reading Glasses" },
+      { "id": "g06", "labelZh": "钴蓝眉线框", "labelEn": "Cobalt Browline Glasses" },
+      { "id": "g07", "labelZh": "圆框配蓝耳钉", "labelEn": "Round Glasses & Cobalt Stud" },
+      { "id": "g08", "labelZh": "单侧蓝方耳钉", "labelEn": "Cobalt Ear Stud" }
+    ]
+  },
+  "presets": [
+    {
+      "id": "eng",
+      "labelZh": "工程师",
+      "labelEn": "Engineer",
+      "seed": "mod:b00-c01-h01-f01-g01"
+    },
+    {
+      "id": "qa",
+      "labelZh": "测试",
+      "labelEn": "QA",
+      "seed": "mod:b01-c02-h00-f03-g08"
+    },
+    {
+      "id": "res",
+      "labelZh": "研究员",
+      "labelEn": "Researcher",
+      "seed": "mod:b03-c03-h00-f05-g05"
+    },
+    {
+      "id": "sec",
+      "labelZh": "秘书",
+      "labelEn": "Secretary",
+      "seed": "mod:b00-c04-h02-f02-g00"
+    },
+    {
+      "id": "des",
+      "labelZh": "前端",
+      "labelEn": "Frontend",
+      "seed": "mod:b04-c05-h03-f08-g08"
+    },
+    {
+      "id": "doc",
+      "labelZh": "校对员",
+      "labelEn": "Proofreader",
+      "seed": "mod:b00-c06-h04-f06-g05"
+    },
+    {
+      "id": "ops",
+      "labelZh": "运维",
+      "labelEn": "Operations",
+      "seed": "mod:b00-c07-h05-f04-g00"
+    },
+    {
+      "id": "tr",
+      "labelZh": "翻译审校",
+      "labelEn": "Translation Reviewer",
+      "seed": "mod:b08-c08-h06-f07-g04"
+    },
+    {
+      "id": "pool-01",
+      "labelZh": "数据分析",
+      "labelEn": "Data Analyst",
+      "seed": "mod:b06-c01-h00-f03-g03"
+    },
+    {
+      "id": "pool-02",
+      "labelZh": "安全审计",
+      "labelEn": "Security Auditor",
+      "seed": "mod:b00-c02-h07-f02-g02"
+    },
+    {
+      "id": "pool-03",
+      "labelZh": "产品策划",
+      "labelEn": "Product Planner",
+      "seed": "mod:b05-c04-h02-f01-g08"
+    },
+    {
+      "id": "pool-04",
+      "labelZh": "设计审校",
+      "labelEn": "Design Reviewer",
+      "seed": "mod:b07-c05-h04-f06-g07"
+    },
+    {
+      "id": "pool-05",
+      "labelZh": "发布经理",
+      "labelEn": "Release Manager",
+      "seed": "mod:b00-c08-h08-f04-g01"
+    },
+    {
+      "id": "pool-06",
+      "labelZh": "知识整理",
+      "labelEn": "Knowledge Curator",
+      "seed": "mod:b02-c03-h06-f05-g06"
+    },
+    {
+      "id": "pool-07",
+      "labelZh": "架构评审",
+      "labelEn": "Architecture Reviewer",
+      "seed": "mod:b00-c04-h01-f04-g06"
+    },
+    {
+      "id": "pool-08",
+      "labelZh": "法务初筛",
+      "labelEn": "Legal Screener",
+      "seed": "mod:b04-c06-h02-f08-g04"
+    },
+    {
+      "id": "pool-09",
+      "labelZh": "性能压测",
+      "labelEn": "Load Tester",
+      "seed": "mod:b06-c05-h03-f02-g02"
+    },
+    {
+      "id": "pool-10",
+      "labelZh": "用户研究",
+      "labelEn": "UX Researcher",
+      "seed": "mod:b01-c03-h00-f07-g03"
+    },
+    {
+      "id": "pool-11",
+      "labelZh": "值班巡检",
+      "labelEn": "On-Call Monitor",
+      "seed": "mod:b00-c01-h05-f01-g01"
+    },
+    {
+      "id": "pool-12",
+      "labelZh": "文档维护",
+      "labelEn": "Docs Maintainer",
+      "seed": "mod:b08-c02-h06-f05-g05"
+    },
+    {
+      "id": "pool-13",
+      "labelZh": "数据库",
+      "labelEn": "Database",
+      "seed": "mod:b00-c07-h07-f04-g00"
+    },
+    {
+      "id": "pool-14",
+      "labelZh": "周报汇总",
+      "labelEn": "Weekly Digest",
+      "seed": "mod:b05-c08-h06-f03-g07"
+    },
+    {
+      "id": "pool-15",
+      "labelZh": "国际本地化",
+      "labelEn": "Localization",
+      "seed": "mod:b02-c06-h03-f01-g04"
+    },
+    {
+      "id": "pool-16",
+      "labelZh": "财务核对",
+      "labelEn": "Finance Reconciler",
+      "seed": "mod:b00-c03-h04-f06-g02"
+    }
+  ]
+}

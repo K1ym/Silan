@@ -1,0 +1,27 @@
+/* Theme variables for inline Silan empty-state SVGs (assets/silan/empty/*.svg) */
+:root {
+  --silan-empty-paper: #ffffff;
+  --silan-empty-mist: #f7f7f7;
+  --silan-empty-wash: #f0f6ff;
+  --silan-empty-ochre-wash: #fcead0;
+  --silan-empty-line: #e1e1e1;
+  --silan-empty-rule: #cacaca;
+  --silan-empty-muted: #9e9e9e;
+  --silan-empty-ink: #1b1b1b;
+  --silan-empty-cobalt: #2f5fa8;
+  --silan-empty-ochre: #c8963e;
+}
+
+.dark,
+[data-theme="dark"] {
+  --silan-empty-paper: #1b1b1b;
+  --silan-empty-mist: #242424;
+  --silan-empty-wash: #1f2735;
+  --silan-empty-ochre-wash: #583d07;
+  --silan-empty-line: #2e2e2e;
+  --silan-empty-rule: #424242;
+  --silan-empty-muted: #7a7a7a;
+  --silan-empty-ink: #f0f0f0;
+  --silan-empty-cobalt: #95b9f1;
+  --silan-empty-ochre: #c8963e;
+}

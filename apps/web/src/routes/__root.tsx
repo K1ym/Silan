@@ -1,0 +1,407 @@
+import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
+import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  Outlet,
+  Link,
+  redirect,
+  createRootRoute,
+  type ErrorComponentProps,
+  useLocation,
+  useRouter,
+} from "@tanstack/react-router";
+import { msg, T, useGT, Var } from "gt-react";
+import { CheckIcon, CopyIcon } from "lucide-react";
+import { lazy, Suspense, useEffect, useEffectEvent, useState } from "react";
+
+import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
+import { hasCloudPublicConfig } from "../cloud/publicConfig";
+import { AppSidebarLayout } from "../components/AppSidebarLayout";
+import { silanAppShell } from "../silan/shell/SilanShell";
+import { CommandPalette } from "../components/CommandPalette";
+import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog";
+import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
+import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialog";
+import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
+import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
+import { FeedbackDialogHost } from "../silan/feedback/FeedbackDialogHost";
+import { DevReplayHost } from "../components/DevReplayHost";
+import { FirstRunGate } from "../components/onboarding/FirstRunGate";
+import { AutoConnectRelayEnvironmentsCoordinator } from "../cloud/AutoConnectRelayEnvironmentsCoordinator";
+import { ConnectOnboardingDialog } from "../components/cloud/ConnectOnboardingDialog";
+import { RelayClientInstallDialog } from "../components/cloud/RelayClientInstallDialog";
+import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
+import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
+import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
+import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
+import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
+import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
+import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
+import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
+import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { Button } from "../components/ui/button";
+import { StandalonePage, StandalonePageHeader } from "../components/ui/standalone-page";
+import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
+import { isElectron } from "../env";
+import { useClientSettings } from "../hooks/useSettings";
+import {
+  deriveLogicalProjectKeyFromSettings,
+  derivePhysicalProjectKeyFromPath,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
+import { useUiStateStore } from "../uiStateStore";
+import { configureClientTracing } from "../observability/clientTracing";
+import { reportClientException } from "../observability/clientExceptionReporter";
+import { resolveInitialServerAuthGateState } from "../environments/primary";
+import { GUEST_PAGE_PATH } from "../guestPage";
+import { hasHostedPairingRequest, isHostedStaticApp } from "../hostedPairing";
+import { useHostedPromptLinkLanding } from "../components/promptLinks/HostedPromptLinkLanding";
+import { isLocalEnvironmentDisabled } from "../localEnvironment";
+import { useAtomValue } from "@effect/atom-react";
+import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../state/server";
+import { readProject } from "../state/entities";
+
+import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
+import { isChunkLoadError } from "../lib/chunkReloadGuard";
+import { observeHorizontalScrollFades } from "../lib/horizontalScrollFade.logic";
+import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
+
+const HostedSignInGate = lazy(() => import("../components/cloud/HostedSignInGate"));
+
+export const Route = createRootRoute({
+  beforeLoad: async ({ location }) => {
+    // Guest links open on the owner's tunnel host in a browser with no T3 session, and must
+    // not trigger pairing or an environment connection.
+    if (location.pathname === GUEST_PAGE_PATH) {
+      return {
+        authGateState: {
+          status: "guest",
+        } as const,
+      };
+    }
+
+    if (location.pathname === "/pair" && hasHostedPairingRequest(new URL(window.location.href))) {
+      return {
+        authGateState: {
+          status: "hosted-pairing",
+        } as const,
+      };
+    }
+
+    if (isLocalEnvironmentDisabled() || isHostedStaticApp(new URL(window.location.href))) {
+      return {
+        authGateState: {
+          status: "hosted-static",
+        } as const,
+      };
+    }
+
+    const authGateState = await resolveInitialServerAuthGateState();
+    if (authGateState.status === "authenticated") {
+      // Idempotent, so every navigation can ask for it.
+      void configureClientTracing();
+    }
+    if (
+      authGateState.status === "authenticated" &&
+      getDesktopSnapShotBridge() &&
+      shouldResumeSnapShotSetupOnStartup() &&
+      location.pathname !== "/settings/snap-shot"
+    ) {
+      throw redirect({ to: "/settings/snap-shot", replace: true });
+    }
+    return {
+      authGateState,
+    };
+  },
+  component: RootRouteView,
+  errorComponent: RootRouteErrorView,
+  notFoundComponent: RootRouteNotFoundView,
+  head: () => ({
+    meta: [{ name: "title", content: APP_DISPLAY_NAME }],
+  }),
+});
+
+function RootRouteNotFoundView() {
+  return (
+    <main className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-6">
+      <div className="flex max-w-sm flex-col items-center gap-4 text-center">
+        <h1 className="text-lg font-medium text-foreground">
+          <T>Page not found</T>
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          <T>
+            This link doesn't point to a page in <Var>{APP_DISPLAY_NAME}</Var>. Go home to choose a
+            project or start a thread.
+          </T>
+        </p>
+        <Button render={<Link to="/" replace />}>
+          <T>Go home</T>
+        </Button>
+      </div>
+    </main>
+  );
+}
+
+function RootRouteView() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a document-wide passive horizontal scroll-fade observer
+  useEffect(() => observeHorizontalScrollFades(document), []);
+
+  // Above every branch: app services raise toasts for the whole page, so the surface they write to
+  // must not unmount when the root switches branches (for example /welcome to the app shell).
+  return (
+    <ToastProvider>
+      <AnchoredToastProvider>
+        <RootRouteBranch />
+      </AnchoredToastProvider>
+    </ToastProvider>
+  );
+}
+
+function RootRouteBranch() {
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const { authGateState } = Route.useRouteContext();
+  const primaryEnvironmentAuthenticated = authGateState.status === "authenticated";
+  // A sync IPC read; the setting only changes across a relaunch.
+  const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
+  const hostedPromptLinkLanding = useHostedPromptLinkLanding(
+    authGateState.status === "hosted-static",
+  );
+
+  if (pathname === GUEST_PAGE_PATH) return <Outlet />;
+
+  if (
+    pathname === "/pair" ||
+    pathname === "/connect" ||
+    pathname === "/connect-agent" ||
+    pathname === "/approve-agent"
+  ) {
+    return <Outlet />;
+  }
+
+  // Handle links before onboarding redirects lose them.
+  if (hostedPromptLinkLanding !== null) {
+    return hostedPromptLinkLanding;
+  }
+
+  const isWelcome = pathname === "/welcome";
+  if (authGateState.status !== "authenticated" && authGateState.status !== "hosted-static") {
+    return <Outlet />;
+  }
+
+  // Settings can reopen /welcome mid-session, so it mounts everything the app does except the
+  // first-run gate and the bootstrap project expansion.
+  const appHosts = (
+    <>
+      {primaryEnvironmentAuthenticated || localEnvironmentDisabled ? (
+        <>
+          <DesktopAppActivationCoordinator />
+          <DesktopWebLinkCoordinator />
+        </>
+      ) : null}
+      {isElectron ? <RunningThreadKeepAlive /> : null}
+      <RelayClientInstallDialog />
+      <ConnectOnboardingDialog />
+      <AutoConnectRelayEnvironmentsCoordinator />
+      <SshPasswordPromptDialog />
+      <SnapShotCoordinator />
+      <ReopenClosedViewShortcut />
+      <ConfirmDialogHost />
+      <FeedbackDialogHost />
+      <CustomSnoozeDialogHost />
+      <GuestShareDialogHost />
+      <ProjectCloneToastCoordinator />
+      <ConnectDeviceApprovalCoordinator />
+      <AddProjectToMachineDialogHost />
+      <UseInAnotherAppDialogHost />
+      {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}
+    </>
+  );
+  const appShell = (
+    <CommandPalette>
+      {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
+      <AppSidebarLayout showSidebar={!isWelcome} shell={silanAppShell}>
+        <Outlet />
+      </AppSidebarLayout>
+    </CommandPalette>
+  );
+
+  const isHostedCloudWeb =
+    authGateState.status === "hosted-static" &&
+    !isElectron &&
+    isHostedStaticApp() &&
+    hasCloudPublicConfig();
+
+  const mainBranch = (
+    <>
+      <ChatGptWelcomeCoordinator />
+      {isWelcome ? (
+        <>
+          {appHosts}
+          {appShell}
+        </>
+      ) : (
+        <FirstRunGate
+          enabled={primaryEnvironmentAuthenticated}
+          hostedStatic={authGateState.status === "hosted-static"}
+        >
+          {appHosts}
+          {primaryEnvironmentAuthenticated ? <BootstrapProjectExpansion /> : null}
+          {appShell}
+        </FirstRunGate>
+      )}
+    </>
+  );
+
+  if (isHostedCloudWeb) {
+    return (
+      <Suspense fallback={null}>
+        <HostedSignInGate>{mainBranch}</HostedSignInGate>
+      </Suspense>
+    );
+  }
+
+  return mainBranch;
+}
+
+function RootRouteErrorView({ error }: ErrorComponentProps) {
+  const router = useRouter();
+  const gt = useGT();
+  const message = errorMessage(error) ?? gt("An unexpected router error occurred.");
+  // Router pathname rather than window.location: desktop uses hash history, where the window path is always "/".
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const report = errorReport(error, pathname);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the caught route error once to the server telemetry channel
+  useEffect(() => {
+    reportClientException({
+      source: "web.routeErrorBoundary",
+      error,
+      handled: true,
+    });
+  }, [error]);
+
+  return (
+    <StandalonePage>
+      <StandalonePageHeader title={gt("Something went wrong.")} description={message} />
+
+      <div className="mt-5 flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          onClick={() =>
+            isChunkLoadError(error) ? window.location.reload() : void router.invalidate()
+          }
+        >
+          <T>Try again</T>
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+          <T>Reload app</T>
+        </Button>
+        <CopyErrorButton report={report} />
+      </div>
+
+      <div className="mt-5 overflow-hidden rounded-lg border border-border/70 bg-background/55">
+        <p className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
+          <T>Error report</T>
+        </p>
+        <pre className="max-h-64 overflow-auto border-t border-border/70 bg-background/80 px-3 py-2 text-xs whitespace-pre-wrap text-foreground/85">
+          {report}
+        </pre>
+      </div>
+    </StandalonePage>
+  );
+}
+
+function CopyErrorButton({ report }: { report: string }) {
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    target: {
+      target: "error-report",
+      unavailableMessage: msg("Clipboard API is unavailable while copying error-report."),
+      failureMessage: msg("Failed to copy error-report to the clipboard."),
+    },
+  });
+  const gt = useGT();
+
+  return (
+    <Button size="sm" variant="outline" onClick={() => copyToClipboard(report)}>
+      {isCopied ? <CheckIcon className="text-success" /> : <CopyIcon />}
+      {isCopied ? gt("Copied") : gt("Copy error")}
+    </Button>
+  );
+}
+
+function errorMessage(error: unknown): string | null {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+
+  if (typeof error === "string" && error.trim().length > 0) {
+    return error;
+  }
+
+  return null;
+}
+
+function errorDetails(error: unknown): string {
+  if (error instanceof Error) {
+    return error.stack ?? error.message;
+  }
+
+  if (typeof error === "string") {
+    return error;
+  }
+
+  try {
+    return JSON.stringify(error, null, 2);
+  } catch {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- error report pasted into bug reports
+    return "No additional error details are available.";
+  }
+}
+
+const MAX_ERROR_CAUSE_DEPTH = 5;
+
+// Use only pathname to keep query tokens off the clipboard.
+function errorReport(error: unknown, pathname: string): string {
+  const lines = [
+    `${APP_DISPLAY_NAME} ${APP_VERSION}`,
+    `Path: ${pathname}`,
+    `Time: ${new Date().toISOString()}`,
+    "",
+    errorDetails(error),
+  ];
+  let cause = error instanceof Error ? error.cause : undefined;
+  for (let depth = 0; cause !== undefined && depth < MAX_ERROR_CAUSE_DEPTH; depth += 1) {
+    lines.push("", "Caused by:", errorDetails(cause));
+    cause = cause instanceof Error ? cause.cause : undefined;
+  }
+  return lines.join("\n");
+}
+
+function BootstrapProjectExpansion() {
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const serverConfig = useAtomValue(primaryServerConfigAtom);
+  const serverWelcome = useAtomValue(primaryServerWelcomeAtom);
+
+  const expand = useEffectEvent((payload: ServerLifecycleWelcomePayload | null) => {
+    if (!payload?.bootstrapProjectId) return;
+    const projectRef = scopeProjectRef(
+      payload.environment.environmentId,
+      payload.bootstrapProjectId,
+    );
+    const project = readProject(projectRef);
+    const projectKey =
+      (project ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings) : null) ??
+      (serverConfig?.cwd
+        ? derivePhysicalProjectKeyFromPath(payload.environment.environmentId, serverConfig.cwd)
+        : null) ??
+      scopedProjectKey(projectRef);
+    useUiStateStore.getState().setProjectExpanded(projectKey, true);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the bootstrap project in the external sidebar store on server welcome
+  useEffect(() => {
+    expand(serverWelcome);
+  }, [serverWelcome]);
+
+  return null;
+}

@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "style": "quiet-printmaking-plates",
+  "stylesheet": "silan-empty.css",
+  "items": [
+    {
+      "id": "corner-calm",
+      "file": "corner-calm.svg",
+      "size": [520, 520],
+      "usageZh": "整页平静底花（要我的清空、她记得页首）",
+      "usageEn": "Full-page calm corner bloom"
+    },
+    {
+      "id": "inbox-clear",
+      "file": "inbox-clear.svg",
+      "size": [200, 140],
+      "usageZh": "「要我的」全部处理完毕",
+      "usageEn": "Inbox / Needs-you all clear"
+    },
+    {
+      "id": "no-bots",
+      "file": "no-bots.svg",
+      "size": [200, 140],
+      "usageZh": "还没有常驻或临时 Bot",
+      "usageEn": "No Bots recruited yet"
+    },
+    {
+      "id": "no-notes",
+      "file": "no-notes.svg",
+      "size": [200, 140],
+      "usageZh": "还没有笔记或项目档案",
+      "usageEn": "No notes yet"
+    },
+    {
+      "id": "no-memories",
+      "file": "no-memories.svg",
+      "size": [200, 140],
+      "usageZh": "「她记得」初始空白态",
+      "usageEn": "No memories recorded yet"
+    },
+    {
+      "id": "offline",
+      "file": "offline.svg",
+      "size": [200, 140],
+      "usageZh": "设备离线或连不上环境",
+      "usageEn": "Environment offline / unreachable"
+    },
+    {
+      "id": "search-empty",
+      "file": "search-empty.svg",
+      "size": [200, 140],
+      "usageZh": "搜索或筛选无匹配项",
+      "usageEn": "No search matches"
+    }
+  ]
+}

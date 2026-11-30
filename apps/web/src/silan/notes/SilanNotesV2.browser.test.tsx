@@ -1,0 +1,582 @@
+import { RegistryContext } from "@effect/atom-react";
+import { EnvironmentId } from "@t3tools/contracts";
+import {
+  SilanBotId,
+  SilanConversationTitle,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeContextEpoch,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import type {
+  SilanMutateNotesInput,
+  SilanNoteBlockData,
+  SilanNotePage,
+} from "@t3tools/contracts/silan/notes";
+import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+import { createBlock } from "@t3tools/notes/core/block-tree";
+import { AtomRegistry } from "effect/reactivity";
+import { page, userEvent } from "vite-plus/test/browser";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import "~/index.css";
+import { render } from "../../../test/render";
+
+const mockHarness = {
+  environmentId: EnvironmentId.make("env-notes-v2"),
+  editor: null as InstanceType<
+    typeof import("@t3tools/client-runtime/state/silanNotes").SilanNotesEditor
+  > | null,
+  spaces: [] as ReadonlyArray<SilanSpaceEntry>,
+};
+
+vi.mock(import("../../state/silan"), async () => {
+  const { AsyncResult, Atom: EffectAtom } = await import("effect/reactivity");
+  const { emptySilanState } = await import("@t3tools/client-runtime/state/silan");
+  const { SilanBotId: BotId } = await import("@t3tools/contracts/silan/domain");
+  return {
+    silan: {
+      stateAtom: () => EffectAtom.make(emptySilanState),
+      runs: () => () => EffectAtom.make(new Map()),
+      botRosterAtom: () =>
+        EffectAtom.make(
+          AsyncResult.success({
+            bots: [{ id: BotId.make("bot-linmo"), name: "Lin Mo" }],
+            categories: [],
+            groups: [],
+            pendingDecisions: [],
+          } as never),
+        ),
+      stopRun: {
+        atom: EffectAtom.fn(() => {
+          throw new Error("unused");
+        }),
+        permissionAtom: () => EffectAtom.make(true),
+      },
+      notesCapability: () => EffectAtom.make(true),
+      notes: {
+        editor: () => mockHarness.editor,
+        mutate: {
+          permissionAtom: () => EffectAtom.make(true),
+        },
+      },
+    } as never,
+    silanDrafts: {} as never,
+  };
+});
+
+vi.mock(import("../spaces/silanSpacesQuery"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useSilanSpaces: () => ({
+      spaces: mockHarness.spaces,
+      spacesById: new Map(mockHarness.spaces.map((entry) => [entry.id, entry])),
+      isPending: false,
+      error: null,
+      refresh: () => undefined,
+    }),
+  };
+});
+
+vi.mock(import("../shell/silanShellState"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useSilanShellEnvironmentState: () => ({
+      environmentId: mockHarness.environmentId,
+      selection: { status: "ready" as const, environmentId: mockHarness.environmentId },
+      offline: false,
+      onSilanRoute: false,
+      pathname: "/notes",
+    }),
+  } as never;
+});
+
+import { SilanNotesEditor } from "@t3tools/client-runtime/state/silanNotes";
+import SilanNotesPanel from "../../components/silan/SilanNotesPanel";
+import { SidebarProvider } from "../../components/ui/sidebar";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { SilanNotesSidebar } from "./SilanNotesSidebar";
+
+function createTestHarness() {
+  localStorage.clear();
+  const envId = EnvironmentId.make("env-notes-v2");
+  const owner = SilanPrincipalId.make("owner");
+  const scope = SilanScopeId.make("owner");
+  const now = "2026-11-24T14:20:00.000Z";
+  const clientAuthor = { principalId: owner, actor: "client" as const };
+  const silanAuthor = { principalId: owner, actor: "silan" as const };
+  const botId = SilanBotId.make("bot-linmo");
+
+  const spaceSilanId = SilanSpaceId.make("space-silan");
+  const spaceEspId = SilanSpaceId.make("space-esp");
+
+  const makeSpace = (id: SilanSpaceId, title: string, goal: string): SilanSpaceEntry => ({
+    id,
+    environmentId: envId,
+    ownerScope: scope,
+    authorPrincipalId: owner,
+    revision: SilanRevision.make(1),
+    title: SilanConversationTitle.make(title),
+    goal: SilanSpaceGoal.make(goal),
+    progressSummary: null,
+    blocker: null,
+    nextStep: null,
+    origin: "userStated",
+    status: "active",
+    adopted: true,
+    originConversationId: null,
+    source: null,
+    createdAt: now,
+    updatedAt: now,
+    mounts: [],
+  });
+
+  mockHarness.spaces = [
+    makeSpace(spaceSilanId, "Silan 1 Release", "Ship Silan 1"),
+    makeSpace(spaceEspId, "ESP32 E-ink", "Low-power desk display"),
+  ];
+
+  const mainId = SilanWorkObjectId.make("note-main");
+  const childId = SilanWorkObjectId.make("note-child");
+  const looseId = SilanWorkObjectId.make("note-loose");
+  const archivedId = SilanWorkObjectId.make("note-archived");
+  const trashedId = SilanWorkObjectId.make("note-trashed");
+  const mutationsLog: SilanMutateNotesInput[] = [];
+
+  const makeHeader = (
+    id: SilanWorkObjectId,
+    title: string,
+    lifecycle: SilanNotePage["lifecycle"],
+    spaceId: SilanSpaceId | null,
+    fields?: SilanNotePage["fields"],
+  ): SilanNotePage => ({
+    id,
+    kind: "note",
+    environmentId: envId,
+    ownerScope: scope,
+    spaceId,
+    revision: SilanRevision.make(2),
+    lifecycle,
+    readOnly: false,
+    title,
+    ...(fields ? { fields } : {}),
+    createdAt: now,
+    updatedAt: now,
+    createdBy: clientAuthor,
+    updatedBy: silanAuthor,
+    participants: [clientAuthor, silanAuthor],
+  });
+
+  const headersById = new Map<SilanWorkObjectId, SilanNotePage>([
+    [mainId, makeHeader(mainId, "Migration check", "active", spaceSilanId, { row_order: 1000 })],
+    [
+      childId,
+      makeHeader(childId, "11/21 Sync", "active", spaceSilanId, {
+        parent_id: mainId,
+        row_order: 1000,
+      }),
+    ],
+    [looseId, makeHeader(looseId, "Weekend Hangzhou route", "active", null, { row_order: 1000 })],
+    [archivedId, makeHeader(archivedId, "Old roadmap", "archived", spaceSilanId)],
+    [trashedId, makeHeader(trashedId, "Discarded scratch", "trashed", null)],
+  ]);
+
+  const mainBlocks = [
+    createBlock("b-user", "text", {
+      content: [
+        {
+          text: "In order to prevent rollback issues, we need to make sure that indexes drop before tables!",
+        },
+      ],
+      order: 1000,
+    }),
+    createBlock("b-h2", "heading2", {
+      content: [{ text: "Fix & cleanup" }],
+      order: 2000,
+    }),
+    createBlock("b-silan", "text", {
+      content: [{ text: "Moved table creation to 118 and cleaned draft migrations." }],
+      order: 3000,
+    }),
+    createBlock("b-bot", "text", {
+      content: [{ text: "Verified SQLite down migration drops index first." }],
+      order: 4000,
+    }),
+  ];
+
+  const editor = new SilanNotesEditor({
+    list: async (_after, lifecycle = "active") => ({
+      pages: [...headersById.values()].filter((p) => p.lifecycle === lifecycle),
+      nextCursor: null,
+    }),
+    read: async (id) => {
+      const header = headersById.get(id) ?? headersById.get(mainId)!;
+      if (id !== mainId) {
+        const single = createBlock(`root-${id}`, "text", {
+          content: [{ text: `Body of ${header.title}` }],
+          order: 1000,
+        });
+        return {
+          page: header,
+          blocks: new Map([
+            [
+              single.id,
+              {
+                id: single.id,
+                revision: header.revision,
+                data: single as unknown as SilanNoteBlockData,
+                createdBy: clientAuthor,
+                updatedBy: clientAuthor,
+              },
+            ],
+          ]),
+          history: [],
+        };
+      }
+      return {
+        page: header,
+        blocks: new Map([
+          [
+            "b-user",
+            {
+              id: "b-user",
+              revision: SilanRevision.make(1),
+              data: mainBlocks[0] as unknown as SilanNoteBlockData,
+              createdBy: clientAuthor,
+              updatedBy: clientAuthor,
+            },
+          ],
+          [
+            "b-h2",
+            {
+              id: "b-h2",
+              revision: SilanRevision.make(1),
+              data: mainBlocks[1] as unknown as SilanNoteBlockData,
+              createdBy: clientAuthor,
+              updatedBy: clientAuthor,
+            },
+          ],
+          [
+            "b-silan",
+            {
+              id: "b-silan",
+              revision: SilanRevision.make(2),
+              data: mainBlocks[2] as unknown as SilanNoteBlockData,
+              createdBy: silanAuthor,
+              updatedBy: silanAuthor,
+            },
+          ],
+          [
+            "b-bot",
+            {
+              id: "b-bot",
+              revision: SilanRevision.make(2),
+              data: mainBlocks[3] as unknown as SilanNoteBlockData,
+              createdBy: silanAuthor,
+              updatedBy: silanAuthor,
+              botAuthorId: botId,
+            },
+          ],
+        ]),
+        history: [
+          {
+            revision: SilanRevision.make(2),
+            author: silanAuthor,
+            createdAt: now,
+            action: "edit",
+            partCount: 1,
+            removedBlockIds: [],
+          },
+        ],
+      };
+    },
+    mutate: async (command) => {
+      mutationsLog.push(command);
+      return {
+        receipt: {
+          commandId: command.commandId,
+          operation: "mutateNotes",
+          environmentId: envId,
+          principalId: owner,
+          targetScope: scope,
+          revision: SilanRevision.make(10),
+          committedAt: now,
+        },
+        changes: command.mutations.map((m) => {
+          const nextRev = SilanRevision.make(
+            ("expectedRevision" in m ? m.expectedRevision : 0) + 1,
+          );
+          const nextLifecycle =
+            m.action === "archive"
+              ? ("archived" as const)
+              : m.action === "trash"
+                ? ("trashed" as const)
+                : m.action === "permanentlyDelete"
+                  ? null
+                  : ("active" as const);
+          if (nextLifecycle === null) {
+            headersById.delete(m.objectId);
+          } else {
+            const prev = headersById.get(m.objectId);
+            if (prev) {
+              headersById.set(m.objectId, {
+                ...prev,
+                revision: nextRev,
+                lifecycle: nextLifecycle,
+                ...(m.action === "edit" && m.spaceId !== undefined ? { spaceId: m.spaceId } : {}),
+                ...(m.action === "setReadOnly" ? { readOnly: m.readOnly } : {}),
+              });
+            } else if (m.action === "create") {
+              headersById.set(
+                m.objectId,
+                makeHeader(m.objectId, m.title, "active", m.spaceId ?? null, m.fields),
+              );
+            }
+          }
+          return {
+            objectId: m.objectId,
+            revision: nextRev,
+            lifecycle: nextLifecycle,
+          };
+        }),
+        scopeContextEpoch: SilanScopeContextEpoch.make(1),
+      };
+    },
+  });
+
+  mockHarness.environmentId = envId;
+  mockHarness.editor = editor;
+  useRightPanelStore.setState({
+    ...useRightPanelStore.getState(),
+    silanNotesByEnvironment: {
+      [envId]: { pageId: mainId, reference: null },
+    },
+  });
+
+  return { envId, editor, mainId, looseId, spaceSilanId, spaceEspId, mutationsLog };
+}
+
+describe("Notes nested sidebar space filtering, space moves, and co-editing main surface", () => {
+  it("filters notes by All / Space / Other, moves notes into spaces via batch bar, and preserves subpages + archive/trash", async () => {
+    await page.viewport(1360, 860);
+    const { spaceEspId, mutationsLog } = createTestHarness();
+    const registry = AtomRegistry.make();
+
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <SidebarProvider>
+          <div className="flex h-dvh w-full">
+            <div className="flex w-72 shrink-0 flex-col">
+              <SilanNotesSidebar />
+            </div>
+          </div>
+        </SidebarProvider>
+      </RegistryContext>,
+      { router: "/notes" },
+    );
+
+    const sidebar = screen.getByTestId("silan-notes-sidebar");
+    const filterBar = screen.getByTestId("silan-notes-space-filter");
+    await expect.element(sidebar.getByText("Migration check")).toBeVisible();
+    await expect.element(sidebar.getByText("11/21 Sync")).toBeVisible();
+    await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
+
+    // Filter to `Other`: shows only unfiled notes.
+    await userEvent.click(filterBar.getByRole("button", { name: /^Other/ }));
+    await expect.element(sidebar.getByText("Other (not in any space)")).toBeVisible();
+    await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
+    await expect.element(sidebar.getByText("Migration check")).not.toBeInTheDocument();
+
+    // Filter back to `All`: both space and Other groups appear.
+    await userEvent.click(filterBar.getByRole("button", { name: /^All/ }));
+    await expect.element(sidebar.getByText("Migration check")).toBeVisible();
+    await expect.element(sidebar.getByText("Other (quick notes)")).toBeVisible();
+
+    // Fold subpages on `Migration check` and verify out-hung chevron sits strictly outside the active highlight card.
+    const collapseButton = sidebar.getByRole("button", { name: "Collapse subpages" });
+    const activeRowBox = screen.container.querySelector<HTMLElement>(
+      '[data-silan-note-row="note-main"]',
+    )!;
+    expect(collapseButton.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+      activeRowBox.getBoundingClientRect().left,
+    );
+    const spaceChip = screen.container.querySelector<HTMLElement>(
+      '[data-silan-notes-fchip="space"]',
+    )!;
+    expect(spaceChip.getBoundingClientRect().width).toBeLessThanOrEqual(80.5);
+
+    await userEvent.click(collapseButton);
+    await expect.element(sidebar.getByText("11/21 Sync")).not.toBeInTheDocument();
+    await userEvent.click(sidebar.getByRole("button", { name: "Expand subpages" }));
+    await expect.element(sidebar.getByText("11/21 Sync")).toBeVisible();
+
+    // Search shows space path and quick-create option.
+    const searchInput = sidebar.getByRole("textbox", {
+      name: "Search or create…",
+    });
+    await userEvent.type(searchInput, "Sync");
+    await expect.element(sidebar.getByText("Silan 1 Release / Migration check")).toBeVisible();
+    await expect
+      .element(sidebar.getByRole("button", { name: '+ Create "Sync" (in "Other")' }))
+      .toBeVisible();
+    await userEvent.click(sidebar.getByRole("button", { name: "Clear search" }));
+
+    // Ctrl+Click multi-selects rows and batch-moves them into `ESP32 E-ink`.
+    await userEvent.keyboard("{Control>}");
+    await userEvent.click(sidebar.getByRole("button", { name: "Weekend Hangzhou route" }));
+    await userEvent.keyboard("{/Control}");
+    const batchBar = screen.getByTestId("silan-notes-batch-bar");
+    await expect.element(batchBar.getByText("2 selected")).toBeVisible();
+    await userEvent.click(batchBar.getByRole("button", { name: "Move to space…" }));
+    await userEvent.click(page.getByRole("menuitem", { name: /ESP32 E-ink/ }));
+
+    await vi.waitFor(() => {
+      expect(mutationsLog).toHaveLength(1);
+      expect(mutationsLog[0]?.mutations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            action: "edit",
+            objectId: "note-loose",
+            spaceId: spaceEspId,
+          }),
+        ]),
+      );
+    });
+    await expect.element(batchBar).not.toBeInTheDocument();
+
+    // Sticky bottom footer switches to Archive & Recently deleted subviews with Restore / Delete permanently.
+    await userEvent.click(sidebar.getByRole("button", { name: /^Archive/ }));
+    const archiveView = screen.getByTestId("silan-notes-subview-archive");
+    await expect.element(archiveView.getByText("Old roadmap")).toBeVisible();
+    await userEvent.click(archiveView.getByRole("button", { name: "Restore" }));
+    await vi.waitFor(() => {
+      expect(archiveView.element().textContent).not.toContain("Old roadmap");
+    });
+    await userEvent.click(archiveView.getByRole("button", { name: "Back to notes" }));
+
+    await userEvent.click(
+      screen.getByTestId("silan-notes-sidebar").getByRole("button", { name: /^Recently deleted/ }),
+    );
+    const trashView = screen.getByTestId("silan-notes-subview-trash");
+    await expect.element(trashView.getByText("Discarded scratch")).toBeVisible();
+  });
+
+  it("renders space breadcrumb, three-party authorship bars, review pill, TOC, and morphs SelectionActions in place with undoable replace", async () => {
+    await page.viewport(1400, 860);
+    const { envId } = createTestHarness();
+    const registry = AtomRegistry.make();
+
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <SidebarProvider>
+          <div className="flex h-dvh w-full">
+            <SilanNotesPanel environmentId={envId} online />
+          </div>
+        </SidebarProvider>
+      </RegistryContext>,
+      { router: "/notes" },
+    );
+
+    // Topbar shows Space breadcrumb, review pill ("Silan edited 1 sections"), space metadata chip, and right-side TOC.
+    const topbar = screen.getByTestId("silan-notes-topbar");
+    await expect.element(topbar.getByText("Silan 1 Release")).toBeVisible();
+    await expect.element(topbar.getByText("Migration check")).toBeVisible();
+    await expect
+      .element(screen.getByTestId("silan-note-space-chip").getByText("Space · Silan 1 Release"))
+      .toBeVisible();
+    const reviewPill = screen.getByTestId("silan-notes-review-pill");
+    await expect.element(reviewPill.getByText("Silan edited 1 sections")).toBeVisible();
+
+    const toc = screen.getByTestId("silan-note-toc");
+    await expect.element(toc.getByText("Fix & cleanup")).toBeVisible();
+
+    // Verify 2px ochre Silan marker and 2px grey Bot marker on blocks.
+    await vi.waitFor(() => {
+      const silanBlock = screen.container.querySelector('.block[data-block-id="b-silan"]');
+      const botBlock = screen.container.querySelector('.block[data-block-id="b-bot"]');
+      expect(silanBlock?.getAttribute("data-silan-author")).toBe("silan");
+      expect(botBlock?.getAttribute("data-silan-author")).toBe("bot");
+      expect(botBlock?.getAttribute("data-silan-author-badge")).toContain("Lin Mo");
+    });
+
+    // Clicking `Next ↓` opens the floating authorship popover; verify opaque background and overlay shadow in light & dark modes.
+    await userEvent.click(reviewPill.getByRole("button", { name: "Next ↓" }));
+    const authorshipCard = page.getByTestId("silan-note-authorship-card");
+    await expect.element(authorshipCard).toBeVisible();
+    const lightCardStyle = getComputedStyle(authorshipCard.element());
+    expect(lightCardStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(lightCardStyle.boxShadow).not.toBe("none");
+    const lightTocStyle = getComputedStyle(toc.element());
+    expect(lightTocStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    document.documentElement.classList.add("dark");
+    try {
+      const darkCardStyle = getComputedStyle(authorshipCard.element());
+      expect(darkCardStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(darkCardStyle.boxShadow).not.toBe("none");
+    } finally {
+      document.documentElement.classList.remove("dark");
+    }
+    await userEvent.click(authorshipCard.getByRole("button", { name: "Keep" }));
+    await expect.element(reviewPill).not.toBeInTheDocument();
+    expect(
+      screen.container
+        .querySelector('.block[data-block-id="b-silan"]')
+        ?.getAttribute("data-silan-author"),
+    ).toBeNull();
+
+    // Clicking "Discuss with her" opens a new right-panel Silan chat without navigating away from /notes.
+    await userEvent.click(topbar.getByRole("button", { name: "Discuss with her" }));
+    expect(screen.router?.state.location.pathname).toBe("/notes");
+    const notesPanel = useRightPanelStore.getState().byThreadKey[`${envId}:silan-notes:main`];
+    expect(notesPanel?.isOpen).toBe(true);
+    expect(notesPanel?.surfaces).toHaveLength(1);
+    expect(notesPanel?.surfaces[0]).toMatchObject({
+      kind: "silan-chat",
+      conversationId: null,
+      notePageId: "note-main",
+    });
+
+    // Select prose inside `b-user` to trigger `SelectionActions`, morph in place on `Tighten`, and apply `Replace ⏎`.
+    const userEditable = screen.container.querySelector<HTMLElement>(
+      '.block[data-block-id="b-user"] .block__editable',
+    )!;
+    userEditable.focus();
+    const textNode = userEditable.firstChild!;
+    const domRange = document.createRange();
+    domRange.setStart(textNode, 0);
+    domRange.setEnd(textNode, (textNode.textContent ?? "").length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(domRange);
+    document.dispatchEvent(new Event("selectionchange"));
+
+    const selectionBar = page.getByTestId("silan-selection-actions");
+    await expect.element(selectionBar).toBeVisible();
+    expect(selectionBar.element().getAttribute("data-morphed")).toBeNull();
+    expect(getComputedStyle(selectionBar.element()).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(selectionBar.element()).boxShadow).not.toBe("none");
+
+    await userEvent.click(selectionBar.getByRole("button", { name: "Tighten" }));
+    await expect.element(selectionBar).toHaveAttribute("data-morphed", "true");
+    await expect.element(page.getByTestId("silan-selection-preview")).toBeVisible();
+    expect(getComputedStyle(selectionBar.element()).boxShadow).not.toBe("none");
+
+    await userEvent.click(selectionBar.getByRole("button", { name: "Replace ⏎" }));
+    await expect.element(selectionBar).not.toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(userEditable.textContent).not.toContain("In order to");
+      expect(userEditable.textContent).toContain("To prevent rollback issues");
+    });
+
+    // Cmd/Ctrl+Z undoes the in-place replacement cleanly.
+    userEditable.focus();
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => {
+      expect(userEditable.textContent).toContain("In order to prevent rollback issues");
+    });
+  });
+});

@@ -1,0 +1,188 @@
+import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import { SilanBotId } from "@t3tools/contracts/silan/bots";
+import {
+  SilanConversationId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildSilanPaletteMoveGroups,
+  buildSilanPaletteSearchGroups,
+  cycleSilanPaletteScope,
+  sanitizeSilanPaletteLabel,
+  splitSearchHighlightSegments,
+} from "./silanPalette.logic";
+
+const ENV_ID = EnvironmentId.make("env-local");
+const OWNER_SCOPE = SilanScopeId.make("s".repeat(32));
+const PRINCIPAL_ID = SilanPrincipalId.make("p".repeat(32));
+const SPACE_ID = SilanSpaceId.make("a".repeat(32));
+const CONV_ID = SilanConversationId.make("c".repeat(32));
+const NOTE_ID = SilanWorkObjectId.make("d".repeat(32));
+const BOT_ID = SilanBotId.make("b".repeat(32));
+
+describe("silanPalette.logic", () => {
+  it("cycles scope tabs forward and backward, splits query highlights, and sanitizes legacy wording", () => {
+    expect(cycleSilanPaletteScope("all")).toBe("spaces");
+    expect(cycleSilanPaletteScope("settings")).toBe("all");
+    expect(cycleSilanPaletteScope("all", true)).toBe("settings");
+
+    expect(splitSearchHighlightSegments("Silan 1 公开发布", "发布")).toEqual([
+      { offset: 0, text: "Silan 1 公开", matched: false },
+      { offset: 10, text: "发布", matched: true },
+    ]);
+
+    expect(sanitizeSilanPaletteLabel("项目与目录设置")).toBe("空间与位置设置");
+  });
+
+  it("builds Space actions, 5 object categories, and 2nd-level Move-to-Space groups", () => {
+    const spaces = [
+      {
+        id: SPACE_ID,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        authorPrincipalId: PRINCIPAL_ID,
+        revision: SilanRevision.make(1),
+        title: "Silan 1 公开发布",
+        goal: "Release checklist",
+        progressSummary: null,
+        blocker: null,
+        nextStep: null,
+        origin: "userStated" as const,
+        status: "active" as const,
+        adopted: true,
+        originConversationId: CONV_ID,
+        source: null,
+        createdAt: "2026-11-20T00:00:00.000Z",
+        updatedAt: "2026-11-20T00:00:00.000Z",
+        mounts: [],
+      },
+    ];
+
+    const groups = buildSilanPaletteSearchGroups({
+      scope: "all",
+      rawQuery: "发布",
+      canMutateSpace: true,
+      hasMovableConversation: true,
+      spaces,
+      conversations: [
+        {
+          id: CONV_ID,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          createdByPrincipalId: PRINCIPAL_ID,
+          revision: SilanRevision.make(1),
+          title: "生产发布复盘",
+          spaceId: SPACE_ID,
+          lifecycle: "active",
+          messageCount: 2 as never,
+          lastMessageAt: "2026-11-20T00:00:00.000Z",
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-20T00:00:00.000Z",
+        },
+      ],
+      notes: [
+        {
+          id: NOTE_ID,
+          kind: "note",
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          spaceId: SPACE_ID,
+          revision: SilanRevision.make(1),
+          lifecycle: "active",
+          readOnly: false,
+          title: "发布前走查清单",
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-20T00:00:00.000Z",
+          createdBy: { principalId: PRINCIPAL_ID, actor: "client" },
+          updatedBy: { principalId: PRINCIPAL_ID, actor: "client" },
+          participants: [],
+        },
+      ],
+      bots: [
+        {
+          id: BOT_ID,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(1),
+          name: "质量核查员",
+          summary: "负责 Silan 1 发布回归验收",
+          instructions: null,
+          lifecycle: "active",
+          origin: { kind: "manual" },
+          avatar: { seed: "qa" },
+          defaultRunner: {
+            driver: ProviderDriverKind.make("codex"),
+            instanceId: ProviderInstanceId.make("codex"),
+          },
+          categoryId: null,
+          projectIds: [],
+          skillIds: [],
+          mcpServerNames: [],
+          hold: null,
+          consecutiveFailures: 0,
+          activity: { state: "idle", updatedAt: "2026-11-20T00:00:00.000Z" },
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-20T00:00:00.000Z",
+        } as never,
+      ],
+      settings: [
+        {
+          id: "silan-model",
+          to: "/settings/silan-model",
+          sectionTitle: "她的模型",
+          itemTitle: "她的模型",
+          searchTerms: ["发布"],
+        },
+      ],
+    });
+
+    expect(groups.map((group) => group.id)).toEqual([
+      "space-actions",
+      "bot-templates",
+      "spaces",
+      "topics-notes",
+      "bots-settings",
+    ]);
+    expect(groups[0]?.rows[0]).toMatchObject({
+      kind: "create-space",
+      prefillTitle: "发布",
+    });
+
+    const botSearchGroups = buildSilanPaletteSearchGroups({
+      scope: "bots",
+      rawQuery: "",
+      canMutateSpace: true,
+      hasMovableConversation: false,
+      spaces,
+      conversations: [],
+      notes: [],
+      bots: [],
+      settings: [],
+    });
+    expect(botSearchGroups.map((group) => group.id)).toEqual(["bot-actions", "bot-templates"]);
+    expect(botSearchGroups[0]?.rows.map((row) => row.kind)).toEqual(["create-bot", "draft-bot"]);
+    expect(botSearchGroups[1]?.rows.map((row) => row.kind)).toEqual([
+      "bot-template",
+      "bot-template",
+      "bot-template",
+    ]);
+
+    const moveGroups = buildSilanPaletteMoveGroups({
+      rawQuery: "",
+      spaces,
+      currentSpaceId: null,
+    });
+    expect(moveGroups.map((group) => group.id)).toEqual(["existing-spaces", "create-new"]);
+    expect(moveGroups[0]?.rows[0]).toMatchObject({
+      kind: "move-target-space",
+      spaceId: SPACE_ID,
+      title: "Silan 1 公开发布",
+    });
+  });
+});

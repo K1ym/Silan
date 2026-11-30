@@ -1,0 +1,758 @@
+import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  SilanBotDecisionId,
+  SilanBotGroupId,
+  SilanBotId,
+  type SilanBotRosterEntry,
+  type SilanBotThreadAssignment,
+  type SilanGetBotRosterResult,
+} from "@t3tools/contracts/silan/bots";
+import {
+  SilanConversationTitle,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceMountId,
+} from "@t3tools/contracts/silan/domain";
+import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  INITIAL_BOT_STREAM_OVERLAY,
+  applyBotStreamOverlayToRoster,
+  applyGroupAtMention,
+  buildGroupSilanRunRequest,
+  buildGroupSilanTimelineEntries,
+  deriveBotAvatarRingState,
+  detectGroupAtTrigger,
+  diagnoseBotRunnerAvailability,
+  extractLeadingGroupMentionTarget,
+  isInternalGroupSeedMessage,
+  isTemporaryBotSpaceLocked,
+  planGroupSpaceSwitch,
+  reduceBotStreamOverlay,
+  resolveBotJoinedSpaces,
+  resolveBotLaunchTarget,
+  resolveEffectiveBotRunner,
+  resolveGroupBoundSpace,
+  resolveGroupDispatchTarget,
+  stripBotGuidancePrefix,
+  summarizeGroupActiveWork,
+  summarizeGroupMemberPresence,
+  tokenizeGroupMentionText,
+  validateBotDetailSearch,
+  validateBotGroupSearch,
+  validateBotsIndexSearch,
+  validateCreateBotDraft,
+} from "./botState.logic";
+
+const ENV_ID = EnvironmentId.make("env-local");
+const SCOPE_ID = SilanScopeId.make("owner");
+const PROJECT_ID = ProjectId.make("proj-1");
+const GROUP_ID = SilanBotGroupId.make("grp-1");
+const BOT_A = SilanBotId.make("bot-a");
+const BOT_B = SilanBotId.make("bot-b");
+const THREAD_1 = ThreadId.make("thread-1");
+const THREAD_2 = ThreadId.make("thread-2");
+
+function makeBot(
+  id: SilanBotId,
+  name: string,
+  overrides: Partial<SilanBotRosterEntry> = {},
+): SilanBotRosterEntry {
+  return {
+    id,
+    environmentId: ENV_ID,
+    ownerScope: SCOPE_ID,
+    revision: SilanRevision.make(1),
+    name,
+    avatar: { seed: "eng" },
+    summary: "Backend and release checks",
+    instructions: "",
+    source: "ownerCreated",
+    tenancy: "permanent",
+    originText: null,
+    leaveAt: null,
+    lifecycle: "active",
+    holds: [],
+    reportsTo: { kind: "silan" },
+    defaultRunner: { instanceId: "codex" as never, model: "gpt-5.4" },
+    budgetPolicy: { maxConsecutiveFailures: 3 },
+    skillNoteId: null,
+    categoryId: null,
+    pinnedAt: null,
+    sortOrder: 0,
+    proposal: null,
+    createdAt: "2026-11-24T00:00:00.000Z" as never,
+    updatedAt: "2026-11-24T00:00:00.000Z" as never,
+    activity: {
+      state: "idle",
+    },
+    memberships: [],
+    ...overrides,
+  };
+}
+
+function makeAssignment(
+  threadId: ThreadId,
+  botId: SilanBotId,
+  groupId: SilanBotGroupId | null = GROUP_ID,
+): SilanBotThreadAssignment {
+  return {
+    threadId,
+    botId,
+    projectId: PROJECT_ID,
+    roleInTask: "helper",
+    parentThreadId: null,
+    delegationDepth: 0,
+    effectiveAccess: "workspaceWrite",
+    workId: null,
+    groupId,
+    conversationId: null,
+    headline: "Check migration safety",
+    createdAt: "2026-11-24T00:00:00.000Z" as never,
+    updatedAt: "2026-11-24T00:00:00.000Z" as never,
+  };
+}
+
+describe("botState.logic", () => {
+  it("counts active group tasks across Bot live activity and running T3 thread shells", () => {
+    const botA = makeBot(BOT_A, "阿匠", {
+      activity: {
+        state: "working",
+        threadId: THREAD_1,
+        headline: "Refactoring migrations",
+      },
+    });
+    const botB = makeBot(BOT_B, "审校", {
+      activity: {
+        state: "idle",
+      },
+    });
+    const botsById = new Map([
+      [BOT_A, botA],
+      [BOT_B, botB],
+    ]);
+
+    const summary = summarizeGroupActiveWork({
+      groupId: GROUP_ID,
+      threadAssignments: [
+        makeAssignment(THREAD_1, BOT_A, GROUP_ID),
+        makeAssignment(THREAD_2, BOT_B, GROUP_ID),
+      ],
+      botsById,
+      runningThreadIds: new Set([THREAD_2]),
+    });
+
+    expect(summary.activeCount).toBe(2);
+    expect(summary.primaryBotName).toBe("阿匠");
+    expect(summary.activeBotIds).toEqual([BOT_A, BOT_B]);
+  });
+
+  it("maps manual vs failure holds onto distinct avatar ring states", () => {
+    expect(
+      deriveBotAvatarRingState(
+        makeBot(BOT_A, "阿匠", {
+          lifecycle: "paused",
+          holds: [{ reason: "manual", at: "2026-11-24T00:00:00.000Z" as never }],
+        }),
+      ),
+    ).toBe("paused");
+    expect(
+      deriveBotAvatarRingState(
+        makeBot(BOT_A, "阿匠", {
+          lifecycle: "paused",
+          holds: [{ reason: "consecutiveFailures", at: "2026-11-24T00:00:00.000Z" as never }],
+        }),
+      ),
+    ).toBe("failed");
+  });
+
+  it("overlays botActivityChanged and pendingDecisions onto roster in memory", () => {
+    const roster: SilanGetBotRosterResult = {
+      bots: [makeBot(BOT_A, "阿匠")],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 5,
+    };
+
+    const decisionId = SilanBotDecisionId.make("dec-1");
+    const overlay = reduceBotStreamOverlay(INITIAL_BOT_STREAM_OVERLAY, {
+      type: "botActivityChanged",
+      environmentId: ENV_ID,
+      ownerScope: SCOPE_ID,
+      sequence: 6,
+      botId: BOT_A,
+      activity: {
+        state: "needsYou",
+        threadId: THREAD_1,
+        pendingDecisionId: decisionId,
+        headline: "Needs git push confirmation",
+      },
+      pendingDecision: {
+        id: decisionId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        botId: BOT_A,
+        projectId: PROJECT_ID,
+        threadId: THREAD_1,
+        workId: null,
+        runtimeRequestId: RuntimeRequestId.make("req-1"),
+        kind: "boundary",
+        prompt: "Push release tag",
+        verdict: "pendingUser",
+        reason: null,
+        canUndo: false,
+        createdAt: "2026-11-24T00:02:00.000Z" as never,
+        decidedAt: null,
+      },
+    });
+
+    const merged = applyBotStreamOverlayToRoster(roster, overlay);
+    expect(merged.bots[0]?.activity.state).toBe("needsYou");
+    expect(merged.pendingDecisions).toHaveLength(1);
+    expect(merged.pendingDecisions[0]?.id).toBe(decisionId);
+  });
+
+  it("validates route search objects and create-bot drafts cleanly", () => {
+    expect(validateBotsIndexSearch({ flow: "create", withBotId: "bot-1", bogus: 123 })).toEqual({
+      flow: "create",
+      withBotId: "bot-1",
+    });
+    expect(validateBotDetailSearch({ tab: "skills", dialog: "keep" })).toEqual({
+      tab: "skills",
+      dialog: "keep",
+    });
+    expect(validateBotGroupSearch({ panel: "manage", dialog: "dissolve" })).toEqual({
+      panel: "manage",
+      dialog: "dissolve",
+    });
+    expect(
+      validateCreateBotDraft({
+        name: "阿匠",
+        summary: "专门盯迁移",
+        instanceId: "t3code_no_provider",
+        model: "",
+      }),
+    ).toBe("missingRunner");
+    expect(
+      stripBotGuidancePrefix(
+        "[Silan Bot Context: 临时排查员 (helper)]\n\nSpecialty: 核查迁移\n\nTask / message:\n核查 118_SilanBots 迁移向下兼容",
+      ),
+    ).toBe("核查 118_SilanBots 迁移向下兼容");
+    expect(stripBotGuidancePrefix("普通用户跟进补充说明")).toBe("普通用户跟进补充说明");
+  });
+
+  it("resolves Space memberships (mounted + 0-mount research spaces), launch targets, and temporary space lock", () => {
+    const spaceMountedId = SilanSpaceId.make("space-silan");
+    const spaceResearchId = SilanSpaceId.make("space-research");
+    const mountId = SilanSpaceMountId.make("mount-eremion");
+    const now = "2026-11-25T00:00:00.000Z";
+
+    const spaces: ReadonlyArray<SilanSpaceEntry> = [
+      {
+        id: spaceMountedId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        authorPrincipalId: SilanPrincipalId.make("owner"),
+        revision: SilanRevision.make(1),
+        title: SilanConversationTitle.make("Silan 1 公开发布"),
+        goal: SilanSpaceGoal.make("Ship Silan 1"),
+        progressSummary: null,
+        blocker: null,
+        nextStep: null,
+        origin: "userStated",
+        status: "active",
+        adopted: true,
+        originConversationId: null,
+        source: null,
+        createdAt: now,
+        updatedAt: now,
+        mounts: [
+          {
+            id: mountId,
+            environmentId: ENV_ID,
+            ownerScope: SCOPE_ID,
+            spaceId: spaceMountedId,
+            revision: SilanRevision.make(1),
+            kind: "project",
+            projectId: PROJECT_ID,
+            label: null,
+            isDefault: true,
+            sortOrder: 0,
+            repoTitle: "eremion",
+            workspaceRoot: "/workspace/eremion",
+            status: "ready",
+            missing: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      },
+      {
+        id: spaceResearchId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        authorPrincipalId: SilanPrincipalId.make("owner"),
+        revision: SilanRevision.make(1),
+        title: SilanConversationTitle.make("AI 硬件周报与竞品研究"),
+        goal: SilanSpaceGoal.make("Weekly hardware teardown"),
+        progressSummary: null,
+        blocker: null,
+        nextStep: null,
+        origin: "userStated",
+        status: "active",
+        adopted: true,
+        originConversationId: null,
+        source: null,
+        createdAt: now,
+        updatedAt: now,
+        mounts: [],
+      },
+    ];
+
+    const bot = makeBot(BOT_A, "工程师", {
+      spaceMemberships: [
+        {
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          spaceId: spaceResearchId,
+          botId: BOT_A,
+          revision: SilanRevision.make(1),
+          role: "member",
+          access: "workspaceWrite",
+          whoCanAssign: "silanOnly",
+          maxHelpers: 0,
+          allowedActions: [],
+          grantedBy: "user",
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          spaceId: spaceMountedId,
+          botId: BOT_A,
+          revision: SilanRevision.make(1),
+          role: "reviewer",
+          access: "readOnly",
+          whoCanAssign: "spaceLead",
+          maxHelpers: 0,
+          allowedActions: [],
+          grantedBy: "user",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const joined = resolveBotJoinedSpaces(bot, spaces);
+    expect(joined).toHaveLength(2);
+    expect(joined[0]).toMatchObject({
+      spaceId: spaceResearchId,
+      monogram: "硬",
+      isPureResearch: true,
+      primaryMountTitle: null,
+      role: "member",
+      whoCanAssign: "silanOnly",
+    });
+    expect(joined[1]).toMatchObject({
+      spaceId: spaceMountedId,
+      monogram: "公",
+      isPureResearch: false,
+      primaryMountTitle: "eremion",
+      role: "reviewer",
+      access: "readOnly",
+      whoCanAssign: "spaceLead",
+    });
+
+    // Launch target skips 0-mount research space by default and picks the mounted joined space,
+    // while explicitly selecting the 0-mount space reports `pureResearchOnly`.
+    expect(resolveBotLaunchTarget({ bot, spaces })).toEqual({
+      kind: "spaceMount",
+      spaceId: spaceMountedId,
+      mountId,
+      projectId: PROJECT_ID,
+      spaceTitle: "Silan 1 公开发布",
+      mountTitle: "eremion",
+      alreadyMember: true,
+    });
+    expect(resolveBotLaunchTarget({ bot, spaces, preferredSpaceId: spaceResearchId })).toEqual({
+      kind: "pureResearchOnly",
+      spaceId: spaceResearchId,
+      spaceTitle: "AI 硬件周报与竞品研究",
+    });
+
+    const tempBound = makeBot(BOT_B, "临时帮手", {
+      tenancy: "temporary",
+      spaceId: spaceResearchId,
+      spaceMemberships: [joined[0]! as never],
+    });
+    expect(isTemporaryBotSpaceLocked(tempBound)).toBe(true);
+    expect(isTemporaryBotSpaceLocked(bot)).toBe(false);
+
+    // Group Space resolution, dispatch target, space switch plan, presence, and @mention helpers
+    expect(resolveGroupBoundSpace({ spaceId: spaceMountedId }, spaces)?.space.id).toBe(
+      spaceMountedId,
+    );
+    expect(resolveGroupBoundSpace({ spaceId: null }, spaces)).toBeNull();
+    const conflictBotsById = new Map<SilanBotId, SilanBotRosterEntry>([
+      [BOT_A, bot],
+      [BOT_B, tempBound],
+    ]);
+    expect(
+      planGroupSpaceSwitch({
+        group: {
+          spaceId: spaceResearchId,
+          lead: { kind: "bot", botId: BOT_B },
+          members: [
+            { botId: BOT_A, role: "helper" },
+            { botId: BOT_B, role: "reviewer" },
+          ],
+        },
+        botsById: conflictBotsById,
+        nextSpaceId: spaceMountedId,
+      }),
+    ).toEqual({
+      kind: "conflict",
+      nextSpaceId: spaceMountedId,
+      conflictingBots: [{ bot: tempBound, lockedSpaceId: spaceResearchId }],
+      canRemoveConflictingBots: true,
+      remainingMembers: [{ botId: BOT_A, role: "helper" }],
+      replacementLead: { kind: "silan" },
+    });
+    expect(
+      planGroupSpaceSwitch({
+        group: {
+          spaceId: spaceResearchId,
+          lead: { kind: "silan" },
+          members: [{ botId: BOT_B, role: "helper" }],
+        },
+        botsById: conflictBotsById,
+        nextSpaceId: null,
+      }),
+    ).toMatchObject({
+      kind: "conflict",
+      nextSpaceId: null,
+      canRemoveConflictingBots: false,
+      remainingMembers: [],
+      replacementLead: undefined,
+    });
+    expect(
+      resolveGroupDispatchTarget({ group: { spaceId: spaceMountedId, projectId: null }, spaces }),
+    ).toEqual({
+      kind: "spaceMount",
+      spaceId: spaceMountedId,
+      mountId,
+      projectId: PROJECT_ID,
+      spaceTitle: "Silan 1 公开发布",
+    });
+    expect(
+      resolveGroupDispatchTarget({ group: { spaceId: spaceResearchId, projectId: null }, spaces }),
+    ).toEqual({
+      kind: "pureResearchSpace",
+      spaceId: spaceResearchId,
+      spaceTitle: "AI 硬件周报与竞品研究",
+    });
+    expect(
+      resolveGroupDispatchTarget({ group: { spaceId: null, projectId: null }, spaces }),
+    ).toEqual({
+      kind: "discussionOnly",
+    });
+
+    const qaBot = makeBot(BOT_B, "测试", {
+      activity: { state: "needsYou", headline: "等你拍板" },
+    });
+    const engWorking = makeBot(BOT_A, "工程师", {
+      activity: { state: "working", threadId: THREAD_1, headline: "正在跑回归" },
+    });
+    const botsById = new Map([
+      [BOT_A, engWorking],
+      [BOT_B, qaBot],
+    ]);
+    const presence = summarizeGroupMemberPresence({
+      group: {
+        id: GROUP_ID,
+        members: [
+          { botId: BOT_A, role: "helper" },
+          { botId: BOT_B, role: "reviewer" },
+        ],
+      },
+      botsById,
+      threadAssignments: [makeAssignment(THREAD_1, BOT_A, GROUP_ID)],
+    });
+    expect(presence.workingCount).toBe(1);
+    expect(presence.waitingCount).toBe(1);
+    expect(presence.spaceTileState).toBe("working");
+
+    const trigger = detectGroupAtTrigger("顺手让 @工", 6);
+    expect(trigger).toEqual({ startIndex: 4, endIndex: 6, query: "工" });
+    expect(applyGroupAtMention("顺手让 @工 改 120", trigger!, "工程师")).toEqual({
+      nextText: "顺手让 @工程师 改 120",
+      nextCaretOffset: 9,
+    });
+    expect(
+      extractLeadingGroupMentionTarget(
+        "@工程师 顺手补 120 回滚",
+        {
+          lead: { kind: "silan" },
+          members: [
+            { botId: BOT_A, role: "helper" },
+            { botId: BOT_B, role: "reviewer" },
+          ],
+        },
+        botsById,
+      ),
+    ).toEqual({ kind: "bot", botId: BOT_A });
+    expect(
+      tokenizeGroupMentionText("@测试 谢了，我让 @工程师 补上。", ["测试", "工程师", "Silan"]),
+    ).toEqual([
+      { kind: "mention", value: "@测试", offset: 0 },
+      { kind: "text", value: " 谢了，我让 ", offset: 3 },
+      { kind: "mention", value: "@工程师", offset: 10 },
+      { kind: "text", value: " 补上。", offset: 14 },
+    ]);
+    expect(isInternalGroupSeedMessage("[Group: 迁移攻坚] Goal: 修好 118")).toBe(true);
+    expect(isInternalGroupSeedMessage("@工程师 帮我看下")).toBe(false);
+
+    // @Silan with or without a space routes to Silan even in a Bot-led group;
+    // buildGroupSilanRunRequest always includes runRequest when configured.
+    expect(
+      extractLeadingGroupMentionTarget(
+        "@Silan你好",
+        { lead: { kind: "bot", botId: BOT_A }, members: [{ botId: BOT_A, role: "helper" }] },
+        botsById,
+      ),
+    ).toEqual({ kind: "silan" });
+    expect(buildGroupSilanRunRequest({ modelConfigured: true, overrides: {} })).toEqual({
+      materials: [],
+    });
+    expect(
+      buildGroupSilanRunRequest({
+        modelConfigured: true,
+        overrides: { model: "gemini-4-hydrogen", reasoningEffort: "low" },
+      }),
+    ).toEqual({
+      materials: [],
+      model: "gemini-4-hydrogen",
+      reasoningEffort: "low",
+    });
+    expect(buildGroupSilanRunRequest({ modelConfigured: false, overrides: {} })).toBeUndefined();
+
+    // Runner availability distinguishes unauthenticated, notInstalled, disabled, and ready states.
+    expect(
+      diagnoseBotRunnerAvailability(qaBot, [
+        {
+          instanceId: "codex" as never,
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          models: [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true, isCustom: false }],
+        } as never,
+      ]),
+    ).toEqual({ kind: "unauthenticated", providerLabel: "Codex" });
+    expect(
+      diagnoseBotRunnerAvailability(qaBot, [
+        {
+          instanceId: "codex" as never,
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [{ slug: "gpt-5.4", name: "GPT-5.4", isDefault: true, isCustom: false }],
+        } as never,
+      ]),
+    ).toEqual({ kind: "ready", providerLabel: "Codex" });
+
+    // Group Silan timeline: hides legacy seed bubbles, anchors merged replies after
+    // consumed steering messages, and shows pending steering without duplicate runs.
+    const timeline = buildGroupSilanTimelineEntries(
+      [
+        {
+          id: "seed" as never,
+          content: "【群：不知道】目标：不知道",
+          createdAt: "2026-11-25T00:00:01.000Z",
+        } as never,
+        {
+          id: "m1" as never,
+          content: "@Silan 你好",
+          createdAt: "2026-11-25T00:00:10.000Z",
+        } as never,
+        {
+          id: "m2" as never,
+          content: "大家好",
+          steering: true,
+          createdAt: "2026-11-25T00:00:15.000Z",
+        } as never,
+        {
+          id: "m3" as never,
+          content: "还在吗",
+          createdAt: "2026-11-25T00:00:20.000Z",
+        } as never,
+        {
+          id: "m4" as never,
+          content: "排队消息",
+          steering: true,
+          createdAt: "2026-11-25T00:00:25.000Z",
+        } as never,
+      ],
+      new Map([
+        [
+          "m1" as never,
+          {
+            id: "r1" as never,
+            inputMessageId: "m1" as never,
+            status: "completed",
+            failure: null,
+            materialNames: [],
+          },
+        ],
+        [
+          "m2" as never,
+          {
+            id: "r2" as never,
+            inputMessageId: "m2" as never,
+            status: "completed",
+            failure: null,
+            materialNames: [],
+            steering: "consumed",
+          },
+        ],
+        [
+          "m3" as never,
+          {
+            id: "r3" as never,
+            inputMessageId: "m3" as never,
+            status: "running",
+            failure: null,
+            materialNames: [],
+          },
+        ],
+        [
+          "m4" as never,
+          {
+            id: "r4" as never,
+            inputMessageId: "m4" as never,
+            status: "queued",
+            failure: null,
+            materialNames: [],
+            steering: "pending",
+          },
+        ],
+      ]),
+    );
+    const orderedKeys = [...timeline].sort((a, b) => a.sortMs - b.sortMs).map((item) => item.key);
+    expect(orderedKeys).toEqual(["u:m1", "u:m2", "a:r1", "u:m3", "a:r3", "u:m4", "s:m4"]);
+
+    // Session-level temporary runner override precedence: group > conversation > bot default.
+    const convId = "conv-override" as never;
+    const defaultBot = makeBot(BOT_A, "质量核查员", {
+      defaultRunner: { instanceId: "codex" as never, model: "gpt-5" },
+    });
+    const claudeRunner = { instanceId: "claude" as never, model: "claude-sonnet-4-6" };
+    const cursorRunner = { instanceId: "cursor" as never, model: "cursor-fast" };
+    expect(
+      resolveEffectiveBotRunner({
+        bot: defaultBot,
+        runnerOverrides: [],
+        groupId: GROUP_ID,
+        conversationId: convId,
+      }),
+    ).toEqual({
+      runner: defaultBot.defaultRunner,
+      isOverride: false,
+      overrideScope: null,
+    });
+    expect(
+      resolveEffectiveBotRunner({
+        bot: defaultBot,
+        runnerOverrides: [
+          {
+            scope: { kind: "conversation", conversationId: convId },
+            botId: BOT_A,
+            runner: claudeRunner,
+            updatedAt: "2026-11-26T00:00:00.000Z",
+          },
+        ],
+        groupId: GROUP_ID,
+        conversationId: convId,
+      }),
+    ).toEqual({
+      runner: claudeRunner,
+      isOverride: true,
+      overrideScope: { kind: "conversation", conversationId: convId },
+    });
+    expect(
+      resolveEffectiveBotRunner({
+        bot: defaultBot,
+        runnerOverrides: [
+          {
+            scope: { kind: "conversation", conversationId: convId },
+            botId: BOT_A,
+            runner: claudeRunner,
+            updatedAt: "2026-11-26T00:00:00.000Z",
+          },
+          {
+            scope: { kind: "group", groupId: GROUP_ID },
+            botId: BOT_A,
+            runner: cursorRunner,
+            updatedAt: "2026-11-26T00:01:00.000Z",
+          },
+        ],
+        groupId: GROUP_ID,
+        conversationId: convId,
+      }),
+    ).toEqual({
+      runner: cursorRunner,
+      isOverride: true,
+      overrideScope: { kind: "group", groupId: GROUP_ID },
+    });
+
+    // Overriding an unauthenticated default runner with a ready provider diagnoses as ready.
+    expect(
+      diagnoseBotRunnerAvailability(
+        defaultBot,
+        [
+          {
+            instanceId: "codex" as never,
+            driver: "codex" as never,
+            displayName: "Codex",
+            enabled: true,
+            installed: true,
+            status: "warning",
+            auth: { status: "unauthenticated" },
+            models: [{ slug: "gpt-5", name: "GPT-5", isDefault: true, isCustom: false }],
+          } as never,
+          {
+            instanceId: "claude" as never,
+            driver: "claude" as never,
+            displayName: "Claude",
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            models: [
+              {
+                slug: "claude-sonnet-4-6",
+                name: "Claude Sonnet 4.6",
+                isDefault: true,
+                isCustom: false,
+              },
+            ],
+          } as never,
+        ],
+        undefined,
+        claudeRunner,
+      ),
+    ).toEqual({ kind: "ready", providerLabel: "Claude" });
+  });
+});

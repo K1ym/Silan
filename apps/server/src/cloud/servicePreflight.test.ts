@@ -1,0 +1,161 @@
+import * as NodeSqlite from "node:sqlite";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+
+import {
+  SILAN_BUILD_MIGRATION_HEAD,
+  BUILD_MIGRATION_HEAD,
+  databaseMigrationHead,
+} from "../persistence/databaseMigrationHead.ts";
+import { silanMigrationManifest } from "../persistence/silanMigrations.ts";
+import { migrationManifest } from "../persistence/Migrations.ts";
+
+import { runServicePreflight } from "./servicePreflight.ts";
+import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
+
+// regression: #13239 a stale CLI shadowing the updated one kept "updating" to itself
+it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (launcherProtocol) => {
+  const result = runServicePreflight({
+    databasePath: "/missing/state.sqlite",
+    launcherProtocol,
+    version: "9.8.7",
+  });
+
+  expect(result).toMatchObject({ status: "blocked", version: "9.8.7" });
+  const reason = result.status === "blocked" ? result.reason : "";
+  expect(reason).toMatch(new RegExp(`\\b${launcherProtocol}\\b`));
+  expect(reason).toMatch(new RegExp(`\\b${SERVICE_LAUNCHER_PROTOCOL}\\b`));
+  expect(reason).toContain("install Silan 9.8.7 from https://github.com/K1ym/Silan/releases");
+  expect(reason).toContain("~/.local/bin/silan service install");
+  expect(reason).toContain("silan --version");
+  expect(reason).toContain("which -a silan");
+});
+
+// regression: #34502 every installed launcher was protocol 3, so protocol 4 blocked every remote update
+it.each([3, SERVICE_LAUNCHER_PROTOCOL])(
+  "is ready under launcher protocol %i and reports it back",
+  (launcherProtocol) => {
+    // A released server accepts a ready result only when it names that server's own protocol.
+    expect(
+      runServicePreflight({
+        databasePath: "/missing/state.sqlite",
+        launcherProtocol,
+        version: "9.8.7",
+      }),
+    ).toEqual({ status: "ready", version: "9.8.7", launcherProtocol });
+  },
+);
+
+it.layer(NodeServices.layer)("service preflight database", (it) => {
+  it.effect("blocks a database that a newer build migrated", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const databasePath = path.join(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }),
+        "state.sqlite",
+      );
+      const buildHead = Math.max(BUILD_MIGRATION_HEAD, SILAN_BUILD_MIGRATION_HEAD);
+      const db = new NodeSqlite.DatabaseSync(databasePath);
+      db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
+      db.exec("CREATE TABLE silan_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
+      const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+      const insertSilan = db.prepare("INSERT INTO silan_migrations VALUES (?, ?)");
+      const preflight = () =>
+        runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
+
+      // A pre-split database ended the T3 track at 98 and recorded the Silan ids in the T3
+      // ledger; this build never moves them, so those rows read as incompatible history.
+      for (const [id, name] of migrationManifest.filter(([id]) => id <= 98)) insert.run(id, name);
+      for (const [id, name] of silanMigrationManifest) insert.run(id, name);
+      expect(preflight().status).toBe("blocked");
+      // Post-split, the same rows sit in the Silan ledger and the update may proceed.
+      db.exec("DELETE FROM effect_sql_migrations WHERE name GLOB 'Silan*'");
+      for (const [id, name] of silanMigrationManifest) insertSilan.run(id, name);
+      expect(preflight().status).toBe("ready");
+      for (const [id, name] of migrationManifest.filter(([id]) => id > 98)) insert.run(id, name);
+      expect(preflight().status).toBe("ready");
+      expect(databaseMigrationHead(databasePath)).toBe(buildHead);
+
+      // Silan history this build does not know blocks the same way a newer T3 id does.
+      db.prepare("UPDATE silan_migrations SET name = ? WHERE migration_id = ?").run(
+        "SilanSomethingElse",
+        105,
+      );
+      const renamed = preflight();
+      expect(renamed.status).toBe("blocked");
+      expect(renamed.status === "blocked" ? renamed.reason : "").toContain("SilanSomethingElse");
+      db.prepare("UPDATE silan_migrations SET name = ? WHERE migration_id = ?").run(
+        "SilanRunActivity",
+        105,
+      );
+      insertSilan.run(buildHead + 1, "SilanNewer");
+      const newerSilan = preflight();
+      expect(newerSilan.status).toBe("blocked");
+      expect(newerSilan.status === "blocked" ? newerSilan.reason : "").toContain(
+        `${buildHead + 1}_SilanNewer`,
+      );
+      expect(databaseMigrationHead(databasePath)).toBe(buildHead + 1);
+      db.prepare("DELETE FROM silan_migrations WHERE migration_id = ?").run(buildHead + 1);
+
+      db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
+        "ForkMigration",
+        BUILD_MIGRATION_HEAD,
+      );
+      const conflict = preflight();
+      expect(conflict.status).toBe("blocked");
+      expect(conflict.status === "blocked" ? conflict.reason : "").toContain("ForkMigration");
+      db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
+        migrationManifest.at(-1)![1],
+        BUILD_MIGRATION_HEAD,
+      );
+
+      // Startup reconciles this V2 preview history, so it must not block an update.
+      const preview = path.join(path.dirname(databasePath), "preview.sqlite");
+      const previewDb = new NodeSqlite.DatabaseSync(preview);
+      previewDb.exec(
+        "CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)",
+      );
+      const insertPreview = previewDb.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+      for (const [id, name] of migrationManifest.filter(([id]) => id < 53)) {
+        insertPreview.run(id, name);
+      }
+      insertPreview.run(53, "PullRequestFilesViewed");
+      insertPreview.run(54, "OrchestrationV2");
+      insertPreview.run(55, "RemoveRedundantProjectionIndexes");
+      previewDb.close();
+      expect(
+        runServicePreflight({ databasePath: preview, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL })
+          .status,
+      ).toBe("ready");
+
+      const newerId = buildHead + 1;
+      insert.run(newerId, "FromNightly");
+      db.close();
+      const result = preflight();
+      expect(result.status).toBe("blocked");
+      expect(result.status === "blocked" ? result.reason : "").toContain(`${newerId}_FromNightly`);
+      // Servers report this head, so clients see a database a newer build migrated.
+      expect(databaseMigrationHead(databasePath)).toBe(newerId);
+
+      // A database that exists but cannot be read has an unknown history, so it blocks.
+      const unreadable = path.join(path.dirname(databasePath), "unreadable.sqlite");
+      yield* fs.writeFileString(unreadable, "not a database");
+      expect(databaseMigrationHead(unreadable)).toBeUndefined();
+      expect(
+        runServicePreflight({
+          databasePath: unreadable,
+          launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+        }).status,
+      ).toBe("blocked");
+      // A missing database is a fresh install.
+      expect(databaseMigrationHead(path.join(path.dirname(databasePath), "missing.sqlite"))).toBe(
+        buildHead,
+      );
+    }),
+  );
+});

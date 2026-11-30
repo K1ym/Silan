@@ -1,0 +1,66 @@
+{
+  "name": "@t3tools/contracts",
+  "version": "0.1.10",
+  "private": true,
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./silan/delegation": {
+      "types": "./src/silan/delegation.ts",
+      "import": "./src/silan/delegation.ts"
+    },
+    "./silan/bots": {
+      "types": "./src/silan/bots.ts",
+      "import": "./src/silan/bots.ts"
+    },
+    "./silan/spaces": {
+      "types": "./src/silan/spaces.ts",
+      "import": "./src/silan/spaces.ts"
+    },
+    "./silan/domain": {
+      "types": "./src/silan/domain.ts",
+      "import": "./src/silan/domain.ts"
+    },
+    "./silan/mcp": {
+      "types": "./src/silan/mcp.ts",
+      "import": "./src/silan/mcp.ts"
+    },
+    "./silan/work": {
+      "types": "./src/silan/work.ts",
+      "import": "./src/silan/work.ts"
+    },
+    "./silan/notes": {
+      "types": "./src/silan/notes.ts",
+      "import": "./src/silan/notes.ts"
+    },
+    "./silan/protocol": {
+      "types": "./src/silan/protocol.ts",
+      "import": "./src/silan/protocol.ts"
+    },
+    "./settings": {
+      "types": "./src/settings.ts",
+      "import": "./src/settings.ts"
+    },
+    "./relay": {
+      "types": "./src/relay.ts",
+      "import": "./src/relay.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

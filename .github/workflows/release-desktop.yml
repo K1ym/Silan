@@ -1,0 +1,811 @@
+name: Release desktop build
+
+# One desktop platform/arch build, called once per target from release.yml.
+# The JS bundle (server, web client, Electron main) comes from the `js-bundle`
+# artifact that build_bundle produced; this job packages it, builds native
+# helpers, and (when `cli_archive` is set) builds the self-contained `silan`
+# CLI archive for its platform.
+
+on:
+  workflow_call:
+    secrets:
+      # Optional SignPath Foundation token for Windows Authenticode signing.
+      SIGNPATH_API_TOKEN:
+        required: false
+      # Optional Apple Developer signing secrets (unused while macOS ships ad-hoc signed).
+      CSC_LINK:
+        required: false
+      CSC_KEY_PASSWORD:
+        required: false
+      APPLE_API_KEY:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
+      MACOS_PROVISIONING_PROFILE:
+        required: false
+    inputs:
+      label:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+      platform:
+        required: true
+        type: string
+      target:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
+      rust_target:
+        required: true
+        type: string
+      resource_key:
+        required: true
+        type: string
+      # Build the self-contained `silan` CLI archive on this runner.
+      cli_archive:
+        required: false
+        default: false
+        type: boolean
+      # Arch for the CLI archive when it differs from the desktop arch
+      # (e.g. universal macOS desktop + darwin-arm64 CLI archive).
+      cli_arch:
+        required: false
+        default: ""
+        type: string
+      # Whether a Windows desktop build waits for and embeds the same-arch Linux
+      # CLI archive as its WSL runtime. Set false for standalone Windows test runs.
+      embed_wsl_runtime:
+        required: false
+        default: true
+        type: boolean
+      # Open the packaged app against a seeded database before uploading.
+      launch_check:
+        required: false
+        default: false
+        type: boolean
+      # A runner of the target's own platform and architecture for native checks
+      # when `runner` cross-builds (Windows builds on Linux, verifies on Windows).
+      verify_runner:
+        required: false
+        default: ""
+        type: string
+      save_pnpm_store:
+        required: false
+        default: true
+        type: boolean
+      version:
+        required: true
+        type: string
+      ref:
+        required: true
+        type: string
+      release_channel:
+        required: true
+        type: string
+      clerk_publishable_key:
+        required: false
+        default: ""
+        type: string
+      clerk_jwt_template:
+        required: false
+        default: ""
+        type: string
+      clerk_cli_oauth_client_id:
+        required: false
+        default: ""
+        type: string
+      relay_url:
+        required: false
+        default: ""
+        type: string
+      telemetry_key:
+        required: false
+        default: ""
+        type: string
+      telemetry_host:
+        required: false
+        default: ""
+        type: string
+      # Reserved SignPath Foundation switch for Windows signing (default off).
+      signpath_enabled:
+        required: false
+        default: false
+        type: boolean
+      signpath_organization_id:
+        required: false
+        default: ""
+        type: string
+      signpath_project_slug:
+        required: false
+        default: ""
+        type: string
+      signpath_signing_policy_slug:
+        required: false
+        default: ""
+        type: string
+      signpath_artifact_configuration_slug:
+        required: false
+        default: ""
+        type: string
+
+# electron-builder omits x64 from the unpacked directory name (mac-unpacked,
+# win-unpacked) and includes arm64 / universal (mac-arm64-unpacked, mac-universal).
+env:
+  UNPACKED_DIR: ${{ inputs.platform == 'mac' && inputs.arch == 'universal' && 'mac-universal' || format('{0}-{1}unpacked', inputs.platform, inputs.arch != 'x64' && format('{0}-', inputs.arch) || '') }}
+  CLI_ARCH: ${{ inputs.cli_arch != '' && inputs.cli_arch || inputs.arch }}
+
+permissions:
+  # Windows builds read this run's artifact list to wait for the Linux CLI archive.
+  actions: read
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ inputs.label }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.platform == 'win' && 70 || 45 }}
+    env:
+      T3CODE_CLERK_PUBLISHABLE_KEY: ${{ inputs.clerk_publishable_key }}
+      T3CODE_CLERK_JWT_TEMPLATE: ${{ inputs.clerk_jwt_template }}
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ inputs.clerk_cli_oauth_client_id }}
+      T3CODE_RELAY_URL: ${{ inputs.relay_url }}
+      SILAN_TELEMETRY_KEY: ${{ inputs.telemetry_key }}
+      SILAN_TELEMETRY_HOST: ${{ inputs.telemetry_host }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Download dependency verification
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dependency-verification
+          path: ${{ runner.temp }}/pnpm-metadata
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+          save-pnpm-store: ${{ inputs.save_pnpm_store }}
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-metadata
+
+      - name: Resolve staged install cache
+        id: stage_pnpm
+        shell: bash
+        run: |
+          echo "dir=$RUNNER_TEMP/desktop-stage-pnpm" >> "$GITHUB_OUTPUT"
+          echo "prefix=desktop-stage-pnpm-v2-${{ inputs.platform }}-${{ inputs.arch }}-$(date -u +%G-%V)-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore staged install cache
+        id: stage_pnpm_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.stage_pnpm.outputs.dir }}
+          key: ${{ steps.stage_pnpm.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.stage_pnpm.outputs.prefix }}
+
+      - name: Mark staged install cache
+        shell: bash
+        run: mkdir -p "${{ steps.stage_pnpm.outputs.dir }}" && touch "$RUNNER_TEMP/desktop-stage-pnpm.marker"
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/resource-monitor/target/${{ inputs.rust_target }}/release/t3-resource-monitor${{ inputs.platform == 'win' && '.exe' || '' }}
+            native/resource-monitor/target/x86_64-apple-darwin/release/t3-resource-monitor
+          key: resource-monitor-${{ inputs.arch }}-${{ inputs.rust_target }}-${{ hashFiles('native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
+
+      - name: Cache Linux capture helpers
+        if: inputs.platform == 'linux'
+        id: capture_helper_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/kde-snap-shot/target/${{ inputs.rust_target }}/release/t3-kde-snap-shot
+            native/hyprland-snap-shot/target/${{ inputs.rust_target }}/release/t3-hyprland-snap-shot
+          key: linux-capture-helpers-${{ inputs.rust_target }}-${{ hashFiles('native/kde-snap-shot/Cargo.lock', 'native/kde-snap-shot/Cargo.toml', 'native/kde-snap-shot/src/**', 'native/hyprland-snap-shot/Cargo.lock', 'native/hyprland-snap-shot/Cargo.toml', 'native/hyprland-snap-shot/src/**', 'native/hyprland-snap-shot/protocols/**') }}
+
+      - name: Cache Linux packaging tool archives
+        if: inputs.platform == 'linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/electron-builder/appimage@*/appimage-tools-runtime-*.tar.gz
+            ~/.cache/electron-builder/fpm@*/fpm-*.7z
+            ~/.cache/electron-builder/7zip@*/7zip-linux-*.tar.gz
+          key: electron-builder-linux-tools-${{ inputs.arch }}-${{ hashFiles('node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/linux.js', 'node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/7zip.js') }}
+
+      - name: Ensure Rosetta for macOS x64 / universal builds
+        if: inputs.platform == 'mac' && (inputs.arch == 'x64' || inputs.arch == 'universal')
+        shell: bash
+        run: |
+          if [[ "$(uname -m)" == "arm64" ]] && ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Setup Rust
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ inputs.platform == 'mac' && inputs.arch == 'universal' && 'aarch64-apple-darwin,x86_64-apple-darwin' || inputs.rust_target }}
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
+
+      - name: Download JS bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: js-bundle
+          path: apps
+
+      - name: Install cargo-xwin
+        if: inputs.platform == 'win' && steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-xwin@0.23.1
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.platform }}" == "mac" && "${{ inputs.arch }}" == "universal" ]]; then
+            cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+            cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-apple-darwin
+          else
+            cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ inputs.rust_target }}"
+          fi
+
+      - name: Apply web client branding
+        if: inputs.cli_archive
+        shell: bash
+        run: |
+          brand=production
+          if [[ "${{ inputs.version }}" =~ -nightly\.[0-9]{8}\.[0-9]+$ ]]; then brand=nightly; fi
+          node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
+
+      - name: Resolve target Node.js for the CLI executable
+        id: target_node
+        if: inputs.cli_archive && inputs.platform == 'win'
+        shell: bash
+        run: echo "version=$(node -p 'require("./package.json").engines.node')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore target Node.js for the CLI executable
+        id: target_node_cache
+        if: inputs.cli_archive && inputs.platform == 'win'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/node-download
+          key: node-download-v${{ steps.target_node.outputs.version }}-win-${{ env.CLI_ARCH }}
+
+      - name: Download target Node.js for the CLI executable
+        if: inputs.cli_archive && inputs.platform == 'win' && steps.target_node_cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.target_node.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="node-v$VERSION-win-${{ env.CLI_ARCH }}"
+          dir="$RUNNER_TEMP/node-download"
+          mkdir -p "$dir"
+          fetch=(curl -fsSL --retry 5 --retry-all-errors --connect-timeout 10 --speed-limit 102400 --speed-time 30)
+          "${fetch[@]}" -o "$dir/$name.zip" "https://nodejs.org/dist/v$VERSION/$name.zip"
+          "${fetch[@]}" -o "$dir/SHASUMS256.txt" "https://nodejs.org/dist/v$VERSION/SHASUMS256.txt"
+          (cd "$dir" && grep " $name.zip\$" SHASUMS256.txt | sha256sum -c -)
+
+      - name: Save target Node.js for the CLI executable
+        if: inputs.cli_archive && inputs.platform == 'win' && steps.target_node_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/node-download
+          key: ${{ steps.target_node_cache.outputs.cache-primary-key }}
+
+      - name: Install target Node.js for the CLI executable
+        if: inputs.cli_archive && inputs.platform == 'win'
+        shell: bash
+        env:
+          VERSION: ${{ steps.target_node.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="node-v$VERSION-win-${{ env.CLI_ARCH }}"
+          dir="$RUNNER_TEMP/node-download"
+          dest="${XDG_CACHE_HOME:-$HOME/.cache}/tsdown/node/v$VERSION/win-${{ env.CLI_ARCH }}"
+          mkdir -p "$dest"
+          (cd "$dir" && grep " $name.zip\$" SHASUMS256.txt | sha256sum -c -)
+          unzip -p "$dir/$name.zip" "$name/node.exe" > "$dest/node.exe"
+
+      - name: Build CLI single-executable
+        if: inputs.cli_archive
+        shell: bash
+        env:
+          T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'K1ym/Silan' && inputs.release_channel || 'dev' }}
+        run: node apps/server/scripts/cli.ts build-exe --verbose ${{ inputs.platform == 'win' && format('--target win-{0}', env.CLI_ARCH) || '' }}
+
+      - name: Stage resource monitor for the CLI archive
+        if: inputs.cli_archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary_name="t3-resource-monitor"
+          if [[ "${{ inputs.platform }}" == "win" ]]; then
+            binary_name="${binary_name}.exe"
+          fi
+          target_dir="$RUNNER_TEMP/cli-resource-monitor/${{ inputs.resource_key }}"
+          mkdir -p "$target_dir"
+          cp "native/resource-monitor/target/${{ inputs.rust_target }}/release/${binary_name}" "$target_dir/$binary_name"
+
+      # The Linux archive ships libatomic.so.1 and points silan's RUNPATH at it.
+      - name: Install patchelf
+        if: inputs.cli_archive && inputs.platform == 'linux'
+        shell: bash
+        run: command -v patchelf || { sudo apt-get update && sudo apt-get install -y patchelf; }
+
+      - name: Build CLI archive
+        if: inputs.cli_archive
+        shell: bash
+        env:
+          pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
+          pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
+          pnpm_config_prefer_offline: "true"
+        run: |
+          set -euo pipefail
+          node scripts/build-cli-archive.ts \
+            --platform "${{ inputs.platform }}" \
+            --arch "${{ env.CLI_ARCH }}" \
+            --version "${{ inputs.version }}" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+
+      - name: Smoke-test CLI archive
+        if: inputs.cli_archive && inputs.verify_runner == ''
+        shell: bash
+        run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
+
+      - name: Upload CLI archive
+        if: inputs.cli_archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ inputs.platform }}-${{ env.CLI_ARCH }}
+          path: release-cli/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - name: Install Linux desktop build libraries
+        if: inputs.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+          if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get install -y imagemagick
+          fi
+
+      - name: Wait for Linux CLI archive
+        if: inputs.platform == 'win' && inputs.embed_wsl_runtime
+        shell: pwsh
+        timeout-minutes: 40
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT: cli-linux-${{ inputs.arch }}
+          LINUX_JOB: Build Linux ${{ inputs.arch }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = "application/vnd.github+json" }
+          $run = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          function Test-Archive {
+            (Invoke-RestMethod -Headers $headers -Uri "$run/artifacts?name=$env:ARTIFACT").total_count -gt 0
+          }
+          $missingSince = $null
+          while ($true) {
+            try {
+              if (Test-Archive) {
+                Write-Host "$env:ARTIFACT is ready."
+                exit 0
+              }
+              $jobs = Invoke-RestMethod -Headers $headers -Uri "$run/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+              $linux = $jobs.jobs | Where-Object { $_.name.EndsWith($env:LINUX_JOB) } | Select-Object -First 1
+              if (-not $linux) {
+                if (-not $missingSince) {
+                  $missingSince = Get-Date
+                } elseif (((Get-Date) - $missingSince).TotalMinutes -ge 5) {
+                  Write-Host "::error::No job named '$env:LINUX_JOB' in this run, so $env:ARTIFACT will not arrive."
+                  exit 1
+                }
+              } elseif ($linux.conclusion) {
+                if (Test-Archive) {
+                  Write-Host "$env:ARTIFACT is ready."
+                  exit 0
+                }
+                Write-Host "::error::$env:LINUX_JOB ended ($($linux.conclusion)) without uploading $env:ARTIFACT."
+                exit 1
+              }
+            } catch {
+              Write-Warning "Could not read this run's artifacts or jobs: $($_.Exception.Message)"
+            }
+            Write-Host "Waiting for $env:ARTIFACT..."
+            Start-Sleep -Seconds 10
+          }
+
+      - name: Download Linux CLI archive for WSL
+        if: inputs.platform == 'win' && inputs.embed_wsl_runtime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-linux-${{ inputs.arch }}
+          path: wsl-runtime
+
+      - name: Build desktop artifact
+        shell: bash
+        env:
+          pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
+          pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
+          pnpm_config_prefer_offline: "true"
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: true
+          T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
+          SILAN_DESKTOP_UPDATE_REPOSITORY: ${{ inputs.release_channel != 'preview' && 'K1ym/Silan' || '' }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
+        run: |
+          set -euo pipefail
+          unset T3CODE_DESKTOP_UPDATE_REPOSITORY
+
+          args=(
+            --platform "${{ inputs.platform }}"
+            --target "${{ inputs.target }}"
+            --arch "${{ inputs.arch }}"
+            --build-version "${{ inputs.version }}"
+            --skip-build
+            --verbose
+          )
+          if [[ -n "${{ inputs.verify_runner }}" ]]; then
+            args+=(--keep-stage)
+          fi
+
+          has_all() {
+            for value in "$@"; do
+              if [[ -z "$value" ]]; then
+                return 1
+              fi
+            done
+            return 0
+          }
+
+          if [[ "${{ inputs.platform }}" == "mac" ]]; then
+            if has_all "$CSC_LINK" "$CSC_KEY_PASSWORD" "$APPLE_API_KEY" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER" "$APPLE_TEAM_ID" "$MACOS_PROVISIONING_PROFILE"; then
+              key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+              printf '%s' "$APPLE_API_KEY" > "$key_path"
+              export APPLE_API_KEY="$key_path"
+
+              profile_path="$RUNNER_TEMP/silan.provisionprofile"
+              printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 -D > "$profile_path"
+              security cms -D -i "$profile_path" >/dev/null
+              export T3CODE_APPLE_TEAM_ID="$APPLE_TEAM_ID"
+              export T3CODE_MACOS_PROVISIONING_PROFILE="$profile_path"
+
+              echo "macOS Developer ID signing enabled."
+              args+=(--signed)
+            else
+              echo "macOS Developer ID signing disabled; Silan.app will be ad-hoc signed without notarization."
+            fi
+          elif [[ "${{ inputs.platform }}" == "win" ]]; then
+            if [[ "${{ inputs.embed_wsl_runtime }}" == "true" ]]; then
+              args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/silan-*-linux-${{ inputs.arch }}.tar.gz)
+            else
+              echo "Skipping WSL Linux runtime embedding (standalone Windows build)."
+            fi
+            echo "Building unsigned Windows installer (SignPath signing runs as a post-build step when enabled)."
+          else
+            echo "Signing disabled for ${{ inputs.platform }}."
+          fi
+
+          vp run dist:desktop:artifact "${args[@]}"
+
+      # Reserved SignPath Foundation signing step for Windows.
+      # Remains a no-op until the repository is public, SignPath Foundation approves
+      # the project, and SIGNPATH_ENABLED=true plus the SignPath variables/secret are set.
+      - name: Sign Windows installer via SignPath Foundation
+        if: inputs.platform == 'win'
+        shell: bash
+        env:
+          SIGNPATH_ENABLED: ${{ inputs.signpath_enabled }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ inputs.signpath_organization_id }}
+          SIGNPATH_PROJECT_SLUG: ${{ inputs.signpath_project_slug }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ inputs.signpath_signing_policy_slug }}
+          SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ inputs.signpath_artifact_configuration_slug }}
+        run: |
+          set -euo pipefail
+          if [[ "$SIGNPATH_ENABLED" != "true" ]]; then
+            echo "Windows signing disabled (SIGNPATH_ENABLED is not 'true'); shipping unsigned installer."
+            exit 0
+          fi
+
+          for var_name in SIGNPATH_API_TOKEN SIGNPATH_ORGANIZATION_ID SIGNPATH_PROJECT_SLUG SIGNPATH_SIGNING_POLICY_SLUG; do
+            if [[ -z "${!var_name:-}" ]]; then
+              echo "::error::SIGNPATH_ENABLED=true but $var_name is missing." >&2
+              exit 1
+            fi
+          done
+
+          shopt -s nullglob
+          installers=(release/*.exe)
+          if [[ ${#installers[@]} -eq 0 ]]; then
+            echo "::error::No Windows .exe installer found in release/ to submit to SignPath." >&2
+            exit 1
+          fi
+
+          api_base="https://app.signpath.io/API/v1/${SIGNPATH_ORGANIZATION_ID}"
+          for exe in "${installers[@]}"; do
+            echo "Submitting $exe to SignPath Foundation (${SIGNPATH_PROJECT_SLUG}/${SIGNPATH_SIGNING_POLICY_SLUG})..."
+            form_args=(
+              -F "Artifact=@${exe}"
+              -F "ProjectSlug=${SIGNPATH_PROJECT_SLUG}"
+              -F "SigningPolicySlug=${SIGNPATH_SIGNING_POLICY_SLUG}"
+              -F "Description=Silan ${{ inputs.version }} (${{ inputs.label }})"
+            )
+            if [[ -n "${SIGNPATH_ARTIFACT_CONFIGURATION_SLUG:-}" ]]; then
+              form_args+=(-F "ArtifactConfigurationSlug=${SIGNPATH_ARTIFACT_CONFIGURATION_SLUG}")
+            fi
+            headers_file="$RUNNER_TEMP/signpath-submit.headers"
+            curl -fsS -D "$headers_file" -X POST \
+              -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" \
+              "${form_args[@]}" \
+              "${api_base}/SigningRequests" >/dev/null
+            request_url="$(awk 'tolower($1)=="location:" {gsub(/\r/,"",$2); print $2}' "$headers_file" | tail -n 1)"
+            if [[ -z "$request_url" ]]; then
+              echo "::error::SignPath did not return a Location header for $exe." >&2
+              exit 1
+            fi
+            echo "SignPath signing request submitted: $request_url"
+            for attempt in $(seq 1 60); do
+              status_json="$(curl -fsS -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" "$request_url")"
+              status="$(jq -r '.status // ""' <<<"$status_json")"
+              echo "SignPath status ($attempt/60): $status"
+              if [[ "$status" == "Completed" ]]; then
+                signed_url="$(jq -r '.signedArtifactLink // ""' <<<"$status_json")"
+                curl -fsSL -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" -o "${exe}.signed" "$signed_url"
+                mv "${exe}.signed" "$exe"
+                rm -f "${exe}.blockmap"
+                node --input-type=module -e '
+                  import crypto from "node:crypto";
+                  import fs from "node:fs";
+                  import path from "node:path";
+                  const exePath = process.argv[1];
+                  const fileName = path.basename(exePath);
+                  const bytes = fs.readFileSync(exePath);
+                  const sha512 = crypto.createHash("sha512").update(bytes).digest("base64");
+                  const size = bytes.length;
+                  for (const entry of fs.readdirSync("release")) {
+                    if (!entry.endsWith(".yml") || entry === "builder-debug.yml") continue;
+                    const ymlPath = path.join("release", entry);
+                    const raw = fs.readFileSync(ymlPath, "utf8");
+                    if (!raw.includes(fileName)) continue;
+                    const updated = raw
+                      .replace(/(-\s+url:\s*[^\n]*\n\s+sha512:\s*)[^\n]+(\n\s+size:\s*)\d+/u, `$1${sha512}$2${size}`)
+                      .replace(/^(sha512:\s*)[^\n]+$/mu, `$1${sha512}`);
+                    fs.writeFileSync(ymlPath, updated);
+                  }
+                ' "$exe"
+                echo "Signed $exe via SignPath Foundation."
+                break
+              elif [[ "$status" == "Failed" || "$status" == "Canceled" || "$status" == "Denied" ]]; then
+                echo "::error::SignPath signing ended with status '$status'." >&2
+                exit 1
+              fi
+              if [[ "$attempt" -eq 60 ]]; then
+                echo "::error::Timed out waiting for SignPath signing request." >&2
+                exit 1
+              fi
+              sleep 10
+            done
+          done
+
+      - name: Check staged install cache for new content
+        id: stage_pnpm_changed
+        shell: bash
+        run: |
+          dir="${{ steps.stage_pnpm.outputs.dir }}"
+          new=$(find "$dir/cache/v12" "$dir/store/v11/files" -type f -newer "$RUNNER_TEMP/desktop-stage-pnpm.marker" 2>/dev/null | wc -l | tr -d ' ')
+          echo "Staged installs added $new cached files."
+          echo "changed=$([[ "$new" -gt 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Save staged install cache
+        if: steps.stage_pnpm_changed.outputs.changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.stage_pnpm.outputs.dir }}
+          key: ${{ steps.stage_pnpm_cache.outputs.cache-primary-key }}
+
+      - name: Launch check
+        if: inputs.launch_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          check=(node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/desktop-launch-check")
+          if [[ "${{ inputs.platform }}" == "mac" ]]; then
+            mount="$RUNNER_TEMP/desktop-launch-dmg"
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$(ls "$GITHUB_WORKSPACE"/release/*.dmg)"
+            trap 'hdiutil detach "$mount" -force >/dev/null || true' EXIT
+            app=$(ls -d "$mount"/*.app)
+            codesign --verify --deep --strict "$app"
+            executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+            "${check[@]}" --executable "$app/Contents/MacOS/$executable"
+          else
+            sudo apt-get install -y xvfb
+            appimage=$(ls "$GITHUB_WORKSPACE"/release/*.AppImage)
+            chmod +x "$appimage"
+            (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
+            xvfb-run -a "${check[@]}" --executable "$RUNNER_TEMP/squashfs-root/silan"
+          fi
+
+      - name: Upload launch check output
+        if: failure() && inputs.launch_check
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-launch-check-${{ inputs.platform }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/desktop-launch-check
+          if-no-files-found: ignore
+
+      - name: Stage verification inputs
+        if: inputs.verify_runner != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p verify
+          unpacked=$(ls -d "${TMPDIR:-/tmp}"/t3code-desktop-${{ inputs.platform }}-stage-*/app/dist/"$UNPACKED_DIR")
+          tar -C "$(dirname "$unpacked")" -cf verify/unpacked.tar "$(basename "$unpacked")"
+          esbuild=scripts/node_modules/.bin/esbuild
+          banner="import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);"
+          "$esbuild" scripts/verify-windows-desktop-artifact.ts --bundle --platform=node --format=esm \
+            --target=node24 --define:import.meta.main=false --banner:js="$banner" \
+            --outfile=verify/verify-windows-desktop-artifact.mjs
+          "$esbuild" scripts/smoke-cli-archive.ts --bundle --platform=node --format=esm \
+            --target=node24 --banner:js="$banner" --outfile=verify/smoke-cli-archive.mjs
+
+      - name: Upload verification inputs
+        if: inputs.verify_runner != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-${{ inputs.platform }}-${{ inputs.arch }}
+          path: verify/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+      - name: Collect release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-publish
+          shopt -s nullglob
+          patterns=(
+            "release/*.dmg"
+            "release/*.zip"
+            "release/*.AppImage"
+            "release/*.deb"
+            "release/*.exe"
+          )
+          if [[ "${{ inputs.release_channel }}" != "preview" ]]; then
+            patterns+=("release/*.blockmap" "release/*.yml")
+          fi
+          for pattern in "${patterns[@]}"; do
+            for file in $pattern; do
+              if [[ "$(basename "$file")" == "builder-debug.yml" ]]; then
+                continue
+              fi
+              cp "$file" release-publish/
+            done
+          done
+
+          # Windows x64 and arm64 both emit <channel>.yml; keep them distinct until release.yml merges them.
+          if [[ "${{ inputs.platform }}" == "win" && "${{ inputs.release_channel }}" != "preview" ]]; then
+            for manifest in release-publish/*.yml; do
+              base="$(basename "$manifest" .yml)"
+              if [[ "$base" != *-win-x64 && "$base" != *-win-arm64 ]]; then
+                mv "$manifest" "release-publish/${base}-win-${{ inputs.arch }}.yml"
+              fi
+            done
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ inputs.platform }}-${{ inputs.arch }}
+          path: release-publish/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  verify:
+    name: Verify
+    needs: [build]
+    if: inputs.verify_runner != ''
+    runs-on: ${{ inputs.verify_runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Download verification inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verify-${{ inputs.platform }}-${{ inputs.arch }}
+          path: verify
+
+      - name: Download CLI archive
+        if: inputs.cli_archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-${{ inputs.platform }}-${{ env.CLI_ARCH }}
+          path: release-cli
+
+      - name: Verify packaged natives
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -C verify -xf verify/unpacked.tar
+          node verify/verify-windows-desktop-artifact.mjs \
+            --app-dir "$(cygpath -w "$PWD/verify/$UNPACKED_DIR")" \
+            --arch "${{ inputs.arch }}" --build-version "${{ inputs.version }}" --verbose
+
+      - name: Smoke-test CLI archive
+        if: inputs.cli_archive
+        shell: bash
+        run: node verify/smoke-cli-archive.mjs --archive release-cli/* --expect-version "${{ inputs.version }}"
+
+      - name: Smoke-test resource monitor
+        shell: bash
+        env:
+          MONITOR: verify/${{ env.UNPACKED_DIR }}/resources/resource-monitor/t3-resource-monitor.exe
+          EXPECTED_ARCH: ${{ inputs.arch == 'arm64' && 'aarch64' || 'x86_64' }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { spawn } from "node:child_process";
+          const monitor = spawn(process.env.MONITOR, { stdio: ["pipe", "pipe", "inherit"] });
+          monitor.stdout.setEncoding("utf8");
+          let output = "";
+          const exited = new Promise((resolve) => monitor.on("close", resolve));
+          const hello = await new Promise((resolve, reject) => {
+            monitor.on("error", reject);
+            monitor.on("close", () => reject(new Error(`Resource monitor exited before hello: ${output}`)));
+            monitor.stdout.on("data", (chunk) => {
+              output += chunk;
+              const end = output.indexOf("\n");
+              if (end !== -1) resolve(JSON.parse(output.slice(0, end)));
+            });
+          });
+          if (hello.type !== "hello" || hello.arch !== process.env.EXPECTED_ARCH) {
+            throw new Error(`Unexpected hello: ${JSON.stringify(hello)}`);
+          }
+          const send = (message) => monitor.stdin.write(`${JSON.stringify({ version: hello.version, ...message })}\n`);
+          send({ type: "configure", rootPid: process.pid, sampleIntervalMs: 1000 });
+          send({ type: "sampleNow", requestId: "verify" });
+          monitor.stdin.end();
+          const exitCode = await exited;
+          const sample = output
+            .split("\n")
+            .filter((line) => line.trim())
+            .map((line) => JSON.parse(line))
+            .find((message) => message.requestId === "verify");
+          if (exitCode !== 0 || sample?.type !== "snapshot" || !sample.processes.some((p) => p.pid === process.pid)) {
+            throw new Error(`Resource monitor exited ${exitCode} with: ${output}`);
+          }
+          console.log(`Resource monitor sampled ${sample.scannedProcessCount} processes.`);
+          EOF

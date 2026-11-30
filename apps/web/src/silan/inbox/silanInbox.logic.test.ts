@@ -1,0 +1,470 @@
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  SilanBotDecisionId,
+  SilanBotId,
+  type SilanBotDecision,
+  type SilanBotRosterEntry,
+  type SilanBotThreadAssignment,
+} from "@t3tools/contracts/silan/bots";
+import {
+  SilanConversationId,
+  SilanExperienceId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanRunId,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanSpaceMountId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  parseSilanInboxSpaceFilter,
+  projectSilanInboxView,
+  validateSilanInboxSearch,
+} from "./silanInbox.logic";
+
+const ENV_ID = EnvironmentId.make("env-local");
+const OWNER_SCOPE = SilanScopeId.make("01".repeat(16));
+const PRINCIPAL_ID = SilanPrincipalId.make("02".repeat(16));
+const SPACE_SILAN = SilanSpaceId.make("space-silan-1");
+const SPACE_ESP = SilanSpaceId.make("space-esp32");
+const SPACE_HW = SilanSpaceId.make("space-hw");
+const PROJ_SILAN = ProjectId.make("proj-silan");
+const CONV_MIG = SilanConversationId.make("conv-mig-119");
+const CONV_PERF = SilanConversationId.make("conv-perf");
+const NOTE_ESP = SilanWorkObjectId.make("note-esp-driver");
+const NOTE_HW = SilanWorkObjectId.make("note-hw-weekly");
+
+function makeSpace(id: SilanSpaceId, title: string, projectId?: ProjectId): SilanSpaceEntry {
+  return {
+    id,
+    environmentId: ENV_ID,
+    ownerScope: OWNER_SCOPE,
+    authorPrincipalId: PRINCIPAL_ID,
+    revision: SilanRevision.make(1),
+    title,
+    goal: "",
+    progressSummary: null,
+    blocker: null,
+    nextStep: null,
+    origin: "userStated",
+    status: "active",
+    adopted: true,
+    originConversationId: null,
+    source: null,
+    createdAt: "2026-11-20T00:00:00.000Z",
+    updatedAt: "2026-11-20T00:00:00.000Z",
+    mounts: projectId
+      ? [
+          {
+            id: SilanSpaceMountId.make(`mount-${id}`),
+            environmentId: ENV_ID,
+            ownerScope: OWNER_SCOPE,
+            revision: SilanRevision.make(1),
+            spaceId: id,
+            projectId,
+            kind: "gitRepo",
+            label: title,
+            repoTitle: title,
+            workspaceRoot: "/tmp/repo",
+            status: "ready",
+            missing: false,
+            isDefault: true,
+            sortOrder: 0,
+            createdAt: "2026-11-20T00:00:00.000Z",
+            updatedAt: "2026-11-20T00:00:00.000Z",
+          } as never,
+        ]
+      : [],
+  };
+}
+
+function makeBot(
+  overrides: Partial<SilanBotRosterEntry> & { id: SilanBotId; name: string },
+): SilanBotRosterEntry {
+  return {
+    environmentId: ENV_ID,
+    ownerScope: OWNER_SCOPE,
+    revision: SilanRevision.make(1),
+    avatar: { seed: "eng" },
+    summary: "Handles migrations",
+    instructions: "",
+    source: "ownerCreated",
+    tenancy: "permanent",
+    spaceId: null,
+    originText: null,
+    leaveAt: null,
+    lifecycle: "active",
+    holds: [],
+    reportsTo: { kind: "silan" },
+    defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+    budgetPolicy: { maxConsecutiveFailures: 3 },
+    skillNoteId: null,
+    categoryId: null,
+    pinnedAt: null,
+    sortOrder: 0,
+    proposal: null,
+    createdAt: "2026-11-20T00:00:00.000Z",
+    updatedAt: "2026-11-25T13:45:00.000Z",
+    activity: { state: "idle" },
+    memberships: [],
+    spaceMemberships: [],
+    ...overrides,
+  };
+}
+
+describe("silanInbox.logic", () => {
+  it("validates search params and parses space filter tokens", () => {
+    expect(validateSilanInboxSearch({ space: " space-silan-1 " })).toEqual({
+      space: "space-silan-1",
+    });
+    expect(parseSilanInboxSpaceFilter(undefined)).toEqual({ kind: "all" });
+    expect(parseSilanInboxSpaceFilter("other")).toEqual({ kind: "other" });
+    expect(parseSilanInboxSpaceFilter("space-silan-1")).toEqual({
+      kind: "space",
+      spaceId: SPACE_SILAN,
+    });
+  });
+
+  it("projects all 4 F5 categories in urgency order, deduplicates covered works, and computes per-space counters", () => {
+    const now = new Date("2026-11-25T14:30:00.000Z");
+    const spaces = [
+      makeSpace(SPACE_SILAN, "Silan 1 公开发布", PROJ_SILAN),
+      makeSpace(SPACE_ESP, "ESP32 桌面小墨水屏"),
+      makeSpace(SPACE_HW, "AI 硬件周报与竞品研究"),
+    ];
+    const botEng = makeBot({
+      id: SilanBotId.make("bot-eng"),
+      name: "工程师",
+      avatar: { seed: "eng" },
+    });
+    const botRes = makeBot({
+      id: SilanBotId.make("bot-res"),
+      name: "研究员",
+      avatar: { seed: "res" },
+    });
+    const botPerfDraft = makeBot({
+      id: SilanBotId.make("bot-perf"),
+      name: "性能巡检员",
+      avatar: { seed: "qa" },
+      lifecycle: "proposed",
+      summary: "Watches WebSocket frames and slow SQLite queries",
+      proposal: {
+        rationale: "Silan 拟好了一位只读审查 Bot：专门盯 WebSocket 帧体积与 SQLite 慢查询",
+        sourceConversationId: CONV_PERF,
+        suggestedMemberships: [],
+        suggestedSpaceMemberships: [
+          { spaceId: SPACE_SILAN, role: "reviewer", access: "readOnly", maxHelpers: 0 },
+        ],
+      },
+    });
+
+    const coveredWorkId = SilanWorkId.make("11".repeat(16));
+    const decisions: SilanBotDecision[] = [
+      {
+        id: SilanBotDecisionId.make("dec-del"),
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        botId: botEng.id,
+        projectId: PROJ_SILAN,
+        threadId: ThreadId.make("th-del"),
+        workId: coveredWorkId,
+        runtimeRequestId: null,
+        kind: "fileChange",
+        prompt:
+          "要不要删掉 3 份已经没有引用的旧草稿迁移文件？\n[files: 115_seed_demo.ts, 116_tmp_idx.ts, 117_legacy.ts]",
+        verdict: "pendingUser",
+        reason: "命中红线「删除已追踪文件」，工程师已停在原地等你拍板。",
+        canUndo: false,
+        createdAt: "2026-11-25T14:06:00.000Z",
+        decidedAt: null,
+      },
+      {
+        id: SilanBotDecisionId.make("dec-ask"),
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        botId: botRes.id,
+        projectId: null,
+        threadId: ThreadId.make("th-ask"),
+        workId: null,
+        runtimeRequestId: null,
+        kind: "clarification",
+        prompt: "2.9 寸屏驱动要先适配 UC8151D 还是 SSD1680？两者局部刷新时序不兼容",
+        verdict: "pendingUser",
+        reason: "对比表已整理到空间笔记《墨水屏局部刷新驱动》，拍板后就让工程师拉分支。",
+        canUndo: false,
+        createdAt: "2026-11-25T11:20:00.000Z",
+        decidedAt: null,
+      },
+    ];
+
+    const assignments: SilanBotThreadAssignment[] = [
+      {
+        threadId: ThreadId.make("th-del"),
+        botId: botEng.id,
+        spaceId: SPACE_SILAN,
+        projectId: PROJ_SILAN,
+        roleInTask: "helper",
+        parentThreadId: null,
+        delegationDepth: 1,
+        effectiveAccess: "workspaceWrite",
+        workId: coveredWorkId,
+        groupId: null,
+        conversationId: CONV_MIG,
+        headline: "迁移清理",
+        createdAt: "2026-11-25T14:00:00.000Z",
+        updatedAt: "2026-11-25T14:06:00.000Z",
+      },
+      {
+        threadId: ThreadId.make("th-ask"),
+        botId: botRes.id,
+        spaceId: SPACE_ESP,
+        projectId: PROJ_SILAN,
+        roleInTask: "helper",
+        parentThreadId: null,
+        delegationDepth: 1,
+        effectiveAccess: "readOnly",
+        workId: null,
+        groupId: null,
+        conversationId: null,
+        headline: "驱动对比",
+        createdAt: "2026-11-25T11:00:00.000Z",
+        updatedAt: "2026-11-25T11:20:00.000Z",
+      },
+    ];
+
+    const makeVerifiedWork = (id: string, overrides: Partial<SilanWork>): SilanWork => ({
+      id: SilanWorkId.make(id),
+      conversationId: CONV_MIG,
+      environmentId: ENV_ID,
+      principalId: PRINCIPAL_ID,
+      ownerScope: OWNER_SCOPE,
+      title: "Work title",
+      goal: "Work goal",
+      categories: ["write"],
+      budget: 5,
+      inputs: [],
+      executor: { kind: "t3Provider" },
+      resource: { kind: "sandboxDirectory", directory: "/tmp/sb" },
+      expiresAt: "2026-11-26T00:00:00.000Z",
+      status: "approved",
+      revision: SilanRevision.make(2),
+      acceptance: [{ description: "Passes tests" }],
+      ...overrides,
+    });
+
+    const works: SilanWork[] = [
+      // Covered by `dec-del`, must NOT duplicate!
+      makeVerifiedWork("11".repeat(16), { status: "proposed" }),
+      // Code branch acceptance
+      makeVerifiedWork("22".repeat(16), {
+        botId: botEng.id,
+        spaceId: SPACE_SILAN,
+        title: "118/119 空库迁移顺序与 120 回滚删索引已修完，等验收合入 main",
+        resource: {
+          kind: "projectWorktree",
+          projectId: PROJ_SILAN,
+          spaceId: SPACE_SILAN,
+          directory: "/tmp/wt",
+          branch: "silan/mig-118",
+          baseCommit: "abc1234",
+        },
+        delegation: {
+          attempt: 1,
+          threadId: ThreadId.make("th-code"),
+          sourceRunId: SilanRunId.make("a1".repeat(16)),
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.5",
+          status: "executed",
+          requestedAt: "2026-11-25T13:00:00.000Z",
+          finishedAt: "2026-11-25T13:30:00.000Z",
+          events: [],
+          progress: {
+            revision: SilanRevision.make(1),
+            steps: [],
+            files: ["118_silan_tables.ts"],
+            tests: { passed: 42, failed: 0, total: 42 },
+          },
+          result: {
+            status: "verified",
+            files: [],
+            filesTruncated: false,
+            finalMessage:
+              "[diff: +84 -19] 测试已做只读复核无遗留；你点「合进 main」后由 Silan 收尾并清理 worktree。",
+            checkpoint: null,
+            experience: {
+              experienceId: SilanExperienceId.make("e1".repeat(16)),
+              experienceRevision: SilanRevision.make(1),
+            },
+          },
+        },
+      }),
+      // Note acceptance
+      makeVerifiedWork("33".repeat(16), {
+        botId: botRes.id,
+        spaceId: SPACE_HW,
+        title: "《11 月第 4 周 AI 硬件竞品拆解》终稿已写入空间笔记，等你过目留下",
+        delegation: {
+          attempt: 1,
+          threadId: ThreadId.make("th-note"),
+          sourceRunId: SilanRunId.make("a2".repeat(16)),
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.5",
+          status: "executed",
+          requestedAt: "2026-11-24T19:00:00.000Z",
+          finishedAt: "2026-11-24T19:10:00.000Z",
+          events: [],
+          result: {
+            status: "verified",
+            files: [],
+            filesTruncated: false,
+            finalMessage: "终稿已写入《11 月第 4 周 AI 硬件竞品拆解》",
+            checkpoint: null,
+            experience: {
+              experienceId: SilanExperienceId.make("e2".repeat(16)),
+              experienceRevision: SilanRevision.make(1),
+            },
+          },
+        },
+      }),
+      // Already accepted today -> counts toward `completedTodayCount`, not `allCards`
+      makeVerifiedWork("44".repeat(16), {
+        status: "completed",
+        delegation: {
+          attempt: 1,
+          threadId: ThreadId.make("th-done"),
+          sourceRunId: SilanRunId.make("a3".repeat(16)),
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.5",
+          status: "executed",
+          requestedAt: "2026-11-25T09:00:00.000Z",
+          finishedAt: "2026-11-25T09:30:00.000Z",
+          events: [],
+          result: {
+            status: "userAccepted",
+            files: [],
+            filesTruncated: false,
+            finalMessage: "Done",
+            checkpoint: null,
+            experience: {
+              experienceId: SilanExperienceId.make("e3".repeat(16)),
+              experienceRevision: SilanRevision.make(1),
+            },
+          },
+        },
+      }),
+    ];
+
+    const allView = projectSilanInboxView({
+      now,
+      bots: [botEng, botRes, botPerfDraft],
+      botDecisions: decisions,
+      threadAssignments: assignments,
+      works,
+      spaces,
+      conversations: [
+        { id: CONV_MIG, title: "迁移跑到 119 就挂了", spaceId: SPACE_SILAN },
+        { id: CONV_PERF, title: "找个人盯性能回归", spaceId: SPACE_SILAN },
+      ],
+      notes: [
+        { id: NOTE_ESP, title: "墨水屏局部刷新驱动", spaceId: SPACE_ESP },
+        { id: NOTE_HW, title: "11 月第 4 周 AI 硬件竞品拆解", spaceId: SPACE_HW },
+      ],
+      memories: [{ status: "candidate" }, { status: "active" }],
+      understandings: [
+        {
+          understanding: { status: "candidate" } as never,
+          blocked: false,
+          expired: false,
+        },
+      ],
+      spaceFilter: { kind: "all" },
+    });
+
+    expect(allView.stats).toEqual({
+      totalCount: 5,
+      urgentApprovalCount: 1,
+      proposalAndAskCount: 2,
+      acceptanceCount: 2,
+    });
+    expect(allView.visibleCards.map((c) => c.category)).toEqual([
+      "approve",
+      "propose",
+      "ask",
+      "accept",
+      "accept",
+    ]);
+
+    // Check urgent delete card extracted files + Allow delete CTA + shortcut hints
+    const approveCard = allView.visibleCards[0]!;
+    expect(approveCard.urgent).toBe(true);
+    expect(approveCard.fileChips).toEqual(["115_seed_demo.ts", "116_tmp_idx.ts", "117_legacy.ts"]);
+    expect(approveCard.actions.map((a) => [a.labelKind, a.shortcutHint])).toEqual([
+      ["deny", "esc"],
+      ["allowDelete", "enter"],
+    ]);
+
+    // Check ask card extracted binary choices + matched note link
+    const askCard = allView.visibleCards[2]!;
+    expect(askCard.sourceLink).toEqual({
+      kind: "note",
+      pageId: NOTE_ESP,
+      title: "墨水屏局部刷新驱动",
+      style: "compareNote",
+    });
+    expect(askCard.actions.map((a) => a.customLabel)).toEqual(["先做 SSD1680", "先做 UC8151D"]);
+
+    // Check code branch acceptance test summary + diff summary + branch chip
+    const codeAccept = allView.visibleCards[3]!;
+    expect(codeAccept.branchChip).toBe("silan/mig-118");
+    expect(codeAccept.headerRightMeta).toEqual({
+      kind: "testSummary",
+      passed: 42,
+      total: 42,
+      diffSummary: "+84 −19",
+    });
+    expect(codeAccept.sourceLink?.kind).toBe("workDiff");
+
+    // Check note acceptance matched note page link
+    const noteAccept = allView.visibleCards[4]!;
+    expect(noteAccept.sourceLink).toEqual({
+      kind: "note",
+      pageId: NOTE_HW,
+      title: "11 月第 4 周 AI 硬件竞品拆解",
+      style: "openInNotes",
+    });
+
+    // Completed today & unconfirmed guesses
+    expect(allView.completedTodayCount).toBe(1);
+    expect(allView.candidateGuessCount).toBe(2);
+
+    // Filter by `SPACE_SILAN` -> 3 items (1 approve, 1 propose, 1 accept)
+    const silanSpaceView = projectSilanInboxView({
+      now,
+      bots: [botEng, botRes, botPerfDraft],
+      botDecisions: decisions,
+      threadAssignments: assignments,
+      works,
+      spaces,
+      spaceFilter: { kind: "space", spaceId: SPACE_SILAN },
+    });
+    expect(silanSpaceView.activeSpaceTitle).toBe("Silan 1 公开发布");
+    expect(silanSpaceView.stats).toEqual({
+      totalCount: 3,
+      urgentApprovalCount: 1,
+      proposalAndAskCount: 1,
+      acceptanceCount: 1,
+    });
+    expect(silanSpaceView.spaceChips.map((chip) => [chip.filterValue, chip.count])).toEqual([
+      ["all", 5],
+      [SPACE_SILAN, 3],
+      [SPACE_ESP, 1],
+      [SPACE_HW, 1],
+      ["other", 0],
+    ]);
+  });
+});
