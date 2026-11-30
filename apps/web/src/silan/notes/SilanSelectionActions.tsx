@@ -4,10 +4,9 @@ import type {
 } from "@t3tools/notes/editor/DocumentEditor";
 import { inlinePlainText, sliceInlineContent } from "@t3tools/notes/core/inline-content";
 import type { NotePage } from "@t3tools/notes/core/types";
-import { CommandId, type EnvironmentId, type SilanNoteBlockChanges } from "@t3tools/contracts";
-import { SilanNoteBlockId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { SilanNoteBlockId, type SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import type { SilanRewriteNoteSelectionInput } from "@t3tools/contracts/silan/notes";
-import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -19,14 +18,10 @@ import { createPortal } from "react-dom";
 
 import { Button, InlineButton } from "../../components/ui/button";
 import { observeResize } from "../../lib/observeResize";
-import { randomUUID } from "../../lib/utils";
 import { cn } from "../../lib/utils";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  computeSelectionReplaceBlockChanges,
-  type SilanSelectionRewritePreset,
-} from "./silanNotes.logic";
+import type { SilanSelectionRewritePreset } from "./silanNotes.logic";
 
 function isImeComposing(event: {
   readonly nativeEvent: KeyboardEvent;
@@ -75,7 +70,7 @@ interface RewriteMorph {
   readonly preset: SilanSelectionRewritePreset;
   readonly instruction: string;
   readonly appliedInstruction: string;
-  readonly status: "loading" | "ready" | "applying" | "error";
+  readonly status: "loading" | "ready" | "error";
   readonly preview: string;
   readonly errorKind: RewriteErrorKind | null;
 }
@@ -99,8 +94,6 @@ export function SilanSelectionActions({
   const rewriteSelection = useAtomCommand(silan.notes.rewriteSelection, {
     reportFailure: false,
   });
-  const applyRewrite = useAtomCommand(silan.notes.applyRewrite, { reportFailure: false });
-  const observed = useAtomValue(silan.notes.pageAtom(environmentId, objectId));
   const [morphState, setMorphState] = useState<RewriteMorph | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -250,48 +243,12 @@ export function SilanSelectionActions({
     void requestRewrite(activeMorph.preset, nextInstruction);
   };
 
-  const commitReplacement = async () => {
+  const commitReplacement = () => {
     if (!activeMorph || activeMorph.status !== "ready") return;
-    const blocks = computeSelectionReplaceBlockChanges({
-      page,
-      ranges: state.ranges,
-      replacementText: activeMorph.preview,
-    });
-    if (!blocks || blocks.length === 0) {
-      setMorphState({ ...activeMorph, status: "error", errorKind: "failed" });
-      return;
-    }
-    const expectedRevision = observed.page?.revision;
-    if (expectedRevision === undefined) {
-      setMorphState({ ...activeMorph, status: "error", errorKind: "conflict" });
-      return;
-    }
-    setMorphState({ ...activeMorph, status: "applying" });
-    const result = await applyRewrite({
-      environmentId,
-      input: {
-        commandId: CommandId.make(randomUUID()),
-        objectId,
-        expectedRevision,
-        blocks: blocks as [SilanNoteBlockChanges[number], ...SilanNoteBlockChanges],
-      },
-    });
-    if (result._tag === "Success") {
-      abortRef.current = null;
-      setMorphState(null);
-      actions.close();
-      return;
-    }
-    if (isAtomCommandInterrupted(result)) return;
-    setMorphState((prev) =>
-      prev
-        ? {
-            ...prev,
-            status: "error",
-            errorKind: silanRewriteErrorKind(squashAtomCommandFailure(result)),
-          }
-        : prev,
-    );
+    const replacement = activeMorph.preview;
+    abortRef.current = null;
+    setMorphState(null);
+    actions.replaceSelection(replacement);
   };
 
   const viewportWidth = typeof window === "undefined" ? 1280 : window.innerWidth;
@@ -308,7 +265,7 @@ export function SilanSelectionActions({
     selectedText.length > 52 ? `${selectedText.slice(0, 52).trimEnd()}…` : selectedText;
   const instructionDirty =
     activeMorph !== null && activeMorph.instruction.trim() !== activeMorph.appliedInstruction;
-  const busy = activeMorph?.status === "loading" || activeMorph?.status === "applying";
+  const busy = activeMorph?.status === "loading";
 
   const node = (
     <div
@@ -442,7 +399,6 @@ export function SilanSelectionActions({
               ref={inputRef}
               type="text"
               value={activeMorph.instruction}
-              disabled={activeMorph.status === "applying"}
               aria-label={gt("Rewrite instruction", {
                 $context: "silan notes selection rewrite input",
               })}
@@ -461,7 +417,7 @@ export function SilanSelectionActions({
                   if (instructionDirty || activeMorph.status === "error") {
                     regeneratePreview();
                   } else if (activeMorph.status === "ready") {
-                    void commitReplacement();
+                    commitReplacement();
                   }
                 } else if (event.key === "Escape") {
                   event.preventDefault();
@@ -473,11 +429,9 @@ export function SilanSelectionActions({
             <span className="shrink-0 text-xs text-primary">
               {activeMorph.status === "loading"
                 ? gt("Rewriting", { $context: "silan notes selection rewrite status" })
-                : activeMorph.status === "applying"
-                  ? gt("Applying", { $context: "silan notes selection rewrite status" })
-                  : instructionDirty
-                    ? gt("Press ⏎", { $context: "silan notes selection rewrite hint" })
-                    : gt("Ready", { $context: "silan notes selection rewrite status" })}
+                : instructionDirty
+                  ? gt("Press ⏎", { $context: "silan notes selection rewrite hint" })
+                  : gt("Ready", { $context: "silan notes selection rewrite status" })}
             </span>
           </div>
 
@@ -499,8 +453,10 @@ export function SilanSelectionActions({
                 {activeMorph.status === "loading" ? (
                   <div
                     data-testid="silan-selection-rewrite-loading"
-                    className="mt-1 h-4 animate-pulse rounded-sm bg-silan-row"
-                  />
+                    className="mt-1 text-xs text-muted-foreground"
+                  >
+                    {gt("Rewriting", { $context: "silan notes selection rewrite status" })}
+                  </div>
                 ) : (
                   <div className="mt-1 whitespace-pre-wrap text-foreground">
                     {activeMorph.preview}
@@ -515,7 +471,7 @@ export function SilanSelectionActions({
               size="xs"
               variant="default"
               disabled={activeMorph.status !== "ready"}
-              onClick={() => void commitReplacement()}
+              onClick={commitReplacement}
             >
               {gt("Replace ⏎", { $context: "silan notes selection bar" })}
             </Button>

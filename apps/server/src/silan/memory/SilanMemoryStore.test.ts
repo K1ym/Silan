@@ -73,9 +73,9 @@ describe("Migration 125_SilanUnifiedMemory", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ silanToMigrationInclusive: 124 });
-      const applied = yield* runMigrations();
+      const applied = yield* runMigrations({ silanToMigrationInclusive: 125 });
       assert.deepStrictEqual(applied, [[125, "SilanUnifiedMemory"]]);
-      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(yield* runMigrations({ silanToMigrationInclusive: 125 }), []);
 
       const tables = yield* sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master
@@ -288,7 +288,7 @@ describe("Migration 125_SilanUnifiedMemory", () => {
         `;
 
         // Execute Migration 125!
-        const applied = yield* runMigrations();
+        const applied = yield* runMigrations({ silanToMigrationInclusive: 125 });
         assert.deepStrictEqual(applied, [[125, "SilanUnifiedMemory"]]);
 
         const store = yield* SilanMemoryStore;

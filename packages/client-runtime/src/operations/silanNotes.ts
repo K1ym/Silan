@@ -122,6 +122,8 @@ export function createSilanNotesOperations<R, E>(
           const atom = silanNoteAtom(environmentId, change.objectId);
           registry.set(atom, observeSilanNoteChange(registry.get(atom), change));
         }
+        const workspace = editors.get(registry)?.get(environmentId);
+        if (workspace) void workspace.observeChanges(result.changes);
       }),
   });
 
@@ -161,6 +163,8 @@ export function createSilanNotesOperations<R, E>(
           const atom = silanNoteAtom(environmentId, change.objectId);
           registry.set(atom, observeSilanNoteChange(registry.get(atom), change));
         }
+        const workspace = editors.get(registry)?.get(environmentId);
+        if (workspace) void workspace.observeChanges(result.changes);
       }),
   });
 

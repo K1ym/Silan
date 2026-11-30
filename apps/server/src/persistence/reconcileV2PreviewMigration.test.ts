@@ -110,6 +110,8 @@ describe("V2 preview upgrade", () => {
         [122, "SilanHerMemoryAndUnderstanding"],
         [123, "SilanConversationQueue"],
         [124, "SilanBotRunnerOverrides"],
+        [125, "SilanUnifiedMemory"],
+        [126, "SilanNoteFiles"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -274,6 +276,8 @@ describe("V2 preview upgrade", () => {
         [122, "SilanHerMemoryAndUnderstanding"],
         [123, "SilanConversationQueue"],
         [124, "SilanBotRunnerOverrides"],
+        [125, "SilanUnifiedMemory"],
+        [126, "SilanNoteFiles"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -389,6 +393,8 @@ it.effect(
         [122, "SilanHerMemoryAndUnderstanding"],
         [123, "SilanConversationQueue"],
         [124, "SilanBotRunnerOverrides"],
+        [125, "SilanUnifiedMemory"],
+        [126, "SilanNoteFiles"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,

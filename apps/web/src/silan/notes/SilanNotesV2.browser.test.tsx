@@ -33,6 +33,7 @@ const mockHarness = {
 };
 
 vi.mock(import("../../state/silan"), async () => {
+  const Effect = await import("effect/Effect");
   const { AsyncResult, Atom: EffectAtom } = await import("effect/reactivity");
   const { emptySilanState } = await import("@t3tools/client-runtime/state/silan");
   const { SilanBotId: BotId } = await import("@t3tools/contracts/silan/domain");
@@ -59,6 +60,14 @@ vi.mock(import("../../state/silan"), async () => {
       notes: {
         editor: () => mockHarness.editor,
         mutate: {
+          permissionAtom: () => EffectAtom.make(true),
+        },
+        rewriteSelection: {
+          label: "silan-rewrite-note-selection",
+          run: () =>
+            Effect.succeed({
+              text: "To prevent rollback issues, drop indexes before tables.",
+            }),
           permissionAtom: () => EffectAtom.make(true),
         },
       },

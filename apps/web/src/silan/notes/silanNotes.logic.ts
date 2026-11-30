@@ -5,13 +5,8 @@ import type {
   SilanNotePage,
 } from "@t3tools/contracts/silan/notes";
 import type { SilanNoteLiveBlock } from "@t3tools/client-runtime/state/silanNotes";
-import { inlineFromText, inlinePlainText, replaceRange } from "@t3tools/notes/core/inline-content";
-import {
-  deleteAcrossBlocks,
-  documentOrder,
-  ordersBetween,
-  updateBlockContent,
-} from "@t3tools/notes/editor/editor-commands";
+import { inlinePlainText } from "@t3tools/notes/core/inline-content";
+import { documentOrder, ordersBetween } from "@t3tools/notes/editor/editor-commands";
 import { orderedBlocks, pageName } from "@t3tools/notes/core/block-tree";
 import { descendantPageIds, pageAncestry } from "@t3tools/notes/core/page-tree";
 import type { NotePage, PropertyValue } from "@t3tools/notes/core/types";
@@ -614,47 +609,6 @@ export function resolveSilanNoteAuthorship(input: {
 }
 
 export type SilanSelectionRewritePreset = "tighten" | "tone" | "custom";
-
-/** Mirrors the registry: containers hold children; leaf kinds never do. */
-const CHILDLESS_KINDS = new Set(["code", "file", "table"]);
-
-/**
- * The block changes a confirmed selection rewrite produces: the same transaction
- * `replaceSelection` runs inside the editor, expressed as wire `put`/`delete`
- * entries so the server can write them in with Silan authorship.
- */
-export function computeSelectionReplaceBlockChanges(input: {
-  readonly page: NotePage;
-  readonly ranges: readonly { blockId: string; start: number; end: number }[];
-  readonly replacementText: string;
-}): SilanNoteBlockChanges | null {
-  const tree = input.page.block_tree;
-  const transaction =
-    input.ranges.length === 1
-      ? (() => {
-          const range = input.ranges[0]!;
-          const target = tree.by_id[range.blockId];
-          return target
-            ? updateBlockContent(
-                tree,
-                target.id,
-                replaceRange(target.content, range.start, range.end, input.replacementText),
-              )
-            : null;
-        })()
-      : deleteAcrossBlocks(
-          tree,
-          [...input.ranges],
-          inlineFromText(input.replacementText),
-          (block) => !CHILDLESS_KINDS.has(block.kind),
-        );
-  if (!transaction || transaction.mutations.length === 0) return null;
-  return transaction.mutations.map((mutation) =>
-    mutation.action === "delete"
-      ? mutation
-      : { action: "put", block: JSON.parse(JSON.stringify(mutation.block)) as SilanNoteBlockData },
-  );
-}
 
 /** Wire changes for a chat reply replacing its anchored excerpt in place:
  *  the anchored blocks are deleted, the reply blocks take the first anchored

@@ -8,14 +8,12 @@ import {
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import { createBlock, newPage } from "@t3tools/notes/core/block-tree";
-import { inlinePlainText, normalizeInlineContent } from "@t3tools/notes/core/inline-content";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildNoteBreadcrumbSegments,
   buildSilanNotesSidebarModel,
   computeInPlaceWritebackBlockChanges,
-  computeSelectionReplaceBlockChanges,
   computeSiblingDropOrder,
   extractNoteTocEntries,
   resolveNoteEffectiveSpaceId,
@@ -409,24 +407,6 @@ describe("silanNotes.logic", () => {
         botNamesById: new Map(),
       }).unreviewedSilanBlockIds,
     ).toEqual(["s2"]);
-  });
-
-  it("turns a single-block selection rewrite into one wire put", () => {
-    const block = createBlock("b1", "text", { content: [{ text: "the old words here" }] });
-    const page = { ...makeNote("p2", "Page"), block_tree: { by_id: { b1: block } } };
-    const changes = computeSelectionReplaceBlockChanges({
-      page,
-      ranges: [{ blockId: "b1", start: 4, end: 7 }],
-      replacementText: "new",
-    });
-    expect(changes).toHaveLength(1);
-    const change = changes![0]!;
-    expect(change.action).toBe("put");
-    if (change.action === "put") {
-      expect(inlinePlainText(normalizeInlineContent(change.block.content ?? []))).toBe(
-        "the new words here",
-      );
-    }
   });
 
   it("replaces an anchored excerpt in place and re-homes its children under the reply's last block", () => {
