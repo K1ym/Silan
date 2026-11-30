@@ -1874,6 +1874,7 @@ function OpenCommandPaletteDialog(props: {
         "grouping",
         "checkout",
         "remove",
+        "silan.json",
         "t3.json",
       ],
       title: gt("Project settings"),

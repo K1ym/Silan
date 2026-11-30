@@ -25,12 +25,13 @@ Azure DevOps, GitCafe, and Cursor Origin), plus **Commits & pull requests** writ
   the local ref.
 - **Submodules** (under **Advanced**): New worktrees initialize git submodules recursively by
   default. For repositories with many nested submodules, choose **Top level only** or **Skip** to
-  leave them for a setup script. A repository's `t3.json` can also set `"worktreeSubmodules"` when
-  left on **Inherit**.
-- **Sparse checkouts:** For large repositories, set `"worktreeSparsePatternsPath"` in `t3.json` to
-  a repository-relative file of git sparse-checkout patterns (non-cone syntax; requires Git 2.35+).
-  Both files are read from the branch being checked out. If the pattern file is missing, worktree
-  creation fails instead of checking out every file.
+  leave them for a setup script. A repository's `silan.json` (or legacy `t3.json`) can also set
+  `"worktreeSubmodules"` when left on **Inherit**.
+- **Sparse checkouts:** For large repositories, set `"worktreeSparsePatternsPath"` in `silan.json`
+  (or legacy `t3.json`) to a repository-relative file of git sparse-checkout patterns (non-cone
+  syntax; requires Git 2.35+). Both files are read from the branch being checked out (`silan.json`
+  takes precedence when both exist). If the pattern file is missing, worktree creation fails instead
+  of checking out every file.
 
 ### Worktree branch names
 

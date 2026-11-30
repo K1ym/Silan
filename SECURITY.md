@@ -8,7 +8,7 @@ The rest of this file is for agents and maintainers auditing Silan or triaging
 a report. It says who is trusted with what, which boundaries a real finding
 crosses, and what is intended. The reasoning behind each boundary lives in
 [environment auth](docs/internals/environment-auth.md),
-[Silan Connect](docs/internals/t3-connect.md), and
+[Silan Connect](docs/user/silan-connect.md), and
 [remote environments](docs/internals/remote.md). Read those before you report a
 finding in their area.
 

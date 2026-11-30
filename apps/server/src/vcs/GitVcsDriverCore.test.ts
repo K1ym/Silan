@@ -7328,12 +7328,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           fileMode: WorktreeSubmodules,
           branch: string,
           submodules: WorktreeSubmodules | null = null,
+          fileName: "silan.json" | "t3.json" = "t3.json",
         ) {
-          yield* writeTextFile(cwd, "t3.json", `{ "worktreeSubmodules": "${fileMode}" }`);
-          yield* git(cwd, ["add", "t3.json"]);
+          yield* writeTextFile(cwd, fileName, `{ "worktreeSubmodules": "${fileMode}" }`);
+          yield* git(cwd, ["add", fileName]);
           yield* git(cwd, ["commit", "--allow-empty", "-m", `submodules: ${fileMode}`]);
           const worktreePath = pathService.join(worktreesDir, branch);
-          const disabled = yield* Ref.make<"settings" | "t3.json" | false>(false);
+          const disabled = yield* Ref.make<"settings" | "silan.json" | "t3.json" | false>(false);
           yield* driver.createWorktree(
             { cwd, path: worktreePath, refName: initialBranch, newRefName: branch },
             {
@@ -7372,6 +7373,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         });
         assert.deepEqual(yield* createWithMode("none", "none"), {
           disabled: "t3.json",
+          inner: false,
+          nested: false,
+        });
+        // silan.json takes precedence over legacy t3.json when both exist in HEAD.
+        assert.deepEqual(yield* createWithMode("top-level", "silan-wins", null, "silan.json"), {
+          disabled: false,
+          inner: true,
+          nested: false,
+        });
+        assert.deepEqual(yield* createWithMode("none", "silan-none", null, "silan.json"), {
+          disabled: "silan.json",
           inner: false,
           nested: false,
         });

@@ -5,7 +5,10 @@ import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { ProjectScriptIcon } from "./project.ts";
 import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.ts";
 
+export const SILAN_PROJECT_FILE_NAME = "silan.json";
 export const T3_PROJECT_FILE_NAME = "t3.json";
+export const PROJECT_FILE_NAMES = [SILAN_PROJECT_FILE_NAME, T3_PROJECT_FILE_NAME] as const;
+export type ProjectFileName = (typeof PROJECT_FILE_NAMES)[number];
 
 const T3_PROJECT_FILE_SCHEMA_URL = "https://t3.codes/schema/t3.json";
 
@@ -49,7 +52,7 @@ export const T3ProjectFileScript = Schema.Struct({
   stopOnSettle: Schema.optionalKey(
     Schema.Boolean.annotate({
       description:
-        "When true, T3 stops this action's terminal and child processes when its thread settles.",
+        "When true, Silan stops this action's terminal and child processes when its thread settles.",
     }),
   ),
   async: Schema.optionalKey(
@@ -119,13 +122,13 @@ export const T3ProjectFile = Schema.Struct({
       .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_SCRIPTS)),
   ),
 }).annotate({
-  title: "T3 project file",
+  title: "Silan project file",
   description:
-    "Checked-in project configuration for Silan (t3.json at the repository root). See https://github.com/K1ym/Silan for documentation.",
+    "Checked-in project configuration for Silan (silan.json, with legacy t3.json fallback at the repository root). See https://github.com/K1ym/Silan for documentation.",
 });
 export type T3ProjectFile = typeof T3ProjectFile.Type;
 
-/** Keys must be nullable in ServerSettings so both environment and project overrides can inherit t3.json. */
+/** Keys must be nullable in ServerSettings so both environment and project overrides can inherit silan.json (or legacy t3.json). */
 export const PROJECT_FILE_BACKED_SETTINGS = {
   defaultThreadEnvMode: { field: "defaultThreadEnvMode", builtIn: "local" },
   worktreeSubmodules: { field: "worktreeSubmodules", builtIn: "recursive" },

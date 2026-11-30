@@ -233,9 +233,11 @@ export function scopedSettingsSource(
     ? "mixed"
     : sources.has("project")
       ? "project"
-      : sources.has("t3.json")
-        ? "t3.json"
-        : "environment";
+      : sources.has("silan.json")
+        ? "silan.json"
+        : sources.has("t3.json")
+          ? "t3.json"
+          : "environment";
 }
 
 interface ScopedServerWrite {

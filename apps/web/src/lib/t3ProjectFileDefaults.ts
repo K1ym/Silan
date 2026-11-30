@@ -1,4 +1,4 @@
-import { T3_PROJECT_FILE_NAME, type EnvironmentId, type T3ProjectFile } from "@t3tools/contracts";
+import { PROJECT_FILE_NAMES, type EnvironmentId, type T3ProjectFile } from "@t3tools/contracts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 
@@ -12,17 +12,21 @@ export async function readT3ProjectFile(
   environmentId: EnvironmentId,
   workspaceRoot: string,
 ): Promise<T3ProjectFile | null> {
-  const result = await executeAtomQuery(
-    appAtomRegistry,
-    getProjectFileQueryAtom(environmentId, workspaceRoot, T3_PROJECT_FILE_NAME),
-    { reportDefect: false, reportFailure: false },
-  );
-  const data = resolveProjectFileQueryData(
-    environmentId,
-    workspaceRoot,
-    T3_PROJECT_FILE_NAME,
-    result._tag === "Success" ? result.value : null,
-  );
-  if (data === null || data.exists === false || data.truncated) return null;
-  return parseT3ProjectFile(data.contents);
+  for (const fileName of PROJECT_FILE_NAMES) {
+    const result = await executeAtomQuery(
+      appAtomRegistry,
+      getProjectFileQueryAtom(environmentId, workspaceRoot, fileName),
+      { reportDefect: false, reportFailure: false },
+    );
+    const data = resolveProjectFileQueryData(
+      environmentId,
+      workspaceRoot,
+      fileName,
+      result._tag === "Success" ? result.value : null,
+    );
+    if (data === null || data.exists === false) continue;
+    if (data.truncated) return null;
+    return parseT3ProjectFile(data.contents);
+  }
+  return null;
 }

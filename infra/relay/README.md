@@ -9,7 +9,7 @@ credentials so clients can connect across NAT without manual network configurati
 
 The relay is not in the hot path for application traffic. After a client exchanges its bootstrap
 credential, HTTP and WebSocket sessions flow directly between the client and the environment's
-Cloudflare Tunnel hostname. See [Silan Connect architecture](../../docs/internals/t3-connect.md) and
+Cloudflare Tunnel hostname. See [Silan Connect](../../docs/user/silan-connect.md) and
 [Silan Connect setup](../../docs/operations/connect-setup.md).
 
 ## Code Map

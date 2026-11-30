@@ -103,20 +103,39 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
       }),
     );
 
-    it.effect("prefers a t3.json iconPath over well-known files", () =>
+    it.effect("prefers a silan.json iconPath over t3.json and well-known files", () =>
       Effect.gen(function* () {
         const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
         const path = yield* Path.Path;
         const cwd = yield* makeTempDir;
-        yield* writeTextFile(cwd, "t3.json", '{ "iconPath": "brand/mark.svg" }');
-        yield* writeTextFile(cwd, "brand/mark.svg", "<svg>mark</svg>");
+        yield* writeTextFile(cwd, "silan.json", '{ "iconPath": "brand/silan.svg" }');
+        yield* writeTextFile(cwd, "t3.json", '{ "iconPath": "brand/legacy.svg" }');
+        yield* writeTextFile(cwd, "brand/silan.svg", "<svg>silan</svg>");
+        yield* writeTextFile(cwd, "brand/legacy.svg", "<svg>legacy</svg>");
         yield* writeTextFile(cwd, "favicon.svg", "<svg>favicon</svg>");
 
         const resolved = yield* resolver.resolvePath(cwd);
 
-        expect(resolved).not.toBeNull();
-        expect(resolved).toBe(path.join(cwd, "brand", "mark.svg"));
+        expect(resolved).toBe(path.join(cwd, "brand", "silan.svg"));
       }),
+    );
+
+    it.effect(
+      "prefers a legacy t3.json iconPath over well-known files when silan.json is absent",
+      () =>
+        Effect.gen(function* () {
+          const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, "t3.json", '{ "iconPath": "brand/mark.svg" }');
+          yield* writeTextFile(cwd, "brand/mark.svg", "<svg>mark</svg>");
+          yield* writeTextFile(cwd, "favicon.svg", "<svg>favicon</svg>");
+
+          const resolved = yield* resolver.resolvePath(cwd);
+
+          expect(resolved).not.toBeNull();
+          expect(resolved).toBe(path.join(cwd, "brand", "mark.svg"));
+        }),
     );
 
     it.effect("uses a saved project favicon override", () =>

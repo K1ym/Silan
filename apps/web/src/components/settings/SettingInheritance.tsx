@@ -26,7 +26,7 @@ import { isProjectScopedSettingKey } from "./scopedSettings";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 
 interface InheritanceLayer {
-  readonly key: "project" | "environment" | "t3.json" | "built-in";
+  readonly key: "project" | "environment" | "silan.json" | "built-in";
   readonly label: string;
   readonly value: string;
   readonly effective: boolean;
@@ -150,15 +150,15 @@ export function settingInheritanceLayers(
     set: environmentSet,
   });
   if (fileBacked && target.projectId !== null) {
+    const fromProjectFile = source === "silan.json" || source === "t3.json";
     layers.push({
-      key: "t3.json",
-      label: "t3.json",
-      value:
-        source === "t3.json"
-          ? formatValue(key, target.settings[key], resolve)
-          : resolve(msg("Inherits")),
-      effective: source === "t3.json",
-      set: source === "t3.json",
+      key: "silan.json",
+      label: source === "t3.json" ? "t3.json" : "silan.json",
+      value: fromProjectFile
+        ? formatValue(key, target.settings[key], resolve)
+        : resolve(msg("Inherits")),
+      effective: fromProjectFile,
+      set: fromProjectFile,
     });
   }
   // File-backed defaults come from the resolver, not the schema's decoded null.

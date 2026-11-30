@@ -1,8 +1,8 @@
 # Silan Connect setup
 
-Deployment and client build configuration for **Silan Connect**. The
-[architecture note](../internals/t3-connect.md) explains the trust boundaries; the
-[relay README](../../infra/relay/README.md#deployment) covers deploying `infra/relay`.
+Deployment and client build configuration for **Silan Connect**. See
+[environment authentication](../internals/environment-auth.md) for the session trust boundary and
+the [relay README](../../infra/relay/README.md#deployment) for deploying `infra/relay`.
 
 ## Public application configuration
 

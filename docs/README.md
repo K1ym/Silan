@@ -26,7 +26,6 @@ This directory holds Silan documentation, organized by audience:
 ### Remote access, privacy & system
 
 - [Remote access & direct pairing](./user/remote-access.md)
-- [Silan Connect troubleshooting](./user/t3-connect-troubleshooting.md)
 - [Privacy & product usage data](./user/telemetry.md)
 - [Managed policy](./user/managed-policy.md)
 - [Open-source licenses](./user/open-source-licenses.md)

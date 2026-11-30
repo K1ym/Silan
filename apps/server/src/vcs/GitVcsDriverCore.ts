@@ -27,6 +27,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   GitCommandError,
   type GitCommandFailureReason,
+  PROJECT_FILE_NAMES,
+  SILAN_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
   type ReviewBranchCommitsInput,
   type ReviewDiffChangeType,
@@ -5195,23 +5197,39 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
-  // A new worktree has no files yet, so t3.json and its pattern file come from the ref itself.
+  // Prefer silan.json over legacy t3.json; an invalid silan.json does not fall back to t3.json.
+  const readProjectFileFromRef = Effect.fn("readProjectFileFromRef")(function* (
+    cwd: string,
+    ref: string,
+  ) {
+    for (const fileName of PROJECT_FILE_NAMES) {
+      const projectFile = yield* executeGit(
+        "GitVcsDriver.createWorktree.readProjectFile",
+        cwd,
+        ["show", `${ref}:${fileName}`],
+        { allowNonZeroExit: true },
+      );
+      if (projectFile.exitCode !== 0) continue;
+      return { fileName, file: parseT3ProjectFile(projectFile.stdout) };
+    }
+    return null;
+  });
+
+  // A new worktree has no files yet, so silan.json/t3.json and its pattern file come from the ref itself.
   const readWorktreeSparsePatterns = Effect.fn("readWorktreeSparsePatterns")(function* (
     cwd: string,
     refName: string,
   ) {
     // `git show` does not read a lone - as the previous checkout either.
     const ref = refName === "-" ? "@{-1}" : refName;
-    const projectFile = yield* executeGit(
-      "GitVcsDriver.createWorktree.readProjectFile",
-      cwd,
-      ["show", `${ref}:${T3_PROJECT_FILE_NAME}`],
-      { allowNonZeroExit: true },
-    );
-    if (projectFile.exitCode !== 0) return null;
-    const file = parseT3ProjectFile(projectFile.stdout);
+    const loaded = yield* readProjectFileFromRef(cwd, ref);
+    if (loaded === null) return null;
+    const { fileName, file } = loaded;
     if (file === null) {
-      yield* Effect.logWarning("t3.json is invalid; checking out the full worktree", { cwd, ref });
+      yield* Effect.logWarning(`${fileName} is invalid; checking out the full worktree`, {
+        cwd,
+        ref,
+      });
       return null;
     }
     if (file.worktreeSparsePatternsPath === undefined) return null;
@@ -5230,7 +5248,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         operation: "GitVcsDriver.createWorktree",
         command: "git worktree add",
         cwd,
-        detail: `t3.json names the sparse-checkout pattern file "${file.worktreeSparsePatternsPath}", which is not a file in ${refName}.`,
+        detail: `${fileName} names the sparse-checkout pattern file "${file.worktreeSparsePatternsPath}", which is not a file in ${refName}.`,
       });
     }
     return patterns.stdout;
@@ -5548,35 +5566,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );
+    const loadedProjectFile =
+      !hasSubmodules || options?.submodules != null
+        ? null
+        : // Read HEAD for the same reason: sparse patterns can leave silan.json/t3.json out too.
+          yield* readProjectFileFromRef(worktreePath, "HEAD").pipe(
+            Effect.tap((loaded) =>
+              loaded !== null && loaded.file === null
+                ? Effect.logWarning(
+                    `${loaded.fileName} is invalid; initializing submodules recursively`,
+                    { worktreePath },
+                  )
+                : Effect.void,
+            ),
+            Effect.orElseSucceed(() => null),
+          );
     const submoduleMode = !hasSubmodules
       ? { value: "none" as const, source: "environment" as const }
       : resolveProjectFileBackedSetting(
           "worktreeSubmodules",
           options?.submodules ?? null,
-          options?.submodules != null
-            ? null
-            : // Read HEAD for the same reason: sparse patterns can leave t3.json out too.
-              yield* executeGit(
-                "GitVcsDriver.createWorktree.readProjectFile",
-                worktreePath,
-                ["show", `HEAD:${T3_PROJECT_FILE_NAME}`],
-                { allowNonZeroExit: true },
-              ).pipe(
-                Effect.flatMap((result) => {
-                  if (result.exitCode !== 0) return Effect.succeed(null);
-                  const file = parseT3ProjectFile(result.stdout);
-                  return file === null
-                    ? Effect.logWarning("t3.json is invalid; initializing submodules recursively", {
-                        worktreePath,
-                      }).pipe(Effect.as(null))
-                    : Effect.succeed(file);
-                }),
-                Effect.orElseSucceed(() => null),
-              ),
+          loadedProjectFile?.file ?? null,
+          loadedProjectFile?.fileName,
         );
     if (hasSubmodules && submoduleMode.value === "none" && progress?.onSubmodulesDisabled) {
       yield* progress.onSubmodulesDisabled({
-        source: submoduleMode.source === "t3.json" ? "t3.json" : "settings",
+        source:
+          submoduleMode.source === SILAN_PROJECT_FILE_NAME ||
+          submoduleMode.source === T3_PROJECT_FILE_NAME
+            ? submoduleMode.source
+            : "settings",
       });
     }
     if (submoduleMode.value !== "none") {

@@ -56,7 +56,7 @@ cancel).
 Settling dismisses unanswered async questions and closes idle terminals while keeping their output.
 To stop a long-running action command (such as a dev server) or run a cleanup command (such as
 `cargo clean`) when a thread settles, declare `"stopOnSettle": true` or `"runOnSettle": true` on
-the action in the repository's `t3.json`.
+the action in the repository's `silan.json` (or legacy `t3.json`).
 
 By default, inactive threads settle automatically after seven days, and threads whose linked pull
 request merged settle automatically (work in progress, pending questions or approvals, and active

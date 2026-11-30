@@ -43,4 +43,4 @@ To inspect or revoke active paired devices on a host, open **Settings → Machin
 
 ## Troubleshooting
 
-If a Silan Connect tunnel or remote connection fails to connect, see [Silan Connect troubleshooting](./t3-connect-troubleshooting.md).
+If a Silan Connect tunnel or remote connection fails to connect, see [Silan Connect troubleshooting](./silan-connect.md#troubleshooting).

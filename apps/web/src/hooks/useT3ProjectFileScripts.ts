@@ -1,4 +1,5 @@
 import {
+  SILAN_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
   type EnvironmentId,
   type T3ProjectFile,
@@ -20,7 +21,24 @@ export function useT3ProjectFileState(
   environmentId: EnvironmentId,
   cwd: string | null,
 ): T3ProjectFileState {
-  const query = useProjectFileQuery(environmentId, cwd ?? "", T3_PROJECT_FILE_NAME, cwd !== null);
+  const silanQuery = useProjectFileQuery(
+    environmentId,
+    cwd ?? "",
+    SILAN_PROJECT_FILE_NAME,
+    cwd !== null,
+  );
+  const silanMissing =
+    cwd !== null &&
+    !silanQuery.isPending &&
+    silanQuery.data === null &&
+    silanQuery.readError === null;
+  const legacyQuery = useProjectFileQuery(
+    environmentId,
+    cwd ?? "",
+    T3_PROJECT_FILE_NAME,
+    silanMissing,
+  );
+  const query = silanMissing ? legacyQuery : silanQuery;
   const contents = query.data && !query.data.truncated ? query.data.contents : null;
   const isPending = query.isPending;
   if (contents === null) {

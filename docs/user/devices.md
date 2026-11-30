@@ -80,8 +80,8 @@ If the thread has several devices open, choose one in the viewer. Closing the
 viewer stops streaming and leaves the device available to the agent. Device
 activity also appears in the thread timeline.
 
-Agents drive the device through the `agent-device` command line. T3
-Code installs and starts it only after **Agents can use devices** is on. iOS
+Agents drive the device through the `agent-device` command line. Silan
+installs and starts it only after **Agents can use devices** is on. iOS
 taps build a small test runner on first use, which takes a couple of minutes
 once per server. Restart an existing agent session after granting access so it
 receives the device CLI environment.
@@ -102,9 +102,9 @@ still-image stream and Android cannot show video, except on Expo Simulators.
 ## Simlock hosts (alpha)
 
 [Simlock](https://incubator.callstack.com/simlock/) pools iOS simulators and
-Android emulators across machines. If you run a Simlock gateway, T3 can lease
+Android emulators across machines. If you run a Simlock gateway, Silan can lease
 devices from it. Simlock is new and unreleased, so this integration is an
-alpha: it may change or stop working with a newer Simlock. T3 does not install
+alpha: it may change or stop working with a newer Simlock. Silan does not install
 or manage Simlock; set up the gateway and its workers yourself. It needs a
 gateway and workers built from Simlock's `main` at
 [6316e10](https://github.com/callstackincubator/simlock/commit/6316e10) or
@@ -117,7 +117,7 @@ token: Simlock counts every lease made with one token against the same
 requester, and allows one at a time unless the gateway's
 `lease.maxPerRequester` is raised to the host's **Devices at once**. The token
 leases devices and reaches only its own leases, but commands on a leased device
-run on its worker, so treat it like shell access to your workers. T3 sends it
+run on its worker, so treat it like shell access to your workers. Silan sends it
 with every request, so use an HTTPS gateway URL, or plain HTTP only over an
 encrypted network such as Tailscale. The gateway
 and workers need `capabilities.stream.enabled` and `capabilities.input.enabled`
@@ -131,7 +131,7 @@ Rotation, appearance, text size, device tools, and screenshots are not offered
 for Simlock devices; agents can still do them through `device_open`. On iOS 27
 simulators, typing on your keyboard does nothing; tap the on-screen keyboard
 instead. Workers must run the same agent-device
-version as T3 (see Device tool updates), and agent-device accepts app installs
+version as Silan (see Device tool updates), and agent-device accepts app installs
 for a lease only from the folder it was opened from, which `device_open`
 names. A device cannot reach development servers on your machine through
 localhost; use an address its worker can reach.

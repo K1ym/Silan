@@ -5,8 +5,10 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
+  type ProjectFileName,
   type Project as ProjectRecord,
   type ServerProvider,
+  SILAN_PROJECT_FILE_NAME,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
@@ -101,14 +103,26 @@ const assertProjectWorktree = Effect.fn("mcp.assertProjectWorktree")(function* (
     });
 });
 
-/** The composer falls back to the project's t3.json when no setting picks the mode. */
+/** The composer falls back to the project's silan.json (or legacy t3.json) when no setting picks the mode. */
 const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(function* (
   workspaceRoot: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
-  const contents = yield* fileSystem
-    .readFileString(`${workspaceRoot}/${T3_PROJECT_FILE_NAME}`)
-    .pipe(Effect.orElseSucceed(() => null));
+  const readProjectFile = (fileName: ProjectFileName) =>
+    fileSystem.readFileString(`${workspaceRoot}/${fileName}`).pipe(
+      Effect.map((contents) => ({ found: true as const, contents })),
+      Effect.catchTags({
+        PlatformError: (error) =>
+          Effect.succeed({
+            found: error.reason._tag !== "NotFound",
+            contents: null,
+          }),
+      }),
+    );
+  const silan = yield* readProjectFile(SILAN_PROJECT_FILE_NAME);
+  const contents = silan.found
+    ? silan.contents
+    : (yield* readProjectFile(T3_PROJECT_FILE_NAME)).contents;
   return resolveProjectFileBackedSetting(
     "defaultThreadEnvMode",
     null,
