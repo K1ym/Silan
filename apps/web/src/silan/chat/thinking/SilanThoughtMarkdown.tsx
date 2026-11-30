@@ -3,7 +3,7 @@ import { memo } from "react";
 import { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { createMarkdownRenderer } from "../chat/markdownRenderer";
+import { createMarkdownRenderer } from "../../../components/chat/markdownRenderer";
 
 function ThoughtLink({
   node: _node,

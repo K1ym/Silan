@@ -45,7 +45,7 @@ import { ChatHeader } from "../chat/ChatHeader";
 import { SidebarProvider } from "../ui/sidebar";
 import { SilanBackToChatButton } from "./SilanBackToChatButton";
 import { SilanTimeline } from "./SilanConversation";
-import { WorkAskBlock } from "./WorkApproval";
+import { WorkAskBlock } from "../../silan/chat/thinking/WorkApproval";
 
 const ENV_ID = EnvironmentId.make("env-s10");
 const PROJECT_ID = ProjectId.make("proj-s10");

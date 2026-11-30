@@ -31,16 +31,16 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { cn } from "../../lib/utils";
-import { useRightPanelStore } from "../../rightPanelStore";
-import { SilanCompanionAvatar } from "../../silan/silanAvatars";
-import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
-import { useProjects } from "../../state/entities";
-import type { ChatFileAttachment } from "../../types";
-import { InlineButton } from "../ui/button";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import type { SilanCitationEntity } from "./SilanEntityChip";
+import { useMediaQuery } from "../../../hooks/useMediaQuery";
+import { cn } from "../../../lib/utils";
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { SilanCompanionAvatar } from "../../silanAvatars";
+import { SilanSpaceSeal } from "../../spaces/SilanSpaceSeal";
+import { useProjects } from "../../../state/entities";
+import type { ChatFileAttachment } from "../../../types";
+import { InlineButton } from "../../../components/ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
+import type { SilanCitationEntity } from "../stream/SilanEntityChip";
 import { SilanThoughtMarkdown } from "./SilanThoughtMarkdown";
 import {
   computeSilanFlowerSettleAngles,

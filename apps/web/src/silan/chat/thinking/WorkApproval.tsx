@@ -27,21 +27,21 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { useDeadlinePassed } from "../../hooks/useDeadline";
-import { useNowSecond } from "../../hooks/useNowSecond";
-import { useClientSettings } from "../../hooks/useSettings";
-import { observeResize } from "../../lib/observeResize";
-import { cn, randomUUID } from "../../lib/utils";
-import { rememberSilanRouteSelection } from "../../silan/shell/silanShellState";
-import { recordSilanExpandToThread } from "../../silan/shell/silanThreadReturn";
-import { SilanCompanionAvatar } from "../../silan/silanAvatars";
-import { silan } from "../../state/silan";
-import { useEnvironmentQuery } from "../../state/query";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { formatDayAwareTimestamp } from "../../timestampFormat";
-import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import { InlineButton } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useDeadlinePassed } from "../../../hooks/useDeadline";
+import { useNowSecond } from "../../../hooks/useNowSecond";
+import { useClientSettings } from "../../../hooks/useSettings";
+import { observeResize } from "../../../lib/observeResize";
+import { cn, randomUUID } from "../../../lib/utils";
+import { rememberSilanRouteSelection } from "../../shell/silanShellState";
+import { recordSilanExpandToThread } from "../../shell/silanThreadReturn";
+import { SilanCompanionAvatar } from "../../silanAvatars";
+import { silan } from "../../../state/silan";
+import { useEnvironmentQuery } from "../../../state/query";
+import { useAtomCommand } from "../../../state/use-atom-command";
+import { formatDayAwareTimestamp } from "../../../timestampFormat";
+import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
+import { InlineButton } from "../../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import {
   classifySilanWork,
   extractWorkFileBasename,

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
-import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { sliceSilanCodePoints, stepSilanStreamBuffer } from "./SilanTurnTrace.logic";
+import { useMediaQuery } from "../../../hooks/useMediaQuery";
+import { sliceSilanCodePoints, stepSilanStreamBuffer } from "../thinking/SilanTurnTrace.logic";
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 

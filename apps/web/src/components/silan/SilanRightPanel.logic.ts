@@ -6,7 +6,7 @@ import type {
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 
-import { classifySilanWork } from "./WorkApproval.logic";
+import { classifySilanWork } from "../../silan/chat/thinking/WorkApproval.logic";
 
 export const SILAN_PINNED_TOPICS_STORAGE_KEY = "silan:pinned-topics:v1";
 export const SILAN_TOPIC_DETAILS_ITEMS_STORAGE_KEY = "silan:topic-details-items:v1";

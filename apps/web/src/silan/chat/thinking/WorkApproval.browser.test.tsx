@@ -11,8 +11,8 @@ import { userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
-import { render } from "../../../test/render";
-import { SilanEntityChip } from "./SilanEntityChip";
+import { render } from "../../../../test/render";
+import { SilanEntityChip } from "../stream/SilanEntityChip";
 import { SilanRecoveryCard, WorkAskBlock } from "./WorkApproval";
 
 const sampleProposal: SilanWork = {

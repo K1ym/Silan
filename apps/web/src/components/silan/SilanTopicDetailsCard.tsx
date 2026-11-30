@@ -105,7 +105,7 @@ import {
   toggleSilanTopicDetailsItem,
   type SilanTopicDetailsItem,
 } from "./SilanRightPanel.logic";
-import type { WorkAvatarState } from "./WorkApproval.logic";
+import type { WorkAvatarState } from "../../silan/chat/thinking/WorkApproval.logic";
 
 const TopicDetailsVisibilitySchema = Schema.Struct({
   workspace: Schema.Boolean,

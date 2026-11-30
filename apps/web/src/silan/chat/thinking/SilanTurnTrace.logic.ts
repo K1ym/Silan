@@ -16,7 +16,10 @@ import type {
 } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 
-import { formatShortSilanMonthDay, shortenSilanMemoryLabel } from "./SilanConversation.logic";
+import {
+  formatShortSilanMonthDay,
+  shortenSilanMemoryLabel,
+} from "../../../components/silan/SilanConversation.logic";
 
 export type SilanFlowerStage = "thinking" | "streaming" | "settled";
 

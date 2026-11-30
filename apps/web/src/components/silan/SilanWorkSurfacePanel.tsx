@@ -59,7 +59,7 @@ import {
   formatWorkRunnerName,
   splitWorkStepCommand,
   type WorkAvatarState,
-} from "./WorkApproval.logic";
+} from "../../silan/chat/thinking/WorkApproval.logic";
 
 const DiffPanel = lazy(() => import("../DiffPanel"));
 

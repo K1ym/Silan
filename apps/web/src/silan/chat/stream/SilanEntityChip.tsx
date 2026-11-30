@@ -9,10 +9,14 @@ import type {
 import { useGT } from "gt-react";
 import { ArrowUpRightIcon, BookOpenIcon, FileTextIcon, GlobeIcon } from "lucide-react";
 
-import { SilanCompanionAvatar } from "../../silan/silanAvatars";
-import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
-import { InlineButton } from "../ui/button";
-import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../ui/preview-card";
+import { SilanCompanionAvatar } from "../../silanAvatars";
+import { SilanSpaceSeal } from "../../spaces/SilanSpaceSeal";
+import { InlineButton } from "../../../components/ui/button";
+import {
+  PreviewCard,
+  PreviewCardPopup,
+  PreviewCardTrigger,
+} from "../../../components/ui/preview-card";
 
 export type SilanCitationSpaceScope =
   | { readonly kind: "global" }
