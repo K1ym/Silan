@@ -1635,8 +1635,8 @@ it.effect("keeps the running model for tool rounds and resolves queued work when
         silanModel: {
           ...newEndpoint,
           protocol: "responses",
-          contextWindowTokens: 16_384,
-          maxOutputTokens: 6_144,
+          contextWindowTokens: 32_768,
+          maxOutputTokens: 4_096,
         },
       });
       const body = yield* Effect.promise(() => firstBody.promise);
@@ -4115,7 +4115,7 @@ it.effect("accepts a 2,000-character Chinese message with the default context wi
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
-it.effect.each([16_384, 128_000])(
+it.effect.each([20_480, 128_000])(
   "bounds a 32 KiB inspection by the configured context window (%s)",
   (window) => {
     const pageSize = 2_048;
@@ -4200,7 +4200,7 @@ it.effect.each([16_384, 128_000])(
 
 it.effect("keeps in-use material pages through compaction and recalls each result once", () => {
   const pageSize = 2_048;
-  const window = 16_384;
+  const window = 20_480;
   const text = "ab".repeat(8_192);
   const plan: ReadonlyArray<readonly [string, SilanModelToolCall["arguments"]]> = [
     ["inspectMaterial", { offset: 0, limit: pageSize }],
@@ -8102,6 +8102,12 @@ it.effect("uses owner Notes tools without a Notes client or conversation", () =>
         "t3_notes_create_page",
         "t3_notes_create_block",
         "t3_notes_import_markdown",
+        "t3_notes_update_page",
+        "t3_notes_move_page",
+        "t3_notes_set_page_lifecycle",
+        "t3_notes_update_blocks",
+        "t3_notes_delete_blocks",
+        "t3_notes_move_blocks",
       ],
     );
     const client = McpSchema.McpServerClient.of({
@@ -9018,7 +9024,7 @@ it.effect("uses the dynamic MCP inventory and compacts large tool results", () =
       return toolReply(external.name, { page: requests.length });
     },
     true,
-    16_384,
+    32_768,
   );
   const setup = driver.pipe(
     Layer.provide(
@@ -9075,7 +9081,7 @@ it.effect("uses the dynamic MCP inventory and compacts large tool results", () =
     for (const request of requests) {
       assert.isAtMost(
         estimateSilanInput(request.messages, request.tools) + (request.maxTokens ?? 0),
-        16_384,
+        32_768,
       );
     }
   }).pipe(Effect.provide(setup));

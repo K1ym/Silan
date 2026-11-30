@@ -1,14 +1,20 @@
 import {
   SilanCreateNoteBlockInput,
   SilanCreateNotePageInput,
+  SilanDeleteNoteBlocksInput,
   SilanExportNoteMarkdownInput,
   SilanExportNoteMarkdownResult,
   SilanFindNotePagesInput,
   SilanFindNotePagesResult,
   SilanImportNoteMarkdownInput,
+  SilanMoveNoteBlocksInput,
+  SilanMoveNotePageInput,
   SilanMutateNotesResult,
   SilanNoteMutationError,
   SilanNoteReadError,
+  SilanSetNotePageLifecycleInput,
+  SilanUpdateNoteBlocksInput,
+  SilanUpdateNotePageInput,
 } from "@t3tools/contracts/silan/notes";
 import { Tool, Toolkit } from "effect/ai";
 
@@ -63,6 +69,53 @@ export const SilanNotesToolkit = Toolkit.make(
     description:
       "Append Markdown blocks to a Notes page at expectedRevision. Reuse commandId only for an exact retry.",
     parameters: SilanImportNoteMarkdownInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, false),
+  Tool.make("t3_notes_update_page", {
+    ...write,
+    description:
+      "Change a Notes page's title, icon or favorite flag at expectedRevision. At least one is required.",
+    parameters: SilanUpdateNotePageInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, false),
+  Tool.make("t3_notes_move_page", {
+    ...write,
+    description:
+      "Move a Notes page under another page or to the top level at expectedRevision, optionally at rowOrder. Cycles are refused.",
+    parameters: SilanMoveNotePageInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, false),
+  Tool.make("t3_notes_set_page_lifecycle", {
+    ...write,
+    description:
+      "Archive, trash or restore a Notes page at expectedRevision: lifecycle is archived, trashed or active.",
+    parameters: SilanSetNotePageLifecycleInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, true),
+  Tool.make("t3_notes_update_blocks", {
+    ...write,
+    description:
+      "Rewrite existing blocks of a Notes page in place by blockId at expectedRevision: text or one-block markdown, kind, checked, language, color or icon.",
+    parameters: SilanUpdateNoteBlocksInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, false),
+  Tool.make("t3_notes_delete_blocks", {
+    ...write,
+    description: "Delete blocks and their nested children from a Notes page at expectedRevision.",
+    parameters: SilanDeleteNoteBlocksInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, true),
+  Tool.make("t3_notes_move_blocks", {
+    ...write,
+    description:
+      "Move blocks within a Notes page at expectedRevision: under a parent block or before/after a sibling. Exactly one anchor; subtree cycles are refused.",
+    parameters: SilanMoveNoteBlocksInput,
   })
     .annotate(Tool.Idempotent, true)
     .annotate(Tool.Destructive, false),

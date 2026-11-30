@@ -22,9 +22,10 @@ import {
   normalizeInlineContent,
   normalizeMention,
 } from "../core/inline-content.ts";
-import { inTrash } from "../core/page-tree.ts";
+import { inTrash, pageAncestry } from "../core/page-tree.ts";
 import type {
   Block,
+  BlockMutation,
   InlineContent,
   NotePage,
   StoredFile,
@@ -46,12 +47,20 @@ import {
 } from "../features/editor/composite.ts";
 import {
   appendFragment,
+  deleteBlocks as deleteEditorBlocks,
+  moveBlocks as moveEditorBlocks,
   ordersBetween,
   withoutEmptyPages,
   type EditorTransaction,
 } from "../features/editor/editor-commands.ts";
 import { quickFind } from "../features/quickfind/quick-find.ts";
-import { blockWrites, newPageWrites, pagePatchWrites, type Author } from "./actions.ts";
+import {
+  blockWrites,
+  newPageWrites,
+  pagePatchWrites,
+  type Author,
+  type PagePatch,
+} from "./actions.ts";
 
 /** Operations validate against the current workspace and submit synchronous mutations. The caller owns persistence. */
 
@@ -441,4 +450,271 @@ export function importMarkdown(
   if (!Object.keys(fragment.by_id).length) refuse("bad_request", "markdown holds nothing to add.");
   writeTree(model, page, { mutations: appendFragment(tree, fragment, options) });
   return { page_id: page.id, block_ids: orderedBlocks(fragment).map((block) => block.id) };
+}
+
+/* ── Page lifecycle without a window (S2.3c1) ──────────────────────────── */
+
+export interface UpdatePageInput {
+  page_id?: string;
+  title?: string;
+  /** "" clears the icon. */
+  icon?: string;
+  /** null clears the cover. */
+  cover?: NotePage["cover"] | null;
+  /** null clears the page font (the reader's own). */
+  font?: NotePage["font"] | null;
+  /** null clears full width. */
+  full_width?: boolean | null;
+  /** null clears the layout (the list default). */
+  layout?: NotePage["layout"] | null;
+  /** Adds or drops the page in this person's favorites. */
+  favorite?: boolean;
+}
+
+/** A page's own fields — name, icon, cover, font, width, layout — and its
+ *  place among this person's favorites. Structure is movePage's. */
+export function updatePage(model: Model, input: UpdatePageInput) {
+  const page = writablePage(model, input.page_id);
+  const patch: PagePatch = {};
+  if (input.title !== undefined) patch.title = input.title;
+  if (input.icon !== undefined) patch.icon = input.icon;
+  if (input.cover !== undefined) patch.cover = input.cover ?? undefined;
+  if (input.font !== undefined) patch.font = input.font ?? undefined;
+  if (input.full_width !== undefined)
+    patch.full_width = input.full_width === null ? undefined : input.full_width;
+  if (input.layout !== undefined) patch.layout = input.layout ?? undefined;
+  const mutations = pagePatchWrites(model.state, page.id, patch, model.author);
+  if (input.favorite !== undefined) {
+    const favorites = model.state.preferences.favorites;
+    if (input.favorite !== favorites.includes(page.id)) {
+      mutations.push({
+        type: "set",
+        path: ["preferences", "favorites"],
+        value: input.favorite ? [...favorites, page.id] : favorites.filter((id) => id !== page.id),
+      });
+    }
+  }
+  if (!mutations.length)
+    refuse("bad_request", `${describe(page)} is already as given: nothing to update.`);
+  model.commit(mutations);
+  return { page: summary(pagesOf(model), pagesOf(model)[page.id]!) };
+}
+
+/** A page under another page, or at the top level with parent_id null —
+ *  never under itself or its own descendant, which would cut the branch
+ *  off. `row_order` is its place among its new siblings. */
+export function movePage(
+  model: Model,
+  input: { page_id?: string; parent_id: string | null; row_order?: number },
+) {
+  const page = writablePage(model, input.page_id);
+  const pages = pagesOf(model);
+  if (input.parent_id === page.id)
+    refuse("bad_request", `${describe(page)} cannot be its own parent.`);
+  if (input.parent_id !== null) {
+    const parent = writablePage(model, input.parent_id);
+    if (parent.kind === "database")
+      refuse(
+        "bad_request",
+        `${describe(parent)} is a database: its rows are made in it, not moved in.`,
+      );
+    if (pageAncestry(pages, parent.id).some((ancestor) => ancestor.id === page.id))
+      refuse(
+        "bad_request",
+        `${describe(page)} cannot move inside ${describe(parent)}: that page is under it.`,
+      );
+  }
+  const roots = model.state.roots;
+  const mutations: WorkspaceMutation[] = pagePatchWrites(
+    model.state,
+    page.id,
+    {
+      parent_id: input.parent_id,
+      ...(input.row_order === undefined ? {} : { row_order: input.row_order }),
+    },
+    model.author,
+  );
+  if (input.parent_id === null && !roots.includes(page.id))
+    mutations.push({ type: "set", path: ["roots"], value: [...roots, page.id] });
+  if (input.parent_id !== null && roots.includes(page.id))
+    mutations.push({
+      type: "set",
+      path: ["roots"],
+      value: roots.filter((id) => id !== page.id),
+    });
+  if (!mutations.length)
+    refuse("bad_request", `${describe(page)} already stands where given: nothing to move.`);
+  model.commit(mutations);
+  return { page: summary(pagesOf(model), pagesOf(model)[page.id]!) };
+}
+
+/** A page to the trash — the links to it stay, and read as in the trash. */
+export function archivePage(model: Model, input: { page_id?: string }) {
+  const page = writablePage(model, input.page_id);
+  const mutations = pagePatchWrites(
+    model.state,
+    page.id,
+    { archived: true, archived_at: new Date().toISOString() },
+    model.author,
+  );
+  if (!mutations.length) refuse("bad_request", `${describe(page)} is already in the trash.`);
+  model.commit(mutations);
+  return { page: summary(pagesOf(model), pagesOf(model)[page.id]!) };
+}
+
+/** A page back from the trash, where it stood before. */
+export function restorePage(model: Model, input: { page_id?: string }) {
+  const page = writablePage(model, input.page_id, { trash: true });
+  const mutations = pagePatchWrites(
+    model.state,
+    page.id,
+    { archived: undefined, archived_at: undefined },
+    model.author,
+  );
+  if (!mutations.length) refuse("bad_request", `${describe(page)} is not in the trash.`);
+  model.commit(mutations);
+  return { page: summary(pagesOf(model), pagesOf(model)[page.id]!) };
+}
+
+/** A page and its history gone for good — the links to it dangle. */
+export function deletePage(model: Model, input: { page_id?: string }) {
+  const page = writablePage(model, input.page_id, { trash: true });
+  const roots = model.state.roots;
+  model.commit([
+    { type: "delete", path: ["pages", page.id] },
+    { type: "delete", path: ["versions", page.id] },
+    ...(roots.includes(page.id)
+      ? [
+          {
+            type: "set" as const,
+            path: ["roots"],
+            value: roots.filter((id) => id !== page.id),
+          },
+        ]
+      : []),
+  ]);
+  return { page_id: page.id };
+}
+
+/** A page among this person's favorites, or off that list. */
+export function setFavorite(model: Model, input: { page_id?: string; favorite: boolean }) {
+  const page = pageOf(model, input.page_id, { trash: true });
+  const favorites = model.state.preferences.favorites;
+  if (input.favorite !== favorites.includes(page.id)) {
+    model.commit([
+      {
+        type: "set",
+        path: ["preferences", "favorites"],
+        value: input.favorite ? [...favorites, page.id] : favorites.filter((id) => id !== page.id),
+      },
+    ]);
+  }
+  return { page_id: page.id, favorite: input.favorite };
+}
+
+/* ── Paragraphs edited where they stand (S2.3c2) ──────────────────────── */
+
+export interface BlockPatchInput extends ParagraphInput {
+  block_id: string;
+  /** Rewrites the paragraph from one block of Markdown (a heading stays a
+   *  heading, a to-do keeps its tick). Give text or markdown, not both. */
+  markdown?: string;
+}
+
+/** Paragraphs rewritten in place, each keeping its id and its place — the
+ *  block_ids given, in order. A sub-page shown in place is its page's
+ *  (updatePage), not a paragraph to patch. */
+export function updateBlocks(
+  model: Model,
+  input: { page_id?: string; blocks: ReadonlyArray<BlockPatchInput> },
+) {
+  const page = documentPage(model, input.page_id);
+  const { tree } = composed(model, page);
+  if (
+    !input.blocks.length ||
+    new Set(input.blocks.map(({ block_id }) => block_id)).size !== input.blocks.length
+  )
+    refuse("bad_request", "blocks names distinct paragraphs, at least one.");
+  const mutations: BlockMutation[] = input.blocks.map(({ block_id, markdown, ...patch }) => {
+    const original = blockIn(tree, block_id);
+    if (markdown !== undefined) {
+      const fragment = markdownToBlockTree(markdown, () => createId("block"));
+      const roots = orderedBlocks(fragment);
+      if (roots.length !== 1 || Object.keys(fragment.by_id).length !== 1)
+        refuse("bad_request", "markdown rewriting a paragraph holds exactly one block.");
+      const source = roots[0]!;
+      const rewritten = shaped(
+        model,
+        { ...patch, kind: patch.kind ?? (source.kind as NonNullable<ParagraphInput["kind"]>) },
+        original,
+      );
+      rewritten.content = source.content;
+      return { action: "put" as const, block: rewritten };
+    }
+    return { action: "put" as const, block: shaped(model, patch, original) };
+  });
+  writeTree(model, page, { mutations });
+  return { page_id: page.id, block_ids: input.blocks.map(({ block_id }) => block_id) };
+}
+
+/** Paragraphs out, with everything nested in them — the page keeps at
+ *  least one empty paragraph to write in. */
+export function deleteBlocks(
+  model: Model,
+  input: { page_id?: string; block_ids: ReadonlyArray<string> },
+) {
+  const page = documentPage(model, input.page_id);
+  const { tree } = composed(model, page);
+  const ids = blockIds(tree, [...input.block_ids]);
+  if (ids.some((id) => tree.by_id[id]?.kind === "page"))
+    refuse(
+      "bad_request",
+      "A sub-page shown in place is managed as a page (page ops), not deleted as a paragraph.",
+    );
+  const transaction = deleteEditorBlocks(tree, ids, createId("block"));
+  writeTree(model, page, transaction);
+  return { page_id: page.id, block_ids: ids };
+}
+
+/** Paragraphs moved together, in order — into a paragraph as its last
+ *  children (parent_block_id), or above or below another paragraph —
+ *  never inside themselves. */
+export function moveBlocks(
+  model: Model,
+  input: {
+    page_id?: string;
+    block_ids: ReadonlyArray<string>;
+    parent_block_id?: string;
+    before_id?: string;
+    after_id?: string;
+  },
+) {
+  const page = documentPage(model, input.page_id);
+  const { tree } = composed(model, page);
+  const ids = blockIds(tree, [...input.block_ids]);
+  const anchors = [input.parent_block_id, input.before_id, input.after_id].filter(
+    (value) => value !== undefined,
+  );
+  if (anchors.length !== 1)
+    refuse("bad_request", "Give exactly one of parent_block_id, before_id or after_id.");
+  const target =
+    input.parent_block_id !== undefined
+      ? { id: input.parent_block_id, edge: "inside" as const }
+      : input.before_id !== undefined
+        ? { id: input.before_id, edge: "above" as const }
+        : { id: input.after_id!, edge: "below" as const };
+  const anchor = blockIn(tree, target.id);
+  if (ids.some((id) => tree.by_id[id]?.kind === "page"))
+    refuse(
+      "bad_request",
+      "A sub-page shown in place is managed as a page (movePage), not moved as a paragraph.",
+    );
+  if (anchor.kind === "page" && target.edge === "inside")
+    refuse(
+      "bad_request",
+      "A sub-page shown in place holds its own paragraphs (page ops), not ones moved in here.",
+    );
+  const transaction = moveEditorBlocks(tree, ids, target);
+  writeTree(model, page, transaction);
+  return { page_id: page.id, block_ids: ids };
 }

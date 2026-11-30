@@ -107,6 +107,7 @@ export const SilanNotePageFields = Schema.Struct({
   full_width: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   layout: Schema.optionalKey(Schema.NullOr(Schema.Literals(["list", "gallery"]))),
   row_order: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  favorite: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   properties: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
   property_files: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
   database: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
@@ -379,6 +380,102 @@ export const SilanImportNoteMarkdownInput = Schema.Struct({
   ...target,
   markdown: noteText,
 });
+export const SilanUpdateNotePageInput = Schema.Struct({
+  commandId,
+  ...target,
+  title: Schema.optionalKey(title),
+  icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  favorite: Schema.optionalKey(Schema.Boolean),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.title !== undefined ||
+      input.icon !== undefined ||
+      input.favorite !== undefined ||
+      "updatePage changes at least one of title, icon or favorite",
+  ),
+);
+export const SilanMoveNotePageInput = Schema.Struct({
+  commandId,
+  ...target,
+  parentId: Schema.NullOr(SilanWorkObjectId),
+  rowOrder: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+});
+export const SilanSetNotePageLifecycleInput = Schema.Struct({
+  commandId,
+  ...target,
+  lifecycle: Schema.Literals(["archived", "trashed", "active"]),
+});
+const blockColor = Schema.Literals([
+  "",
+  "gray",
+  "brown",
+  "orange",
+  "yellow",
+  "green",
+  "blue",
+  "purple",
+  "pink",
+  "red",
+  "gray_background",
+  "brown_background",
+  "orange_background",
+  "yellow_background",
+  "green_background",
+  "blue_background",
+  "purple_background",
+  "pink_background",
+  "red_background",
+]);
+export const SilanNoteBlockPatch = Schema.Struct({
+  blockId: SilanNoteBlockId,
+  text: Schema.optionalKey(noteText),
+  markdown: Schema.optionalKey(noteText),
+  kind: SilanCreateNoteBlockInput.fields.kind,
+  checked: Schema.optionalKey(Schema.Boolean),
+  language: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  color: Schema.optionalKey(blockColor),
+  icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      !(input.text !== undefined && input.markdown !== undefined) ||
+      "Give text or markdown, not both",
+  ),
+  Schema.makeFilter(
+    (input) =>
+      ["text", "markdown", "kind", "checked", "language", "color", "icon"].some(
+        (key) => input[key as keyof typeof input] !== undefined,
+      ) || "A block patch changes at least one field",
+  ),
+);
+export type SilanNoteBlockPatch = typeof SilanNoteBlockPatch.Type;
+const blockIds = Schema.NonEmptyArray(SilanNoteBlockId).check(Schema.isMaxLength(32));
+export const SilanUpdateNoteBlocksInput = Schema.Struct({
+  commandId,
+  ...target,
+  blocks: Schema.NonEmptyArray(SilanNoteBlockPatch).check(Schema.isMaxLength(32)),
+});
+export const SilanDeleteNoteBlocksInput = Schema.Struct({
+  commandId,
+  ...target,
+  blockIds,
+});
+export const SilanMoveNoteBlocksInput = Schema.Struct({
+  commandId,
+  ...target,
+  blockIds,
+  parentBlockId: Schema.optionalKey(SilanNoteBlockId),
+  beforeBlockId: Schema.optionalKey(SilanNoteBlockId),
+  afterBlockId: Schema.optionalKey(SilanNoteBlockId),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      [input.parentBlockId, input.beforeBlockId, input.afterBlockId].filter(
+        (anchor) => anchor !== undefined,
+      ).length === 1 || "Give exactly one of parentBlockId, beforeBlockId or afterBlockId",
+  ),
+);
 
 export type SilanFindNotePagesInput = typeof SilanFindNotePagesInput.Type;
 export type SilanFindNotePagesResult = typeof SilanFindNotePagesResult.Type;
@@ -387,3 +484,19 @@ export type SilanExportNoteMarkdownResult = typeof SilanExportNoteMarkdownResult
 export type SilanCreateNotePageInput = typeof SilanCreateNotePageInput.Type;
 export type SilanCreateNoteBlockInput = typeof SilanCreateNoteBlockInput.Type;
 export type SilanImportNoteMarkdownInput = typeof SilanImportNoteMarkdownInput.Type;
+export type SilanUpdateNotePageInput = typeof SilanUpdateNotePageInput.Type;
+export type SilanMoveNotePageInput = typeof SilanMoveNotePageInput.Type;
+export type SilanSetNotePageLifecycleInput = typeof SilanSetNotePageLifecycleInput.Type;
+export type SilanUpdateNoteBlocksInput = typeof SilanUpdateNoteBlocksInput.Type;
+export type SilanDeleteNoteBlocksInput = typeof SilanDeleteNoteBlocksInput.Type;
+export type SilanMoveNoteBlocksInput = typeof SilanMoveNoteBlocksInput.Type;
+/** Every note write a gated run or tool may issue against one object. */
+export type SilanNoteWriteInput =
+  | SilanCreateNoteBlockInput
+  | SilanImportNoteMarkdownInput
+  | SilanUpdateNotePageInput
+  | SilanMoveNotePageInput
+  | SilanSetNotePageLifecycleInput
+  | SilanUpdateNoteBlocksInput
+  | SilanDeleteNoteBlocksInput
+  | SilanMoveNoteBlocksInput;

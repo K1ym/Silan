@@ -722,9 +722,15 @@ it("offers only Notes tools for an owner Notes MCP fixture", () => {
   expect(owner.t3.map(({ name }) => normalizeToolName(name)).sort()).toEqual([
     "t3_notes_create_block",
     "t3_notes_create_page",
+    "t3_notes_delete_blocks",
     "t3_notes_export_markdown",
     "t3_notes_find_pages",
     "t3_notes_import_markdown",
+    "t3_notes_move_blocks",
+    "t3_notes_move_page",
+    "t3_notes_set_page_lifecycle",
+    "t3_notes_update_blocks",
+    "t3_notes_update_page",
   ]);
   expect(ordinary.t3.some(({ name }) => name.includes("__t3_notes_"))).toBe(false);
   expect(

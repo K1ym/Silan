@@ -88,14 +88,21 @@ import {
   SilanNoteError,
   type SilanCreateNoteBlockInput,
   type SilanCreateNotePageInput,
+  type SilanDeleteNoteBlocksInput,
   type SilanExportNoteMarkdownInput,
   type SilanFindNotePagesInput,
   type SilanImportNoteMarkdownInput,
+  type SilanMoveNoteBlocksInput,
+  type SilanMoveNotePageInput,
   type SilanMutateNotesInput,
   type SilanMutateNotesResult,
   type SilanNoteActor,
   type SilanNoteMutationError,
   type SilanNoteReadError,
+  type SilanNoteWriteInput,
+  type SilanSetNotePageLifecycleInput,
+  type SilanUpdateNoteBlocksInput,
+  type SilanUpdateNotePageInput,
   type SilanFindNotePagesResult,
   type SilanExportNoteMarkdownResult,
 } from "@t3tools/contracts/silan/notes";
@@ -442,6 +449,12 @@ export class SilanService extends Context.Service<
     readonly createNotePage: NoteOperation<SilanCreateNotePageInput>;
     readonly createNoteBlock: NoteOperation<SilanCreateNoteBlockInput>;
     readonly importNoteMarkdown: NoteOperation<SilanImportNoteMarkdownInput>;
+    readonly updateNotePage: NoteOperation<SilanUpdateNotePageInput>;
+    readonly moveNotePage: NoteOperation<SilanMoveNotePageInput>;
+    readonly setNotePageLifecycle: NoteOperation<SilanSetNotePageLifecycleInput>;
+    readonly updateNoteBlocks: NoteOperation<SilanUpdateNoteBlocksInput>;
+    readonly deleteNoteBlocks: NoteOperation<SilanDeleteNoteBlocksInput>;
+    readonly moveNoteBlocks: NoteOperation<SilanMoveNoteBlocksInput>;
     readonly findRunNotePages: NoteRunRead<SilanFindNotePagesInput, SilanFindNotePagesResult>;
     readonly exportRunNoteMarkdown: NoteRunRead<
       SilanExportNoteMarkdownInput,
@@ -455,7 +468,7 @@ export class SilanService extends Context.Service<
     readonly appendRunNote: (
       job: SilanJob,
       run: NoteRun,
-      input: SilanCreateNoteBlockInput | SilanImportNoteMarkdownInput,
+      input: SilanNoteWriteInput,
       namedPage: boolean,
     ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
     readonly mutateNotes: (
@@ -2006,6 +2019,14 @@ const make = Effect.gen(function* () {
     importNoteMarkdown: Effect.fn("SilanService.importNoteMarkdown")(
       clientNotes(notes.importMarkdown),
     ),
+    updateNotePage: Effect.fn("SilanService.updateNotePage")(clientNotes(notes.updatePage)),
+    moveNotePage: Effect.fn("SilanService.moveNotePage")(clientNotes(notes.movePage)),
+    setNotePageLifecycle: Effect.fn("SilanService.setNotePageLifecycle")(
+      clientNotes(notes.setPageLifecycle),
+    ),
+    updateNoteBlocks: Effect.fn("SilanService.updateNoteBlocks")(clientNotes(notes.updateBlocks)),
+    deleteNoteBlocks: Effect.fn("SilanService.deleteNoteBlocks")(clientNotes(notes.deleteBlocks)),
+    moveNoteBlocks: Effect.fn("SilanService.moveNoteBlocks")(clientNotes(notes.moveBlocks)),
     findRunNotePages: Effect.fn("SilanService.findRunNotePages")(function* (job, run, input) {
       const owner = yield* authorizeNoteRun(job, run);
       const conversation = yield* store
@@ -2068,9 +2089,17 @@ const make = Effect.gen(function* () {
           }
           return owner;
         });
-        return "markdown" in input
-          ? notes.importMarkdown(allowed, input, "silan")
-          : notes.createBlock(allowed, input, "silan");
+        if ("markdown" in input) return notes.importMarkdown(allowed, input, "silan");
+        if ("blocks" in input) return notes.updateBlocks(allowed, input, "silan");
+        if ("blockIds" in input)
+          return "parentBlockId" in input || "beforeBlockId" in input || "afterBlockId" in input
+            ? notes.moveBlocks(allowed, input, "silan")
+            : notes.deleteBlocks(allowed, input, "silan");
+        if ("parentId" in input) return notes.movePage(allowed, input, "silan");
+        if ("lifecycle" in input) return notes.setPageLifecycle(allowed, input, "silan");
+        return "text" in input
+          ? notes.createBlock(allowed, input, "silan")
+          : notes.updatePage(allowed, input, "silan");
       }),
     ),
     mutateNotes: Effect.fn("SilanService.mutateNotes")(clientNotes(notes.mutate)),

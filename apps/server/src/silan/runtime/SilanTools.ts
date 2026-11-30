@@ -58,9 +58,16 @@ import {
 import {
   SilanCreateNotePageInput,
   SilanCreateNoteBlockInput,
+  SilanDeleteNoteBlocksInput,
   SilanExportNoteMarkdownInput,
   SilanFindNotePagesInput,
   SilanImportNoteMarkdownInput,
+  SilanMoveNoteBlocksInput,
+  SilanMoveNotePageInput,
+  SilanNoteBlockPatch,
+  SilanSetNotePageLifecycleInput,
+  SilanUpdateNoteBlocksInput,
+  SilanUpdateNotePageInput,
   type SilanExportNoteMarkdownResult,
   type SilanFindNotePagesResult,
   type SilanMutateNotesResult,
@@ -192,6 +199,7 @@ const cursorProperties = {
   lossOffset: { type: "integer", minimum: 0 },
 };
 const noteBlockKinds = SilanCreateNoteBlockInput.fields.kind.schema.literals;
+const noteBlockColors = SilanNoteBlockPatch.fields.color.schema.literals;
 
 const workPathProperty = { type: "string" };
 const workResultProperties = {
@@ -806,6 +814,127 @@ const toolInventory = [
     },
   },
   {
+    name: "updateNote",
+    access: "write",
+    description:
+      "Change a Notes page's title, icon or favorite flag in place. At least one is required. On revision conflict, read the latest revision and decide again.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        expectedRevision: revisionProperty,
+        title: { type: "string", minLength: 1, maxLength: 512 },
+        icon: { type: "string", maxLength: 64 },
+        favorite: { type: "boolean" },
+      },
+      required: ["objectId", "expectedRevision"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "moveNote",
+    access: "write",
+    description:
+      "Move a Notes page under another page (parentId) or back to the top level (parentId null), optionally at rowOrder. Moving a page into itself or its own subtree is refused.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        expectedRevision: revisionProperty,
+        parentId: { anyOf: [idProperty, { type: "null" }] },
+        rowOrder: { anyOf: [{ type: "number" }, { type: "null" }] },
+      },
+      required: ["objectId", "expectedRevision", "parentId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "setNoteLifecycle",
+    access: "write",
+    description:
+      "Archive, trash or restore a Notes page: lifecycle is archived, trashed or active. Trashing or archiving detaches sub-pages; restoring an archived page needs a current expectedRevision.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        expectedRevision: revisionProperty,
+        lifecycle: { enum: ["archived", "trashed", "active"] },
+      },
+      required: ["objectId", "expectedRevision", "lifecycle"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "updateNoteBlocks",
+    access: "write",
+    description:
+      "Rewrite existing blocks of a Notes page in place by blockId: set text (or one-block markdown), kind, checked, language, color or icon. Block ids stay stable; siblings are untouched.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        expectedRevision: revisionProperty,
+        blocks: {
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "object",
+            properties: {
+              blockId: idProperty,
+              text: { type: "string", maxLength: 16_384 },
+              markdown: { type: "string", maxLength: 16_384 },
+              kind: { enum: noteBlockKinds },
+              checked: { type: "boolean" },
+              language: { type: "string", maxLength: 64 },
+              color: { enum: noteBlockColors },
+              icon: { type: "string", maxLength: 64 },
+            },
+            required: ["blockId"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["objectId", "expectedRevision", "blocks"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "deleteNoteBlocks",
+    access: "write",
+    description:
+      "Delete blocks and their nested children from a Notes page. The page keeps one empty paragraph when emptied.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        expectedRevision: revisionProperty,
+        blockIds: blockIdsProperty,
+      },
+      required: ["objectId", "expectedRevision", "blockIds"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "moveNoteBlocks",
+    access: "write",
+    description:
+      "Move blocks within a Notes page: under a parent block (parentBlockId), or before/after a sibling (beforeBlockId/afterBlockId). Exactly one anchor; moving a block into its own subtree is refused.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        expectedRevision: revisionProperty,
+        blockIds: blockIdsProperty,
+        parentBlockId: idProperty,
+        beforeBlockId: idProperty,
+        afterBlockId: idProperty,
+      },
+      required: ["objectId", "expectedRevision", "blockIds"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "updatePlan",
     access: "write",
     description:
@@ -857,6 +986,15 @@ export const SILAN_TOOLS: ReadonlyArray<SilanModelToolDefinition> = toolInventor
 const toolAccess = new Map<string, "readOnly" | "write" | "serial">(
   toolInventory.map(({ name, access }) => [name, access]),
 );
+const noteWriteTools = new Set([
+  "appendToNote",
+  "updateNote",
+  "moveNote",
+  "setNoteLifecycle",
+  "updateNoteBlocks",
+  "deleteNoteBlocks",
+  "moveNoteBlocks",
+]);
 
 export function isReadOnlySilanTool(call: SilanModelToolCall) {
   return toolAccess.get(call.toolName) === "readOnly";
@@ -881,11 +1019,44 @@ const CreateNoteArguments = Schema.Struct({ title: SilanCreateNotePageInput.fiel
 const decodeCreateNote = Schema.decodeUnknownResult(CreateNoteArguments, noteArgs);
 const { commandId: _blockCommandId, ...blockFields } = SilanCreateNoteBlockInput.fields;
 const { commandId: _importCommandId, ...importFields } = SilanImportNoteMarkdownInput.fields;
+const { commandId: _updatePageCommandId, ...updatePageFields } = SilanUpdateNotePageInput.fields;
+const { commandId: _movePageCommandId, ...movePageFields } = SilanMoveNotePageInput.fields;
+const { commandId: _lifecycleCommandId, ...lifecycleFields } =
+  SilanSetNotePageLifecycleInput.fields;
+const { commandId: _updateBlocksCommandId, ...updateBlocksFields } =
+  SilanUpdateNoteBlocksInput.fields;
+const { commandId: _deleteBlocksCommandId, ...deleteBlocksFields } =
+  SilanDeleteNoteBlocksInput.fields;
+const { commandId: _moveBlocksCommandId, ...moveBlocksFields } = SilanMoveNoteBlocksInput.fields;
 const AppendNoteArguments = Schema.Union([
   Schema.Struct(blockFields).check(
     Schema.makeFilter((input) => !(input.parentBlockId && input.afterBlockId)),
   ),
   Schema.Struct(importFields),
+  Schema.Struct(updatePageFields).check(
+    Schema.makeFilter(
+      (input) =>
+        input.title !== undefined ||
+        input.icon !== undefined ||
+        input.favorite !== undefined ||
+        "updateNote changes at least one of title, icon or favorite",
+    ),
+  ),
+  Schema.Struct(movePageFields),
+  Schema.Struct(lifecycleFields),
+  Schema.Struct(updateBlocksFields),
+  Schema.Struct(deleteBlocksFields),
+  Schema.Struct(moveBlocksFields).check(
+    Schema.makeFilter((input) => {
+      const anchors = [input.parentBlockId, input.beforeBlockId, input.afterBlockId].filter(
+        (anchor) => anchor !== undefined,
+      ).length;
+      return (
+        anchors === 1 ||
+        "moveNoteBlocks takes exactly one of parentBlockId, beforeBlockId or afterBlockId"
+      );
+    }),
+  ),
 ]);
 const decodeAppendNote = Schema.decodeUnknownResult(AppendNoteArguments, noteArgs);
 type NoteActions = {
@@ -1283,6 +1454,12 @@ export function writeCallTarget(call: SilanModelToolCall) {
     case "createNote":
       return [args.title];
     case "appendToNote":
+    case "updateNote":
+    case "moveNote":
+    case "setNoteLifecycle":
+    case "updateNoteBlocks":
+    case "deleteNoteBlocks":
+    case "moveNoteBlocks":
       return [args.objectId];
     case "proposeWork":
       return [args.matterId, args.title];
@@ -1960,7 +2137,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       ...(noteTarget === undefined ? {} : { target: noteTarget }),
     });
   }
-  if (call.toolName === "createNote" || call.toolName === "appendToNote") {
+  if (call.toolName === "createNote" || noteWriteTools.has(call.toolName)) {
     const operation =
       call.toolName === "createNote"
         ? Result.map(decodeCreateNote(call.arguments), actions.notes.createNote)
