@@ -1,0 +1,936 @@
+import { CommandId, type ProjectId, type RunId, ThreadId } from "@t3tools/contracts";
+import {
+  SilanBotGroupId,
+  SilanLaunchBotThreadResult,
+  SilanMutateBotGroupResult,
+  SilanStopBotResult,
+  type SilanBot,
+  type SilanBotGroup,
+  type SilanBotHold,
+  type SilanBotProjectMembership,
+  type SilanBotRunner,
+  type SilanBotThreadAssignment,
+  type SilanLaunchBotThreadInput,
+  type SilanMutateBotGroupInput,
+  type SilanStopBotInput,
+} from "@t3tools/contracts/silan/bots";
+import {
+  SilanRevision,
+  type SilanConversation,
+  type SilanSpaceId,
+  type SilanSpaceMountId,
+  type SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanAccessDeniedError } from "@t3tools/contracts/silan/protocol";
+import { stableStringify } from "@t3tools/shared/relaySigning";
+import * as Digest from "effect/crypto/Digest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+
+import type { SilanOwner } from "../../foundation/SilanStore.ts";
+import {
+  evaluateBotLaunch,
+  normalizeMembershipPatch,
+  type ApprovedBotLaunchPlan,
+  type BotLaunchCaller,
+} from "../SilanBotGovernance.ts";
+import { isLiveWorkRun } from "../SilanRecovery.ts";
+import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
+import type { SilanBotGovernance } from "./botGovernance.ts";
+import { formatBotGuidancePrompt, type SilanBotPrompts } from "./botPrompts.ts";
+import {
+  GROUP_DISCUSSION_PROJECT_TITLE,
+  decodeAssignment,
+  decodeGroup,
+  encodeAssignment,
+  encodeGroup,
+  fail,
+  nextRevision,
+  sqlFailed,
+  type Authorize,
+  type PublishBotEvent,
+  type SilanBotDeps,
+  type SilanBotPublishEvent,
+  type SilanBotShared,
+  type ThreadStatus,
+} from "./botShared.ts";
+import type { SilanBotThreadSupervisor } from "./botThreadSupervisor.ts";
+
+const mutateGroupReceiptCodec = Schema.fromJsonString(SilanMutateBotGroupResult);
+const launchThreadReceiptCodec = Schema.fromJsonString(SilanLaunchBotThreadResult);
+const stopBotReceiptCodec = Schema.fromJsonString(SilanStopBotResult);
+
+const isCrossSpaceTemporaryBot = (bot: SilanBot, targetSpaceId: SilanSpaceId | null): boolean =>
+  bot.tenancy === "temporary" && bot.spaceId != null && bot.spaceId !== targetSpaceId;
+
+export function makeBotGroups(
+  deps: SilanBotDeps,
+  shared: SilanBotShared,
+  prompts: SilanBotPrompts,
+  governance: SilanBotGovernance,
+  supervisor: SilanBotThreadSupervisor,
+) {
+  const { store, sql, random, digest, lock, execution, spaces, encoder } = deps;
+
+  const readActiveGroup = Effect.fn("SilanBotService.readActiveGroup")(function* (
+    owner: SilanOwner,
+    groupId: SilanBotGroupId,
+  ) {
+    const [row] = yield* sql<{ readonly json: string }>`
+      SELECT group_json AS json FROM silan_bot_groups
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND group_id = ${groupId}
+        AND lifecycle = 'active'
+      LIMIT 1
+    `;
+    return row ? decodeGroup(row.json) : undefined;
+  });
+
+  const mutateGroup = Effect.fn("SilanBotService.mutateGroup")(
+    function* (authorize: Authorize, input: SilanMutateBotGroupInput, notify: PublishBotEvent) {
+      let syncedConversation: SilanConversation | undefined;
+      let syncedConversationSequence: number | undefined;
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "mutateBotGroup",
+        commandId: input.commandId,
+        fingerprint: [stableStringify(input.change)],
+        codec: mutateGroupReceiptCodec,
+        revisionOf: ({ group }) => group.revision,
+        mutate: Effect.fn("SilanBotService.mutateGroup.apply")(function* (owner, now) {
+          yield* shared.ensureScopeState(owner, now);
+          const { change } = input;
+          const botsMap = yield* shared.readBotsMap(owner);
+
+          if (change.action === "create") {
+            const targetSpaceId = change.spaceId ?? null;
+            if (targetSpaceId !== null) {
+              yield* shared.requireSpaceExists(owner, targetSpaceId);
+            }
+            for (const member of change.members) {
+              const found = botsMap.get(member.botId);
+              if (!found) return yield* fail("notFound");
+              if (isCrossSpaceTemporaryBot(found, targetSpaceId)) {
+                return yield* fail("crossSpaceForbidden");
+              }
+            }
+            const lead = change.lead ?? { kind: "silan" as const };
+            if (lead.kind === "bot") {
+              const foundLead = botsMap.get(lead.botId);
+              if (!foundLead) return yield* fail("notFound");
+              if (isCrossSpaceTemporaryBot(foundLead, targetSpaceId)) {
+                return yield* fail("crossSpaceForbidden");
+              }
+            }
+            const id =
+              change.groupId ??
+              SilanBotGroupId.make(
+                `grp_${(yield* random.uuidV4()).replaceAll("-", "").slice(0, 16)}`,
+              );
+            const group: SilanBotGroup = {
+              id,
+              environmentId: owner.environmentId,
+              ownerScope: owner.ownerScope,
+              revision: SilanRevision.make(1),
+              title: change.title,
+              goal: change.goal ?? null,
+              spaceId: targetSpaceId,
+              projectId: change.projectId ?? null,
+              conversationId: change.conversationId ?? null,
+              lead,
+              members: change.members,
+              lifecycle: "active",
+              createdAt: now,
+              updatedAt: now,
+            };
+            yield* sql`
+                INSERT INTO silan_bot_groups (
+                  environment_id, owner_scope, group_id, revision, lifecycle, space_id, project_id,
+                  conversation_id, group_json, created_at, updated_at
+                ) VALUES (
+                  ${owner.environmentId}, ${owner.ownerScope}, ${group.id}, ${group.revision},
+                  ${group.lifecycle}, ${targetSpaceId}, ${group.projectId}, ${group.conversationId},
+                  ${encodeGroup(group)}, ${now}, ${now}
+                )
+              `;
+            return { group };
+          }
+
+          const [existingRow] = yield* sql<{ readonly json: string }>`
+              SELECT group_json AS json FROM silan_bot_groups
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND group_id = ${change.groupId}
+            `;
+          if (!existingRow) return yield* fail("groupNotFound");
+          const current = decodeGroup(existingRow.json);
+          if (current.revision !== change.expectedRevision) {
+            return yield* fail("revisionConflict");
+          }
+
+          if (change.action === "archive") {
+            const group: SilanBotGroup = {
+              ...current,
+              revision: nextRevision(current.revision),
+              lifecycle: "archived",
+              updatedAt: now,
+            };
+            yield* sql`
+                UPDATE silan_bot_groups
+                SET revision = ${group.revision}, lifecycle = ${group.lifecycle},
+                  group_json = ${encodeGroup(group)}, updated_at = ${now}
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND group_id = ${group.id}
+              `;
+            return { group };
+          }
+
+          const nextSpaceId =
+            change.spaceId !== undefined ? change.spaceId : (current.spaceId ?? null);
+          if (change.spaceId !== undefined && change.spaceId !== null) {
+            yield* shared.requireSpaceExists(owner, change.spaceId);
+          }
+          if (change.conversationId !== undefined) {
+            if (
+              current.conversationId !== null &&
+              current.conversationId !== change.conversationId
+            ) {
+              return yield* fail("invalidTransition");
+            }
+            yield* store
+              .readConversation(owner, change.conversationId)
+              .pipe(Effect.mapError(() => fail("notFound")));
+          }
+          const nextConversationId = change.conversationId ?? current.conversationId;
+          if (change.members) {
+            for (const member of change.members) {
+              if (!botsMap.has(member.botId)) return yield* fail("notFound");
+            }
+          }
+          if (change.lead?.kind === "bot" && !botsMap.has(change.lead.botId)) {
+            return yield* fail("notFound");
+          }
+          const nextMembers = change.members ?? current.members;
+          const nextLead = change.lead ?? current.lead;
+          for (const member of nextMembers) {
+            const found = botsMap.get(member.botId);
+            if (found && isCrossSpaceTemporaryBot(found, nextSpaceId)) {
+              return yield* fail("crossSpaceForbidden");
+            }
+          }
+          if (nextLead.kind === "bot") {
+            const foundLead = botsMap.get(nextLead.botId);
+            if (foundLead && isCrossSpaceTemporaryBot(foundLead, nextSpaceId)) {
+              return yield* fail("crossSpaceForbidden");
+            }
+          }
+          const group: SilanBotGroup = {
+            ...current,
+            revision: nextRevision(current.revision),
+            title: change.title ?? current.title,
+            goal: change.goal !== undefined ? change.goal : current.goal,
+            spaceId: nextSpaceId,
+            conversationId: nextConversationId,
+            lead: nextLead,
+            members: nextMembers,
+            updatedAt: now,
+          };
+          yield* sql`
+              UPDATE silan_bot_groups
+              SET revision = ${group.revision}, space_id = ${nextSpaceId},
+                conversation_id = ${nextConversationId},
+                group_json = ${encodeGroup(group)}, updated_at = ${now}
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND group_id = ${group.id}
+            `;
+          if (
+            nextConversationId !== null &&
+            (change.spaceId !== undefined || change.conversationId !== undefined)
+          ) {
+            const previousConv = yield* store
+              .readConversation(owner, nextConversationId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const updatedConv = yield* store.bindConversationSpaceInTx(
+              owner,
+              nextConversationId,
+              nextSpaceId,
+              now,
+            );
+            if (
+              updatedConv !== undefined &&
+              previousConv !== undefined &&
+              (previousConv.spaceId ?? null) !== nextSpaceId
+            ) {
+              syncedConversation = updatedConv;
+              syncedConversationSequence = yield* store.nextScopeEventSequence(owner, now);
+            }
+          }
+          return { group };
+        }),
+      });
+      if (!committed.replayed) {
+        const pending: Array<SilanBotPublishEvent> = [
+          {
+            type: "botsChanged",
+            environmentId: committed.result.receipt.environmentId,
+            ownerScope: committed.result.receipt.targetScope,
+            sequence: committed.sequence,
+          },
+        ];
+        if (
+          syncedConversation !== undefined &&
+          syncedConversationSequence !== undefined &&
+          syncedConversationSequence > 0
+        ) {
+          pending.push({
+            type: "conversationUpdated",
+            environmentId: syncedConversation.environmentId,
+            ownerScope: syncedConversation.ownerScope,
+            sequence: syncedConversationSequence,
+            conversation: syncedConversation,
+          });
+        }
+        pending.sort((left, right) => left.sequence - right.sequence);
+        for (const event of pending) {
+          yield* notify(event);
+        }
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  const launchBotThread = Effect.fn("SilanBotService.launchBotThread")(
+    function* (authorize: Authorize, input: SilanLaunchBotThreadInput, notify: PublishBotEvent) {
+      if (!execution?.available.projects || !execution.available.threadLaunch) {
+        return yield* fail("providerUnavailable");
+      }
+      type PreparedLaunch = {
+        readonly bot: SilanBot;
+        readonly effectiveRunner: SilanBotRunner;
+        readonly resolvedProjectId: ProjectId;
+        readonly resolvedSpaceId: SilanSpaceId | null;
+        readonly resolvedMountId: SilanSpaceMountId | null;
+        readonly discussionOnly: boolean;
+        readonly plan: ApprovedBotLaunchPlan;
+        readonly workspaceStrategy: SilanExecutionPort.SilanThreadWorkspaceStrategy;
+        readonly guidanceText: string | undefined;
+        readonly threadTitle: string;
+      };
+
+      const prepare = Effect.gen(function* (): Effect.fn.Return<
+        PreparedLaunch,
+        ReturnType<typeof fail> | SilanAccessDeniedError
+      > {
+        const owner = yield* authorize;
+        const botRow = yield* shared
+          .readBotRow(owner, input.botId)
+          .pipe(Effect.catchTags({ SqlError: sqlFailed }));
+        if (!botRow) return yield* fail("notFound");
+        const { bot } = botRow;
+
+        const targetSpaceId = input.spaceId ?? null;
+        let resolvedProjectId: ProjectId | undefined;
+        let resolvedMountId: SilanSpaceMountId | null = null;
+        let discussionOnly = false;
+
+        if (targetSpaceId !== null) {
+          yield* shared
+            .requireSpaceExists(owner, targetSpaceId)
+            .pipe(Effect.catchTags({ SqlError: sqlFailed }));
+          if (
+            bot.tenancy === "temporary" &&
+            bot.spaceId !== undefined &&
+            bot.spaceId !== null &&
+            bot.spaceId !== targetSpaceId
+          ) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          if (!spaces) return yield* fail("failed");
+          const resolved = yield* spaces.resolveSpaceMount(owner, {
+            spaceId: targetSpaceId,
+            mountId: input.mountId,
+            projectId: input.projectId,
+          });
+          if (!resolved.ok) {
+            if (
+              resolved.reason === "mountRequired" &&
+              input.groupId !== undefined &&
+              input.mountId === undefined &&
+              input.projectId === undefined
+            ) {
+              discussionOnly = true;
+            } else {
+              switch (resolved.reason) {
+                case "mountRequired":
+                  return yield* fail("mountRequired");
+                case "ambiguousMount":
+                  return yield* fail("ambiguousMount");
+                case "mountMissing":
+                  return yield* fail("mountMissing");
+                case "crossSpaceForbidden":
+                  return yield* fail("crossSpaceForbidden");
+                default:
+                  return yield* fail("projectNotFound");
+              }
+            }
+          } else {
+            resolvedProjectId = resolved.mount.projectId;
+            resolvedMountId = resolved.mount.id;
+          }
+        } else {
+          if (input.mountId !== undefined) return yield* fail("crossSpaceForbidden");
+          if (bot.tenancy === "temporary" && bot.spaceId !== undefined && bot.spaceId !== null) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          if (input.projectId === undefined) {
+            if (input.groupId !== undefined) {
+              discussionOnly = true;
+            } else {
+              return yield* fail("projectNotFound");
+            }
+          } else {
+            resolvedProjectId = input.projectId;
+          }
+        }
+
+        let discussionGroup: SilanBotGroup | undefined;
+        let discussionGroupMemberRole: "lead" | "member" | "reviewer" | undefined;
+        if (discussionOnly) {
+          if (input.groupId === undefined) return yield* fail("groupNotFound");
+          discussionGroup = yield* readActiveGroup(owner, input.groupId).pipe(
+            Effect.catchTags({ SqlError: sqlFailed }),
+          );
+          if (!discussionGroup) return yield* fail("groupNotFound");
+          if ((discussionGroup.spaceId ?? null) !== targetSpaceId) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          const isGroupLead =
+            discussionGroup.lead.kind === "bot" && discussionGroup.lead.botId === bot.id;
+          const groupMember = discussionGroup.members.find((m) => m.botId === bot.id);
+          if (!isGroupLead && !groupMember) {
+            return yield* fail(targetSpaceId !== null ? "notSpaceMember" : "notProjectMember");
+          }
+          discussionGroupMemberRole = isGroupLead
+            ? "lead"
+            : groupMember?.role === "reviewer"
+              ? "reviewer"
+              : "member";
+        }
+
+        let projectTitle = discussionGroup?.title ?? GROUP_DISCUSSION_PROJECT_TITLE;
+        let projectWorkspaceRoot: string | undefined;
+        if (!discussionOnly) {
+          if (resolvedProjectId === undefined) {
+            return yield* fail(targetSpaceId !== null ? "mountMissing" : "projectNotFound");
+          }
+          const projectOption = yield* execution
+            .getProject(resolvedProjectId)
+            .pipe(Effect.mapError(() => fail("projectNotFound")));
+          const project = Option.getOrUndefined(projectOption);
+          if (!project || project.deletedAt !== null) {
+            return yield* fail(targetSpaceId !== null ? "mountMissing" : "projectNotFound");
+          }
+          projectTitle = project.title;
+          projectWorkspaceRoot = project.workspaceRoot;
+        }
+
+        const effectiveRunner = yield* shared
+          .resolveScopedBotRunner(owner, bot, {
+            explicitRunner: input.runner,
+            groupId: input.groupId,
+            conversationId: input.conversationId,
+          })
+          .pipe(Effect.catchTags({ SqlError: sqlFailed }));
+        const driver = yield* shared.validateReadyRunner(effectiveRunner, {
+          requireRegistry: true,
+        });
+
+        const repoRoot =
+          !discussionOnly && execution.available.gitWorkflow && projectWorkspaceRoot !== undefined
+            ? yield* execution
+                .getRepositoryRoot(projectWorkspaceRoot)
+                .pipe(Effect.orElseSucceed(() => null))
+            : null;
+        const isGitRepository = !discussionOnly && repoRoot !== null;
+
+        const botsMap = yield* shared
+          .readBotsMap(owner)
+          .pipe(Effect.catchTags({ SqlError: sqlFailed }));
+        let membership:
+          | Pick<
+              SilanBotProjectMembership,
+              "role" | "access" | "whoCanAssign" | "maxHelpers" | "allowedActions"
+            >
+          | undefined =
+          targetSpaceId !== null
+            ? yield* shared
+                .readSpaceMembership(owner, targetSpaceId, bot.id)
+                .pipe(Effect.catchTags({ SqlError: sqlFailed }))
+            : discussionOnly
+              ? normalizeMembershipPatch({
+                  role: discussionGroupMemberRole ?? "member",
+                  access: "readOnly",
+                })
+              : yield* shared
+                  .readMembership(owner, resolvedProjectId!, bot.id)
+                  .pipe(Effect.catchTags({ SqlError: sqlFailed }));
+        if (!membership && input.autoJoinRole && input.parentThreadId === undefined) {
+          membership = normalizeMembershipPatch({
+            role: input.autoJoinRole,
+            ...(targetSpaceId !== null && input.autoJoinRole !== "lead"
+              ? { whoCanAssign: "spaceLead" as const }
+              : {}),
+          });
+        }
+
+        let caller: BotLaunchCaller = { kind: "owner" };
+        if (input.parentThreadId !== undefined) {
+          const [parentRow] = yield* sql<{ readonly json: string }>`
+            SELECT assignment_json AS json FROM silan_bot_threads
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND thread_id = ${input.parentThreadId}
+          `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+          if (!parentRow) return yield* fail("notFound");
+          const parent = decodeAssignment(parentRow.json);
+          if (targetSpaceId !== null && (parent.spaceId ?? null) !== targetSpaceId) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          const parentMembership =
+            targetSpaceId !== null
+              ? yield* shared
+                  .readSpaceMembership(owner, targetSpaceId, parent.botId)
+                  .pipe(Effect.catchTags({ SqlError: sqlFailed }))
+              : discussionOnly
+                ? discussionGroup &&
+                  ((discussionGroup.lead.kind === "bot" &&
+                    discussionGroup.lead.botId === parent.botId) ||
+                    discussionGroup.members.some((m) => m.botId === parent.botId))
+                  ? normalizeMembershipPatch({
+                      role:
+                        discussionGroup.lead.kind === "bot" &&
+                        discussionGroup.lead.botId === parent.botId
+                          ? "lead"
+                          : "member",
+                      access: "readOnly",
+                    })
+                  : undefined
+                : yield* shared
+                    .readMembership(owner, resolvedProjectId!, parent.botId)
+                    .pipe(Effect.catchTags({ SqlError: sqlFailed }));
+          if (!parentMembership) {
+            return yield* fail(targetSpaceId !== null ? "notSpaceMember" : "notProjectMember");
+          }
+          const [helperCountRow] = yield* sql<{ readonly count: number }>`
+            SELECT COUNT(*) AS count FROM silan_bot_threads
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND parent_thread_id = ${input.parentThreadId}
+              AND status IN ('starting', 'running', 'needsYou')
+          `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+          caller = {
+            kind: "parentBot",
+            parentBotId: parent.botId,
+            parentRoleInProject: parentMembership.role,
+            parentDepth: parent.delegationDepth,
+            parentEffectiveAccess: parent.effectiveAccess,
+            parentAllowedActions: parentMembership.allowedActions,
+            activeHelpersCount: helperCountRow?.count ?? 0,
+            parentMaxHelpers: parentMembership.maxHelpers,
+          };
+        }
+
+        const settings = yield* shared.delegationSettings();
+        const verdict = evaluateBotLaunch({
+          bot,
+          botsById: botsMap,
+          membership,
+          missingMembershipReason: targetSpaceId !== null ? "notSpaceMember" : "notProjectMember",
+          requestedRole: input.roleInTask,
+          caller,
+          driver,
+          isGitRepository,
+          discussionOnly,
+          delegationSettings: settings,
+        });
+        if (!verdict.ok) return yield* verdict.error;
+
+        let workspaceStrategy: SilanExecutionPort.SilanThreadWorkspaceStrategy = { type: "root" };
+        if (discussionOnly) {
+          const workspace = yield* governance.ensureGroupDiscussionWorkspace(owner, input.groupId!);
+          resolvedProjectId = workspace.projectId;
+          workspaceStrategy = { type: "existing_worktree", worktreePath: workspace.directory };
+        } else if (
+          verdict.plan.requiresIsolatedWorktree &&
+          execution.available.gitWorkflow &&
+          projectWorkspaceRoot
+        ) {
+          const currentBranch = yield* execution
+            .getCurrentBranch(projectWorkspaceRoot)
+            .pipe(Effect.orElseSucceed(() => null));
+          const baseRef = input.baseRef ?? currentBranch ?? "HEAD";
+          workspaceStrategy = {
+            type: "worktree",
+            baseRef,
+            ...(input.branch === undefined ? {} : { branch: input.branch }),
+            startFromOrigin: false,
+          };
+        }
+
+        const [govRow] =
+          targetSpaceId !== null
+            ? yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+                SELECT rules_note_id AS rulesNoteId FROM silan_space_governance
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND space_id = ${targetSpaceId}
+              `.pipe(Effect.catchTags({ SqlError: sqlFailed }))
+            : discussionOnly
+              ? [undefined]
+              : yield* sql<{ readonly rulesNoteId: SilanWorkObjectId | null }>`
+                  SELECT rules_note_id AS rulesNoteId FROM silan_project_governance
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND project_id = ${resolvedProjectId!}
+                `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+
+        const [skillMd, rulesMd] = yield* Effect.all([
+          prompts.exportBoundedNote(owner, bot.skillNoteId),
+          prompts.exportBoundedNote(owner, govRow?.rulesNoteId),
+        ]);
+
+        const guidanceText =
+          input.initialMessage === undefined
+            ? undefined
+            : formatBotGuidancePrompt({
+                bot,
+                roleInTask: verdict.plan.roleInTask,
+                discussionOnly,
+                groupTitle: discussionGroup?.title,
+                groupGoal: discussionGroup?.goal,
+                skillNoteMarkdown: skillMd,
+                projectRulesMarkdown: rulesMd,
+                userText: input.initialMessage,
+              });
+
+        const threadTitle = input.title ?? `${bot.name} · ${projectTitle}`;
+        return {
+          bot,
+          effectiveRunner,
+          resolvedProjectId: resolvedProjectId!,
+          resolvedSpaceId: targetSpaceId,
+          resolvedMountId,
+          discussionOnly,
+          plan: verdict.plan,
+          workspaceStrategy,
+          guidanceText,
+          threadTitle,
+        };
+      });
+
+      let launchInput: PreparedLaunch | undefined;
+      let allocatedThreadId: ThreadId | undefined;
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "launchBotThread",
+        commandId: input.commandId,
+        fingerprint: [
+          input.botId,
+          input.spaceId ?? null,
+          input.mountId ?? null,
+          input.projectId ?? null,
+          input.runner ?? null,
+          input.title ?? null,
+          input.initialMessage ?? null,
+          input.roleInTask ?? null,
+          input.parentThreadId ?? null,
+          input.groupId ?? null,
+          input.conversationId ?? null,
+          input.autoJoinRole ?? null,
+          input.baseRef ?? null,
+          input.branch ?? null,
+        ],
+        codec: launchThreadReceiptCodec,
+        revisionOf: () => SilanRevision.make(1),
+        prepare,
+        mutate: Effect.fn("SilanBotService.launchBotThread.apply")(
+          function* (owner, now, preparedEffect) {
+            const prepared = yield* preparedEffect;
+            if (!prepared) return yield* fail("failed");
+            launchInput = prepared;
+            yield* shared.ensureScopeState(owner, now);
+
+            if (prepared.resolvedSpaceId !== null) {
+              const existingMembership = yield* shared.readSpaceMembership(
+                owner,
+                prepared.resolvedSpaceId,
+                input.botId,
+              );
+              if (!existingMembership) {
+                if (!input.autoJoinRole || input.parentThreadId !== undefined) {
+                  return yield* fail("notSpaceMember");
+                }
+                yield* shared.upsertSpaceMembershipRow(
+                  owner,
+                  prepared.resolvedSpaceId,
+                  input.botId,
+                  { role: input.autoJoinRole },
+                  "user",
+                  now,
+                );
+              }
+            } else if (!prepared.discussionOnly) {
+              const existingMembership = yield* shared.readMembership(
+                owner,
+                prepared.resolvedProjectId,
+                input.botId,
+              );
+              if (!existingMembership) {
+                if (!input.autoJoinRole || input.parentThreadId !== undefined) {
+                  return yield* fail("notProjectMember");
+                }
+                yield* shared.upsertMembershipRow(
+                  owner,
+                  prepared.resolvedProjectId,
+                  input.botId,
+                  { role: input.autoJoinRole },
+                  "user",
+                  now,
+                );
+              }
+            }
+
+            const threadHash = yield* digest.digestHex(
+              Digest.sha256,
+              encoder.encode(`silan-bot-thread:${owner.environmentId}:${input.commandId}`),
+            );
+            const threadId = ThreadId.make(`silan-bot:${threadHash.slice(0, 24)}`);
+            allocatedThreadId = threadId;
+            const headline = (input.title ?? input.initialMessage ?? prepared.threadTitle)
+              .trim()
+              .slice(0, 240);
+            const assignment: SilanBotThreadAssignment = {
+              threadId,
+              botId: input.botId,
+              spaceId: prepared.resolvedSpaceId,
+              mountId: prepared.resolvedMountId,
+              projectId: prepared.resolvedProjectId,
+              runner: prepared.effectiveRunner,
+              roleInTask: prepared.plan.roleInTask,
+              parentThreadId: input.parentThreadId ?? null,
+              delegationDepth: prepared.plan.delegationDepth,
+              effectiveAccess: prepared.plan.effectiveAccess,
+              workId: null,
+              groupId: input.groupId ?? null,
+              conversationId: input.conversationId ?? null,
+              headline: headline.length > 0 ? headline : null,
+              createdAt: now,
+              updatedAt: now,
+            };
+            const initialStatus: ThreadStatus =
+              prepared.guidanceText !== undefined ? "starting" : "completed";
+            yield* sql`
+              INSERT INTO silan_bot_threads (
+                environment_id, owner_scope, thread_id, bot_id, space_id, mount_id, project_id, role_in_task,
+                parent_thread_id, delegation_depth, effective_access, work_id, group_id,
+                conversation_id, status, provider_sequence, run_id, headline, assignment_json,
+                created_at, updated_at
+              ) VALUES (
+                ${owner.environmentId}, ${owner.ownerScope}, ${threadId}, ${assignment.botId},
+                ${prepared.resolvedSpaceId}, ${prepared.resolvedMountId},
+                ${assignment.projectId}, ${assignment.roleInTask}, ${assignment.parentThreadId},
+                ${assignment.delegationDepth}, ${assignment.effectiveAccess}, NULL,
+                ${assignment.groupId}, ${assignment.conversationId}, ${initialStatus}, 0, NULL,
+                ${assignment.headline}, ${encodeAssignment(assignment)}, ${now}, ${now}
+              )
+            `;
+            return {
+              threadId,
+              assignment,
+              escalationTarget: prepared.plan.escalationTarget,
+              escalationWarning: prepared.plan.escalationWarning,
+            };
+          },
+        ),
+      });
+
+      if (committed.replayed) return committed.result;
+      const owner = yield* authorize;
+
+      if (launchInput && allocatedThreadId) {
+        const launched = yield* Effect.result(
+          execution.launchThread({
+            commandId: CommandId.make(`silan-bot:launch:${allocatedThreadId}`),
+            threadId: allocatedThreadId,
+            projectId: launchInput.resolvedProjectId,
+            title: launchInput.threadTitle,
+            modelSelection: {
+              instanceId: launchInput.effectiveRunner.instanceId,
+              model: launchInput.effectiveRunner.model,
+            },
+            runtimeMode: launchInput.plan.runtimeMode,
+            interactionMode: launchInput.plan.interactionMode,
+            workspaceStrategy: launchInput.workspaceStrategy,
+            ...(launchInput.guidanceText === undefined
+              ? {}
+              : {
+                  initialMessage: {
+                    text: launchInput.guidanceText,
+                    attachments: [],
+                  },
+                }),
+            createdBy: "user",
+            creationSource: "server",
+          }),
+        );
+
+        if (Result.isFailure(launched)) {
+          const at = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            UPDATE silan_bot_threads SET status = 'failed', updated_at = ${at}
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND thread_id = ${allocatedThreadId}
+          `;
+          yield* shared.recordBotOutcome(
+            owner,
+            input.botId,
+            "failed",
+            { threadId: allocatedThreadId },
+            notify,
+          );
+          return yield* fail("launchFailed");
+        }
+
+        if (launchInput.guidanceText !== undefined) {
+          yield* supervisor.followPathBThread(owner, allocatedThreadId, 0, notify);
+        }
+      }
+
+      yield* shared.publishActivityForBot(owner, input.botId, notify);
+      return committed.result;
+    },
+    (effect, _authorize, input) =>
+      lock.withLock(
+        `launch:${input.botId}`,
+        Effect.uninterruptible(effect.pipe(Effect.catchTags({ SqlError: sqlFailed }))),
+      ),
+  );
+
+  const stopBot = Effect.fn("SilanBotService.stopBot")(
+    function* (authorize: Authorize, input: SilanStopBotInput, notify: PublishBotEvent) {
+      let runsToInterrupt: Array<{ readonly threadId: ThreadId; readonly runId: RunId }> = [];
+      const committed = yield* store.commitBotCommand({
+        authorize,
+        operation: "stopBot",
+        commandId: input.commandId,
+        fingerprint: [input.botId, input.hold ?? false, input.detail ?? null],
+        codec: stopBotReceiptCodec,
+        revisionOf: ({ bot }) => bot.revision,
+        mutate: Effect.fn("SilanBotService.stopBot.apply")(function* (owner, now) {
+          const currentRow = yield* shared.readBotRow(owner, input.botId);
+          if (!currentRow) return yield* fail("notFound");
+          const { bot: current, consecutiveFailures } = currentRow;
+
+          const activeRows = yield* sql<{
+            readonly threadId: ThreadId;
+            readonly runId: RunId | null;
+          }>`
+              SELECT thread_id AS threadId, run_id AS runId
+              FROM silan_bot_threads
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND bot_id = ${input.botId}
+                AND status IN ('starting', 'running', 'needsYou')
+            `;
+          const interruptedThreadIds = activeRows.map(({ threadId }) => threadId);
+          runsToInterrupt = activeRows.flatMap(({ threadId, runId }) =>
+            runId === null ? [] : [{ threadId, runId }],
+          );
+
+          if (interruptedThreadIds.length > 0) {
+            yield* sql`
+                UPDATE silan_bot_threads
+                SET status = 'cancelled', updated_at = ${now}
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND bot_id = ${input.botId}
+                  AND status IN ('starting', 'running', 'needsYou')
+              `;
+          }
+
+          let bot = current;
+          if (input.hold) {
+            const hold: SilanBotHold = {
+              reason: "manual",
+              at: now,
+              ...(input.detail === undefined ? {} : { detail: input.detail }),
+            };
+            bot = {
+              ...current,
+              revision: nextRevision(current.revision),
+              lifecycle: "paused",
+              holds: [...current.holds.filter((item) => item.reason !== "manual"), hold].slice(-8),
+              updatedAt: now,
+            };
+            yield* shared.writeBotRow(bot, consecutiveFailures);
+          }
+          return { bot, interruptedThreadIds };
+        }),
+      });
+
+      if (!committed.replayed) {
+        if (execution?.available.orchestration) {
+          for (const target of runsToInterrupt) {
+            yield* execution
+              .interruptRun({
+                commandId: CommandId.make(`silan-bot:stop:${target.threadId}:${target.runId}`),
+                threadId: target.threadId,
+                runId: target.runId,
+              })
+              .pipe(Effect.ignore);
+          }
+          // For threads whose runId was not cached yet, inspect projection runs.
+          for (const threadId of committed.result.interruptedThreadIds) {
+            if (runsToInterrupt.some((entry) => entry.threadId === threadId)) continue;
+            const projection = Option.getOrUndefined(
+              yield* execution.getThreadRecords(threadId, ["runs"]).pipe(Effect.option),
+            );
+            const liveRun = projection?.runs.find((run) => isLiveWorkRun(run.status));
+            if (liveRun) {
+              yield* execution
+                .interruptRun({
+                  commandId: CommandId.make(`silan-bot:stop:${threadId}:${liveRun.id}`),
+                  threadId,
+                  runId: liveRun.id,
+                })
+                .pipe(Effect.ignore);
+            }
+          }
+        }
+        yield* notify({
+          type: "botsChanged",
+          environmentId: committed.result.receipt.environmentId,
+          ownerScope: committed.result.receipt.targetScope,
+          sequence: committed.sequence,
+          botIds: [input.botId],
+        });
+      }
+      return committed.result;
+    },
+    Effect.catchTags({ SqlError: sqlFailed }),
+  );
+
+  return {
+    mutateGroup,
+    launchBotThread,
+    stopBot,
+  };
+}
