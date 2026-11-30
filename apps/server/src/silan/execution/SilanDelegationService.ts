@@ -61,14 +61,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { CheckpointStore } from "../../checkpointing/CheckpointStore.ts";
-import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
-import { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { ThreadLaunchService } from "../../orchestration-v2/ThreadLaunchService.ts";
-import { ProjectService } from "../../project/ProjectService.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
-import { splitNullSeparatedGitStdoutPaths } from "../../vcs/GitVcsDriverCore.ts";
+import * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
 import { askRuleMatches, executorAllowed } from "./SilanDelegationScope.ts";
 import { SilanBotService, type PublishBotEvent } from "./SilanBotService.ts";
 import { detectWorkBoundaryViolations } from "./SilanWorkBoundary.ts";
@@ -182,12 +176,7 @@ const make = Effect.gen(function* () {
   const runStore = yield* SilanRunStore;
   const policy = yield* SilanWorkPolicy;
   const experiences = yield* SilanExperiences;
-  const registry = yield* ProviderAdapterRegistryV2;
-  const launch = yield* ThreadLaunchService;
-  const orchestrator = yield* OrchestratorV2;
-  const projects = yield* ProjectService;
-  const git = yield* GitVcsDriver;
-  const checkpoints = yield* CheckpointStore;
+  const execution = yield* SilanExecutionPort.SilanExecutionPort;
   const sql = yield* SqlClient.SqlClient;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -377,7 +366,7 @@ const make = Effect.gen(function* () {
   ) {
     yield* policy.withClaim(Effect.succeed(owner), work.id, attempt.claimId, () => Effect.void);
     const { threadId } = attempt.delegation;
-    const records = yield* orchestrator.getThreadRecords(
+    const records = yield* execution.getThreadRecords(
       threadId,
       ["runs", "turnItems", "checkpoints", "providerTurns"],
       {
@@ -394,7 +383,7 @@ const make = Effect.gen(function* () {
     const checkpoint = records.checkpoints.find(({ id }) => id === run?.checkpointId);
     const checkpointReady =
       checkpoint?.status === "ready" &&
-      (yield* checkpoints
+      (yield* execution
         .hasCheckpointRef({ cwd: attempt.directory, checkpointRef: checkpoint.ref })
         .pipe(Effect.orElseSucceed(() => false)));
     // Pinned input copies are data the attempt reads, not files it produced.
@@ -402,33 +391,13 @@ const make = Effect.gen(function* () {
       work.resource.kind === "projectWorktree" ? work.resource.baseCommit : undefined;
     const listing =
       projectBaseCommit !== undefined
-        ? yield* Effect.gen(function* () {
-            const [trackedDiff, untracked] = yield* Effect.all([
-              git
-                .execute({
-                  operation: "silan.work.diff",
-                  cwd: attempt.directory,
-                  args: ["diff", "--name-only", "-z", projectBaseCommit],
-                  allowNonZeroExit: true,
-                })
-                .pipe(Effect.orElseSucceed(() => ({ stdout: "", stdoutTruncated: false }))),
-              git
-                .execute({
-                  operation: "silan.work.untracked",
-                  cwd: attempt.directory,
-                  args: ["ls-files", "--others", "--exclude-standard", "-z"],
-                  allowNonZeroExit: true,
-                })
-                .pipe(Effect.orElseSucceed(() => ({ stdout: "", stdoutTruncated: false }))),
-            ]);
-            const candidatePaths = [
-              ...splitNullSeparatedGitStdoutPaths(trackedDiff),
-              ...splitNullSeparatedGitStdoutPaths(untracked),
-            ];
-            return yield* collectChangedWorkFiles(attempt.directory, candidatePaths, [
-              ".t3-silan-inputs",
-            ]);
-          })
+        ? yield* execution
+            .listChangedPaths(attempt.directory, projectBaseCommit)
+            .pipe(
+              Effect.flatMap((candidatePaths) =>
+                collectChangedWorkFiles(attempt.directory, candidatePaths, [".t3-silan-inputs"]),
+              ),
+            )
         : yield* collectWorkFiles(attempt.directory, new Set(work.inputs.map(({ file }) => file)));
     // Provider-reported events only; a clean scan cannot prove no indirect
     // write happened, so detection is best-effort by contract.
@@ -556,7 +525,7 @@ const make = Effect.gen(function* () {
         const type = event.payload.status === "failed" ? "failed" : "cancelled";
         const text =
           type === "failed"
-            ? (yield* orchestrator.getThreadRecords(attempt.delegation.threadId, ["turnItems"], {
+            ? (yield* execution.getThreadRecords(attempt.delegation.threadId, ["turnItems"], {
                 turnItemRunIds: [runId],
                 turnItemTypes: ["error"],
               })).turnItems
@@ -617,7 +586,7 @@ const make = Effect.gen(function* () {
         event.payload.status === "pending" &&
         !row?.delegation.events.some((item) => item.requestId === requestId)
       ) {
-        const { turnItems } = yield* orchestrator.getThreadRecords(
+        const { turnItems } = yield* execution.getThreadRecords(
           attempt.delegation.threadId,
           ["turnItems"],
           {
@@ -729,14 +698,11 @@ const make = Effect.gen(function* () {
   ) {
     if (!delegation.runId) return;
     // The run-interrupt effect reaches ProviderTurnControlService and also handles queued starts.
-    yield* orchestrator
-      .dispatch({
-        type: "run.interrupt",
-        commandId: CommandId.make(`silan-work:interrupt:${delegation.threadId}`),
-        threadId: delegation.threadId,
-        runId: delegation.runId,
-      })
-      .pipe(Effect.asVoid);
+    yield* execution.interruptRun({
+      commandId: CommandId.make(`silan-work:interrupt:${delegation.threadId}`),
+      threadId: delegation.threadId,
+      runId: delegation.runId,
+    });
   });
 
   const fence = Effect.fn("SilanDelegationService.fence")(function* (
@@ -895,7 +861,7 @@ const make = Effect.gen(function* () {
       Date.parse(work.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now),
     );
     following.add(row.claimId);
-    yield* orchestrator
+    yield* execution
       .streamStoredEventsFrom({ threadId: row.delegation.threadId, afterSequence })
       .pipe(
         Stream.mapEffect((event) =>
@@ -955,7 +921,7 @@ const make = Effect.gen(function* () {
             const { work } = yield* policy.get(authorize, { workId, conversationId });
             const { threadId, runId } = row.delegation;
             const projection = Option.getOrUndefined(
-              yield* orchestrator
+              yield* execution
                 .getThreadRecords(
                   threadId,
                   ["runs", "providerTurns"],
@@ -1257,17 +1223,18 @@ const make = Effect.gen(function* () {
                   work.approval.selectedModel !== input.model))
             )
               return yield* fail("executorMismatch");
-            const adapter = yield* registry
-              .get(input.instanceId)
+            const driver = yield* execution
+              .getProviderDriver(input.instanceId)
               .pipe(Effect.mapError(() => fail("providerUnavailable")));
             const settings = yield* delegationSettings();
-            const enabled = yield* registry
-              .list()
-              .pipe(Effect.mapError(() => fail("providerUnavailable")));
+            const enabled = yield* execution.listProviderAdapterIds();
+            if (enabled === undefined) {
+              return yield* fail("providerUnavailable");
+            }
             if (!executorAllowed(settings, input.instanceId, [...enabled])) {
               return yield* fail("outOfScope");
             }
-            launchRuntimeMode = workRuntimeMode(adapter.driver);
+            launchRuntimeMode = workRuntimeMode(driver);
             launchInteractionMode = requiredCategory === "read" ? "plan" : "default";
             if (requiredCategory === "read") {
               launchRuntimeMode = "approval-required";
@@ -1279,7 +1246,7 @@ const make = Effect.gen(function* () {
                   botId: work.botId,
                   spaceId: work.spaceId,
                   projectId: work.projectId,
-                  driver: adapter.driver,
+                  driver,
                   isGitRepository: work.resource.kind === "projectWorktree",
                   delegationSettings: settings,
                 })
@@ -1444,15 +1411,15 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           let targetProjectId: ProjectId;
           if (work.resource.kind === "projectWorktree") {
-            const existingProject = yield* projects.getById(work.resource.projectId);
+            const existingProject = yield* execution.getProject(work.resource.projectId);
             if (Option.isNone(existingProject)) {
               return yield* fail("invalidScope");
             }
             targetProjectId = existingProject.value.id;
           } else {
             const workspaceRoot = path.dirname(work.resource.directory);
-            const { project, created } = yield* projects
-              .bootstrap({
+            const { project, created } = yield* execution
+              .bootstrapProject({
                 commandId: CommandId.make(`silan-work:project:${delegation.threadId}`),
                 projectId: ProjectId.make(`silan-work:${work.environmentId}`),
                 title: DELEGATED_WORK_PROJECT_TITLE,
@@ -1460,7 +1427,7 @@ const make = Effect.gen(function* () {
               })
               .pipe(
                 Effect.catchTags({
-                  ProjectConflictError: (conflict) =>
+                  SilanExecutionProjectConflictError: (conflict) =>
                     Effect.succeed({
                       project: { id: conflict.conflictingProjectId },
                       created: false,
@@ -1469,8 +1436,8 @@ const make = Effect.gen(function* () {
               );
             // Existing projects keep a user-chosen title; only the old default is renamed.
             if (!created && "title" in project && project.title === "Silan Work") {
-              yield* projects
-                .update({
+              yield* execution
+                .updateProject({
                   commandId: CommandId.make(`silan-work:rename:${project.id}`),
                   projectId: project.id,
                   title: DELEGATED_WORK_PROJECT_TITLE,
@@ -1484,11 +1451,11 @@ const make = Effect.gen(function* () {
                   ),
                 );
             }
-            yield* git.initRepo({ cwd: directory });
+            yield* execution.initRepository(directory);
             targetProjectId = project.id;
           }
           yield* policy.withClaim(authorize, work.id, row.claimId, () => Effect.void);
-          return yield* launch.launch({
+          return yield* execution.launchThread({
             commandId: CommandId.make(`silan-work:launch:${delegation.threadId}`),
             threadId: delegation.threadId,
             projectId: targetProjectId,
@@ -1513,7 +1480,7 @@ const make = Effect.gen(function* () {
       const runId = Result.isSuccess(launched)
         ? launched.success.projection.runs.find(({ ordinal }) => ordinal === 1)?.id
         : Option.getOrUndefined(
-            yield* orchestrator.getThreadRecords(delegation.threadId, ["runs"]).pipe(
+            yield* execution.getThreadRecords(delegation.threadId, ["runs"]).pipe(
               Effect.map((records) => records.runs.find(({ ordinal }) => ordinal === 1)?.id),
               Effect.option,
             ),

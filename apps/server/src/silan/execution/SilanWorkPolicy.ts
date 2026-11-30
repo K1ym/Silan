@@ -43,10 +43,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
-import { ProjectService } from "../../project/ProjectService.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
+import * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
 import { SilanBotService } from "./SilanBotService.ts";
 import { evaluateSelfApproval } from "./SilanDelegationScope.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
@@ -154,11 +152,11 @@ const make = Effect.gen(function* () {
   const fs = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
   const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
-  const registry = Option.getOrUndefined(yield* Effect.serviceOption(ProviderAdapterRegistryV2));
+  const execution = Option.getOrUndefined(
+    yield* Effect.serviceOption(SilanExecutionPort.SilanExecutionPort),
+  );
   const bots = Option.getOrUndefined(yield* Effect.serviceOption(SilanBotService));
   const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
-  const projects = Option.getOrUndefined(yield* Effect.serviceOption(ProjectService));
-  const gitVcs = Option.getOrUndefined(yield* Effect.serviceOption(GitVcsDriver));
   const issuedGrants = new WeakSet<SilanWorkGrant>();
   const issue = (grant: SilanWorkGrant) => {
     Object.freeze(grant.resource);
@@ -206,8 +204,14 @@ const make = Effect.gen(function* () {
 
   /** Enabled provider instances; `undefined` when the registry cannot answer. */
   const enabledExecutors = () =>
-    registry
-      ? registry.list().pipe(Effect.map((ids) => [...ids] as ReadonlyArray<string>))
+    execution
+      ? execution
+          .listProviderAdapterIds()
+          .pipe(
+            Effect.map((ids) =>
+              ids === undefined ? undefined : ([...ids] as ReadonlyArray<string>),
+            ),
+          )
       : Effect.undefined;
 
   const activeDelegations = Effect.fn("SilanWorkPolicy.activeDelegations")(function* (
@@ -270,10 +274,12 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      if (!projects || !gitVcs) return yield* sandboxError();
+      if (!execution?.available.projects || !execution.available.gitWorktrees) {
+        return yield* sandboxError();
+      }
       const targetProjectId = work.resource.projectId;
-      const projectOption = yield* projects
-        .getById(targetProjectId)
+      const projectOption = yield* execution
+        .getProject(targetProjectId)
         .pipe(Effect.mapError(sandboxError));
       const project = Option.getOrUndefined(projectOption);
       if (!project) return yield* fail("invalidScope");
@@ -281,33 +287,16 @@ const make = Effect.gen(function* () {
       const suffix = (yield* random.uuidV4()).replaceAll("-", "").slice(0, 12);
       const rawWorktreeDir = root.path.join(root.directory, `wt-${work.id}-${suffix}`);
       const candidateBranch = `silan/work/${work.id.slice(0, 12)}-${suffix.slice(0, 6)}`;
-      const branchedAdd = yield* gitVcs
-        .execute({
-          operation: "silan.worktree.add",
+      const { branch } = yield* execution
+        .createWorktree({
           cwd: project.workspaceRoot,
-          args: ["worktree", "add", "-b", candidateBranch, rawWorktreeDir, "HEAD"],
-          allowNonZeroExit: true,
+          directory: rawWorktreeDir,
+          branch: candidateBranch,
         })
         .pipe(Effect.mapError(sandboxError));
-      let branch: string | null = candidateBranch;
-      if (branchedAdd.exitCode !== 0) {
-        branch = null;
-        yield* gitVcs
-          .execute({
-            operation: "silan.worktree.addDetached",
-            cwd: project.workspaceRoot,
-            args: ["worktree", "add", "--detach", rawWorktreeDir, "HEAD"],
-          })
-          .pipe(Effect.mapError(sandboxError));
-      }
 
-      const cleanupWorktree = gitVcs
-        .execute({
-          operation: "silan.worktree.cleanup",
-          cwd: project.workspaceRoot,
-          args: ["worktree", "remove", "--force", rawWorktreeDir],
-          allowNonZeroExit: true,
-        })
+      const cleanupWorktree = execution
+        .removeWorktree(project.workspaceRoot, rawWorktreeDir)
         .pipe(
           Effect.ignore,
           Effect.andThen(
@@ -325,23 +314,15 @@ const make = Effect.gen(function* () {
           identity(yield* root.fs.lstat(directory).pipe(Effect.mapError(sandboxError))),
         );
         if (!rootIdentity) return yield* sandboxError();
-        const baseCommit = (yield* gitVcs
-          .execute({
-            operation: "silan.worktree.head",
-            cwd: directory,
-            args: ["rev-parse", "HEAD"],
-          })
-          .pipe(Effect.mapError(sandboxError))).stdout.trim();
+        const baseCommit = yield* execution
+          .readHeadCommit(directory)
+          .pipe(Effect.mapError(sandboxError));
         if (!baseCommit) return yield* sandboxError();
 
         if (work.inputs.length > 0) {
-          const excludePath = (yield* gitVcs
-            .execute({
-              operation: "silan.worktree.exclude",
-              cwd: directory,
-              args: ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
-            })
-            .pipe(Effect.mapError(sandboxError))).stdout.trim();
+          const excludePath = yield* execution
+            .getGitExcludePath(directory)
+            .pipe(Effect.mapError(sandboxError));
           if (excludePath) {
             yield* root.fs.makeDirectory(root.path.dirname(excludePath), { recursive: true });
             const existingExclude = yield* root.fs
@@ -617,9 +598,9 @@ const make = Effect.gen(function* () {
               resolvedProjectId = resolved.mount.projectId;
               targetWorkspaceRoot = resolved.mount.workspaceRoot ?? undefined;
               if (targetWorkspaceRoot === undefined) {
-                if (!projects) return yield* sandboxError();
-                const projectOption = yield* projects
-                  .getById(resolvedProjectId)
+                if (!execution?.available.projects) return yield* sandboxError();
+                const projectOption = yield* execution
+                  .getProject(resolvedProjectId)
                   .pipe(Effect.mapError(() => fail("mountMissing")));
                 const project = Option.getOrUndefined(projectOption);
                 if (!project || project.deletedAt !== null) return yield* fail("mountMissing");
@@ -634,9 +615,9 @@ const make = Effect.gen(function* () {
               return yield* fail("mountRequired");
             }
             if (proposal.projectId !== undefined) {
-              if (!projects) return yield* sandboxError();
-              const projectOption = yield* projects
-                .getById(proposal.projectId)
+              if (!execution?.available.projects) return yield* sandboxError();
+              const projectOption = yield* execution
+                .getProject(proposal.projectId)
                 .pipe(Effect.mapError(() => fail("invalidScope")));
               const project = Option.getOrUndefined(projectOption);
               if (!project || project.deletedAt !== null) return yield* fail("invalidScope");

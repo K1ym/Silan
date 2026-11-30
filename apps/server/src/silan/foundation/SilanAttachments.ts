@@ -12,12 +12,12 @@ import * as Option from "effect/Option";
 
 import {
   parseThreadSegmentFromAttachmentId,
+  PENDING_ATTACHMENT_THREAD_SEGMENT,
   resolveAttachmentPath,
   toSafeThreadAttachmentSegment,
 } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
-import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
-import * as DocumentText from "../../provider/DocumentText.ts";
+import * as SilanExecutionPort from "../execution/port/SilanExecutionPort.ts";
 
 import type { SilanContextTurn } from "./SilanRunStore.ts";
 
@@ -60,7 +60,9 @@ export const captureSilanAttachmentServices = Effect.gen(function* () {
   return {
     config: Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig)),
     fileSystem: Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem)),
-    documents: Option.getOrUndefined(yield* Effect.serviceOption(DocumentText.DocumentText)),
+    execution: Option.getOrUndefined(
+      yield* Effect.serviceOption(SilanExecutionPort.SilanExecutionPort),
+    ),
   };
 });
 
@@ -135,7 +137,7 @@ export const claimConversationAttachments = Effect.fn(
   if (attachments.some((attachment) => !isWellFormedUnicode(attachment.name))) {
     return yield* new SilanValidationError({ reason: "invalidUnicode" });
   }
-  if (!services.config || !services.fileSystem || !services.documents) {
+  if (!services.config || !services.fileSystem || !services.execution?.available.attachments) {
     return yield* new SilanValidationError({ reason: "invalidAttachments" });
   }
   const threadId = silanAttachmentThreadId(conversationId);
@@ -145,7 +147,9 @@ export const claimConversationAttachments = Effect.fn(
   }
   // Non-pending attachments may only reference files already claimed by this same conversation.
   for (const attachment of attachments) {
-    if (AttachmentClaims.attachmentIsPendingUpload(attachment)) continue;
+    if (parseThreadSegmentFromAttachmentId(attachment.id) === PENDING_ATTACHMENT_THREAD_SEGMENT) {
+      continue;
+    }
     if (parseThreadSegmentFromAttachmentId(attachment.id) !== expectedSegment) {
       return yield* new SilanValidationError({ reason: "invalidAttachments" });
     }
@@ -163,15 +167,12 @@ export const claimConversationAttachments = Effect.fn(
       return yield* new SilanValidationError({ reason: "invalidAttachments" });
     }
   }
-  const claimed = yield* AttachmentClaims.claimPendingAttachments({
-    threadId,
-    attachments,
-  }).pipe(
-    Effect.provideService(ServerConfig.ServerConfig, services.config),
-    Effect.provideService(FileSystem.FileSystem, services.fileSystem),
-    Effect.provideService(DocumentText.DocumentText, services.documents),
-    Effect.mapError(() => new SilanValidationError({ reason: "invalidAttachments" })),
-  );
+  const claimed = yield* services.execution
+    .claimAttachments({
+      threadId,
+      attachments,
+    })
+    .pipe(Effect.mapError(() => new SilanValidationError({ reason: "invalidAttachments" })));
   return {
     attachments: claimed.attachments,
     claimedPaths: claimed.claimedPaths,
@@ -181,10 +182,8 @@ export const claimConversationAttachments = Effect.fn(
 export const releaseConversationAttachments = Effect.fn(
   "SilanAttachments.releaseConversationAttachments",
 )(function* (services: SilanAttachmentServices, claimedPaths: ReadonlyArray<string>) {
-  if (claimedPaths.length === 0 || !services.fileSystem) return;
-  yield* AttachmentClaims.releaseClaimedAttachments(claimedPaths).pipe(
-    Effect.provideService(FileSystem.FileSystem, services.fileSystem),
-  );
+  if (claimedPaths.length === 0 || !services.execution) return;
+  yield* services.execution.releaseAttachments(claimedPaths);
 });
 
 export const extractAttachmentMaterials = Effect.fn("SilanAttachments.extractAttachmentMaterials")(

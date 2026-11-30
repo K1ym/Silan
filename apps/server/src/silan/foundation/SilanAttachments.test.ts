@@ -40,11 +40,17 @@ import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { compileSilanContext, planSilanSummary } from "../context/SilanContext.ts";
+import { SilanExecutionPort } from "../execution/port/SilanExecutionPort.ts";
 import * as Silan from "../layer.ts";
 import { SilanModelDriver, type SilanModelBinding } from "../model/SilanModelDriver.ts";
 import { SilanRuntime } from "../runtime/SilanRuntime.ts";
 import * as SilanService from "../runtime/SilanService.ts";
-import { captureSilanAttachmentServices, materializeContextImages } from "./SilanAttachments.ts";
+import {
+  captureSilanAttachmentServices,
+  claimConversationAttachments,
+  materializeContextImages,
+  releaseConversationAttachments,
+} from "./SilanAttachments.ts";
 import { SilanRunStore } from "./SilanRunStore.ts";
 
 const environmentId = EnvironmentId.make("env-silan-attachments");
@@ -355,5 +361,72 @@ it.effect(
       expect(summaryBody).toContain("[Attached image: older-turn.png]");
       expect(summaryBody).not.toContain("data:image/");
     }).pipe(Effect.provide(platform));
+  },
+);
+
+it.effect(
+  "routes claim and release through SilanExecutionPort and rejects when unavailable",
+  () => {
+    const released: string[] = [];
+    const claimedCalls: Array<{ readonly threadId: string; readonly count: number }> = [];
+    const base = ServerConfig.layerTest(process.cwd(), { prefix: "silan-attach-port-" }).pipe(
+      Layer.provideMerge(NodeServices.layer),
+    );
+    const pending: ChatAttachment = {
+      type: "image",
+      id: ChatAttachmentId.make(createPendingAttachmentId()),
+      name: "clip.png",
+      mimeType: "image/png",
+      sizeBytes: 12,
+    };
+    const conversationId = SilanConversationId.make("conv-port-1");
+
+    const withPort = (attachmentsAvailable: boolean) =>
+      Layer.mergeAll(
+        base,
+        Layer.mock(SilanExecutionPort)({
+          available: {
+            providerAdapters: false,
+            providerRegistry: false,
+            attachments: attachmentsAvailable,
+            projects: false,
+            gitWorktrees: false,
+            gitWorkflow: false,
+            threadLaunch: false,
+            orchestration: false,
+          },
+          claimAttachments: (input) => {
+            claimedCalls.push({ threadId: input.threadId, count: input.attachments.length });
+            return Effect.succeed({
+              attachments: input.attachments,
+              claimedPaths: ["/claimed/clip.png"],
+            });
+          },
+          releaseAttachments: (paths) =>
+            Effect.sync(() => {
+              released.push(...paths);
+            }),
+        }),
+      );
+
+    return Effect.gen(function* () {
+      const unavailableError = yield* Effect.gen(function* () {
+        const services = yield* captureSilanAttachmentServices;
+        return yield* Effect.flip(
+          claimConversationAttachments(services, conversationId, [pending]),
+        );
+      }).pipe(Effect.provide(withPort(false)));
+      assert.equal(unavailableError._tag, "SilanValidationError");
+      assert.equal(unavailableError.reason, "invalidAttachments");
+
+      yield* Effect.gen(function* () {
+        const services = yield* captureSilanAttachmentServices;
+        const result = yield* claimConversationAttachments(services, conversationId, [pending]);
+        expect(claimedCalls).toEqual([{ threadId: "silan-conv-port-1", count: 1 }]);
+        expect(result.claimedPaths).toEqual(["/claimed/clip.png"]);
+        yield* releaseConversationAttachments(services, result.claimedPaths);
+        expect(released).toEqual(["/claimed/clip.png"]);
+      }).pipe(Effect.provide(withPort(true)));
+    });
   },
 );

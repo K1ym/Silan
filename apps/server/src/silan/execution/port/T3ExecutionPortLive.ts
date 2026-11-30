@@ -1,0 +1,311 @@
+import type { ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import * as CheckpointDiffQuery from "../../../checkpointing/CheckpointDiffQuery.ts";
+import * as CheckpointStore from "../../../checkpointing/CheckpointStore.ts";
+import * as ServerConfig from "../../../config.ts";
+import * as GitWorkflowService from "../../../git/GitWorkflowService.ts";
+import * as AttachmentClaims from "../../../orchestration-v2/AttachmentClaims.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as DocumentText from "../../../provider/DocumentText.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { splitNullSeparatedGitStdoutPaths } from "../../../vcs/GitVcsDriverCore.ts";
+import * as Execution from "./SilanExecutionPort.ts";
+
+const requireBackend = <Service>(
+  service: Service | undefined,
+  operation: string,
+): Effect.Effect<Service, Execution.SilanExecutionError> =>
+  service === undefined
+    ? Effect.fail(new Execution.SilanExecutionError({ operation, reason: "unavailable" }))
+    : Effect.succeed(service);
+
+const withBackend = <Service, A, E>(
+  service: Service | undefined,
+  operation: string,
+  run: (service: Service) => Effect.Effect<A, E>,
+): Effect.Effect<A, Execution.SilanExecutionError> =>
+  service === undefined
+    ? Effect.fail(new Execution.SilanExecutionError({ operation, reason: "unavailable" }))
+    : run(service).pipe(
+        Effect.mapError(
+          (cause) => new Execution.SilanExecutionError({ operation, reason: "failed", cause }),
+        ),
+      );
+
+const make = Effect.gen(function* () {
+  // Conversation-only Silan layers and test fixtures can provide a subset of the execution engine.
+  const adapters = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProviderAdapterRegistry.ProviderAdapterRegistryV2),
+  );
+  const providers = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
+  );
+  const projects = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProjectService.ProjectService),
+  );
+  const git = Option.getOrUndefined(yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver));
+  const gitWorkflow = Option.getOrUndefined(
+    yield* Effect.serviceOption(GitWorkflowService.GitWorkflowService),
+  );
+  const launcher = Option.getOrUndefined(
+    yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService),
+  );
+  const orchestrator = Option.getOrUndefined(
+    yield* Effect.serviceOption(Orchestrator.OrchestratorV2),
+  );
+  const checkpoints = Option.getOrUndefined(
+    yield* Effect.serviceOption(CheckpointStore.CheckpointStore),
+  );
+  const turnDiffs = Option.getOrUndefined(
+    yield* Effect.serviceOption(CheckpointDiffQuery.CheckpointDiffQuery),
+  );
+  const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
+  const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const documents = Option.getOrUndefined(yield* Effect.serviceOption(DocumentText.DocumentText));
+  const attachments =
+    config && fileSystem && documents ? { config, fileSystem, documents } : undefined;
+
+  const openStoredEventStream = Effect.fn("SilanExecutionPort.streamStoredEventsFrom")(function* (
+    input: Parameters<Execution.SilanExecutionPort["Service"]["streamStoredEventsFrom"]>[0],
+  ) {
+    const service = yield* requireBackend(orchestrator, "streamStoredEventsFrom");
+    return service.streamStoredEventsFrom(input).pipe(
+      Stream.mapError(
+        (cause) =>
+          new Execution.SilanExecutionError({
+            operation: "streamStoredEventsFrom",
+            reason: "failed",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  return Execution.SilanExecutionPort.of({
+    available: {
+      providerAdapters: adapters !== undefined,
+      providerRegistry: providers !== undefined,
+      attachments: attachments !== undefined,
+      projects: projects !== undefined,
+      gitWorktrees: git !== undefined,
+      gitWorkflow: gitWorkflow !== undefined,
+      threadLaunch: launcher !== undefined,
+      orchestration: orchestrator !== undefined,
+    },
+    getProviderDriver: Effect.fn("SilanExecutionPort.getProviderDriver")(function (instanceId) {
+      return withBackend(adapters, "getProviderDriver", (registry) =>
+        registry.get(instanceId).pipe(Effect.map(({ driver }) => driver)),
+      );
+    }),
+    getProviderCapabilities: Effect.fn("SilanExecutionPort.getProviderCapabilities")(
+      function (instanceId) {
+        return withBackend(adapters, "getProviderCapabilities", (registry) =>
+          registry.getMetadata
+            ? registry.getMetadata(instanceId).pipe(Effect.map(({ capabilities }) => capabilities))
+            : registry.get(instanceId).pipe(Effect.flatMap((adapter) => adapter.getCapabilities())),
+        );
+      },
+    ),
+    listProviderAdapterIds: Effect.fn("SilanExecutionPort.listProviderAdapterIds")(function* () {
+      return adapters ? yield* adapters.list() : undefined;
+    }),
+    listProviders: Effect.fn("SilanExecutionPort.listProviders")(function* () {
+      return providers ? yield* providers.getProviders : undefined;
+    }),
+    extractDocumentText: Effect.fn("SilanExecutionPort.extractDocumentText")(function* (path) {
+      return documents ? yield* documents.ensure(path) : undefined;
+    }),
+    claimAttachments: Effect.fn("SilanExecutionPort.claimAttachments")(function (input) {
+      return withBackend(attachments, "claimAttachments", ({ config, fileSystem, documents }) =>
+        AttachmentClaims.claimPendingAttachments(input).pipe(
+          Effect.provideService(ServerConfig.ServerConfig, config),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(DocumentText.DocumentText, documents),
+        ),
+      );
+    }),
+    releaseAttachments: Effect.fn("SilanExecutionPort.releaseAttachments")(function (claimedPaths) {
+      return fileSystem
+        ? AttachmentClaims.releaseClaimedAttachments(claimedPaths).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+          )
+        : Effect.void;
+    }),
+
+    getProject: Effect.fn("SilanExecutionPort.getProject")(function (projectId, options) {
+      return withBackend(projects, "getProject", (service) => service.getById(projectId, options));
+    }),
+    bootstrapProject: Effect.fn("SilanExecutionPort.bootstrapProject")(function* (input) {
+      const service = yield* requireBackend(projects, "bootstrapProject");
+      return yield* service.bootstrap(input).pipe(
+        Effect.mapError((cause) =>
+          cause._tag === "ProjectConflictError"
+            ? new Execution.SilanExecutionProjectConflictError({
+                conflictingProjectId: cause.conflictingProjectId,
+                cause,
+              })
+            : new Execution.SilanExecutionError({
+                operation: "bootstrapProject",
+                reason: "failed",
+                cause,
+              }),
+        ),
+      );
+    }),
+    updateProject: Effect.fn("SilanExecutionPort.updateProject")(function (input) {
+      return withBackend(projects, "updateProject", (service) => service.update(input));
+    }),
+    listProjects: Effect.fn("SilanExecutionPort.listProjects")(function () {
+      return withBackend(projects, "listProjects", (service) =>
+        service.snapshot.pipe(Effect.map(({ projects }) => projects)),
+      );
+    }),
+    getRepositoryRoot: Effect.fn("SilanExecutionPort.getRepositoryRoot")(function (cwd) {
+      return withBackend(gitWorkflow, "getRepositoryRoot", (workflow) =>
+        workflow.repositoryRoot(cwd),
+      );
+    }),
+    getCurrentBranch: Effect.fn("SilanExecutionPort.getCurrentBranch")(function (cwd) {
+      return withBackend(gitWorkflow, "getCurrentBranch", (workflow) =>
+        workflow.currentBranch(cwd),
+      );
+    }),
+    getGitStatus: Effect.fn("SilanExecutionPort.getGitStatus")(function (cwd) {
+      return withBackend(gitWorkflow, "getGitStatus", (workflow) => workflow.localStatus({ cwd }));
+    }),
+    initRepository: Effect.fn("SilanExecutionPort.initRepository")(function (cwd) {
+      return withBackend(git, "initRepository", (driver) => driver.initRepo({ cwd }));
+    }),
+    listChangedPaths: Effect.fn("SilanExecutionPort.listChangedPaths")(function (cwd, baseCommit) {
+      return withBackend(git, "listChangedPaths", (driver) =>
+        Effect.all([
+          driver
+            .execute({
+              operation: "silan.work.diff",
+              cwd,
+              args: ["diff", "--name-only", "-z", baseCommit],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.orElseSucceed(() => ({ stdout: "", stdoutTruncated: false }))),
+          driver
+            .execute({
+              operation: "silan.work.untracked",
+              cwd,
+              args: ["ls-files", "--others", "--exclude-standard", "-z"],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.orElseSucceed(() => ({ stdout: "", stdoutTruncated: false }))),
+        ]).pipe(Effect.map((results) => results.flatMap(splitNullSeparatedGitStdoutPaths))),
+      );
+    }),
+    createWorktree: Effect.fn("SilanExecutionPort.createWorktree")(function ({
+      cwd,
+      directory,
+      branch,
+    }) {
+      return withBackend(git, "createWorktree", (driver) =>
+        Effect.gen(function* () {
+          const { exitCode } = yield* driver.execute({
+            operation: "silan.worktree.add",
+            cwd,
+            args: ["worktree", "add", "-b", branch, directory, "HEAD"],
+            allowNonZeroExit: true,
+          });
+          if (exitCode === 0) return { branch };
+          yield* driver.execute({
+            operation: "silan.worktree.addDetached",
+            cwd,
+            args: ["worktree", "add", "--detach", directory, "HEAD"],
+          });
+          return { branch: null };
+        }),
+      );
+    }),
+    removeWorktree: Effect.fn("SilanExecutionPort.removeWorktree")(function (cwd, directory) {
+      return withBackend(git, "removeWorktree", (driver) =>
+        driver
+          .execute({
+            operation: "silan.worktree.cleanup",
+            cwd,
+            args: ["worktree", "remove", "--force", directory],
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.asVoid),
+      );
+    }),
+    readHeadCommit: Effect.fn("SilanExecutionPort.readHeadCommit")(function (cwd) {
+      return withBackend(git, "readHeadCommit", (driver) =>
+        driver
+          .execute({ operation: "silan.worktree.head", cwd, args: ["rev-parse", "HEAD"] })
+          .pipe(Effect.map(({ stdout }) => stdout.trim())),
+      );
+    }),
+    getGitExcludePath: Effect.fn("SilanExecutionPort.getGitExcludePath")(function (cwd) {
+      return withBackend(git, "getGitExcludePath", (driver) =>
+        driver
+          .execute({
+            operation: "silan.worktree.exclude",
+            cwd,
+            args: ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
+          })
+          .pipe(Effect.map(({ stdout }) => stdout.trim())),
+      );
+    }),
+
+    launchThread: Effect.fn("SilanExecutionPort.launchThread")(function (input) {
+      return withBackend(launcher, "launchThread", (service) => service.launch(input));
+    }),
+    dispatch: Effect.fn("SilanExecutionPort.dispatch")(function (command) {
+      return withBackend(orchestrator, "dispatch", (service) => service.dispatch(command));
+    }),
+    sendMessage: Effect.fn("SilanExecutionPort.sendMessage")(function (command) {
+      return withBackend(orchestrator, "sendMessage", (service) =>
+        service.dispatch({ ...command, type: "message.dispatch" }),
+      );
+    }),
+    interruptRun: Effect.fn("SilanExecutionPort.interruptRun")(function (input) {
+      return withBackend(orchestrator, "interruptRun", (service) =>
+        service.dispatch({ ...input, type: "run.interrupt" }).pipe(Effect.asVoid),
+      );
+    }),
+    getThreadRecords: Effect.fn("SilanExecutionPort.getThreadRecords")(function <
+      K extends Execution.SilanThreadRecordField,
+    >(threadId: ThreadId, fields: ReadonlyArray<K>, filter?: Execution.SilanThreadRecordFilter) {
+      return withBackend(orchestrator, "getThreadRecords", (service) =>
+        service.getThreadRecords(threadId, fields, filter),
+      );
+    }),
+    getThreadSnapshot: Effect.fn("SilanExecutionPort.getThreadSnapshot")(function (threadId) {
+      return withBackend(orchestrator, "getThreadSnapshot", (service) =>
+        service.getThreadSnapshot(threadId),
+      );
+    }),
+    streamStoredEventsFrom(input) {
+      return Stream.unwrap(openStoredEventStream(input));
+    },
+    hasCheckpointRef: Effect.fn("SilanExecutionPort.hasCheckpointRef")(function (input) {
+      return withBackend(checkpoints, "hasCheckpointRef", (service) =>
+        service.hasCheckpointRef(input),
+      );
+    }),
+    diffCheckpoints: Effect.fn("SilanExecutionPort.diffCheckpoints")(function (input) {
+      return withBackend(checkpoints, "diffCheckpoints", (service) =>
+        service.diffCheckpoints(input),
+      );
+    }),
+    getTurnDiff: Effect.fn("SilanExecutionPort.getTurnDiff")(function (input) {
+      return withBackend(turnDiffs, "getTurnDiff", (service) => service.getTurnDiff(input));
+    }),
+  });
+});
+
+export const layer = Layer.effect(Execution.SilanExecutionPort, make);

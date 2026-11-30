@@ -5,6 +5,7 @@ import * as SilanMcp from "./execution/SilanMcp.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as SilanDelegation from "./execution/SilanDelegationService.ts";
 import * as SilanBots from "./execution/SilanBotService.ts";
+import * as T3ExecutionPortLive from "./execution/port/T3ExecutionPortLive.ts";
 import * as SilanWorkPolicy from "./execution/SilanWorkPolicy.ts";
 import * as SilanWorkerScheduler from "./execution/SilanWorkerScheduler.ts";
 import * as SilanActionGate from "./execution/SilanActionGate.ts";
@@ -49,6 +50,7 @@ const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     Layer.provideMerge(SilanSpaces.layer),
     Layer.provideMerge(SilanStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
     Layer.provideMerge(Layer.merge(SilanRunStore.layer, SilanOutbox.layer)),
+    Layer.provideMerge(T3ExecutionPortLive.layer),
   );
 
 export const layerServices = providePersistence(layerRuntime);
