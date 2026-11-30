@@ -21,6 +21,7 @@ import {
   spaceEligibility,
   understandingEligibility,
 } from "./SilanContextEligibility.ts";
+import { compareRankedMemories, computeCompositeMemoryScore } from "./store/scoring.ts";
 
 type UnderstandingRecall = Pick<
   SilanUnderstanding,
@@ -106,9 +107,19 @@ const make = Effect.gen(function* () {
   ) {
     const literal = silanFtsLiteralQuery(query);
     if (!literal) return [];
-    const now = DateTime.formatIso(yield* DateTime.now);
-    const activeSpace = scope.spaceId ?? scope.matterId ?? null;
-    const rows = yield* sql<UnderstandingRecallRow>`
+    const current = yield* DateTime.now;
+    const now = DateTime.formatIso(current);
+    const nowMs = DateTime.toEpochMillis(current);
+    const activeSpace =
+      scope.spaceId ?? (scope.matterId ? SilanSpaceId.make(scope.matterId) : null);
+    const rows = yield* sql<
+      UnderstandingRecallRow & {
+        readonly position: number;
+        readonly relevance: number;
+        readonly updatedAt: string;
+        readonly conversationId: string;
+      }
+    >`
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
         FROM silan_understanding_fts fts
@@ -123,17 +134,50 @@ const make = Effect.gen(function* () {
         SELECT position, sum(1.0 / documents) AS relevance FROM visible_hits
         JOIN frequencies USING (term) GROUP BY position
       )
-      SELECT fts.understanding_id AS id, fts.revision, fts.text, fts.scope, fts.origin, fts.confirmed,
+      SELECT ranked.position, ranked.relevance, fts.updated_at AS updatedAt,
+        fts.conversation_id AS conversationId,
+        fts.understanding_id AS id, fts.revision, fts.text, fts.scope, fts.origin, fts.confirmed,
         fts.experience_id AS experienceId, fts.experience_revision AS experienceRevision,
         link.space_id AS spaceId
       FROM ranked JOIN silan_understanding_fts fts ON fts.rowid = ranked.position
       LEFT JOIN silan_understanding_space_links link ON link.position = ranked.position
-      ORDER BY round(relevance, 12) DESC, (link.space_id IS ${activeSpace} AND link.space_id IS NOT NULL) DESC,
-        (fts.scope = 'conversation') DESC,
-        (fts.origin = 'userStated') DESC, fts.updated_at DESC, ranked.position DESC
-      LIMIT 4
+      ORDER BY round(relevance, 12) DESC, fts.updated_at DESC, ranked.position DESC
+      LIMIT 32
     `.pipe(Effect.orDie);
-    return rows.map(understandingRecall);
+    const maxRelevance = rows.reduce((max, row) => Math.max(max, row.relevance), 0);
+    const ranked = rows
+      .map((row) => ({
+        row,
+        updatedAt: row.updatedAt,
+        position: row.position,
+        score: computeCompositeMemoryScore(
+          {
+            scopeKind:
+              row.scope === "conversation"
+                ? "conversation"
+                : row.spaceId !== null
+                  ? "space"
+                  : "global",
+            spaceId: row.spaceId,
+            conversationId: row.conversationId,
+            kind: "preference",
+            origin: row.origin,
+            confirmed: row.confirmed === 1,
+            hitCount: 0,
+            lastUsedAt: null,
+            updatedAt: row.updatedAt,
+            normBm25: maxRelevance > 0 ? row.relevance / maxRelevance : 1,
+          },
+          {
+            nowMs,
+            spaceId: activeSpace,
+            conversationId: scope.conversationId,
+          },
+        ),
+      }))
+      .toSorted(compareRankedMemories)
+      .slice(0, 4);
+    return ranked.map(({ row }) => understandingRecall(row));
   });
 
   const activeOwnerUnderstanding = Effect.fn("SilanMemoryIndex.activeOwnerUnderstanding")(
@@ -224,10 +268,19 @@ const make = Effect.gen(function* () {
   ) {
     const literal = silanFtsLiteralQuery(query);
     if (!literal) return [];
-    const activeSpaceId = scope.spaceId ?? scope.matterId ?? null;
-    const targetRefKind = activeSpaceId ? "space" : (scope.reference?.kind ?? null);
-    const targetRefId = activeSpaceId ?? scope.reference?.id ?? null;
-    const rows = yield* sql<{ position: number }>`
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const activeSpaceId =
+      scope.spaceId ?? (scope.matterId ? SilanSpaceId.make(scope.matterId) : null);
+    const rows = yield* sql<{
+      readonly position: number;
+      readonly relevance: number;
+      readonly conversationId: string | null;
+      readonly referenceKind: string | null;
+      readonly referenceId: string | null;
+      readonly origin: "userStated" | "silanInferred";
+      readonly kind: "practical" | "commemorative" | "witness" | null;
+      readonly updatedAt: string;
+    }>`
       WITH visible_hits AS MATERIALIZED (
         SELECT fts.rowid AS position, q.value AS term
         FROM silan_memory_fts fts
@@ -243,20 +296,52 @@ const make = Effect.gen(function* () {
         SELECT position, sum(1.0 / documents) AS relevance FROM visible_hits
         JOIN frequencies USING (term) GROUP BY position
       )
-      SELECT ranked.position FROM ranked JOIN silan_memory_fts fts ON fts.rowid = ranked.position
-      ORDER BY round(relevance, 12) DESC,
-        coalesce(
-          (
-            (fts.reference_kind = ${targetRefKind} OR (${targetRefKind} = 'space' AND fts.reference_kind IN ('space', 'matter')))
-            AND fts.reference_id = ${targetRefId}
-          ),
-          0
-        ) DESC,
-        coalesce(fts.conversation_id = ${scope.conversationId}, 0) DESC,
-        (fts.origin = 'userStated') DESC, fts.updated_at DESC, ranked.position DESC
-      LIMIT 4
+      SELECT ranked.position, ranked.relevance,
+        fts.conversation_id AS conversationId,
+        fts.reference_kind AS referenceKind,
+        fts.reference_id AS referenceId,
+        fts.origin,
+        m.kind,
+        fts.updated_at AS updatedAt
+      FROM ranked
+      JOIN silan_memory_fts fts ON fts.rowid = ranked.position
+      LEFT JOIN silan_memories m ON m.position = ranked.position
+      ORDER BY round(relevance, 12) DESC, fts.updated_at DESC, ranked.position DESC
+      LIMIT 32
     `.pipe(Effect.orDie);
-    return rows.map(({ position }) => position);
+    const maxRelevance = rows.reduce((max, row) => Math.max(max, row.relevance), 0);
+    return rows
+      .map((row) => {
+        const isSpaceRef =
+          (row.referenceKind === "space" || row.referenceKind === "matter") &&
+          row.referenceId !== null;
+        return {
+          position: row.position,
+          updatedAt: row.updatedAt,
+          score: computeCompositeMemoryScore(
+            {
+              scopeKind: isSpaceRef ? "space" : "global",
+              spaceId: isSpaceRef ? row.referenceId : null,
+              conversationId: row.conversationId,
+              kind: row.kind === "commemorative" || row.kind === "witness" ? row.kind : "fact",
+              origin: row.origin,
+              confirmed: row.origin === "userStated",
+              hitCount: 0,
+              lastUsedAt: null,
+              updatedAt: row.updatedAt,
+              normBm25: maxRelevance > 0 ? row.relevance / maxRelevance : 1,
+            },
+            {
+              nowMs,
+              spaceId: activeSpaceId,
+              conversationId: scope.conversationId,
+            },
+          ),
+        };
+      })
+      .toSorted(compareRankedMemories)
+      .slice(0, 4)
+      .map(({ position }) => position);
   });
 
   const addSpace = Effect.fn("SilanMemoryIndex.addSpace")(function* (

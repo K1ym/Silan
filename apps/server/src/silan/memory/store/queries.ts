@@ -1,0 +1,329 @@
+import type { SilanMemoryId } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanMemorySuppressionMode,
+  SilanMemorySuppressionScopeKind,
+} from "@t3tools/contracts/silan/memory";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+
+import { silanFtsLiteralQuery } from "../../foundation/SilanFtsTerms.ts";
+import {
+  canAccessMemory,
+  type SilanMemoryAccessActor,
+  type SilanMemoryAccessOptions,
+} from "./access.ts";
+import {
+  compareRankedMemories,
+  computeCompositeMemoryScore,
+  noopVectorRetrieverChannel,
+  normalizeBm25Scores,
+  type SilanMemoryRetrieverChannel,
+} from "./scoring.ts";
+import type { SilanMemoryStoreShared } from "./shared.ts";
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  MAX_SEARCH_LIMIT,
+  SilanMemoryStoreError,
+  decodeSuppression,
+  entryFromRow,
+  entrySpaceId,
+  isEntryCrossSpace,
+  type EntryRow,
+  type SilanListMemoryEntriesInput,
+  type SilanMemoryOwner,
+  type SilanMemorySearchHit,
+  type SilanMemoryStoreDeps,
+  type SilanSearchMemoryEntriesInput,
+  type SuppressionRow,
+} from "./types.ts";
+
+interface RankedEntryRow extends EntryRow {
+  readonly rawBm25: number;
+}
+
+export function makeMemoryStoreQueries(
+  { sql }: SilanMemoryStoreDeps,
+  shared: SilanMemoryStoreShared,
+  secondaryChannel: SilanMemoryRetrieverChannel = noopVectorRetrieverChannel,
+) {
+  const {
+    columns,
+    scoped,
+    activeSpaceGuard,
+    suppressionGuard,
+    silanScopeSql,
+    loadCurrentRow,
+    enrichActor,
+    loadSpaceTitles,
+  } = shared;
+
+  const scopeFilterSql = (scopeFilter: SilanSearchMemoryEntriesInput["scopeFilter"]) => {
+    switch (scopeFilter) {
+      case "global":
+        return sql`AND e.scope_kind = 'global'`;
+      case "space":
+        return sql`AND e.scope_kind IN ('space', 'botInSpace')`;
+      case "conversation":
+        return sql`AND e.scope_kind = 'conversation'`;
+      case "bot":
+        return sql`AND e.scope_kind IN ('bot', 'botInSpace')`;
+      default:
+        return sql``;
+    }
+  };
+
+  const touchUsed = Effect.fn("SilanMemoryStore.touchUsed")(function* (
+    owner: SilanMemoryOwner,
+    memoryIds: ReadonlyArray<SilanMemoryId>,
+    nowIso?: string,
+  ) {
+    const unique = [...new Set(memoryIds)];
+    if (unique.length === 0) return;
+    const now = nowIso ?? DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      UPDATE silan_memory_entries
+      SET hit_count = hit_count + 1, last_used_at = ${now}
+      WHERE ${scoped(owner)} AND memory_id IN ${sql.in(unique)}
+    `.pipe(Effect.orDie);
+  });
+
+  const get = Effect.fn("SilanMemoryStore.get")(function* (
+    owner: SilanMemoryOwner,
+    memoryId: SilanMemoryId,
+  ) {
+    const row = yield* loadCurrentRow(owner, memoryId);
+    return row ? entryFromRow(row) : null;
+  });
+
+  const list = Effect.fn("SilanMemoryStore.list")(function* (
+    owner: SilanMemoryOwner,
+    input: SilanListMemoryEntriesInput = {},
+  ) {
+    const limit = Math.min(Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
+    const statuses = input.statuses;
+    const kinds = input.kinds;
+    const sensitivities = input.sensitivities;
+    const rows = yield* sql<EntryRow>`
+      SELECT ${columns} FROM silan_memory_entries e
+      WHERE e.environment_id = ${owner.environmentId} AND e.owner_scope = ${owner.ownerScope}
+        ${input.scopeKind === undefined ? sql`` : sql`AND e.scope_kind = ${input.scopeKind}`}
+        ${input.spaceId === undefined ? sql`` : sql`AND e.space_id = ${input.spaceId}`}
+        ${input.conversationId === undefined ? sql`` : sql`AND e.conversation_id = ${input.conversationId}`}
+        ${input.botId === undefined ? sql`` : sql`AND e.bot_id = ${input.botId}`}
+        ${
+          statuses && statuses.length > 0
+            ? sql`AND e.status IN ${sql.in(statuses)}`
+            : input.includeSuperseded
+              ? sql``
+              : sql`AND e.status <> 'superseded'`
+        }
+        ${kinds && kinds.length > 0 ? sql`AND e.kind IN ${sql.in(kinds)}` : sql``}
+        ${sensitivities && sensitivities.length > 0 ? sql`AND e.sensitivity IN ${sql.in(sensitivities)}` : sql``}
+        ${input.pinned === undefined ? sql`` : sql`AND e.pinned = ${Number(input.pinned)}`}
+        ${input.before === undefined ? sql`` : sql`AND e.position < ${input.before}`}
+      ORDER BY e.position DESC
+      LIMIT ${limit + 1}
+    `.pipe(Effect.orDie);
+    const page = rows.slice(0, limit);
+    return {
+      entries: page.map(entryFromRow),
+      nextCursor: rows.length > limit ? (page.at(-1)?.position ?? null) : null,
+    };
+  });
+
+  const listLineage = Effect.fn("SilanMemoryStore.listLineage")(function* (
+    owner: SilanMemoryOwner,
+    lineageId: SilanMemoryId,
+  ) {
+    const rows = yield* sql<EntryRow>`
+      SELECT ${columns} FROM silan_memory_entries e
+      WHERE e.environment_id = ${owner.environmentId} AND e.owner_scope = ${owner.ownerScope}
+        AND e.lineage_id = ${lineageId}
+      ORDER BY e.revision ASC, e.position ASC
+    `.pipe(Effect.orDie);
+    return rows.map(entryFromRow);
+  });
+
+  const searchDetailed = Effect.fn("SilanMemoryStore.searchDetailed")(function* (
+    owner: SilanMemoryOwner,
+    input: SilanSearchMemoryEntriesInput,
+  ): Effect.fn.Return<ReadonlyArray<SilanMemorySearchHit>> {
+    const literal = silanFtsLiteralQuery(input.query);
+    if (!literal) return [];
+    const current = yield* DateTime.now;
+    const now = input.now ?? DateTime.formatIso(current);
+    const parsedNow = Date.parse(now);
+    const nowMs = Number.isFinite(parsedNow) ? parsedNow : DateTime.toEpochMillis(current);
+    const limit = Math.min(Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE), MAX_SEARCH_LIMIT);
+    const baseActor = input.actor ? yield* enrichActor(owner, input.actor) : undefined;
+    const currentSpaceId =
+      baseActor?.kind === "silan" || baseActor?.kind === "bot" ? (baseActor.spaceId ?? null) : null;
+    const currentConversationId =
+      baseActor?.kind === "silan" ? (baseActor.conversationId ?? null) : null;
+    const explicitCrossSpace =
+      baseActor?.kind === "silan" &&
+      (input.crossSpace === true ||
+        baseActor.explicitCrossSpace === true ||
+        input.scopeFilter === "otherSpaces" ||
+        input.scopeFilter === "allSpaces" ||
+        (input.spaceId !== undefined && input.spaceId !== currentSpaceId) ||
+        (input.spaceIds !== undefined && input.spaceIds.some((id) => id !== currentSpaceId)));
+    const effectiveActor: SilanMemoryAccessActor | undefined =
+      baseActor?.kind === "silan" && explicitCrossSpace
+        ? { ...baseActor, explicitCrossSpace: true }
+        : baseActor;
+    const includeInactiveSpaces = input.includeInactiveSpaces === true;
+    const candidateLimit = Math.min(Math.max(limit * 4, 32), MAX_PAGE_SIZE);
+
+    const rows = yield* sql<RankedEntryRow>`
+      SELECT ${columns}, bm25(silan_memory_entry_fts, 1.0, 2.0) AS rawBm25
+      FROM silan_memory_entry_fts fts
+      JOIN silan_memory_entries e ON e.position = fts.rowid
+      WHERE silan_memory_entry_fts MATCH ${literal.match}
+        AND e.environment_id = ${owner.environmentId}
+        AND e.owner_scope = ${owner.ownerScope}
+        AND e.status = 'active'
+        AND (e.expires_at IS NULL OR e.expires_at > ${now})
+        ${
+          effectiveActor?.kind === "silan"
+            ? sql`
+                ${silanScopeSql(effectiveActor, {
+                  crossSpace: explicitCrossSpace,
+                  scopeFilter: input.scopeFilter,
+                })}
+                ${activeSpaceGuard(includeInactiveSpaces)}
+                ${suppressionGuard(effectiveActor.spaceId, effectiveActor.conversationId)}
+              `
+            : sql``
+        }
+        ${scopeFilterSql(input.scopeFilter)}
+        ${input.scopeKind === undefined ? sql`` : sql`AND e.scope_kind = ${input.scopeKind}`}
+        ${input.spaceId === undefined ? sql`` : sql`AND e.space_id = ${input.spaceId}`}
+        ${input.spaceIds && input.spaceIds.length > 0 ? sql`AND e.space_id IN ${sql.in(input.spaceIds)}` : sql``}
+        ${input.botId === undefined ? sql`` : sql`AND e.bot_id = ${input.botId}`}
+        ${input.kinds && input.kinds.length > 0 ? sql`AND e.kind IN ${sql.in(input.kinds)}` : sql``}
+      ORDER BY rawBm25 ASC, e.updated_at DESC, e.position DESC
+      LIMIT ${candidateLimit}
+    `.pipe(Effect.orDie);
+
+    const eligible = rows
+      .map((row) => ({ row, entry: entryFromRow(row) }))
+      .filter(({ entry }) =>
+        effectiveActor ? canAccessMemory(entry, effectiveActor, { now }).allowed : true,
+      );
+
+    // Phase 2 vector channel hook; currently noopVectorRetrieverChannel.
+    const secondaryHits = yield* secondaryChannel
+      .retrieve({ query: input.query, limit })
+      .pipe(Effect.orElseSucceed(() => []));
+    const secondaryBoost = new Map(secondaryHits.map((hit) => [hit.memoryId, hit.score]));
+
+    const normBm25List = normalizeBm25Scores(eligible.map(({ row }) => row.rawBm25));
+    const rankingContext = {
+      nowMs,
+      spaceId: currentSpaceId,
+      conversationId: currentConversationId,
+    };
+
+    const ranked = eligible
+      .map(({ row, entry }, index) => {
+        const bm25Score = normBm25List[index] ?? 0;
+        const vectorScore = secondaryBoost.get(entry.id) ?? 0;
+        const score = computeCompositeMemoryScore(
+          {
+            scopeKind: row.scopeKind,
+            spaceId: row.spaceId,
+            conversationId: row.conversationId,
+            kind: entry.kind,
+            origin: entry.origin,
+            confirmed: entry.confirmed,
+            hitCount: entry.hitCount,
+            lastUsedAt: entry.lastUsedAt,
+            updatedAt: entry.updatedAt,
+            normBm25: Math.max(bm25Score, vectorScore),
+          },
+          rankingContext,
+        );
+        return { entry, score, updatedAt: entry.updatedAt, position: row.position };
+      })
+      .toSorted(compareRankedMemories)
+      .slice(0, limit);
+
+    const spaceIdsToResolve = ranked
+      .map(({ entry }) => entrySpaceId(entry.scope))
+      .filter((id): id is NonNullable<typeof id> => id !== null);
+    const spaceTitles = yield* loadSpaceTitles(owner, spaceIdsToResolve);
+
+    return ranked.map(({ entry, score }) => {
+      const spaceId = entrySpaceId(entry.scope);
+      return {
+        entry,
+        score,
+        crossSpace:
+          effectiveActor?.kind === "silan" ? isEntryCrossSpace(entry, currentSpaceId) : false,
+        spaceId,
+        spaceTitle: spaceId ? (spaceTitles.get(spaceId) ?? null) : null,
+      };
+    });
+  });
+
+  const search = Effect.fn("SilanMemoryStore.search")(function* (
+    owner: SilanMemoryOwner,
+    input: SilanSearchMemoryEntriesInput,
+  ) {
+    const hits = yield* searchDetailed(owner, input);
+    return hits.map((hit) => hit.entry);
+  });
+
+  const listSuppressions = Effect.fn("SilanMemoryStore.listSuppressions")(function* (
+    owner: SilanMemoryOwner,
+    filter?: {
+      readonly scopeKind?: SilanMemorySuppressionScopeKind | undefined;
+      readonly mode?: SilanMemorySuppressionMode | undefined;
+    },
+  ) {
+    const rows = yield* sql<SuppressionRow>`
+      SELECT
+        environment_id AS environmentId,
+        owner_scope AS ownerScope,
+        scope_kind AS scopeKind,
+        scope_id AS scopeId,
+        rule_key AS ruleKey,
+        mode,
+        evidence_cutoff_sequence AS evidenceCutoffSequence,
+        created_at AS createdAt,
+        updated_at AS updatedAt
+      FROM silan_memory_suppressions
+      WHERE ${scoped(owner)}
+        ${filter?.scopeKind === undefined ? sql`` : sql`AND scope_kind = ${filter.scopeKind}`}
+        ${filter?.mode === undefined ? sql`` : sql`AND mode = ${filter.mode}`}
+      ORDER BY updated_at DESC, rule_key ASC
+    `.pipe(Effect.orDie);
+    return rows.map((row) => decodeSuppression(row));
+  });
+
+  const canAccess = Effect.fn("SilanMemoryStore.canAccess")(function* (
+    owner: SilanMemoryOwner,
+    memoryId: SilanMemoryId,
+    actor: SilanMemoryAccessActor,
+    options?: SilanMemoryAccessOptions,
+  ) {
+    const row = yield* loadCurrentRow(owner, memoryId);
+    if (!row) return yield* new SilanMemoryStoreError({ reason: "notFound" });
+    const now = options?.now ?? DateTime.formatIso(yield* DateTime.now);
+    const enrichedActor = yield* enrichActor(owner, actor);
+    return canAccessMemory(entryFromRow(row), enrichedActor, { ...options, now });
+  });
+
+  return {
+    get,
+    list,
+    listLineage,
+    search,
+    searchDetailed,
+    touchUsed,
+    listSuppressions,
+    canAccess,
+  };
+}

@@ -1042,6 +1042,333 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
         );
       }).pipe(Effect.provide(storeTestLayer)),
   );
+
+  it.effect(
+    "ranks FTS5 matches by composite BM25, half-life decay, scope boost, hit count, and confirmation",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedScope(sql);
+
+        const spaceA = SilanSpaceId.make("space-score-a");
+        const convA = SilanConversationId.make("conv-score-a");
+        yield* sql`
+          INSERT INTO silan_spaces (
+            environment_id, owner_scope, space_id, author_principal_id, revision,
+            title, goal, origin, status, adopted, created_at, updated_at
+          ) VALUES (
+            ${envId}, ${ownerScope}, ${spaceA}, ${principalId}, 1,
+            'Settlement', 'Goal', 'userStated', 'active', 1, ${now}, ${now}
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+            revision, message_count, created_sequence, created_at, updated_at, space_id
+          ) VALUES (
+            ${envId}, ${convA}, ${ownerScope}, ${principalId}, 'active',
+            1, 0, 1, ${now}, ${now}, ${spaceA}
+          )
+        `;
+
+        const nowIso = "2026-11-30T12:00:00.000Z";
+        const ninetyDaysAgo = "2026-09-01T12:00:00.000Z";
+
+        const oldConv = yield* store.record(owner, {
+          scope: { kind: "conversation", conversationId: convA, spaceId: spaceA },
+          kind: "fact",
+          origin: "silanInferred",
+          status: "active",
+          confirmed: false,
+          author: { kind: "silan" },
+          body: "Settlement ledger shard uses cobalt queue",
+          now: ninetyDaysAgo,
+        });
+        const oldCommemorative = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "commemorative",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "Settlement ledger shard uses cobalt queue",
+          now: ninetyDaysAgo,
+        });
+        const freshSpace = yield* store.record(owner, {
+          scope: { kind: "space", spaceId: spaceA },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "Settlement ledger shard uses cobalt queue",
+          now: nowIso,
+        });
+        const freshGlobal = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "Settlement ledger shard uses cobalt queue",
+          now: nowIso,
+        });
+        // Boost freshSpace hit count so it clearly outranks freshGlobal, and commemorative
+        // beats 90-day-old conversation fact because commemorative does not decay.
+        yield* store.touchUsed(owner, [freshSpace.id], nowIso);
+        yield* store.touchUsed(owner, [freshSpace.id], nowIso);
+
+        const hits = yield* store.searchDetailed(owner, {
+          query: "cobalt queue settlement",
+          actor: { kind: "silan", spaceId: spaceA, conversationId: convA },
+          now: nowIso,
+        });
+        const ids = hits.map((hit) => hit.entry.id);
+        assert.equal(ids[0], freshSpace.id);
+        assert.isBelow(ids.indexOf(freshSpace.id), ids.indexOf(freshGlobal.id));
+        assert.isBelow(ids.indexOf(oldCommemorative.id), ids.indexOf(oldConv.id));
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
+
+  it.effect(
+    "enforces strict space isolation by default and annotates explicit cross-space search, openMemory, and evidence",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedScope(sql);
+
+        const spaceA = SilanSpaceId.make("space-iso-a");
+        const spaceB = SilanSpaceId.make("space-iso-b");
+        const convA = SilanConversationId.make("conv-iso-a");
+        const convB = SilanConversationId.make("conv-iso-b");
+        yield* sql`
+          INSERT INTO silan_spaces (
+            environment_id, owner_scope, space_id, author_principal_id, revision,
+            title, goal, origin, status, adopted, created_at, updated_at
+          ) VALUES
+            (${envId}, ${ownerScope}, ${spaceA}, ${principalId}, 1, 'Alpha Space', 'Alpha goal', 'userStated', 'active', 1, ${now}, ${now}),
+            (${envId}, ${ownerScope}, ${spaceB}, ${principalId}, 1, 'Beta Space', 'Beta goal', 'userStated', 'active', 1, ${now}, ${now})
+        `;
+        yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+            revision, message_count, created_sequence, created_at, updated_at, space_id
+          ) VALUES
+            (${envId}, ${convA}, ${ownerScope}, ${principalId}, 'active', 1, 0, 1, ${now}, ${now}, ${spaceA}),
+            (${envId}, ${convB}, ${ownerScope}, ${principalId}, 'active', 1, 0, 2, ${now}, ${now}, ${spaceB})
+        `;
+
+        const memA = yield* store.record(owner, {
+          scope: { kind: "space", spaceId: spaceA },
+          conversationId: convA,
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "Alpha gateway timeout is 12 seconds for obsidian webhook",
+          evidenceQuote: "Alpha gateway timeout is 12 seconds",
+          now,
+        });
+        const memB = yield* store.record(owner, {
+          scope: { kind: "space", spaceId: spaceB },
+          conversationId: convB,
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "Beta gateway timeout is 45 seconds for obsidian webhook",
+          evidenceQuote: "Beta gateway timeout is 45 seconds",
+          now,
+        });
+
+        const actorA = { kind: "silan" as const, spaceId: spaceA, conversationId: convA };
+        const defaultHits = yield* store.searchDetailed(owner, {
+          query: "obsidian webhook timeout",
+          actor: actorA,
+          now,
+        });
+        assert.deepStrictEqual(
+          defaultHits.map((hit) => hit.entry.id),
+          [memA.id],
+        );
+        assert.equal(defaultHits[0]?.crossSpace, false);
+        assert.equal(defaultHits[0]?.spaceTitle, "Alpha Space");
+
+        // Opening Space B memory without approval is denied.
+        const deniedOpen = yield* store.getMany(owner, {
+          memoryIds: [memB.id],
+          actor: actorA,
+          now,
+        });
+        assert.deepStrictEqual(deniedOpen.entries, []);
+        assert.deepStrictEqual(deniedOpen.denied, [
+          { memoryId: memB.id, reason: "crossSpaceRestricted" },
+        ]);
+
+        // Explicit cross-space search returns Space B annotated with source spaceTitle.
+        const crossHits = yield* store.searchDetailed(owner, {
+          query: "obsidian webhook timeout",
+          actor: { ...actorA, explicitCrossSpace: true },
+          scopeFilter: "otherSpaces",
+          crossSpace: true,
+          now,
+        });
+        assert.deepStrictEqual(
+          crossHits.map((hit) => ({
+            id: hit.entry.id,
+            crossSpace: hit.crossSpace,
+            spaceId: hit.spaceId,
+            spaceTitle: hit.spaceTitle,
+          })),
+          [
+            {
+              id: memB.id,
+              crossSpace: true,
+              spaceId: spaceB,
+              spaceTitle: "Beta Space",
+            },
+          ],
+        );
+
+        // Once approved via cross-space search, getMany and readEvidence succeed with attribution.
+        const approved = new Set([memB.id]);
+        const opened = yield* store.getMany(owner, {
+          memoryIds: [memB.id],
+          actor: actorA,
+          approvedCrossSpaceIds: approved,
+          now,
+        });
+        assert.equal(opened.entries.length, 1);
+        assert.equal(opened.entries[0]?.crossSpace, true);
+        assert.equal(opened.entries[0]?.spaceTitle, "Beta Space");
+
+        const evidence = yield* store.readEvidence(owner, {
+          memoryId: memB.id,
+          actor: actorA,
+          approvedCrossSpaceIds: approved,
+          now,
+        });
+        assert.equal(evidence.status, "ok");
+        if (evidence.status === "ok") {
+          assert.equal(evidence.result.crossSpace, true);
+          assert.equal(evidence.result.spaceTitle, "Beta Space");
+          assert.equal(evidence.result.evidenceQuote, "Beta gateway timeout is 45 seconds");
+        }
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
+
+  it.effect(
+    "loads L0/L1 disclosure context with note sections and invalidates only affected checkpoints on forget",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedScope(sql);
+
+        const spaceA = SilanSpaceId.make("space-disc-a");
+        const botA = SilanBotId.make("bot-disc-a");
+        const conv1 = SilanConversationId.make("conv-disc-1");
+        const conv2 = SilanConversationId.make("conv-disc-2");
+        const noteRulesId = SilanWorkObjectId.make("note-disc-rules");
+        const noteSkillId = SilanWorkObjectId.make("note-disc-skill");
+
+        yield* sql`
+          INSERT INTO silan_spaces (
+            environment_id, owner_scope, space_id, author_principal_id, revision,
+            title, goal, origin, status, adopted, created_at, updated_at
+          ) VALUES (
+            ${envId}, ${ownerScope}, ${spaceA}, ${principalId}, 1,
+            'Payments', 'Release', 'userStated', 'active', 1, ${now}, ${now}
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_bots (
+            environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, category_id,
+            leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at, space_id
+          ) VALUES (${envId}, ${ownerScope}, ${botA}, 1, 'active', 'permanent', NULL, NULL, 1, 0, '{}', ${now}, ${now}, NULL)
+        `;
+        yield* sql`
+          INSERT INTO silan_space_bot_memberships (
+            environment_id, owner_scope, space_id, bot_id, revision, role, membership_json, created_at, updated_at
+          ) VALUES (${envId}, ${ownerScope}, ${spaceA}, ${botA}, 1, 'member', '{}', ${now}, ${now})
+        `;
+        yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+            revision, message_count, created_sequence, created_at, updated_at, space_id
+          ) VALUES
+            (${envId}, ${conv1}, ${ownerScope}, ${principalId}, 'active', 1, 0, 1, ${now}, ${now}, ${spaceA}),
+            (${envId}, ${conv2}, ${ownerScope}, ${principalId}, 'active', 1, 0, 2, ${now}, ${now}, NULL)
+        `;
+        yield* sql`
+          INSERT INTO silan_memory_note_index (
+            environment_id, owner_scope, object_id, note_role, bot_id, space_id,
+            note_revision, section_id, heading, preview, block_ids_json, byte_length, updated_at
+          ) VALUES
+            (${envId}, ${ownerScope}, ${noteRulesId}, 'spaceRules', NULL, ${spaceA}, 2, 's-1', 'Migration Guardrails', 'Never lock orders table', '["b1","b2"]', 920, ${now}),
+            (${envId}, ${ownerScope}, ${noteSkillId}, 'botSkill', ${botA}, NULL, 1, 's-2', 'Sandbox Harness', 'Use isolated SQLite DB', '["b3"]', 540, ${now})
+        `;
+
+        const pinned = yield* store.record(owner, {
+          scope: { kind: "space", spaceId: spaceA },
+          conversationId: conv1,
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          pinned: true,
+          body: "Always run settlement dry-run before schema cutover",
+          now,
+        });
+        const catalogMem = yield* store.record(owner, {
+          scope: { kind: "space", spaceId: spaceA },
+          conversationId: conv1,
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "Ledger export batch size is 500 rows",
+          now,
+        });
+        yield* store.record(owner, {
+          scope: { kind: "botInSpace", botId: botA, spaceId: spaceA },
+          kind: "skill",
+          origin: "botObserved",
+          status: "active",
+          author: { kind: "bot", botId: botA },
+          body: "E2E fixture uses isolated port allocation",
+          now,
+        });
+
+        const snapshot = yield* store.loadDisclosureContext(owner, {
+          spaceId: spaceA,
+          conversationId: conv1,
+          query: "ledger export",
+          now,
+        });
+        assert.deepStrictEqual(
+          snapshot.pinned.map((entry) => entry.id),
+          [pinned.id],
+        );
+        assert.include(
+          snapshot.catalog.map((entry) => entry.id),
+          catalogMem.id,
+        );
+        assert.deepStrictEqual(
+          snapshot.noteSections.map((section) => section.heading),
+          ["Migration Guardrails", "Sandbox Harness"],
+        );
+        assert.deepStrictEqual(snapshot.botMemoryCounts, [{ botId: botA, count: 1 }]);
+
+        // Insert checkpoints for both conv1 (spaceA) and unrelated conv2 (no space).
+        yield* sql`
+          INSERT INTO silan_context_checkpoints (
+            environment_id, owner_scope, conversation_id, scope_context_epoch, through_ordinal, anchors_json
+          ) VALUES
+            (${envId}, ${ownerScope}, ${conv1}, 1, 2, '{"version":2,"anchors":[]}'),
+            (${envId}, ${ownerScope}, ${conv2}, 1, 2, '{"version":2,"anchors":[]}')
+        `;
+        yield* store.forget(owner, { memoryId: catalogMem.id });
+        const remainingCheckpoints = yield* sql<{ readonly conversationId: string }>`
+          SELECT conversation_id AS conversationId FROM silan_context_checkpoints
+          WHERE environment_id = ${envId} AND owner_scope = ${ownerScope}
+        `;
+        assert.deepStrictEqual(remainingCheckpoints, [{ conversationId: conv2 }]);
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
 });
 
 describe("Legacy SilanMemory & SilanUnderstanding dual-write compatibility", () => {

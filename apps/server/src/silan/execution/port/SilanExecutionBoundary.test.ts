@@ -234,6 +234,7 @@ it.effect("keeps split monolith facades and domain submodules below line-count c
       ["apps/web/src/components/silan/SilanConversation.tsx", 60],
       ["apps/server/src/silan/foundation/SilanStore.ts", 200],
       ["apps/server/src/silan/execution/SilanBotService.ts", 250],
+      ["apps/server/src/silan/memory/SilanMemoryStore.ts", 220],
     ];
     for (const [relPath, cap] of facadeCaps) {
       const lines = yield* countLines(path.join(repoRoot, relPath));
@@ -243,6 +244,7 @@ it.effect("keeps split monolith facades and domain submodules below line-count c
     const submoduleDirs: ReadonlyArray<readonly [string, number]> = [
       ["apps/server/src/silan/foundation/stores", 1100],
       ["apps/server/src/silan/execution/bots", 1100],
+      ["apps/server/src/silan/memory/store", 900],
       ["apps/web/src/silan/chat", 1700],
     ];
     const oversized: string[] = [];

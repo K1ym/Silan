@@ -1,20 +1,32 @@
 import { SILAN_TOOLS } from "../runtime/SilanTools.ts";
 import { defaultSilanPrompts } from "./SilanPrompts.ts";
 import {
+  SilanBotId,
   SilanConversationId,
   SilanExperienceId,
   SilanMessageId,
   SilanRevision,
+  SilanSpaceId,
   SilanUnderstandingId,
+  SilanWorkObjectId,
+  silanWorkingRuleKeys,
+  silanWorkingRuleValues,
+  workingRuleParts,
+  type SilanWorkingDefault,
 } from "@t3tools/contracts/silan/domain";
 import { expect, it } from "vite-plus/test";
 
 import {
+  silanAnchorBudget,
   silanBaseBudget,
+  silanExchangeBudget,
+  silanMemoryL0Budget,
+  silanMemoryL1Budget,
   silanOutputBudget,
   compileSilanContext,
   estimateSilanExchange,
   estimateSilanInput,
+  formatMemoryCatalogLine,
   formatSilanLocalTimeOfDay,
   planSilanSummary,
   UNCOMPACTED_TURN_LIMIT,
@@ -29,7 +41,7 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     text: "reply",
   });
   const prefix = Math.ceil(estimateSilanInput([defaultSilanPrompts.system], SILAN_TOOLS));
-  const older = turn(1, Math.max(6_000, 3 * prefix));
+  const older = turn(1, Math.max(6_000, 4 * prefix));
   const recent = turn(2, 240);
   const window = 4 * prefix + 1_000;
   const first = compileSilanContext({
@@ -176,7 +188,9 @@ it("admits larger configured inputs and scales the compaction threshold", () => 
   expect(compileSilanContext({ ...options, window: 8_192 })).toBeUndefined();
   expect(compileSilanContext(options)?.compact).toBe(true);
   expect(compileSilanContext({ ...options, window: 200_000 })?.compact).toBe(false);
-  expect(silanBaseBudget(200_000) - silanBaseBudget(128_000)).toBe(72_000);
+  expect(silanBaseBudget(200_000) - silanBaseBudget(128_000)).toBe(
+    72_000 - (silanExchangeBudget(200_000) - silanExchangeBudget(128_000)),
+  );
   const inputCost = (content: string) => estimateSilanInput([{ role: "user", content }]);
   expect(inputCost("中".repeat(2_000)) - inputCost("")).toBe(2_000);
   expect(inputCost("wave".repeat(2_000)) - inputCost("")).toBe(2_000);
@@ -438,4 +452,150 @@ it("formats local time of day safely, emits nowSurface only when present, and ap
   expect(orderedKeys.indexOf("workingDefaults")).toBeLessThan(orderedKeys.indexOf("conversation"));
   expect(orderedKeys.indexOf("conversation")).toBeLessThan(orderedKeys.indexOf("nowSurface"));
   expect(orderedKeys.indexOf("nowSurface")).toBeLessThan(orderedKeys.indexOf("userEvidence"));
+});
+
+it("scales L0, L1, anchor, and exchange budgets across model windows with hard bounds", () => {
+  expect(silanMemoryL0Budget(32_000)).toBe(320);
+  expect(silanMemoryL0Budget(128_000)).toBe(1_200);
+  expect(silanMemoryL0Budget(400_000)).toBe(1_200);
+  expect(silanMemoryL0Budget(8_000)).toBe(300);
+
+  expect(silanMemoryL1Budget(32_000)).toBe(480);
+  expect(silanMemoryL1Budget(128_000)).toBe(1_920);
+  expect(silanMemoryL1Budget(200_000)).toBe(2_400);
+  expect(silanMemoryL1Budget(1_000_000)).toBe(2_400);
+  expect(silanMemoryL1Budget(8_000)).toBe(400);
+
+  expect(silanAnchorBudget(32_000)).toBe(800);
+  expect(silanAnchorBudget(128_000)).toBe(1_920);
+  expect(silanAnchorBudget(200_000)).toBe(2_400);
+
+  expect(silanExchangeBudget(32_000)).toBe(4_096);
+  expect(silanExchangeBudget(128_000)).toBe(15_360);
+  expect(silanExchangeBudget(200_000)).toBe(24_000);
+  expect(silanExchangeBudget(1_000_000)).toBe(24_000);
+});
+
+it("packs L0 pinned/rules/spaceCard and L1 compact catalog with note sections and truncatedCount", () => {
+  const spaceId = SilanSpaceId.make("space-pay");
+  const botId = SilanBotId.make("bot-qa");
+  const rules: ReadonlyArray<SilanWorkingDefault> = Array.from({ length: 15 }, (_, index) => {
+    const key = silanWorkingRuleKeys[index % silanWorkingRuleKeys.length]!;
+    const { artifact, dimension } = workingRuleParts(key);
+    return {
+      artifact,
+      dimension,
+      value: silanWorkingRuleValues[index % silanWorkingRuleValues.length]!,
+      basis: "stated" as const,
+    };
+  });
+  const pinned = Array.from({ length: 10 }, (_, index) => ({
+    id: `pin-${index}`,
+    scope: index % 2 === 0 ? "global" : `space:${spaceId}`,
+    kind: "preference" as const,
+    text: `Core invariant ${index}`,
+  }));
+  const catalog = Array.from({ length: 30 }, (_, index) => ({
+    id: `m-${index}`,
+    scope: index % 3 === 0 ? `space:${spaceId}` : "global",
+    kind: "fact" as const,
+    updatedAt: "2026-11-24T10:00:00.000Z",
+    summary: `Deployment rule number ${index}: verify checksum and rolling batch size before rollout`,
+  }));
+  expect(formatMemoryCatalogLine(catalog[0]!)).toBe(
+    `[m-0 | space:${spaceId} | fact | 11-24] ${catalog[0]!.summary}`,
+  );
+
+  const disclosure = {
+    pinned,
+    spaceCard: {
+      spaceId,
+      title: "Payments",
+      goal: "Zero-downtime settlement migration",
+      blocker: "Waiting on dry-run audit",
+      nextStep: "Run shadow traffic replay",
+    },
+    catalog,
+    totalCatalogCount: 45,
+    noteSections: [
+      {
+        role: "spaceRules" as const,
+        objectId: SilanWorkObjectId.make("note-rules-1"),
+        spaceId,
+        noteRevision: 3,
+        sectionId: "sec-1",
+        heading: "Pre-release Checklist",
+        blockIds: ["b1", "b2"],
+        byteLength: 1_420,
+      },
+      {
+        role: "botSkill" as const,
+        objectId: SilanWorkObjectId.make("note-skill-1"),
+        botId,
+        noteRevision: 2,
+        sectionId: "sec-2",
+        heading: "Port Isolation",
+        blockIds: ["b3"],
+        byteLength: 640,
+      },
+    ],
+    botMemoryCounts: [{ botId, count: 4 }],
+  };
+
+  const small = compileSilanContext({
+    input: "Prepare release notes",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+    workingDefaults: rules,
+    memoryDisclosure: disclosure,
+    window: 32_000,
+  });
+  const large = compileSilanContext({
+    input: "Prepare release notes",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+    workingDefaults: rules,
+    memoryDisclosure: disclosure,
+    window: 200_000,
+  });
+
+  const smallDynamic = JSON.parse(small?.messages[1]?.content ?? "{}") as {
+    workingDefaults?: ReadonlyArray<unknown>;
+    memoryL0?: { pinned?: ReadonlyArray<unknown>; spaceCard?: { title: string } };
+    memoryL1?: {
+      entries?: ReadonlyArray<string>;
+      notesCatalog?: ReadonlyArray<{ role: string; sections: ReadonlyArray<{ heading: string }> }>;
+      botMemoryCounts?: ReadonlyArray<{ botId: string; count: number }>;
+      truncatedCount?: number;
+      hint?: string;
+    };
+  };
+  const largeDynamic = JSON.parse(large?.messages[1]?.content ?? "{}") as typeof smallDynamic;
+
+  expect((smallDynamic.workingDefaults ?? []).length).toBeLessThanOrEqual(12);
+  expect((largeDynamic.workingDefaults ?? []).length).toBe(12);
+  expect((largeDynamic.memoryL0?.pinned ?? []).length).toBe(8);
+  expect(largeDynamic.memoryL0?.spaceCard?.title).toBe("Payments");
+  expect((largeDynamic.memoryL1?.entries ?? []).length).toBeGreaterThan(
+    (smallDynamic.memoryL1?.entries ?? []).length,
+  );
+  expect(largeDynamic.memoryL1?.entries?.[0]).toMatch(
+    /^\[m-0 \| space:space-pay \| fact \| 11-24\] /u,
+  );
+  expect(largeDynamic.memoryL1?.notesCatalog?.map((group) => group.role)).toEqual([
+    "spaceRules",
+    "botSkill",
+  ]);
+  expect(largeDynamic.memoryL1?.botMemoryCounts).toEqual([{ botId, count: 4 }]);
+  expect(largeDynamic.memoryL1?.truncatedCount).toBe(
+    45 - (largeDynamic.memoryL1?.entries?.length ?? 0),
+  );
+  expect(largeDynamic.memoryL1?.hint).toContain("openMemory");
+  expect(largeDynamic.memoryL1?.hint).toContain("searchMemory");
 });

@@ -1,0 +1,576 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import {
+  AuthSessionId,
+  AuthStandardClientScopes,
+  CommandId,
+  EnvironmentId,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import { SilanConversationId, SilanMemoryId, SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import {
+  type SilanModelRequest,
+  type SilanModelStreamEvent,
+  type SilanModelToolCall,
+} from "@t3tools/contracts/silan/protocol";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as AuthSessions from "../../persistence/AuthSessions.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { estimateSilanInput } from "../context/SilanContext.ts";
+import * as Silan from "../layer.ts";
+import { SilanMemoryStore } from "../memory/SilanMemoryStore.ts";
+import { SilanModelDriver, type SilanModelBinding } from "../model/SilanModelDriver.ts";
+import { SilanRuntime } from "./SilanRuntime.ts";
+import * as SilanService from "./SilanService.ts";
+import { SILAN_TOOLS, selectSilanTools } from "./SilanTools.ts";
+
+const environmentId = EnvironmentId.make("silan-disclosure-test");
+const identity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+  getEnvironmentId: Effect.succeed(environmentId),
+});
+const owner: AuthenticatedSession = {
+  sessionId: AuthSessionId.make("owner-disclosure"),
+  subject: "one-time-token",
+  method: "bearer-access-token",
+  scopes: AuthStandardClientScopes,
+};
+const selection = {
+  instanceId: ProviderInstanceId.make("silan-disclosure"),
+  model: "test-model",
+};
+const started: SilanModelStreamEvent = { type: "responseStarted", model: selection.model };
+const completed: SilanModelStreamEvent = { type: "completed", finishReason: "stop" };
+const reply = (text: string) =>
+  Stream.fromIterable<SilanModelStreamEvent>([started, { type: "textDelta", text }, completed]);
+const toolReply = (
+  toolName: string,
+  args: SilanModelToolCall["arguments"],
+  id = `${toolName}-call`,
+) =>
+  Stream.fromIterable<SilanModelStreamEvent>([
+    started,
+    { type: "toolCallCompleted", index: 0, toolCallId: id, toolName, arguments: args },
+    { type: "completed", finishReason: "tool_calls" },
+  ]);
+
+const makeTestLayer = (stream: SilanModelBinding["stream"], contextWindowTokens?: number) => {
+  const modelLayer = Layer.succeed(SilanModelDriver, {
+    binding: Effect.succeed({
+      selection,
+      stream,
+      ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+    }),
+  });
+  return Silan.layerServices.pipe(
+    Layer.provide(modelLayer),
+    Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+  );
+};
+
+const registerOwner = Effect.fn("SilanDisclosureTest.registerOwner")(function* () {
+  const sessions = yield* AuthSessions.AuthSessionRepository;
+  const issuedAt = yield* DateTime.now;
+  yield* sessions.create({
+    ...owner,
+    scopes: [...owner.scopes],
+    issuedAt,
+    expiresAt: DateTime.add(issuedAt, { hours: 2 }),
+    client: {
+      label: null,
+      ipAddress: null,
+      userAgent: null,
+      deviceType: "desktop",
+      os: null,
+      browser: null,
+    },
+  });
+});
+
+it.effect(
+  "runs L0->L1->L2 memory disclosure, enforces Space isolation + crossSpace reason, and supports saveMemory into current Space",
+  () => {
+    const userMessage =
+      "Check our rollout checklist and also check Space B zebra notes. Remember that Payments requires two reviewers, and I have a mild headache today.";
+    let memAId = SilanMemoryId.make("mem-a-placeholder");
+    let memBId = SilanMemoryId.make("mem-b-placeholder");
+    let spaceAId = SilanSpaceId.make("space-a-placeholder");
+    let spaceBId = SilanSpaceId.make("space-b-placeholder");
+
+    const requests: SilanModelRequest[] = [];
+    const observedTools: Array<Record<string, unknown> | undefined> = [];
+    const driver = makeTestLayer((request) => {
+      requests.push(request);
+      const step = requests.length - 1;
+      const lastTool = request.messages.findLast((message) => message.role === "tool");
+      observedTools.push(
+        lastTool ? (JSON.parse(lastTool.content) as Record<string, unknown>) : undefined,
+      );
+
+      switch (step) {
+        case 0:
+          return toolReply("openMemory", { memoryIds: [memAId] }, "open-a");
+        case 1:
+          return toolReply("readMemoryEvidence", { memoryId: memAId }, "evidence-a");
+        case 2:
+          // Cross-space search without reason must be refused.
+          return toolReply(
+            "searchMemory",
+            { query: "zebra", crossSpace: true },
+            "search-cross-no-reason",
+          );
+        case 3:
+          return toolReply(
+            "searchMemory",
+            {
+              query: "zebra",
+              scope: "otherSpaces",
+              crossSpace: true,
+              reason: "User explicitly asked about Space B zebra notes",
+            },
+            "search-cross-ok",
+          );
+        case 4:
+          return toolReply("openMemory", { memoryIds: [memBId] }, "open-b");
+        case 5:
+          // Writing to another space must be refused.
+          return toolReply(
+            "saveMemory",
+            {
+              action: "record",
+              kind: "fact",
+              scope: "space",
+              spaceId: spaceBId,
+              quote: "Payments requires two reviewers",
+              text: "Payments requires two reviewers before deploy",
+            },
+            "save-cross-space",
+          );
+        case 6:
+          // Hallucinated quote must be refused.
+          return toolReply(
+            "saveMemory",
+            {
+              action: "record",
+              kind: "fact",
+              scope: "space",
+              spaceId: spaceAId,
+              quote: "this quote does not exist in user message",
+              text: "Hallucinated rule",
+            },
+            "save-bad-quote",
+          );
+        case 7:
+          // Valid save into active spaceA succeeds and refreshes L1 on the next round.
+          return toolReply(
+            "saveMemory",
+            {
+              action: "record",
+              kind: "fact",
+              scope: "space",
+              spaceId: spaceAId,
+              quote: "Payments requires two reviewers",
+              text: "Payments requires two reviewers before production release",
+              summary: "Payments requires two reviewers",
+            },
+            "save-space-a",
+          );
+        case 8:
+          // Sensitive inference saves privately as candidate and is redacted.
+          return toolReply(
+            "saveMemory",
+            {
+              action: "record",
+              kind: "fact",
+              scope: "global",
+              origin: "silanInferred",
+              inferenceCategory: "health",
+              quote: "I have a mild headache today",
+              text: "User mentioned a mild headache today",
+            },
+            "save-private",
+          );
+        case 9:
+          return reply(
+            "Checked the rollout checklist, noted the reviewer rule, and reviewed Space B.",
+          );
+        default:
+          return reply("Done.");
+      }
+    });
+
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      const memoryStore = yield* SilanMemoryStore;
+      const sql = yield* SqlClient.SqlClient;
+
+      const spaceA = yield* service.mutateSpace(owner, {
+        commandId: CommandId.make("create-space-a"),
+        change: {
+          action: "create",
+          spaceId: SilanSpaceId.make("space-disc-a"),
+          title: "Payments",
+          goal: "Safe settlement rollout",
+        },
+      });
+      const spaceB = yield* service.mutateSpace(owner, {
+        commandId: CommandId.make("create-space-b"),
+        change: {
+          action: "create",
+          spaceId: SilanSpaceId.make("space-disc-b"),
+          title: "Space B",
+          goal: "Archive project",
+        },
+      });
+      spaceAId = spaceA.space.id;
+      spaceBId = spaceB.space.id;
+
+      const ownerRow = yield* sql<{ readonly ownerScope: string }>`
+        SELECT owner_scope AS ownerScope FROM silan_spaces WHERE space_id = ${spaceAId} LIMIT 1
+      `;
+      const memOwner = {
+        environmentId,
+        ownerScope: ownerRow[0]!.ownerScope as typeof spaceA.space.ownerScope,
+      };
+      const now = "2026-11-30T08:00:00.000Z";
+
+      const pinned = yield* memoryStore.record(memOwner, {
+        scope: { kind: "space", spaceId: spaceAId },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "silan" },
+        pinned: true,
+        body: "Never run locking ALTER on settlement_ledger during peak traffic",
+        now,
+      });
+      const memA = yield* memoryStore.record(memOwner, {
+        scope: { kind: "space", spaceId: spaceAId },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "silan" },
+        summary: "Rollout checklist uses small canary batch",
+        body: "Always start rollout with a canary batch of 5 percent and verify error budgets for 20 minutes before full cutover.",
+        evidenceQuote: "Keep rollout canary batch of 5 percent",
+        now,
+      });
+      const memB = yield* memoryStore.record(memOwner, {
+        scope: { kind: "space", spaceId: spaceBId },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "silan" },
+        summary: "Zebra archive storage policy",
+        body: "The zebra archive lives in cold storage bucket eu-west-cold.",
+        now,
+      });
+      memAId = memA.id;
+      memBId = memB.id;
+
+      yield* service.createConversation(owner, {
+        commandId: CommandId.make("conv-space-a"),
+        conversationId: SilanConversationId.make("conv-disc-a"),
+        title: "Rollout review",
+        spaceId: spaceAId,
+        initialMessage: {
+          content: userMessage,
+          runRequest: { materials: [] },
+        },
+      });
+      yield* runtime.drain("foreground");
+
+      assert.equal(requests.length, 10);
+
+      // Verify every step's tool response payload.
+      const step1Entries = observedTools[1]?.entries as ReadonlyArray<Record<string, unknown>>;
+      assert.equal(step1Entries.length, 1);
+      assert.include(String(step1Entries[0]?.body), "canary batch of 5 percent");
+      assert.equal(step1Entries[0]?.hasEvidence, true);
+      assert.equal(observedTools[2]?.evidenceQuote, "Keep rollout canary batch of 5 percent");
+      assert.equal(observedTools[3]?.error, "crossSpaceReasonRequired");
+      const step4Entries = observedTools[4]?.entries as ReadonlyArray<Record<string, unknown>>;
+      assert.equal(observedTools[4]?.crossSpace, true);
+      assert.equal(step4Entries.length, 1);
+      assert.equal(step4Entries[0]?.id, memBId);
+      assert.equal(step4Entries[0]?.spaceTitle, "Space B");
+      assert.equal(step4Entries[0]?.crossSpace, true);
+      const step5Entries = observedTools[5]?.entries as ReadonlyArray<Record<string, unknown>>;
+      assert.equal(step5Entries.length, 1);
+      assert.equal(step5Entries[0]?.crossSpace, true);
+      assert.equal(step5Entries[0]?.spaceTitle, "Space B");
+      assert.include(String(step5Entries[0]?.body), "zebra archive lives in cold storage");
+      assert.equal(observedTools[6]?.error, "crossSpaceWriteForbidden");
+      assert.equal(observedTools[7]?.error, "invalidArguments");
+      assert.equal(observedTools[8]?.status, "active");
+      assert.equal(observedTools[8]?.scope, "space");
+      assert.equal(observedTools[8]?.spaceId, spaceAId);
+      assert.equal(observedTools[9]?.saved, true);
+
+      // Step 0 dynamic context: L0 has pinned + spaceCard, L1 has compact summary (not full body),
+      // and Space B is strictly isolated.
+      const step0Dynamic = JSON.parse(requests[0]!.messages[1]!.content as string) as {
+        memoryL0?: {
+          pinned?: ReadonlyArray<{ id: string; text: string }>;
+          spaceCard?: { title: string };
+        };
+        memoryL1?: { entries?: ReadonlyArray<string>; hint?: string };
+      };
+      assert.deepStrictEqual(
+        step0Dynamic.memoryL0?.pinned?.map((item) => item.id),
+        [pinned.id],
+      );
+      assert.equal(step0Dynamic.memoryL0?.spaceCard?.title, "Payments");
+      assert.equal(step0Dynamic.memoryL1?.entries?.length, 1);
+      assert.include(step0Dynamic.memoryL1?.entries?.[0] ?? "", memA.id);
+      assert.include(
+        step0Dynamic.memoryL1?.entries?.[0] ?? "",
+        "Rollout checklist uses small canary batch",
+      );
+      assert.notInclude(
+        requests[0]!.messages[1]!.content as string,
+        "20 minutes before full cutover",
+      );
+      assert.notInclude(requests[0]!.messages[1]!.content as string, "zebra");
+      assert.notInclude(requests[0]!.messages[1]!.content as string, memB.id);
+
+      // Step 0 tool pruning: unreachable tools & legacy memory/matter tools are omitted.
+      const step0ToolNames = requests[0]!.tools?.map((tool) => tool.name) ?? [];
+      assert.includeMembers(step0ToolNames, [
+        "searchMemory",
+        "openMemory",
+        "readMemoryEvidence",
+        "saveMemory",
+        "proposeWork",
+        "findNotes",
+        "readNote",
+        "createNote",
+      ]);
+      for (const pruned of [
+        "recallToolResult",
+        "inspectMaterial",
+        "startWork",
+        "checkWork",
+        "cancelWork",
+        "verifyWork",
+        "readWorkFile",
+        "recordJudgement",
+        "appendToNote",
+        "updateNote",
+        "moveNote",
+        "setNoteLifecycle",
+        "updateNoteBlocks",
+        "deleteNoteBlocks",
+        "moveNoteBlocks",
+        "listMatters",
+        "changeMatter",
+        "listUnderstanding",
+        "changeUnderstanding",
+        "changeMemory",
+      ]) {
+        assert.notInclude(step0ToolNames, pruned);
+      }
+
+      // Step 8 (after saveMemory active into spaceA): new memory immediately appears in L1.
+      const step8Content = requests[8]!.messages[1]!.content as string;
+      assert.include(step8Content, "Payments requires two reviewers");
+
+      // Step 9 (after private candidate save): redacted from echoed call and never in L1.
+      const step9Serialized = JSON.stringify(requests[9]!.messages);
+      assert.notInclude(step9Serialized, "User mentioned a mild headache today");
+      const allEntries = yield* memoryStore.list(memOwner, { statuses: ["candidate"] });
+      assert.equal(allEntries.entries.length, 1);
+      assert.equal(allEntries.entries[0]?.sensitivity, "sensitive");
+      assert.equal(allEntries.entries[0]?.inferenceCategory, "health");
+    }).pipe(Effect.provide(driver));
+  },
+);
+
+it.effect(
+  "protects newly opened L2 memory results from premature compactOldest and attaches summary for recallToolResult",
+  () => {
+    let memLargeIds: SilanMemoryId[] = [];
+    const requests: SilanModelRequest[] = [];
+    const driver = makeTestLayer((request) => {
+      requests.push(request);
+      const step = requests.length - 1;
+      switch (step) {
+        case 0:
+          // Unprotected earlier searchMemory call (large result)
+          return toolReply("searchMemory", { query: "alpha", limit: 20 }, "search-0");
+        case 1:
+          // Open L2 memories (protected for 2 rounds)
+          return toolReply("openMemory", { memoryIds: memLargeIds }, "open-1");
+        case 2:
+          // Another large searchMemory call that pushes exchange over silanExchangeBudget(20_480) = 4,096
+          return toolReply("searchMemory", { query: "alpha", limit: 20 }, "search-2");
+        case 3:
+          // One more searchMemory call to force compaction when search-0 is already compacted
+          return toolReply("searchMemory", { query: "alpha", limit: 20 }, "search-3");
+        default:
+          return reply("Finished reading memories.");
+      }
+    }, 20_480);
+
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      const memoryStore = yield* SilanMemoryStore;
+      const sql = yield* SqlClient.SqlClient;
+
+      const conv = yield* service.createConversation(owner, {
+        commandId: CommandId.make("conv-compact"),
+        conversationId: SilanConversationId.make("conv-disc-compact"),
+        title: "Compaction check",
+        initialMessage: {
+          content: "Inspect the alpha memories in detail.",
+          runRequest: { materials: [] },
+        },
+      });
+      const memOwner = { environmentId, ownerScope: conv.conversation.ownerScope };
+      const now = "2026-11-30T08:00:00.000Z";
+
+      // Seed 18 alpha memories so searchMemory returns ~1,800+ tokens per call,
+      // and 4 sizable memories for openMemory.
+      for (let i = 0; i < 18; i += 1) {
+        yield* memoryStore.record(memOwner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "silan" },
+          summary: `Alpha architecture detail #${i}: shard routing and quorum failover policy verified across clusters`,
+          body: `Alpha architecture detail #${i}: ${"detailed routing spec ".repeat(12)}`,
+          now,
+        });
+      }
+      const createdLarge: SilanMemoryId[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        const entry = yield* memoryStore.record(memOwner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "silan" },
+          summary: `Large alpha runbook section ${i}`,
+          body: `LARGE_RUNBOOK_MARKER_${i} ${"alpha step verification checklist payload ".repeat(35)}`,
+          now,
+        });
+        createdLarge.push(entry.id);
+      }
+      memLargeIds = createdLarge;
+
+      // Ensure our test memories exist before running foreground.
+      yield* runtime.drain("foreground");
+
+      assert.isAtLeast(requests.length, 4);
+      // Step 0 has no compacted results yet -> recallToolResult is pruned.
+      assert.notInclude(requests[0]!.tools?.map((tool) => tool.name) ?? [], "recallToolResult");
+
+      // Find the first request where compaction happened.
+      const compactedReq = requests.find((req) =>
+        req.messages.some(
+          (msg) => msg.role === "system" && msg.content.includes("compactedToolResults"),
+        ),
+      );
+      assert.ok(compactedReq, "Expected exchange compaction at 20_480 window");
+      // As soon as compaction occurs, recallToolResult is dynamically injected into request.tools.
+      assert.include(compactedReq!.tools?.map((tool) => tool.name) ?? [], "recallToolResult");
+
+      const ledgerMsg = compactedReq!.messages.find(
+        (msg) => msg.role === "system" && msg.content.includes("compactedToolResults"),
+      );
+      const ledger = JSON.parse(ledgerMsg!.content as string) as {
+        compactedToolResults: ReadonlyArray<{
+          id: string;
+          tool: string;
+          summary?: string;
+        }>;
+      };
+      // Unprotected searchMemory (r0.0) compacted BEFORE protected openMemory (r1.0)!
+      assert.equal(ledger.compactedToolResults[0]?.tool, "searchMemory");
+      assert.include(ledger.compactedToolResults[0]?.summary ?? "", "query: alpha");
+      // openMemory's body is still preserved in context on the first compacted round!
+      assert.include(JSON.stringify(compactedReq!.messages), "LARGE_RUNBOOK_MARKER");
+
+      // Confirm sql is accessible and zero orphan errors occurred.
+      const rows = yield* sql<{ readonly count: number }>`
+        SELECT count(*) AS count FROM silan_memory_entries
+      `;
+      assert.isAbove(rows[0]?.count ?? 0, 14);
+    }).pipe(Effect.provide(driver));
+  },
+);
+
+it("prunes unreachable tools dynamically and achieves substantial per-round token savings", () => {
+  const fullTools = SILAN_TOOLS;
+  const minimalTools = selectSilanTools({
+    hasMaterials: false,
+    hasCompactedResults: false,
+    hasConversationWork: false,
+    hasEditableNote: false,
+  });
+  const withAllActive = selectSilanTools({
+    hasMaterials: true,
+    hasCompactedResults: true,
+    hasConversationWork: true,
+    hasEditableNote: true,
+  });
+
+  assert.equal(withAllActive.length, fullTools.length);
+  assert.isBelow(minimalTools.length, fullTools.length - 12);
+
+  const fullToolTokens = estimateSilanInput([], fullTools);
+  const minimalToolTokens = estimateSilanInput([], minimalTools);
+  const savedFromPruning = fullToolTokens - minimalToolTokens;
+  // Conditional pruning alone saves > 1,000 tokens per round even on top of removing
+  // the 5 legacy memory/matter tools (which removed ~1,300+ more tokens).
+  assert.isAbove(savedFromPruning, 1_000);
+
+  // Toggling each condition restores only its corresponding tool group.
+  const withMaterials = selectSilanTools({
+    hasMaterials: true,
+    hasCompactedResults: false,
+    hasConversationWork: false,
+    hasEditableNote: false,
+  }).map((t) => t.name);
+  assert.include(withMaterials, "inspectMaterial");
+  assert.notInclude(withMaterials, "recallToolResult");
+
+  const withWork = selectSilanTools({
+    hasMaterials: false,
+    hasCompactedResults: false,
+    hasConversationWork: true,
+    hasEditableNote: false,
+  }).map((t) => t.name);
+  assert.includeMembers(withWork, [
+    "proposeWork",
+    "startWork",
+    "checkWork",
+    "cancelWork",
+    "verifyWork",
+    "readWorkFile",
+    "recordJudgement",
+  ]);
+
+  const withNotes = selectSilanTools({
+    hasMaterials: false,
+    hasCompactedResults: false,
+    hasConversationWork: false,
+    hasEditableNote: true,
+  }).map((t) => t.name);
+  assert.includeMembers(withNotes, [
+    "appendToNote",
+    "updateNote",
+    "moveNote",
+    "setNoteLifecycle",
+    "updateNoteBlocks",
+    "deleteNoteBlocks",
+    "moveNoteBlocks",
+  ]);
+});

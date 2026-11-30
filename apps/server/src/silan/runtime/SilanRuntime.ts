@@ -2,18 +2,24 @@ import { CommandId, silanRunWallClockBudgetMs } from "@t3tools/contracts";
 import {
   isWellFormedUnicode,
   SilanConversationTitle,
+  SilanMemoryId,
   type SilanConversationId,
   type SilanRunId,
+  type SilanSpaceId,
   type SilanWorkObjectId,
+  type SilanWorkingDefault,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryScope } from "@t3tools/contracts/silan/memory";
 import {
   SILAN_REASONING_MAX_BYTES_PER_ROUND,
   SILAN_REASONING_MAX_BYTES_PER_RUN,
+  SilanAccessDeniedError,
   type SilanModelImage,
   type SilanModelMessage,
   type SilanModelRequest,
   type SilanModelReasoningItem,
   type SilanModelToolCall,
+  type SilanModelToolDefinition,
   type SilanModelTokenUsage,
   type SilanRunActivity,
   type SilanRunBudget,
@@ -34,6 +40,7 @@ import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -43,6 +50,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import {
@@ -62,9 +70,9 @@ import {
   utf8Prefix,
 } from "../context/SilanContext.ts";
 import { SilanPrompts } from "../context/SilanPrompts.ts";
+import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
-import { SilanMemoryStore } from "../memory/SilanMemory.ts";
-import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
+import * as UnifiedMemoryStore from "../memory/SilanMemoryStore.ts";
 import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
 import {
   SILAN_IMAGE_MAX_SINGLE_BYTES,
@@ -100,7 +108,7 @@ import { generateSilanThreadTitle, resolveAutoTitleReasoningEffort } from "./Sil
 import * as SilanRunControl from "./SilanRunControl.ts";
 import * as SilanService from "./SilanService.ts";
 import {
-  SILAN_TOOLS,
+  selectSilanTools,
   silanRecoveredTool,
   silanToolTimeout,
   executeSilanTool,
@@ -112,6 +120,7 @@ import {
   toolResult,
   writeCallFingerprint,
   writeCallTarget,
+  type SilanSaveMemoryActionResult,
 } from "./SilanTools.ts";
 
 const MAX_TOOL_ROUNDS = 64;
@@ -189,6 +198,7 @@ const decodeMcpProposal = Schema.decodeUnknownOption(
 );
 const MAX_MODEL_EVENTS = 16_384;
 const MAX_PENDING_TITLES = 256;
+const MEMORY_OPEN_PROTECTION_ROUNDS = 2;
 const encoder = new TextEncoder();
 const isSilanConversationTitle = Schema.is(SilanConversationTitle);
 type SilanWorkChannel = SilanChannel | "title";
@@ -198,6 +208,7 @@ type CompactedResult = {
   readonly tool: string;
   readonly argumentsDigest: string;
   readonly resultTokens: number;
+  readonly summary?: string;
   // Marked when the result was still in use but had to yield so the assembled
   // context stays inside the hard budget; see compactOldest's fallback.
   readonly protected?: true;
@@ -205,10 +216,12 @@ type CompactedResult = {
 type SavedToolResult = {
   readonly reference: CompactedResult;
   readonly content: string;
-  // inspectMaterial pages record their material and recallToolResult outputs
-  // record the compacted id they paged; both feed the in-use rule.
+  // inspectMaterial pages record their material, recallToolResult outputs record
+  // the compacted id they paged, and openMemory/readMemoryEvidence record the round
+  // they were opened; all three feed the in-use protection rule.
   readonly materialId: string | undefined;
   readonly recalled: string | undefined;
+  readonly openedMemoryRound: number | undefined;
 };
 // Per-run model usage accumulates in memory and is persisted once when the run settles.
 interface RunUsage {
@@ -241,8 +254,41 @@ function isPrivateToolCall(call: SilanModelToolCall) {
     (call.toolName === "changeMatter" &&
       call.arguments.action === "create" &&
       call.arguments.origin === "silanInferred") ||
-    (call.toolName === "changeMemory" && call.arguments.origin === "silanInferred")
+    (call.toolName === "changeMemory" && call.arguments.origin === "silanInferred") ||
+    (call.toolName === "saveMemory" &&
+      (call.arguments.origin === "silanInferred" ||
+        call.arguments.origin === "thirdPartyClaim" ||
+        call.arguments.inferenceCategory !== undefined))
   );
+}
+
+function summarizeCompactedToolCall(call: SilanModelToolCall): string | undefined {
+  if (call.toolName === "openMemory" && Array.isArray(call.arguments.memoryIds)) {
+    const ids = call.arguments.memoryIds.filter((id): id is string => typeof id === "string");
+    return ids.length > 0 ? summarizeSilanToolTarget(`memoryIds: [${ids.join(", ")}]`) : undefined;
+  }
+  if (call.toolName === "readMemoryEvidence" && typeof call.arguments.memoryId === "string") {
+    return summarizeSilanToolTarget(`memoryId: ${call.arguments.memoryId}`);
+  }
+  if (call.toolName === "searchMemory" && typeof call.arguments.query === "string") {
+    return summarizeSilanToolTarget(`query: ${call.arguments.query}`);
+  }
+  return undefined;
+}
+
+function mergeWorkingDefaults(
+  primary: ReadonlyArray<SilanWorkingDefault>,
+  fallback: ReadonlyArray<SilanWorkingDefault>,
+): ReadonlyArray<SilanWorkingDefault> {
+  const merged: SilanWorkingDefault[] = [];
+  const seen = new Set<string>();
+  for (const item of [...primary, ...fallback]) {
+    const key = `${item.artifact}:${item.dimension}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return merged;
 }
 
 function attachActivityDuration(
@@ -263,11 +309,12 @@ function attachActivityDuration(
 }
 
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const outbox = yield* SilanOutbox;
   const prompts = yield* SilanPrompts;
   const matters = yield* SilanMatters;
-  const memory = yield* SilanMemoryStore;
-  const memoryIndex = yield* SilanMemoryIndex;
+  const experiences = yield* SilanExperiences;
+  const unifiedMemory = yield* UnifiedMemoryStore.SilanMemoryStore;
   const understanding = yield* SilanUnderstandingStore;
   const runs = yield* SilanRunStore;
   const store = yield* SilanStore;
@@ -649,6 +696,10 @@ const make = Effect.gen(function* () {
     const callCounts = new Map<string, number>();
     const namedNotes = new Set<SilanWorkObjectId>();
     const workFileReads = new Set<string>();
+    const crossSpaceApprovedIds = new Set<SilanMemoryId>();
+    let hasFoundMaterials = false;
+    let hasRunProposedWork = false;
+    let hasCreatedNote = false;
     let exchange: RunExchange[] = [];
     let compacted: CompactedResult[] = [];
     const recalledResults = new Map<string, string>();
@@ -777,14 +828,16 @@ const make = Effect.gen(function* () {
               }),
             },
           ];
-    // A saved result stays in use while the run is paging its material or while
-    // it is recall output pinned in context to stop recall→compaction loops.
-    const inUse = (result: SavedToolResult) =>
+    // A saved result stays in use while the run is paging its material, while it
+    // is recall output pinned in context, or shortly after openMemory/readMemoryEvidence.
+    const inUse = (result: SavedToolResult, currentIteration: number) =>
       result.recalled !== undefined ||
-      (result.materialId !== undefined && result.materialId === activeMaterial);
-    function compactOldest() {
+      (result.materialId !== undefined && result.materialId === activeMaterial) ||
+      (result.openedMemoryRound !== undefined &&
+        currentIteration - result.openedMemoryRound <= MEMORY_OPEN_PROTECTION_ROUNDS);
+    function compactOldest(currentIteration: number) {
       const compactable = exchange.findIndex(
-        (group) => "results" in group && !group.results.some(inUse),
+        (group) => "results" in group && !group.results.some((r) => inUse(r, currentIteration)),
       );
       // Only protected results left: the oldest yields so the exchange never
       // grows past the hard budget, and the ledger records the forced yield.
@@ -820,12 +873,13 @@ const make = Effect.gen(function* () {
       const {
         contextBasis,
         conversation,
-        recalled,
-        recalledMemories,
+        disclosure,
         activeMatters,
-        ownerUnderstanding,
         ownerMatters,
         workingDefaults,
+        hasConversationWork,
+        hasConversationNote,
+        hasPersistedFoundMaterials,
       } = yield* outbox.transaction(
         Effect.gen(function* () {
           const owner = yield* fenceRunning(job, initial);
@@ -844,27 +898,68 @@ const make = Effect.gen(function* () {
             contextBasis.input,
             contextBasis.checkpoint?.matters,
           );
-          const [focusedMatter] = activeMatters;
-          const recallScope = {
-            ...initial,
-            ...(conversation.spaceId ? { spaceId: conversation.spaceId } : {}),
-            ...(focusedMatter ? { matterId: focusedMatter.id } : {}),
-          };
+          const disclosure = yield* unifiedMemory.loadDisclosureContext(owner, {
+            spaceId: conversation.spaceId ?? null,
+            conversationId: initial.conversationId,
+            query: contextBasis.input,
+          });
+          const legacyWorkingDefaults = yield* understanding.workingDefaults(initial);
+          const [toolFlags] = yield* sql<{
+            readonly hasWork: number;
+            readonly hasNote: number;
+            readonly hasFound: number;
+          }>`
+            SELECT
+              EXISTS (
+                SELECT 1 FROM silan_work
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND conversation_id = ${initial.conversationId}
+              ) AS hasWork,
+              EXISTS (
+                SELECT 1 FROM silan_conversation_messages
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND conversation_id = ${initial.conversationId}
+                  AND lifecycle = 'active'
+                  AND json_extract(client_metadata_json, '$.noteReference.objectId') IS NOT NULL
+              ) OR EXISTS (
+                SELECT 1 FROM silan_runs r, json_each(r.activity_json)
+                WHERE r.environment_id = ${owner.environmentId}
+                  AND r.owner_scope = ${owner.ownerScope}
+                  AND r.conversation_id = ${initial.conversationId}
+                  AND json_extract(value, '$.kind') = 'note'
+                  AND json_extract(value, '$.tool') = 'createNote'
+              ) AS hasNote,
+              ${
+                hasFoundMaterials
+                  ? sql`1`
+                  : sql`EXISTS (
+                      SELECT 1 FROM silan_runs r, json_each(r.activity_json)
+                      WHERE r.environment_id = ${owner.environmentId}
+                        AND r.owner_scope = ${owner.ownerScope}
+                        AND r.run_id = ${initial.id}
+                        AND json_extract(value, '$.kind') = 'found'
+                    )`
+              } AS hasFound
+          `.pipe(Effect.orDie);
           return {
             contextBasis,
             conversation,
+            disclosure,
             activeMatters,
-            ownerUnderstanding: yield* memoryIndex.activeOwnerUnderstanding(
-              initial,
-              OWNER_CONTEXT_CANDIDATE_LIMIT,
-            ),
             ownerMatters: yield* matters.activeForContext(initial, OWNER_CONTEXT_CANDIDATE_LIMIT),
-            workingDefaults: yield* understanding.workingDefaults(initial),
-            recalled: yield* memoryIndex.retrieve(recallScope, contextBasis.input),
-            recalledMemories: yield* memory.retrieve(recallScope, contextBasis.input),
+            workingDefaults: mergeWorkingDefaults(
+              disclosure.workingDefaults,
+              legacyWorkingDefaults,
+            ),
+            hasConversationWork: (toolFlags?.hasWork ?? 0) === 1,
+            hasConversationNote: (toolFlags?.hasNote ?? 0) === 1,
+            hasPersistedFoundMaterials: (toolFlags?.hasFound ?? 0) === 1,
           };
         }),
       );
+      if (hasPersistedFoundMaterials) hasFoundMaterials = true;
       const rebuilt = basis !== contextBasis;
       if (rebuilt && basis) {
         partialReply = visibleText;
@@ -918,13 +1013,7 @@ const make = Effect.gen(function* () {
             }),
           );
       const externalByName = new Map(externalTools.map((tool) => [tool.name, tool]));
-      const availableTools = finalizing
-        ? []
-        : [
-            ...SILAN_TOOLS,
-            ...(canProposeWrite ? [proposeMcpWriteTool] : []),
-            ...externalTools.map(({ name, parameters }) => ({ name, parameters })),
-          ];
+      const externalToolDefs = externalTools.map(({ name, parameters }) => ({ name, parameters }));
       const contextStartedAt = yield* Clock.currentTimeMillis;
       const outputBudget = silanOutputBudget(
         window,
@@ -936,22 +1025,69 @@ const make = Effect.gen(function* () {
         readonly renderedInput: string;
         readonly images: ReadonlyArray<SilanModelImage>;
       };
+      const memoryDisclosure = {
+        pinned: disclosure.pinned.map((entry) => ({
+          id: entry.id,
+          scope: UnifiedMemoryStore.formatMemoryScopeLabel(entry.scope),
+          kind: entry.kind,
+          text: entry.body,
+        })),
+        ...(currentSpace
+          ? {
+              spaceCard: {
+                spaceId: currentSpace.spaceId,
+                title: currentSpace.title,
+                goal: currentSpace.goal,
+                blocker: currentSpace.blocker,
+                nextStep: currentSpace.nextStep,
+              },
+            }
+          : {}),
+        catalog: disclosure.catalog.map((entry) => ({
+          id: entry.id,
+          scope: UnifiedMemoryStore.formatMemoryScopeLabel(entry.scope),
+          kind: entry.kind,
+          updatedAt: entry.updatedAt,
+          summary: entry.summary,
+        })),
+        totalCatalogCount: disclosure.totalCatalogCount,
+        noteSections: disclosure.noteSections,
+        botMemoryCounts: disclosure.botMemoryCounts,
+      };
       const compile = (pending: ReadonlyArray<PreparedSteering>) => {
         const steer = [...steered, ...pending];
         const steeringNotes = steer.flatMap(({ inputMessageId, noteReference }) =>
           noteReference ? [{ inputMessageId, ...noteReference }] : [],
         );
-        return compileSilanContext({
+        const steeringMaterials = steer.flatMap(({ materials }) => materials.map(materialMetadata));
+        const roundTools: ReadonlyArray<SilanModelToolDefinition> = finalizing
+          ? []
+          : [
+              ...selectSilanTools({
+                hasMaterials:
+                  contextBasis.materials.length > 0 ||
+                  steeringMaterials.length > 0 ||
+                  hasFoundMaterials,
+                hasCompactedResults: compacted.length > 0,
+                hasConversationWork: hasConversationWork || hasRunProposedWork,
+                hasEditableNote:
+                  hasConversationNote ||
+                  hasCreatedNote ||
+                  namedNotes.size > 0 ||
+                  contextBasis.noteReference !== undefined ||
+                  steeringNotes.length > 0,
+              }),
+              ...(canProposeWrite ? [proposeMcpWriteTool] : []),
+              ...externalToolDefs,
+            ];
+        const compiled = compileSilanContext({
           ...contextBasis,
           input: resolvedBasis.input,
           ...(resolvedBasis.inputImages.length > 0
             ? { inputImages: resolvedBasis.inputImages }
             : {}),
           recent: resolvedBasis.recent,
-          materials: [
-            ...contextBasis.materials,
-            ...steer.flatMap(({ materials }) => materials.map(materialMetadata)),
-          ],
+          materials: [...contextBasis.materials, ...steeringMaterials],
           ...(steeringNotes.length ? { steeringNotes } : {}),
           ...(steer.length
             ? { steeringMessageIds: steer.map(({ inputMessageId }) => inputMessageId) }
@@ -969,14 +1105,12 @@ const make = Effect.gen(function* () {
             ...prompts.system,
             content: prompts.system.content + (finalizing ? FINAL_REPLY_INSTRUCTION : ""),
           },
-          recalled,
-          recalledMemories,
+          memoryDisclosure,
           matters: activeMatters,
-          ownerUnderstanding,
           ownerMatters,
           workingDefaults,
           ...(initial.recovered ? { recovered: initial.recovered } : {}),
-          tools: availableTools,
+          tools: roundTools,
           availableBots,
           ...(nowSurface === undefined ? {} : { nowSurface }),
           externalMcpTools: externalTools.map(
@@ -999,8 +1133,9 @@ const make = Effect.gen(function* () {
           window,
           maxOutputTokens: outputBudget,
         });
+        return compiled ? { context: compiled, tools: roundTools } : undefined;
       };
-      const { context, selected, timeRemaining } = yield* control.synchronizeText(
+      const { context, roundTools, selected, timeRemaining } = yield* control.synchronizeText(
         outbox.transaction(
           Effect.gen(function* () {
             yield* fenceRunning(job, run);
@@ -1031,13 +1166,18 @@ const make = Effect.gen(function* () {
                 estimateSilanExchange(ledger()),
               );
             let context;
+            let roundTools: ReadonlyArray<SilanModelToolDefinition> = [];
             while (true) {
               const fits = exchangeSize() <= silanExchangeBudget(window);
-              if (!fits && compactOldest()) continue;
+              if (!fits && compactOldest(iteration)) continue;
               if (!fits && !finalizing) break;
-              context = compile(selected);
-              if (context) break;
-              if (compactOldest()) continue;
+              const built = compile(selected);
+              if (built) {
+                context = built.context;
+                roundTools = built.tools;
+                break;
+              }
+              if (compactOldest(iteration)) continue;
               if (!selected.length) break;
               selected.pop();
             }
@@ -1046,7 +1186,7 @@ const make = Effect.gen(function* () {
             if (rebuilt && context?.compact) {
               yield* outbox.enqueue("summary", run.conversationId, run.id);
             }
-            return { context, selected, timeRemaining };
+            return { context, roundTools, selected, timeRemaining };
           }),
         ),
       );
@@ -1145,7 +1285,7 @@ const make = Effect.gen(function* () {
               {
                 selection: effectiveSelection,
                 messages: context.messages,
-                ...(finalizing ? {} : { tools: availableTools }),
+                ...(finalizing ? {} : { tools: roundTools }),
                 maxTokens,
                 ...requestedEffortProp,
                 // The call's first-output cap never outlives the run budget: the
@@ -1316,7 +1456,8 @@ const make = Effect.gen(function* () {
           if (
             call.toolName === "changeUnderstanding" ||
             call.toolName === "changeMatter" ||
-            call.toolName === "changeMemory"
+            call.toolName === "changeMemory" ||
+            call.toolName === "saveMemory"
           ) {
             return undefined;
           }
@@ -1330,8 +1471,21 @@ const make = Effect.gen(function* () {
                 .find((item) => item.materialId === materialId);
             return summarizeSilanToolTarget(found?.name);
           }
-          if (call.toolName === "findNotes" || call.toolName === "findConversations") {
+          if (
+            call.toolName === "findNotes" ||
+            call.toolName === "findConversations" ||
+            call.toolName === "searchMemory"
+          ) {
             return summarizeSilanToolTarget(call.arguments.query);
+          }
+          if (call.toolName === "openMemory" && Array.isArray(call.arguments.memoryIds)) {
+            const ids = call.arguments.memoryIds.filter(
+              (id): id is string => typeof id === "string",
+            );
+            return summarizeSilanToolTarget(ids.join(", "));
+          }
+          if (call.toolName === "readMemoryEvidence") {
+            return summarizeSilanToolTarget(call.arguments.memoryId);
           }
           if (
             call.toolName === "createNote" ||
@@ -1418,21 +1572,23 @@ const make = Effect.gen(function* () {
           const result = yield* service
             .proposeRunMcpWrite(job, run, commandId, args.value)
             .pipe(Effect.result);
-          return Result.isSuccess(result)
-            ? toolResult(
-                call,
-                {
-                  workId: result.success.work.id,
-                  status: result.success.work.status,
-                },
-                {
-                  kind: "tool",
-                  tool: "proposeMcpWrite",
-                  ...(target === undefined ? {} : { target }),
-                  mutating: true,
-                },
-              )
-            : toolResult(call, { error: "mcpUnavailable" }, undefined, false, target);
+          if (Result.isSuccess(result)) {
+            hasRunProposedWork = true;
+            return toolResult(
+              call,
+              {
+                workId: result.success.work.id,
+                status: result.success.work.status,
+              },
+              {
+                kind: "tool",
+                tool: "proposeMcpWrite",
+                ...(target === undefined ? {} : { target }),
+                mutating: true,
+              },
+            );
+          }
+          return toolResult(call, { error: "mcpUnavailable" }, undefined, false, target);
         });
         const nativeExecution = executeSilanTool(call, {
           repeated,
@@ -1449,7 +1605,14 @@ const make = Effect.gen(function* () {
             const content = recalledResults.get(id);
             return content === undefined ? undefined : { content };
           },
-          proposeWork: (input) => service.proposeRunWork(job, run, commandId, input),
+          proposeWork: (input) =>
+            service.proposeRunWork(job, run, commandId, input).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  hasRunProposedWork = true;
+                }),
+              ),
+            ),
           currentSpace,
           listMountableProjects: () => service.listRunMountableProjects(job, run),
           listBotTemplates: () => service.listRunBotTemplates(job, run),
@@ -1492,7 +1655,14 @@ const make = Effect.gen(function* () {
                 ),
               ),
             readNote: (input) => service.exportRunNoteMarkdown(job, run, input),
-            createNote: (input) => service.createRunNote(job, run, { ...input, commandId }),
+            createNote: (input) =>
+              service.createRunNote(job, run, { ...input, commandId }).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    hasCreatedNote = true;
+                  }),
+                ),
+              ),
             appendToNote: (input) =>
               service.appendRunNote(
                 job,
@@ -1530,13 +1700,11 @@ const make = Effect.gen(function* () {
                     ...input,
                     exclude: run.conversationId,
                   });
-                  yield* runs.recordFoundMaterials(
-                    run,
-                    job.lease,
-                    result.conversations.flatMap(({ materials }) =>
-                      materials.map(({ materialId }) => materialId),
-                    ),
+                  const foundMaterialIds = result.conversations.flatMap(({ materials }) =>
+                    materials.map(({ materialId }) => materialId),
                   );
+                  if (foundMaterialIds.length > 0) hasFoundMaterials = true;
+                  yield* runs.recordFoundMaterials(run, job.lease, foundMaterialIds);
                   return result;
                 }),
               )
@@ -1566,6 +1734,254 @@ const make = Effect.gen(function* () {
                 }),
               ),
             ),
+          searchMemory: (input) =>
+            outbox
+              .transaction(
+                Effect.gen(function* () {
+                  const owner = yield* control.fenceRunning(job, run);
+                  const explicitCrossSpace =
+                    input.crossSpace === true ||
+                    input.scopeFilter === "otherSpaces" ||
+                    input.scopeFilter === "allSpaces" ||
+                    (input.spaceId !== undefined && input.spaceId !== conversation.spaceId) ||
+                    (input.spaceIds !== undefined &&
+                      input.spaceIds.some((id) => id !== conversation.spaceId));
+                  const hits = yield* unifiedMemory.searchDetailed(owner, {
+                    query: input.query,
+                    actor: {
+                      kind: "silan",
+                      spaceId: conversation.spaceId ?? null,
+                      conversationId: run.conversationId,
+                      ...(explicitCrossSpace ? { explicitCrossSpace: true } : {}),
+                    },
+                    scopeFilter: input.scopeFilter,
+                    crossSpace: input.crossSpace,
+                    spaceId: input.spaceId,
+                    spaceIds: input.spaceIds,
+                    includeInactiveSpaces: input.includeInactiveSpaces,
+                    botId: input.botId,
+                    kinds: input.kinds,
+                    limit: input.limit,
+                  });
+                  for (const hit of hits) {
+                    if (hit.crossSpace) crossSpaceApprovedIds.add(hit.entry.id);
+                  }
+                  return hits;
+                }),
+              )
+              .pipe(Effect.catchTags({ SqlError: Effect.die })),
+          openMemory: (input) =>
+            outbox
+              .transaction(
+                Effect.gen(function* () {
+                  const owner = yield* control.fenceRunning(job, run);
+                  return yield* unifiedMemory.getMany(owner, {
+                    memoryIds: input.memoryIds,
+                    actor: {
+                      kind: "silan",
+                      spaceId: conversation.spaceId ?? null,
+                      conversationId: run.conversationId,
+                    },
+                    approvedCrossSpaceIds: crossSpaceApprovedIds,
+                    explicitCrossSpace: Boolean(input.crossSpaceReason),
+                  });
+                }),
+              )
+              .pipe(Effect.catchTags({ SqlError: Effect.die })),
+          readMemoryEvidence: (input) =>
+            outbox
+              .transaction(
+                Effect.gen(function* () {
+                  const owner = yield* control.fenceRunning(job, run);
+                  return yield* unifiedMemory.readEvidence(owner, {
+                    memoryId: input.memoryId,
+                    actor: {
+                      kind: "silan",
+                      spaceId: conversation.spaceId ?? null,
+                      conversationId: run.conversationId,
+                    },
+                    approvedCrossSpaceIds: crossSpaceApprovedIds,
+                    explicitCrossSpace: Boolean(input.crossSpaceReason),
+                  });
+                }),
+              )
+              .pipe(Effect.catchTags({ SqlError: Effect.die })),
+          saveMemory: (input) =>
+            outbox
+              .transaction(
+                Effect.gen(function* () {
+                  const owner = yield* control.fenceRunning(job, run);
+                  const now = DateTime.formatIso(yield* DateTime.now);
+                  const runScope = {
+                    environmentId: owner.environmentId,
+                    ownerScope: owner.ownerScope,
+                    conversationId: run.conversationId,
+                  };
+                  const evidenceMessageId = steered.length
+                    ? steered.at(-1)!.inputMessageId
+                    : run.inputMessageId;
+                  const deterministicId = SilanMemoryId.make(
+                    `mem-${(yield* digest.digestHex(
+                      Digest.sha256,
+                      encoder.encode(commandId),
+                    )).slice(0, 24)}`,
+                  );
+                  const resolveSaveScope = (
+                    scope: "global" | "space" | "conversation",
+                    spaceId: SilanSpaceId | undefined,
+                  ): SilanMemoryScope => {
+                    if (scope === "space") {
+                      return { kind: "space", spaceId: spaceId ?? conversation.spaceId! };
+                    }
+                    if (scope === "conversation") {
+                      return {
+                        kind: "conversation",
+                        conversationId: run.conversationId,
+                        ...(conversation.spaceId ? { spaceId: conversation.spaceId } : {}),
+                      };
+                    }
+                    return { kind: "global" };
+                  };
+                  const captureSource = experiences
+                    .captureMessage(runScope, evidenceMessageId, now)
+                    .pipe(
+                      Effect.map(
+                        (ref) =>
+                          ({
+                            kind: "userMessage",
+                            id: ref.experienceId,
+                            revision: ref.experienceRevision,
+                          }) as const,
+                      ),
+                      Effect.catchTags({
+                        SilanUnderstandingError: () =>
+                          Effect.fail(
+                            new UnifiedMemoryStore.SilanMemoryStoreError({
+                              reason: "invalidChange",
+                            }),
+                          ),
+                      }),
+                    );
+                  const bumpEpoch = Effect.gen(function* () {
+                    const next = yield* store.advanceEpoch(owner, now);
+                    if (!(yield* runs.advanceContextEpoch(run, job.lease, next))) {
+                      return yield* new SilanAccessDeniedError({});
+                    }
+                    nextEpoch = Math.max(run.epoch, next);
+                  });
+                  const markJournalCommitted = Effect.gen(function* () {
+                    const action = yield* SilanJournalCommand;
+                    if (action?.commandId !== commandId) return;
+                    const [updated] = yield* sql`
+                      UPDATE silan_action_journal SET state = 'committed'
+                      WHERE command_id = ${commandId} AND principal_id = ${owner.principalId}
+                        AND state = 'executing'
+                        AND run_id = ${action.job.runId} AND lease = ${action.job.lease}
+                      RETURNING command_id
+                    `.pipe(Effect.orDie);
+                    if (!updated) return yield* new SilanAccessDeniedError({});
+                  });
+
+                  let result: SilanSaveMemoryActionResult;
+                  if (input.action === "record") {
+                    const source = yield* captureSource;
+                    const entry = yield* unifiedMemory.record(owner, {
+                      id: deterministicId,
+                      scope: resolveSaveScope(input.scope, input.spaceId),
+                      conversationId: run.conversationId,
+                      kind: input.kind,
+                      origin: input.origin,
+                      author: { kind: "silan" },
+                      ...(input.summary !== undefined ? { summary: input.summary } : {}),
+                      body: input.text,
+                      ...(input.tags !== undefined ? { tags: input.tags } : {}),
+                      ...(input.inferenceCategory !== undefined
+                        ? { inferenceCategory: input.inferenceCategory }
+                        : {}),
+                      source,
+                      evidenceQuote: input.quote,
+                      now,
+                    });
+                    if (entry.status === "active") yield* bumpEpoch;
+                    result = { entry };
+                  } else if (input.action === "revise") {
+                    const source = yield* captureSource;
+                    const entry = yield* unifiedMemory.revise(owner, {
+                      memoryId: input.memoryId,
+                      expectedRevision: input.expectedRevision,
+                      nextId: deterministicId,
+                      ...(input.scope !== undefined
+                        ? { scope: resolveSaveScope(input.scope, input.spaceId) }
+                        : {}),
+                      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+                      ...(input.origin !== undefined ? { origin: input.origin } : {}),
+                      ...(input.summary !== undefined ? { summary: input.summary } : {}),
+                      body: input.text,
+                      ...(input.tags !== undefined ? { tags: input.tags } : {}),
+                      ...(input.inferenceCategory !== undefined
+                        ? { inferenceCategory: input.inferenceCategory }
+                        : {}),
+                      source,
+                      evidenceQuote: input.quote,
+                      now,
+                    });
+                    yield* bumpEpoch;
+                    result = { entry };
+                  } else if (input.action === "retract") {
+                    const entry = yield* unifiedMemory.retract(owner, {
+                      memoryId: input.memoryId,
+                      expectedRevision: input.expectedRevision,
+                      now,
+                    });
+                    yield* bumpEpoch;
+                    result = { entry };
+                  } else if (input.memoryId !== undefined && input.expectedRevision !== undefined) {
+                    const existing = yield* unifiedMemory.get(owner, input.memoryId);
+                    if (!existing) {
+                      return yield* new UnifiedMemoryStore.SilanMemoryStoreError({
+                        reason: "notFound",
+                      });
+                    }
+                    const entry = yield* unifiedMemory.retract(owner, {
+                      memoryId: input.memoryId,
+                      expectedRevision: input.expectedRevision,
+                      now,
+                    });
+                    const ruleKey =
+                      existing.ruleKey ??
+                      (existing.inferenceCategory
+                        ? `inference:${existing.inferenceCategory}`
+                        : input.inferenceCategory
+                          ? `inference:${input.inferenceCategory}`
+                          : `memory:${existing.lineageId}`);
+                    yield* unifiedMemory.upsertSuppression(owner, {
+                      scopeKind: "global",
+                      scopeId: "global",
+                      ruleKey,
+                      mode: "block",
+                      evidenceCutoffSequence: 0,
+                      now,
+                    });
+                    yield* bumpEpoch;
+                    result = { entry };
+                  } else {
+                    const category = input.inferenceCategory!;
+                    yield* unifiedMemory.upsertSuppression(owner, {
+                      scopeKind: "global",
+                      scopeId: "global",
+                      ruleKey: `inference:${category}`,
+                      mode: "block",
+                      evidenceCutoffSequence: 0,
+                      now,
+                    });
+                    yield* bumpEpoch;
+                    result = { blocked: true, category };
+                  }
+                  yield* markJournalCommitted;
+                  return result;
+                }),
+              )
+              .pipe(Effect.catchTags({ SqlError: Effect.die })),
           setConversationTitle: (input) =>
             service.setRunConversationTitle(job, run, {
               ...input,
@@ -1641,11 +2057,15 @@ const make = Effect.gen(function* () {
           Digest.sha256,
           encoder.encode(stableStringify(echoedCall.arguments)),
         );
-        const reference = {
+        const compactedSummary = outcome.redactCall
+          ? undefined
+          : summarizeCompactedToolCall(echoedCall);
+        const reference: CompactedResult = {
           id: `r${iteration}.${call.index}`,
           tool: call.toolName,
           argumentsDigest: argumentsDigest.slice(0, 16),
           resultTokens: outcome.resultTokens,
+          ...(compactedSummary === undefined ? {} : { summary: compactedSummary }),
         };
         return { echoedCall, reference, nextEpoch, ...outcome };
       });
@@ -1695,6 +2115,10 @@ const make = Effect.gen(function* () {
             typeof echoedCall.arguments.id === "string"
               ? echoedCall.arguments.id
               : undefined;
+          const openedMemoryRound =
+            echoedCall.toolName === "openMemory" || echoedCall.toolName === "readMemoryEvidence"
+              ? iteration
+              : undefined;
           // Results are applied in call order, so the last paged material wins.
           if (materialId !== undefined) activeMaterial = materialId;
           else if (echoedCall.toolName !== "recallToolResult") activeMaterial = undefined;
@@ -1733,7 +2157,13 @@ const make = Effect.gen(function* () {
           }
           echoedCalls.push(echoedCall);
           responses.push(response);
-          saved.push({ reference, content: response.content, materialId, recalled });
+          saved.push({
+            reference,
+            content: response.content,
+            materialId,
+            recalled,
+            openedMemoryRound,
+          });
         }
         if (epoch !== run.epoch) break;
         offset = end;
@@ -1777,6 +2207,14 @@ const make = Effect.gen(function* () {
         runId: run.id,
         conversationId: run.conversationId,
       });
+    const summaryWindow =
+      binding.resolveContextWindow?.(binding.selection.model) ??
+      resolveSilanModelWindow(binding.selection.model, {
+        defaultModel: binding.selection.model,
+        contextWindowTokens: binding.contextWindowTokens,
+        maxOutputTokens: binding.maxOutputTokens,
+        modelContextWindows: binding.modelContextWindows,
+      });
     const { plan, epoch, minEpoch } = yield* outbox.transaction(
       Effect.gen(function* () {
         const owner = yield* fence(job, run);
@@ -1798,10 +2236,10 @@ const make = Effect.gen(function* () {
           plan: planSilanSummary(
             checkpoint,
             candidates,
-            binding.contextWindowTokens,
+            summaryWindow.contextWindowTokens,
             prompts.compaction,
             yield* matters.forContext(run, runInput.input, checkpoint?.matters),
-            binding.maxOutputTokens,
+            summaryWindow.maxOutputTokens,
             yield* understanding.policyEvidenceMessages(run, [
               ...candidates.map(({ messageId }) => messageId),
               ...(checkpoint?.anchors.flatMap(({ sources }) =>
@@ -1822,7 +2260,7 @@ const make = Effect.gen(function* () {
         messages: plan.messages,
         maxTokens: Math.min(
           SUMMARY_OUTPUT_TOKENS + SUMMARY_REASONING_RESERVE_TOKENS,
-          silanOutputBudget(binding.contextWindowTokens, binding.maxOutputTokens),
+          silanOutputBudget(summaryWindow.contextWindowTokens, summaryWindow.maxOutputTokens),
         ),
         reasoningEffort: SUMMARY_REASONING_EFFORT,
       },

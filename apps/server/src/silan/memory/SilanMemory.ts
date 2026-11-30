@@ -22,7 +22,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SilanRunStore } from "../foundation/SilanRunStore.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanExperiences } from "./SilanExperiences.ts";
 import { SilanMemoryIndex, type MemoryRetriever } from "./SilanMemoryIndex.ts";
@@ -71,7 +70,6 @@ type Recall = Pick<
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* SilanStore;
-  const runs = yield* SilanRunStore;
   const experiences = yield* SilanExperiences;
   const index = yield* SilanMemoryIndex;
   const unifiedStore = yield* UnifiedMemoryStore.SilanMemoryStore;
@@ -192,12 +190,52 @@ const make = Effect.gen(function* () {
       sql`PRAGMA secure_delete = ON`.pipe(Effect.orDie),
       () =>
         Effect.gen(function* () {
+          const lineageRows = yield* sql<{
+            readonly conversationId: string | null;
+            readonly experienceId: string | null;
+            readonly referenceKind: string | null;
+            readonly referenceId: string | null;
+          }>`
+            SELECT conversation_id AS conversationId, experience_id AS experienceId,
+              reference_kind AS referenceKind, reference_id AS referenceId
+            FROM silan_memories WHERE ${scoped(owner)} AND lineage_id = ${previous.lineageId}
+          `.pipe(Effect.orDie);
+          const affectedConversations = new Set<string>();
+          const expIds = new Set<string>();
+          const spaceIds = new Set<string>();
+          for (const item of lineageRows) {
+            if (item.conversationId !== null) affectedConversations.add(item.conversationId);
+            if (item.experienceId !== null) expIds.add(item.experienceId);
+            if (
+              (item.referenceKind === "space" || item.referenceKind === "matter") &&
+              item.referenceId !== null
+            ) {
+              spaceIds.add(item.referenceId);
+            }
+          }
+          if (expIds.size > 0) {
+            const expRows = yield* sql<{ readonly conversationId: string }>`
+              SELECT DISTINCT conversation_id AS conversationId
+              FROM silan_experiences
+              WHERE ${scoped(owner)} AND experience_id IN ${sql.in([...expIds])}
+            `.pipe(Effect.orDie);
+            for (const item of expRows) affectedConversations.add(item.conversationId);
+          }
+          if (spaceIds.size > 0) {
+            const spaceRows = yield* sql<{ readonly conversationId: string }>`
+              SELECT conversation_id AS conversationId
+              FROM silan_conversations
+              WHERE ${scoped(owner)} AND space_id IN ${sql.in([...spaceIds])}
+            `.pipe(Effect.orDie);
+            for (const item of spaceRows) affectedConversations.add(item.conversationId);
+          }
           if (previous.status === "active") yield* index.removeMemory(previous.position);
           yield* sql`
           DELETE FROM silan_memories WHERE ${scoped(owner)} AND lineage_id = ${previous.lineageId}
         `.pipe(Effect.orDie);
-          yield* unifiedStore.eraseLegacyLineage(owner, previous.lineageId);
-          yield* runs.clearScopeCheckpoints(owner);
+          yield* unifiedStore.eraseLegacyLineage(owner, previous.lineageId, [
+            ...affectedConversations,
+          ]);
         }),
       () =>
         pragma?.secure_delete === 1

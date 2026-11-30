@@ -6,7 +6,11 @@ import type {
   SilanBotProjectRole,
   SilanBotTenancy,
 } from "@t3tools/contracts/silan/bots";
-import type { SilanBotDecisionId, SilanPinnedNoteReference } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanBotDecisionId,
+  SilanPinnedNoteReference,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import type {
   SilanConversation,
   SilanMatter,
@@ -17,6 +21,7 @@ import type {
   SilanSpaceStatus,
   SilanUnderstanding,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntryKind, SilanMemoryNoteRole } from "@t3tools/contracts/silan/memory";
 import type { SilanSpaceMountStatus } from "@t3tools/contracts/silan/spaces";
 import { SilanMessageId } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkingDefault } from "@t3tools/contracts/silan/domain";
@@ -67,20 +72,27 @@ export function utf8Prefix(text: string, maxBytes: number) {
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(0, end));
 }
 
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
 export const SILAN_DEFAULT_WINDOW = 128_000;
 const SILAN_OUTPUT_TOKENS = 8_192;
-const SILAN_EXCHANGE_RESERVE = 6_144;
+const SILAN_MEMORY_L0_WORKING_RULES_LIMIT = 12;
+const SILAN_MEMORY_L0_PINNED_LIMIT = 8;
+
 export const silanExchangeBudget = (window = SILAN_DEFAULT_WINDOW) =>
-  Math.min(SILAN_EXCHANGE_RESERVE, Math.floor(window / 4));
+  Math.min(Math.floor(window / 4), clamp(Math.floor(window * 0.12), 4_096, 24_000));
 export const silanOutputBudget = (
   window = SILAN_DEFAULT_WINDOW,
   maxOutputTokens = SILAN_OUTPUT_TOKENS,
 ) => Math.min(maxOutputTokens, SILAN_OUTPUT_TOKENS, Math.floor(window / 4));
 export const silanBaseBudget = (window = SILAN_DEFAULT_WINDOW, maxOutputTokens?: number) =>
   window - silanOutputBudget(window, maxOutputTokens) - silanExchangeBudget(window);
-const ANCHOR_BUDGET = 1_400;
-const OWNER_CONTEXT_BUDGET = 1_600;
-const RECALL_BUDGET = 800;
+export const silanMemoryL0Budget = (window = SILAN_DEFAULT_WINDOW) =>
+  clamp(Math.round(window * 0.01), 300, 1_200);
+export const silanMemoryL1Budget = (window = SILAN_DEFAULT_WINDOW) =>
+  clamp(Math.round(window * 0.015), 400, 2_400);
+export const silanAnchorBudget = (window = SILAN_DEFAULT_WINDOW) =>
+  clamp(Math.round(window * 0.015), 800, 2_400);
 export const OWNER_CONTEXT_CANDIDATE_LIMIT = 128;
 export const SUMMARY_OUTPUT_TOKENS = 512;
 export const SUMMARY_SOURCE_LIMIT = 12;
@@ -318,10 +330,106 @@ export function formatSilanLocalTimeOfDay(
   }
 }
 
+export interface SilanMemoryL0PinnedItem {
+  readonly id: string;
+  readonly scope: string;
+  readonly kind: SilanMemoryEntryKind;
+  readonly text: string;
+}
+
+export interface SilanMemoryL0SpaceCard {
+  readonly spaceId: SilanSpaceId;
+  readonly title: string;
+  readonly goal: string;
+  readonly blocker?: string | null | undefined;
+  readonly nextStep?: string | null | undefined;
+}
+
+export interface SilanMemoryL1CatalogEntry {
+  readonly id: string;
+  readonly scope: string;
+  readonly kind: SilanMemoryEntryKind;
+  readonly updatedAt: string;
+  readonly summary: string;
+}
+
+export interface SilanMemoryL1NoteSection {
+  readonly role: SilanMemoryNoteRole;
+  readonly objectId: SilanWorkObjectId;
+  readonly botId?: SilanBotId | null | undefined;
+  readonly spaceId?: SilanSpaceId | null | undefined;
+  readonly noteRevision: number;
+  readonly sectionId: string;
+  readonly heading: string;
+  readonly blockIds: ReadonlyArray<string>;
+  readonly byteLength: number;
+}
+
+export interface SilanMemoryDisclosureContext {
+  readonly pinned?: ReadonlyArray<SilanMemoryL0PinnedItem> | undefined;
+  readonly spaceCard?: SilanMemoryL0SpaceCard | undefined;
+  readonly catalog?: ReadonlyArray<SilanMemoryL1CatalogEntry> | undefined;
+  readonly totalCatalogCount?: number | undefined;
+  readonly noteSections?: ReadonlyArray<SilanMemoryL1NoteSection> | undefined;
+  readonly botMemoryCounts?:
+    | ReadonlyArray<{ readonly botId: SilanBotId; readonly count: number }>
+    | undefined;
+}
+
+type SerializedMemoryL0 = {
+  readonly pinned?: ReadonlyArray<SilanMemoryL0PinnedItem> | undefined;
+  readonly spaceCard?:
+    | {
+        readonly spaceId: SilanSpaceId;
+        readonly title: string;
+        readonly goal: string;
+        readonly blocker?: string;
+        readonly nextStep?: string;
+      }
+    | undefined;
+};
+
+type SerializedNoteCatalogGroup = {
+  readonly role: SilanMemoryNoteRole;
+  readonly objectId: SilanWorkObjectId;
+  readonly botId?: SilanBotId;
+  readonly spaceId?: SilanSpaceId;
+  readonly noteRevision: number;
+  readonly sections: Array<{
+    readonly sectionId: string;
+    readonly heading: string;
+    readonly blockIds: ReadonlyArray<string>;
+    readonly bytes: number;
+  }>;
+};
+
+type SerializedMemoryL1 = {
+  readonly entries?: ReadonlyArray<string> | undefined;
+  readonly notesCatalog?: ReadonlyArray<SerializedNoteCatalogGroup> | undefined;
+  readonly botMemoryCounts?:
+    | ReadonlyArray<{ readonly botId: SilanBotId; readonly count: number }>
+    | undefined;
+  readonly truncatedCount?: number | undefined;
+  readonly hint: string;
+};
+
+export function formatMemoryCatalogLine(entry: SilanMemoryL1CatalogEntry): string {
+  const match = /^\d{4}-(\d{2}-\d{2})/u.exec(entry.updatedAt);
+  const date = match?.[1] ?? "--";
+  return `[${entry.id} | ${entry.scope} | ${entry.kind} | ${date}] ${entry.summary}`;
+}
+
+function formatL1Hint(truncatedCount: number): string {
+  return truncatedCount > 0
+    ? `${truncatedCount} more memories omitted. Use openMemory(ids) for full details or searchMemory(query) for more (pass crossSpace: true with reason for other spaces).`
+    : "Use openMemory(ids) for full details, readMemoryEvidence(id) for exact quotes, or searchMemory(query) to search (pass crossSpace: true with reason for other spaces).";
+}
+
 // Order keys from owner-stable to conversation-stable to turn-volatile so provider
 // prefix caches survive turn and minute changes as far into the context as possible.
 function dynamicMessage(context: {
   readonly workingDefaults?: ReadonlyArray<SilanWorkingDefault> | undefined;
+  readonly memoryL0?: SerializedMemoryL0 | undefined;
   readonly availableBots?: ReadonlyArray<AvailableBotContext> | undefined;
   readonly externalMcp?:
     | {
@@ -335,6 +443,7 @@ function dynamicMessage(context: {
   readonly currentSpace?: CurrentSpaceContext | undefined;
   readonly currentGroup?: CurrentGroupContext | undefined;
   readonly conversation: ConversationContext | undefined;
+  readonly memoryL1?: SerializedMemoryL1 | undefined;
   readonly recalledMemories?: ReadonlyArray<SerializedMemory> | undefined;
   readonly attachedTextSnapshots?: ReadonlyArray<MaterialMetadata> | undefined;
   readonly noteReference?: NoteReferenceContext | undefined;
@@ -419,6 +528,7 @@ export function compileSilanContext(options: {
   readonly matters?: ReadonlyArray<SilanMatter>;
   readonly ownerUnderstanding?: ReadonlyArray<SilanRecall>;
   readonly ownerMatters?: ReadonlyArray<SilanMatter>;
+  readonly memoryDisclosure?: SilanMemoryDisclosureContext;
 }) {
   const userMessage: SilanModelMessage = options.inputImages?.length
     ? { role: "user", content: options.input, images: options.inputImages }
@@ -430,12 +540,48 @@ export function compileSilanContext(options: {
   let ownerContextTruncated: true | undefined =
     ownerUnderstanding.length || ownerMatters.length ? true : undefined;
   const matters: Array<ReturnType<typeof matterContext>> = [];
+  const l0WorkingDefaults: SilanWorkingDefault[] = [];
+  const l0Pinned: SilanMemoryL0PinnedItem[] = [];
+  let l0SpaceCard: SerializedMemoryL0["spaceCard"];
+  const l1Entries: string[] = [];
+  const l1NotesCatalog: SerializedNoteCatalogGroup[] = [];
+  const l1BotCounts: Array<{ readonly botId: SilanBotId; readonly count: number }> = [];
+  let l1TruncatedCount = 0;
+
+  const buildMemoryL0 = (): SerializedMemoryL0 | undefined =>
+    l0Pinned.length > 0 || l0SpaceCard !== undefined
+      ? {
+          ...(l0Pinned.length > 0 ? { pinned: l0Pinned } : {}),
+          ...(l0SpaceCard !== undefined ? { spaceCard: l0SpaceCard } : {}),
+        }
+      : undefined;
+
+  const buildMemoryL1 = (): SerializedMemoryL1 | undefined => {
+    if (options.memoryDisclosure === undefined) return undefined;
+    if (
+      l1Entries.length === 0 &&
+      l1NotesCatalog.length === 0 &&
+      l1BotCounts.length === 0 &&
+      l1TruncatedCount === 0
+    ) {
+      return undefined;
+    }
+    return {
+      ...(l1Entries.length > 0 ? { entries: l1Entries } : {}),
+      ...(l1NotesCatalog.length > 0 ? { notesCatalog: l1NotesCatalog } : {}),
+      ...(l1BotCounts.length > 0 ? { botMemoryCounts: l1BotCounts } : {}),
+      ...(l1TruncatedCount > 0 ? { truncatedCount: l1TruncatedCount } : {}),
+      hint: formatL1Hint(l1TruncatedCount),
+    };
+  };
+
   const dynamic = (
     recalled?: ReadonlyArray<SerializedUnderstanding>,
     memories?: ReadonlyArray<SerializedMemory>,
   ) =>
     dynamicMessage({
-      workingDefaults: options.workingDefaults?.length ? options.workingDefaults : undefined,
+      workingDefaults: l0WorkingDefaults.length ? l0WorkingDefaults : undefined,
+      memoryL0: buildMemoryL0(),
       availableBots: options.availableBots?.length ? options.availableBots : undefined,
       externalMcp: options.externalMcpTools?.length
         ? {
@@ -450,6 +596,7 @@ export function compileSilanContext(options: {
       currentSpace: options.currentSpace,
       currentGroup: options.currentGroup,
       conversation: options.conversation,
+      memoryL1: buildMemoryL1(),
       recalledMemories: memories,
       attachedTextSnapshots: options.materials.length ? options.materials : undefined,
       noteReference: options.noteReference,
@@ -520,7 +667,115 @@ export function compileSilanContext(options: {
     entries.pop();
     return false;
   };
-  const ownerBudget = Math.min(available, OWNER_CONTEXT_BUDGET);
+
+  // L0: dynamic-window core budget (active working rules <= 12, pinned <= 8, compact space card).
+  const l0Budget = Math.min(available, silanMemoryL0Budget(window));
+  for (const rule of (options.workingDefaults ?? []).slice(
+    0,
+    SILAN_MEMORY_L0_WORKING_RULES_LIMIT,
+  )) {
+    if (!add(l0WorkingDefaults, rule, l0Budget)) break;
+  }
+  const disclosure = options.memoryDisclosure;
+  if (disclosure?.spaceCard) {
+    const candidateCard: NonNullable<SerializedMemoryL0["spaceCard"]> = {
+      spaceId: disclosure.spaceCard.spaceId,
+      title: disclosure.spaceCard.title,
+      goal: disclosure.spaceCard.goal,
+      ...(disclosure.spaceCard.blocker ? { blocker: disclosure.spaceCard.blocker } : {}),
+      ...(disclosure.spaceCard.nextStep ? { nextStep: disclosure.spaceCard.nextStep } : {}),
+    };
+    l0SpaceCard = candidateCard;
+    if (estimateSilanInput([refreshRecall()]) - dynamicSize > l0Budget) {
+      l0SpaceCard = undefined;
+    }
+  }
+  for (const pinnedItem of (disclosure?.pinned ?? []).slice(0, SILAN_MEMORY_L0_PINNED_LIMIT)) {
+    if (!add(l0Pinned, pinnedItem, l0Budget)) break;
+  }
+
+  const l0Used = estimateSilanInput([refreshRecall()]) - dynamicSize;
+  const l1Budget = Math.min(Math.max(0, available - l0Used), silanMemoryL1Budget(window));
+  const l1Ceiling = l0Used + l1Budget;
+
+  if (disclosure !== undefined) {
+    const catalogCandidates = disclosure.catalog ?? [];
+    const totalCatalog = Math.max(catalogCandidates.length, disclosure.totalCatalogCount ?? 0);
+    // Reserve room for the truncated hint whenever additional catalog entries already exist.
+    l1TruncatedCount = totalCatalog;
+    for (const entry of catalogCandidates) {
+      const line = formatMemoryCatalogLine(entry);
+      const nextTruncated = Math.max(0, totalCatalog - (l1Entries.length + 1));
+      const prevTruncated = l1TruncatedCount;
+      l1Entries.push(line);
+      l1TruncatedCount = nextTruncated;
+      if (estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling) {
+        l1Entries.pop();
+        l1TruncatedCount = prevTruncated;
+        break;
+      }
+    }
+
+    let droppedSections = 0;
+    for (const section of disclosure.noteSections ?? []) {
+      const existingGroup = l1NotesCatalog.find(
+        (group) =>
+          group.role === section.role &&
+          group.objectId === section.objectId &&
+          group.noteRevision === section.noteRevision,
+      );
+      const entrySection = {
+        sectionId: section.sectionId,
+        heading: section.heading,
+        blockIds: section.blockIds,
+        bytes: section.byteLength,
+      };
+      if (existingGroup) {
+        existingGroup.sections.push(entrySection);
+        if (estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling) {
+          existingGroup.sections.pop();
+          droppedSections += 1;
+        }
+      } else {
+        const nextGroup: SerializedNoteCatalogGroup = {
+          role: section.role,
+          objectId: section.objectId,
+          ...(section.botId ? { botId: section.botId } : {}),
+          ...(section.spaceId ? { spaceId: section.spaceId } : {}),
+          noteRevision: section.noteRevision,
+          sections: [entrySection],
+        };
+        l1NotesCatalog.push(nextGroup);
+        if (estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling) {
+          l1NotesCatalog.pop();
+          droppedSections += 1;
+        }
+      }
+    }
+
+    for (const botCount of disclosure.botMemoryCounts ?? []) {
+      if (!add(l1BotCounts, botCount, l1Ceiling)) break;
+    }
+
+    l1TruncatedCount = Math.max(0, totalCatalog - l1Entries.length) + droppedSections;
+    while (
+      l1Entries.length > 0 &&
+      estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling
+    ) {
+      l1Entries.pop();
+      l1TruncatedCount = Math.max(0, totalCatalog - l1Entries.length) + droppedSections;
+    }
+    if (
+      l1Entries.length === 0 &&
+      l1NotesCatalog.length === 0 &&
+      l1BotCounts.length === 0 &&
+      estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling
+    ) {
+      l1TruncatedCount = 0;
+    }
+  }
+
+  const legacyOwnerBudget = Math.min(available, Math.max(l0Used, silanMemoryL0Budget(window)));
   if (ownerContextTruncated) {
     let moreUnderstanding = true;
     let moreMatters = true;
@@ -530,10 +785,11 @@ export function compileSilanContext(options: {
       if (moreUnderstanding) {
         moreUnderstanding =
           understanding !== undefined &&
-          add(recalled, understandingContext(understanding), ownerBudget);
+          add(recalled, understandingContext(understanding), legacyOwnerBudget);
       }
       if (moreMatters) {
-        moreMatters = matter !== undefined && add(matters, matterContext(matter), ownerBudget);
+        moreMatters =
+          matter !== undefined && add(matters, matterContext(matter), legacyOwnerBudget);
       }
     }
     if (recalled.length === ownerUnderstanding.length && matters.length === ownerMatters.length) {
@@ -542,7 +798,7 @@ export function compileSilanContext(options: {
   }
   const recallBudget = Math.min(
     available,
-    estimateSilanInput([refreshRecall()]) - dynamicSize + RECALL_BUDGET,
+    estimateSilanInput([refreshRecall()]) - dynamicSize + silanMemoryL1Budget(window),
   );
   const recalledIds = new Set(recalled.map(({ id }) => id));
   const matterIds = new Set(matters.map(({ matterId }) => matterId));
@@ -565,6 +821,7 @@ export function compileSilanContext(options: {
   }
   prefix[1] = refreshRecall();
 
+  const anchorBudget = silanAnchorBudget(window);
   const anchors: SilanAnchor[] = [];
   const anchorMessage = (values: ReadonlyArray<SilanAnchor>) =>
     ({
@@ -572,7 +829,13 @@ export function compileSilanContext(options: {
       content: JSON.stringify({ conversationAnchors: values }),
     }) as const;
   for (const anchor of options.checkpoint?.anchors ?? []) {
-    if (estimate([anchorMessage([...anchors, anchor])]) <= budget) anchors.push(anchor);
+    const candidate = [...anchors, anchor];
+    if (
+      estimateSilanText(JSON.stringify(candidate)) <= anchorBudget &&
+      estimate([anchorMessage(candidate)]) <= budget
+    ) {
+      anchors.push(anchor);
+    }
   }
   if (anchors.length > 0) prefix.push(anchorMessage(anchors));
 
@@ -676,10 +939,10 @@ const decodeSummary = (output: string) => {
   return parseSummary((unwrapped ?? trimmed).trim());
 };
 
-function boundedAnchors(anchors: ReadonlyArray<SilanAnchor>) {
+function boundedAnchors(anchors: ReadonlyArray<SilanAnchor>, anchorBudget: number) {
   const kept: SilanAnchor[] = [];
   for (const anchor of anchors) {
-    if (estimateSilanText(JSON.stringify([...kept, anchor])) <= ANCHOR_BUDGET) kept.push(anchor);
+    if (estimateSilanText(JSON.stringify([...kept, anchor])) <= anchorBudget) kept.push(anchor);
   }
   return kept;
 }
@@ -759,10 +1022,11 @@ export function planSilanSummary(
     { role: "user", content: JSON.stringify({ previous, turns }) } as const,
   ];
   const base = silanBaseBudget(window, maxOutputTokens);
+  const anchorBudget = silanAnchorBudget(window);
   const summaryBudget =
     window - Math.min(SUMMARY_OUTPUT_TOKENS, silanOutputBudget(window, maxOutputTokens));
   // Compact the oldest complete prefix, aiming to free the 75% to 50% gap and anchor space.
-  const target = base * (0.75 - 0.5) + ANCHOR_BUDGET;
+  const target = base * (0.75 - 0.5) + anchorBudget;
   let sourceSize = 0;
   for (const turn of candidates) {
     const { messageId, revision } = turn;
@@ -850,6 +1114,7 @@ export function planSilanSummary(
           seen.add(key);
           return true;
         }),
+        anchorBudget,
       );
       return anchors.some((anchor) => newest.includes(anchor))
         ? { anchors }

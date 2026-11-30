@@ -7700,19 +7700,30 @@ it.effect("a model can propose Work but cannot approve or revoke its own Work", 
       { type: "completed", finishReason: "tool_calls" },
     ]);
   const driver = makeSilanLayer((request) => {
-    assert.includeMembers(request.tools?.map(({ name }) => name) ?? [], [
-      "proposeWork",
-      "startWork",
-      "checkWork",
-      "cancelWork",
-      "verifyWork",
-      "readWorkFile",
-      "recordJudgement",
-    ]);
-    assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "approveWork");
-    assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "revokeWork");
-    assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "acceptWork");
-    assert.notInclude(request.tools?.map(({ name }) => name) ?? [], "rejectWork");
+    const names = request.tools?.map(({ name }) => name) ?? [];
+    if (step === 0) {
+      assert.include(names, "proposeWork");
+      assert.notInclude(names, "startWork");
+      assert.notInclude(names, "checkWork");
+      assert.notInclude(names, "cancelWork");
+      assert.notInclude(names, "verifyWork");
+      assert.notInclude(names, "readWorkFile");
+      assert.notInclude(names, "recordJudgement");
+    } else {
+      assert.includeMembers(names, [
+        "proposeWork",
+        "startWork",
+        "checkWork",
+        "cancelWork",
+        "verifyWork",
+        "readWorkFile",
+        "recordJudgement",
+      ]);
+    }
+    assert.notInclude(names, "approveWork");
+    assert.notInclude(names, "revokeWork");
+    assert.notInclude(names, "acceptWork");
+    assert.notInclude(names, "rejectWork");
     const response = request.messages.findLast(({ role }) => role === "tool");
     switch (step++) {
       case 0:
