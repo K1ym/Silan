@@ -35,6 +35,7 @@ import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { understandingEligibility } from "./SilanContextEligibility.ts";
 import { SilanExperiences } from "./SilanExperiences.ts";
 import { SilanMemoryIndex } from "./SilanMemoryIndex.ts";
+import * as UnifiedMemoryStore from "./SilanMemoryStore.ts";
 
 const fromRow = Schema.decodeUnknownSync(SilanUnderstanding);
 const silanPrincipal = SilanPrincipalId.make("silan");
@@ -122,6 +123,7 @@ const make = Effect.gen(function* () {
   const store = yield* SilanStore;
   const experiences = yield* SilanExperiences;
   const index = yield* SilanMemoryIndex;
+  const unifiedStore = yield* UnifiedMemoryStore.SilanMemoryStore;
   const random = yield* SecureRandom.SecureRandom;
 
   const columns = sql`
@@ -311,12 +313,24 @@ const make = Effect.gen(function* () {
 
   const expireRules = Effect.fn("SilanUnderstanding.expireRules")(function* (owner: SilanOwner) {
     const now = DateTime.formatIso(yield* DateTime.now);
-    const changed = yield* sql<{ conversationId: string; scope: string }>`
+    const changed = yield* sql<{
+      understandingId: SilanUnderstandingId;
+      conversationId: string;
+      scope: string;
+      revision: number;
+    }>`
       UPDATE silan_understandings AS u SET status = 'paused', revision = revision + 1, updated_at = ${now}
       WHERE ${owned(owner)} AND status = 'active' AND expires_at <= ${now}
-      RETURNING conversation_id AS conversationId, scope
+      RETURNING understanding_id AS understandingId, conversation_id AS conversationId, scope, revision
     `.pipe(Effect.orDie);
     if (!changed.length) return yield* store.readEpoch(owner);
+    for (const row of changed) {
+      yield* unifiedStore.syncLegacyUnderstandingStatus(owner, row.understandingId, {
+        status: "paused",
+        revision: SilanRevision.make(row.revision),
+        updatedAt: now,
+      });
+    }
     const epoch = yield* store.advanceEpoch(owner, now);
     for (const scopeId of new Set(
       changed.map((row) => (row.scope === "owner" ? "" : row.conversationId)),
@@ -329,6 +343,7 @@ const make = Effect.gen(function* () {
   const insert = Effect.fn("SilanUnderstanding.insert")(function* (
     entry: SilanUnderstanding,
     evidenceQuote: string | null = null,
+    previousUnderstandingId?: SilanUnderstandingId,
   ) {
     const [row] = yield* sql<{ readonly position: number }>`
       INSERT INTO silan_understandings (
@@ -347,6 +362,10 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.orDie);
     if (!row) return yield* Effect.die("Silan understanding insert returned no position.");
     yield* index.add(row.position, entry);
+    yield* unifiedStore.syncLegacyUnderstandingInsert(entry, {
+      evidenceQuote,
+      previousUnderstandingId,
+    });
   });
 
   const supersede = Effect.fn("SilanUnderstanding.supersede")(function* (
@@ -360,6 +379,12 @@ const make = Effect.gen(function* () {
       WHERE position = ${previous.position}
     `.pipe(Effect.orDie);
     if (previous.status === "active") yield* index.remove(previous.position);
+    yield* unifiedStore.syncLegacyUnderstandingSupersede(
+      { environmentId: previous.environmentId, ownerScope: previous.ownerScope },
+      previous.id,
+      understanding.id,
+      now,
+    );
   });
 
   const suppression = Effect.fn("SilanUnderstanding.suppression")(function* (
@@ -384,6 +409,7 @@ const make = Effect.gen(function* () {
     mode: "block" | "ignoreEarlier",
     sequence: number,
     unblock: boolean,
+    now: string,
   ) {
     const scopeId = previous.scope === "owner" ? "" : previous.conversationId;
     if (unblock) {
@@ -393,6 +419,17 @@ const make = Effect.gen(function* () {
           AND scope_kind = ${previous.scope} AND scope_id = ${scopeId} AND rule_key = ${key} AND mode = 'block'
         RETURNING rule_key
       `;
+      if (changed.length > 0) {
+        yield* unifiedStore.syncLegacyUnderstandingSuppression(owner, {
+          scopeKind: previous.scope,
+          scopeId,
+          ruleKey: key,
+          mode,
+          evidenceCutoffSequence: sequence,
+          unblock: true,
+          now,
+        });
+      }
       return changed.length > 0;
     }
     yield* sql`
@@ -403,6 +440,15 @@ const make = Effect.gen(function* () {
         mode = CASE WHEN mode = 'block' THEN mode ELSE excluded.mode END,
         evidence_cutoff_sequence = max(evidence_cutoff_sequence, excluded.evidence_cutoff_sequence)
     `;
+    yield* unifiedStore.syncLegacyUnderstandingSuppression(owner, {
+      scopeKind: previous.scope,
+      scopeId,
+      ruleKey: key,
+      mode,
+      evidenceCutoffSequence: sequence,
+      unblock: false,
+      now,
+    });
     return true;
   }, Effect.orDie);
 
@@ -516,7 +562,7 @@ const make = Effect.gen(function* () {
       createdAt: now,
       updatedAt: now,
     };
-    yield* insert(understanding, change.quote);
+    yield* insert(understanding, change.quote, previous?.id);
     if (previous) yield* supersede(previous, understanding, now);
     const scopeContextEpoch = yield* store.advanceEpoch(owner, now);
     if (previous)
@@ -614,7 +660,7 @@ const make = Effect.gen(function* () {
       createdAt: now,
       updatedAt: now,
     };
-    yield* insert(understanding, latest.evidenceQuote);
+    yield* insert(understanding, latest.evidenceQuote, previous?.id);
     if (previous) yield* supersede(previous, understanding, now);
     const epoch = yield* store.advanceEpoch(owner, now);
     if (previous) yield* invalidateInference(owner, "", epoch);
@@ -696,18 +742,28 @@ const make = Effect.gen(function* () {
                 change.action === "block" ? "block" : "ignoreEarlier",
                 yield* eventSequence,
                 change.action === "unblock",
+                now,
               ))
             ) {
               return yield* new SilanUnderstandingError({ reason: "invalidChange" });
             }
             const status = change.action === "unblock" ? previous.status : "retracted";
+            const nextInferenceCategory = key?.startsWith("inference:")
+              ? (key.slice(10) as SilanInferenceCategory)
+              : null;
             const [row] = yield* sql<Row>`
               UPDATE silan_understandings SET status = ${status}, revision = ${revision}, updated_at = ${now},
-                inference_category = ${key?.startsWith("inference:") ? key.slice(10) : null}
+                inference_category = ${nextInferenceCategory}
               WHERE position = ${previous.position}
               RETURNING position
             `.pipe(Effect.orDie);
             if (row && previous.status === "active") yield* index.remove(previous.position);
+            yield* unifiedStore.syncLegacyUnderstandingStatus(owner, previous.id, {
+              status,
+              revision,
+              updatedAt: now,
+              inferenceCategory: nextInferenceCategory,
+            });
             const scopeContextEpoch = yield* store.advanceEpoch(owner, now);
             if (key)
               yield* invalidateInference(
@@ -758,6 +814,11 @@ const make = Effect.gen(function* () {
               SET status = ${status}, revision = ${revision}, updated_at = ${now}
               WHERE position = ${previous.position}
             `.pipe(Effect.orDie);
+            yield* unifiedStore.syncLegacyUnderstandingStatus(owner, previous.id, {
+              status,
+              revision,
+              updatedAt: now,
+            });
             const understanding = fromUnderstandingRow({
               ...previous,
               status,
@@ -801,6 +862,11 @@ const make = Effect.gen(function* () {
               SET space_id = ${change.spaceId}, matter_id = NULL, revision = ${revision}, updated_at = ${now}
               WHERE position = ${previous.position}
             `.pipe(Effect.orDie);
+            yield* unifiedStore.syncLegacyUnderstandingSpace(owner, previous.id, {
+              spaceId: change.spaceId,
+              revision,
+              updatedAt: now,
+            });
             const understanding = fromUnderstandingRow({
               ...previous,
               spaceId: change.spaceId,
@@ -1011,6 +1077,7 @@ const make = Effect.gen(function* () {
           yield* insert(
             understanding,
             confirming ? previous?.evidenceQuote : "quote" in change ? change.quote : null,
+            previous?.id,
           );
           if (previous) yield* supersede(previous, understanding, now);
           const scopeContextEpoch =

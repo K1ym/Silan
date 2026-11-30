@@ -46,7 +46,6 @@ import * as Stream from "effect/Stream";
 import type * as SqlError from "effect/sql/SqlError";
 
 import {
-  SILAN_DEFAULT_WINDOW,
   silanExchangeBudget,
   silanOutputBudget,
   bytes,
@@ -90,7 +89,11 @@ import {
   type YieldForWork,
 } from "../execution/SilanWorkerScheduler.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
-import { SilanModelDriver, type SilanModelBinding } from "../model/SilanModelDriver.ts";
+import {
+  SilanModelDriver,
+  resolveSilanModelWindow,
+  type SilanModelBinding,
+} from "../model/SilanModelDriver.ts";
 import { SILAN_FIRST_OUTPUT_TIMEOUT_MS } from "../model/OpenAIStream.ts";
 import { SilanHooks } from "./SilanHooks.ts";
 import { generateSilanThreadTitle, resolveAutoTitleReasoningEffort } from "./SilanAutoTitle.ts";
@@ -632,10 +635,15 @@ const make = Effect.gen(function* () {
         ? {}
         : { reasoningEffort: initial.requestedReasoningEffort };
     // Reserve one full request for the tools-disabled reply, even on very large models.
-    const window = Math.min(
-      binding.contextWindowTokens ?? SILAN_DEFAULT_WINDOW,
-      MAX_RUN_TOKENS / 2,
-    );
+    const resolvedWindow =
+      binding.resolveContextWindow?.(effectiveSelection.model) ??
+      resolveSilanModelWindow(effectiveSelection.model, {
+        defaultModel: binding.selection.model,
+        contextWindowTokens: binding.contextWindowTokens,
+        maxOutputTokens: binding.maxOutputTokens,
+        modelContextWindows: binding.modelContextWindows,
+      });
+    const window = Math.min(resolvedWindow.contextWindowTokens, MAX_RUN_TOKENS / 2);
     const firstOutputMs = binding.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
     const workTokenBudget = MAX_RUN_TOKENS - window;
     const callCounts = new Map<string, number>();

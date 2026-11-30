@@ -26,6 +26,7 @@ import { SilanRunStore } from "../foundation/SilanRunStore.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanExperiences } from "./SilanExperiences.ts";
 import { SilanMemoryIndex, type MemoryRetriever } from "./SilanMemoryIndex.ts";
+import * as UnifiedMemoryStore from "./SilanMemoryStore.ts";
 
 const decodeMemory = Schema.decodeUnknownSync(SilanMemory);
 const silanPrincipal = SilanPrincipalId.make("silan");
@@ -73,6 +74,7 @@ const make = Effect.gen(function* () {
   const runs = yield* SilanRunStore;
   const experiences = yield* SilanExperiences;
   const index = yield* SilanMemoryIndex;
+  const unifiedStore = yield* UnifiedMemoryStore.SilanMemoryStore;
   const random = yield* SecureRandom.SecureRandom;
 
   const columns = sql`
@@ -160,6 +162,7 @@ const make = Effect.gen(function* () {
   const insert = Effect.fn("SilanMemory.insert")(function* (
     entry: SilanMemory,
     lineageId: SilanMemoryId,
+    previousMemoryId?: SilanMemoryId,
   ) {
     const [row] = yield* sql<{ position: number }>`
       INSERT INTO silan_memories (
@@ -176,6 +179,7 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.orDie);
     if (!row) return yield* Effect.die("Silan memory insert returned no position.");
     yield* index.addMemory(row.position, entry);
+    yield* unifiedStore.syncLegacyMemoryInsert(entry, lineageId, { previousMemoryId });
   });
 
   const eraseLineage = Effect.fn("SilanMemory.eraseLineage")(function* (
@@ -192,6 +196,7 @@ const make = Effect.gen(function* () {
           yield* sql`
           DELETE FROM silan_memories WHERE ${scoped(owner)} AND lineage_id = ${previous.lineageId}
         `.pipe(Effect.orDie);
+          yield* unifiedStore.eraseLegacyLineage(owner, previous.lineageId);
           yield* runs.clearScopeCheckpoints(owner);
         }),
       () =>
@@ -329,6 +334,7 @@ const make = Effect.gen(function* () {
                 updatedAt: now,
               },
               previous?.lineageId ?? id,
+              previous?.id,
             );
             if (previous) {
               yield* sql`
@@ -370,6 +376,11 @@ const make = Effect.gen(function* () {
             UPDATE silan_memories SET status = ${status}, revision = ${revision}, updated_at = ${now}
             WHERE position = ${previous.position}
           `.pipe(Effect.orDie);
+          yield* unifiedStore.syncLegacyMemoryStatus(owner, previous.id, {
+            status,
+            revision,
+            updatedAt: now,
+          });
           if (status === "paused") yield* index.removeMemory(previous.position);
           else
             yield* index.addMemory(previous.position, {

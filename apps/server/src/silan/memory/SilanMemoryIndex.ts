@@ -185,6 +185,16 @@ const make = Effect.gen(function* () {
       ) SELECT ${scope.environmentId}, ${scope.ownerScope}, ${forkId}, understanding_id, fork_ordinal
       FROM references_at_fork
     `.pipe(Effect.orDie);
+    yield* sql`
+      INSERT OR IGNORE INTO silan_fork_memories (
+        environment_id, owner_scope, conversation_id, memory_id, source_ordinal
+      )
+      SELECT environment_id, owner_scope, conversation_id, 'u:' || understanding_id, source_ordinal
+      FROM silan_fork_understandings
+      WHERE environment_id = ${scope.environmentId}
+        AND owner_scope = ${scope.ownerScope}
+        AND conversation_id = ${forkId}
+    `.pipe(Effect.orDie);
   });
 
   const addMemory = Effect.fn("SilanMemoryIndex.addMemory")(function* (

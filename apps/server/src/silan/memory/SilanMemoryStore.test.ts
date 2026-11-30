@@ -1,0 +1,1311 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, describe, it } from "@effect/vitest";
+import { CommandId, EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts";
+import {
+  SilanBotId,
+  SilanConversationId,
+  SilanMemoryId,
+  SilanMessageId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanWorkObjectId,
+  isWellFormedUnicode,
+} from "@t3tools/contracts/silan/domain";
+import {
+  SILAN_MEMORY_PINNED_LIMIT,
+  SILAN_MEMORY_SUMMARY_MAX_LENGTH,
+  deriveSilanMemorySensitivity,
+  summarizeSilanMemoryBody,
+  type SilanMemoryEntry,
+} from "@t3tools/contracts/silan/memory";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { runMigrations } from "../../persistence/Migrations.ts";
+import { SILAN_MIGRATIONS_TABLE } from "../../persistence/silanMigrations.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { SilanMemoryStore as LegacyMemoryStore } from "./SilanMemory.ts";
+import * as SilanMemory from "./SilanMemory.ts";
+import * as SilanMemoryIndex from "./SilanMemoryIndex.ts";
+import * as SilanExperiences from "./SilanExperiences.ts";
+import * as SilanUnderstanding from "./SilanUnderstanding.ts";
+import { SilanUnderstandingStore } from "./SilanUnderstanding.ts";
+import * as SilanStore from "../foundation/SilanStore.ts";
+import * as SilanRunStore from "../foundation/SilanRunStore.ts";
+import * as SilanOutbox from "../foundation/SilanOutbox.ts";
+import * as AuthSessions from "../../persistence/AuthSessions.ts";
+import {
+  SilanMemoryStore,
+  SilanMemoryStoreError,
+  canAccessMemory,
+  layer as unifiedMemoryStoreLayer,
+  type SilanMemoryOwner,
+} from "./SilanMemoryStore.ts";
+
+const envId = EnvironmentId.make("local");
+const ownerScope = SilanScopeId.make("owner-1");
+const principalId = SilanPrincipalId.make("principal-1");
+const owner: SilanMemoryOwner = { environmentId: envId, ownerScope };
+const now = "2026-11-30T04:00:00.000Z";
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const storeTestLayer = unifiedMemoryStoreLayer.pipe(
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(NodeCrypto.layer),
+);
+
+const seedScope = (sql: SqlClient.SqlClient, target = owner) =>
+  sql`
+    INSERT OR IGNORE INTO silan_scope_states
+      (environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at)
+    VALUES
+      (${target.environmentId}, ${target.ownerScope}, ${principalId}, 1, 10, ${now}, ${now})
+  `;
+
+describe("Migration 125_SilanUnifiedMemory", () => {
+  it.effect("runs cleanly on an empty database and is idempotent on restart", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 124 });
+      const applied = yield* runMigrations();
+      assert.deepStrictEqual(applied, [[125, "SilanUnifiedMemory"]]);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+
+      const tables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name IN (
+          'silan_memory_entries',
+          'silan_memory_entry_fts',
+          'silan_memory_suppressions',
+          'silan_fork_memories',
+          'silan_memory_note_index',
+          'silan_memory_embeddings'
+        )
+        ORDER BY name
+      `;
+      assert.deepStrictEqual(
+        tables.map((t) => t.name),
+        [
+          "silan_fork_memories",
+          "silan_memory_embeddings",
+          "silan_memory_entries",
+          "silan_memory_entry_fts",
+          "silan_memory_note_index",
+          "silan_memory_suppressions",
+        ],
+      );
+
+      const ledger = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM ${sql(SILAN_MIGRATIONS_TABLE)} WHERE migration_id = 125
+      `;
+      assert.deepStrictEqual(ledger, [{ migration_id: 125, name: "SilanUnifiedMemory" }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "losslessly backfills memories, understandings, working rules, suppressions, forks, legacy refs, and note sections",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ silanToMigrationInclusive: 124 });
+        yield* seedScope(sql);
+
+        const spaceA = SilanSpaceId.make("space-a");
+        const spaceB = SilanSpaceId.make("space-b");
+        const convA = SilanConversationId.make("conv-a");
+        const convLoose = SilanConversationId.make("conv-loose");
+        const convFork = SilanConversationId.make("conv-fork");
+        const botId = SilanBotId.make("bot-qa");
+        const skillNoteId = SilanWorkObjectId.make("note_skill_1");
+        const rulesNoteId = SilanWorkObjectId.make("note_rules_1");
+
+        yield* sql`
+          INSERT INTO silan_spaces (
+            environment_id, owner_scope, space_id, author_principal_id, revision,
+            title, goal, origin, status, adopted, created_at, updated_at
+          ) VALUES
+            (${envId}, ${ownerScope}, ${spaceA}, ${principalId}, 2, 'Billing', 'Ship billing v2', 'userStated', 'active', 1, ${now}, ${now}),
+            (${envId}, ${ownerScope}, ${spaceB}, ${principalId}, 1, 'Mobile', 'Ship mobile', 'userStated', 'active', 1, ${now}, ${now})
+        `;
+
+        yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+            revision, message_count, created_sequence, created_at, updated_at, space_id
+          ) VALUES
+            (${envId}, ${convA}, ${ownerScope}, ${principalId}, 'active', 1, 2, 1, ${now}, ${now}, ${spaceA}),
+            (${envId}, ${convLoose}, ${ownerScope}, ${principalId}, 'active', 1, 1, 2, ${now}, ${now}, NULL),
+            (${envId}, ${convFork}, ${ownerScope}, ${principalId}, 'active', 1, 1, 3, ${now}, ${now}, ${spaceA})
+        `;
+
+        const longQuote = `Billing schema freeze: ${"never run blocking ALTER TABLE during peak traffic. ".repeat(8)}`;
+        yield* sql`
+          INSERT INTO silan_experiences (
+            environment_id, owner_scope, experience_id, revision, conversation_id,
+            message_id, message_revision, author_principal_id, occurred_at, created_at, content
+          ) VALUES
+            (${envId}, ${ownerScope}, 'exp-1', 1, ${convA}, 'msg-1', 1, ${principalId}, ${now}, ${now}, ${longQuote}),
+            (${envId}, ${ownerScope}, 'exp-2', 1, ${convLoose}, 'msg-2', 1, ${principalId}, ${now}, ${now}, 'Please keep replies brief and bulleted.')
+        `;
+
+        // 1. Legacy silan_memories: revision chain promoted to space, dropped matter ref, object ref, manual commemorative, witness.
+        yield* sql`
+          INSERT INTO silan_memories (
+            environment_id, owner_scope, memory_id, lineage_id, conversation_id, author_principal_id,
+            revision, text, kind, origin, status, experience_id, experience_revision,
+            reference_kind, reference_id, reference_revision, superseded_by, created_at, updated_at
+          ) VALUES
+            (${envId}, ${ownerScope}, 'mem-1', 'mem-1', ${convA}, ${principalId}, 1,
+              'Avoid locking billing tables', 'practical', 'userStated', 'superseded',
+              'exp-1', 1, 'space', ${spaceA}, 2, NULL, '2026-11-01T00:00:00.000Z', '2026-11-05T00:00:00.000Z'),
+            (${envId}, ${ownerScope}, 'mem-2', 'mem-1', ${convA}, ${principalId}, 2,
+              'Never run blocking ALTER TABLE on billing tables during peak hours', 'practical', 'userStated', 'active',
+              'exp-1', 1, 'space', ${spaceA}, 2, NULL, '2026-11-05T00:00:00.000Z', '2026-11-05T00:00:00.000Z'),
+            (${envId}, ${ownerScope}, 'mem-orphan-matter', 'mem-orphan-matter', ${convLoose}, ${principalId}, 1,
+              'Legacy matter migration note', 'practical', 'userStated', 'active',
+              'exp-2', 1, 'matter', 'dropped-matter-99', 3, NULL, '2026-11-02T00:00:00.000Z', '2026-11-02T00:00:00.000Z'),
+            (${envId}, ${ownerScope}, 'mem-note-ref', 'mem-note-ref', ${convLoose}, ${principalId}, 1,
+              'API design doc lives in release checklist', 'practical', 'userStated', 'active',
+              'exp-2', 1, 'object', 'note_release_1', 4, NULL, '2026-11-03T00:00:00.000Z', '2026-11-03T00:00:00.000Z'),
+            (${envId}, ${ownerScope}, 'mem-commemorative', 'mem-commemorative', NULL, ${principalId}, 1,
+              'Launched Silan 1.0 together in Tokyo', 'commemorative', 'userStated', 'active',
+              NULL, NULL, NULL, NULL, NULL, NULL, '2026-11-04T00:00:00.000Z', '2026-11-04T00:00:00.000Z'),
+            (${envId}, ${ownerScope}, 'mem-witness', 'mem-witness', NULL, 'silan', 1,
+              'User worked through the midnight cutover calmly', 'witness', 'silanInferred', 'candidate',
+              NULL, NULL, NULL, NULL, NULL, NULL, '2026-11-04T01:00:00.000Z', '2026-11-04T01:00:00.000Z')
+        `;
+        yield* sql`
+          UPDATE silan_memories SET superseded_by = 'mem-2'
+          WHERE environment_id = ${envId} AND owner_scope = ${ownerScope} AND memory_id = 'mem-1'
+        `;
+
+        // 2. Legacy silan_understandings: 3-step revision chain, orphaned matter_id, workingRule with dual evidence, sensitive candidate, thirdPartyClaim.
+        yield* sql`
+          INSERT INTO silan_understandings (
+            environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
+            revision, text, scope, origin, status, confirmed, experience_id, experience_revision,
+            superseded_by, created_at, updated_at, space_id, matter_id, rule_key, rule_value,
+            inference_category, expires_at, supporting_experience_id, supporting_experience_revision,
+            evidence_quote, context_use
+          ) VALUES
+            (${envId}, ${ownerScope}, 'u-1', ${convA}, 'silan', 1,
+              'Prefers short SQL review notes', 'owner', 'silanInferred', 'superseded', 0,
+              'exp-1', 1, NULL, '2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z',
+              ${spaceA}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'onRequest'),
+            (${envId}, ${ownerScope}, 'u-2', ${convA}, ${principalId}, 2,
+              'Prefers concise SQL review notes with rollback plan', 'owner', 'userStated', 'superseded', 1,
+              'exp-1', 1, NULL, '2026-11-02T00:00:00.000Z', '2026-11-03T00:00:00.000Z',
+              ${spaceA}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'onRequest'),
+            (${envId}, ${ownerScope}, 'u-3', ${convA}, ${principalId}, 3,
+              'Always include rollback SQL and lock analysis in billing reviews', 'owner', 'userStated', 'active', 1,
+              'exp-1', 1, NULL, '2026-11-03T00:00:00.000Z', '2026-11-03T00:00:00.000Z',
+              ${spaceA}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'onRequest'),
+            (${envId}, ${ownerScope}, 'u-legacy-matter', ${convLoose}, ${principalId}, 1,
+              'Keep legacy matter context handy', 'owner', 'userStated', 'active', 1,
+              'exp-2', 1, NULL, '2026-11-04T00:00:00.000Z', '2026-11-04T00:00:00.000Z',
+              NULL, 'dropped-matter-42', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'onRequest'),
+            (${envId}, ${ownerScope}, 'u-rule', ${convLoose}, 'silan', 2,
+              'reply.length = brief', 'owner', 'silanInferred', 'active', 0,
+              'exp-2', 1, NULL, '2026-11-06T00:00:00.000Z', '2026-11-06T00:00:00.000Z',
+              NULL, NULL, 'reply.length', 'brief', NULL, '2026-12-30T00:00:00.000Z',
+              'exp-1', 1, 'keep replies brief', 'privateDefault'),
+            (${envId}, ${ownerScope}, 'u-sensitive', ${convA}, 'silan', 1,
+              'Recovering from knee surgery this month', 'conversation', 'silanInferred', 'candidate', 0,
+              'exp-1', 1, NULL, '2026-11-07T00:00:00.000Z', '2026-11-07T00:00:00.000Z',
+              NULL, NULL, NULL, NULL, 'health', NULL, NULL, NULL, NULL, 'onRequest'),
+            (${envId}, ${ownerScope}, 'u-third', ${convA}, 'silan', 1,
+              'Alex mentioned staging freezes on Friday', 'conversation', 'thirdPartyClaim', 'active', 0,
+              'exp-1', 1, NULL, '2026-11-08T00:00:00.000Z', '2026-11-08T00:00:00.000Z',
+              NULL, NULL, NULL, NULL, 'thirdParty', NULL, NULL, NULL, NULL, 'onRequest')
+        `;
+        yield* sql`
+          UPDATE silan_understandings SET superseded_by = 'u-2'
+          WHERE environment_id = ${envId} AND owner_scope = ${ownerScope} AND understanding_id = 'u-1'
+        `;
+        yield* sql`
+          UPDATE silan_understandings SET superseded_by = 'u-3'
+          WHERE environment_id = ${envId} AND owner_scope = ${ownerScope} AND understanding_id = 'u-2'
+        `;
+
+        // 3. Legacy suppressions & forks.
+        yield* sql`
+          INSERT INTO silan_understanding_suppressions (
+            environment_id, owner_scope, scope_kind, scope_id, rule_key, mode, evidence_cutoff_sequence
+          ) VALUES
+            (${envId}, ${ownerScope}, 'owner', '', 'inference:health', 'block', 7),
+            (${envId}, ${ownerScope}, 'conversation', ${convA}, 'reply.format', 'ignoreEarlier', 3)
+        `;
+        yield* sql`
+          INSERT INTO silan_fork_understandings (
+            environment_id, owner_scope, conversation_id, understanding_id, source_ordinal
+          ) VALUES (${envId}, ${ownerScope}, ${convFork}, 'u-third', 2)
+        `;
+
+        // 4. Legacy bot skillNoteId + space rules_note_id for silan_memory_note_index backfill.
+        yield* sql`
+          INSERT INTO silan_work_objects (
+            environment_id, owner_scope, object_id, kind, revision, lifecycle, read_only,
+            created_at, updated_at, created_actor, updated_actor, has_other_actor, space_id
+          ) VALUES
+            (${envId}, ${ownerScope}, ${skillNoteId}, 'note', 3, 'active', 0, ${now}, ${now}, 'client', 'client', 0, NULL),
+            (${envId}, ${ownerScope}, ${rulesNoteId}, 'note', 2, 'active', 0, ${now}, ${now}, 'client', 'client', 0, ${spaceA})
+        `;
+        yield* sql`
+          INSERT INTO silan_note_pages (environment_id, owner_scope, object_id, page_json)
+          VALUES
+            (${envId}, ${ownerScope}, ${skillNoteId}, ${encodeJson({ title: "QA Bot Skill" })}),
+            (${envId}, ${ownerScope}, ${rulesNoteId}, ${encodeJson({ title: "Billing Rules" })})
+        `;
+        yield* sql`
+          INSERT INTO silan_note_blocks (
+            environment_id, owner_scope, object_id, block_id, revision, parent_id, block_json, created_actor, updated_actor
+          ) VALUES
+            (${envId}, ${ownerScope}, ${skillNoteId}, 'blk_h1', 1, NULL, ${encodeJson({ id: "blk_h1", kind: "heading1", order: 1, content: [{ text: "Test Isolation" }] })}, 'client', 'client'),
+            (${envId}, ${ownerScope}, ${skillNoteId}, 'blk_p1', 1, NULL, ${encodeJson({ id: "blk_p1", kind: "text", order: 2, content: [{ text: "Always use ephemeral ports in E2E runs." }] })}, 'client', 'client'),
+            (${envId}, ${ownerScope}, ${skillNoteId}, 'blk_h2', 1, NULL, ${encodeJson({ id: "blk_h2", kind: "heading2", order: 3, content: [{ text: "Retries" }] })}, 'client', 'client'),
+            (${envId}, ${ownerScope}, ${skillNoteId}, 'blk_p2', 1, NULL, ${encodeJson({ id: "blk_p2", kind: "text", order: 4, content: [{ text: "Fix flaky tests instead of retrying." }] })}, 'client', 'client'),
+            (${envId}, ${ownerScope}, ${rulesNoteId}, 'blk_r1', 1, NULL, ${encodeJson({ id: "blk_r1", kind: "text", order: 1, content: [{ text: "No destructive migrations during business hours." }] })}, 'client', 'client')
+        `;
+        yield* sql`
+          INSERT INTO silan_bots (
+            environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, category_id,
+            leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at, space_id
+          ) VALUES (
+            ${envId}, ${ownerScope}, ${botId}, 1, 'active', 'permanent', NULL,
+            NULL, 1, 0, ${encodeJson({ id: botId, name: "QA", skillNoteId })}, ${now}, ${now}, NULL
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_space_governance (
+            environment_id, owner_scope, space_id, revision, lead_kind, lead_bot_id, rules_note_id, updated_at
+          ) VALUES (${envId}, ${ownerScope}, ${spaceA}, 1, 'silan', NULL, ${rulesNoteId}, ${now})
+        `;
+
+        // Execute Migration 125!
+        const applied = yield* runMigrations();
+        assert.deepStrictEqual(applied, [[125, "SilanUnifiedMemory"]]);
+
+        const store = yield* SilanMemoryStore;
+
+        // Verify silan_memories revision chain & space promotion.
+        const memLineage = yield* store.listLineage(owner, SilanMemoryId.make("mem-1"));
+        assert.equal(memLineage.length, 2);
+        assert.equal(memLineage[0]?.id, SilanMemoryId.make("mem-1"));
+        assert.equal(memLineage[0]?.status, "superseded");
+        assert.equal(memLineage[0]?.supersededBy, SilanMemoryId.make("mem-2"));
+        assert.equal(memLineage[0]?.validUntil, "2026-11-05T00:00:00.000Z");
+        assert.equal(memLineage[1]?.id, SilanMemoryId.make("mem-2"));
+        assert.equal(memLineage[1]?.status, "active");
+        assert.equal(memLineage[1]?.kind, "fact");
+        assert.deepStrictEqual(memLineage[1]?.scope, { kind: "space", spaceId: spaceA });
+        assert.isNull(memLineage[1]?.reference);
+        assert.isNotNull(memLineage[1]?.evidenceQuote);
+        assert.isAtMost(memLineage[1]!.evidenceQuote!.length, 240);
+
+        // Verify orphaned legacy matter ref degrades to global without losing reference metadata.
+        const orphanMatter = yield* store.get(owner, SilanMemoryId.make("mem-orphan-matter"));
+        assert.deepStrictEqual(orphanMatter?.scope, { kind: "global" });
+        assert.deepStrictEqual(orphanMatter?.reference, {
+          kind: "matter",
+          id: "dropped-matter-99",
+          revision: SilanRevision.make(3),
+        });
+
+        // Verify object ref and manual commemorative / witness entries.
+        const noteRef = yield* store.get(owner, SilanMemoryId.make("mem-note-ref"));
+        assert.deepStrictEqual(noteRef?.reference, {
+          kind: "object",
+          id: "note_release_1",
+          revision: SilanRevision.make(4),
+        });
+        const commemorative = yield* store.get(owner, SilanMemoryId.make("mem-commemorative"));
+        assert.equal(commemorative?.sensitivity, "commemorative");
+        assert.isNull(commemorative?.conversationId);
+        assert.isNull(commemorative?.source);
+        const witness = yield* store.get(owner, SilanMemoryId.make("mem-witness"));
+        assert.equal(witness?.sensitivity, "commemorative");
+        assert.equal(witness?.status, "candidate");
+        assert.deepStrictEqual(witness?.author, { kind: "silan" });
+
+        // Verify silan_understandings 3-step lineage merging along superseded_by.
+        const understandingLineage = yield* store.listLineage(owner, SilanMemoryId.make("u:u-1"));
+        assert.deepStrictEqual(
+          understandingLineage.map((entry) => ({
+            id: entry.id,
+            revision: entry.revision,
+            status: entry.status,
+            supersededBy: entry.supersededBy,
+            lineageId: entry.lineageId,
+          })),
+          [
+            {
+              id: SilanMemoryId.make("u:u-1"),
+              revision: SilanRevision.make(1),
+              status: "superseded",
+              supersededBy: SilanMemoryId.make("u:u-2"),
+              lineageId: SilanMemoryId.make("u:u-1"),
+            },
+            {
+              id: SilanMemoryId.make("u:u-2"),
+              revision: SilanRevision.make(2),
+              status: "superseded",
+              supersededBy: SilanMemoryId.make("u:u-3"),
+              lineageId: SilanMemoryId.make("u:u-1"),
+            },
+            {
+              id: SilanMemoryId.make("u:u-3"),
+              revision: SilanRevision.make(3),
+              status: "active",
+              supersededBy: null,
+              lineageId: SilanMemoryId.make("u:u-1"),
+            },
+          ],
+        );
+        assert.deepStrictEqual(understandingLineage[2]?.scope, { kind: "space", spaceId: spaceA });
+
+        // Verify legacy understanding with dropped matter_id degrades safely.
+        const legacyMatterU = yield* store.get(owner, SilanMemoryId.make("u:u-legacy-matter"));
+        assert.deepStrictEqual(legacyMatterU?.scope, { kind: "global" });
+        assert.deepStrictEqual(legacyMatterU?.reference, {
+          kind: "matter",
+          id: "dropped-matter-42",
+          revision: SilanRevision.make(1),
+        });
+
+        // Verify workingRule preserves ruleKey/ruleValue/contextUse/expiresAt/supportingSources/evidenceQuote and stays out of FTS.
+        const workingRule = yield* store.get(owner, SilanMemoryId.make("u:u-rule"));
+        assert.equal(workingRule?.kind, "workingRule");
+        assert.equal(workingRule?.ruleKey, "reply.length");
+        assert.equal(workingRule?.ruleValue, "brief");
+        assert.equal(workingRule?.contextUse, "privateDefault");
+        assert.equal(workingRule?.expiresAt, "2026-12-30T00:00:00.000Z");
+        assert.equal(workingRule?.evidenceQuote, "keep replies brief");
+        assert.deepStrictEqual(workingRule?.supportingSources, [
+          { kind: "userMessage", id: "exp-1", revision: SilanRevision.make(1) },
+        ]);
+
+        // Verify sensitive & thirdPartyClaim entries.
+        const sensitiveU = yield* store.get(owner, SilanMemoryId.make("u:u-sensitive"));
+        assert.equal(sensitiveU?.sensitivity, "sensitive");
+        assert.equal(sensitiveU?.inferenceCategory, "health");
+        assert.equal(sensitiveU?.status, "candidate");
+        assert.deepStrictEqual(sensitiveU?.scope, {
+          kind: "conversation",
+          conversationId: convA,
+          spaceId: spaceA,
+        });
+        const thirdPartyU = yield* store.get(owner, SilanMemoryId.make("u:u-third"));
+        assert.equal(thirdPartyU?.sensitivity, "sensitive");
+        assert.equal(thirdPartyU?.origin, "thirdPartyClaim");
+
+        // Verify FTS backfill includes active non-workingRule entries and excludes superseded/candidate/workingRule.
+        const ftsRows = yield* sql<{ readonly memory_id: string }>`
+          SELECT memory_id FROM silan_memory_entry_fts ORDER BY memory_id
+        `;
+        assert.deepStrictEqual(
+          ftsRows.map((row) => row.memory_id),
+          [
+            "mem-2",
+            "mem-commemorative",
+            "mem-note-ref",
+            "mem-orphan-matter",
+            "u:u-3",
+            "u:u-legacy-matter",
+            "u:u-third",
+          ],
+        );
+
+        // Verify suppressions & fork memories backfill.
+        const suppressions = yield* store.listSuppressions(owner);
+        assert.deepStrictEqual(
+          suppressions.map(({ scopeKind, scopeId, ruleKey, mode, evidenceCutoffSequence }) => ({
+            scopeKind,
+            scopeId,
+            ruleKey,
+            mode,
+            evidenceCutoffSequence,
+          })),
+          [
+            {
+              scopeKind: "global",
+              scopeId: "",
+              ruleKey: "inference:health",
+              mode: "block",
+              evidenceCutoffSequence: 7,
+            },
+            {
+              scopeKind: "conversation",
+              scopeId: convA,
+              ruleKey: "reply.format",
+              mode: "ignoreEarlier",
+              evidenceCutoffSequence: 3,
+            },
+          ],
+        );
+
+        const forkRows = yield* sql<{
+          readonly conversation_id: string;
+          readonly memory_id: string;
+          readonly source_ordinal: number;
+        }>`SELECT conversation_id, memory_id, source_ordinal FROM silan_fork_memories`;
+        assert.deepStrictEqual(forkRows, [
+          { conversation_id: convFork, memory_id: "u:u-third", source_ordinal: 2 },
+        ]);
+
+        // Verify silan_memory_note_index backfill for both botSkill and spaceRules notes.
+        const noteIndexRows = yield* sql<{
+          readonly object_id: string;
+          readonly note_role: string;
+          readonly section_id: string;
+          readonly heading: string;
+          readonly preview: string;
+          readonly block_ids_json: string;
+          readonly byte_length: number;
+        }>`
+          SELECT object_id, note_role, section_id, heading, preview, block_ids_json, byte_length
+          FROM silan_memory_note_index
+          ORDER BY note_role, section_id
+        `;
+        assert.deepStrictEqual(noteIndexRows, [
+          {
+            object_id: skillNoteId,
+            note_role: "botSkill",
+            section_id: "blk_h1",
+            heading: "Test Isolation",
+            preview: "Always use ephemeral ports in E2E runs.",
+            block_ids_json: encodeJson(["blk_h1", "blk_p1"]),
+            byte_length: new TextEncoder().encode(
+              "Test Isolation\nAlways use ephemeral ports in E2E runs.",
+            ).byteLength,
+          },
+          {
+            object_id: skillNoteId,
+            note_role: "botSkill",
+            section_id: "blk_h2",
+            heading: "Retries",
+            preview: "Fix flaky tests instead of retrying.",
+            block_ids_json: encodeJson(["blk_h2", "blk_p2"]),
+            byte_length: new TextEncoder().encode("Retries\nFix flaky tests instead of retrying.")
+              .byteLength,
+          },
+          {
+            object_id: rulesNoteId,
+            note_role: "spaceRules",
+            section_id: "root",
+            heading: "Billing Rules",
+            preview: "No destructive migrations during business hours.",
+            block_ids_json: encodeJson(["blk_r1"]),
+            byte_length: new TextEncoder().encode(
+              "No destructive migrations during business hours.",
+            ).byteLength,
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          unifiedMemoryStoreLayer.pipe(
+            Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+            Layer.provide(NodeCrypto.layer),
+          ),
+        ),
+      ),
+  );
+});
+
+describe("SilanMemoryStore operations & idempotency", () => {
+  it.effect(
+    "supports idempotent writes, lineage revisions, pin limits, suppressions, FTS search, and secure lineage erasure",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* SilanMemoryStore;
+        yield* seedScope(sql);
+
+        const fixedId = SilanMemoryId.make("mem-idempotent-1");
+        const spaceA = SilanSpaceId.make("space-a");
+        const first = yield* store.record(owner, {
+          id: fixedId,
+          scope: { kind: "space", spaceId: spaceA },
+          kind: "fact",
+          origin: "silanInferred",
+          author: { kind: "silan" },
+          body: "Payments ledger uses integer cents only",
+          tags: ["payments", "money"],
+          now,
+        });
+        assert.equal(first.status, "candidate");
+        assert.equal(first.confirmed, false);
+        assert.equal(first.sensitivity, "standard");
+
+        // Re-submitting identical record with same id is idempotent.
+        const replay = yield* store.record(owner, {
+          id: fixedId,
+          scope: { kind: "space", spaceId: spaceA },
+          kind: "fact",
+          origin: "silanInferred",
+          author: { kind: "silan" },
+          body: "Payments ledger uses integer cents only",
+          now,
+        });
+        assert.deepStrictEqual(replay, first);
+
+        // Same id with different body fails with conflict.
+        const conflictError = yield* store
+          .record(owner, {
+            id: fixedId,
+            scope: { kind: "space", spaceId: spaceA },
+            kind: "fact",
+            origin: "silanInferred",
+            author: { kind: "silan" },
+            body: "Different content",
+            now,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(conflictError, SilanMemoryStoreError);
+        assert.equal(conflictError.reason, "conflict");
+
+        // Candidate is not searchable until confirmed.
+        assert.deepStrictEqual(yield* store.search(owner, { query: "integer cents" }), []);
+
+        const confirmed = yield* store.confirm(owner, {
+          memoryId: first.id,
+          expectedRevision: first.revision,
+          now: "2026-11-30T04:01:00.000Z",
+        });
+        assert.equal(confirmed.status, "active");
+        assert.equal(confirmed.confirmed, true);
+        assert.equal(confirmed.revision, 2);
+
+        const hitsAfterConfirm = yield* store.search(owner, { query: "integer cents" });
+        assert.deepStrictEqual(
+          hitsAfterConfirm.map((e) => e.id),
+          [confirmed.id],
+        );
+
+        // Revise creates revision 3 in the same lineage and supersedes revision 2.
+        const revised = yield* store.revise(owner, {
+          memoryId: confirmed.id,
+          expectedRevision: confirmed.revision,
+          body: "Payments ledger stores minor currency units as BigInt",
+          now: "2026-11-30T04:02:00.000Z",
+        });
+        assert.equal(revised.lineageId, confirmed.lineageId);
+        assert.equal(revised.revision, 3);
+        assert.notEqual(revised.id, confirmed.id);
+
+        // Revising the superseded entry fails with revisionConflict.
+        const staleError = yield* store
+          .revise(owner, {
+            memoryId: confirmed.id,
+            expectedRevision: confirmed.revision,
+            body: "Stale edit",
+          })
+          .pipe(Effect.flip);
+        assert.equal(staleError.reason, "revisionConflict");
+
+        // Old text is removed from FTS; new text is indexed.
+        assert.deepStrictEqual(yield* store.search(owner, { query: "integer cents" }), []);
+        assert.deepStrictEqual(
+          (yield* store.search(owner, { query: "BigInt" })).map((e) => e.id),
+          [revised.id],
+        );
+
+        // Pause removes from FTS; resume restores.
+        const paused = yield* store.pause(owner, {
+          memoryId: revised.id,
+          expectedRevision: revised.revision,
+        });
+        assert.equal(paused.status, "paused");
+        assert.deepStrictEqual(yield* store.search(owner, { query: "BigInt" }), []);
+
+        const resumed = yield* store.resume(owner, {
+          memoryId: paused.id,
+          expectedRevision: paused.revision,
+        });
+        assert.equal(resumed.status, "active");
+        assert.deepStrictEqual(
+          (yield* store.search(owner, { query: "BigInt" })).map((e) => e.id),
+          [resumed.id],
+        );
+
+        // Scope migration (space -> global) updates both entry and FTS.
+        const moved = yield* store.setScope(owner, {
+          memoryId: resumed.id,
+          expectedRevision: resumed.revision,
+          scope: { kind: "global" },
+        });
+        assert.deepStrictEqual(moved.scope, { kind: "global" });
+
+        // Enforce SILAN_MEMORY_PINNED_LIMIT (8) per scope bucket.
+        const pinnedGlobal = yield* store.setPinned(owner, {
+          memoryId: moved.id,
+          expectedRevision: moved.revision,
+          pinned: true,
+        });
+        assert.equal(pinnedGlobal.pinned, true);
+        for (let i = 1; i < SILAN_MEMORY_PINNED_LIMIT; i += 1) {
+          yield* store.record(owner, {
+            scope: { kind: "global" },
+            kind: "fact",
+            origin: "userStated",
+            author: { kind: "user", principalId },
+            body: `Pinned core fact ${i}`,
+            pinned: true,
+          });
+        }
+        const overPinError = yield* store
+          .record(owner, {
+            scope: { kind: "global" },
+            kind: "fact",
+            origin: "userStated",
+            author: { kind: "user", principalId },
+            body: "Pinned overflow fact",
+            pinned: true,
+          })
+          .pipe(Effect.flip);
+        assert.equal(overPinError.reason, "pinnedLimitReached");
+
+        // Forget physically erases entire lineage + FTS + embeddings + fork references.
+        yield* sql`
+          INSERT INTO silan_memory_embeddings (
+            environment_id, owner_scope, memory_id, model_id, dimensions, embedding, content_hash, updated_at
+          ) VALUES (${envId}, ${ownerScope}, ${pinnedGlobal.id}, 'embed-v1', 2, X'0102', 'hash', ${now})
+        `;
+        const erased = yield* store.forget(owner, {
+          memoryId: pinnedGlobal.id,
+          expectedRevision: pinnedGlobal.revision,
+        });
+        assert.equal(erased.lineageId, confirmed.lineageId);
+        assert.equal(erased.deletedCount, 2);
+        assert.deepStrictEqual(yield* store.listLineage(owner, confirmed.lineageId), []);
+        assert.deepStrictEqual(yield* store.search(owner, { query: "BigInt" }), []);
+        const remainingEmbeddings = yield* sql`
+          SELECT memory_id FROM silan_memory_embeddings WHERE memory_id = ${pinnedGlobal.id}
+        `;
+        assert.deepStrictEqual(remainingEmbeddings, []);
+
+        // Idempotent suppression upsert & unblock.
+        const sup1 = yield* store.upsertSuppression(owner, {
+          scopeKind: "global",
+          scopeId: "",
+          ruleKey: "inference:finances",
+          mode: "block",
+          evidenceCutoffSequence: 12,
+          now,
+        });
+        const sup2 = yield* store.upsertSuppression(owner, {
+          scopeKind: "global",
+          scopeId: "",
+          ruleKey: "inference:finances",
+          mode: "ignoreEarlier",
+          evidenceCutoffSequence: 9,
+          now,
+        });
+        assert.equal(sup1.mode, "block");
+        // Block mode and higher cutoff are never downgraded by a lower-privilege upsert.
+        assert.equal(sup2.mode, "block");
+        assert.equal(sup2.evidenceCutoffSequence, 12);
+        assert.isTrue(
+          yield* store.unblockSuppression(owner, {
+            scopeKind: "global",
+            scopeId: "",
+            ruleKey: "inference:finances",
+            evidenceCutoffSequence: 15,
+            now,
+          }),
+        );
+        const [afterUnblock] = yield* store.listSuppressions(owner, { scopeKind: "global" });
+        assert.equal(afterUnblock?.mode, "ignoreEarlier");
+        assert.equal(afterUnblock?.evidenceCutoffSequence, 15);
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
+});
+
+describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
+  const spaceA = SilanSpaceId.make("space-a");
+  const spaceB = SilanSpaceId.make("space-b");
+  const convA = SilanConversationId.make("conv-a");
+  const botA = SilanBotId.make("bot-a");
+  const botB = SilanBotId.make("bot-b");
+
+  const sampleEntry = (overrides: Partial<SilanMemoryEntry> = {}): SilanMemoryEntry => ({
+    id: SilanMemoryId.make("m-1"),
+    lineageId: SilanMemoryId.make("m-1"),
+    environmentId: envId,
+    ownerScope,
+    revision: SilanRevision.make(1),
+    scope: { kind: "space", spaceId: spaceA },
+    conversationId: convA,
+    kind: "fact",
+    origin: "userStated",
+    author: { kind: "user", principalId },
+    status: "active",
+    sensitivity: "standard",
+    confirmed: true,
+    pinned: false,
+    summary: "Standard fact",
+    body: "Standard fact",
+    source: null,
+    evidenceQuote: null,
+    reference: null,
+    validFrom: IsoDateTime.make(now),
+    validUntil: null,
+    expiresAt: null,
+    supersededBy: null,
+    conflictWithId: null,
+    consolidationBatchId: null,
+    hitCount: 0,
+    lastUsedAt: null,
+    createdAt: IsoDateTime.make(now),
+    updatedAt: IsoDateTime.make(now),
+    ...overrides,
+  });
+
+  it("blocks sensitive and commemorative memories from automatic Bot access unless user explicitly authorizes", () => {
+    const healthEntry = sampleEntry({
+      id: SilanMemoryId.make("m-health"),
+      kind: "preference",
+      origin: "silanInferred",
+      inferenceCategory: "health",
+      sensitivity: "sensitive",
+    });
+    const thirdPartyEntry = sampleEntry({
+      id: SilanMemoryId.make("m-third"),
+      kind: "fact",
+      origin: "thirdPartyClaim",
+      sensitivity: "sensitive",
+    });
+    const commemorativeEntry = sampleEntry({
+      id: SilanMemoryId.make("m-commem"),
+      kind: "commemorative",
+      sensitivity: "commemorative",
+    });
+    const witnessEntry = sampleEntry({
+      id: SilanMemoryId.make("m-witness"),
+      kind: "witness",
+      sensitivity: "commemorative",
+    });
+
+    const memberBot = {
+      kind: "bot" as const,
+      botId: botA,
+      spaceId: spaceA,
+      memberSpaceIds: [spaceA],
+      grantedMemoryIds: [
+        healthEntry.id,
+        thirdPartyEntry.id,
+        commemorativeEntry.id,
+        witnessEntry.id,
+      ],
+    };
+
+    // Even when the bot is a space member AND holds a Silan grant, sensitive/commemorative are denied by default.
+    assert.deepStrictEqual(canAccessMemory(healthEntry, memberBot), {
+      allowed: false,
+      reason: "sensitiveCategoryRestricted",
+    });
+    assert.deepStrictEqual(canAccessMemory(thirdPartyEntry, memberBot), {
+      allowed: false,
+      reason: "sensitiveCategoryRestricted",
+    });
+    assert.deepStrictEqual(canAccessMemory(commemorativeEntry, memberBot), {
+      allowed: false,
+      reason: "commemorativeRestricted",
+    });
+    assert.deepStrictEqual(canAccessMemory(witnessEntry, memberBot), {
+      allowed: false,
+      reason: "commemorativeRestricted",
+    });
+
+    // Auto-grant intent is equally hard-blocked for sensitive and commemorative entries.
+    assert.deepStrictEqual(
+      canAccessMemory(healthEntry, { kind: "bot", botId: botA, intent: "autoGrant" }),
+      { allowed: false, reason: "sensitiveCategoryRestricted" },
+    );
+    assert.deepStrictEqual(
+      canAccessMemory(commemorativeEntry, { kind: "bot", botId: botA, intent: "autoGrant" }),
+      { allowed: false, reason: "commemorativeRestricted" },
+    );
+
+    // Explicit user authorization unlocks access with userOverride provenance.
+    assert.deepStrictEqual(
+      canAccessMemory(healthEntry, { ...memberBot, userExplicitlyAuthorized: true }),
+      { allowed: true, via: "userOverride" },
+    );
+    assert.deepStrictEqual(
+      canAccessMemory(commemorativeEntry, { ...memberBot, userExplicitlyAuthorized: true }),
+      { allowed: true, via: "userOverride" },
+    );
+  });
+
+  it("enforces Silan space isolation, Bot space membership, grants, temporary Bot cross-space cap, and status/expiry", () => {
+    const spaceAFact = sampleEntry({
+      id: SilanMemoryId.make("m-a"),
+      scope: { kind: "space", spaceId: spaceA },
+    });
+    const spaceBFact = sampleEntry({
+      id: SilanMemoryId.make("m-b"),
+      scope: { kind: "space", spaceId: spaceB },
+    });
+    const globalFact = sampleEntry({ id: SilanMemoryId.make("m-g"), scope: { kind: "global" } });
+    const botAOwn = sampleEntry({
+      id: SilanMemoryId.make("m-bot"),
+      scope: { kind: "bot", botId: botA },
+    });
+    const botAInSpace = sampleEntry({
+      id: SilanMemoryId.make("m-bot-sp"),
+      scope: { kind: "botInSpace", botId: botA, spaceId: spaceA },
+      author: { kind: "bot", botId: botA, sourceThreadId: ThreadId.make("th-1") },
+      origin: "botObserved",
+    });
+    const expiredFact = sampleEntry({
+      id: SilanMemoryId.make("m-exp"),
+      expiresAt: IsoDateTime.make("2026-11-29T00:00:00.000Z"),
+    });
+    const pausedFact = sampleEntry({ id: SilanMemoryId.make("m-paused"), status: "paused" });
+
+    // Silan default isolation vs explicit cross-space retrieval.
+    assert.deepStrictEqual(canAccessMemory(spaceAFact, { kind: "silan", spaceId: spaceA }), {
+      allowed: true,
+      via: "silanDefault",
+    });
+    assert.deepStrictEqual(canAccessMemory(spaceBFact, { kind: "silan", spaceId: spaceA }), {
+      allowed: false,
+      reason: "crossSpaceRestricted",
+    });
+    assert.deepStrictEqual(
+      canAccessMemory(spaceBFact, { kind: "silan", spaceId: spaceA, explicitCrossSpace: true }),
+      { allowed: true, via: "silanCrossSpace" },
+    );
+
+    // Bot space membership grants space(A) automatically; leaving revokes immediately.
+    assert.deepStrictEqual(
+      canAccessMemory(spaceAFact, {
+        kind: "bot",
+        botId: botA,
+        spaceId: spaceA,
+        memberSpaceIds: [spaceA],
+      }),
+      { allowed: true, via: "spaceMembership" },
+    );
+    assert.deepStrictEqual(
+      canAccessMemory(spaceAFact, {
+        kind: "bot",
+        botId: botA,
+        spaceId: spaceA,
+        memberSpaceIds: [],
+      }),
+      { allowed: false, reason: "notSpaceMember" },
+    );
+
+    // Bot global requires explicit grant; own bot memory allowed only to self.
+    assert.deepStrictEqual(canAccessMemory(globalFact, { kind: "bot", botId: botA }), {
+      allowed: false,
+      reason: "grantRequired",
+    });
+    assert.deepStrictEqual(
+      canAccessMemory(globalFact, { kind: "bot", botId: botA, grantedMemoryIds: [globalFact.id] }),
+      { allowed: true, via: "explicitGrant" },
+    );
+    assert.deepStrictEqual(canAccessMemory(botAOwn, { kind: "bot", botId: botA }), {
+      allowed: true,
+      via: "botOwn",
+    });
+    assert.deepStrictEqual(canAccessMemory(botAOwn, { kind: "bot", botId: botB }), {
+      allowed: false,
+      reason: "scopeRestricted",
+    });
+    assert.deepStrictEqual(
+      canAccessMemory(botAInSpace, {
+        kind: "bot",
+        botId: botA,
+        spaceId: spaceA,
+        memberSpaceIds: [spaceA],
+      }),
+      { allowed: true, via: "botOwn" },
+    );
+    assert.deepStrictEqual(
+      canAccessMemory(botAInSpace, {
+        kind: "bot",
+        botId: botA,
+        spaceId: spaceA,
+        memberSpaceIds: [],
+      }),
+      { allowed: false, reason: "notSpaceMember" },
+    );
+
+    // Temporary space bot can never read or be auto-granted another space's memory.
+    assert.deepStrictEqual(
+      canAccessMemory(spaceBFact, {
+        kind: "bot",
+        botId: botA,
+        tenancy: "temporary",
+        homeSpaceId: spaceA,
+        grantedMemoryIds: [spaceBFact.id],
+      }),
+      { allowed: false, reason: "temporaryBotCrossSpaceRestricted" },
+    );
+
+    // Inactive & expired entries are denied to both Silan and Bot, while owner can inspect them.
+    assert.deepStrictEqual(
+      canAccessMemory(expiredFact, { kind: "silan", spaceId: spaceA }, { now }),
+      { allowed: false, reason: "expired" },
+    );
+    assert.deepStrictEqual(
+      canAccessMemory(pausedFact, { kind: "bot", botId: botA, memberSpaceIds: [spaceA] }),
+      { allowed: false, reason: "inactiveStatus" },
+    );
+    assert.deepStrictEqual(canAccessMemory(pausedFact, { kind: "user" }), {
+      allowed: true,
+      via: "owner",
+    });
+  });
+
+  it.effect(
+    "reads live space bot memberships in SilanMemoryStore.canAccess and filters search results",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* SilanMemoryStore;
+        yield* seedScope(sql);
+
+        yield* sql`
+        INSERT INTO silan_spaces (
+          environment_id, owner_scope, space_id, author_principal_id, revision,
+          title, goal, origin, status, adopted, created_at, updated_at
+        ) VALUES (${envId}, ${ownerScope}, ${spaceA}, ${principalId}, 1, 'Billing', 'Goal', 'userStated', 'active', 1, ${now}, ${now})
+      `;
+        yield* sql`
+        INSERT INTO silan_bots (
+          environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, category_id,
+          leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at, space_id
+        ) VALUES (${envId}, ${ownerScope}, ${botA}, 1, 'active', 'permanent', NULL, NULL, 1, 0, '{}', ${now}, ${now}, NULL)
+      `;
+        yield* sql`
+        INSERT INTO silan_space_bot_memberships (
+          environment_id, owner_scope, space_id, bot_id, revision, role, membership_json, created_at, updated_at
+        ) VALUES (${envId}, ${ownerScope}, ${spaceA}, ${botA}, 1, 'member', '{}', ${now}, ${now})
+      `;
+
+        const safeFact = yield* store.record(owner, {
+          scope: { kind: "space", spaceId: spaceA },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "Billing aurora cluster uses zero-downtime migration",
+        });
+        const sensitiveFact = yield* store.record(owner, {
+          scope: { kind: "space", spaceId: spaceA },
+          kind: "preference",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          inferenceCategory: "finances",
+          body: "Billing aurora personal salary note",
+        });
+
+        assert.deepStrictEqual(
+          yield* store.canAccess(owner, safeFact.id, { kind: "bot", botId: botA, spaceId: spaceA }),
+          { allowed: true, via: "spaceMembership" },
+        );
+        assert.deepStrictEqual(
+          yield* store.canAccess(owner, sensitiveFact.id, {
+            kind: "bot",
+            botId: botA,
+            spaceId: spaceA,
+          }),
+          { allowed: false, reason: "sensitiveCategoryRestricted" },
+        );
+
+        const botHits = yield* store.search(owner, {
+          query: "Billing aurora",
+          actor: { kind: "bot", botId: botA, spaceId: spaceA },
+        });
+        assert.deepStrictEqual(
+          botHits.map((e) => e.id),
+          [safeFact.id],
+        );
+
+        // Removing the bot from space membership immediately revokes access.
+        yield* sql`
+        DELETE FROM silan_space_bot_memberships
+        WHERE environment_id = ${envId} AND owner_scope = ${ownerScope}
+          AND space_id = ${spaceA} AND bot_id = ${botA}
+      `;
+        assert.deepStrictEqual(
+          yield* store.canAccess(owner, safeFact.id, { kind: "bot", botId: botA, spaceId: spaceA }),
+          { allowed: false, reason: "notSpaceMember" },
+        );
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
+});
+
+describe("Legacy SilanMemory & SilanUnderstanding dual-write compatibility", () => {
+  const dualWriteLayer = Layer.mergeAll(SilanMemory.layer, SilanUnderstanding.layer).pipe(
+    Layer.provideMerge(unifiedMemoryStoreLayer),
+    Layer.provideMerge(Layer.merge(SilanExperiences.layer, SilanMemoryIndex.layer)),
+    Layer.provideMerge(SilanStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
+    Layer.provideMerge(Layer.merge(SilanRunStore.layer, SilanOutbox.layer)),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provide(
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(envId),
+      }),
+    ),
+    Layer.provide(NodeCrypto.layer),
+  );
+
+  it.effect(
+    "mirrors legacy memory record, revise, pause, resume, and forget into silan_memory_entries",
+    () =>
+      Effect.gen(function* () {
+        const legacy = yield* LegacyMemoryStore;
+        const unified = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedScope(sql);
+
+        const authOwner = {
+          environmentId: envId,
+          ownerScope,
+          principalId,
+          sessionId: "sess-1",
+        };
+        const authorize = Effect.succeed(authOwner);
+
+        const recorded = yield* legacy.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-rec-1"),
+            change: {
+              action: "record",
+              text: "Use strict TypeScript checks",
+              kind: "practical",
+              origin: "userStated",
+            },
+          },
+          "client",
+        );
+        const firstId = recorded.result.memoryId;
+        const mirrored1 = yield* unified.get(owner, firstId);
+        assert.equal(mirrored1?.body, "Use strict TypeScript checks");
+        assert.equal(mirrored1?.kind, "fact");
+        assert.equal(mirrored1?.status, "active");
+
+        const revised = yield* legacy.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-rev-1"),
+            change: {
+              action: "revise",
+              memoryId: firstId,
+              expectedRevision: recorded.result.revision,
+              text: "Use strict TypeScript checks without any",
+              kind: "practical",
+            },
+          },
+          "client",
+        );
+        const lineage = yield* unified.listLineage(owner, firstId);
+        assert.equal(lineage.length, 2);
+        assert.equal(lineage[0]?.status, "superseded");
+        assert.equal(lineage[0]?.supersededBy, revised.result.memoryId);
+        assert.equal(lineage[1]?.status, "active");
+
+        const paused = yield* legacy.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-pause-1"),
+            change: {
+              action: "pause",
+              memoryId: revised.result.memoryId,
+              expectedRevision: revised.result.revision,
+            },
+          },
+          "client",
+        );
+        assert.equal((yield* unified.get(owner, revised.result.memoryId))?.status, "paused");
+
+        yield* legacy.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-forget-1"),
+            change: {
+              action: "forget",
+              memoryId: revised.result.memoryId,
+              expectedRevision: paused.result.revision,
+            },
+          },
+          "client",
+        );
+        assert.deepStrictEqual(yield* unified.listLineage(owner, firstId), []);
+      }).pipe(Effect.provide(dualWriteLayer)),
+  );
+
+  it.effect(
+    "mirrors legacy understanding record, confirm, setSpace, block, and unblock into unified tables",
+    () =>
+      Effect.gen(function* () {
+        const legacyUnderstanding = yield* SilanUnderstandingStore;
+        const unified = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedScope(sql);
+
+        const convId = SilanConversationId.make("conv-u-1");
+        const msgId = SilanMessageId.make("msg-u-1");
+        const spaceA = SilanSpaceId.make("space-u-a");
+        yield* sql`
+          INSERT INTO silan_spaces (
+            environment_id, owner_scope, space_id, author_principal_id, revision,
+            title, goal, origin, status, adopted, created_at, updated_at
+          ) VALUES (${envId}, ${ownerScope}, ${spaceA}, ${principalId}, 1, 'Docs', 'Goal', 'userStated', 'active', 1, ${now}, ${now})
+        `;
+        yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+            revision, message_count, created_sequence, created_at, updated_at, space_id
+          ) VALUES (${envId}, ${convId}, ${ownerScope}, ${principalId}, 'active', 1, 1, 1, ${now}, ${now}, NULL)
+        `;
+        yield* sql`
+          INSERT INTO silan_conversation_messages (
+            environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+            kind, ordinal, sequence, revision, lifecycle, content, created_at, updated_at
+          ) VALUES (
+            ${envId}, ${ownerScope}, ${convId}, ${msgId}, ${principalId},
+            'user', 1, 1, 1, 'active', 'I have a migraine today so keep docs calm', ${now}, ${now}
+          )
+        `;
+
+        const authorize = Effect.succeed({
+          environmentId: envId,
+          ownerScope,
+          principalId,
+          sessionId: "sess-u-1",
+        });
+
+        const candidate = yield* legacyUnderstanding.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-u-rec-1"),
+            conversationId: convId,
+            change: {
+              action: "record",
+              text: "User has a migraine today",
+              scope: "owner",
+              origin: "silanInferred",
+              inferenceCategory: "health",
+              sourceMessageId: msgId,
+              quote: "migraine today",
+            },
+          },
+          "client",
+        );
+        const uId1 = candidate.result.understanding.id;
+        const mirroredCandidate = yield* unified.get(owner, SilanMemoryId.make(`u:${uId1}`));
+        assert.equal(mirroredCandidate?.status, "candidate");
+        assert.equal(mirroredCandidate?.sensitivity, "sensitive");
+        assert.equal(mirroredCandidate?.inferenceCategory, "health");
+
+        const confirmed = yield* legacyUnderstanding.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-u-conf-1"),
+            conversationId: convId,
+            change: {
+              action: "revise",
+              understandingId: uId1,
+              expectedRevision: candidate.result.understanding.revision,
+              confirm: true,
+            },
+          },
+          "client",
+        );
+        const uId2 = confirmed.result.understanding.id;
+        const lineage = yield* unified.listLineage(owner, SilanMemoryId.make(`u:${uId1}`));
+        assert.equal(lineage.length, 2);
+        assert.equal(lineage[0]?.status, "superseded");
+        assert.equal(lineage[0]?.supersededBy, SilanMemoryId.make(`u:${uId2}`));
+        assert.equal(lineage[1]?.status, "active");
+        assert.equal(lineage[1]?.confirmed, true);
+
+        const moved = yield* legacyUnderstanding.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-u-space-1"),
+            conversationId: convId,
+            change: {
+              action: "setSpace",
+              understandingId: uId2,
+              expectedRevision: confirmed.result.understanding.revision,
+              spaceId: spaceA,
+            },
+          },
+          "client",
+        );
+        assert.deepStrictEqual(
+          (yield* unified.get(owner, SilanMemoryId.make(`u:${uId2}`)))?.scope,
+          { kind: "space", spaceId: spaceA },
+        );
+
+        const blocked = yield* legacyUnderstanding.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-u-block-1"),
+            conversationId: convId,
+            change: {
+              action: "block",
+              understandingId: uId2,
+              expectedRevision: moved.result.understanding.revision,
+            },
+          },
+          "client",
+        );
+        assert.equal(
+          (yield* unified.get(owner, SilanMemoryId.make(`u:${uId2}`)))?.status,
+          "retracted",
+        );
+        const supAfterBlock = yield* unified.listSuppressions(owner, { mode: "block" });
+        assert.equal(supAfterBlock.length, 1);
+        assert.equal(supAfterBlock[0]?.ruleKey, "inference:health");
+
+        yield* legacyUnderstanding.mutate(
+          authorize,
+          {
+            commandId: CommandId.make("cmd-u-unblock-1"),
+            conversationId: convId,
+            change: {
+              action: "unblock",
+              understandingId: uId2,
+              expectedRevision: blocked.result.understanding.revision,
+            },
+          },
+          "client",
+        );
+        assert.deepStrictEqual(yield* unified.listSuppressions(owner, { mode: "block" }), []);
+      }).pipe(Effect.provide(dualWriteLayer)),
+  );
+});
+
+describe("Memory contract helpers", () => {
+  it("derives sensitivity and truncates Unicode summaries without lone surrogates", () => {
+    assert.equal(deriveSilanMemorySensitivity({ kind: "commemorative" }), "commemorative");
+    assert.equal(deriveSilanMemorySensitivity({ kind: "witness" }), "commemorative");
+    assert.equal(
+      deriveSilanMemorySensitivity({ kind: "preference", inferenceCategory: "health" }),
+      "sensitive",
+    );
+    assert.equal(
+      deriveSilanMemorySensitivity({ kind: "fact", origin: "thirdPartyClaim" }),
+      "sensitive",
+    );
+    assert.equal(deriveSilanMemorySensitivity({ kind: "fact", origin: "userStated" }), "standard");
+
+    const emojiText = `${"🎉".repeat(50)} trailing text`;
+    const summary = summarizeSilanMemoryBody(emojiText);
+    assert.isAtMost(summary.length, SILAN_MEMORY_SUMMARY_MAX_LENGTH);
+    assert.isTrue(isWellFormedUnicode(summary));
+  });
+});

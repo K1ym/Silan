@@ -29,6 +29,7 @@ import Migration0121 from "./Migrations/121_SilanMessageAttachments.ts";
 import Migration0122 from "./Migrations/122_SilanHerMemoryAndUnderstanding.ts";
 import Migration0123 from "./Migrations/123_SilanConversationQueue.ts";
 import Migration0124 from "./Migrations/124_SilanBotRunnerOverrides.ts";
+import Migration0125 from "./Migrations/125_SilanUnifiedMemory.ts";
 
 export const SILAN_MIGRATIONS_TABLE = "silan_migrations";
 
@@ -62,6 +63,7 @@ const silanMigrationEntries = [
   [122, "SilanHerMemoryAndUnderstanding", Migration0122],
   [123, "SilanConversationQueue", Migration0123],
   [124, "SilanBotRunnerOverrides", Migration0124],
+  [125, "SilanUnifiedMemory", Migration0125],
 ] as const;
 
 export const silanMigrationManifest = silanMigrationEntries.map(

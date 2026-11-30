@@ -27,6 +27,10 @@
       "types": "./src/silan/domain.ts",
       "import": "./src/silan/domain.ts"
     },
+    "./silan/memory": {
+      "types": "./src/silan/memory.ts",
+      "import": "./src/silan/memory.ts"
+    },
     "./silan/mcp": {
       "types": "./src/silan/mcp.ts",
       "import": "./src/silan/mcp.ts"

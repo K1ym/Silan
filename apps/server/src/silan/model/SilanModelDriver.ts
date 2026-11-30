@@ -21,15 +21,427 @@ import * as SecretResolverLayer from "../../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { SECRET_REDACTED } from "../../settingsSecrets.ts";
+import { SILAN_DEFAULT_WINDOW } from "../context/SilanContext.ts";
 import { SILAN_FIRST_OUTPUT_TIMEOUT_MS } from "./OpenAIStream.ts";
 import * as OpenAICompatibleDriver from "./OpenAICompatibleDriver.ts";
 import * as OpenAIResponsesDriver from "./OpenAIResponsesDriver.ts";
+
+export interface SilanModelWindowSettings {
+  readonly defaultModel?: string | undefined;
+  readonly contextWindowTokens?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly modelContextWindows?: Readonly<Record<string, number>> | undefined;
+}
+
+interface ManifestClaudeAdapterWindow {
+  readonly fixedContextWindowTokens?: number | undefined;
+  readonly contextWindowTokens?: Readonly<Record<string, number>> | undefined;
+}
+
+interface ManifestOptionDescriptor {
+  readonly id: string;
+  readonly options?:
+    | ReadonlyArray<{
+        readonly id: string;
+        readonly isDefault?: boolean | undefined;
+      }>
+    | undefined;
+}
+
+interface ManifestProfileEntry {
+  readonly capabilities?:
+    | {
+        readonly optionDescriptors?: ReadonlyArray<ManifestOptionDescriptor> | undefined;
+      }
+    | undefined;
+  readonly adapter?:
+    | {
+        readonly claudeCode?: ManifestClaudeAdapterWindow | undefined;
+      }
+    | undefined;
+}
+
+export interface SilanModelWindowCatalogEntry {
+  readonly slug: string;
+  readonly aliases?: ReadonlyArray<string> | undefined;
+  readonly profile?: string | undefined;
+  readonly contextWindowTokens?: number | undefined;
+  readonly adapter?:
+    | {
+        readonly claudeCode?: ManifestClaudeAdapterWindow | undefined;
+      }
+    | undefined;
+}
+
+export interface SilanModelWindowCatalog {
+  readonly providers?:
+    | Readonly<
+        Record<
+          string,
+          {
+            readonly profiles?: Readonly<Record<string, ManifestProfileEntry>> | undefined;
+            readonly models?: ReadonlyArray<SilanModelWindowCatalogEntry> | undefined;
+          }
+        >
+      >
+    | undefined;
+  readonly models?: Readonly<Record<string, number>> | undefined;
+}
+
+export interface SilanResolvedModelWindow {
+  readonly contextWindowTokens: number;
+  readonly maxOutputTokens?: number | undefined;
+  readonly source: "explicit" | "catalog" | "prefix" | "default";
+}
+
+// Mirrors apps/server/src/provider/model-manifest.json without importing across the execution boundary.
+const BUILTIN_CATALOG_WINDOWS: Readonly<Record<string, number>> = {
+  "claude-opus-5-5": 1_000_000,
+  opus: 1_000_000,
+  "opus-5.5": 1_000_000,
+  "claude-opus-5.5": 1_000_000,
+  "claude-sonnet-5-5": 1_000_000,
+  sonnet: 1_000_000,
+  "sonnet-5.5": 1_000_000,
+  "claude-sonnet-5.5": 1_000_000,
+  "claude-fable-5-2": 1_000_000,
+  fable: 1_000_000,
+  "fable-5.2": 1_000_000,
+  "claude-fable-5.2": 1_000_000,
+  "claude-fable-5-1": 1_000_000,
+  "fable-5.1": 1_000_000,
+  "claude-fable-5.1": 1_000_000,
+  "claude-fable-5": 1_000_000,
+  "claude-opus-5": 1_000_000,
+  "opus-5": 1_000_000,
+  "claude-opus-5.0": 1_000_000,
+  "claude-opus-5-0": 1_000_000,
+  "claude-opus-4-8": 1_000_000,
+  "opus-4.8": 1_000_000,
+  "claude-opus-4.8": 1_000_000,
+  "claude-opus-4-7": 1_000_000,
+  "opus-4.7": 1_000_000,
+  "claude-opus-4.7": 1_000_000,
+  "claude-opus-4-6": 1_000_000,
+  "opus-4.6": 1_000_000,
+  "claude-opus-4.6": 1_000_000,
+  "claude-opus-4-6-20251117": 1_000_000,
+  "claude-opus-4-5": 200_000,
+  "claude-sonnet-5": 1_000_000,
+  "sonnet-5": 1_000_000,
+  "claude-sonnet-5.0": 1_000_000,
+  "claude-sonnet-5-0": 1_000_000,
+  "claude-sonnet-4-6": 200_000,
+  "sonnet-4.6": 200_000,
+  "claude-sonnet-4.6": 200_000,
+  "claude-sonnet-4-6-20251117": 200_000,
+  "claude-haiku-5-5": 1_000_000,
+  haiku: 1_000_000,
+  "haiku-5.5": 1_000_000,
+  "claude-haiku-5.5": 1_000_000,
+  "claude-haiku-4-5": 200_000,
+  "haiku-4.5": 200_000,
+  "claude-haiku-4.5": 200_000,
+  "claude-haiku-4-5-20251001": 200_000,
+};
+
+const BUILTIN_CLAUDE_EXPANDABLE_SLUGS = new Set([
+  "claude-opus-4-6",
+  "opus-4.6",
+  "claude-opus-4.6",
+  "claude-opus-4-6-20251117",
+  "claude-sonnet-4-6",
+  "sonnet-4.6",
+  "claude-sonnet-4.6",
+  "claude-sonnet-4-6-20251117",
+]);
+
+const MODEL_PREFIX_WINDOWS: ReadonlyArray<readonly [prefix: string, tokens: number]> = [
+  ["claude-opus-5", 1_000_000],
+  ["claude-sonnet-5", 1_000_000],
+  ["claude-haiku-5", 1_000_000],
+  ["claude-fable-5", 1_000_000],
+  ["claude-opus-4-8", 1_000_000],
+  ["claude-opus-4.8", 1_000_000],
+  ["claude-opus-4-7", 1_000_000],
+  ["claude-opus-4.7", 1_000_000],
+  ["claude-opus-4-6", 1_000_000],
+  ["claude-opus-4.6", 1_000_000],
+  ["claude-sonnet-4", 200_000],
+  ["claude-opus-4", 200_000],
+  ["claude-haiku-4", 200_000],
+  ["claude-3", 200_000],
+  ["gpt-6", 400_000],
+  ["gpt-5", 400_000],
+  ["gpt-4.1", 1_000_000],
+  ["gpt-4-1", 1_000_000],
+  ["gpt-4o", 128_000],
+  ["chatgpt-4o", 128_000],
+  ["gpt-4-turbo", 128_000],
+  ["gpt-4-32k", 32_768],
+  ["gpt-4", 8_192],
+  ["o1-mini", 128_000],
+  ["o1-preview", 128_000],
+  ["o4", 200_000],
+  ["o3", 200_000],
+  ["o1", 200_000],
+  ["gemini-1.5-pro", 2_000_000],
+  ["gemini-4", 1_000_000],
+  ["gemini-3", 1_000_000],
+  ["gemini-2.5", 1_000_000],
+  ["gemini-2.0", 1_000_000],
+  ["gemini-2", 1_000_000],
+  ["gemini-1.5-flash", 1_000_000],
+  ["gemini-pro-agent", 1_000_000],
+  ["deepseek-v2", 64_000],
+  ["deepseek-coder-v2", 64_000],
+  ["deepseek-r1", 128_000],
+  ["deepseek-v3", 128_000],
+  ["deepseek-chat", 128_000],
+  ["deepseek-reasoner", 128_000],
+  ["deepseek-coder", 128_000],
+  ["deepseek", 64_000],
+  ["qwen-long", 1_000_000],
+  ["qwen3", 128_000],
+  ["qwen-3", 128_000],
+  ["qwen2.5", 128_000],
+  ["qwen-2.5", 128_000],
+  ["qwen-plus", 128_000],
+  ["qwen-turbo", 128_000],
+  ["qwen-max", 32_000],
+  ["qwen2", 32_000],
+  ["qwen-2", 32_000],
+  ["qwen", 32_000],
+  ["qwq", 32_000],
+  ["grok-4", 256_000],
+  ["grok-3", 128_000],
+  ["grok-2", 128_000],
+  ["kimi-k2", 128_000],
+  ["moonshot-v1-128k", 128_000],
+  ["moonshot-v1-32k", 32_000],
+  ["moonshot-v1-8k", 8_192],
+  ["glm-5", 128_000],
+  ["glm-4", 128_000],
+  ["minimax", 128_000],
+  ["llama-4", 128_000],
+  ["llama-3.3", 128_000],
+  ["llama-3.2", 128_000],
+  ["llama-3.1", 128_000],
+  ["meta-llama-3.1", 128_000],
+  ["mistral-large", 128_000],
+  ["codestral", 128_000],
+  ["devstral", 128_000],
+];
+
+const CONTEXT_SUFFIX_PATTERN = /(?:\[(1m|200k)\]|:(1m|200k))$/i;
+
+function validPositiveTokens(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : undefined;
+}
+
+function parseModelCandidates(model: string): {
+  readonly candidates: ReadonlyArray<string>;
+  readonly contextOption: "1m" | "200k" | undefined;
+} {
+  const lowered = model.trim().toLowerCase();
+  const suffixMatch = CONTEXT_SUFFIX_PATTERN.exec(lowered);
+  const rawOption = (suffixMatch?.[1] ?? suffixMatch?.[2])?.toLowerCase();
+  const contextOption = rawOption === "1m" || rawOption === "200k" ? rawOption : undefined;
+  const base = suffixMatch ? lowered.slice(0, suffixMatch.index) : lowered;
+  const candidates: string[] = [];
+  if (lowered.length > 0) candidates.push(lowered);
+  if (base.length > 0 && base !== lowered) candidates.push(base);
+  const slashIndex = base.lastIndexOf("/");
+  if (slashIndex >= 0 && slashIndex < base.length - 1) {
+    const bare = base.slice(slashIndex + 1);
+    if (!candidates.includes(bare)) candidates.push(bare);
+  }
+  return { candidates, contextOption };
+}
+
+function matchesPrefix(candidate: string, prefix: string): boolean {
+  if (candidate === prefix) return true;
+  if (!candidate.startsWith(prefix)) return false;
+  const boundary = candidate[prefix.length];
+  return (
+    boundary === "-" || boundary === "." || boundary === "_" || boundary === ":" || boundary === "["
+  );
+}
+
+function resolveFromManifestAdapter(
+  adapter: ManifestClaudeAdapterWindow | undefined,
+  profile: ManifestProfileEntry | undefined,
+  contextOption: "1m" | "200k" | undefined,
+): number | undefined {
+  const effective = adapter ?? profile?.adapter?.claudeCode;
+  if (!effective) return undefined;
+  if (contextOption && effective.contextWindowTokens) {
+    const requested = validPositiveTokens(effective.contextWindowTokens[contextOption]);
+    if (requested !== undefined) return requested;
+  }
+  const fixed = validPositiveTokens(effective.fixedContextWindowTokens);
+  if (fixed !== undefined) return fixed;
+  if (effective.contextWindowTokens) {
+    const descriptor = profile?.capabilities?.optionDescriptors?.find(
+      (item) => item.id === "contextWindow",
+    );
+    const defaultOptionId =
+      descriptor?.options?.find((opt) => opt.isDefault)?.id ?? descriptor?.options?.[0]?.id;
+    if (defaultOptionId) {
+      const selected = validPositiveTokens(effective.contextWindowTokens[defaultOptionId]);
+      if (selected !== undefined) return selected;
+    }
+    for (const value of Object.values(effective.contextWindowTokens)) {
+      const parsed = validPositiveTokens(value);
+      if (parsed !== undefined) return parsed;
+    }
+  }
+  return undefined;
+}
+
+function lookupCatalog(
+  catalog: SilanModelWindowCatalog | Readonly<Record<string, number>> | undefined,
+  candidates: ReadonlyArray<string>,
+  contextOption: "1m" | "200k" | undefined,
+): number | undefined {
+  if (!catalog) return undefined;
+  const structured =
+    "providers" in catalog || "models" in catalog
+      ? (catalog as SilanModelWindowCatalog)
+      : undefined;
+  const flatModels = structured ? structured.models : (catalog as Readonly<Record<string, number>>);
+  if (flatModels) {
+    const loweredEntries = new Map<string, number>();
+    for (const [key, value] of Object.entries(flatModels)) {
+      const parsed = validPositiveTokens(value);
+      if (parsed !== undefined) loweredEntries.set(key.trim().toLowerCase(), parsed);
+    }
+    for (const candidate of candidates) {
+      const hit = loweredEntries.get(candidate);
+      if (hit !== undefined) return hit;
+    }
+  }
+  if (structured?.providers) {
+    const candidateSet = new Set(candidates);
+    for (const provider of Object.values(structured.providers)) {
+      for (const entry of provider.models ?? []) {
+        const names = [entry.slug, ...(entry.aliases ?? [])].map((name) =>
+          name.trim().toLowerCase(),
+        );
+        if (!names.some((name) => candidateSet.has(name))) continue;
+        const direct = validPositiveTokens(entry.contextWindowTokens);
+        if (direct !== undefined) return direct;
+        const profile = entry.profile ? provider.profiles?.[entry.profile] : undefined;
+        const fromAdapter = resolveFromManifestAdapter(
+          entry.adapter?.claudeCode,
+          profile,
+          contextOption,
+        );
+        if (fromAdapter !== undefined) return fromAdapter;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function resolveSilanModelWindow(
+  model: string,
+  settings?: SilanModelWindowSettings,
+  catalog?: SilanModelWindowCatalog | Readonly<Record<string, number>>,
+): SilanResolvedModelWindow {
+  const trimmedModel = model.trim();
+  const maxOutputTokens = validPositiveTokens(settings?.maxOutputTokens);
+  const maxOutputProp = maxOutputTokens === undefined ? {} : { maxOutputTokens };
+  const isDefaultModel =
+    settings?.defaultModel === undefined || settings.defaultModel.trim() === trimmedModel;
+
+  const perModelWindows = settings?.modelContextWindows;
+  if (perModelWindows && Object.hasOwn(perModelWindows, trimmedModel)) {
+    const explicitPerModel = validPositiveTokens(perModelWindows[trimmedModel]);
+    if (explicitPerModel !== undefined) {
+      return {
+        contextWindowTokens: explicitPerModel,
+        ...maxOutputProp,
+        source: "explicit",
+      };
+    }
+  }
+  if (isDefaultModel) {
+    const explicitDefault = validPositiveTokens(settings?.contextWindowTokens);
+    if (explicitDefault !== undefined) {
+      return {
+        contextWindowTokens: explicitDefault,
+        ...maxOutputProp,
+        source: "explicit",
+      };
+    }
+  }
+
+  const { candidates, contextOption } = parseModelCandidates(trimmedModel);
+  const catalogHit = lookupCatalog(catalog, candidates, contextOption);
+  if (catalogHit !== undefined) {
+    return {
+      contextWindowTokens: catalogHit,
+      ...maxOutputProp,
+      source: "catalog",
+    };
+  }
+
+  for (const candidate of candidates) {
+    if (Object.hasOwn(BUILTIN_CATALOG_WINDOWS, candidate)) {
+      if (contextOption && BUILTIN_CLAUDE_EXPANDABLE_SLUGS.has(candidate)) {
+        return {
+          contextWindowTokens: contextOption === "1m" ? 1_000_000 : 200_000,
+          ...maxOutputProp,
+          source: "catalog",
+        };
+      }
+      const tokens = BUILTIN_CATALOG_WINDOWS[candidate];
+      if (tokens !== undefined) {
+        return {
+          contextWindowTokens: tokens,
+          ...maxOutputProp,
+          source: "catalog",
+        };
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (contextOption === "1m" && candidate.startsWith("claude-")) {
+      return {
+        contextWindowTokens: 1_000_000,
+        ...maxOutputProp,
+        source: "prefix",
+      };
+    }
+    for (const [prefix, tokens] of MODEL_PREFIX_WINDOWS) {
+      if (matchesPrefix(candidate, prefix)) {
+        return {
+          contextWindowTokens: tokens,
+          ...maxOutputProp,
+          source: "prefix",
+        };
+      }
+    }
+  }
+
+  return {
+    contextWindowTokens: SILAN_DEFAULT_WINDOW,
+    ...maxOutputProp,
+    source: "default",
+  };
+}
 
 export interface SilanModelBinding {
   readonly selection: SilanModelSelection;
   readonly reasoningEffort?: SilanReasoningEffort;
   readonly contextWindowTokens?: number;
   readonly maxOutputTokens?: number;
+  readonly modelContextWindows?: Readonly<Record<string, number>>;
+  readonly resolveContextWindow?: (model: string) => SilanResolvedModelWindow;
   readonly firstOutputTimeoutMs?: number;
   readonly stream: (
     request: SilanModelRequest,
@@ -72,10 +484,17 @@ const make = Effect.gen(function* () {
       ? { instanceId: silanInstanceId, model: configured.model }
       : { instanceId: legacySelection.instanceId, model: legacySelection.model };
     const windows = "modelContextWindows" in generator ? generator.modelContextWindows : undefined;
-    const contextWindowTokens =
-      configured?.contextWindowTokens ??
-      (windows && Object.hasOwn(windows, selection.model) ? windows[selection.model] : undefined);
-    const maxOutputTokens = configured?.maxOutputTokens;
+    const windowSettings: SilanModelWindowSettings = {
+      defaultModel: selection.model,
+      contextWindowTokens: configured?.contextWindowTokens,
+      maxOutputTokens: configured?.maxOutputTokens,
+      modelContextWindows: windows,
+    };
+    const resolvedWindow = resolveSilanModelWindow(selection.model, windowSettings);
+    const contextWindowTokens = resolvedWindow.contextWindowTokens;
+    const maxOutputTokens = resolvedWindow.maxOutputTokens;
+    const resolveContextWindow = (effectiveModel: string) =>
+      resolveSilanModelWindow(effectiveModel, windowSettings);
     const firstOutputTimeoutMs =
       (configured?.firstOutputTimeoutSeconds ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS / 1000) * 1000;
     const stream: SilanModelBinding["stream"] = (request, signal) => {
@@ -126,8 +545,10 @@ const make = Effect.gen(function* () {
       ...(configured?.reasoningEffort === undefined
         ? {}
         : { reasoningEffort: configured.reasoningEffort }),
-      ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+      contextWindowTokens,
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+      ...(windows === undefined ? {} : { modelContextWindows: windows }),
+      resolveContextWindow,
       firstOutputTimeoutMs,
       stream,
     } satisfies SilanModelBinding;
