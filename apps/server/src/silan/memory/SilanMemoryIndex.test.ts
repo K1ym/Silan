@@ -3,9 +3,11 @@ import { EnvironmentId } from "@t3tools/contracts";
 import {
   SilanConversationId,
   SilanExperienceId,
+  SilanMemoryId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
+  SilanSpaceId,
   type SilanUnderstanding,
   type SilanUnderstandingScope,
   SilanUnderstandingId,
@@ -111,6 +113,98 @@ it.effect("matches literal word segments and ranks only visible active documents
     yield* add(11, "alpha");
     yield* sql`UPDATE silan_understandings SET status = 'candidate' WHERE position = 11`;
     assert.deepEqual(yield* ids("alpha OR beta"), ["4", "1", "3", "2"]);
+  }).pipe(
+    Effect.provide(SilanMemoryIndex.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+  ),
+);
+
+it.effect("keeps space-referenced memories inside their own space during recall", () =>
+  Effect.gen(function* () {
+    const index = yield* SilanMemoryIndex.SilanMemoryIndex;
+    const sql = yield* SqlClient.SqlClient;
+    const now = "2026-01-01T00:00:00.000Z";
+    const spaceA = SilanSpaceId.make("space-a");
+    const spaceB = SilanSpaceId.make("space-b");
+    const convA = SilanConversationId.make("conv-a");
+    const convB = SilanConversationId.make("conv-b");
+    const convLoose = SilanConversationId.make("conv-loose");
+
+    yield* sql`INSERT OR IGNORE INTO silan_scope_states VALUES (${scope.environmentId}, ${scope.ownerScope}, 'owner', 0, 0, ${now}, ${now})`;
+    const addSpace = (position: number, spaceId: SilanSpaceId) =>
+      Effect.gen(function* () {
+        yield* sql`
+          INSERT INTO silan_spaces (
+            environment_id, owner_scope, space_id, author_principal_id, revision,
+            title, goal, origin, status, adopted, created_at, updated_at
+          ) VALUES (${scope.environmentId}, ${scope.ownerScope}, ${spaceId}, 'owner', 1,
+            ${spaceId}, 'goal', 'userStated', 'active', 1, ${now}, ${now})
+        `;
+        yield* index.addSpace(position, {
+          id: spaceId,
+          environmentId: scope.environmentId,
+          ownerScope: scope.ownerScope,
+          origin: "userStated",
+          updatedAt: now,
+          title: spaceId,
+          goal: "goal",
+          progressSummary: null,
+          blocker: null,
+          nextStep: null,
+        });
+      });
+    yield* addSpace(1, spaceA);
+    yield* addSpace(2, spaceB);
+
+    const addConversation = (conversationId: SilanConversationId, spaceId: SilanSpaceId | null) =>
+      sql`
+        INSERT INTO silan_conversations (
+          environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+          revision, message_count, created_sequence, created_at, updated_at, space_id
+        ) VALUES (${scope.environmentId}, ${conversationId}, ${scope.ownerScope}, 'owner', 'active', 1, 0, 1, ${now}, ${now}, ${spaceId})
+      `;
+    yield* addConversation(convA, spaceA);
+    yield* addConversation(convB, spaceB);
+    yield* addConversation(convLoose, null);
+
+    const addMemory = (
+      position: number,
+      text: string,
+      reference: { kind: "space"; id: SilanSpaceId; revision: SilanRevision } | null,
+    ) =>
+      index.addMemory(position, {
+        id: SilanMemoryId.make(`mem-${position}`),
+        environmentId: scope.environmentId,
+        ownerScope: scope.ownerScope,
+        conversationId: null,
+        authorPrincipalId: SilanPrincipalId.make("owner"),
+        revision: SilanRevision.make(1),
+        text,
+        kind: "practical",
+        origin: "userStated",
+        status: "active",
+        source: null,
+        reference,
+        supersededBy: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    yield* addMemory(1, "concise bullet points", {
+      kind: "space",
+      id: spaceA,
+      revision: SilanRevision.make(1),
+    });
+    yield* addMemory(2, "concise bullet points", null);
+
+    const positions = (conversationId: SilanConversationId) =>
+      index
+        .retrieveMemoryPositions({ ...scope, conversationId }, "concise bullet points")
+        .pipe(Effect.map((rows) => [...rows].sort((a, b) => a - b)));
+
+    // The space A memory surfaces inside space A alongside global memories.
+    assert.deepEqual(yield* positions(convA), [1, 2]);
+    // Space B and unspaced topics must not see space A's memory; only the global one.
+    assert.deepEqual(yield* positions(convB), [2]);
+    assert.deepEqual(yield* positions(convLoose), [2]);
   }).pipe(
     Effect.provide(SilanMemoryIndex.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
   ),

@@ -6,6 +6,23 @@ export function spaceEligibility(sql: SqlClient, use: "context" | "list") {
   return sql`m.adopted = 1 AND ${use === "context" ? sql`m.status = 'active'` : sql`m.status <> 'candidate'`}`;
 }
 
+export function conversationSpaceEligibility(
+  sql: SqlClient,
+  scope: SilanRunScope,
+  linkedSpaceId: Fragment,
+) {
+  return sql`EXISTS (
+    SELECT 1 FROM silan_conversations c
+    JOIN silan_spaces m ON m.environment_id = c.environment_id
+      AND m.owner_scope = c.owner_scope
+      AND m.space_id = c.space_id
+    WHERE c.environment_id = ${scope.environmentId} AND c.owner_scope = ${scope.ownerScope}
+      AND c.conversation_id = ${scope.conversationId}
+      AND m.space_id = ${linkedSpaceId}
+      AND ${spaceEligibility(sql, "context")}
+  )`;
+}
+
 function forkUnderstandingReference(
   sql: SqlClient,
   conversationId: SilanRunScope["conversationId"],
@@ -51,16 +68,7 @@ export function understandingEligibility(
       AND (u.supporting_experience_id IS NULL OR
         ${validSource(sql`u.supporting_experience_id`, sql`u.supporting_experience_revision`)})
     ))
-    AND (${linkedSpaceId} IS NULL OR EXISTS (
-      SELECT 1 FROM silan_conversations c
-      JOIN silan_spaces m ON m.environment_id = c.environment_id
-        AND m.owner_scope = c.owner_scope
-        AND m.space_id = c.space_id
-      WHERE c.environment_id = u.environment_id AND c.owner_scope = u.owner_scope
-        AND c.conversation_id = ${scope.conversationId}
-        AND m.space_id = ${linkedSpaceId}
-        AND ${spaceEligibility(sql, "context")}
-    ))
+    AND (${linkedSpaceId} IS NULL OR ${conversationSpaceEligibility(sql, scope, linkedSpaceId)})
     AND ((u.rule_key IS NULL AND u.inference_category IS NULL) OR NOT EXISTS (
       SELECT 1 FROM silan_understanding_suppressions s
       WHERE s.environment_id = u.environment_id AND s.owner_scope = u.owner_scope

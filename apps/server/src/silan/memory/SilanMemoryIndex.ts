@@ -13,11 +13,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { Fragment } from "effect/sql/Statement";
 
 import { silanFtsLiteralQuery, silanFtsTerms } from "../foundation/SilanFtsTerms.ts";
 import type { SilanRunScope } from "../foundation/SilanRunStore.ts";
-import { spaceEligibility, understandingEligibility } from "./SilanContextEligibility.ts";
+import {
+  conversationSpaceEligibility,
+  spaceEligibility,
+  understandingEligibility,
+} from "./SilanContextEligibility.ts";
 
 type UnderstandingRecall = Pick<
   SilanUnderstanding,
@@ -65,16 +68,6 @@ export interface MemoryRetriever<Entry> {
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-
-  const activeSpaceLink = (scope: SilanRunScope, spaceId: Fragment) => sql`
-    EXISTS (
-      SELECT 1 FROM silan_space_recall_links l
-      JOIN silan_spaces m USING (environment_id, owner_scope, space_id)
-      WHERE ${spaceEligibility(sql, "context")}
-        AND l.environment_id = ${scope.environmentId} AND l.owner_scope = ${scope.ownerScope}
-        AND l.space_id = ${spaceId}
-    )
-  `;
 
   const add = Effect.fn("SilanMemoryIndex.add")(function* (
     position: number,
@@ -232,7 +225,8 @@ const make = Effect.gen(function* () {
           ON instr(' ' || fts.tokens || ' ', ' ' || q.value || ' ') > 0
         WHERE silan_memory_fts MATCH ${literal.match}
           AND fts.environment_id = ${scope.environmentId} AND fts.owner_scope = ${scope.ownerScope}
-          AND (fts.reference_kind NOT IN ('space', 'matter') OR fts.reference_kind IS NULL OR ${activeSpaceLink(scope, sql`fts.reference_id`)})
+          AND (fts.reference_kind NOT IN ('space', 'matter') OR fts.reference_kind IS NULL
+            OR ${conversationSpaceEligibility(sql, scope, sql`fts.reference_id`)})
       ),
       frequencies AS (SELECT term, count(*) AS documents FROM visible_hits GROUP BY term),
       ranked AS (
