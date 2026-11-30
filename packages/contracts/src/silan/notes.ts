@@ -298,6 +298,62 @@ export const SilanNoteMutationError = Schema.Union([
 export type SilanNoteReadError = typeof SilanNoteReadError.Type;
 export type SilanNoteMutationError = typeof SilanNoteMutationError.Type;
 
+/** One note media file may be at most 7.5 MiB, matching the editor's `MAX_FILE_BYTES`. */
+export const MAX_SILAN_NOTE_FILE_BYTES = 7_864_320;
+/** A stored note file's public path prefix, as `StoredFile.path` records it. */
+const SILAN_NOTE_FILE_PATH_PREFIX = "files/";
+
+export const SilanNoteFileId = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9_-]{8,128}$/u),
+).pipe(Schema.brand("SilanNoteFileId"));
+export type SilanNoteFileId = typeof SilanNoteFileId.Type;
+
+const noteFileIdFromPathPattern = /^files\/([A-Za-z0-9_-]{8,128})$/;
+
+/** The `StoredFile.path` a committed block or page cover records for this file. */
+export function silanNoteFilePath(fileId: SilanNoteFileId) {
+  return `${SILAN_NOTE_FILE_PATH_PREFIX}${fileId}`;
+}
+
+/** The file id a `StoredFile.path` names, or undefined for foreign or nested paths. */
+export function silanNoteFileIdFromPath(path: string): SilanNoteFileId | undefined {
+  const match = noteFileIdFromPathPattern.exec(path);
+  return match ? SilanNoteFileId.make(match[1]!) : undefined;
+}
+
+/** `staged`: uploaded, awaiting a referencing block, cover or property. `ready`: referenced. */
+export const SilanNoteFileStatus = Schema.Literals(["staged", "ready"]);
+export type SilanNoteFileStatus = typeof SilanNoteFileStatus.Type;
+
+export const SilanNoteFile = Schema.Struct({
+  fileId: SilanNoteFileId,
+  path: Schema.String,
+  fileName: Schema.String,
+  mimeType: Schema.String,
+  byteLength: NonNegativeInt,
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  width: Schema.optionalKey(PositiveInt),
+  height: Schema.optionalKey(PositiveInt),
+  status: SilanNoteFileStatus,
+  createdAt: IsoDateTime,
+});
+export type SilanNoteFile = typeof SilanNoteFile.Type;
+
+/** The upload route's JSON receipt; the client builds its `StoredFile` from it. */
+export const SilanNoteFileUploadResult = Schema.Struct({
+  file: SilanNoteFile,
+});
+export type SilanNoteFileUploadResult = typeof SilanNoteFileUploadResult.Type;
+
+export class SilanNoteFileError extends Schema.TaggedError<SilanNoteFileError>()(
+  "SilanNoteFileError",
+  {
+    fileId: Schema.optionalKey(SilanNoteFileId),
+    objectId: Schema.optionalKey(SilanWorkObjectId),
+    reason: Schema.Literals(["notFound", "forbidden", "tooLarge", "invalid", "uploadFailed"]),
+  },
+) {}
+
 const noteText = Schema.String.check(
   Schema.isPattern(/\S/u),
   Schema.makeFilter(isWellFormedUnicode),

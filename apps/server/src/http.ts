@@ -31,6 +31,13 @@ import {
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
+import { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  MAX_SILAN_NOTE_FILE_BYTES,
+  SilanNoteFileError,
+  SilanNoteFileId,
+} from "@t3tools/contracts/silan/notes";
+
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
@@ -45,10 +52,13 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
 import {
   annotateEnvironmentRequest,
+  authenticateMediaRequest,
   failEnvironmentScopeRequired,
   failEnvironmentAuthInvalid,
   failEnvironmentInternal,
 } from "./auth/http.ts";
+import * as SilanStore from "./silan/foundation/SilanStore.ts";
+import * as SilanNoteFiles from "./silan/workspace/SilanNoteFiles.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import { WEBHOOK_ROUTE_PREFIX } from "./scheduledTasks/ScheduledTaskService.ts";
 import {
@@ -541,6 +551,147 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
       ? HttpServerResponse.empty({ status: 204 })
       : HttpServerResponse.text(stored.detail, { status: stored.status });
   }),
+);
+
+export const SILAN_NOTE_FILES_ROUTE_PREFIX = "/api/silan/notes/files";
+
+// Safe image and media types render inline; anything document-capable (HTML, SVG, XML…) forces a
+// sandboxed download so stored payloads can never run same-origin script.
+const SAFE_NOTE_FILE_INLINE_MIME =
+  /^(?:image\/(?!svg\+xml$)[\w.+-]+|audio\/[\w.+-]+|video\/[\w.+-]+|application\/pdf)$/i;
+const NOTE_FILE_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+
+const noteFileErrorStatus = (error: SilanNoteFileError) =>
+  error.reason === "tooLarge"
+    ? 413
+    : error.reason === "notFound"
+      ? 404
+      : error.reason === "forbidden"
+        ? 403
+        : error.reason === "invalid"
+          ? 400
+          : 500;
+
+const decodeNoteFileObjectId = Schema.decodeUnknownOption(SilanWorkObjectId);
+
+const noteFileRouteCatch = {
+  EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+  EnvironmentInternalError: HttpServerRespondable.toResponse,
+  EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+  SilanAccessDeniedError: () =>
+    Effect.succeed(HttpServerResponse.text("Forbidden", { status: 403 })),
+  SilanNoteFileError: (error: SilanNoteFileError) =>
+    Effect.succeed(HttpServerResponse.jsonUnsafe(error, { status: noteFileErrorStatus(error) })),
+} as const;
+
+const uploadNoteFileRoute = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = requestUrl(request);
+  if (Option.isNone(url)) {
+    return HttpServerResponse.text("Bad Request", { status: 400 });
+  }
+  const session = yield* authenticateMediaRequest(AuthOrchestrationOperateScope);
+  const params = url.value.searchParams;
+  const fileName = params.get("name");
+  const objectId = Option.getOrUndefined(
+    decodeNoteFileObjectId(params.get("objectId") ?? undefined),
+  );
+  if (objectId === undefined || fileName === null) {
+    return HttpServerResponse.text("Bad Request", { status: 400 });
+  }
+  const declaredLength = request.headers["content-length"];
+  if (declaredLength !== undefined && Number(declaredLength) > MAX_SILAN_NOTE_FILE_BYTES) {
+    return HttpServerResponse.text("Note file exceeds the 7.5 MiB limit.", { status: 413 });
+  }
+  const mimeType =
+    params.get("mimeType") ??
+    request.headers["content-type"]?.split(";", 1)[0]?.trim() ??
+    "application/octet-stream";
+  const dimension = (name: string) => {
+    const value = Number(params.get(name));
+    return Number.isInteger(value) && value > 0 ? value : undefined;
+  };
+  const noteFiles = Option.getOrUndefined(
+    yield* Effect.serviceOption(SilanNoteFiles.SilanNoteFiles),
+  );
+  const store = Option.getOrUndefined(yield* Effect.serviceOption(SilanStore.SilanStore));
+  if (noteFiles === undefined || store === undefined) {
+    return HttpServerResponse.text("Service Unavailable", { status: 503 });
+  }
+  // Keep the request stream in the route scope until the response is sent.
+  const bodyPull = yield* Stream.toPull(request.stream);
+  const result = yield* noteFiles.upload(store.resolveOwnerPrincipal(session), {
+    objectId,
+    fileName,
+    mimeType,
+    body: Stream.fromPull(Effect.succeed(bodyPull)),
+    width: dimension("width"),
+    height: dimension("height"),
+  });
+  return HttpServerResponse.jsonUnsafe(result, { status: 201 });
+}).pipe(Effect.catchTags(noteFileRouteCatch));
+
+const readNoteFileRoute = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = requestUrl(request);
+  if (Option.isNone(url)) {
+    return HttpServerResponse.text("Bad Request", { status: 400 });
+  }
+  const session = yield* authenticateMediaRequest(AuthOrchestrationReadScope);
+  const fileIdParam = url.value.pathname.slice(`${SILAN_NOTE_FILES_ROUTE_PREFIX}/`.length);
+  if (!NOTE_FILE_ID_PATTERN.test(fileIdParam)) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  const noteFiles = Option.getOrUndefined(
+    yield* Effect.serviceOption(SilanNoteFiles.SilanNoteFiles),
+  );
+  const store = Option.getOrUndefined(yield* Effect.serviceOption(SilanStore.SilanStore));
+  if (noteFiles === undefined || store === undefined) {
+    return HttpServerResponse.text("Service Unavailable", { status: 503 });
+  }
+  const opened = yield* noteFiles.open(
+    store.resolveOwnerPrincipal(session),
+    SilanNoteFileId.make(fileIdParam),
+  );
+  const etag = `"${opened.sha256}"`;
+  const cacheHeaders = {
+    ETag: etag,
+    "Cache-Control": "private, max-age=31536000, immutable",
+  } as const;
+  const ifNoneMatch = request.headers["if-none-match"];
+  if (
+    ifNoneMatch
+      ?.split(",")
+      .map((value) => value.trim())
+      .includes(etag)
+  ) {
+    return HttpServerResponse.empty({
+      status: 304,
+      headers: { ...cacheHeaders, "X-Content-Type-Options": "nosniff" },
+    });
+  }
+  const download =
+    url.value.searchParams.get("download") === "1" ||
+    !SAFE_NOTE_FILE_INLINE_MIME.test(opened.mimeType);
+  const response = yield* assetFileResponse(
+    {
+      path: opened.path,
+      download,
+      fileName: opened.fileName,
+      mimeType: opened.mimeType,
+    },
+    request.method === "GET" ? request.headers.range : undefined,
+    request.headers["if-range"],
+    request.method === "HEAD" ? "HEAD" : "GET",
+  ).pipe(
+    Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
+  );
+  return HttpServerResponse.setHeaders(response, cacheHeaders);
+}).pipe(Effect.catchTags(noteFileRouteCatch));
+
+export const layerSilanNoteFileRoutes = Layer.mergeAll(
+  HttpRouter.add("POST", SILAN_NOTE_FILES_ROUTE_PREFIX, uploadNoteFileRoute),
+  HttpRouter.add("GET", `${SILAN_NOTE_FILES_ROUTE_PREFIX}/*`, readNoteFileRoute),
 );
 
 const decodeBuildManifest = Schema.decodeUnknownEffect(

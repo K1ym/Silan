@@ -77,6 +77,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import * as SilanStore from "../foundation/SilanStore.ts";
+import * as SilanNoteFiles from "./SilanNoteFiles.ts";
 import * as SilanWorkObjects from "./SilanWorkObjects.ts";
 
 type Read<Input, Result> = (
@@ -229,10 +230,44 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* SilanStore.SilanStore;
   const objects = yield* SilanWorkObjects.SilanWorkObjects;
+  const noteFiles = yield* SilanNoteFiles.SilanNoteFiles;
   const scope = (owner: SilanStore.SilanOwner) =>
     sql`environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}`;
   const target = (owner: SilanStore.SilanOwner, id: SilanWorkObjectId) =>
     sql`${scope(owner)} AND object_id = ${id}`;
+
+  // Every notes commit sweeps files whose last reference just dropped. The sweep runs after the
+  // transaction commits so a failure never rolls the notes write back.
+  const commitNotes = Effect.fn("SilanNotes.commitNotes")(function* (
+    authorize: Effect.Effect<SilanStore.SilanOwner, SilanAccessDeniedError>,
+    command: {
+      readonly commandId: CommandId;
+      readonly objectId: SilanWorkObjectId;
+      readonly fingerprint: ReadonlyArray<unknown>;
+    },
+    actor: SilanNoteActor,
+    mutate: (
+      owner: SilanStore.SilanOwner,
+      now: string,
+    ) => Effect.Effect<
+      Omit<SilanMutateNotesResult, "receipt">,
+      SilanNoteMutationError | SqlError.SqlError
+    >,
+  ) {
+    const owner = yield* authorize;
+    const committed = yield* store.commitNotes(Effect.succeed(owner), command, actor, mutate);
+    if (!committed.replayed) {
+      yield* noteFiles.collectGarbage(owner).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to collect unreferenced Silan note files.", {
+            objectId: command.objectId,
+            cause,
+          }),
+        ),
+      );
+    }
+    return committed;
+  });
 
   const readPage = Effect.fn("SilanNotes.readPage")(function* (
     owner: SilanStore.SilanOwner,
@@ -813,6 +848,7 @@ const make = Effect.gen(function* () {
         if (actor !== "client") return yield* readOnlyError;
         revision = yield* objects.revise(current, "deleted", current.readOnly, actor, now);
         yield* sql`DELETE FROM silan_note_pages WHERE ${target(owner, id)}`;
+        yield* noteFiles.dropPageReferences(owner, id);
         return { objectId: id, revision, lifecycle: null };
       }
       if (
@@ -919,6 +955,14 @@ const make = Effect.gen(function* () {
       createdAt: now,
       removedBlockIds,
     });
+    yield* noteFiles.syncPageReferences(
+      owner,
+      id,
+      header,
+      Object.values(version.snapshot.block_tree.by_id),
+      removedBlockIds,
+      now,
+    );
     return { objectId: id, revision, lifecycle };
   });
 
@@ -934,7 +978,7 @@ const make = Effect.gen(function* () {
     ) {
       return yield* new SilanNoteError({ objectId: first.objectId, reason: "invalidChange" });
     }
-    return yield* store.commitNotes(
+    return yield* commitNotes(
       authorize,
       {
         commandId: input.commandId,
@@ -966,7 +1010,7 @@ const make = Effect.gen(function* () {
       return yield* new SilanNoteError({ objectId: input.objectId, reason: "invalidChange" });
     }
     const { commandId, objectId, spaceId, title } = decoded.success;
-    return yield* store.commitNotes(
+    return yield* commitNotes(
       authorize,
       {
         commandId,
@@ -1010,7 +1054,7 @@ const make = Effect.gen(function* () {
       return yield* invalid;
     }
     const { commandId, objectId, expectedRevision, ...payload } = decoded.success;
-    return yield* store.commitNotes(
+    return yield* commitNotes(
       authorize,
       {
         commandId,
@@ -1147,7 +1191,7 @@ const make = Effect.gen(function* () {
       return yield* new SilanNoteError({ objectId: input.objectId, reason: "invalidChange" });
     }
     const { commandId, objectId, expectedRevision, ...payload } = decoded.success;
-    return yield* store.commitNotes(
+    return yield* commitNotes(
       authorize,
       {
         commandId,
@@ -1189,7 +1233,7 @@ const make = Effect.gen(function* () {
       return yield* new SilanNoteError({ objectId: input.objectId, reason: "invalidChange" });
     }
     const { commandId, objectId, expectedRevision, ...payload } = decoded.success;
-    return yield* store.commitNotes(
+    return yield* commitNotes(
       authorize,
       {
         commandId,
@@ -1229,7 +1273,7 @@ const make = Effect.gen(function* () {
       return yield* new SilanNoteError({ objectId: input.objectId, reason: "invalidChange" });
     }
     const { commandId, objectId, expectedRevision, lifecycle } = decoded.success;
-    return yield* store.commitNotes(
+    return yield* commitNotes(
       authorize,
       {
         commandId,
@@ -1269,7 +1313,7 @@ const make = Effect.gen(function* () {
     payload: unknown,
     run: (model: Model) => void,
   ) =>
-    store.commitNotes(
+    commitNotes(
       authorize,
       {
         commandId: input.commandId,
