@@ -43,6 +43,11 @@ import {
   ProjectNotFoundError,
   ProjectService,
 } from "../../project/ProjectService.ts";
+import {
+  SilanExecutionError,
+  SilanExecutionPort,
+  SilanExecutionProjectConflictError,
+} from "../execution/port/SilanExecutionPort.ts";
 import * as Silan from "../layer.ts";
 import { SilanMemoryStore } from "../memory/SilanMemory.ts";
 import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
@@ -50,7 +55,10 @@ import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
 import { SilanRuntime } from "../runtime/SilanRuntime.ts";
 import * as SilanService from "../runtime/SilanService.ts";
-import { SilanSpaces } from "./SilanSpaces.ts";
+import * as SilanOutbox from "./SilanOutbox.ts";
+import * as SilanRunStore from "./SilanRunStore.ts";
+import { layer as silanSpacesLayer, SilanSpaces } from "./SilanSpaces.ts";
+import * as SilanStore from "./SilanStore.ts";
 
 const environmentId = EnvironmentId.make("silan-space-env");
 const encodeWorkJson = Schema.encodeSync(Schema.fromJsonString(SilanWork));
@@ -2700,6 +2708,186 @@ it.effect(
       }).pipe(
         Effect.provide(makeTestLayer(makeStatefulProjectServiceLayer([]), scriptedModelLayer)),
       );
+    });
+  },
+);
+
+it.effect(
+  "routes Space mount project lookups and bootstrap through SilanExecutionPort without ProjectService",
+  () => {
+    const spaceOwner = {
+      environmentId,
+      ownerScope: SilanScopeId.make("owner:port-test"),
+      principalId: SilanPrincipalId.make("principal:port-test"),
+    };
+    const existingId = ProjectId.make("proj-port-existing");
+    const makePortLayer = (
+      projectsAvailable: boolean,
+      bootstrapProject?: SilanExecutionPort["Service"]["bootstrapProject"],
+    ) => {
+      const now = DateTime.makeUnsafe("2026-11-30T00:00:00.000Z");
+      const existing = makeProjectRecord(existingId, "Port Repo", "/workspace/port-repo", now);
+      const portLayer = Layer.mock(SilanExecutionPort)({
+        available: {
+          providerAdapters: false,
+          providerRegistry: false,
+          attachments: false,
+          projects: projectsAvailable,
+          gitWorktrees: false,
+          gitWorkflow: false,
+          threadLaunch: false,
+          orchestration: false,
+        },
+        listProjects: () => Effect.succeed([existing]),
+        getProject: (id) =>
+          Effect.succeed(id === existingId ? Option.some(existing) : Option.none()),
+        bootstrapProject:
+          bootstrapProject ??
+          (() => Effect.succeed({ project: existing, created: false as const })),
+      });
+      return silanSpacesLayer.pipe(
+        Layer.provideMerge(SilanStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
+        Layer.provideMerge(Layer.merge(SilanRunStore.layer, SilanOutbox.layer)),
+        Layer.provide(portLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      );
+    };
+
+    return Effect.gen(function* () {
+      // 1. Unavailable projects backend degrades listMountableProjects and fails mount writes.
+      yield* Effect.gen(function* () {
+        const spaces = yield* SilanSpaces;
+        const created = yield* spaces.mutate(
+          Effect.succeed(spaceOwner),
+          {
+            commandId: CommandId.make("port-unavail-space"),
+            change: { action: "create", title: "No Projects", goal: "Test unavailable port" },
+          },
+          "client",
+        );
+        expect((yield* spaces.listMountableProjects(spaceOwner)).projects).toEqual([]);
+        const attachErr = yield* Effect.flip(
+          spaces.mutateMount(Effect.succeed(spaceOwner), {
+            commandId: CommandId.make("port-unavail-attach"),
+            change: {
+              action: "attachProject",
+              spaceId: created.result.space.id,
+              projectId: existingId,
+            },
+          }),
+        );
+        expect(attachErr).toMatchObject({ _tag: "SilanSpaceError", reason: "projectFailed" });
+      }).pipe(Effect.provide(makePortLayer(false)));
+
+      // 2. Conflict reuses conflictingProjectId; wrapped cause errors map to domain reasons.
+      const bootstrapBehavior: SilanExecutionPort["Service"]["bootstrapProject"] = (input) => {
+        if (input.workspaceRoot === "/workspace/conflict") {
+          return Effect.fail(
+            new SilanExecutionProjectConflictError({
+              conflictingProjectId: existingId,
+              cause: new Error("conflict"),
+            }),
+          );
+        }
+        if (input.workspaceRoot === "/workspace/invalid") {
+          return Effect.fail(
+            new SilanExecutionError({
+              operation: "bootstrapProject",
+              reason: "failed",
+              cause: { _tag: "ProjectInvalidError", message: "bad root" },
+            }),
+          );
+        }
+        if (input.workspaceRoot === "/workspace/normalize-fail") {
+          return Effect.fail(
+            new SilanExecutionError({
+              operation: "bootstrapProject",
+              reason: "failed",
+              cause: {
+                _tag: "ProjectOperationError",
+                operation: "normalize-workspace",
+                message: "missing dir",
+              },
+            }),
+          );
+        }
+        return Effect.fail(
+          new SilanExecutionError({
+            operation: "bootstrapProject",
+            reason: "failed",
+            cause: new Error("unexpected"),
+          }),
+        );
+      };
+
+      yield* Effect.gen(function* () {
+        const spaces = yield* SilanSpaces;
+        const created = yield* spaces.mutate(
+          Effect.succeed(spaceOwner),
+          {
+            commandId: CommandId.make("port-ok-space"),
+            change: { action: "create", title: "Port Space", goal: "Test port errors" },
+          },
+          "client",
+        );
+        const spaceId = created.result.space.id;
+
+        const conflictMounted = yield* spaces.mutateMount(Effect.succeed(spaceOwner), {
+          commandId: CommandId.make("port-conflict-mount"),
+          change: {
+            action: "createAndAttachProject",
+            spaceId,
+            workspaceRoot: "/workspace/conflict",
+          },
+        });
+        expect(conflictMounted.result.mount?.projectId).toBe(existingId);
+        expect(conflictMounted.result.mount?.workspaceRoot).toBe("/workspace/port-repo");
+
+        const invalidErr = yield* Effect.flip(
+          spaces.mutateMount(Effect.succeed(spaceOwner), {
+            commandId: CommandId.make("port-invalid-mount"),
+            change: {
+              action: "createAndAttachProject",
+              spaceId,
+              workspaceRoot: "/workspace/invalid",
+            },
+          }),
+        );
+        expect(invalidErr).toMatchObject({
+          _tag: "SilanSpaceError",
+          reason: "invalidWorkspace",
+          detail: "bad root",
+        });
+
+        const normalizeErr = yield* Effect.flip(
+          spaces.mutateMount(Effect.succeed(spaceOwner), {
+            commandId: CommandId.make("port-normalize-mount"),
+            change: {
+              action: "createAndAttachProject",
+              spaceId,
+              workspaceRoot: "/workspace/normalize-fail",
+            },
+          }),
+        );
+        expect(normalizeErr).toMatchObject({
+          _tag: "SilanSpaceError",
+          reason: "invalidWorkspace",
+          detail: "missing dir",
+        });
+
+        const genericErr = yield* Effect.flip(
+          spaces.mutateMount(Effect.succeed(spaceOwner), {
+            commandId: CommandId.make("port-generic-mount"),
+            change: {
+              action: "createAndAttachProject",
+              spaceId,
+              workspaceRoot: "/workspace/other",
+            },
+          }),
+        );
+        expect(genericErr).toMatchObject({ _tag: "SilanSpaceError", reason: "projectFailed" });
+      }).pipe(Effect.provide(makePortLayer(true, bootstrapBehavior)));
     });
   },
 );

@@ -61,16 +61,20 @@ const CLI_INSTALL_COMMANDS: Readonly<
 > = {
   ...NATIVE_INSTALL_COMMANDS,
   opencode: {
-    windows: "npm install -g @opencode/cli",
-    posix: "npm install -g @opencode/cli",
+    windows: null,
+    posix: "curl -fsSL https://opencode.ai/v2/install | bash",
   },
   kiro: {
     windows: "irm 'https://cli.kiro.dev/install.ps1' | iex",
     posix: "curl -fsSL https://cli.kiro.dev/install | bash",
   },
   pi: {
-    windows: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
-    posix: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+    windows: "irm https://pi.dev/install.ps1 | iex",
+    posix: "curl -fsSL https://pi.dev/install.sh | sh",
+  },
+  muse: {
+    windows: "irm https://dev.meta.ai/install.ps1 | iex",
+    posix: "curl -fsSL https://dev.meta.ai/install.sh | bash",
   },
   fx: {
     windows: null,

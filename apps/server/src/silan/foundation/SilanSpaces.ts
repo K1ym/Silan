@@ -38,7 +38,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { ProjectService } from "../../project/ProjectService.ts";
+import {
+  type SilanExecutionError,
+  SilanExecutionPort,
+} from "../execution/port/SilanExecutionPort.ts";
 import { silanFtsLiteralQuery, silanFtsTerms } from "./SilanFtsTerms.ts";
 import { SilanRunStore, type SilanRunScope } from "./SilanRunStore.ts";
 import { SilanStore, type SilanOwner } from "./SilanStore.ts";
@@ -136,12 +139,40 @@ function fallbackTitleFromWorkspaceRoot(workspaceRoot: string): string {
   return (parts.at(-1) ?? "Repository").slice(0, 256);
 }
 
+function mapBootstrapProjectError(err: SilanExecutionError): SilanSpaceError {
+  const cause = err.cause;
+  if (typeof cause === "object" && cause !== null && "_tag" in cause) {
+    const tag = (cause as { readonly _tag?: unknown })._tag;
+    const message =
+      "message" in cause && typeof (cause as { readonly message?: unknown }).message === "string"
+        ? (cause as { readonly message: string }).message
+        : err.message;
+    if (tag === "ProjectInvalidError") {
+      return new SilanSpaceError({ reason: "invalidWorkspace", detail: message });
+    }
+    if (tag === "ProjectNotFoundError") {
+      return new SilanSpaceError({ reason: "projectNotFound" });
+    }
+    if (tag === "ProjectOperationError") {
+      const operation = (cause as { readonly operation?: unknown }).operation;
+      return new SilanSpaceError({
+        reason: operation === "normalize-workspace" ? "invalidWorkspace" : "projectFailed",
+        detail: message,
+      });
+    }
+    if (tag === "ProjectNotEmptyError") {
+      return new SilanSpaceError({ reason: "projectFailed" });
+    }
+  }
+  return new SilanSpaceError({ reason: "projectFailed", detail: err.message });
+}
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* SilanStore;
   const runs = yield* SilanRunStore;
   const random = yield* SecureRandom.SecureRandom;
-  const projects = Option.getOrUndefined(yield* Effect.serviceOption(ProjectService));
+  const execution = Option.getOrUndefined(yield* Effect.serviceOption(SilanExecutionPort));
 
   const spaceColumns = sql`
     position, space_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
@@ -196,11 +227,11 @@ const make = Effect.gen(function* () {
     if (rows.length === 0) return [] as ReadonlyArray<SilanSpaceMount>;
     const uniqueProjectIds = [...new Set(rows.map((row) => row.projectId))];
     const byProjectId = new Map<ProjectId, Project>();
-    if (projects) {
+    if (execution?.available.projects) {
       yield* Effect.forEach(
         uniqueProjectIds,
         (projectId) =>
-          projects.getById(projectId).pipe(
+          execution.getProject(projectId).pipe(
             Effect.orElseSucceed(() => Option.none<Project>()),
             Effect.tap((found) =>
               Effect.sync(() => {
@@ -784,10 +815,12 @@ const make = Effect.gen(function* () {
     owner: SilanOwner,
     _input: SilanListMountableProjectsInput = {},
   ) {
-    if (!projects) return { projects: [] } satisfies SilanListMountableProjectsResult;
-    const snap = yield* projects.snapshot.pipe(
-      Effect.orElseSucceed(() => ({ projects: [] as ReadonlyArray<Project>, updatedAt: "" })),
-    );
+    if (!execution?.available.projects) {
+      return { projects: [] } satisfies SilanListMountableProjectsResult;
+    }
+    const projectList = yield* execution
+      .listProjects()
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Project>));
     const mountRows = yield* sql<{ projectId: ProjectId; spaceId: SilanSpaceId }>`
       SELECT project_id AS projectId, space_id AS spaceId FROM silan_space_mounts
       WHERE ${scoped(owner)} AND kind = 'project'
@@ -802,7 +835,7 @@ const make = Effect.gen(function* () {
         spacesByProject.set(row.projectId, [row.spaceId]);
       }
     }
-    const items: ReadonlyArray<SilanMountableProject> = snap.projects
+    const items: ReadonlyArray<SilanMountableProject> = projectList
       .filter(
         (project) =>
           project.deletedAt === null &&
@@ -825,9 +858,11 @@ const make = Effect.gen(function* () {
     if (isReservedSilanWorkProject(projectId, owner.environmentId)) {
       return yield* new SilanSpaceError({ reason: "reservedProject" });
     }
-    if (!projects) return yield* new SilanSpaceError({ reason: "projectFailed" });
-    const found = yield* projects
-      .getById(projectId)
+    if (!execution?.available.projects) {
+      return yield* new SilanSpaceError({ reason: "projectFailed" });
+    }
+    const found = yield* execution
+      .getProject(projectId)
       .pipe(
         Effect.mapError(
           (err) => new SilanSpaceError({ reason: "projectFailed", detail: err.message }),
@@ -855,11 +890,13 @@ const make = Effect.gen(function* () {
               LIMIT 1
             `.pipe(Effect.orDie);
             if (!spaceExists) return yield* new SilanSpaceError({ reason: "notFound" });
-            if (!projects) return yield* new SilanSpaceError({ reason: "projectFailed" });
+            if (!execution?.available.projects) {
+              return yield* new SilanSpaceError({ reason: "projectFailed" });
+            }
 
             const newProjectId = ProjectId.make(yield* random.uuidV4());
-            const resolved = yield* projects
-              .create({
+            const resolved = yield* execution
+              .bootstrapProject({
                 commandId: CommandId.make(`silan-space-mount:${commandId}`),
                 projectId: newProjectId,
                 title: change.title ?? fallbackTitleFromWorkspaceRoot(change.workspaceRoot),
@@ -869,27 +906,11 @@ const make = Effect.gen(function* () {
                   : { createWorkspaceRootIfMissing: change.createWorkspaceRootIfMissing }),
               })
               .pipe(
-                Effect.map((project) => project.id),
+                Effect.map(({ project }) => project.id),
                 Effect.catchTags({
-                  ProjectConflictError: (conflict) => Effect.succeed(conflict.conflictingProjectId),
-                  ProjectInvalidError: (invalid) =>
-                    Effect.fail(
-                      new SilanSpaceError({ reason: "invalidWorkspace", detail: invalid.message }),
-                    ),
-                  ProjectNotFoundError: () =>
-                    Effect.fail(new SilanSpaceError({ reason: "projectNotFound" })),
-                  ProjectNotEmptyError: () =>
-                    Effect.fail(new SilanSpaceError({ reason: "projectFailed" })),
-                  ProjectOperationError: (opErr) =>
-                    Effect.fail(
-                      new SilanSpaceError({
-                        reason:
-                          opErr.operation === "normalize-workspace"
-                            ? "invalidWorkspace"
-                            : "projectFailed",
-                        detail: opErr.message,
-                      }),
-                    ),
+                  SilanExecutionProjectConflictError: (conflict) =>
+                    Effect.succeed(conflict.conflictingProjectId),
+                  SilanExecutionError: (err) => Effect.fail(mapBootstrapProjectError(err)),
                 }),
               );
             if (isReservedSilanWorkProject(resolved, owner.environmentId)) {

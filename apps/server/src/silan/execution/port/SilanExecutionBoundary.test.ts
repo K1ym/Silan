@@ -16,8 +16,7 @@ const FORBIDDEN_ENGINE_PREFIXES = [
 
 const PROJECT_SERVICE_TARGET = "project/ProjectService";
 
-// Foundation Spaces still reads ProjectService directly from before W4b; ratchet so no other file can.
-const LEGACY_PROJECT_SERVICE_ALLOWLIST = new Set<string>(["foundation/SilanSpaces.ts"]);
+const LEGACY_PROJECT_SERVICE_ALLOWLIST = new Set<string>();
 
 const COMMENT_OR_STRING =
   /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
