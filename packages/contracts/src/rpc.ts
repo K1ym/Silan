@@ -103,6 +103,8 @@ import {
   SilanListMessagesResult,
 } from "./silan/protocol.ts";
 import {
+  SilanApplyNoteRewriteInput,
+  SilanApplyNoteRewriteResult,
   SilanGetNoteInput,
   SilanGetNoteResult,
   SilanGetNoteHistoryInput,
@@ -115,6 +117,9 @@ import {
   SilanMutateNotesResult,
   SilanNoteMutationError,
   SilanNoteReadError,
+  SilanNoteRewriteError,
+  SilanRewriteNoteSelectionInput,
+  SilanRewriteNoteSelectionResult,
 } from "./silan/notes.ts";
 import {
   OrchestrationV2SearchThreadError,
@@ -2609,6 +2614,18 @@ const WsSilanMutateNotesRpc = Rpc.make(WS_METHODS.silanMutateNotes, {
   error: SilanNoteMutationError,
 });
 
+const WsSilanRewriteNoteSelectionRpc = Rpc.make(WS_METHODS.silanRewriteNoteSelection, {
+  payload: SilanRewriteNoteSelectionInput,
+  success: SilanRewriteNoteSelectionResult,
+  error: SilanNoteRewriteError,
+});
+
+const WsSilanApplyNoteRewriteRpc = Rpc.make(WS_METHODS.silanApplyNoteRewrite, {
+  payload: SilanApplyNoteRewriteInput,
+  success: SilanApplyNoteRewriteResult,
+  error: SilanNoteMutationError,
+});
+
 const WsSilanListMemoriesRpc = Rpc.make(WS_METHODS.silanListMemories, {
   payload: SilanListMemoriesInput,
   success: SilanListMemoriesResult,
@@ -2755,6 +2772,8 @@ export const WsSilanNotesRpcGroup = RpcGroup.make(
   WsSilanListNoteHistoryRpc,
   WsSilanGetNoteHistoryRpc,
   WsSilanMutateNotesRpc,
+  WsSilanRewriteNoteSelectionRpc,
+  WsSilanApplyNoteRewriteRpc,
 ).middleware(RpcScopeAuthorization);
 
 export const WsRpcGroup = RpcGroup.make(

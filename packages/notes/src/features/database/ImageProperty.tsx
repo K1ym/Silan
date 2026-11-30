@@ -388,7 +388,7 @@ export function ImageProperty({
 
   const add = async (picked: File[]) => {
     if (!platform || readOnly || !picked.length) return;
-    const refusal = refuseFiles(picked);
+    const refusal = refuseFiles(platform.files, picked);
     if (refusal) {
       toast(refusal, "error");
       return;

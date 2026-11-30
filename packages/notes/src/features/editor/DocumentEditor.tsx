@@ -1751,6 +1751,7 @@ export function DocumentEditor({
   const {
     uploads,
     pictureUploads,
+    progress: uploadProgress,
     retries,
     viewing,
     setViewing,
@@ -1960,6 +1961,7 @@ export function DocumentEditor({
     root: blocksElement,
     readOnly,
     uploads: pictureUploads,
+    progress: uploadProgress,
     show: (file) => (platform ? showFile(platform.files, file, "page") : notShown()),
     resize: (token, picture, width) => {
       const link = linkAt(token);
@@ -3044,7 +3046,7 @@ export function DocumentEditor({
         toast("A cover is a picture. PNG, JPEG, GIF or WebP.", "error");
         return;
       }
-      const refusal = refuseFiles([source]);
+      const refusal = refuseFiles(platform.files, [source]);
       if (refusal) {
         toast(refusal, "error");
         return;
@@ -3309,6 +3311,7 @@ export function DocumentEditor({
       dragging={dragging.has(row.block.id)}
       dropEdge={drop?.id === row.block.id ? drop.edge : null}
       upload={uploads[row.block.id]}
+      uploadProgress={uploadProgress[row.block.id]}
       slot={
         slash?.blockId === row.block.id ? (
           <Popover

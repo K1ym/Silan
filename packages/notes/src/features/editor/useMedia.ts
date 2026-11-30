@@ -43,6 +43,18 @@ export function useMedia(editor: Editor) {
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
   /** Pictures on their way up, by their file's path. */
   const [pictureUploads, setPictureUploads] = useState<Record<string, UploadState>>({});
+  /** The fraction sent of each upload in flight, by the same key it is tracked under. */
+  const [progress, setProgress] = useState<Record<string, number>>({});
+  const reportProgress = useCallback((key: string, fraction: number | null) => {
+    setProgress((current) => {
+      if (fraction === null) {
+        if (!(key in current)) return current;
+        const { [key]: _done, ...rest } = current;
+        return rest;
+      }
+      return { ...current, [key]: fraction };
+    });
+  }, []);
   const retries = useRef(new Map<string, () => void>());
   const [viewing, setViewing] = useState<StoredFile | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -78,20 +90,22 @@ export function useMedia(editor: Editor) {
       const run = () => {
         setUploads((current) => ({ ...current, [blockId]: "uploading" }));
         staged
-          .transfer()
+          .transfer((fraction) => reportProgress(blockId, fraction))
           .then((stored) => {
             retries.current.delete(blockId);
             setUploads(({ [blockId]: _done, ...rest }) => rest);
+            reportProgress(blockId, null);
             if (stored.preview) settleFile(blockId, staged.file.path, stored);
           })
           .catch(() => {
             retries.current.set(blockId, run);
             setUploads((current) => ({ ...current, [blockId]: "failed" }));
+            reportProgress(blockId, null);
           });
       };
       run();
     },
-    [settleFile],
+    [reportProgress, settleFile],
   );
 
   /** A picture's file as stored — its page copy made, or its bytes moved to
@@ -127,26 +141,28 @@ export function useMedia(editor: Editor) {
       const run = () => {
         setPictureUploads((current) => ({ ...current, [path]: "uploading" }));
         staged
-          .transfer()
+          .transfer((fraction) => reportProgress(path, fraction))
           .then((stored) => {
             retries.current.delete(path);
             setPictureUploads(({ [path]: _done, ...rest }) => rest);
+            reportProgress(path, null);
             if (stored.preview) settlePicture(path, stored);
           })
           .catch(() => {
             retries.current.set(path, run);
             setPictureUploads((current) => ({ ...current, [path]: "failed" }));
+            reportProgress(path, null);
           });
       };
       run();
     },
-    [settlePicture],
+    [reportProgress, settlePicture],
   );
 
   const placeFiles = useCallback(
     async (files: File[], landing: Landing) => {
       if (!platform || readOnly || !files.length) return;
-      const refusal = refuseFiles(files);
+      const refusal = refuseFiles(platform.files, files);
       if (refusal) {
         toast(refusal, "error");
         return;
@@ -359,6 +375,7 @@ export function useMedia(editor: Editor) {
   return {
     uploads,
     pictureUploads,
+    progress,
     retries,
     viewing,
     setViewing,

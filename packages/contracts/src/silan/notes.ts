@@ -24,6 +24,7 @@ import {
 import {
   SilanAccessDeniedError,
   SilanCommandConflictError,
+  SilanModelError,
   SilanReceipt,
   SilanRevisionConflictError,
 } from "./protocol.ts";
@@ -173,14 +174,13 @@ export const SilanGetNoteResult = Schema.Struct({
 });
 export type SilanGetNoteResult = typeof SilanGetNoteResult.Type;
 
-const blockChanges = Schema.optionalKey(
-  Schema.Array(
-    Schema.Union([
-      Schema.Struct({ action: Schema.Literal("put"), block: SilanNoteBlockData }),
-      Schema.Struct({ action: Schema.Literal("delete"), blockId: SilanNoteBlockId }),
-    ]),
-  ).check(Schema.isMaxLength(32)),
-);
+const blockChange = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("put"), block: SilanNoteBlockData }),
+  Schema.Struct({ action: Schema.Literal("delete"), blockId: SilanNoteBlockId }),
+]);
+export const SilanNoteBlockChanges = Schema.Array(blockChange).check(Schema.isMaxLength(32));
+export type SilanNoteBlockChanges = typeof SilanNoteBlockChanges.Type;
+const blockChanges = Schema.optionalKey(SilanNoteBlockChanges);
 const target = { objectId: SilanWorkObjectId, expectedRevision: SilanRevision };
 const mutation = Schema.Union([
   Schema.Struct({
@@ -361,6 +361,49 @@ const noteText = Schema.String.check(
   Schema.makeFilter((value) => new TextEncoder().encode(value).length <= 16_384),
 );
 const commandId = CommandId.check(Schema.isMaxLength(128));
+
+export const SilanNoteRewritePreset = Schema.Literals(["tighten", "tone", "custom"]);
+export type SilanNoteRewritePreset = typeof SilanNoteRewritePreset.Type;
+
+/** A selection rewrite is a model call only: it never writes the note. */
+export const SilanRewriteNoteSelectionInput = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  blockIds: SilanObjectRef.fields.blockIds,
+  selection: noteText,
+  preset: SilanNoteRewritePreset,
+  instruction: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(2_048), Schema.makeFilter(isWellFormedUnicode)),
+  ),
+});
+export type SilanRewriteNoteSelectionInput = typeof SilanRewriteNoteSelectionInput.Type;
+
+export const SilanRewriteNoteSelectionResult = Schema.Struct({
+  text: Schema.String,
+});
+export type SilanRewriteNoteSelectionResult = typeof SilanRewriteNoteSelectionResult.Type;
+
+/**
+ * An edit the client computed locally — a confirmed selection rewrite, or a chat
+ * reply placed into the note — written as Silan so the touched blocks carry her
+ * authorship trace.
+ */
+export const SilanApplyNoteRewriteInput = Schema.Struct({
+  commandId,
+  objectId: SilanWorkObjectId,
+  expectedRevision: SilanRevision,
+  blocks: Schema.NonEmptyArray(blockChange),
+});
+export type SilanApplyNoteRewriteInput = typeof SilanApplyNoteRewriteInput.Type;
+
+export const SilanApplyNoteRewriteResult = SilanMutateNotesResult;
+export type SilanApplyNoteRewriteResult = SilanMutateNotesResult;
+
+export const SilanNoteRewriteError = Schema.Union([
+  ...SilanNoteMutationError.members,
+  SilanModelError,
+]);
+export type SilanNoteRewriteError = typeof SilanNoteRewriteError.Type;
+
 export const SilanFindNotePagesInput = Schema.Struct({
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   query: Schema.optionalKey(title),

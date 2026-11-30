@@ -46,7 +46,7 @@ import {
 } from "../features/editor/history-cursor.ts";
 import { ReadingFoldsContext, type createReadingFolds } from "../features/editor/folds.ts";
 import { blockWrites, newPageWrites, pagePatchWrites, type PagePatch } from "../model/actions.ts";
-import { createPlatformClient } from "../platform/client.ts";
+import { createPlatformClient, type NoteFileStore } from "../platform/client.ts";
 import type { LocalPlane } from "../platform/plane.ts";
 import { localPresence, localRosters, localSpaces } from "../platform/rosters.ts";
 import { WorkspaceDocument } from "../platform/workspace-document.ts";
@@ -223,12 +223,15 @@ const preferencesOf = (state: ReturnType<LocalPlane["getState"]>) => state.prefe
 function EditorScope({
   editor,
   memberId,
+  files,
   pageId,
   selectPage,
   children,
 }: {
   editor: WorkspaceEditor;
   memberId: string;
+  /** Where uploads and file reads go; null leaves media read-only. */
+  files?: NoteFileStore | null | undefined;
   pageId: string;
   selectPage: (id: string) => void;
   children: ReactNode;
@@ -240,12 +243,12 @@ function EditorScope({
     () =>
       workspaceActions(
         editor,
-        createPlatformClient(memberId),
+        createPlatformClient(memberId, files ?? null),
         new WorkspaceDocument(editor),
         selectPage,
         cursor,
       ),
-    [editor, memberId, selectPage, cursor],
+    [editor, memberId, files, selectPage, cursor],
   );
   const replay = useCallback(
     (direction: "undo" | "redo") => {

@@ -114,6 +114,8 @@ it.each([
   WS_METHODS.silanInspectMemory,
   WS_METHODS.silanMutateMemory,
   WS_METHODS.silanMutateNotes,
+  WS_METHODS.silanRewriteNoteSelection,
+  WS_METHODS.silanApplyNoteRewrite,
   WS_METHODS.silanMutateUnderstanding,
   WS_METHODS.silanGetBotRoster,
   WS_METHODS.silanListBotTemplates,

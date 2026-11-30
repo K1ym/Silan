@@ -28,6 +28,7 @@ import * as SilanMemoryIndex from "./memory/SilanMemoryIndex.ts";
 import * as SilanMemoryStore from "./memory/SilanMemoryStore.ts";
 
 import * as SilanNoteFiles from "./workspace/SilanNoteFiles.ts";
+import * as SilanNoteRewrite from "./workspace/SilanNoteRewrite.ts";
 import * as SilanNotes from "./workspace/SilanNotes.ts";
 import * as SilanWorkObjects from "./workspace/SilanWorkObjects.ts";
 
@@ -47,6 +48,7 @@ const layerWorkspace = Layer.mergeAll(
 
 const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
   layer.pipe(
+    Layer.provideMerge(SilanNoteRewrite.layer),
     Layer.provideMerge(SilanWorkPolicy.layer),
     Layer.provideMerge(SilanBots.layer),
     Layer.provide(SilanWorkerScheduler.layer),

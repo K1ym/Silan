@@ -125,6 +125,45 @@ export function createSilanNotesOperations<R, E>(
       }),
   });
 
+  const rewriteSelection = createEnvironmentRpcCommand(runtime, {
+    label: "silan-rewrite-note-selection",
+    tag: WS_METHODS.silanRewriteNoteSelection,
+    execute: Effect.fn("SilanNotesClient.rewriteSelection")(function* (
+      input: EnvironmentRpcInput<typeof WS_METHODS.silanRewriteNoteSelection>,
+      _registry,
+      environmentId,
+    ) {
+      return yield* requestNotes(environmentId, WS_METHODS.silanRewriteNoteSelection, input);
+    }),
+  });
+
+  const applyRewrite = createEnvironmentRpcCommand(runtime, {
+    label: "silan-apply-note-rewrite",
+    tag: WS_METHODS.silanApplyNoteRewrite,
+    execute: Effect.fn("SilanNotesClient.applyRewrite")(function* (
+      input: EnvironmentRpcInput<typeof WS_METHODS.silanApplyNoteRewrite>,
+      registry,
+      environmentId,
+    ) {
+      return yield* requestNotes(environmentId, WS_METHODS.silanApplyNoteRewrite, input).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (error._tag === "SilanRevisionConflictError" || error._tag === "SilanNoteError") {
+              recordFailure(registry, environmentId, error);
+            }
+          }),
+        ),
+      );
+    }),
+    onSuccess: ({ environmentId }, registry, result) =>
+      Effect.sync(() => {
+        for (const change of result.changes) {
+          const atom = silanNoteAtom(environmentId, change.objectId);
+          registry.set(atom, observeSilanNoteChange(registry.get(atom), change));
+        }
+      }),
+  });
+
   const readDocument = createEnvironmentCommand(runtime, {
     label: "silan-read-note-document",
     execute: Effect.fn("SilanNotesClient.readDocument")(function* (
@@ -236,6 +275,8 @@ export function createSilanNotesOperations<R, E>(
     pageAtom: silanNoteAtom,
     loadPage,
     mutate,
+    rewriteSelection,
+    applyRewrite,
     list: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "silan-list-notes",
       tag: WS_METHODS.silanListNotes,

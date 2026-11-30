@@ -88,11 +88,14 @@ export function FileBlock({
   block,
   readOnly,
   upload,
+  progress,
   actions,
 }: {
   block: Block;
   readOnly: boolean;
   upload?: UploadState | undefined;
+  /** The fraction sent of the upload in flight, 0..1, if it reports any. */
+  progress?: number | undefined;
   actions: MediaActions;
 }) {
   const file = normalizeStoredFile(block.file);
@@ -120,7 +123,18 @@ export function FileBlock({
       )}
       {upload === "uploading" ? (
         <span className="block__file-status" role="status">
-          <span className="spinner" aria-hidden="true" />
+          <span
+            className="block__file-progress"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={1}
+            aria-valuenow={progress ?? 0}
+          >
+            <span
+              className="block__file-progress-fill"
+              style={{ transform: `scaleX(${Math.min(1, Math.max(0, progress ?? 0))})` }}
+            />
+          </span>
           Uploading…
         </span>
       ) : null}

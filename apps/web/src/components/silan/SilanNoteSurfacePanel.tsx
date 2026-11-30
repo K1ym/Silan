@@ -29,6 +29,7 @@ import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { useEnvironment } from "../../state/environments";
+import { useNoteFileStore } from "../../state/noteFiles";
 import { silan } from "../../state/silan";
 import { Button, InlineButton } from "../ui/button";
 import { NotesSurface } from "./NotesSurface";
@@ -93,6 +94,7 @@ export default function SilanNoteSurfacePanel({
   }
   const { reviewed, markBlocksReviewed } = useSilanNotesReviewed(environmentId);
   const { spacesById } = useSilanSpaces(online ? environmentId : null);
+  const noteFileStore = useNoteFileStore(online ? environmentId : null);
 
   const pageId = validId(surface.pageId) ? surface.pageId : null;
   const page = pageId ? state.pages[pageId] : undefined;
@@ -196,6 +198,7 @@ export default function SilanNoteSurfacePanel({
         editor={editor}
         folds={folds}
         memberId={environmentId}
+        files={noteFileStore}
         pageId={pageId ?? ""}
         selectPage={choosePage}
       >
@@ -299,6 +302,7 @@ export default function SilanNoteSurfacePanel({
             >
               {page && !page.body_unread && !page.archived ? (
                 <SidePanelDocumentBody
+                  environmentId={environmentId}
                   page={page}
                   readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
                   viewportRef={viewportRef}
@@ -361,6 +365,7 @@ export default function SilanNoteSurfacePanel({
 }
 
 function SidePanelDocumentBody({
+  environmentId,
   page,
   readOnly,
   viewportRef,
@@ -370,6 +375,7 @@ function SidePanelDocumentBody({
   onKeepBlock,
   onAskSilan,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly page: NonNullable<
     ReturnType<ReturnType<typeof silan.notes.editor>["getState"]>["pages"][string]
   >;
@@ -394,6 +400,8 @@ function SidePanelDocumentBody({
             page={page}
             state={fmt}
             actions={acts}
+            environmentId={environmentId}
+            objectId={page.id as SilanWorkObjectId}
             onAskSilan={(blockIds) => onAskSilan(blockIds)}
           />
         )}

@@ -66,6 +66,7 @@ export function usePictures({
   root,
   readOnly,
   uploads,
+  progress,
   show,
   resize,
   move,
@@ -75,22 +76,24 @@ export function usePictures({
   readOnly: boolean;
   /** Pictures on their way up, by their file's path. */
   uploads: Readonly<Record<string, UploadState>>;
+  /** The fraction sent of each upload in flight, by file path. */
+  progress?: Readonly<Record<string, number>> | undefined;
   show(file: StoredFile): ShownFile;
   /** A picture or a card let go at a new width: the editor writes it. */
   resize(token: HTMLElement, mention: Sized, width: number): void;
   /** A picture, a card, or a link, carried to where it lands: the editor moves it. */
   move(token: HTMLElement, mention: Mention, to: Spot): void;
 }) {
-  const context = useRef({ show, resize, move, readOnly, uploads });
+  const context = useRef({ show, resize, move, readOnly, uploads, progress });
   const repaint = useRef<() => void>(() => {});
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the editor with the rendered DOM and native selection.
   useEffect(() => {
-    context.current = { show, resize, move, readOnly, uploads };
+    context.current = { show, resize, move, readOnly, uploads, progress };
   });
   // An upload's state is drawn on its picture: faded on its way, marked
   // when it failed (a click tries it again).
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the editor with the rendered DOM and native selection.
-  useEffect(() => repaint.current(), [uploads]);
+  useEffect(() => repaint.current(), [uploads, progress]);
 
   /* Paints every picture drawn under `root` — whenever the words are drawn
      again, which replaces the tokens — and lets go of the ones gone. */
@@ -122,9 +125,13 @@ export function usePictures({
         else token.dataset.alone = "";
         // A card's own drawing is cards.tsx's.
         if (!token.matches(TOKEN)) continue;
-        const upload = context.current.uploads[pictureOf(token)?.file.path ?? ""];
+        const path = pictureOf(token)?.file.path ?? "";
+        const upload = context.current.uploads[path];
         if (upload) token.dataset.upload = upload;
         else if (token.dataset.upload) delete token.dataset.upload;
+        const sent = upload === "uploading" ? context.current.progress?.[path] : undefined;
+        if (sent !== undefined) token.style.setProperty("--upload-progress", String(sent));
+        else token.style.removeProperty("--upload-progress");
         if (shown.has(token)) continue;
         const picture = pictureOf(token);
         if (!picture) continue;

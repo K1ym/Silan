@@ -72,6 +72,7 @@ import {
 } from "../../silan/shell/silanShellState";
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
+import { useNoteFileStore } from "../../state/noteFiles";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button, InlineButton } from "../ui/button";
@@ -169,6 +170,7 @@ export default function SilanNotesPanel({
   const updatePanel = useRightPanelStore((store) => store.updateSilanNotesPanel);
 
   const spacesQuery = useSilanSpaces(online ? environmentId : null);
+  const noteFileStore = useNoteFileStore(online ? environmentId : null);
   const spaceDescriptors: readonly SilanNotesSpaceDescriptor[] = spacesQuery.spaces.map(
     (space) => ({
       id: space.id,
@@ -384,6 +386,7 @@ export default function SilanNotesPanel({
       editor={editor}
       folds={folds}
       memberId={environmentId}
+      files={noteFileStore}
       pageId={pageId ?? ""}
       selectPage={choosePage}
     >
@@ -850,6 +853,8 @@ function NoteDocumentWithCoEditing({
             page={page}
             state={fmt}
             actions={acts}
+            environmentId={environmentId}
+            objectId={page.id as SilanWorkObjectId}
             onAskSilan={(blockIds) => onAskSilan(blockIds)}
           />
         )}

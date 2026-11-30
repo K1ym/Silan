@@ -258,6 +258,7 @@ import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as SilanService from "./silan/runtime/SilanService.ts";
+import * as SilanNoteRewrite from "./silan/workspace/SilanNoteRewrite.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
@@ -1441,6 +1442,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
 export function silanNotesRpcHandlers(
   silan: SilanService.SilanService["Service"],
   session: EnvironmentAuth.AuthenticatedSession,
+  noteRewrite: Option.Option<SilanNoteRewrite.SilanNoteRewrite["Service"]> = Option.none(),
 ) {
   return WsSilanNotesRpcGroup.of({
     [WS_METHODS.silanListNotes]: (input) => silan.listNotes(session, input),
@@ -1448,6 +1450,26 @@ export function silanNotesRpcHandlers(
     [WS_METHODS.silanListNoteHistory]: (input) => silan.listNoteHistory(session, input),
     [WS_METHODS.silanGetNoteHistory]: (input) => silan.getNoteHistory(session, input),
     [WS_METHODS.silanMutateNotes]: (input) => silan.mutateNotes(session, input),
+    [WS_METHODS.silanRewriteNoteSelection]: (input) =>
+      Option.isSome(noteRewrite)
+        ? noteRewrite.value.rewriteSelection(session, input)
+        : Effect.die(new Error("SilanNoteRewrite is unavailable")),
+    [WS_METHODS.silanApplyNoteRewrite]: (input) =>
+      silan.mutateNotes(
+        session,
+        {
+          commandId: input.commandId,
+          mutations: [
+            {
+              action: "edit",
+              objectId: input.objectId,
+              expectedRevision: input.expectedRevision,
+              blocks: input.blocks,
+            },
+          ],
+        },
+        "silan",
+      ),
   });
 }
 
@@ -1510,6 +1532,7 @@ export const layerWsRpc = (
       const pullRequests = yield* PullRequestService.PullRequestService;
       const issues = yield* IssueService.IssueService;
       const silan = yield* SilanService.SilanService;
+      const noteRewrite = yield* Effect.serviceOption(SilanNoteRewrite.SilanNoteRewrite);
       const threadIssues = yield* ThreadIssueService.ThreadIssueService;
       const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
       const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
@@ -2076,7 +2099,7 @@ export const layerWsRpc = (
           silan.listMountableProjects(currentSession, input),
         [WS_METHODS.silanMutateSpaceMount]: (input) =>
           silan.mutateSpaceMount(currentSession, input),
-        ...silanNotesRpcHandlers(silan, currentSession),
+        ...silanNotesRpcHandlers(silan, currentSession, noteRewrite),
         [WS_METHODS.silanListMemories]: (input) => silan.listMemories(currentSession, input),
         [WS_METHODS.silanInspectMemory]: (input) => silan.inspectMemory(currentSession, input),
         [WS_METHODS.silanMutateMemory]: (input) => silan.mutateMemory(currentSession, input),

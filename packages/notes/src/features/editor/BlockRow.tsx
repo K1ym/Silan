@@ -68,6 +68,8 @@ export interface BlockRowProps {
   dropEdge: "above" | "below" | "inside" | null;
   /** An upload this session is making for the block, if any. */
   upload?: UploadState | undefined;
+  /** The fraction sent of the upload in flight, if it reports any. */
+  uploadProgress?: number | undefined;
   slot?: ReactNode;
   /** Drawn under the paragraph: the blocks its links show in this page. */
   after?: ReactNode;
@@ -384,6 +386,7 @@ export const BlockRow = memo(function BlockRow(props: BlockRowProps) {
                 block={block}
                 readOnly={readOnly}
                 upload={props.upload}
+                progress={props.uploadProgress}
                 actions={actions}
               />
               {block.file ? editable : null}

@@ -132,6 +132,10 @@
       "types": "./src/model/operations.ts",
       "import": "./src/model/operations.ts"
     },
+    "./platform/client": {
+      "types": "./src/platform/client.ts",
+      "import": "./src/platform/client.ts"
+    },
     "./platform/history-record": {
       "types": "./src/platform/history-record.ts",
       "import": "./src/platform/history-record.ts"

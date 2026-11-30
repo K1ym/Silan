@@ -1,7 +1,17 @@
 import type { SilanBotId, SilanSpaceId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
-import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import type {
+  SilanNoteBlockChanges,
+  SilanNoteBlockData,
+  SilanNotePage,
+} from "@t3tools/contracts/silan/notes";
 import type { SilanNoteLiveBlock } from "@t3tools/client-runtime/state/silanNotes";
-import { inlinePlainText } from "@t3tools/notes/core/inline-content";
+import { inlineFromText, inlinePlainText, replaceRange } from "@t3tools/notes/core/inline-content";
+import {
+  deleteAcrossBlocks,
+  documentOrder,
+  ordersBetween,
+  updateBlockContent,
+} from "@t3tools/notes/editor/editor-commands";
 import { orderedBlocks, pageName } from "@t3tools/notes/core/block-tree";
 import { descendantPageIds, pageAncestry } from "@t3tools/notes/core/page-tree";
 import type { NotePage, PropertyValue } from "@t3tools/notes/core/types";
@@ -603,115 +613,97 @@ export function resolveSilanNoteAuthorship(input: {
   return { byBlockId, unreviewedSilanBlockIds };
 }
 
-export type SilanSelectionRewritePreset = "tighten" | "tone";
+export type SilanSelectionRewritePreset = "tighten" | "tone" | "custom";
+
+/** Mirrors the registry: containers hold children; leaf kinds never do. */
+const CHILDLESS_KINDS = new Set(["code", "file", "table"]);
 
 /**
- * Deterministic, offline-safe rewrite pass for the in-place morphing `SelectionActions`
- * preview (`parts-spec.md` section 6 & `ui-notes-main.html`). Strips filler hedges,
- * exclamation inflation, and verbose lead-ins while honoring custom refinement prompts.
+ * The block changes a confirmed selection rewrite produces: the same transaction
+ * `replaceSelection` runs inside the editor, expressed as wire `put`/`delete`
+ * entries so the server can write them in with Silan authorship.
  */
-export function rewriteNoteSelectionText(input: {
-  readonly original: string;
-  readonly preset: SilanSelectionRewritePreset;
-  readonly instruction: string;
-}): string {
-  const source = input.original.trim();
-  if (!source) return source;
-  const hasCjk = /[\u4e00-\u9fff]/u.test(source);
-  const lowerInst = input.instruction.toLowerCase();
+export function computeSelectionReplaceBlockChanges(input: {
+  readonly page: NotePage;
+  readonly ranges: readonly { blockId: string; start: number; end: number }[];
+  readonly replacementText: string;
+}): SilanNoteBlockChanges | null {
+  const tree = input.page.block_tree;
+  const transaction =
+    input.ranges.length === 1
+      ? (() => {
+          const range = input.ranges[0]!;
+          const target = tree.by_id[range.blockId];
+          return target
+            ? updateBlockContent(
+                tree,
+                target.id,
+                replaceRange(target.content, range.start, range.end, input.replacementText),
+              )
+            : null;
+        })()
+      : deleteAcrossBlocks(
+          tree,
+          [...input.ranges],
+          inlineFromText(input.replacementText),
+          (block) => !CHILDLESS_KINDS.has(block.kind),
+        );
+  if (!transaction || transaction.mutations.length === 0) return null;
+  return transaction.mutations.map((mutation) =>
+    mutation.action === "delete"
+      ? mutation
+      : { action: "put", block: JSON.parse(JSON.stringify(mutation.block)) as SilanNoteBlockData },
+  );
+}
 
-  // Bullet / checklist formatting if requested in custom refinement
-  if (/待办|todo|checklist|清单/iu.test(lowerInst)) {
-    const clauses = source
-      .split(/[；;。\n]+/u)
-      .map((part) => part.trim())
-      .filter(Boolean);
-    return clauses.map((part) => `- [ ] ${part.replace(/^[-*•]\s*/u, "")}`).join("\n");
-  }
-  if (/列表|要点|bullet/iu.test(lowerInst)) {
-    const clauses = source
-      .split(/[；;。\n]+/u)
-      .map((part) => part.trim())
-      .filter(Boolean);
-    return clauses.map((part) => `· ${part.replace(/^[-*•·]\s*/u, "")}`).join("\n");
-  }
+/** Wire changes for a chat reply replacing its anchored excerpt in place:
+ *  the anchored blocks are deleted, the reply blocks take the first anchored
+ *  block's seat, and orphaned children re-home under the last inserted block. */
+export function computeInPlaceWritebackBlockChanges(input: {
+  readonly tree: NotePage["block_tree"];
+  readonly blockIds: readonly string[];
+  readonly fragment: NotePage["block_tree"];
+}): SilanNoteBlockChanges | null {
+  const doomed = new Set(input.blockIds);
+  const ordered = documentOrder(input.tree).filter((block) => doomed.has(block.id));
+  const firstDoomed = ordered[0];
+  if (!firstDoomed) return null;
 
-  if (hasCjk) {
-    let text = source
-      .replace(/！+/gu, "。")
-      .replace(/!+/gu, "。")
-      .replace(
-        /为了防止([^，,。]+?)(?:的时候)?(?:因为[^，,。]+?)?，?\s*(?:我们需要|建议先|应当先|要先)/gu,
-        "为防$1，须先",
-      )
-      .replace(/(?:在执行|在进行)([^，,。]+?)(?:之前|前)，?\s*(?:先把|先将)/gu, "$1前先将")
-      .replace(
-        /(?:其实|简单来说|总而言之|基本上|大体上|我们可以看到|需要注意的是)[，,：:\s]*/gu,
-        "",
-      )
-      .replace(/(?:我们需要|建议你|你应该|我们可以|尽量去|务必要)\s*/gu, "")
-      .replace(/(?:的时候|的过程当中|的过程中)/gu, "时")
-      .replace(/(?:跑完以后再重新跑一遍|完成之后再重新执行一遍)/gu, "随后连跑")
-      .replace(/进行([^\s，,。；;]{2,4})/gu, "$1")
-      .replace(/\s{2,}/gu, " ")
-      .trim();
+  const roots = orderedBlocks(input.fragment);
+  if (roots.length === 0) return null;
 
-    if (input.preset === "tone" || /语气|柔和|口语|自然/iu.test(lowerInst)) {
-      text = text
-        .replace(/必须|务必/gu, "先")
-        .replace(/严禁|绝对不要/gu, "不要")
-        .replace(/否则会导致/gu, "免得");
-    }
+  const parentId = firstDoomed.parent_id;
+  const siblings = orderedBlocks(input.tree, parentId);
+  const anchorIndex = siblings.findIndex((block) => block.id === firstDoomed.id);
+  if (anchorIndex < 0) return null;
+  const left = siblings.slice(0, anchorIndex).findLast((block) => !doomed.has(block.id));
+  const right = siblings.slice(anchorIndex + 1).find((block) => !doomed.has(block.id));
 
-    if ((input.preset === "tighten" || /精简|简短|一句/iu.test(lowerInst)) && text === source) {
-      text = text
-        .replace(/（[^）]{6,}）/gu, "")
-        .replace(/，并且/gu, "，并")
-        .replace(/，同时/gu, "；")
-        .replace(/了以后/gu, "后");
-      if (text === source && text.length > 18) {
-        const parts = text
-          .split(/[，,]/u)
-          .map((part) => part.trim())
-          .filter(Boolean);
-        if (parts.length >= 2) {
-          text = parts.join(" · ");
-        }
-      }
-    }
+  const orders = ordersBetween(left?.order, right?.order, roots.length);
+  const placed = new Map(
+    roots.map((root, index) => [root.id, { ...root, parent_id: parentId, order: orders[index]! }]),
+  );
+  const puts = Object.values(input.fragment.by_id).map((block) => placed.get(block.id) ?? block);
 
-    if (!/[。.？?！!；;：:`A-Za-z0-9]$/u.test(text) && /[。.]$/u.test(source)) {
-      text = `${text}。`;
-    }
-    return text;
-  }
-
-  // English prose tighten / tone pass
-  let en = source
-    .replace(/!+/g, ".")
-    .replace(
-      /\b(?:basically|essentially|in order to|as a matter of fact|it is important to note that)\b,?\s*/gi,
-      (match) => (/in order to/i.test(match) ? "to " : ""),
+  // Children of a replaced block keep their content and move under the last
+  // inserted block rather than dangling beneath a deleted parent.
+  const orphanRoots = Object.values(input.tree.by_id)
+    .filter(
+      (block) => block.parent_id !== null && doomed.has(block.parent_id) && !doomed.has(block.id),
     )
-    .replace(/\bwe need to make sure (?:that )?/gi, "ensure ")
-    .replace(/\bdue to the fact that\b/gi, "because")
-    .replace(/\bat this point in time\b/gi, "now")
-    .replace(/\bprior to\b/gi, "before")
-    .replace(/\s{2,}/g, " ")
-    .trim();
+    .sort((leftBlock, rightBlock) => leftBlock.order - rightBlock.order);
+  const orphanHost = placed.get(roots[roots.length - 1]!.id)!;
+  const orphanOrders = ordersBetween(undefined, undefined, orphanRoots.length);
 
-  if (input.preset === "tone") {
-    en = en
-      .replace(/\byou should\b/gi, "")
-      .replace(/\bmust always\b/gi, "always")
-      .replace(/\s{2,}/g, " ")
-      .trim();
-  }
-  if (en.length > 0 && /^[a-z]/.test(en) && /^[A-Z]/.test(source)) {
-    en = en[0]!.toUpperCase() + en.slice(1);
-  }
-  if (en === source && en.includes(", and ")) {
-    en = en.replace(/, and /g, "; ");
-  }
-  return en;
+  const write = (block: (typeof puts)[number]) => ({
+    action: "put" as const,
+    block: JSON.parse(JSON.stringify(block)) as SilanNoteBlockData,
+  });
+  return [
+    ...ordered.map((block) => ({ action: "delete" as const, blockId: block.id })),
+    ...puts.map(write),
+    ...orphanRoots.map((block, index) =>
+      write({ ...block, parent_id: orphanHost.id, order: orphanOrders[index]! }),
+    ),
+  ];
 }

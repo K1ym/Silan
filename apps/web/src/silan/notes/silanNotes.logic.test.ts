@@ -8,16 +8,18 @@ import {
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import { createBlock, newPage } from "@t3tools/notes/core/block-tree";
+import { inlinePlainText, normalizeInlineContent } from "@t3tools/notes/core/inline-content";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildNoteBreadcrumbSegments,
   buildSilanNotesSidebarModel,
+  computeInPlaceWritebackBlockChanges,
+  computeSelectionReplaceBlockChanges,
   computeSiblingDropOrder,
   extractNoteTocEntries,
   resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
-  rewriteNoteSelectionText,
   searchSilanNotePages,
   SILAN_NOTE_PINNED_PROP,
   SILAN_OTHER_SPACE_SECTION_ID,
@@ -409,22 +411,62 @@ describe("silanNotes.logic", () => {
     ).toEqual(["s2"]);
   });
 
-  it("rewrites Chinese and English selections concisely and converts to to-do lists on request", () => {
-    const tightened = rewriteNoteSelectionText({
-      original:
-        "为了防止回滚的时候因为外键或者索引残留报错，我们需要在执行删表语句之前先把联合索引卸掉，跑完以后再重新跑一遍空库正反向迁移单测！",
-      preset: "tighten",
-      instruction: "精简成一句结论",
+  it("turns a single-block selection rewrite into one wire put", () => {
+    const block = createBlock("b1", "text", { content: [{ text: "the old words here" }] });
+    const page = { ...makeNote("p2", "Page"), block_tree: { by_id: { b1: block } } };
+    const changes = computeSelectionReplaceBlockChanges({
+      page,
+      ranges: [{ blockId: "b1", start: 4, end: 7 }],
+      replacementText: "new",
     });
-    expect(tightened).not.toContain("！");
-    expect(tightened.length).toBeLessThan(64);
-    expect(tightened).toContain("为防回滚");
+    expect(changes).toHaveLength(1);
+    const change = changes![0]!;
+    expect(change.action).toBe("put");
+    if (change.action === "put") {
+      expect(inlinePlainText(normalizeInlineContent(change.block.content ?? []))).toBe(
+        "the new words here",
+      );
+    }
+  });
 
-    const todos = rewriteNoteSelectionText({
-      original: "核对 119 外键顺序；补齐 120 回滚脚本",
-      preset: "tighten",
-      instruction: "转成待办清单",
+  it("replaces an anchored excerpt in place and re-homes its children under the reply's last block", () => {
+    const a = createBlock("a", "text", { order: 1, content: [{ text: "a" }] });
+    const b = createBlock("b", "text", { order: 2, content: [{ text: "b" }] });
+    const b1 = createBlock("b1", "text", {
+      parent_id: "b",
+      order: 1,
+      content: [{ text: "child" }],
     });
-    expect(todos).toBe("- [ ] 核对 119 外键顺序\n- [ ] 补齐 120 回滚脚本");
+    const c = createBlock("c", "text", { order: 3, content: [{ text: "c" }] });
+    const x = createBlock("x", "text", { content: [{ text: "reply x" }] });
+    const y = createBlock("y", "text", { content: [{ text: "reply y" }] });
+    const y1 = createBlock("y1", "text", {
+      parent_id: "y",
+      content: [{ text: "reply child" }],
+    });
+    const changes = computeInPlaceWritebackBlockChanges({
+      tree: { by_id: { a, b, b1, c } },
+      blockIds: ["b"],
+      fragment: { by_id: { x, y, y1 } },
+    });
+    expect(changes).not.toBeNull();
+    expect(
+      changes!.filter((change) => change.action === "delete").map((change) => change.blockId),
+    ).toEqual(["b"]);
+    const putById = new Map(
+      changes!
+        .filter((change) => change.action === "put")
+        .map((change) => [change.block.id, change.block]),
+    );
+    expect(putById.has("a")).toBe(false);
+    expect(putById.has("c")).toBe(false);
+    const placedX = putById.get("x")!;
+    const placedY = putById.get("y")!;
+    expect(placedX.parent_id).toBeNull();
+    expect(placedX.order).toBeGreaterThan(a.order);
+    expect(placedY.order).toBeGreaterThan(placedX.order);
+    expect(placedY.order).toBeLessThan(c.order);
+    expect(putById.get("b1")!.parent_id).toBe("y");
+    expect(putById.get("y1")!.parent_id).toBe("y");
   });
 });
