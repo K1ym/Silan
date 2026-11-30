@@ -178,3 +178,148 @@ it.effect("keeps execution/bots submodules strictly acyclic", () =>
     expect(cycles).toEqual([]);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+const LEGACY_WEB_T3_COUPLING_ALLOWLIST = new Set<string>([
+  "bots/SilanBotPage.tsx",
+  "bots/SilanGroupPage.tsx",
+  "chat/SilanConversationView.tsx",
+  "chat/thinking/SilanTurnTrace.tsx",
+  "inbox/SilanInboxPage.tsx",
+  "shell/silanShellState.ts",
+  "spaces/SilanSpacePage.tsx",
+]);
+
+const WEB_T3_COUPLING_PATTERN =
+  /\b(?:threadEnvironment|useThreadShells|useThreadVisibleTurnItems|useProjects)\b/;
+
+it.effect("ratchets direct T3 thread/project state usage in apps/web/src/silan (shrink-only)", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const repoRoot = path.resolve(import.meta.dirname, "../../../../../..");
+    const webSilanDir = path.join(repoRoot, "apps/web/src/silan");
+    const files = (yield* collectTsFiles(webSilanDir)).filter(
+      (filePath) => !filePath.endsWith(".test.ts") && !filePath.endsWith(".test.tsx"),
+    );
+    expect(files.length).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    const matchedAllowlist = new Set<string>();
+    for (const filePath of files) {
+      const rel = toPosix(path.relative(webSilanDir, filePath));
+      const source = yield* fs.readFileString(filePath);
+      if (!WEB_T3_COUPLING_PATTERN.test(source)) continue;
+      if (LEGACY_WEB_T3_COUPLING_ALLOWLIST.has(rel)) {
+        matchedAllowlist.add(rel);
+      } else {
+        violations.push(rel);
+      }
+    }
+
+    expect(violations).toEqual([]);
+    expect([...matchedAllowlist].toSorted()).toEqual(
+      [...LEGACY_WEB_T3_COUPLING_ALLOWLIST].toSorted(),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps split monolith facades and domain submodules below line-count ceilings", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const repoRoot = path.resolve(import.meta.dirname, "../../../../../..");
+    const countLines = (filePath: string) =>
+      fs.readFileString(filePath).pipe(Effect.map((text) => text.split("\n").length));
+
+    const facadeCaps: ReadonlyArray<readonly [string, number]> = [
+      ["apps/web/src/components/silan/SilanConversation.tsx", 60],
+      ["apps/server/src/silan/foundation/SilanStore.ts", 200],
+      ["apps/server/src/silan/execution/SilanBotService.ts", 250],
+    ];
+    for (const [relPath, cap] of facadeCaps) {
+      const lines = yield* countLines(path.join(repoRoot, relPath));
+      expect(lines, `${relPath} exceeded facade line cap ${cap}`).toBeLessThanOrEqual(cap);
+    }
+
+    const submoduleDirs: ReadonlyArray<readonly [string, number]> = [
+      ["apps/server/src/silan/foundation/stores", 1100],
+      ["apps/server/src/silan/execution/bots", 1100],
+      ["apps/web/src/silan/chat", 1700],
+    ];
+    const oversized: string[] = [];
+    for (const [relDir, cap] of submoduleDirs) {
+      const files = (yield* collectTsFiles(path.join(repoRoot, relDir))).filter(
+        (filePath) => !filePath.endsWith(".test.ts") && !filePath.endsWith(".test.tsx"),
+      );
+      for (const filePath of files) {
+        const lines = yield* countLines(filePath);
+        if (lines > cap) {
+          oversized.push(`${toPosix(path.relative(repoRoot, filePath))} (${lines} > ${cap})`);
+        }
+      }
+    }
+    expect(oversized).toEqual([]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const FENCED_CODE_BLOCK = /```[\s\S]*?```/g;
+const MARKDOWN_LINK = /\[[^\]]*\]\(([^)]+)\)/g;
+const SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const LINE_SUFFIX = /:\d+(?:-\d+)?$/;
+
+const collectMarkdownFiles = (
+  dir: string,
+): Effect.Effect<
+  ReadonlyArray<string>,
+  PlatformError.PlatformError,
+  FileSystem.FileSystem | Path.Path
+> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const entries = yield* fs.readDirectory(dir);
+    const files: string[] = [];
+    for (const entry of entries.toSorted()) {
+      const fullPath = path.join(dir, entry);
+      const stat = yield* fs.stat(fullPath);
+      if (stat.type === "Directory") {
+        files.push(...(yield* collectMarkdownFiles(fullPath)));
+      } else if (entry.endsWith(".md")) {
+        files.push(fullPath);
+      }
+    }
+    return files;
+  });
+
+it.effect("forbids broken local relative links across public docs/", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const repoRoot = path.resolve(import.meta.dirname, "../../../../../..");
+    const docsDir = path.join(repoRoot, "docs");
+    const mdFiles = yield* collectMarkdownFiles(docsDir);
+    expect(mdFiles.length).toBeGreaterThan(0);
+
+    const broken: string[] = [];
+    for (const mdFile of mdFiles) {
+      const text = (yield* fs.readFileString(mdFile)).replace(FENCED_CODE_BLOCK, "");
+      MARKDOWN_LINK.lastIndex = 0;
+      let match = MARKDOWN_LINK.exec(text);
+      while (match !== null) {
+        const raw = (match[1] ?? "").trim().split(/\s+/)[0] ?? "";
+        const withoutAnchor = raw.split("#")[0]?.replace(LINE_SUFFIX, "") ?? "";
+        if (withoutAnchor.length > 0 && !SCHEME_PREFIX.test(withoutAnchor)) {
+          const resolved = path.isAbsolute(withoutAnchor)
+            ? withoutAnchor
+            : path.resolve(path.dirname(mdFile), withoutAnchor);
+          const exists = yield* fs.exists(resolved);
+          if (!exists) {
+            broken.push(`${toPosix(path.relative(repoRoot, mdFile))} -> ${raw}`);
+          }
+        }
+        match = MARKDOWN_LINK.exec(text);
+      }
+    }
+    expect(broken).toEqual([]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
