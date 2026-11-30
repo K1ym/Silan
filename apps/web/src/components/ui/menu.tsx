@@ -55,7 +55,7 @@ function MenuPopup({
       >
         <MenuPrimitive.Popup
           className={cn(
-            "relative flex origin-(--transform-origin) rounded-xl bg-popover shadow-silan-overlay outline-none focus:outline-none",
+            "relative flex origin-(--transform-origin) rounded-xl bg-popover shadow-silan-overlay outline-none transition-[opacity,transform,scale,translate] duration-(--silan-dur-enter,150ms) ease-(--silan-ease-out) focus:outline-none data-starting-style:opacity-0 data-starting-style:scale-[0.96] data-starting-style:-translate-y-0.5 data-ending-style:opacity-0 data-ending-style:scale-[0.97] data-ending-style:duration-(--silan-dur-exit,100ms) data-ending-style:ease-out data-instant:duration-0 motion-reduce:transition-none",
             // Electron drag hit-testing ignores z-index; opt portaled menus out to keep overlapping rows
             // hoverable.
             "[-webkit-app-region:no-drag]",
@@ -134,7 +134,7 @@ function MenuItem({
           buttonVariants({
             variant: "ghost",
             size: "compact",
-            className: "h-auto min-h-8 w-full sm:text-xs",
+            className: "h-auto min-h-8 w-full rounded-lg sm:text-xs",
           }),
         density === "touch" && "min-h-10 sm:min-h-10",
         className,

@@ -80,7 +80,8 @@ function PopoverPopup({
         className={cn(
           "h-(--positioner-height) max-h-(--available-height) w-(--positioner-width) max-w-(--available-width)",
           // Kept-mounted positioners first paint at the window origin, so a transform transition slides them in from there.
-          !keepMounted && "transition-transform data-instant:transition-none",
+          !keepMounted &&
+            "transition-transform data-instant:transition-none motion-reduce:transition-none",
           variant === "panel"
             ? "z-(--z-sheet) w-[min(calc(var(--thread-details-panel-width)+--spacing(4)),calc(var(--anchor-width)---spacing(2)))] transition-[top] duration-150 ease-out data-instant:transition-[top] motion-reduce:transition-none motion-reduce:data-instant:transition-none"
             : "z-[130]",
@@ -92,8 +93,10 @@ function PopoverPopup({
       >
         <PopoverPrimitive.Popup
           className={cn(
-            "relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) rounded-xl text-popover-foreground outline-none transition-[width,height,opacity] duration-150 ease-out has-data-[slot=calendar]:rounded-xl data-ending-style:opacity-0 data-starting-style:opacity-0",
-            variant !== "panel" && "bg-popover",
+            "relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) rounded-xl text-popover-foreground outline-none has-data-[slot=calendar]:rounded-xl data-ending-style:opacity-0 data-starting-style:opacity-0 data-instant:duration-0 motion-reduce:transition-none",
+            variant === "panel"
+              ? "transition-[width,height,opacity] duration-(--silan-dur-enter,150ms) ease-(--silan-ease-out) data-ending-style:duration-(--silan-dur-exit,100ms) data-ending-style:ease-out"
+              : "bg-popover transition-[width,height,opacity,transform,scale,translate] duration-(--silan-dur-enter,150ms) ease-(--silan-ease-out) data-starting-style:scale-[0.96] data-starting-style:-translate-y-0.5 data-ending-style:scale-[0.97] data-ending-style:duration-(--silan-dur-exit,100ms) data-ending-style:ease-out",
             // Electron drag hit-testing ignores z-index; popups over a drag region would swallow hover.
             "[-webkit-app-region:no-drag]",
             tooltipStyle && "w-fit rounded-lg text-xs",

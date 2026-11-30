@@ -5,8 +5,11 @@ import type * as React from "react";
 
 import { cn } from "~/lib/utils";
 
+const TACTILE_PRESS_CLASS =
+  "active:scale-[0.97] data-pressed:scale-[0.97] aria-disabled:active:scale-100 motion-reduce:active:scale-100 motion-reduce:data-pressed:scale-100";
+
 const buttonVariants = cva(
-  "[--control-icon-color:currentColor] [&_svg]:-mx-0.5 relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[var(--control-radius)] border font-medium text-base outline-none transition-colors pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-64 aria-disabled:cursor-not-allowed aria-disabled:opacity-64 sm:text-sm [&_svg:not([class*='text-'])]:text-[var(--control-icon-color)] [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "[--control-icon-color:currentColor] [&_svg]:-mx-0.5 relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[var(--control-radius)] border font-medium text-base outline-none transition-[color,background-color,border-color,transform,scale] duration-(--silan-dur-press,120ms) ease-(--silan-ease-out) motion-reduce:transition-none pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-64 aria-disabled:cursor-not-allowed aria-disabled:opacity-64 sm:text-sm [&_svg:not([class*='text-'])]:text-[var(--control-icon-color)] [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     defaultVariants: {
       size: "default",
@@ -41,32 +44,59 @@ const buttonVariants = cva(
         xs: "h-7 gap-1 px-[calc(--spacing(2)-1px)] text-sm sm:h-6 sm:text-xs [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
       },
       variant: {
-        default:
+        default: [
           "border-transparent bg-silan-action text-silan-action-foreground [:hover,[data-pressed]]:bg-silan-action-hover",
-        destructive:
+          TACTILE_PRESS_CLASS,
+        ],
+        destructive: [
           "border-transparent bg-silan-danger text-white [:hover,[data-pressed]]:bg-silan-danger/90",
-        "destructive-outline":
+          TACTILE_PRESS_CLASS,
+        ],
+        "destructive-outline": [
           "border-transparent bg-silan-row text-destructive-foreground [:hover,[data-pressed]]:bg-silan-row-on",
-        ghost:
+          TACTILE_PRESS_CLASS,
+        ],
+        ghost: [
           "[--control-icon-color:var(--contrast-muted-foreground)] border-transparent text-foreground [:hover]:bg-silan-row [[data-pressed],[data-popup-open],[aria-expanded=true]]:bg-silan-row-on",
-        "ghost-muted":
+          TACTILE_PRESS_CLASS,
+        ],
+        "ghost-muted": [
           "[--control-icon-color:currentColor] border-transparent text-muted-foreground [:hover,[data-pressed],[data-popup-open],[aria-expanded=true]]:text-foreground [:hover]:bg-silan-row [[data-pressed],[data-popup-open],[aria-expanded=true]]:bg-silan-row-on",
-        "ghost-destructive":
+          TACTILE_PRESS_CLASS,
+        ],
+        "ghost-destructive": [
           "[--control-icon-color:currentColor] border-transparent text-muted-foreground [:hover]:bg-silan-row [:hover]:text-destructive-foreground [[data-pressed],[data-popup-open],[aria-expanded=true]]:bg-silan-row-on",
-        glass:
+          TACTILE_PRESS_CLASS,
+        ],
+        glass: [
           "[--control-icon-color:var(--contrast-muted-foreground)] rounded-full border-transparent bg-silan-mist text-foreground before:rounded-full [:hover,[data-pressed]]:bg-silan-row",
+          TACTILE_PRESS_CLASS,
+        ],
         link: "border-transparent text-primary underline-offset-4 [:hover,[data-pressed]]:underline",
-        "media-close":
+        "media-close": [
           "[--control-icon-color:currentColor] border-transparent bg-black/65 text-white shadow-sm ring-1 ring-white/20 [:hover,[data-pressed]]:bg-black/80 focus-visible:ring-white",
-        "media-navigation":
+          TACTILE_PRESS_CLASS,
+        ],
+        "media-navigation": [
           "[--control-icon-color:currentColor] absolute top-1/2 z-20 -translate-y-1/2 border-transparent text-white/90 [:hover,[data-pressed]]:bg-white/10 [:hover,[data-pressed]]:text-white focus-visible:ring-white focus-visible:ring-offset-transparent",
-        outline:
+          TACTILE_PRESS_CLASS,
+        ],
+        outline: [
           "[--control-icon-color:var(--contrast-muted-foreground)] border-transparent bg-silan-row text-foreground [:hover,[data-pressed]]:bg-silan-row-on",
-        overlay: "border-transparent bg-black/70 text-white/65 [:hover,[data-pressed]]:bg-black/90",
-        secondary:
+          TACTILE_PRESS_CLASS,
+        ],
+        overlay: [
+          "border-transparent bg-black/70 text-white/65 [:hover,[data-pressed]]:bg-black/90",
+          TACTILE_PRESS_CLASS,
+        ],
+        secondary: [
           "border-transparent bg-silan-row text-foreground [:hover,[data-pressed]]:bg-silan-row-on",
-        "warning-outline":
+          TACTILE_PRESS_CLASS,
+        ],
+        "warning-outline": [
           "border-transparent bg-silan-row text-foreground [:hover,[data-pressed]]:bg-silan-row-on",
+          TACTILE_PRESS_CLASS,
+        ],
       },
     },
   },
@@ -101,7 +131,7 @@ function Button({ className, variant, size, render, ...props }: ButtonProps) {
 export { Button, buttonVariants, type ButtonSize, type ButtonVariant };
 
 const inlineButtonVariants = cva(
-  "inline-flex shrink-0 cursor-pointer items-center gap-0.5 font-medium underline-offset-2 [text-align:var(--inline-button-text-align,center)] [white-space:var(--inline-button-white-space,nowrap)] hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-64",
+  "inline-flex shrink-0 cursor-pointer items-center gap-0.5 font-medium underline-offset-2 transition-colors duration-(--silan-dur-press,120ms) ease-(--silan-ease-out) motion-reduce:transition-none [text-align:var(--inline-button-text-align,center)] [white-space:var(--inline-button-white-space,nowrap)] hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-64",
   {
     defaultVariants: { tone: "default" },
     variants: {
