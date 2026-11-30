@@ -3233,7 +3233,7 @@ it.effect("ranks active in-scope memories and restores paused memory recall", ()
       });
 
     const rare = yield* record('Stones, v2.10, and "记忆".');
-    const preferred = yield* record("Lantern one", reference);
+    yield* record("Lantern one", reference);
     yield* TestClock.adjust("1 second");
     const newer = yield* record("Lantern two");
     const pauseTarget = yield* record("Stones three");
@@ -3249,11 +3249,9 @@ it.effect("ranks active in-scope memories and restores paused memory recall", ()
       memory
         .retrieve({ ...scope, reference }, query)
         .pipe(Effect.map((hits) => hits.map(({ id }) => id)));
-    assert.deepEqual(yield* retrieveIds("stones lantern"), [
-      rare.memoryId,
-      preferred.memoryId,
-      newer.memoryId,
-    ]);
+    // The matter-referenced memory is invisible to a space-less conversation, so
+    // only unreferenced hits rank; equal relevance falls to recency.
+    assert.deepEqual(yield* retrieveIds("stones lantern"), [newer.memoryId, rare.memoryId]);
     assert.deepEqual(yield* retrieveIds('"记忆" OR v2.10 NOT'), [rare.memoryId]);
     assert.deepEqual(yield* retrieveIds("?!"), []);
 
@@ -3274,11 +3272,7 @@ it.effect("ranks active in-scope memories and restores paused memory recall", ()
       text: "stones",
       environmentId: EnvironmentId.make("other"),
     });
-    assert.deepEqual(yield* retrieveIds("stones lantern"), [
-      rare.memoryId,
-      preferred.memoryId,
-      newer.memoryId,
-    ]);
+    assert.deepEqual(yield* retrieveIds("stones lantern"), [newer.memoryId, rare.memoryId]);
     const revised = yield* service.mutateMemory(owner, {
       conversationId: scope.conversationId,
       commandId: CommandId.make("revise paused stones"),
