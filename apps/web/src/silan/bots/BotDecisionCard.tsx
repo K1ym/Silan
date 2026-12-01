@@ -30,10 +30,19 @@ export function BotDecisionCardView({
   readonly onDeny: () => void;
 }) {
   const gt = useGT();
+  const [focusScope, setFocusScope] = useState<"none" | "card" | "child">("none");
   return (
     <div
       tabIndex={0}
       data-testid={`bot-decision-card-${decision.id}`}
+      onFocus={(event) => {
+        setFocusScope(event.target === event.currentTarget ? "card" : "child");
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocusScope("none");
+        }
+      }}
       onKeyDown={(event) => {
         const target = event.target;
         const action = workAskKeyboardAction({
@@ -52,8 +61,12 @@ export function BotDecisionCardView({
         });
         if (action === null) return;
         event.preventDefault();
-        if (action === "primary") onApprove();
-        else onDeny();
+        if (action === "primary") {
+          onApprove();
+        } else {
+          event.stopPropagation();
+          onDeny();
+        }
       }}
       className="flex flex-col gap-2.5 rounded-xl border border-warning/50 bg-warning/8 p-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
@@ -73,11 +86,11 @@ export function BotDecisionCardView({
       <div className="flex items-center justify-end gap-2 pt-1">
         <Button size="xs" variant="secondary" disabled={pending} onClick={onDeny}>
           {gt("Deny", { $context: "silan decision deny" })}
-          <Kbd>Esc</Kbd>
+          {focusScope !== "none" ? <Kbd aria-hidden="true">Esc</Kbd> : null}
         </Button>
         <Button size="xs" variant="default" disabled={pending} onClick={onApprove}>
           {gt("Allow")}
-          <Kbd>⏎</Kbd>
+          {focusScope === "card" ? <Kbd aria-hidden="true">⏎</Kbd> : null}
         </Button>
       </div>
     </div>
