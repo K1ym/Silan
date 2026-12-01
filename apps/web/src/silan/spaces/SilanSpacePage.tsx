@@ -1403,6 +1403,7 @@ export function SilanSpacePage({
 
       {editMetaOpen ? (
         <SilanCreateSpaceDialog
+          mode="edit"
           open={editMetaOpen}
           onOpenChange={setEditMetaOpen}
           initialTitle={space.title}
@@ -1411,9 +1412,12 @@ export function SilanSpacePage({
           mountableProjects={mountableProjects}
           mountSharingMap={mountSharingMap}
           onSubmit={async (values) => {
-            await updateSpaceMeta(space.id, { title: values.title, goal: values.goal });
-            await setSpaceMounts(space.id, values.mountProjectIds);
-            setEditMetaOpen(false);
+            const metaOutcome = await updateSpaceMeta(space.id, {
+              title: values.title,
+              goal: values.goal,
+            });
+            if (!metaOutcome.ok) return metaOutcome;
+            return setSpaceMounts(space.id, values.mountProjectIds);
           }}
         />
       ) : null}

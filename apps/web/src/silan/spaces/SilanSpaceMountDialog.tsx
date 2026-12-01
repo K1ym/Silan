@@ -32,13 +32,23 @@ import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SilanSpaceSeal } from "./SilanSpaceSeal";
 import {
+  executeSpaceDialogSubmit,
   filterMountableProjects,
   shortenSilanDisplayPath,
   type SilanMountShareTarget,
+  type SilanSpaceDialogSubmitResult,
 } from "./silanSpaces.logic";
 
 type MountDialogTab = "existing" | "create";
 type AddMountMode = "local" | "clone";
+
+function formatSpaceMutationFailure(failure: unknown): string | null {
+  if (failure && typeof failure === "object" && "_tag" in failure) {
+    const err = squashAtomCommandFailure(failure as never);
+    return err instanceof Error && err.message.trim().length > 0 ? err.message.trim() : null;
+  }
+  return null;
+}
 
 export function SilanSpaceMountDialog({
   open,
@@ -60,7 +70,9 @@ export function SilanSpaceMountDialog({
   readonly currentMountProjectIds: ReadonlyArray<ProjectId>;
   readonly mountableProjects: ReadonlyArray<SilanMountableProject>;
   readonly mountSharingMap: ReadonlyMap<ProjectId, ReadonlyArray<SilanMountShareTarget>>;
-  readonly onSaveMounts: (nextProjectIds: ReadonlyArray<ProjectId>) => void | Promise<void>;
+  readonly onSaveMounts: (
+    nextProjectIds: ReadonlyArray<ProjectId>,
+  ) => SilanSpaceDialogSubmitResult | Promise<SilanSpaceDialogSubmitResult>;
   readonly onCreateAndAttachLocalMount: (input: {
     readonly workspaceRoot: string;
     readonly title?: string;
@@ -87,6 +99,7 @@ export function SilanSpaceMountDialog({
   const [customTitle, setCustomTitle] = useState("");
   const [remoteUrl, setRemoteUrl] = useState("");
   const [destinationPath, setDestinationPath] = useState("");
+  const [savingMounts, setSavingMounts] = useState(false);
   const [submittingNew, setSubmittingNew] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -110,6 +123,22 @@ export function SilanSpaceMountDialog({
       if (!customTitle.trim()) {
         setCustomTitle(inferProjectTitleFromPath(picked));
       }
+    }
+  };
+
+  const handleSaveExistingMounts = async () => {
+    if (savingMounts) return;
+    setSavingMounts(true);
+    setErrorMessage(null);
+    const outcome = await executeSpaceDialogSubmit({
+      submit: () => onSaveMounts([...selectedIds]),
+      onClose: () => onOpenChange(false),
+      fallbackError: gt("Could not save mounts."),
+      formatFailure: formatSpaceMutationFailure,
+    });
+    setSavingMounts(false);
+    if (!outcome.ok) {
+      setErrorMessage(outcome.error);
     }
   };
 
@@ -171,9 +200,16 @@ export function SilanSpaceMountDialog({
     const resolvedProjectId = outcome.value.projectId;
     const next = new Set(selectedIds);
     next.add(resolvedProjectId);
-    await onSaveMounts([...next]);
+    const saveOutcome = await executeSpaceDialogSubmit({
+      submit: () => onSaveMounts([...next]),
+      onClose: () => onOpenChange(false),
+      fallbackError: gt("Could not save mounts."),
+      formatFailure: formatSpaceMutationFailure,
+    });
     setSubmittingNew(false);
-    onOpenChange(false);
+    if (!saveOutcome.ok) {
+      setErrorMessage(saveOutcome.error);
+    }
   };
 
   return (
@@ -441,14 +477,14 @@ export function SilanSpaceMountDialog({
                     </div>
                   </div>
                 )}
-
-                {errorMessage ? (
-                  <p role="alert" className="text-xs text-destructive">
-                    {errorMessage}
-                  </p>
-                ) : null}
               </div>
             )}
+
+            {errorMessage ? (
+              <p role="alert" className="text-xs text-destructive">
+                {errorMessage}
+              </p>
+            ) : null}
           </div>
         </DialogPanel>
 
@@ -462,10 +498,8 @@ export function SilanSpaceMountDialog({
           {activeTab === "existing" ? (
             <Button
               type="button"
-              onClick={() => {
-                void onSaveMounts([...selectedIds]);
-                onOpenChange(false);
-              }}
+              disabled={savingMounts}
+              onClick={() => void handleSaveExistingMounts()}
             >
               {gt("Save mounts ({count})", { count: selectedIds.size })}
             </Button>
@@ -481,6 +515,7 @@ export function SilanSpaceMountDialog({
 }
 
 export function SilanCreateSpaceDialog({
+  mode = "create",
   open,
   onOpenChange,
   initialTitle = "",
@@ -490,6 +525,7 @@ export function SilanCreateSpaceDialog({
   mountSharingMap,
   onSubmit,
 }: {
+  readonly mode?: "create" | "edit";
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly initialTitle?: string;
@@ -505,15 +541,17 @@ export function SilanCreateSpaceDialog({
     readonly title: string;
     readonly goal: string;
     readonly mountProjectIds: ReadonlyArray<ProjectId>;
-  }) => void | Promise<void>;
+  }) => SilanSpaceDialogSubmitResult | Promise<SilanSpaceDialogSubmitResult>;
 }) {
   const gt = useGT();
+  const isEdit = mode === "edit";
   const [title, setTitle] = useState(initialTitle);
   const [goal, setGoal] = useState(initialGoal);
   const [selectedMounts, setSelectedMounts] = useState<ReadonlySet<ProjectId>>(
     () => new Set(initialMountProjectIds),
   );
   const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const toggleMount = (id: ProjectId) => {
     setSelectedMounts((prev) => {
@@ -527,26 +565,38 @@ export function SilanCreateSpaceDialog({
   const handleSave = async () => {
     if (submitting || !title.trim()) return;
     setSubmitting(true);
-    await onSubmit({
-      title: title.trim(),
-      goal: goal.trim(),
-      mountProjectIds: [...selectedMounts],
+    setErrorMessage(null);
+    const outcome = await executeSpaceDialogSubmit({
+      submit: () =>
+        onSubmit({
+          title: title.trim(),
+          goal: goal.trim(),
+          mountProjectIds: [...selectedMounts],
+        }),
+      onClose: () => onOpenChange(false),
+      fallbackError: isEdit ? gt("Could not save space changes.") : gt("Could not create space."),
+      formatFailure: formatSpaceMutationFailure,
     });
     setSubmitting(false);
+    if (!outcome.ok) {
+      setErrorMessage(outcome.error);
+    }
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>
-            <T>Open a space</T>
-          </DialogTitle>
+          <DialogTitle>{isEdit ? <T>Edit space</T> : <T>Open a space</T>}</DialogTitle>
           <DialogDescription>
-            <T>
-              A space is an ongoing effort you and Silan push forward together: topics, notes,
-              companions, and optional code mounts in one home.
-            </T>
+            {isEdit ? (
+              <T>Update this space’s name, goal, and mounts.</T>
+            ) : (
+              <T>
+                A space is an ongoing effort you and Silan push forward together: topics, notes,
+                companions, and optional code mounts in one home.
+              </T>
+            )}
           </DialogDescription>
         </DialogHeader>
 
@@ -623,6 +673,12 @@ export function SilanCreateSpaceDialog({
                 </div>
               )}
             </div>
+
+            {errorMessage ? (
+              <p role="alert" className="text-xs text-destructive">
+                {errorMessage}
+              </p>
+            ) : null}
           </div>
         </DialogPanel>
 
@@ -635,7 +691,7 @@ export function SilanCreateSpaceDialog({
             disabled={!title.trim() || submitting}
             onClick={() => void handleSave()}
           >
-            <T>Open space</T>
+            {isEdit ? <T>Save</T> : <T>Open space</T>}
           </Button>
         </DialogFooter>
       </DialogPopup>

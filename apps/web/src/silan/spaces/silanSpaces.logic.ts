@@ -255,6 +255,42 @@ export function patchSpaceRouteSearch(
 
 export type SilanSpaceLoadViewState = "ready" | "loading" | "not-found";
 
+export type SilanSpaceMutationOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message?: string; readonly failure?: unknown };
+
+export type SilanSpaceDialogSubmitResult = void | boolean | SilanSpaceMutationOutcome;
+
+export async function executeSpaceDialogSubmit(input: {
+  readonly submit: () => SilanSpaceDialogSubmitResult | Promise<SilanSpaceDialogSubmitResult>;
+  readonly onClose: () => void;
+  readonly fallbackError: string;
+  readonly formatFailure?: (failure: unknown) => string | null;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
+  try {
+    const result = await input.submit();
+    if (result === false) {
+      return { ok: false, error: input.fallbackError };
+    }
+    if (result !== undefined && result !== true && !result.ok) {
+      const fromFailure =
+        result.failure !== undefined ? (input.formatFailure?.(result.failure) ?? null) : null;
+      return {
+        ok: false,
+        error: result.message?.trim() || fromFailure?.trim() || input.fallbackError,
+      };
+    }
+    input.onClose();
+    return { ok: true };
+  } catch (error) {
+    const message =
+      error instanceof Error && error.message.trim().length > 0
+        ? error.message.trim()
+        : input.formatFailure?.(error)?.trim() || input.fallbackError;
+    return { ok: false, error: message };
+  }
+}
+
 export function resolveSpacePageLoadState(input: {
   readonly selectionStatus: string;
   readonly environmentId: EnvironmentId | null;

@@ -10,13 +10,14 @@ import {
   type SilanConversation,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanSpaceEntry, SilanSpaceMount } from "@t3tools/contracts/silan/spaces";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   applyProposalReceiptToPrefs,
   buildSilanSpacesView,
   computeMountSharingMap,
   EMPTY_SILAN_SPACE_PREFS,
+  executeSpaceDialogSubmit,
   filterMountableProjects,
   partitionSilanSidebarSpacesAndTopics,
   patchSpaceRouteSearch,
@@ -507,5 +508,81 @@ describe("silanSpaces.logic", () => {
         spacesPending: false,
       }),
     ).toBe("not-found");
+  });
+
+  it("awaits space dialog submission before closing and keeps dialog open with error on failure", async () => {
+    // B27: await-before-close (never closes while promise is still in flight)
+    let resolvePending: ((value: { readonly ok: true }) => void) | null = null;
+    const onCloseAwait = vi.fn();
+    const pendingSubmit = executeSpaceDialogSubmit({
+      submit: () =>
+        new Promise<{ readonly ok: true }>((resolve) => {
+          resolvePending = resolve;
+        }),
+      onClose: onCloseAwait,
+      fallbackError: "Could not save mounts.",
+    });
+    expect(onCloseAwait).not.toHaveBeenCalled();
+    resolvePending!({ ok: true });
+    await expect(pendingSubmit).resolves.toEqual({ ok: true });
+    expect(onCloseAwait).toHaveBeenCalledTimes(1);
+
+    // B08: close-on-success for void and boolean true submissions
+    const onCloseVoid = vi.fn();
+    await expect(
+      executeSpaceDialogSubmit({
+        submit: async () => undefined,
+        onClose: onCloseVoid,
+        fallbackError: "Could not create space.",
+      }),
+    ).resolves.toEqual({ ok: true });
+    expect(onCloseVoid).toHaveBeenCalledTimes(1);
+
+    const onCloseTrue = vi.fn();
+    await expect(
+      executeSpaceDialogSubmit({
+        submit: async () => true,
+        onClose: onCloseTrue,
+        fallbackError: "Could not create space.",
+      }),
+    ).resolves.toEqual({ ok: true });
+    expect(onCloseTrue).toHaveBeenCalledTimes(1);
+
+    // B08 & B27: keep open and surface error on false, structured failure, or rejection
+    const onCloseFalse = vi.fn();
+    await expect(
+      executeSpaceDialogSubmit({
+        submit: async () => false,
+        onClose: onCloseFalse,
+        fallbackError: "Could not create space.",
+      }),
+    ).resolves.toEqual({ ok: false, error: "Could not create space." });
+    expect(onCloseFalse).not.toHaveBeenCalled();
+
+    const onCloseStructured = vi.fn();
+    await expect(
+      executeSpaceDialogSubmit({
+        submit: async () => ({
+          ok: false as const,
+          failure: { _tag: "Failure", reason: "denied" },
+        }),
+        onClose: onCloseStructured,
+        fallbackError: "Could not save mounts.",
+        formatFailure: () => "Mount permission denied.",
+      }),
+    ).resolves.toEqual({ ok: false, error: "Mount permission denied." });
+    expect(onCloseStructured).not.toHaveBeenCalled();
+
+    const onCloseRejected = vi.fn();
+    await expect(
+      executeSpaceDialogSubmit({
+        submit: async () => {
+          throw new Error("Space name already exists.");
+        },
+        onClose: onCloseRejected,
+        fallbackError: "Could not create space.",
+      }),
+    ).resolves.toEqual({ ok: false, error: "Space name already exists." });
+    expect(onCloseRejected).not.toHaveBeenCalled();
   });
 });

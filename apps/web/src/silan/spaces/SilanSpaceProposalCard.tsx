@@ -460,8 +460,9 @@ function SilanSpaceProposalCard({
               notesToLink: resolveNotesToLink(),
               mountProjectIds: values.mountProjectIds,
             });
-            setCustomizeOpen(false);
-            if (spaceId) openSpaceRoute(spaceId);
+            if (!spaceId) return false;
+            openSpaceRoute(spaceId);
+            return true;
           }}
         />
       ) : null}

@@ -1138,12 +1138,13 @@ export function SilanTopicDetailsCard({
           mountableProjects={mountableProjects}
           mountSharingMap={mountSharingMap}
           onSubmit={async (values) => {
-            await createSpace({
+            const createdId = await createSpace({
               title: values.title,
               goal: values.goal,
               conversationIds: [conversationId],
               mountProjectIds: values.mountProjectIds,
             });
+            return createdId !== null;
           }}
         />
       ) : null}
