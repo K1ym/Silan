@@ -1,9 +1,13 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { SilanBotGroupId, SilanBotId } from "@t3tools/contracts/silan/bots";
+import { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
+  resolveThreadNotificationTarget,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 
@@ -242,5 +246,102 @@ describe("isSnoozedForNotification", () => {
     ],
   ])("a completion %s is suppressed: %s", (_name, shell, completedAt, now, expected) => {
     expect(isSnoozedForNotification(shell, completedAt, now)).toBe(expected);
+  });
+});
+
+describe("resolveThreadNotificationTarget", () => {
+  const envId = EnvironmentId.make("remote-1");
+  const threadId = ThreadId.make("thread-1");
+  const convId = SilanConversationId.make("c".repeat(32));
+  const botId = SilanBotId.make("b".repeat(32));
+  const groupId = SilanBotGroupId.make("g".repeat(32));
+
+  it("routes pending approvals to /inbox, Silan works to /, bot tasks to /bots or /groups, and falls back to the thread page", () => {
+    expect(
+      resolveThreadNotificationTarget({
+        environmentId: envId,
+        threadId,
+        status: "approval",
+        explicitEnvironmentId: envId,
+        works: [{ conversationId: convId, delegation: { threadId } as never }],
+      }),
+    ).toEqual({ kind: "silan-inbox", explicitEnvironmentId: envId });
+
+    expect(
+      resolveThreadNotificationTarget({
+        environmentId: envId,
+        threadId,
+        status: "ready",
+        explicitEnvironmentId: undefined,
+        works: [],
+        pendingDecisions: [{ threadId }],
+      }),
+    ).toEqual({ kind: "silan-inbox", explicitEnvironmentId: undefined });
+
+    expect(
+      resolveThreadNotificationTarget({
+        environmentId: envId,
+        threadId,
+        status: "ready",
+        explicitEnvironmentId: envId,
+        works: [{ conversationId: convId, delegation: { threadId } as never }],
+      }),
+    ).toEqual({
+      kind: "silan-topic",
+      explicitEnvironmentId: envId,
+      conversationId: convId,
+    });
+
+    expect(
+      resolveThreadNotificationTarget({
+        environmentId: envId,
+        threadId,
+        status: "ready",
+        explicitEnvironmentId: envId,
+        works: [],
+        threadAssignments: [{ threadId, botId, groupId: null, conversationId: null }],
+      }),
+    ).toEqual({
+      kind: "silan-bot",
+      explicitEnvironmentId: envId,
+      botId,
+    });
+
+    expect(
+      resolveThreadNotificationTarget({
+        environmentId: envId,
+        threadId,
+        status: "ready",
+        explicitEnvironmentId: undefined,
+        works: [],
+        threadAssignments: [{ threadId, botId, groupId, conversationId: null }],
+      }),
+    ).toEqual({
+      kind: "silan-group",
+      explicitEnvironmentId: undefined,
+      groupId,
+    });
+
+    expect(
+      resolveThreadNotificationTarget({
+        environmentId: envId,
+        threadId,
+        status: "ready",
+        explicitEnvironmentId: undefined,
+        works: [],
+        threadAssignments: [],
+      }),
+    ).toEqual({ kind: "thread", environmentId: envId, threadId });
+
+    expect(
+      resolveThreadNotificationTarget({
+        environmentId: envId,
+        threadId,
+        status: "approval",
+        explicitEnvironmentId: envId,
+        silanEnabled: false,
+        works: [{ conversationId: convId, delegation: { threadId } as never }],
+      }),
+    ).toEqual({ kind: "thread", environmentId: envId, threadId });
   });
 });

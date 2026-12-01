@@ -7,12 +7,14 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type { SilanBotGroupId, SilanBotId } from "@t3tools/contracts/silan/bots";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -22,8 +24,21 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import {
+  isSilanCompanionPath,
+  parseActiveSilanCompanionRoute,
+} from "../silan/shell/silanCompanionNavigation";
+import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanNavigation";
+import { readSilanRouteMemory, rememberSilanRouteSelection } from "../silan/shell/silanShellState";
+import {
+  rememberSilanThreadReturnOrigin,
+  type SilanThreadReturnOrigin,
+} from "../silan/shell/silanThreadReturn";
 import { environmentSummaries } from "../state/presentation";
+import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { serverEnvironment } from "../state/server";
 import { environmentShell } from "../state/shell";
+import { silan } from "../state/silan";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
@@ -34,10 +49,12 @@ import {
   unlockNotificationAudio,
 } from "../threadNotifications";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
+import { isSilanEntryPath, validateSilanSearch } from "./silan/SilanConversation.logic";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
+  resolveThreadNotificationTarget,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -130,6 +147,126 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
+  const readCurrentReturnOrigin = (): SilanThreadReturnOrigin => {
+    const pathname = router.state.location?.pathname ?? "";
+    const rawSearch = (router.state.location?.search ?? {}) as Record<string, unknown>;
+    const routeMemory = readSilanRouteMemory();
+    const parsedSearch = validateSilanSearch(rawSearch);
+    const onSilanSurface =
+      isSilanEntryPath(pathname) ||
+      pathname === "/notes" ||
+      pathname === "/her" ||
+      pathname === "/inbox" ||
+      isSilanCompanionPath(pathname);
+    const currentExplicitEnv = onSilanSurface
+      ? parsedSearch.environmentId
+      : routeMemory.explicitEnvironmentId;
+    const companion = parseActiveSilanCompanionRoute(pathname);
+    if (companion?.kind === "group") {
+      return {
+        kind: "group",
+        explicitEnvironmentId: currentExplicitEnv,
+        groupId: companion.groupId as SilanBotGroupId,
+      };
+    }
+    if (companion?.kind === "bot") {
+      return {
+        kind: "bot",
+        explicitEnvironmentId: currentExplicitEnv,
+        botId: companion.botId as SilanBotId,
+      };
+    }
+    const resolvedEnv = currentExplicitEnv ?? registry.get(primaryEnvironmentIdAtom);
+    const conversationId =
+      isSilanEntryPath(pathname) && parsedSearch.conversationId !== undefined
+        ? parsedSearch.conversationId
+        : resolvedEnv !== null
+          ? routeMemory.conversationByEnvironment.get(resolvedEnv)
+          : undefined;
+    return {
+      kind: "topic",
+      explicitEnvironmentId: currentExplicitEnv,
+      ...(conversationId === undefined ? {} : { conversationId }),
+    };
+  };
+
+  const openNotificationTarget = (environmentId: EnvironmentId, state: NotificationState) => {
+    const primaryEnvironmentId = registry.get(primaryEnvironmentIdAtom);
+    const explicitEnvironmentId =
+      primaryEnvironmentId !== null && environmentId === primaryEnvironmentId
+        ? undefined
+        : environmentId;
+    const serverConfig = registry.get(serverEnvironment.configValueAtom(environmentId));
+    const silanEnabled = serverConfig?.silanConversations === true;
+    const works = silanEnabled ? registry.get(silan.environmentWorksAtom(environmentId)) : [];
+    const botRosterResult = silanEnabled ? registry.get(silan.botRosterAtom(environmentId)) : null;
+    const botRoster =
+      botRosterResult !== null && AsyncResult.isSuccess(botRosterResult)
+        ? botRosterResult.value
+        : null;
+
+    const destination = resolveThreadNotificationTarget({
+      environmentId,
+      threadId: state.thread.id,
+      status: state.status,
+      explicitEnvironmentId,
+      silanEnabled,
+      works,
+      ...(botRoster === null
+        ? {}
+        : {
+            threadAssignments: botRoster.threadAssignments,
+            pendingDecisions: botRoster.pendingDecisions,
+          }),
+    });
+
+    switch (destination.kind) {
+      case "silan-inbox":
+        void router.navigate({
+          to: "/inbox",
+          search: silanEnvironmentSearch(destination.explicitEnvironmentId),
+        });
+        return;
+      case "silan-topic":
+        rememberSilanRouteSelection({
+          explicitEnvironmentId: destination.explicitEnvironmentId,
+          resolvedEnvironmentId: environmentId,
+          conversationId: destination.conversationId,
+        });
+        void router.navigate({
+          to: "/",
+          search: silanHomeSearch({
+            explicitEnvironmentId: destination.explicitEnvironmentId,
+            conversationId: destination.conversationId,
+          }),
+        });
+        return;
+      case "silan-group":
+        void router.navigate({
+          to: "/groups/$groupId",
+          params: { groupId: destination.groupId },
+          search: silanEnvironmentSearch(destination.explicitEnvironmentId),
+        });
+        return;
+      case "silan-bot":
+        void router.navigate({
+          to: "/bots/$botId",
+          params: { botId: destination.botId },
+          search: silanEnvironmentSearch(destination.explicitEnvironmentId),
+        });
+        return;
+      case "thread":
+        rememberSilanThreadReturnOrigin(
+          scopeThreadRef(destination.environmentId, destination.threadId),
+          readCurrentReturnOrigin(),
+        );
+        void router.navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: destination.environmentId, threadId: destination.threadId },
+        });
+    }
+  };
+
   const present = (
     environmentId: EnvironmentId,
     state: NotificationState,
@@ -192,10 +329,7 @@ export function startThreadNotifications(
           children: m(msg("Open thread")),
           onClick: () => {
             toastManager.close(toastId);
-            void router.navigate({
-              to: "/$environmentId/$threadId",
-              params: { environmentId, threadId: thread.id },
-            });
+            openNotificationTarget(environmentId, state);
           },
         },
       });
@@ -222,10 +356,7 @@ export function startThreadNotifications(
         notification.close();
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: thread.id },
-        });
+        openNotificationTarget(environmentId, state);
       });
     } catch {
       // Some browsers expose Notification but reject desktop presentation.

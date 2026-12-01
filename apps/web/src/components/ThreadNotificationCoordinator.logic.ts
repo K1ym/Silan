@@ -2,8 +2,103 @@ import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type {
+  SilanBotDecision,
+  SilanBotGroupId,
+  SilanBotId,
+  SilanBotThreadAssignment,
+} from "@t3tools/contracts/silan/bots";
+import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
+import type { SilanWork } from "@t3tools/contracts/silan/work";
+
+import type { SidebarThreadStatus } from "./Sidebar.logic";
 
 export type ThreadNotificationKind = "input" | "completion";
+
+export type ThreadNotificationDestination =
+  | {
+      readonly kind: "silan-inbox";
+      readonly explicitEnvironmentId: EnvironmentId | undefined;
+    }
+  | {
+      readonly kind: "silan-topic";
+      readonly explicitEnvironmentId: EnvironmentId | undefined;
+      readonly conversationId: SilanConversationId;
+    }
+  | {
+      readonly kind: "silan-group";
+      readonly explicitEnvironmentId: EnvironmentId | undefined;
+      readonly groupId: SilanBotGroupId;
+    }
+  | {
+      readonly kind: "silan-bot";
+      readonly explicitEnvironmentId: EnvironmentId | undefined;
+      readonly botId: SilanBotId;
+    }
+  | {
+      readonly kind: "thread";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+    };
+
+export function resolveThreadNotificationTarget(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly status: SidebarThreadStatus;
+  readonly explicitEnvironmentId: EnvironmentId | undefined;
+  readonly silanEnabled?: boolean | undefined;
+  readonly works: ReadonlyArray<Pick<SilanWork, "conversationId" | "delegation">>;
+  readonly threadAssignments?: ReadonlyArray<
+    Pick<SilanBotThreadAssignment, "threadId" | "botId" | "groupId" | "conversationId">
+  >;
+  readonly pendingDecisions?: ReadonlyArray<Pick<SilanBotDecision, "threadId">>;
+}): ThreadNotificationDestination {
+  if (input.silanEnabled === false) {
+    return { kind: "thread", environmentId: input.environmentId, threadId: input.threadId };
+  }
+  const hasPendingDecision =
+    input.pendingDecisions?.some((decision) => decision.threadId === input.threadId) ?? false;
+  if (input.status === "approval" || hasPendingDecision) {
+    return {
+      kind: "silan-inbox",
+      explicitEnvironmentId: input.explicitEnvironmentId,
+    };
+  }
+  const matchingWork = input.works.find((work) => work.delegation?.threadId === input.threadId);
+  if (matchingWork) {
+    return {
+      kind: "silan-topic",
+      explicitEnvironmentId: input.explicitEnvironmentId,
+      conversationId: matchingWork.conversationId,
+    };
+  }
+  const matchingAssignment = input.threadAssignments?.find(
+    (assignment) => assignment.threadId === input.threadId,
+  );
+  if (matchingAssignment) {
+    if (matchingAssignment.groupId !== null) {
+      return {
+        kind: "silan-group",
+        explicitEnvironmentId: input.explicitEnvironmentId,
+        groupId: matchingAssignment.groupId,
+      };
+    }
+    if (matchingAssignment.conversationId !== null) {
+      return {
+        kind: "silan-topic",
+        explicitEnvironmentId: input.explicitEnvironmentId,
+        conversationId: matchingAssignment.conversationId,
+      };
+    }
+    return {
+      kind: "silan-bot",
+      explicitEnvironmentId: input.explicitEnvironmentId,
+      botId: matchingAssignment.botId,
+    };
+  }
+  return { kind: "thread", environmentId: input.environmentId, threadId: input.threadId };
+}
 
 export interface ThreadNotificationObservation {
   /** Status and request key, or status and run without a request, while the thread needs attention. */
