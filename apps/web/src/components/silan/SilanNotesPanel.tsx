@@ -74,7 +74,7 @@ import {
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { useNoteFileStore } from "../../state/noteFiles";
-import { silan } from "../../state/silan";
+import { silan, silanDrafts } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button, InlineButton } from "../ui/button";
 import {
@@ -297,7 +297,7 @@ export default function SilanNotesPanel({
   const tocEntries = page && !isSidePanel ? extractNoteTocEntries(page, untitledLabel) : [];
 
   const openNoteInChat = useStableCallback(
-    (targetPageId: SilanWorkObjectId, blockIds?: readonly string[]) => {
+    (targetPageId: SilanWorkObjectId, blockIds?: readonly string[], promptText?: string) => {
       const targetPage = state.pages[targetPageId];
       const nextRef = {
         kind: "note" as const,
@@ -307,6 +307,9 @@ export default function SilanNotesPanel({
       if (isSidePanel) {
         if (validRef(nextRef)) {
           updatePanel(environmentId, { pageId: targetPageId, reference: nextRef });
+        }
+        if (promptText?.trim()) {
+          silanDrafts.setText(registry, environmentId, activeConversation?.id ?? null, promptText);
         }
         queueMicrotask(() => {
           focusSilanComposer();
@@ -324,6 +327,9 @@ export default function SilanNotesPanel({
         ...(blockIds && blockIds.length > 0 ? { noteBlockIds: blockIds } : {}),
         title: tabTitle,
       });
+      if (promptText?.trim()) {
+        silanDrafts.setText(registry, environmentId, null, promptText);
+      }
       queueMicrotask(() => {
         focusSilanComposer();
       });
@@ -668,8 +674,8 @@ export default function SilanNotesPanel({
                     onKeepBlock={(blockId, rev) => {
                       markBlocksReviewed(page.id, [{ blockId, revision: rev }]);
                     }}
-                    onAskSilan={(blockIds) => {
-                      if (validId(page.id)) openNoteInChat(page.id, blockIds);
+                    onAskSilan={(blockIds, promptText) => {
+                      if (validId(page.id)) openNoteInChat(page.id, blockIds, promptText);
                     }}
                   />
                 </div>
@@ -757,7 +763,7 @@ function NoteDocumentWithCoEditing({
   readonly onMoveToSpace: (spaceId: SilanSpaceId | null) => void;
   readonly onClearActiveReviewBlock: () => void;
   readonly onKeepBlock: (blockId: string, revision: number) => void;
-  readonly onAskSilan: (blockIds: readonly string[]) => void;
+  readonly onAskSilan: (blockIds: readonly string[], promptText?: string) => void;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -871,7 +877,7 @@ function NoteDocumentWithCoEditing({
             actions={acts}
             environmentId={environmentId}
             objectId={page.id as SilanWorkObjectId}
-            onAskSilan={(blockIds) => onAskSilan(blockIds)}
+            onAskSilan={(blockIds, promptText) => onAskSilan(blockIds, promptText)}
           />
         )}
       />

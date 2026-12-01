@@ -14,6 +14,7 @@ import {
   buildNoteBreadcrumbSegments,
   buildSilanNotesSidebarModel,
   computeInPlaceWritebackBlockChanges,
+  computeSelectionToolbarPosition,
   computeSiblingDropOrder,
   extractNoteTocEntries,
   resolveNoteEffectiveSpaceId,
@@ -514,5 +515,27 @@ describe("silanNotes.logic", () => {
         hasSyncedOnce: true,
       }),
     ).toEqual({ kind: "noop" });
+  });
+
+  it("places the expanded selection rewrite card strictly above or below the selection so selected text stays visible", () => {
+    const above = computeSelectionToolbarPosition({
+      anchor: { left: 300, top: 500, bottom: 524 },
+      width: 428,
+      height: 180,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    });
+    expect(above.placement).toBe("above");
+    expect(above.top + 180).toBeLessThanOrEqual(500 - 8);
+
+    const below = computeSelectionToolbarPosition({
+      anchor: { left: 300, top: 100, bottom: 124 },
+      width: 428,
+      height: 180,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    });
+    expect(below.placement).toBe("below");
+    expect(below.top).toBeGreaterThanOrEqual(124 + 8);
   });
 });

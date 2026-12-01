@@ -638,6 +638,39 @@ export function resolveSilanNotesUrlSync(input: {
   return { kind: "noop" };
 }
 
+export function computeSelectionToolbarPosition(input: {
+  readonly anchor: { readonly left: number; readonly top: number; readonly bottom: number };
+  readonly width: number;
+  readonly height: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly gap?: number;
+  readonly margin?: number;
+}): { readonly left: number; readonly top: number; readonly placement: "above" | "below" } {
+  const gap = input.gap ?? 8;
+  const margin = input.margin ?? 12;
+  const left = Math.max(
+    margin,
+    Math.min(input.anchor.left, input.viewportWidth - input.width - margin),
+  );
+  const fitsAbove = input.anchor.top - input.height - gap >= margin;
+  const fitsBelow = input.anchor.bottom + gap + input.height <= input.viewportHeight - margin;
+  const spaceAbove = input.anchor.top - margin;
+  const spaceBelow = input.viewportHeight - input.anchor.bottom - margin;
+  const placement: "above" | "below" = fitsAbove
+    ? "above"
+    : fitsBelow
+      ? "below"
+      : spaceBelow >= spaceAbove
+        ? "below"
+        : "above";
+  const top =
+    placement === "below"
+      ? Math.min(input.viewportHeight - input.height - margin, input.anchor.bottom + gap)
+      : Math.max(margin, input.anchor.top - input.height - gap);
+  return { left, top, placement };
+}
+
 export type SilanSelectionRewritePreset = "tighten" | "tone" | "custom";
 
 /** Wire changes for a chat reply replacing its anchored excerpt in place:

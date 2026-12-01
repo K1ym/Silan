@@ -13,7 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
 import { BoldIcon, CodeIcon, ItalicIcon, Link2Icon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { Button, InlineButton } from "../../components/ui/button";
@@ -21,7 +21,10 @@ import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
-import type { SilanSelectionRewritePreset } from "./silanNotes.logic";
+import {
+  computeSelectionToolbarPosition,
+  type SilanSelectionRewritePreset,
+} from "./silanNotes.logic";
 
 function isImeComposing(event: {
   readonly nativeEvent: KeyboardEvent;
@@ -88,7 +91,7 @@ export function SilanSelectionActions({
   readonly actions: DocumentSelectionToolbarActions;
   readonly environmentId: EnvironmentId;
   readonly objectId: SilanWorkObjectId;
-  readonly onAskSilan: (blockIds: readonly string[], selectedText: string) => void;
+  readonly onAskSilan: (blockIds: readonly string[], promptText?: string) => void;
 }) {
   const gt = useGT();
   const rewriteSelection = useAtomCommand(silan.notes.rewriteSelection, {
@@ -206,10 +209,14 @@ export function SilanSelectionActions({
 
   // Re-anchor on every size change so a long preview never covers the selection.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track the floating bar height for clamped positioning.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = barRef.current;
     if (!node) return;
-    return observeResize(node, () => setBarHeight(node.offsetHeight));
+    const measure = () => {
+      if (node.offsetHeight > 0) setBarHeight(node.offsetHeight);
+    };
+    measure();
+    return observeResize(node, measure);
   }, []);
 
   const openPreset = (preset: SilanSelectionRewritePreset) => {
@@ -254,12 +261,14 @@ export function SilanSelectionActions({
   const viewportWidth = typeof window === "undefined" ? 1280 : window.innerWidth;
   const viewportHeight = typeof window === "undefined" ? 800 : window.innerHeight;
   const barWidth = activeMorph ? Math.min(428, viewportWidth - 24) : 396;
-  const estimatedHeight = activeMorph ? barHeight : 36;
-  const placeBelow = state.anchor.top < estimatedHeight + 16;
-  const clampedLeft = Math.max(12, Math.min(state.anchor.left, viewportWidth - barWidth - 12));
-  const clampedTop = placeBelow
-    ? Math.min(viewportHeight - estimatedHeight - 12, state.anchor.bottom + 8)
-    : Math.max(12, state.anchor.top - (activeMorph ? 8 : estimatedHeight + 8));
+  const estimatedHeight = activeMorph ? Math.max(barHeight, 148) : 36;
+  const { left: clampedLeft, top: clampedTop } = computeSelectionToolbarPosition({
+    anchor: state.anchor,
+    width: barWidth,
+    height: estimatedHeight,
+    viewportWidth,
+    viewportHeight,
+  });
 
   const snippet =
     selectedText.length > 52 ? `${selectedText.slice(0, 52).trimEnd()}…` : selectedText;
@@ -302,7 +311,7 @@ export function SilanSelectionActions({
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               actions.close();
-              onAskSilan(blockIds, selectedText);
+              onAskSilan(blockIds);
             }}
           >
             {gt("Ask Silan", { $context: "silan notes selection bar" })}

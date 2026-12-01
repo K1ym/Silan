@@ -1,6 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { SilanBotId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanBotId,
+  SilanConversationId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import { SilanObjectRef } from "@t3tools/contracts/silan/notes";
 import { UiProvider } from "@t3tools/notes/app/ui-context";
 import { WorkspaceProvider, useWorkspace } from "@t3tools/notes/app/workspace-context";
@@ -16,7 +20,11 @@ import { ArrowUpRightIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { type SilanNoteSurface, useRightPanelStore } from "../../rightPanelStore";
+import {
+  parseSilanPanelRef,
+  type SilanNoteSurface,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { SilanNoteAuthorshipLayer } from "../../silan/notes/SilanNoteAuthorshipLayer";
 import { SilanSelectionActions } from "../../silan/notes/SilanSelectionActions";
 import {
@@ -30,13 +38,14 @@ import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
 import { useEnvironment } from "../../state/environments";
 import { useNoteFileStore } from "../../state/noteFiles";
-import { silan } from "../../state/silan";
+import { silan, silanDrafts } from "../../state/silan";
 import { Button, InlineButton } from "../ui/button";
 import { NotesSurface } from "./NotesSurface";
 import { SilanPaper, SilanPaperCallout } from "./SilanPaper";
 
 const validRef = Schema.is(SilanObjectRef);
 const validId = Schema.is(SilanWorkObjectId);
+const validConversationId = Schema.is(SilanConversationId);
 const unloadGuards = new WeakSet<object>();
 const foldsByEditor = new WeakMap<object, ReturnType<typeof createReadingFolds>>();
 
@@ -312,13 +321,29 @@ export default function SilanNoteSurfacePanel({
                   onKeepBlock={(blockId, rev) => {
                     markBlocksReviewed(page.id, [{ blockId, revision: rev }]);
                   }}
-                  onAskSilan={(blockIds) => {
+                  onAskSilan={(blockIds, promptText) => {
                     const selected = {
                       kind: "note" as const,
                       objectId: page.id,
                       ...(blockIds.length ? { blockIds } : {}),
                     };
                     if (validRef(selected)) updatePanel(environmentId, { reference: selected });
+                    if (promptText?.trim()) {
+                      const parsedHost = parseSilanPanelRef(hostRef);
+                      if (parsedHost?.kind === "topic") {
+                        const targetConversationId =
+                          parsedHost.conversationId &&
+                          validConversationId(parsedHost.conversationId)
+                            ? parsedHost.conversationId
+                            : null;
+                        silanDrafts.setText(
+                          registry,
+                          environmentId,
+                          targetConversationId,
+                          promptText,
+                        );
+                      }
+                    }
                     focusSilanComposer();
                   }}
                 />
@@ -385,7 +410,7 @@ function SidePanelDocumentBody({
   readonly activeReviewBlockId: string | null;
   readonly onClearActiveReviewBlock: () => void;
   readonly onKeepBlock: (blockId: string, revision: number) => void;
-  readonly onAskSilan: (blockIds: readonly string[]) => void;
+  readonly onAskSilan: (blockIds: readonly string[], promptText?: string) => void;
 }) {
   const { applyBlockMutations } = useWorkspace();
 
@@ -402,7 +427,7 @@ function SidePanelDocumentBody({
             actions={acts}
             environmentId={environmentId}
             objectId={page.id as SilanWorkObjectId}
-            onAskSilan={(blockIds) => onAskSilan(blockIds)}
+            onAskSilan={(blockIds, promptText) => onAskSilan(blockIds, promptText)}
           />
         )}
       />

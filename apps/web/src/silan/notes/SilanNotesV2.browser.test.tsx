@@ -72,7 +72,7 @@ vi.mock(import("../../state/silan"), async () => {
         },
       },
     } as never,
-    silanDrafts: {} as never,
+    silanDrafts: { setText: vi.fn() } as never,
   };
 });
 
@@ -573,6 +573,11 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await expect.element(selectionBar).toHaveAttribute("data-morphed", "true");
     await expect.element(page.getByTestId("silan-selection-preview")).toBeVisible();
     expect(getComputedStyle(selectionBar.element()).boxShadow).not.toBe("none");
+    const morphedRect = selectionBar.element().getBoundingClientRect();
+    const selectedRect = userEditable.getBoundingClientRect();
+    expect(morphedRect.bottom <= selectedRect.top || morphedRect.top >= selectedRect.bottom).toBe(
+      true,
+    );
 
     await userEvent.click(selectionBar.getByRole("button", { name: "Replace ⏎" }));
     await expect.element(selectionBar).not.toBeInTheDocument();
