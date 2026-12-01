@@ -349,7 +349,7 @@ export default function SilanNoteSurfacePanel({
           <span className="min-w-0 truncate text-muted-foreground">{statusText}</span>
           <Link
             to="/notes"
-            search={{ environmentId }}
+            search={{ environmentId, ...(pageId ? { pageId } : {}) }}
             onClick={() => {
               if (pageId) updatePanel(environmentId, { pageId });
             }}

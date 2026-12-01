@@ -58,6 +58,7 @@ import {
 } from "./silanPalette.logic";
 import { mutateSilanSpaceCommand, setSilanConversationSpaceCommand } from "./silanPaletteCommands";
 import "./silanPalette.css";
+import { openSilanNote } from "../shell/silanNavigation";
 
 type PaletteSubmode = "search" | "move" | "create-space" | "create-and-move";
 
@@ -465,14 +466,12 @@ export function SilanCommandPaletteDialog(props: {
           }
           return;
         }
-        useRightPanelStore.getState().updateSilanNotesPanel(environmentId, {
-          pageId: row.noteId,
-          reference: null,
-        });
+        useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { reference: null });
         props.setOpen(false);
-        await navigate({
-          to: "/notes",
-          search: explicitEnvParam ? { environmentId: explicitEnvParam } : {},
+        await openSilanNote(navigate, {
+          environmentId,
+          explicitEnvironmentId: explicitEnvParam,
+          pageId: row.noteId,
         });
         return;
       }

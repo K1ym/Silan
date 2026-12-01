@@ -64,6 +64,7 @@ import {
   type SilanInboxSourceLink,
 } from "./silanInbox.logic";
 import "./silanInbox.css";
+import { openSilanNote } from "../shell/silanNavigation";
 
 const noCapability = Atom.make(false);
 
@@ -465,13 +466,10 @@ function SilanInboxConnectedView({
         openConversation(sourceLink.conversationId);
         return;
       case "note":
-        useRightPanelStore.getState().updateSilanNotesPanel(environmentId, {
+        void openSilanNote(navigate, {
+          environmentId,
+          explicitEnvironmentId,
           pageId: sourceLink.pageId,
-        });
-        void navigate({
-          to: "/notes",
-          search:
-            explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
         });
         return;
       case "group":

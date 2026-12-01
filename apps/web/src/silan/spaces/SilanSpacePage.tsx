@@ -40,7 +40,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { cn, randomUUID } from "../../lib/utils";
-import { useRightPanelStore } from "../../rightPanelStore";
 import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
@@ -68,6 +67,7 @@ import {
   type SpaceRouteSearch,
 } from "./silanSpaces.logic";
 import { useSilanSpacesState } from "./silanSpacesState";
+import { openSilanNote, silanEnvironmentSearch } from "../shell/silanNavigation";
 
 const noCapabilityAtom = Atom.make(false);
 const emptySilanStateAtom = Atom.make(emptySilanState);
@@ -455,7 +455,7 @@ export function SilanSpacePage({
     if (!notesSupported) {
       void navigate({
         to: "/notes",
-        ...(search.environmentId ? { search: { environmentId: search.environmentId } } : {}),
+        search: silanEnvironmentSearch(search.environmentId),
       });
       return;
     }
@@ -477,10 +477,10 @@ export function SilanSpacePage({
     });
     if (outcome._tag === "Success") {
       notesQuery.refresh();
-      useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { pageId: newObjectId });
-      void navigate({
-        to: "/notes",
-        ...(search.environmentId ? { search: { environmentId: search.environmentId } } : {}),
+      void openSilanNote(navigate, {
+        environmentId,
+        explicitEnvironmentId: search.environmentId,
+        pageId: newObjectId,
       });
     }
   };
@@ -668,11 +668,10 @@ export function SilanSpacePage({
                   <button
                     type="button"
                     onClick={() =>
-                      void navigate({
-                        to: "/notes",
-                        ...(search.environmentId
-                          ? { search: { environmentId: search.environmentId } }
-                          : {}),
+                      void openSilanNote(navigate, {
+                        environmentId,
+                        explicitEnvironmentId: search.environmentId,
+                        pageId: page.id,
                       })
                     }
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-start outline-none"
@@ -1277,7 +1276,7 @@ export function SilanSpacePage({
           onOpenNotes={() =>
             void navigate({
               to: "/notes",
-              ...(search.environmentId ? { search: { environmentId: search.environmentId } } : {}),
+              search: silanEnvironmentSearch(search.environmentId),
             })
           }
           onNewTopic={() => {

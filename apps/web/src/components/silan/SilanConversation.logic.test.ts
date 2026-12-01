@@ -9,6 +9,7 @@ import {
   silanComposerAction,
   silanShortcutSearch,
   isSilanEntryPath,
+  validateSilanNotesSearch,
   validateSilanSearch,
 } from "./SilanConversation.logic";
 
@@ -23,6 +24,11 @@ describe("Silan routes", () => {
     ).toEqual({ environmentId: "remote", conversationId: "conversation-1" });
     expect(validateSilanSearch({ environmentId: "remote" })).toEqual({ environmentId: "remote" });
     expect(validateSilanSearch({ environmentId: 123, conversationId: ["bad"] })).toEqual({});
+    expect(validateSilanNotesSearch({ environmentId: "remote", pageId: "note_1", x: 1 })).toEqual({
+      environmentId: "remote",
+      pageId: "note_1",
+    });
+    expect(validateSilanNotesSearch({ pageId: 42 })).toEqual({});
   });
 
   it("opens the same Silan conversation or starts a draft on its selected environment", () => {

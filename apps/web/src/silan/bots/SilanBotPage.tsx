@@ -67,7 +67,6 @@ import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { cn, newMessageId, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
-import { useRightPanelStore } from "../../rightPanelStore";
 import { useProjects, useThreadShells, useThreadVisibleTurnItems } from "../../state/entities";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { silan } from "../../state/silan";
@@ -113,6 +112,7 @@ import {
 } from "./SilanBotAvatar";
 import { BotDecisionCard } from "./BotDecisionCard";
 import { CreateGroupDialog } from "./SilanGroupPage";
+import { openSilanNote } from "../shell/silanNavigation";
 
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
 const NEW_THREAD_SENTINEL = "__new_bot_thread__";
@@ -358,7 +358,6 @@ function BotSkillsAndNotesTab({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const updateNotesPanel = useRightPanelStore((store) => store.updateSilanNotesPanel);
   const noteQuery = useBotSkillNote(environmentId, bot.skillNoteId);
   const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
   const mutateNotes = useAtomCommand(silan.notes.mutate, { reportFailure: false });
@@ -399,10 +398,10 @@ function BotSkillsAndNotesTab({
 
   const handleOpenInNotes = () => {
     if (!bot.skillNoteId) return;
-    updateNotesPanel(environmentId, { pageId: bot.skillNoteId });
-    void navigate({
-      to: "/notes",
-      search: { environmentId },
+    void openSilanNote(navigate, {
+      environmentId,
+      explicitEnvironmentId: environmentId,
+      pageId: bot.skillNoteId,
     });
   };
 

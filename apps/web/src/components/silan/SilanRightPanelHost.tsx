@@ -66,6 +66,7 @@ import {
   resolveSilanRightPanelInlineBounds,
   SILAN_RIGHT_PANEL_PORTRAIT_MEDIA_QUERY,
 } from "./silanRightPanelLayout.logic";
+import { openSilanNote, silanHomeSearch } from "../../silan/shell/silanNavigation";
 
 function measureSilanAvailableMainWidth(shell: HTMLElement): number {
   const cs = getComputedStyle(shell);
@@ -396,20 +397,21 @@ export function SilanRightPanelHost({
     if (!activeSurface) return;
     if (activeSurface.kind === "silan-note") {
       handleClosePanel();
-      void navigate({
-        to: "/notes",
-        search: { environmentId },
+      void openSilanNote(navigate, {
+        environmentId,
+        explicitEnvironmentId: environmentId,
+        pageId: activeSurface.pageId,
       });
       return;
     }
     if (activeSurface.kind === "silan-chat") {
       handleClosePanel();
       void navigate({
-        to: "/silan",
-        search: {
-          environmentId,
-          ...(activeSurface.conversationId ? { conversationId: activeSurface.conversationId } : {}),
-        },
+        to: "/",
+        search: silanHomeSearch({
+          explicitEnvironmentId: environmentId,
+          conversationId: activeSurface.conversationId ?? undefined,
+        }),
       });
       return;
     }
