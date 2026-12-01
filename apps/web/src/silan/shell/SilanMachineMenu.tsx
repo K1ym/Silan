@@ -9,6 +9,10 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../com
 import { cn } from "../../lib/utils";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { resolveSilanMachineDisplayLabel } from "./silanMachineLabel.logic";
+import {
+  resolveSilanMachineMenuMode,
+  shouldShowManageDevicesAndAccount,
+} from "./silanMachineMenu.logic";
 
 interface SilanMachineMenuProps {
   readonly environments: ReadonlyArray<EnvironmentPresentation>;
@@ -56,7 +60,40 @@ function SilanMachineMenuInner({
   );
   const selectedPhase = selectedEnvironment?.connection.phase ?? "offline";
   const isSignedInAccount = accountEmail !== null;
-  const showManageRow = isSignedInAccount || environments.length > 1;
+  const menuMode = resolveSilanMachineMenuMode({
+    environments: environments.map((env) => ({
+      isPrimaryLocal: env.entry === undefined || isPrimaryLocalMachine(env),
+    })),
+    isSignedInAccount,
+  });
+  const showManageRow = shouldShowManageDevicesAndAccount({
+    environmentCount: environments.length,
+    isSignedInAccount,
+  });
+
+  if (menuMode === "hidden") {
+    return null;
+  }
+
+  if (menuMode === "connectEntry") {
+    return (
+      <button
+        type="button"
+        data-silan-machine-pill="connect"
+        aria-label={gt("Connect other devices…", { $context: "silan machine switcher" })}
+        onClick={onConnectOtherDevices}
+        className={cn(
+          "[-webkit-app-region:no-drag] inline-flex max-w-36 cursor-pointer items-center gap-1 rounded-full px-2 text-xs text-muted-foreground whitespace-nowrap transition-[background-color,color,transform] duration-120 ease-out hover:bg-silan-row hover:text-foreground active:scale-[0.97] motion-reduce:active:scale-100 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          isMobile ? "h-6 text-2xs" : "h-6.5",
+        )}
+      >
+        <PlusIcon aria-hidden className="size-3 shrink-0" />
+        <span className="truncate">
+          {gt("Connect", { $context: "silan machine light connect entry" })}
+        </span>
+      </button>
+    );
+  }
 
   const resolveStatusNote = (env: EnvironmentPresentation) => {
     const attentionCount = attentionByEnvironment.get(env.environmentId) ?? 0;
@@ -207,6 +244,22 @@ function SilanMachineMenuInner({
               <PlusIcon aria-hidden className="size-3.5 shrink-0" />
               <span>{gt("Connect other devices…", { $context: "silan machine switcher" })}</span>
             </button>
+            {showManageRow ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileExpanded(false);
+                  onManageDevicesAndAccount();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-silan-row/60"
+              >
+                <SettingsIcon aria-hidden className="size-3.5 shrink-0" />
+                <span>
+                  {gt("Manage devices & account…", { $context: "silan machine switcher" })}
+                </span>
+              </button>
+            ) : null}
           </div>
         ) : null}
       </>
