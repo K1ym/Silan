@@ -56,7 +56,6 @@
 
 [data-silan-palette-filters] {
   background: var(--silan-palette-bar);
-  border-bottom: 1px solid var(--border);
 }
 
 [data-silan-palette-chip] {
@@ -168,7 +167,6 @@
 [data-silan-palette-footer] {
   height: 2.375rem;
   background: var(--silan-palette-bar);
-  border-top: 1px solid var(--border);
 }
 
 @media (max-width: 39.99rem) {
