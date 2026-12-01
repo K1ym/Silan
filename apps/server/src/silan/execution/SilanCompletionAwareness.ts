@@ -31,24 +31,23 @@ const make = Effect.gen(function* () {
 
   // Read-only M5 check used by relay push projection; only explicit `consumedAt` or a
   // parent Bot thread counts as consumed so unrelated conversation traffic never hides results.
-  const isCompletionConsumed = Effect.fn("SilanCompletionAwareness.isCompletionConsumed")(function* (
-    threadId: ThreadId,
-  ) {
-    const [botRow] = yield* sql<{ readonly parentThreadId: string | null }>`
+  const isCompletionConsumed = Effect.fn("SilanCompletionAwareness.isCompletionConsumed")(
+    function* (threadId: ThreadId) {
+      const [botRow] = yield* sql<{ readonly parentThreadId: string | null }>`
       SELECT parent_thread_id AS parentThreadId
       FROM silan_bot_threads
       WHERE thread_id = ${threadId}
       LIMIT 1
     `.pipe(
-      Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly parentThreadId: string | null }>),
-    );
-    if (botRow?.parentThreadId != null) return true;
+        Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly parentThreadId: string | null }>),
+      );
+      if (botRow?.parentThreadId != null) return true;
 
-    const [workRow] = yield* sql<{
-      readonly workStatus: string;
-      readonly delegationStatus: string;
-      readonly delegationJson: string;
-    }>`
+      const [workRow] = yield* sql<{
+        readonly workStatus: string;
+        readonly delegationStatus: string;
+        readonly delegationJson: string;
+      }>`
       SELECT w.status AS workStatus,
              d.status AS delegationStatus,
              d.delegation_json AS delegationJson
@@ -58,34 +57,39 @@ const make = Effect.gen(function* () {
       ORDER BY d.attempt DESC
       LIMIT 1
     `.pipe(
-      Effect.orElseSucceed(
-        () =>
-          [] as ReadonlyArray<{
-            readonly workStatus: string;
-            readonly delegationStatus: string;
-            readonly delegationJson: string;
-          }>,
-      ),
-    );
-    if (!workRow || workRow.workStatus !== "completed" || workRow.delegationStatus !== "executed") {
-      return false;
-    }
-    const decoded = decodeConsumedWorkDelegation(workRow.delegationJson);
-    if (Option.isNone(decoded)) return false;
-    const parsed = decoded.value;
-    const rawStatus = parsed.result?.status;
-    const resultStatus = rawStatus === "awaitingVerification" ? "executed" : rawStatus;
-    if (
-      resultStatus === "boundaryViolation" ||
-      resultStatus === "verificationFailed" ||
-      resultStatus === "verified" ||
-      resultStatus === "userAccepted" ||
-      resultStatus === "userRejected"
-    ) {
-      return false;
-    }
-    return parsed.consumedAt !== undefined && parsed.consumedAt.length > 0;
-  });
+        Effect.orElseSucceed(
+          () =>
+            [] as ReadonlyArray<{
+              readonly workStatus: string;
+              readonly delegationStatus: string;
+              readonly delegationJson: string;
+            }>,
+        ),
+      );
+      if (
+        !workRow ||
+        workRow.workStatus !== "completed" ||
+        workRow.delegationStatus !== "executed"
+      ) {
+        return false;
+      }
+      const decoded = decodeConsumedWorkDelegation(workRow.delegationJson);
+      if (Option.isNone(decoded)) return false;
+      const parsed = decoded.value;
+      const rawStatus = parsed.result?.status;
+      const resultStatus = rawStatus === "awaitingVerification" ? "executed" : rawStatus;
+      if (
+        resultStatus === "boundaryViolation" ||
+        resultStatus === "verificationFailed" ||
+        resultStatus === "verified" ||
+        resultStatus === "userAccepted" ||
+        resultStatus === "userRejected"
+      ) {
+        return false;
+      }
+      return parsed.consumedAt !== undefined && parsed.consumedAt.length > 0;
+    },
+  );
 
   return SilanCompletionAwareness.of({ isCompletionConsumed });
 });
