@@ -75,12 +75,12 @@ import {
   resolveFirstCompanionSection,
 } from "./silanSidebarSections.logic";
 import {
-  focusSilanComposer,
   rememberSilanRouteSelection,
   setSilanActivePanel,
   useSilanShellEnvironmentState,
 } from "./silanShellState";
 import { recordSilanExpandToThread } from "./silanThreadReturn";
+import { startNewSilanTopic } from "../../shortcuts/silanShortcutNavigation";
 
 const noPermissionAtom = Atom.make(false);
 const PinnedTopicIdsSchema = Schema.Array(Schema.String);
@@ -481,12 +481,7 @@ export function SilanSidebarList() {
 
   const startLooseTopic = () => {
     closeMobile();
-    setSilanActivePanel(null);
-    void navigate({
-      to: "/silan",
-      search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
-    });
-    focusSilanComposer();
+    startNewSilanTopic(router);
   };
 
   const openTopicConversation = (conversationId: SilanConversationId) => {

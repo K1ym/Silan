@@ -9,7 +9,7 @@ import {
   type SilanHeaderState,
 } from "@t3tools/client-runtime/state/silan";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
 import { BookIcon, ChevronDownIcon, InboxIcon, SquarePenIcon, XIcon } from "lucide-react";
@@ -31,6 +31,7 @@ import {
   useSilanShellEnvironmentState,
 } from "./silanShellState";
 import { isSilanComputerGated } from "./silanUnconnectedSidebar.logic";
+import { startNewSilanTopic } from "../../shortcuts/silanShortcutNavigation";
 
 const noCapability = Atom.make(false);
 
@@ -110,6 +111,7 @@ export function SilanSidebarHeader({
   const gt = useGT();
   const locale = useLocale();
   const navigate = useNavigate();
+  const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const { environments } = useEnvironments();
   const {
@@ -322,16 +324,7 @@ export function SilanSidebarHeader({
 
   const startNewTopic = () => {
     closeMobile();
-    setSilanActivePanel(null);
-    rememberSilanRouteSelection({
-      explicitEnvironmentId,
-      resolvedEnvironmentId: environmentId,
-      conversationId: undefined,
-    });
-    void navigate({
-      to: "/silan",
-      search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
-    });
+    startNewSilanTopic(router);
   };
 
   const switchEnvironment = (nextEnvironmentId: EnvironmentId) => {
