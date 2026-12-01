@@ -651,11 +651,8 @@ function SilanHerConnectedView({
             className="relative shrink-0 overflow-x-clip px-8 pt-8.5 pb-5.5 lg:px-14"
           >
             <SilanHerCornerFlower empty={view.isEmptyAll} />
-            <div
-              data-silan-mono=""
-              className="relative z-10 text-xs tracking-widest text-muted-foreground uppercase"
-            >
-              <T>SILAN · WHAT SHE REMEMBERS</T>
+            <div className="relative z-10 text-xs font-medium text-muted-foreground">
+              <T context="silan her page title">What she remembers</T>
             </div>
             <h1
               data-silan-display=""
