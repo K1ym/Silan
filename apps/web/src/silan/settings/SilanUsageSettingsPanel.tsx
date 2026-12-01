@@ -37,7 +37,7 @@ import {
   RotateCwIcon,
   TerminalIcon,
 } from "lucide-react";
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
 import { AddUsageLimitSourceDialog } from "../../components/settings/AddUsageLimitSourceDialog";
@@ -82,12 +82,16 @@ import { useUsage } from "../../state/usage";
 import { SilanCompanionAvatar } from "../silanAvatars";
 import { SilanSpaceSeal, useSilanSpacesState } from "../spaces";
 import {
+  INITIAL_SILAN_USAGE_CHART_SELECTION,
   aggregateUnifiedSilanUsage,
   classifyQuotaProbeError,
   computeBarHeightPx,
   formatSilanCacheHitRate,
   formatSilanCompactTokens,
   formatSilanCostUsd,
+  isUsageChartSelectionLocked,
+  reduceUsageChartSelection,
+  resolveUsageChartActiveBucketIndex,
   type FriendlyQuotaErrorKind,
   type SilanUsagePeriod,
   type SilanUsageSample,
@@ -388,19 +392,31 @@ function EnvironmentUnifiedUsageSettings({
       PROVIDER_PRESENTATION[provider]?.label ?? String(provider),
   });
 
-  const [selectedBucketKey, setSelectedBucketKey] = useState<string | null>(null);
-  const activeBucketIndex = (() => {
-    if (selectedBucketKey !== null) {
-      const idx = summary.buckets.findIndex((b) => b.key === selectedBucketKey);
-      if (idx >= 0) return idx;
-    }
-    return Math.max(0, summary.buckets.length - 1);
-  })();
+  const [chartSelection, setChartSelection] = useState(INITIAL_SILAN_USAGE_CHART_SELECTION);
+  const activeBucketIndex = resolveUsageChartActiveBucketIndex(summary.buckets, chartSelection);
+  const isSelectionLocked = isUsageChartSelectionLocked(summary.buckets, chartSelection);
   const activeBucket =
     summary.buckets[activeBucketIndex] ?? summary.buckets[summary.buckets.length - 1]!;
 
   const barsContainerRef = useRef<HTMLDivElement>(null);
-  const scrubbingPointerIdRef = useRef<number | null>(null);
+  const dragStateRef = useRef<{
+    readonly pointerId: number;
+    readonly startKey: string | null;
+    dragged: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- unlock pinned usage chart day on outside pointer down
+  useEffect(() => {
+    if (!isSelectionLocked) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && barsContainerRef.current?.contains(target)) return;
+      setChartSelection((current) => reduceUsageChartSelection(current, { type: "clickOutside" }));
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [isSelectionLocked]);
 
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const envPresentations = new Map([...presentations].filter(([id]) => id === environmentId));
@@ -456,7 +472,7 @@ function EnvironmentUnifiedUsageSettings({
         nextPeriod === "24h" ? "hour" : "day",
       ),
     );
-    setSelectedBucketKey(null);
+    setChartSelection((current) => reduceUsageChartSelection(current, { type: "reset" }));
   };
 
   const handleToggleIncludeLocalCli = (checked: boolean) => {
@@ -464,35 +480,86 @@ function EnvironmentUnifiedUsageSettings({
     writeIncludeLocalCliPref(checked);
   };
 
-  const updateIndexFromClientX = (clientX: number) => {
+  const bucketKeyFromClientX = (clientX: number): string | null => {
     const container = barsContainerRef.current;
-    if (!container || summary.buckets.length === 0) return;
+    if (!container || summary.buckets.length === 0) return null;
     const bounds = container.getBoundingClientRect();
-    if (bounds.width <= 0) return;
+    if (bounds.width <= 0) return null;
     const ratio = Math.min(0.999, Math.max(0, (clientX - bounds.left) / bounds.width));
     const nextIndex = Math.floor(ratio * summary.buckets.length);
-    const target = summary.buckets[nextIndex];
-    if (target && target.key !== activeBucket.key) {
-      setSelectedBucketKey(target.key);
-    }
+    return summary.buckets[nextIndex]?.key ?? null;
   };
 
   const handleBarsPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
-    scrubbingPointerIdRef.current = event.pointerId;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    updateIndexFromClientX(event.clientX);
+    suppressNextClickRef.current = false;
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      startKey: bucketKeyFromClientX(event.clientX),
+      dragged: false,
+    };
   };
 
   const handleBarsPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (scrubbingPointerIdRef.current === null && event.pointerType !== "mouse") return;
-    updateIndexFromClientX(event.clientX);
+    const drag = dragStateRef.current;
+    if (drag !== null && drag.pointerId === event.pointerId) {
+      const targetKey = bucketKeyFromClientX(event.clientX);
+      if (targetKey && (drag.dragged || targetKey !== drag.startKey)) {
+        if (!drag.dragged) {
+          drag.dragged = true;
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } catch {
+            // Synthetic pointer events in tests may not carry a capturable pointerId.
+          }
+        }
+        setChartSelection((current) =>
+          reduceUsageChartSelection(current, { type: "scrub", key: targetKey }),
+        );
+      }
+      return;
+    }
+    if (drag !== null || event.pointerType !== "mouse" || isSelectionLocked) return;
+    const targetKey = bucketKeyFromClientX(event.clientX);
+    if (targetKey) {
+      setChartSelection((current) =>
+        reduceUsageChartSelection(current, { type: "hover", key: targetKey }),
+      );
+    }
   };
 
   const handleBarsPointerEnd = (event: PointerEvent<HTMLDivElement>) => {
-    if (scrubbingPointerIdRef.current === event.pointerId) {
-      scrubbingPointerIdRef.current = null;
+    const drag = dragStateRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    dragStateRef.current = null;
+    if (drag.dragged) {
+      suppressNextClickRef.current = true;
+      return;
     }
+    if (
+      event.type === "pointerup" &&
+      drag.startKey !== null &&
+      !(event.target instanceof Element && event.target.closest("[data-silan-day-button]"))
+    ) {
+      setChartSelection((current) =>
+        reduceUsageChartSelection(current, { type: "click", key: drag.startKey! }),
+      );
+    }
+  };
+
+  const handleBarsPointerLeave = () => {
+    if (dragStateRef.current !== null) return;
+    setChartSelection((current) => reduceUsageChartSelection(current, { type: "leave" }));
+  };
+
+  const handleBarClick = (bucketKey: string) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    setChartSelection((current) =>
+      reduceUsageChartSelection(current, { type: "click", key: bucketKey }),
+    );
   };
 
   const handleBarKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -500,7 +567,11 @@ function EnvironmentUnifiedUsageSettings({
       event.preventDefault();
       const prev = Math.max(0, index - 1);
       const target = summary.buckets[prev];
-      if (target) setSelectedBucketKey(target.key);
+      if (target) {
+        setChartSelection((current) =>
+          reduceUsageChartSelection(current, { type: "scrub", key: target.key }),
+        );
+      }
       barsContainerRef.current
         ?.querySelectorAll<HTMLButtonElement>("[data-silan-day-button]")
         .item(prev)
@@ -509,11 +580,18 @@ function EnvironmentUnifiedUsageSettings({
       event.preventDefault();
       const next = Math.min(summary.buckets.length - 1, index + 1);
       const target = summary.buckets[next];
-      if (target) setSelectedBucketKey(target.key);
+      if (target) {
+        setChartSelection((current) =>
+          reduceUsageChartSelection(current, { type: "scrub", key: target.key }),
+        );
+      }
       barsContainerRef.current
         ?.querySelectorAll<HTMLButtonElement>("[data-silan-day-button]")
         .item(next)
         ?.focus();
+    } else if (event.key === "Escape" && isSelectionLocked) {
+      event.preventDefault();
+      setChartSelection((current) => reduceUsageChartSelection(current, { type: "clickOutside" }));
     }
   };
 
@@ -824,6 +902,7 @@ function EnvironmentUnifiedUsageSettings({
                 onPointerMove={handleBarsPointerMove}
                 onPointerUp={handleBarsPointerEnd}
                 onPointerCancel={handleBarsPointerEnd}
+                onPointerLeave={handleBarsPointerLeave}
                 style={{
                   gridTemplateColumns: `repeat(${summary.buckets.length}, minmax(0, 1fr))`,
                 }}
@@ -864,9 +943,13 @@ function EnvironmentUnifiedUsageSettings({
                       data-silan-day-button=""
                       aria-pressed={isSelected}
                       aria-label={`${bucket.key}: ${bucket.costUsd !== null ? formatSilanCostUsd(bucket.costUsd) : `${formatSilanCompactTokens(bucket.totalTokens)} tok`}`}
-                      onFocus={() => setSelectedBucketKey(bucket.key)}
+                      onFocus={() =>
+                        setChartSelection((current) =>
+                          reduceUsageChartSelection(current, { type: "hover", key: bucket.key }),
+                        )
+                      }
                       onKeyDown={(event) => handleBarKeyDown(event, index)}
-                      onClick={() => setSelectedBucketKey(bucket.key)}
+                      onClick={() => handleBarClick(bucket.key)}
                       className="flex h-full cursor-pointer flex-col items-center justify-end gap-1.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
                       <span

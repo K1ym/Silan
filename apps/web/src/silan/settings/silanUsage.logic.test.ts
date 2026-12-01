@@ -2,6 +2,7 @@ import type { MergedUsage } from "@t3tools/shared/usageMerge";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  INITIAL_SILAN_USAGE_CHART_SELECTION,
   aggregateSilanSevenDayUsage,
   aggregateUnifiedSilanUsage,
   classifyQuotaProbeError,
@@ -10,6 +11,9 @@ import {
   formatSilanCacheHitRate,
   formatSilanCompactTokens,
   formatSilanCostUsd,
+  isUsageChartSelectionLocked,
+  reduceUsageChartSelection,
+  resolveUsageChartActiveBucketIndex,
 } from "./silanUsage.logic";
 
 describe("silanUsage.logic", () => {
@@ -224,5 +228,66 @@ describe("silanUsage.logic", () => {
     expect(classifyQuotaProbeError("JSON-RPC -32603 internal error")).toBe("generic");
     expect(classifyQuotaProbeError("401 Unauthorized: token expired")).toBe("auth");
     expect(classifyQuotaProbeError("fetch failed: ECONNREFUSED")).toBe("network");
+  });
+
+  it("locks usage chart selection on click, ignores hover while locked, and unlocks on re-click or outside click", () => {
+    const buckets = [{ key: "2026-11-22" }, { key: "2026-11-23" }, { key: "2026-11-24" }] as const;
+
+    let state = INITIAL_SILAN_USAGE_CHART_SELECTION;
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(2);
+    expect(isUsageChartSelectionLocked(buckets, state)).toBe(false);
+
+    // Hover previews only while unlocked, and leaving restores the default latest bucket.
+    state = reduceUsageChartSelection(state, { type: "hover", key: "2026-11-22" });
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(0);
+    expect(isUsageChartSelectionLocked(buckets, state)).toBe(false);
+
+    state = reduceUsageChartSelection(state, { type: "leave" });
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(2);
+
+    // Clicking a day locks it; subsequent hover and pointer-leave events must not override it.
+    state = reduceUsageChartSelection(state, { type: "click", key: "2026-11-23" });
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(1);
+    expect(isUsageChartSelectionLocked(buckets, state)).toBe(true);
+
+    const lockedState = state;
+    expect(reduceUsageChartSelection(lockedState, { type: "hover", key: "2026-11-24" })).toBe(
+      lockedState,
+    );
+    expect(reduceUsageChartSelection(lockedState, { type: "leave" })).toBe(lockedState);
+    expect(resolveUsageChartActiveBucketIndex(buckets, lockedState)).toBe(1);
+
+    // Clicking a different day switches the lock; clicking the locked day again unlocks.
+    state = reduceUsageChartSelection(state, { type: "click", key: "2026-11-22" });
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(0);
+    expect(isUsageChartSelectionLocked(buckets, state)).toBe(true);
+
+    state = reduceUsageChartSelection(state, { type: "click", key: "2026-11-22" });
+    expect(isUsageChartSelectionLocked(buckets, state)).toBe(false);
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(2);
+
+    // Hover previews again once unlocked.
+    state = reduceUsageChartSelection(state, { type: "hover", key: "2026-11-23" });
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(1);
+
+    // Clicking outside unlocks a locked day, and scrub locks onto the target day.
+    state = reduceUsageChartSelection(state, { type: "scrub", key: "2026-11-22" });
+    expect(isUsageChartSelectionLocked(buckets, state)).toBe(true);
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(0);
+
+    state = reduceUsageChartSelection(state, { type: "clickOutside" });
+    expect(isUsageChartSelectionLocked(buckets, state)).toBe(false);
+    expect(resolveUsageChartActiveBucketIndex(buckets, state)).toBe(2);
+
+    // Stale locked keys not present in the current buckets fall back cleanly.
+    const staleLocked = reduceUsageChartSelection(INITIAL_SILAN_USAGE_CHART_SELECTION, {
+      type: "click",
+      key: "2026-11-01",
+    });
+    expect(isUsageChartSelectionLocked(buckets, staleLocked)).toBe(false);
+    expect(resolveUsageChartActiveBucketIndex(buckets, staleLocked)).toBe(2);
+    expect(reduceUsageChartSelection(staleLocked, { type: "reset" })).toEqual(
+      INITIAL_SILAN_USAGE_CHART_SELECTION,
+    );
   });
 });

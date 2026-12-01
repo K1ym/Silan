@@ -904,3 +904,70 @@ export function formatSilanCacheHitRate(rate: number | null): string {
   if (rate === null) return "–";
   return `${Math.round(rate * 100)}%`;
 }
+
+interface SilanUsageChartSelection {
+  readonly lockedKey: string | null;
+  readonly hoveredKey: string | null;
+}
+
+type SilanUsageChartSelectionAction =
+  | { readonly type: "hover"; readonly key: string }
+  | { readonly type: "leave" }
+  | { readonly type: "click"; readonly key: string }
+  | { readonly type: "scrub"; readonly key: string }
+  | { readonly type: "clickOutside" }
+  | { readonly type: "reset" };
+
+export const INITIAL_SILAN_USAGE_CHART_SELECTION: SilanUsageChartSelection = {
+  lockedKey: null,
+  hoveredKey: null,
+};
+
+export function reduceUsageChartSelection(
+  state: SilanUsageChartSelection,
+  action: SilanUsageChartSelectionAction,
+): SilanUsageChartSelection {
+  switch (action.type) {
+    case "hover":
+      if (state.lockedKey !== null) return state;
+      if (state.hoveredKey === action.key) return state;
+      return { lockedKey: null, hoveredKey: action.key };
+    case "leave":
+      if (state.lockedKey !== null || state.hoveredKey === null) return state;
+      return INITIAL_SILAN_USAGE_CHART_SELECTION;
+    case "click":
+      if (state.lockedKey === action.key) {
+        return INITIAL_SILAN_USAGE_CHART_SELECTION;
+      }
+      return { lockedKey: action.key, hoveredKey: null };
+    case "scrub":
+      if (state.lockedKey === action.key && state.hoveredKey === null) return state;
+      return { lockedKey: action.key, hoveredKey: null };
+    case "clickOutside":
+    case "reset":
+      if (state.lockedKey === null && state.hoveredKey === null) return state;
+      return INITIAL_SILAN_USAGE_CHART_SELECTION;
+  }
+}
+
+export function isUsageChartSelectionLocked(
+  buckets: ReadonlyArray<Pick<SilanUsageTimeBucket, "key">>,
+  selection: SilanUsageChartSelection,
+): boolean {
+  return (
+    selection.lockedKey !== null && buckets.some((bucket) => bucket.key === selection.lockedKey)
+  );
+}
+
+export function resolveUsageChartActiveBucketIndex(
+  buckets: ReadonlyArray<Pick<SilanUsageTimeBucket, "key">>,
+  selection: SilanUsageChartSelection,
+): number {
+  if (buckets.length === 0) return 0;
+  const preferredKey = selection.lockedKey ?? selection.hoveredKey;
+  if (preferredKey !== null) {
+    const idx = buckets.findIndex((bucket) => bucket.key === preferredKey);
+    if (idx >= 0) return idx;
+  }
+  return buckets.length - 1;
+}
