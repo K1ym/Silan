@@ -6,6 +6,7 @@ import {
   SILAN_IMAGE_MAX_SINGLE_BYTES,
   applyComposerEffortSelection,
   applyComposerModelSelection,
+  applyNonVisionFallbackModelSelection,
   buildSilanComposerModelChoices,
   buildSilanModelSettingsWriteWithFavorites,
   buildSilanRunRequestOverrides,
@@ -419,5 +420,19 @@ describe("silanComposerPill logic", () => {
         text: "line1\nline2",
       }),
     ).toBe(true);
+  });
+
+  it("switches to a fallback vision model with scope 'once' by default without overwriting the topic model", () => {
+    const initial = applyComposerModelSelection(
+      INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+      "deepseek/deepseek-chat",
+      "topic",
+    );
+    const switched = applyNonVisionFallbackModelSelection(initial, "openai/gpt-4o");
+    expect(switched.onceModel).toBe("openai/gpt-4o");
+    expect(switched.topicModel).toBe("deepseek/deepseek-chat");
+    const afterSend = resetOnceComposerOverrides(switched);
+    expect(afterSend.onceModel).toBeNull();
+    expect(afterSend.topicModel).toBe("deepseek/deepseek-chat");
   });
 });

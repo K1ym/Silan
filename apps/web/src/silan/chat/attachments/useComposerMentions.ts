@@ -20,13 +20,12 @@ import { silanDrafts } from "../../../state/silan";
 import {
   clearAttachedNoteMention,
   detectSilanComposerTrigger,
-  formatShortSilanMonthDay,
   reconcileComposerMentionsOnTextChange,
   removeComposerMention,
-  shortenSilanMemoryLabel,
 } from "../../../components/silan/SilanConversation.logic";
 import type { SilanComposerPopoverKind } from "../../../components/silan/SilanComposerPillControls";
 import type { ComposerMenuOption, ComposerSelectedMention } from "../types";
+import { buildComposerMentionMenuData, type ComposerMentionGroup } from "./composerMentions.logic";
 
 export function useComposerMentions({
   environmentId,
@@ -96,8 +95,11 @@ export function useComposerMentions({
     });
   };
 
-  const menuOptions: ReadonlyArray<ComposerMenuOption> = (() => {
-    if (!activeTrigger) return [];
+  const menuData: {
+    readonly groups: ReadonlyArray<ComposerMentionGroup>;
+    readonly options: ReadonlyArray<ComposerMenuOption>;
+  } = (() => {
+    if (!activeTrigger) return { groups: [], options: [] };
     const q = activeTrigger.query.trim().toLowerCase();
     if (activeTrigger.mode === "slash") {
       const actions: ComposerMenuOption[] = [
@@ -137,66 +139,32 @@ export function useComposerMentions({
           kindLabel: "/notes",
         },
       ];
-      return actions.filter(
-        (item) =>
-          !q || item.label.toLowerCase().includes(q) || item.kindLabel.toLowerCase().includes(q),
-      );
+      return {
+        groups: [],
+        options: actions.filter(
+          (item) =>
+            !q || item.label.toLowerCase().includes(q) || item.kindLabel.toLowerCase().includes(q),
+        ),
+      };
     }
 
-    const options: ComposerMenuOption[] = [];
-    for (const page of notes) {
-      const title = page.title.trim();
-      if (!title) continue;
-      if (q && !title.toLowerCase().includes(q)) continue;
-      options.push({
-        kind: "note",
-        id: `note:${page.id}`,
-        pageId: page.id,
-        label: title,
-        kindLabel: gt("Note", { $context: "silan mention kind" }),
-      });
-      if (options.length >= 4) break;
-    }
-
-    for (const bot of bots) {
-      if (bot.lifecycle !== "active") continue;
-      if (q && !bot.name.toLowerCase().includes(q) && !bot.summary.toLowerCase().includes(q)) {
-        continue;
-      }
-      options.push({
-        kind: "bot",
-        id: `bot:${bot.id}`,
-        botId: bot.id,
-        label: bot.name,
-        kindLabel: gt("Bot"),
-        avatar: {
-          seed: bot.avatar.seed,
-          title: bot.name,
-          summary: bot.summary,
-          runnerInstanceId: bot.defaultRunner.instanceId,
-        },
-      });
-      if (options.length >= 6) break;
-    }
-
-    for (const memory of memories) {
-      if (memory.status !== "active") continue;
-      if (q && !memory.text.toLowerCase().includes(q)) continue;
-      const shortLabel = shortenSilanMemoryLabel(
-        memory.text,
-        formatShortSilanMonthDay(memory.createdAt),
-      );
-      options.push({
-        kind: "memory",
-        id: `memory:${memory.id}`,
-        label: shortLabel,
-        kindLabel: gt("Memory", { $context: "silan mention kind" }),
-      });
-      if (options.length >= 8) break;
-    }
-
-    return options.slice(0, 6);
+    return buildComposerMentionMenuData({
+      query: activeTrigger.query,
+      notes,
+      bots,
+      memories,
+      labels: {
+        noteKind: gt("Note", { $context: "silan mention kind" }),
+        botKind: gt("Bot"),
+        memoryKind: gt("Memory", { $context: "silan mention kind" }),
+        notesHeading: gt("Notes", { $context: "silan mention group heading" }),
+        botsHeading: gt("Bots", { $context: "silan mention group heading" }),
+        memoriesHeading: gt("Memories", { $context: "silan mention group heading" }),
+      },
+    });
   })();
+  const menuOptions = menuData.options;
+  const mentionGroups = menuData.groups;
 
   const clampedOptionIndex =
     menuOptions.length > 0 ? Math.min(activeOptionIndex, menuOptions.length - 1) : 0;
@@ -342,6 +310,7 @@ export function useComposerMentions({
     activeTrigger,
     triggerKey,
     menuOptions,
+    mentionGroups,
     clampedOptionIndex,
     visibleMentions,
     applyMenuOption,

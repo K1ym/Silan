@@ -294,6 +294,13 @@ export function applyComposerModelSelection(
   return { ...state, topicModel: modelId, onceModel: null };
 }
 
+export function applyNonVisionFallbackModelSelection(
+  state: SilanComposerOverrideState,
+  modelId: string,
+): SilanComposerOverrideState {
+  return applyComposerModelSelection(state, modelId, "once");
+}
+
 export function applyComposerEffortSelection(
   state: SilanComposerOverrideState,
   effort: SilanComposerEffortValue,

@@ -680,6 +680,31 @@ export function SilanComposerModelEffortPills({
     >
       {viewport.isNarrow ? <div data-silan-drawer-handle="" aria-hidden="true" /> : null}
 
+      {/* 0. Apply scope at top so users choose "This topic" vs "This turn" before picking a model */}
+      <div data-silan-pop-scope-bar="">
+        <span data-silan-pop-scope-label="">{gt("Apply to")}</span>
+        <div data-silan-scope-seg="" role="group" aria-label={gt("Apply scope")}>
+          <button
+            type="button"
+            data-silan-scope-btn=""
+            data-active={scope === "topic" ? "true" : undefined}
+            aria-pressed={scope === "topic"}
+            onClick={() => setScope("topic")}
+          >
+            {gt("This topic")}
+          </button>
+          <button
+            type="button"
+            data-silan-scope-btn=""
+            data-active={scope === "once" ? "true" : undefined}
+            aria-pressed={scope === "once"}
+            onClick={() => setScope("once")}
+          >
+            {gt("This turn")}
+          </button>
+        </div>
+      </div>
+
       {/* 1. Lightweight borderless search across all configured models */}
       <div data-silan-pop-search="">
         <SearchIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -907,7 +932,7 @@ export function SilanComposerModelEffortPills({
         )
       ) : null}
 
-      {/* 4. Slim Footer: Manage models + Scope segmented toggle */}
+      {/* 4. Slim Footer: Manage models */}
       <div data-silan-pop-foot="">
         <Link
           to="/settings/silan-model"
@@ -917,26 +942,6 @@ export function SilanComposerModelEffortPills({
           <span>{gt("Manage models")}</span>
           <ArrowUpRightIcon aria-hidden="true" className="size-3" />
         </Link>
-        <div data-silan-scope-seg="" role="group" aria-label={gt("Apply scope")}>
-          <button
-            type="button"
-            data-silan-scope-btn=""
-            data-active={scope === "topic" ? "true" : undefined}
-            aria-pressed={scope === "topic"}
-            onClick={() => setScope("topic")}
-          >
-            {gt("This topic")}
-          </button>
-          <button
-            type="button"
-            data-silan-scope-btn=""
-            data-active={scope === "once" ? "true" : undefined}
-            aria-pressed={scope === "once"}
-            onClick={() => setScope("once")}
-          >
-            {gt("This turn")}
-          </button>
-        </div>
       </div>
     </div>
   );

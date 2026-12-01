@@ -481,6 +481,23 @@
   flex-shrink: 0;
 }
 
+/* 0. Scope bar at top of model popover */
+[data-silan-pop-scope-bar] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px 12px;
+  flex-shrink: 0;
+}
+
+[data-silan-pop-scope-label] {
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
 /* 1. Lightweight single-line borderless search (38px) */
 [data-silan-pop-search] {
   height: 38px;
@@ -1255,7 +1272,60 @@
 
   [data-silan-model-popover],
   [data-silan-drawer-scrim],
-  [data-silan-att-spin] {
+  [data-silan-att-spin],
+  [data-silan-copy-check] {
     animation: none;
   }
+
+  [data-silan-mention-popover],
+  [data-silan-mention-popover][data-open="true"] {
+    transition: none;
+  }
+}
+
+/* `@` / `/` composer mention menu entrance (150ms) and exit (100ms) */
+[data-silan-mention-popover] {
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  visibility: hidden;
+  transition:
+    opacity var(--silan-dur-exit, 100ms) ease-out,
+    transform var(--silan-dur-exit, 100ms) ease-out,
+    visibility 0ms linear var(--silan-dur-exit, 100ms);
+}
+
+[data-silan-mention-popover][data-open="true"] {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+  visibility: visible;
+  transition:
+    opacity var(--silan-dur-enter, 150ms) var(--silan-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform var(--silan-dur-enter, 150ms) var(--silan-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    visibility 0ms linear 0ms;
+}
+
+@starting-style {
+  [data-silan-mention-popover][data-open="true"] {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Copy confirmation moss-check micro-bounce (scale 0.75 -> 1) */
+@keyframes silan-icon-pop {
+  from {
+    transform: scale(0.75);
+    opacity: 0.6;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+[data-silan-copy-check] {
+  animation: silan-icon-pop var(--silan-dur-press, 120ms)
+    var(--silan-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }

@@ -24,6 +24,7 @@ import { ArrowUpIcon, NotebookPenIcon, PlusIcon, SquareIcon, XIcon } from "lucid
 import { useContext, useEffect, useRef, useState } from "react";
 import { isElectron } from "../../../env";
 import { useClientSettings } from "../../../hooks/useSettings";
+import { useStableCallback } from "../../../hooks/useStableCallback";
 import { cn, randomUUID } from "../../../lib/utils";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { serverEnvironment } from "../../../state/server";
@@ -41,6 +42,7 @@ import {
   INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
   applyComposerEffortSelection,
   applyComposerModelSelection,
+  applyNonVisionFallbackModelSelection,
   buildSilanComposerModelChoices,
   buildSilanModelSettingsWriteWithFavorites,
   buildSilanRunRequestOverrides,
@@ -71,9 +73,13 @@ import { ComposerMentionPopover } from "../attachments/ComposerMentionPopover";
 import { useComposerMentions } from "../attachments/useComposerMentions";
 import { noRun } from "../state";
 import type { SilanOptimisticUserMessage } from "../types";
+import {
+  composerOverrideScopeKey,
+  deleteComposerOverrideState,
+  readComposerOverrideState,
+  writeComposerOverrideState,
+} from "./composerOverridesStore";
 import { useSilanComposerQueue } from "./useSilanComposerQueue";
-
-const composerOverridesByScope = new Map<string, SilanComposerOverrideState>();
 
 export function SilanComposer({
   environmentId,
@@ -98,6 +104,8 @@ export function SilanComposer({
   placeholderOverride,
   trailingStartSlot,
   maxWidthClass = "max-w-180",
+  openPopover: controlledOpenPopover,
+  onOpenPopoverChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
@@ -123,6 +131,8 @@ export function SilanComposer({
   readonly placeholderOverride?: string | undefined;
   readonly trailingStartSlot?: import("react").ReactNode | undefined;
   readonly maxWidthClass?: string;
+  readonly openPopover?: SilanComposerPopoverKind | undefined;
+  readonly onOpenPopoverChange?: ((next: SilanComposerPopoverKind) => void) | undefined;
 }) {
   const gt = useGT();
   const router = useRouter();
@@ -167,23 +177,23 @@ export function SilanComposer({
     void updateSilanModelSettings({ environmentId, input: { model: payload } });
   };
   const modelChoices = buildSilanComposerModelChoices(savedModel);
-  const overrideScopeKey = `${environmentId}:${conversationId ?? "__draft__"}`;
+  const overrideScopeKey = composerOverrideScopeKey(environmentId, conversationId);
   const [overrideStateByKey, setOverrideStateByKey] = useState<{
     readonly key: string;
     readonly state: SilanComposerOverrideState;
   }>(() => ({
     key: overrideScopeKey,
-    state: composerOverridesByScope.get(overrideScopeKey) ?? INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
+    state: readComposerOverrideState(overrideScopeKey),
   }));
   const activeOverrideState =
     overrideStateByKey.key === overrideScopeKey
       ? overrideStateByKey.state
-      : (composerOverridesByScope.get(overrideScopeKey) ?? INITIAL_SILAN_COMPOSER_OVERRIDE_STATE);
+      : readComposerOverrideState(overrideScopeKey);
   const updateOverrideState = (
     updater: (prev: SilanComposerOverrideState) => SilanComposerOverrideState,
   ) => {
     const next = updater(activeOverrideState);
-    composerOverridesByScope.set(overrideScopeKey, next);
+    writeComposerOverrideState(overrideScopeKey, next);
     setOverrideStateByKey({ key: overrideScopeKey, state: next });
   };
   const resolvedSelection = resolveEffectiveComposerSelection({
@@ -195,7 +205,23 @@ export function SilanComposer({
     modelChoices,
     resolvedSelection.activeModelId,
   );
-  const [openPopover, setOpenPopover] = useState<SilanComposerPopoverKind>(null);
+  const [uncontrolledOpenPopover, setUncontrolledOpenPopover] =
+    useState<SilanComposerPopoverKind>(null);
+  const openPopover =
+    controlledOpenPopover !== undefined ? controlledOpenPopover : uncontrolledOpenPopover;
+  const setOpenPopover = useStableCallback(
+    (
+      next:
+        | SilanComposerPopoverKind
+        | ((prev: SilanComposerPopoverKind) => SilanComposerPopoverKind),
+    ) => {
+      const resolved = typeof next === "function" ? next(openPopover) : next;
+      if (controlledOpenPopover === undefined) {
+        setUncontrolledOpenPopover(resolved);
+      }
+      onOpenPopoverChange?.(resolved);
+    },
+  );
   const [dragActive, setDragActive] = useState(false);
   const canCreate = useAtomValue(silan.createConversation.permissionAtom(environmentId));
   const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
@@ -238,7 +264,7 @@ export function SilanComposer({
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [modelChoices.length, resolvedSelection.supportedEfforts.length]);
+  }, [modelChoices.length, resolvedSelection.supportedEfforts.length, setOpenPopover]);
   const pendingMessage =
     draft.pending?._tag === "Create"
       ? draft.pending.input.initialMessage
@@ -330,6 +356,7 @@ export function SilanComposer({
     activeTrigger,
     triggerKey,
     menuOptions,
+    mentionGroups,
     clampedOptionIndex,
     visibleMentions,
     applyMenuOption,
@@ -542,11 +569,11 @@ export function SilanComposer({
       clearMentions();
       const nextOverrides = resetOnceComposerOverrides(activeOverrideState);
       if (pending._tag === "Create") {
-        const createdKey = `${environmentId}:${result.value.conversation.id}`;
+        const createdKey = composerOverrideScopeKey(environmentId, result.value.conversation.id);
         if (nextOverrides.topicModel !== null || nextOverrides.topicEffort !== "default") {
-          composerOverridesByScope.set(createdKey, nextOverrides);
+          writeComposerOverrideState(createdKey, nextOverrides);
         }
-        composerOverridesByScope.delete(overrideScopeKey);
+        deleteComposerOverrideState(overrideScopeKey);
         setOverrideStateByKey({
           key: overrideScopeKey,
           state: INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
@@ -849,15 +876,15 @@ export function SilanComposer({
       ) : null}
 
       {/* `@` Mention & `/` Quick-Action Popover with 140ms GlideMenu highlight (parts-spec sections 5 & 10) */}
-      {activeTrigger && menuOptions.length > 0 ? (
-        <ComposerMentionPopover
-          activeTrigger={activeTrigger}
-          menuOptions={menuOptions}
-          clampedOptionIndex={clampedOptionIndex}
-          onHighlight={setActiveOptionIndex}
-          onChoose={applyMenuOption}
-        />
-      ) : null}
+      <ComposerMentionPopover
+        open={Boolean(activeTrigger && menuOptions.length > 0)}
+        activeTrigger={activeTrigger}
+        menuOptions={menuOptions}
+        mentionGroups={mentionGroups}
+        clampedOptionIndex={clampedOptionIndex}
+        onHighlight={setActiveOptionIndex}
+        onChoose={applyMenuOption}
+      />
 
       {queueScopeKey && queueState.items.length > 0 ? (
         <SilanQueueCloud
@@ -1007,7 +1034,7 @@ export function SilanComposer({
               imageCount={readyImageCount}
               fallbackVisionModel={fallbackVisionModel}
               onSwitchModel={(modelId) =>
-                updateOverrideState((prev) => applyComposerModelSelection(prev, modelId, "topic"))
+                updateOverrideState((prev) => applyNonVisionFallbackModelSelection(prev, modelId))
               }
               onRemoveImages={removeReadyImages}
             />
