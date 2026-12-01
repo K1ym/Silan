@@ -1,7 +1,4 @@
-import {
-  extractSilanProjectMonogram,
-  SILAN_FLOWER_PATH,
-} from "@t3tools/client-runtime/state/silan";
+import { extractSilanProjectMonogram } from "@t3tools/client-runtime/state/silan";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type {
   SilanConversationId,
@@ -245,27 +242,6 @@ function SilanSpaceProposalCard({
         className="my-3 w-full max-w-123 overflow-hidden"
       >
         <div className="flex items-center gap-2 border-b border-border/70 px-3.5 py-2.5 text-xs">
-          <svg
-            aria-hidden="true"
-            viewBox="-1.12 -1.12 2.24 2.24"
-            className="size-4 shrink-0 overflow-visible"
-          >
-            <path
-              d={SILAN_FLOWER_PATH}
-              fill="none"
-              stroke="var(--color-silan-ochre)"
-              strokeWidth="1.15"
-              vectorEffect="non-scaling-stroke"
-              transform="translate(-0.06 0.06)"
-            />
-            <path
-              d={SILAN_FLOWER_PATH}
-              fill="none"
-              stroke="var(--primary)"
-              strokeWidth="1.35"
-              vectorEffect="non-scaling-stroke"
-            />
-          </svg>
           <span className="font-medium text-foreground">
             <T>Open a space?</T>
           </span>

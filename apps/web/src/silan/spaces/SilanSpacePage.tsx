@@ -1,9 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  emptySilanState,
-  resolveSilanSidebarProjects,
-  SILAN_FLOWER_PATH,
-} from "@t3tools/client-runtime/state/silan";
+import { emptySilanState, resolveSilanSidebarProjects } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
 import type { SilanConversationId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
@@ -628,11 +624,11 @@ export function SilanSpacePage({
         </div>
 
         {shownTopics.length === 0 ? null : (
-          <div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-background">
+          <div className="-mx-2.5 space-y-0.5">
             {shownTopics.map((topic) => (
               <div
                 key={topic.id}
-                className="group/topic flex items-center gap-2.5 px-3 py-2.5 hover:bg-silan-row"
+                className="group/topic flex items-center gap-2.5 rounded-lg px-2.5 py-2 transition-colors duration-(--silan-dur-press,120ms) ease-out hover:bg-silan-row motion-reduce:transition-none"
               >
                 <button
                   type="button"
@@ -650,7 +646,7 @@ export function SilanSpacePage({
                     {formatDayAwareTimestamp(topic.lastMessageAt ?? topic.updatedAt, "locale")}
                   </span>
                 </button>
-                <span className="opacity-0 group-hover/topic:opacity-100 focus-within:opacity-100">
+                <span className="opacity-0 transition-opacity duration-(--silan-dur-press,120ms) ease-out group-hover/topic:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
                   <Menu>
                     <MenuTrigger
                       render={
@@ -716,14 +712,14 @@ export function SilanSpacePage({
         </div>
 
         {shownNotes.length === 0 ? null : (
-          <div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-background">
+          <div className="-mx-2.5 space-y-0.5">
             {shownNotes.map((page) => {
               const editedBySilan = isNoteEditedBySilan(page);
               const cleanTitle = page.title.trim() || gt("Untitled note");
               return (
                 <div
                   key={page.id}
-                  className="group/note flex items-center gap-2.5 px-3 py-2.5 hover:bg-silan-row"
+                  className="group/note flex items-center gap-2.5 rounded-lg px-2.5 py-2 transition-colors duration-(--silan-dur-press,120ms) ease-out hover:bg-silan-row motion-reduce:transition-none"
                 >
                   <button
                     type="button"
@@ -734,12 +730,13 @@ export function SilanSpacePage({
                         pageId: page.id,
                       })
                     }
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-start outline-none"
+                    className="relative flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-start outline-none"
                   >
                     {editedBySilan ? (
                       <span
                         aria-hidden="true"
-                        className="h-3.5 w-0.5 shrink-0 rounded-full bg-silan-ochre"
+                        data-silan-note-edited-rule=""
+                        className="pointer-events-none absolute inset-y-0.5 -start-2 w-0.5 rounded-full bg-silan-ochre"
                       />
                     ) : null}
                     <FileTextIcon
@@ -753,7 +750,7 @@ export function SilanSpacePage({
                       <span className="shrink-0 text-2xs text-silan-ochre-foreground">Silan</span>
                     ) : null}
                   </button>
-                  <span className="opacity-0 group-hover/note:opacity-100 focus-within:opacity-100">
+                  <span className="opacity-0 transition-opacity duration-(--silan-dur-press,120ms) ease-out group-hover/note:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
                     <Button
                       size="icon-xs"
                       variant="ghost-muted"
@@ -882,7 +879,7 @@ export function SilanSpacePage({
                     </span>
                   </span>
                 </button>
-                <span className="opacity-0 group-hover/bot:opacity-100 focus-within:opacity-100">
+                <span className="opacity-0 transition-opacity duration-(--silan-dur-press,120ms) ease-out group-hover/bot:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
@@ -966,41 +963,6 @@ export function SilanSpacePage({
       className="flex h-dvh min-h-0 flex-col overflow-hidden"
     >
       <WorkspacePageHeader electron={isElectron}>
-        <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center gap-2">
-          <SilanSpaceSeal space={space} state={spaceRingState} size="sm" />
-          <h1 className="min-w-0 truncate text-sm font-medium text-foreground">{space.title}</h1>
-
-          <Menu>
-            <MenuTrigger
-              render={
-                <button
-                  type="button"
-                  className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-silan-mist px-2.5 text-xs whitespace-nowrap text-foreground hover:bg-silan-row max-sm:hidden"
-                />
-              }
-            >
-              <span
-                aria-hidden="true"
-                className={cn("size-1.5 rounded-full", statusDotClass[space.status])}
-              />
-              <span>{statusLabels[space.status]}</span>
-              <ChevronDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />
-            </MenuTrigger>
-            <MenuPopup align="start">
-              {(["active", "paused", "completed", "abandoned"] as const).map((st) => (
-                <MenuItem key={st} onClick={() => void setSpaceStatus(space.id, st)}>
-                  <span
-                    aria-hidden="true"
-                    className={cn("me-2 inline-block size-1.5 rounded-full", statusDotClass[st])}
-                  />
-                  <span>{statusLabels[st]}</span>
-                  {space.status === st ? <CheckIcon className="ms-auto size-3.5" /> : null}
-                </MenuItem>
-              ))}
-            </MenuPopup>
-          </Menu>
-        </div>
-
         <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1.5">
           <Button
             size="xs"
@@ -1062,9 +1024,9 @@ export function SilanSpacePage({
               <SilanSpaceSeal space={space} state={spaceRingState} size="lg" />
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 data-silan-display="" className="text-xl font-medium text-foreground">
+                  <h1 data-silan-display="" className="text-xl font-medium text-foreground">
                     {space.title}
-                  </h2>
+                  </h1>
                 </div>
 
                 {editingGoal ? (
@@ -1106,32 +1068,37 @@ export function SilanSpacePage({
               </div>
             </div>
 
-            <div
-              role="group"
-              aria-label={gt("Space status")}
-              data-silan-space-status-pills=""
-              className="inline-flex shrink-0 flex-wrap items-center gap-0.5 rounded-full bg-silan-mist p-0.5 text-xs"
-            >
-              {(["active", "paused", "completed", "abandoned"] as const).map((st) => {
-                const selected = space.status === st;
-                return (
-                  <button
-                    key={st}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => void setSpaceStatus(space.id, st)}
-                    className={cn(
-                      "cursor-pointer rounded-full px-2.5 py-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      selected
-                        ? "bg-background font-medium text-foreground shadow-2xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {statusLabels[st]}
-                  </button>
-                );
-              })}
-            </div>
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    aria-label={gt("Space status")}
+                    data-silan-space-status-trigger=""
+                  />
+                }
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn("size-1.5 rounded-full", statusDotClass[space.status])}
+                />
+                <span>{statusLabels[space.status]}</span>
+                <ChevronDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                {(["active", "paused", "completed", "abandoned"] as const).map((st) => (
+                  <MenuItem key={st} onClick={() => void setSpaceStatus(space.id, st)}>
+                    <span
+                      aria-hidden="true"
+                      className={cn("me-2 inline-block size-1.5 rounded-full", statusDotClass[st])}
+                    />
+                    <span>{statusLabels[st]}</span>
+                    {space.status === st ? <CheckIcon className="ms-auto size-3.5" /> : null}
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
           </header>
 
           <section
@@ -1141,27 +1108,6 @@ export function SilanSpacePage({
           >
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 font-medium text-foreground">
-                <svg
-                  aria-hidden="true"
-                  viewBox="-1.12 -1.12 2.24 2.24"
-                  className="size-4 shrink-0 overflow-visible"
-                >
-                  <path
-                    d={SILAN_FLOWER_PATH}
-                    fill="none"
-                    stroke="var(--color-silan-ochre)"
-                    strokeWidth="1.15"
-                    vectorEffect="non-scaling-stroke"
-                    transform="translate(-0.06 0.06)"
-                  />
-                  <path
-                    d={SILAN_FLOWER_PATH}
-                    fill="none"
-                    stroke="var(--primary)"
-                    strokeWidth="1.35"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                </svg>
                 <span>
                   <T>Progress Silan remembers</T>
                 </span>
