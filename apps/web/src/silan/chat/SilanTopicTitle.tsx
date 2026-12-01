@@ -12,7 +12,7 @@ import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { noCapability, noConversation, noTitle } from "./state";
 
 export function SilanTopicTitle({
@@ -170,11 +170,6 @@ export function SilanTopicTitle({
             </MenuItem>
           ) : null}
           <MenuItem onClick={onStartGroup}>{gt("Add to group…")}</MenuItem>
-          <MenuItem disabled>{gt("Archive")}</MenuItem>
-          <MenuSeparator />
-          <MenuItem disabled variant="destructive">
-            {gt("Delete")}
-          </MenuItem>
         </MenuPopup>
       </Menu>
     </div>

@@ -196,21 +196,23 @@ function WorkAskGroup({
   const bodyMeasureRef = useRef<HTMLDivElement>(null);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
 
+  const activeWorkId = current?.id;
   // Smooth 150ms container height adaptation when stepping across paged approvals (parts-spec section 6).
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures active approval body height so the card adapts smoothly on page/resolve transitions
   useLayoutEffect(() => {
-    const el = bodyMeasureRef.current;
+    const el = activeWorkId ? bodyMeasureRef.current : null;
     if (!el) return;
     setMeasuredHeight(el.offsetHeight);
     return observeResize(el, () => {
       setMeasuredHeight(el.offsetHeight);
     });
-  }, []);
+  }, [activeWorkId]);
 
   if (!current) return null;
 
   return (
     <WorkEntry
+      key={current.id}
       environmentId={environmentId}
       explicitEnvironmentId={explicitEnvironmentId}
       work={current}
@@ -490,6 +492,7 @@ export function WorkAskBlock({
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const [inspectOpen, setInspectOpen] = useState(false);
+  const [focusScope, setFocusScope] = useState<"none" | "card" | "child">("none");
 
   const recordedAt = work.approval?.boundary?.at ?? work.approval?.at ?? work.expiresAt;
   const formattedTime = formatDayAwareTimestamp(recordedAt, timestampFormat);
@@ -542,6 +545,14 @@ export function WorkAskBlock({
       tabIndex={0}
       aria-label={`${gt("Needs your OK")} · ${work.title}`}
       className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      onFocus={(event) => {
+        setFocusScope(event.target === event.currentTarget ? "card" : "child");
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocusScope("none");
+        }
+      }}
       onKeyDown={(event) => {
         const target = event.target;
         const onInteractiveChild =
@@ -735,9 +746,11 @@ export function WorkAskBlock({
                 onClick={onSecondary}
               >
                 <span>{secondaryLabel}</span>
-                <kbd data-silan-card-kcap="" aria-hidden="true">
-                  Esc
-                </kbd>
+                {focusScope !== "none" ? (
+                  <kbd data-silan-card-kcap="" aria-hidden="true">
+                    Esc
+                  </kbd>
+                ) : null}
               </button>
             ) : null}
             {onPrimary ? (
@@ -748,9 +761,11 @@ export function WorkAskBlock({
                 onClick={onPrimary}
               >
                 <span>{primaryLabel}</span>
-                <kbd data-silan-card-kcap="" aria-hidden="true">
-                  ⏎
-                </kbd>
+                {focusScope === "card" ? (
+                  <kbd data-silan-card-kcap="" aria-hidden="true">
+                    ⏎
+                  </kbd>
+                ) : null}
               </button>
             ) : null}
           </div>
