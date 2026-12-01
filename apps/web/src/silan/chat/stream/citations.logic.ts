@@ -37,6 +37,7 @@ export function resolveTurnCitations(input: {
   readonly nextMessageCreatedAt?: string | undefined;
   readonly canPauseMemory: boolean;
   readonly canPauseUnderstanding: boolean;
+  readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
 }): ReadonlyArray<SilanCitationEntity> {
   const entities: SilanCitationEntity[] = [];
   const seen = new Set<string>();
@@ -161,7 +162,10 @@ export function resolveTurnCitations(input: {
   // Surface memories recorded/revised in this turn or explicitly `@`-referenced.
   const hasMemoryActivity = (input.run.activity ?? []).some((entry) => entry.kind === "memory");
   for (const memory of input.memories) {
-    if (memory.status !== "active") continue;
+    const key = `memory:${memory.id}`;
+    const retainedPaused =
+      memory.status === "paused" && input.retainedPausedEntityKeys?.has(key) === true;
+    if (memory.status !== "active" && !retainedPaused) continue;
     const dateLabel = formatShortSilanMonthDay(memory.createdAt);
     const shortLabel = shortenSilanMemoryLabel(memory.text, dateLabel);
     const mentioned =
@@ -171,7 +175,6 @@ export function resolveTurnCitations(input: {
         memory.conversationId === input.message.conversationId &&
         withinTurnWindow(memory.updatedAt));
     if (!mentioned) continue;
-    const key = `memory:${memory.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const fromTopicTitle = memory.conversationId
@@ -206,14 +209,16 @@ export function resolveTurnCitations(input: {
   );
   if (hasUnderstandingActivity) {
     for (const item of input.understandings) {
+      const key = `understanding:${item.id}`;
+      const retainedPaused =
+        item.status === "paused" && input.retainedPausedEntityKeys?.has(key) === true;
       if (
-        item.status !== "active" ||
+        (item.status !== "active" && !retainedPaused) ||
         item.conversationId !== input.message.conversationId ||
         !withinTurnWindow(item.updatedAt)
       ) {
         continue;
       }
-      const key = `understanding:${item.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const dateLabel = formatShortSilanMonthDay(item.createdAt);

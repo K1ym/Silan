@@ -7,13 +7,39 @@ import {
   SilanScopeId,
 } from "@t3tools/contracts/silan/domain";
 import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../../../test/render";
 import { SilanEntityChip } from "../stream/SilanEntityChip";
-import { SilanRecoveryCard, WorkAskBlock } from "./WorkApproval";
+import { SilanRecoveryCard, WorkAskBlock, WorkEntries } from "./WorkApproval";
+
+const mockWorkState = {
+  commandResult: { _tag: "Failure" as const },
+};
+
+vi.mock("../../../state/silan", () => {
+  const allowAtom = Atom.make(true);
+  const noProgress = Atom.make(undefined);
+  const noRoster = Atom.make(AsyncResult.initial());
+  return {
+    silan: {
+      approveWork: { permissionAtom: () => allowAtom },
+      revokeWork: { permissionAtom: () => allowAtom },
+      acceptWork: { permissionAtom: () => allowAtom },
+      rejectWork: { permissionAtom: () => allowAtom },
+      cancelWork: { permissionAtom: () => allowAtom },
+      workProgress: () => () => () => noProgress,
+      botRosterAtom: () => noRoster,
+    },
+  };
+});
+
+vi.mock("../../../state/use-atom-command", () => ({
+  useAtomCommand: () => async () => mockWorkState.commandResult,
+}));
 
 const sampleProposal: SilanWork = {
   id: SilanWorkId.make("a".repeat(32)),
@@ -66,8 +92,14 @@ it("approves on Enter, denies on Escape, and ignores Cmd+Enter or focused child 
 
   const card = screen.container.querySelector<HTMLElement>("[data-silan-ask]");
   expect(card).not.toBeNull();
+  // Shortcut keycaps are hidden until the card has focus so hints match active bindings.
+  expect(screen.container.querySelectorAll("[data-silan-card-kcap]").length).toBe(0);
+
   card!.focus();
   expect(document.activeElement).toBe(card);
+  await vi.waitFor(() => {
+    expect(screen.container.querySelectorAll("[data-silan-card-kcap]").length).toBe(2);
+  });
 
   // Cmd+Enter is reserved for composer send and must not trigger the approval card.
   await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
@@ -80,12 +112,57 @@ it("approves on Enter, denies on Escape, and ignores Cmd+Enter or focused child 
   await userEvent.keyboard("{Escape}");
   expect(onSecondary).toHaveBeenCalledTimes(1);
 
-  // When focus moves onto the secondary button, Enter activates that button rather than Allow.
+  // When focus moves onto the secondary button, Enter activates that button rather than Allow,
+  // so only the Esc keycap stays visible.
   const noButton = screen.getByRole("button", { name: "No" });
   (await noButton.element()).focus();
+  await vi.waitFor(() => {
+    expect(screen.container.querySelectorAll("[data-silan-card-kcap]").length).toBe(1);
+  });
   await userEvent.keyboard("{Enter}");
   expect(onSecondary).toHaveBeenCalledTimes(2);
   expect(onPrimary).toHaveBeenCalledTimes(1);
+
+  (await noButton.element()).blur();
+  await vi.waitFor(() => {
+    expect(screen.container.querySelectorAll("[data-silan-card-kcap]").length).toBe(0);
+  });
+});
+
+it("resets inspection expansion and error state when paging between approvals in WorkAskGroup", async () => {
+  mockWorkState.commandResult = { _tag: "Failure" };
+  const firstProposal: SilanWork = {
+    ...sampleProposal,
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  };
+  const secondProposal: SilanWork = {
+    ...firstProposal,
+    id: SilanWorkId.make("c".repeat(32)),
+    title: "Push branch to staging",
+    goal: "Second proposal unique goal details",
+  };
+  await using screen = await render(
+    <WorkEntries
+      environmentId={EnvironmentId.make("env-1")}
+      works={[firstProposal, secondProposal]}
+      refresh={() => {}}
+      isExpanded={() => false}
+      onToggleExpanded={() => {}}
+    />,
+  );
+
+  await expect.element(screen.getByText("1 / 2")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Inspect" }));
+  await expect.element(screen.getByText(sampleProposal.goal)).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Allow" }));
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Next pending item" }));
+  await expect.element(screen.getByText("2 / 2")).toBeVisible();
+  await expect.element(screen.getByText(secondProposal.title)).toBeVisible();
+  await expect.element(screen.getByText(secondProposal.goal)).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
 });
 
 it("renders the 492px 3-part recovery card and opens the 2-layer citation source hover card", async () => {
@@ -134,4 +211,38 @@ it("renders the 492px 3-part recovery card and opens the 2-layer citation source
 
   await userEvent.click(screen.getByRole("button", { name: /Pause this/i }));
   expect(onPauseEntity).toHaveBeenCalledTimes(1);
+  expect(onPauseEntity).toHaveBeenLastCalledWith(
+    expect.objectContaining({ kind: "memory" }),
+    "pause",
+  );
+
+  // Re-render in paused state -> shows "Paused" and in-place "Resume" toggle.
+  await screen.rerender(
+    <div className="space-y-4 p-4">
+      <SilanEntityChip
+        entity={{
+          kind: "memory",
+          key: "memory:1",
+          memoryId: SilanMemoryId.make("m".repeat(32)),
+          revision: SilanRevision.make(2),
+          label: "11·18 Run tests freely",
+          origin: "userStated",
+          dateLabel: "11·18",
+          quote: "Run unit and empty-DB migration tests anytime without asking.",
+          fromTopicTitle: "Auth check",
+          canPause: true,
+        }}
+        onOpenEntity={onOpenEntity}
+        onPauseEntity={onPauseEntity}
+        pauseState={{ paused: true, pending: false }}
+      />
+    </div>,
+  );
+  await userEvent.hover(screen.getByRole("button", { name: "11·18 Run tests freely" }));
+  await expect.element(screen.getByText("Paused")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+  expect(onPauseEntity).toHaveBeenLastCalledWith(
+    expect.objectContaining({ kind: "memory" }),
+    "resume",
+  );
 });

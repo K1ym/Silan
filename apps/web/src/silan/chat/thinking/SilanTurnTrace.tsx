@@ -40,7 +40,7 @@ import { useProjects } from "../../../state/entities";
 import type { ChatFileAttachment } from "../../../types";
 import { InlineButton } from "../../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
-import type { SilanCitationEntity } from "../stream/SilanEntityChip";
+import type { SilanCitationEntity, SilanEntityPauseState } from "../stream/SilanEntityChip";
 import { SilanThoughtMarkdown } from "./SilanThoughtMarkdown";
 import {
   computeSilanFlowerSettleAngles,
@@ -79,6 +79,8 @@ export function SilanTurnTrace({
   fileAttachments,
   canPauseMemory,
   canPauseUnderstanding,
+  retainedPausedEntityKeys,
+  getEntityPauseState,
   onOpenNotes,
   onOpenWorkInPanel,
   onOpenEntity,
@@ -117,10 +119,16 @@ export function SilanTurnTrace({
   readonly fileAttachments?: ReadonlyArray<ChatFileAttachment> | undefined;
   readonly canPauseMemory: boolean;
   readonly canPauseUnderstanding: boolean;
+  readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
+  readonly getEntityPauseState?:
+    | ((entity: SilanCitationEntity) => SilanEntityPauseState | undefined)
+    | undefined;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork) => void;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
-  readonly onPauseEntity?: ((entity: SilanCitationEntity) => void) | undefined;
+  readonly onPauseEntity?:
+    | ((entity: SilanCitationEntity, action: "pause" | "resume") => void)
+    | undefined;
   readonly onSelectTopic?: ((conversationId: SilanConversationId) => void) | undefined;
   readonly reasoningText?: string | undefined;
   readonly liveReasoningRound?: number | undefined;
@@ -161,6 +169,7 @@ export function SilanTurnTrace({
     ...(spacesById === undefined ? {} : { spacesById }),
     canPauseMemory,
     canPauseUnderstanding,
+    retainedPausedEntityKeys,
     ...(reasoningText === undefined ? {} : { reasoningText }),
     ...(liveReasoningRound === undefined ? {} : { liveReasoningRound }),
     ...(reasoningSegments === undefined ? {} : { reasoningSegments }),
@@ -661,14 +670,39 @@ export function SilanTurnTrace({
                           ? source.dateLabel
                           : null}
                     </span>
-                    {source.canPause && onPauseEntity ? (
-                      <span className="inline-flex shrink-0 items-center gap-2.5 text-xs">
-                        <InlineButton tone="default" onClick={() => onPauseEntity(citationEntity)}>
-                          {gt("Pause this")}
-                        </InlineButton>
-                      </span>
-                    ) : null}
+                    {source.canPause && onPauseEntity
+                      ? (() => {
+                          const pauseState = getEntityPauseState?.(citationEntity);
+                          const isPaused = pauseState?.paused ?? false;
+                          const isPausePending = pauseState?.pending ?? false;
+                          return (
+                            <span className="inline-flex shrink-0 items-center gap-2 text-xs">
+                              {isPaused ? <span>{gt("Paused")}</span> : null}
+                              <InlineButton
+                                tone="default"
+                                disabled={isPausePending}
+                                onClick={() =>
+                                  onPauseEntity(citationEntity, isPaused ? "resume" : "pause")
+                                }
+                              >
+                                {isPausePending
+                                  ? isPaused
+                                    ? gt("Resuming…")
+                                    : gt("Pausing…")
+                                  : isPaused
+                                    ? gt("Resume")
+                                    : gt("Pause this")}
+                              </InlineButton>
+                            </span>
+                          );
+                        })()
+                      : null}
                   </div>
+                ) : null}
+                {getEntityPauseState?.(citationEntity)?.failed ? (
+                  <p role="alert" className="mt-1.5 text-2xs text-destructive">
+                    {gt("Could not update. Try again.")}
+                  </p>
                 ) : null}
               </div>
             </PopoverPopup>

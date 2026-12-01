@@ -75,16 +75,24 @@ export type SilanCitationEntity =
       readonly avatar: SilanCompanionAvatarInput;
     };
 
+export interface SilanEntityPauseState {
+  readonly paused: boolean;
+  readonly pending: boolean;
+  readonly failed?: boolean | undefined;
+}
+
 export function SilanEntityChip({
   entity,
   onOpenEntity,
   onClearNoteReference,
   onPauseEntity,
+  pauseState,
 }: {
   readonly entity: SilanCitationEntity;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
   readonly onClearNoteReference?: (entity: Extract<SilanCitationEntity, { kind: "note" }>) => void;
-  readonly onPauseEntity?: (entity: SilanCitationEntity) => void;
+  readonly onPauseEntity?: (entity: SilanCitationEntity, action: "pause" | "resume") => void;
+  readonly pauseState?: SilanEntityPauseState | undefined;
 }) {
   const gt = useGT();
 
@@ -151,6 +159,8 @@ export function SilanEntityChip({
     onPauseEntity !== undefined &&
     ((entity.kind === "memory" && entity.canPause) ||
       (entity.kind === "understanding" && entity.canPause));
+  const isPaused = pauseState?.paused ?? false;
+  const isPausePending = pauseState?.pending ?? false;
 
   return (
     <PreviewCard>
@@ -231,13 +241,31 @@ export function SilanEntityChip({
                     </InlineButton>
                   ) : null}
                   {canPauseItem ? (
-                    <InlineButton tone="default" onClick={() => onPauseEntity(entity)}>
-                      {gt("Pause this")}
-                    </InlineButton>
+                    <>
+                      {isPaused ? <span>{gt("Paused")}</span> : null}
+                      <InlineButton
+                        tone="default"
+                        disabled={isPausePending}
+                        onClick={() => onPauseEntity(entity, isPaused ? "resume" : "pause")}
+                      >
+                        {isPausePending
+                          ? isPaused
+                            ? gt("Resuming…")
+                            : gt("Pausing…")
+                          : isPaused
+                            ? gt("Resume")
+                            : gt("Pause this")}
+                      </InlineButton>
+                    </>
                   ) : null}
                 </span>
               ) : null}
             </div>
+          ) : null}
+          {pauseState?.failed ? (
+            <p role="alert" className="mt-1.5 text-2xs text-destructive">
+              {gt("Could not update. Try again.")}
+            </p>
           ) : null}
         </div>
       </PreviewCardPopup>

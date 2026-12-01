@@ -10,13 +10,14 @@ import type {
   SilanBotRunnerOverride,
   SilanBotRunnerScope,
 } from "@t3tools/contracts/silan/bots";
-import type {
-  SilanConversationId,
-  SilanConversationMessage,
-  SilanMemory,
-  SilanMessageId,
-  SilanSpaceId,
-  SilanWorkObjectId,
+import {
+  SilanRevision,
+  type SilanConversationId,
+  type SilanConversationMessage,
+  type SilanMemory,
+  type SilanMessageId,
+  type SilanSpaceId,
+  type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
@@ -82,7 +83,7 @@ import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
 import { ThreadDetailsContext } from "../chat/ThreadDetailsUsage";
 import GitActionsControl from "../GitActionsControl";
 import { resolveChangesTotals } from "../GitActionsControl.logic";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import {
   Menu,
   MenuCheckboxItem,
@@ -320,10 +321,18 @@ export function SilanTopicDetailsCard({
     topicRunTextsAtomFamily(JSON.stringify([environmentId, conversationId])),
   );
 
+  const [memoryPauseMap, setMemoryPauseMap] = useState<
+    ReadonlyMap<
+      SilanMemory["id"],
+      { readonly paused: boolean; readonly pending: boolean; readonly revision: SilanRevision }
+    >
+  >(() => new Map());
+
   const combinedText = [...messages.map((msg) => msg.content), runTextsJoined].join("\n");
   const topicMemories = memories
     .filter((memory) => {
-      if (memory.status !== "active") return false;
+      const retainedPaused = memory.status === "paused" && memoryPauseMap.has(memory.id);
+      if (memory.status !== "active" && !retainedPaused) return false;
       if (memory.conversationId === conversationId) return true;
       const dateLabel = formatShortSilanMonthDay(memory.createdAt);
       const shortLabel = shortenSilanMemoryLabel(memory.text, dateLabel);
@@ -365,18 +374,47 @@ export function SilanTopicDetailsCard({
 
   const handlePauseMemory = async (memory: SilanMemory) => {
     if (!canMutateMemory) return;
-    await mutateMemory({
+    const existing = memoryPauseMap.get(memory.id);
+    if (existing?.pending) return;
+    const isPaused = existing?.paused ?? memory.status === "paused";
+    const action = isPaused ? "resume" : "pause";
+    const expectedRevision = SilanRevision.make(Math.max(memory.revision, existing?.revision ?? 0));
+    setMemoryPauseMap((prev) =>
+      new Map(prev).set(memory.id, {
+        paused: isPaused,
+        pending: true,
+        revision: expectedRevision,
+      }),
+    );
+    const result = await mutateMemory({
       environmentId,
       input: {
         conversationId,
         commandId: CommandId.make(randomUUID()),
         change: {
-          action: "pause",
+          action,
           memoryId: memory.id,
-          expectedRevision: memory.revision,
+          expectedRevision,
         },
       },
     });
+    if (result._tag === "Success") {
+      setMemoryPauseMap((prev) =>
+        new Map(prev).set(memory.id, {
+          paused: action === "pause",
+          pending: false,
+          revision: result.value.revision,
+        }),
+      );
+      return;
+    }
+    setMemoryPauseMap((prev) =>
+      new Map(prev).set(memory.id, {
+        paused: isPaused,
+        pending: false,
+        revision: expectedRevision,
+      }),
+    );
   };
 
   const handleOpenGitChanges = () => {
@@ -804,21 +842,48 @@ export function SilanTopicDetailsCard({
                             </SilanPaperQuote>
                           </TooltipPopup>
                         </Tooltip>
-                        <span
-                          data-silan-mono=""
-                          className="shrink-0 text-2xs text-muted-foreground group-hover/mem-row:hidden group-focus-within/mem-row:hidden"
-                        >
-                          {dateLabel}
-                        </span>
-                        {canMutateMemory ? (
-                          <button
-                            type="button"
-                            onClick={() => void handlePauseMemory(memory)}
-                            className="hidden shrink-0 cursor-pointer rounded-full bg-silan-mist px-2 py-0.5 text-2xs text-muted-foreground hover:text-foreground group-hover/mem-row:inline-flex group-focus-within/mem-row:inline-flex"
-                          >
-                            {gt("Pause this memory")}
-                          </button>
-                        ) : null}
+                        {(() => {
+                          const pauseState = memoryPauseMap.get(memory.id);
+                          const isPaused = pauseState?.paused ?? memory.status === "paused";
+                          const isPending = pauseState?.pending ?? false;
+                          const keepActionVisible = isPaused || isPending;
+                          return (
+                            <>
+                              {!keepActionVisible ? (
+                                <span
+                                  data-silan-mono=""
+                                  className="shrink-0 text-2xs text-muted-foreground group-hover/mem-row:hidden group-focus-within/mem-row:hidden"
+                                >
+                                  {dateLabel}
+                                </span>
+                              ) : null}
+                              {canMutateMemory ? (
+                                <span
+                                  className={
+                                    keepActionVisible
+                                      ? "inline-flex shrink-0 items-center gap-2 text-2xs text-muted-foreground"
+                                      : "hidden shrink-0 items-center gap-2 text-2xs text-muted-foreground group-hover/mem-row:inline-flex group-focus-within/mem-row:inline-flex"
+                                  }
+                                >
+                                  {isPaused ? <span>{gt("Paused")}</span> : null}
+                                  <InlineButton
+                                    tone="default"
+                                    disabled={isPending}
+                                    onClick={() => void handlePauseMemory(memory)}
+                                  >
+                                    {isPending
+                                      ? isPaused
+                                        ? gt("Resuming…")
+                                        : gt("Pausing…")
+                                      : isPaused
+                                        ? gt("Resume")
+                                        : gt("Pause this memory")}
+                                  </InlineButton>
+                                </span>
+                              ) : null}
+                            </>
+                          );
+                        })()}
                       </div>
                     );
                   })}

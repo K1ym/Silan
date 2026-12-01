@@ -536,6 +536,7 @@ export function projectSilanTurnTrace(input: {
   readonly spacesById?: ReadonlyMap<string, { readonly title: string }>;
   readonly canPauseMemory?: boolean;
   readonly canPauseUnderstanding?: boolean;
+  readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
   readonly reasoningText?: string;
   readonly liveReasoningRound?: number;
   readonly liveReasoningElapsedMs?: number;
@@ -678,15 +679,18 @@ export function projectSilanTurnTrace(input: {
   };
 
   const findRelevantMemory = (): SilanTraceMemorySource | undefined => {
+    const isEligibleMemory = (m: (typeof memories)[number]) =>
+      m.status === "active" ||
+      (m.status === "paused" && input.retainedPausedEntityKeys?.has(`memory:${m.id}`) === true);
     const candidate =
       memories.find(
         (m) =>
-          m.status === "active" &&
+          isEligibleMemory(m) &&
           ((input.conversationId !== undefined &&
             m.conversationId === input.conversationId &&
             withinTurnWindow(m.updatedAt)) ||
             (combinedText.length > 0 && combinedText.includes(m.text))),
-      ) ?? memories.find((m) => m.status === "active");
+      ) ?? memories.find(isEligibleMemory);
     if (!candidate) return undefined;
     const dateLabel = formatShortSilanMonthDay(candidate.createdAt);
     const fromTopicTitle = candidate.conversationId
@@ -711,13 +715,17 @@ export function projectSilanTurnTrace(input: {
   };
 
   const findRelevantUnderstanding = (): SilanTraceUnderstandingSource | undefined => {
+    const isEligibleUnderstanding = (u: (typeof understandings)[number]) =>
+      u.status === "active" ||
+      (u.status === "paused" &&
+        input.retainedPausedEntityKeys?.has(`understanding:${u.id}`) === true);
     const candidate =
       understandings.find(
         (u) =>
-          u.status === "active" &&
+          isEligibleUnderstanding(u) &&
           (input.conversationId === undefined || u.conversationId === input.conversationId) &&
           withinTurnWindow(u.updatedAt),
-      ) ?? understandings.find((u) => u.status === "active");
+      ) ?? understandings.find(isEligibleUnderstanding);
     if (!candidate) return undefined;
     const dateLabel = formatShortSilanMonthDay(candidate.createdAt);
     const fromTopicTitle = candidate.conversationId
