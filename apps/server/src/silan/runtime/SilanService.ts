@@ -1971,49 +1971,45 @@ const make = Effect.gen(function* () {
       const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
       return identity !== undefined;
     }),
-    searchBotMemoryForThread: Effect.fn("SilanService.searchBotMemoryForThread")(function* (
-      environmentId,
-      threadId,
-      input,
-    ) {
-      if (!unifiedMemory) return yield* new SilanAccessDeniedError({});
-      const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
-      if (!identity) return yield* new SilanAccessDeniedError({});
-      return yield* unifiedMemory.searchBotMemories(
-        { environmentId: identity.environmentId, ownerScope: identity.ownerScope },
-        {
-          botId: identity.botId,
-          spaceId: identity.spaceId,
-          workId: identity.workId,
-          threadId,
-          conversationId: identity.conversationId,
-          query: input.query,
-          limit: input.limit,
-        },
-      );
-    }),
-    openBotMemoryForThread: Effect.fn("SilanService.openBotMemoryForThread")(function* (
-      environmentId,
-      threadId,
-      input,
-    ) {
-      if (!unifiedMemory) return yield* new SilanAccessDeniedError({});
-      const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
-      if (!identity) return yield* new SilanAccessDeniedError({});
-      return yield* unifiedMemory.openBotMemories(
-        { environmentId: identity.environmentId, ownerScope: identity.ownerScope },
-        {
-          botId: identity.botId,
-          spaceId: identity.spaceId,
-          workId: identity.workId,
-          threadId,
-          conversationId: identity.conversationId,
-          memoryIds: input.memoryIds,
-          noteObjectId: input.noteObjectId,
-          noteSectionId: input.noteSectionId,
-        },
-      );
-    }),
+    searchBotMemoryForThread: Effect.fn("SilanService.searchBotMemoryForThread")(
+      function* (environmentId, threadId, input) {
+        if (!unifiedMemory) return yield* new SilanAccessDeniedError({});
+        const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
+        if (!identity) return yield* new SilanAccessDeniedError({});
+        return yield* unifiedMemory.searchBotMemories(
+          { environmentId: identity.environmentId, ownerScope: identity.ownerScope },
+          {
+            botId: identity.botId,
+            spaceId: identity.spaceId,
+            workId: identity.workId,
+            threadId,
+            conversationId: identity.conversationId,
+            query: input.query,
+            limit: input.limit,
+          },
+        );
+      },
+    ),
+    openBotMemoryForThread: Effect.fn("SilanService.openBotMemoryForThread")(
+      function* (environmentId, threadId, input) {
+        if (!unifiedMemory) return yield* new SilanAccessDeniedError({});
+        const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
+        if (!identity) return yield* new SilanAccessDeniedError({});
+        return yield* unifiedMemory.openBotMemories(
+          { environmentId: identity.environmentId, ownerScope: identity.ownerScope },
+          {
+            botId: identity.botId,
+            spaceId: identity.spaceId,
+            workId: identity.workId,
+            threadId,
+            conversationId: identity.conversationId,
+            memoryIds: input.memoryIds,
+            noteObjectId: input.noteObjectId,
+            noteSectionId: input.noteSectionId,
+          },
+        );
+      },
+    ),
     listRunBots: Effect.fn("SilanService.listRunBots")((job, run, spaceId, conversationId) =>
       authorizeNoteRun(job, run).pipe(
         Effect.flatMap((owner) => bots.listActiveForContext(owner, spaceId, conversationId)),

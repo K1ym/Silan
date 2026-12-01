@@ -32,10 +32,7 @@ import {
   SilanSpaceMountId,
   isWellFormedUnicode,
 } from "./domain.ts";
-import {
-  SILAN_WORK_MAX_GRANTED_MEMORIES,
-  SilanMemoryGrantReason,
-} from "./memory.ts";
+import { SILAN_WORK_MAX_GRANTED_MEMORIES, SilanMemoryGrantReason } from "./memory.ts";
 import {
   SilanCommandId,
   SilanCommandConflictError,

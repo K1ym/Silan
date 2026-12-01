@@ -13,6 +13,7 @@ import {
   SILAN_WORK_MAX_GRANTED_MEMORIES,
   SilanMemoryGrant,
   SilanMemoryGrantId,
+  summarizeSilanMemoryBody,
   type SilanMemoryAccessDenialReason,
   type SilanMemoryEntry,
   type SilanMemoryGrantScope,
@@ -87,9 +88,7 @@ export interface SilanBotMemoryAccess {
     readonly skillNoteId: SilanWorkObjectId | null;
     readonly spaceRulesNoteId: SilanWorkObjectId | null;
   };
-  readonly canReadEntry: (
-    entry: SilanMemoryEntry,
-  ) =>
+  readonly canReadEntry: (entry: SilanMemoryEntry) =>
     | {
         readonly allowed: true;
         readonly via: Extract<SilanMemoryAccessDecision, { allowed: true }>["via"];
@@ -185,24 +184,24 @@ export function makeMemoryStoreGrants(
     fallbackMemoryId: string,
   ) {
     const [byLineage] = yield* sql<EntryRow>`
-      SELECT ${columns} FROM silan_memory_entries e
-      WHERE e.environment_id = ${owner.environmentId}
-        AND e.owner_scope = ${owner.ownerScope}
-        AND e.lineage_id = ${lineageId}
-        AND e.status <> 'superseded'
-      ORDER BY e.revision DESC, e.position DESC
-      LIMIT 1
-    `.pipe(Effect.orDie);
+        SELECT ${columns} FROM silan_memory_entries e
+        WHERE e.environment_id = ${owner.environmentId}
+          AND e.owner_scope = ${owner.ownerScope}
+          AND e.lineage_id = ${lineageId}
+          AND e.status <> 'superseded'
+        ORDER BY e.revision DESC, e.position DESC
+        LIMIT 1
+      `;
     if (byLineage) return entryFromRow(byLineage);
     const [byId] = yield* sql<EntryRow>`
-      SELECT ${columns} FROM silan_memory_entries e
-      WHERE e.environment_id = ${owner.environmentId}
-        AND e.owner_scope = ${owner.ownerScope}
-        AND e.memory_id = ${fallbackMemoryId}
-      LIMIT 1
-    `.pipe(Effect.orDie);
+        SELECT ${columns} FROM silan_memory_entries e
+        WHERE e.environment_id = ${owner.environmentId}
+          AND e.owner_scope = ${owner.ownerScope}
+          AND e.memory_id = ${fallbackMemoryId}
+        LIMIT 1
+      `;
     return byId ? entryFromRow(byId) : undefined;
-  });
+  }, Effect.orDie);
 
   const resolveBotMemoryAccess = Effect.fn("SilanMemoryStore.resolveBotMemoryAccess")(function* (
     owner: SilanMemoryOwner,
@@ -284,7 +283,10 @@ export function makeMemoryStoreGrants(
           .map((row) => row.workId!),
       ),
     ];
-    const workStateById = new Map<string, { readonly status: string; readonly expiresAtMs: number }>();
+    const workStateById = new Map<
+      string,
+      { readonly status: string; readonly expiresAtMs: number }
+    >();
     if (workIdsToCheck.length > 0) {
       const workRows = yield* sql<{
         readonly id: string;
@@ -383,9 +385,7 @@ export function makeMemoryStoreGrants(
 
     const skillNoteId = botRow.skillNoteId ? SilanWorkObjectId.make(botRow.skillNoteId) : null;
     const spaceRulesNoteId =
-      isCurrentSpaceMember && spaceId !== null
-        ? yield* loadSpaceRulesNoteId(owner, spaceId)
-        : null;
+      isCurrentSpaceMember && spaceId !== null ? yield* loadSpaceRulesNoteId(owner, spaceId) : null;
 
     return {
       active: botRow.lifecycle === "active",

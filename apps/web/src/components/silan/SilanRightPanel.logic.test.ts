@@ -255,7 +255,11 @@ describe("SilanRightPanel.logic", () => {
   it("resolves topic memories from run.memoryUses and degrades gracefully for legacy topics", () => {
     const convId = SilanConversationId.make("c-topic");
     const otherConvId = SilanConversationId.make("c-other");
-    const makeMem = (id: string, conversationId: SilanConversationId, text: string): SilanMemory => ({
+    const makeMem = (
+      id: string,
+      conversationId: SilanConversationId,
+      text: string,
+    ): SilanMemory => ({
       id: SilanMemoryId.make(id),
       environmentId: EnvironmentId.make("env-1"),
       ownerScope: SilanScopeId.make("owner"),
@@ -310,7 +314,7 @@ describe("SilanRightPanel.logic", () => {
 
     // Legacy topics without memoryUses fall back only to memories explicitly belonging to this conversation.
     const legacy = resolveSilanTopicMemories({
-      runs: [{ memoryUses: undefined }],
+      runs: [{}],
       memories: [inTopicMem, otherTopicMem],
       conversationId: convId,
     });

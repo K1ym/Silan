@@ -1,5 +1,8 @@
 import type { SilanBotId, SilanSpaceId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
-import { summarizeSilanMemoryBody, type SilanMemoryNoteRole } from "@t3tools/contracts/silan/memory";
+import {
+  summarizeSilanMemoryBody,
+  type SilanMemoryNoteRole,
+} from "@t3tools/contracts/silan/memory";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -211,27 +214,27 @@ export const loadLiveNoteSections = Effect.fn("SilanMemoryStore.loadLiveNoteSect
     if (block.text) current.rawTexts.push(block.text);
   }
 
-  const sections: SilanNoteSectionDetail[] =
-    drafts.length === 0
-      ? []
-      : drafts.map((draft) => {
-          const bodyTexts = draft.sectionId === "root" ? draft.rawTexts : draft.rawTexts.slice(1);
-          const previewSource = bodyTexts[0] ?? draft.rawTexts[0] ?? "";
-          const markdown = draft.lines.join("\n");
-          return {
-            objectId: input.objectId,
-            noteRole: input.noteRole,
-            botId: input.botId ?? null,
-            spaceId: input.spaceId ?? null,
-            noteRevision: page.revision,
-            sectionId: draft.sectionId,
-            heading: draft.heading,
-            preview: previewSource.length > 0 ? summarizeSilanMemoryBody(previewSource, 120) : "",
-            blockIds: draft.blockIds,
-            byteLength: utf8.encode(markdown).byteLength,
-            markdown,
-          };
-        });
+  const nonEmptyDrafts = drafts.filter(
+    (draft) => !(draft.sectionId === "root" && draft.lines.length === 0),
+  );
+  const sections: SilanNoteSectionDetail[] = nonEmptyDrafts.map((draft) => {
+    const bodyTexts = draft.sectionId === "root" ? draft.rawTexts : draft.rawTexts.slice(1);
+    const previewSource = bodyTexts[0] ?? draft.rawTexts[0] ?? "";
+    const markdown = draft.lines.join("\n");
+    return {
+      objectId: input.objectId,
+      noteRole: input.noteRole,
+      botId: input.botId ?? null,
+      spaceId: input.spaceId ?? null,
+      noteRevision: page.revision,
+      sectionId: draft.sectionId,
+      heading: draft.heading,
+      preview: previewSource.length > 0 ? summarizeSilanMemoryBody(previewSource, 120) : "",
+      blockIds: draft.blockIds,
+      byteLength: utf8.encode(markdown).byteLength,
+      markdown,
+    };
+  });
 
   if (
     input.syncIndex === true &&

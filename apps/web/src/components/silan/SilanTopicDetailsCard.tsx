@@ -811,7 +811,9 @@ export function SilanTopicDetailsCard({
                 <div className="flex flex-col gap-0.5">
                   {topicMemories.map((item) => {
                     const memory = item.memory;
-                    const dateLabel = item.createdAt ? formatShortSilanMonthDay(item.createdAt) : "";
+                    const dateLabel = item.createdAt
+                      ? formatShortSilanMonthDay(item.createdAt)
+                      : "";
                     const shortLabel = shortenSilanMemoryLabel(item.text);
                     return (
                       <div

@@ -353,10 +353,7 @@ const make = Effect.gen(function* () {
   // (the run settled or never started), they merge straight into the stored row.
   const usageByRun = new Map<SilanRunId, RunUsage>();
   // In-memory per-run memory access buffer flushed atomically inside commitTerminal.
-  const memoryAccessesByRun = new Map<
-    SilanRunId,
-    UnifiedMemoryStore.SilanMemoryAccessLogInput[]
-  >();
+  const memoryAccessesByRun = new Map<SilanRunId, UnifiedMemoryStore.SilanMemoryAccessLogInput[]>();
   const addCallUsage = (acc: RunUsage, usage: SilanModelTokenUsage | undefined) => {
     acc.modelCalls += 1;
     if (usage === undefined) return;

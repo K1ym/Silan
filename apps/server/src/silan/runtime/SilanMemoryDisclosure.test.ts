@@ -835,17 +835,20 @@ it.effect(
 
         const logs = yield* memoryStore.listAccessLog(memOwner, { runId: appended.runId! });
         const l0Pinned = logs.filter(
-          (row) => row.memoryId === pinnedMemId && row.layer === "L0" && row.accessKind === "injected",
+          (row) =>
+            row.memoryId === pinnedMemId && row.layer === "L0" && row.accessKind === "injected",
         );
         const l0Rule = logs.filter(
-          (row) => row.memoryId === ruleMemId && row.layer === "L0" && row.accessKind === "injected",
+          (row) =>
+            row.memoryId === ruleMemId && row.layer === "L0" && row.accessKind === "injected",
         );
         const l1SpaceA = logs.filter(
           (row) =>
             row.memoryId === spaceAMemId && row.layer === "L1" && row.accessKind === "injected",
         );
         const l2SpaceA = logs.filter(
-          (row) => row.memoryId === spaceAMemId && row.layer === "L2" && row.accessKind === "opened",
+          (row) =>
+            row.memoryId === spaceAMemId && row.layer === "L2" && row.accessKind === "opened",
         );
         const crossSpaceSearch = logs.filter(
           (row) =>
@@ -882,8 +885,9 @@ it.effect(
         // and excludes private candidate memories.
         const conversationView = yield* service.getConversation(owner, {
           conversationId: created.conversation.id,
+          includeRuns: true,
         });
-        const runSummary = conversationView.runs.find((r) => r.id === appended.runId);
+        const runSummary = conversationView.runs?.find((r) => r.id === appended.runId);
         assert.isDefined(runSummary?.memoryUses);
         const crossSpaceUse = runSummary!.memoryUses!.find(
           (use) => use.memoryId === spaceBMemId && use.layer === "L2",
@@ -936,8 +940,9 @@ it.effect(
         assert.equal(logsAfterForget.length, 0);
         const viewAfterForget = yield* service.getConversation(owner, {
           conversationId: created.conversation.id,
+          includeRuns: true,
         });
-        const runAfterForget = viewAfterForget.runs.find((r) => r.id === appended.runId);
+        const runAfterForget = viewAfterForget.runs?.find((r) => r.id === appended.runId);
         assert.isFalse(
           (runAfterForget?.memoryUses ?? []).some((use) => use.memoryId === spaceBMemId),
         );
@@ -953,14 +958,15 @@ it.effect(
           runRequest: { materials: [] },
         });
         assert.isDefined(turn2.runId);
-        yield* sql`
+        const escapedRunId = String(turn2.runId!).replaceAll("'", "''");
+        yield* sql.unsafe(`
           CREATE TEMP TRIGGER abort_settle_for_audit_test
           BEFORE UPDATE OF status ON silan_runs
-          WHEN NEW.run_id = ${turn2.runId!} AND NEW.status = 'completed'
+          WHEN NEW.run_id = '${escapedRunId}' AND NEW.status = 'completed'
           BEGIN
             SELECT RAISE(ABORT, 'simulated terminal commit failure');
           END
-        `;
+        `);
         const drainExit = yield* Effect.exit(runtime.drain("foreground"));
         assert.isTrue(Exit.isFailure(drainExit));
         const rolledBackLogs = yield* memoryStore.listAccessLog(memOwner, {

@@ -30,6 +30,7 @@ const baseMessage: SilanConversationMessage = {
   ownerScope: scopeId,
   conversationId: convId,
   authorPrincipalId: SilanPrincipalId.make("user-1"),
+  kind: "user",
   ordinal: 1,
   lifecycle: "active",
   revision: SilanRevision.make(1),
@@ -37,6 +38,25 @@ const baseMessage: SilanConversationMessage = {
   createdAt: IsoDateTime.make("2026-12-01T10:00:00.000Z"),
   updatedAt: IsoDateTime.make("2026-12-01T10:00:00.000Z"),
 };
+
+function makeNotePage(id: SilanWorkObjectId, title: string): SilanNotePage {
+  const noteAuthor = { principalId: SilanPrincipalId.make("user-1"), actor: "client" as const };
+  return {
+    id,
+    kind: "note",
+    environmentId: envId,
+    ownerScope: scopeId,
+    title,
+    revision: SilanRevision.make(1),
+    lifecycle: "active",
+    readOnly: false,
+    createdAt: IsoDateTime.make("2026-11-28T08:00:00.000Z"),
+    updatedAt: IsoDateTime.make("2026-11-29T08:00:00.000Z"),
+    createdBy: noteAuthor,
+    updatedBy: noteAuthor,
+    participants: [noteAuthor],
+  };
+}
 
 function makeRun(memoryUses?: ReadonlyArray<SilanRunMemoryUse>): SilanRunSummary {
   return {
@@ -78,22 +98,7 @@ describe("resolveTurnCitations", () => {
   it("renders high-signal memoryUses (L2, cross-space, written, grantedToBot) and skips L0/L1 background noise", () => {
     const liveSpaceAMem = makeLegacyMemory("mem-space-a", "Checkout latency budget is 150ms p99");
     const noteId = SilanWorkObjectId.make("note-rules");
-    const note: SilanNotePage = {
-      id: noteId,
-      environmentId: envId,
-      ownerScope: scopeId,
-      revision: SilanRevision.make(1),
-      title: "Checkout Rules",
-      lifecycle: "active",
-      icon: null,
-      cover: null,
-      favorite: false,
-      parentId: null,
-      rowOrder: 0,
-      spaceId: null,
-      createdAt: IsoDateTime.make("2026-11-28T08:00:00.000Z"),
-      updatedAt: IsoDateTime.make("2026-11-29T08:00:00.000Z"),
-    };
+    const note = makeNotePage(noteId, "Checkout Rules");
 
     const run = makeRun([
       // Background L0 and L1 injections must not flood the reply citation strip.
@@ -189,22 +194,7 @@ describe("resolveTurnCitations", () => {
       "Deploy only on Tuesdays after QA signoff",
     );
     const pinnedNoteId = SilanWorkObjectId.make("note-pinned");
-    const pinnedNote: SilanNotePage = {
-      id: pinnedNoteId,
-      environmentId: envId,
-      ownerScope: scopeId,
-      revision: SilanRevision.make(1),
-      title: "Release Plan",
-      lifecycle: "active",
-      icon: null,
-      cover: null,
-      favorite: false,
-      parentId: null,
-      rowOrder: 0,
-      spaceId: null,
-      createdAt: IsoDateTime.make("2026-11-28T08:00:00.000Z"),
-      updatedAt: IsoDateTime.make("2026-11-29T08:00:00.000Z"),
-    };
+    const pinnedNote = makeNotePage(pinnedNoteId, "Release Plan");
 
     const entities = resolveTurnCitations({
       message: {

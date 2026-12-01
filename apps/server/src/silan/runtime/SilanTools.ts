@@ -535,8 +535,7 @@ const toolInventory = [
           type: "string",
           minLength: 1,
           maxLength: SILAN_MEMORY_GRANT_REASON_MAX_LENGTH,
-          description:
-            "One-line audit reason when granting memories via grantedMemoryIds.",
+          description: "One-line audit reason when granting memories via grantedMemoryIds.",
         },
       },
       required: [

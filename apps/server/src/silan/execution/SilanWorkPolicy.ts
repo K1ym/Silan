@@ -871,7 +871,7 @@ const make = Effect.gen(function* () {
         return { work: approved };
       }),
     );
-    return memoryGrants === undefined ? committed : { ...committed, memoryGrants };
+    return { ...committed, memoryGrants };
   });
 
   const sandboxBase = Effect.fn("SilanWorkPolicy.sandboxBase")(function* (create: boolean) {

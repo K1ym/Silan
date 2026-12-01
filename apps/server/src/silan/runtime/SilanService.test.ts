@@ -1053,7 +1053,7 @@ it.effect(
       const db = path.join(directory, "silan.sqlite");
       const fromDisk = () => silanLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 126);
+      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 127);
       const at99 = silanLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ silanToMigrationInclusive: 99 })).pipe(

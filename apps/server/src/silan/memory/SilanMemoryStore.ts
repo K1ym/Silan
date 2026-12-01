@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { canAccessMemory } from "./store/access.ts";
-import { dedupeMemoryAccessInputs, makeMemoryStoreAudit } from "./store/audit.ts";
+import { makeMemoryStoreAudit } from "./store/audit.ts";
 import { makeMemoryStoreBotRead } from "./store/botMemoryRead.ts";
 import { makeMemoryStoreDisclosure } from "./store/disclosure.ts";
 import { makeMemoryStoreGrants } from "./store/grants.ts";
@@ -20,23 +20,14 @@ import {
   type SilanMemoryStoreDeps,
 } from "./store/types.ts";
 
-export {
-  SilanMemoryStoreError,
-  canAccessMemory,
-  dedupeMemoryAccessInputs,
-  entrySpaceId,
-  formatMemoryScopeLabel,
-};
+export { SilanMemoryStoreError, canAccessMemory, entrySpaceId, formatMemoryScopeLabel };
 
 export type {
   SilanMemoryAccessActor,
   SilanMemoryAccessDecision,
   SilanMemoryAccessOptions,
 } from "./store/access.ts";
-export type {
-  SilanListMemoryAccessLogInput,
-  SilanMemoryAccessLogInput,
-} from "./store/audit.ts";
+export type { SilanListMemoryAccessLogInput, SilanMemoryAccessLogInput } from "./store/audit.ts";
 export type {
   SilanBotDisclosureBundle,
   SilanBotMemoryOpenResult,

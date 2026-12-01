@@ -84,7 +84,7 @@ function formatNonMcpFallbackDisclosure(
       priority: 1,
       relevance: scoreFallbackRelevance(taskQuery, `${section.heading} ${section.markdown}`),
       index: idx++,
-      text: `[Space Rule Note ${section.objectId}#${section.sectionId} — ${section.heading}]\n${section.markdown}`,
+      text: `[Space Rule Note ${section.objectId}#${section.sectionId}: ${section.heading}]\n${section.markdown}`,
     });
   }
   for (const section of disclosure.skillNoteSections) {
@@ -92,7 +92,7 @@ function formatNonMcpFallbackDisclosure(
       priority: 1,
       relevance: scoreFallbackRelevance(taskQuery, `${section.heading} ${section.markdown}`),
       index: idx++,
-      text: `[Bot Skill Note ${section.objectId}#${section.sectionId} — ${section.heading}]\n${section.markdown}`,
+      text: `[Bot Skill Note ${section.objectId}#${section.sectionId}: ${section.heading}]\n${section.markdown}`,
     });
   }
   for (const entry of disclosure.spaceMemories) {
@@ -127,7 +127,7 @@ function formatNonMcpFallbackDisclosure(
   const header = "Accessible memory & note snapshot (Non-MCP fallback, 6 KiB budget):";
   const footer =
     omitted > 0
-      ? `[Non-MCP fallback: ${omitted} more accessible memory/note entries omitted due to 6 KiB budget — executor does not support MCP memory tools (silan_memory_search / silan_memory_open).]`
+      ? `[Non-MCP fallback: ${omitted} more accessible memory/note entries omitted due to 6 KiB budget; executor does not support MCP memory tools (silan_memory_search / silan_memory_open).]`
       : "[Non-MCP fallback: executor does not support MCP memory tools; all accessible context fit within the 6 KiB budget.]";
   return [header, ...blocks, footer].join("\n\n");
 }
@@ -146,7 +146,7 @@ function formatMcpDisclosureSections(disclosure: BotPromptDisclosureSlice): Read
       const reason = grant.reason ? ` (${grant.reason})` : "";
       return entry.body.length <= BOT_GRANT_INLINE_MAX_CHARS
         ? `- [${entry.id} | grant=${grant.grantId}${reason}] ${entry.body}`
-        : `- [${entry.id} | grant=${grant.grantId}${reason}] ${entry.summary} — open full text via silan_memory_open(memoryIds=["${entry.id}"])`;
+        : `- [${entry.id} | grant=${grant.grantId}${reason}] ${entry.summary} (open full text via silan_memory_open(memoryIds=["${entry.id}"]))`;
     });
     sections.push(`Silan granted context for this task:\n${lines.join("\n")}`);
   }
@@ -156,7 +156,7 @@ function formatMcpDisclosureSections(disclosure: BotPromptDisclosureSlice): Read
         `- [${section.objectId}#${section.sectionId}] ${section.heading} (${section.byteLength} B): ${section.preview}`,
     );
     sections.push(
-      `Bot specialty note outline (它的本事 — open sections via silan_memory_open):\n${lines.join("\n")}`,
+      `Bot specialty note outline (它的本事; open sections via silan_memory_open):\n${lines.join("\n")}`,
     );
   }
   if (disclosure.spaceRulesSections.length > 0) {
@@ -165,7 +165,7 @@ function formatMcpDisclosureSections(disclosure: BotPromptDisclosureSlice): Read
         `- [${section.objectId}#${section.sectionId}] ${section.heading} (${section.byteLength} B): ${section.preview}`,
     );
     sections.push(
-      `Space rules & handoff outline (规则和记录, read-only — open sections via silan_memory_open):\n${lines.join("\n")}`,
+      `Space rules & handoff outline (规则和记录, read-only; open sections via silan_memory_open):\n${lines.join("\n")}`,
     );
   }
   if (disclosure.spaceMemories.length > 0) {

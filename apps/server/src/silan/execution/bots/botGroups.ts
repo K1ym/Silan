@@ -924,7 +924,7 @@ export function makeBotGroups(
           return yield* fail("launchFailed");
         }
 
-        if (launchInput.guidanceText !== undefined) {
+        if (guidanceText !== undefined) {
           yield* supervisor.followPathBThread(owner, allocatedThreadId, 0, notify);
         }
       }

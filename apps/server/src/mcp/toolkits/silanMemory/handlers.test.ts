@@ -19,7 +19,6 @@ import {
   SilanConversationId,
   SilanPrincipalId,
   SilanRevision,
-  type SilanRunId,
 } from "@t3tools/contracts/silan/domain";
 import { SilanModelError } from "@t3tools/contracts/silan/protocol";
 import type { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -30,7 +29,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../../../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../../../config.ts";
@@ -137,7 +135,6 @@ it.effect(
         const memoryStore = yield* SilanMemoryStore;
         const botService = yield* SilanBotService;
         const workPolicy = yield* SilanWorkPolicy;
-        const sql = yield* SqlClient.SqlClient;
         const mcpServer = yield* McpServer.McpServer;
 
         const sessions = yield* AuthSessions.AuthSessionRepository;
@@ -147,29 +144,32 @@ it.effect(
           scopes: [...owner.scopes],
           issuedAt,
           expiresAt: DateTime.add(issuedAt, { days: 7 }),
-          lastUsedAt: issuedAt,
+          client: {
+            label: null,
+            ipAddress: null,
+            userAgent: null,
+            deviceType: "desktop",
+            os: null,
+            browser: null,
+          },
         });
 
-        const spaceA = (
-          yield* silan.mutateSpace(owner, {
-            commandId: CommandId.make("cmd-mcp-space-a"),
-            change: { action: "create", title: "Alpha Space", goal: "Alpha backend" },
-          })
-        ).space;
-        const spaceB = (
-          yield* silan.mutateSpace(owner, {
-            commandId: CommandId.make("cmd-mcp-space-b"),
-            change: { action: "create", title: "Beta Space", goal: "Beta frontend" },
-          })
-        ).space;
+        const spaceA = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-mcp-space-a"),
+          change: { action: "create", title: "Alpha Space", goal: "Alpha backend" },
+        })).space;
+        const spaceB = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-mcp-space-b"),
+          change: { action: "create", title: "Beta Space", goal: "Beta frontend" },
+        })).space;
 
-        const convA = (
-          yield* silan.createConversation(owner, {
-            commandId: CommandId.make("cmd-mcp-conv-a"),
-            conversationId: SilanConversationId.make("conv-mcp-a"),
-            spaceId: spaceA.id,
-          })
-        ).conversation;
+        const createdConvA = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-mcp-conv-a"),
+          conversationId: SilanConversationId.make("conv-mcp-a"),
+          spaceId: spaceA.id,
+          initialMessage: { content: "Start Alpha MCP audit", runRequest: { materials: [] } },
+        });
+        const convA = createdConvA.conversation;
         const ownerScope = convA.ownerScope;
         const memOwner = { environmentId, ownerScope };
         const silanOwner = {
@@ -178,28 +178,24 @@ it.effect(
           principalId: SilanPrincipalId.make("local-owner"),
         };
 
-        const botA = (
-          yield* silan.mutateBot(owner, {
-            commandId: CommandId.make("cmd-mcp-bot-a"),
-            change: {
-              action: "create",
-              name: "Bot Alpha",
-              summary: "Alpha engineer",
-              defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
-            },
-          })
-        ).bot;
-        const botB = (
-          yield* silan.mutateBot(owner, {
-            commandId: CommandId.make("cmd-mcp-bot-b"),
-            change: {
-              action: "create",
-              name: "Bot Beta",
-              summary: "Beta engineer",
-              defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
-            },
-          })
-        ).bot;
+        const botA = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-mcp-bot-a"),
+          change: {
+            action: "create",
+            name: "Bot Alpha",
+            summary: "Alpha engineer",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          },
+        })).bot;
+        const botB = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-mcp-bot-b"),
+          change: {
+            action: "create",
+            name: "Bot Beta",
+            summary: "Beta engineer",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          },
+        })).bot;
 
         const govA = yield* silan.setSpaceGovernance(owner, {
           commandId: CommandId.make("cmd-mcp-gov-a"),
@@ -218,13 +214,13 @@ it.effect(
         yield* silan.importNoteMarkdown(owner, {
           commandId: CommandId.make("cmd-mcp-skill-a"),
           objectId: botA.skillNoteId!,
-          expectedRevision: SilanRevision.make(1),
+          expectedRevision: SilanRevision.make(2),
           markdown: "# Alpha Runbook\nALPHA_SKILL_SECRET_TOKEN run pnpm test:alpha",
         });
         yield* silan.importNoteMarkdown(owner, {
           commandId: CommandId.make("cmd-mcp-skill-b"),
           objectId: botB.skillNoteId!,
-          expectedRevision: SilanRevision.make(1),
+          expectedRevision: SilanRevision.make(2),
           markdown: "# Beta Runbook\nBETA_SKILL_SECRET_TOKEN run pnpm test:beta",
         });
         yield* silan.importNoteMarkdown(owner, {
@@ -241,72 +237,70 @@ it.effect(
         });
 
         // Seed memories across scopes.
+        const userAuthor = { kind: "user", principalId: silanOwner.principalId } as const;
         const botAOwn = yield* memoryStore.record(memOwner, {
           scope: { kind: "bot", botId: botA.id },
-          kind: "procedure",
+          kind: "skill",
+          origin: "userStated",
+          author: userAuthor,
           summary: "Alpha diagnostic procedure",
           body: "ALPHA_BOT_OWN_BODY inspect trace logs first",
-          sourceKind: "userExplicit",
         });
         const botBOwn = yield* memoryStore.record(memOwner, {
           scope: { kind: "bot", botId: botB.id },
-          kind: "procedure",
+          kind: "skill",
+          origin: "userStated",
+          author: userAuthor,
           summary: "Beta private procedure",
           body: "BETA_BOT_OWN_BODY private to bot B",
-          sourceKind: "userExplicit",
         });
         const spaceAMem = yield* memoryStore.record(memOwner, {
           scope: { kind: "space", spaceId: spaceA.id },
-          kind: "decision",
+          kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
           summary: "Alpha architecture decision",
           body: "ALPHA_SPACE_BODY use sqlite WAL mode",
-          sourceKind: "userExplicit",
         });
         const spaceBMem = yield* memoryStore.record(memOwner, {
           scope: { kind: "space", spaceId: spaceB.id },
-          kind: "decision",
+          kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
           summary: "Beta architecture decision",
           body: "BETA_SPACE_BODY confidential to space B",
-          sourceKind: "userExplicit",
         });
         const globalGrantedToA = yield* memoryStore.record(memOwner, {
           scope: { kind: "global" },
           kind: "preference",
+          origin: "userStated",
+          author: userAuthor,
           summary: "Global report formatting preference",
           body: "GLOBAL_GRANTED_A_BODY lead with risk summary",
-          sourceKind: "userExplicit",
         });
         const globalUngranted = yield* memoryStore.record(memOwner, {
           scope: { kind: "global" },
           kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
           summary: "Global ungranted private fact",
           body: "GLOBAL_UNGRANTED_BODY should never reach bots",
-          sourceKind: "userExplicit",
         });
         const sensitiveInSpaceA = yield* memoryStore.record(memOwner, {
           scope: { kind: "space", spaceId: spaceA.id },
-          kind: "personal",
+          kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
           sensitivity: "sensitive",
           summary: "Sensitive medical note",
           body: "SENSITIVE_SPACE_A_BODY never disclose to any bot",
-          sourceKind: "userExplicit",
         });
 
         // Propose work for Bot A with grant to globalGrantedToA and register Bot A & Bot B threads.
         const nowIso = DateTime.formatIso(yield* DateTime.now);
-        const runId = "run-mcp-a" as SilanRunId;
-        yield* sql`
-          INSERT INTO silan_runs (
-            run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
-            scope_context_epoch, materials_json, material_names_json, status, text, sequence, created_at
-          ) VALUES (
-            ${runId}, ${environmentId}, ${ownerScope}, ${convA.id},
-            'msg-mcp-a', 'silan-mcp-owner-session', 0, '[]', '[]', 'running', '', 0, ${nowIso}
-          )
-        `;
         const workA = yield* workPolicy.propose(
           Effect.succeed(silanOwner),
-          { id: runId, conversationId: convA.id },
+          { id: createdConvA.runId!, conversationId: convA.id },
           CommandId.make("cmd-mcp-work-a"),
           {
             title: "Alpha audit work",
@@ -317,6 +311,7 @@ it.effect(
             expiresInMinutes: 60,
             botId: botA.id,
             spaceId: spaceA.id,
+            target: "sandbox",
             grantedMemoryIds: [globalGrantedToA.id],
             memoryGrantReason: "Alpha needs formatting preference",
           },
@@ -334,7 +329,7 @@ it.effect(
           projectId: ProjectId.make("proj-alpha"),
           workId: workA.result.work.id,
           conversationId: convA.id,
-          roleInTask: "member",
+          roleInTask: "lead",
           effectiveAccess: "readOnly",
           headline: "Alpha work",
           now: nowIso,
@@ -346,7 +341,7 @@ it.effect(
           projectId: ProjectId.make("proj-beta"),
           workId: workA.result.work.id,
           conversationId: convA.id,
-          roleInTask: "member",
+          roleInTask: "lead",
           effectiveAccess: "readOnly",
           headline: "Beta work",
           now: nowIso,
@@ -365,7 +360,9 @@ it.effect(
                 providerInstanceId: runnerInstance,
               }
             : undefined,
-          client: threadId ? undefined : { id: "external-cli", access: "full" },
+          client: threadId
+            ? undefined
+            : { sessionId: "external-cli", label: "External CLI", access: "full-access" },
           capabilities: new Set(["orchestration"] as const),
           issuedAt: 1,
           ...extra,
@@ -432,9 +429,9 @@ it.effect(
           spaceAMem.id,
           globalGrantedToA.id,
         ]);
-        expect(
-          openAAllowed.entries.find((e) => e.entry.id === globalGrantedToA.id)?.grantId,
-        ).toBe(grantIdA);
+        expect(openAAllowed.entries.find((e) => e.entry.id === globalGrantedToA.id)?.grantId).toBe(
+          grantIdA,
+        );
         expect(openAAllowed.noteSection?.markdown).toContain("ALPHA_RULES_TOKEN");
 
         // 3. Bot A is strictly denied Bot B's memory, Bot B's skill note, Space B's memory/rules,
@@ -454,9 +451,9 @@ it.effect(
         expect(openADenied.denied).toEqual(
           expect.arrayContaining([
             { id: botBOwn.id, reason: "scopeRestricted" },
-            { id: spaceBMem.id, reason: "notSpaceMember" },
-            { id: globalUngranted.id, reason: "scopeRestricted" },
-            { id: sensitiveInSpaceA.id, reason: "sensitiveBlocked" },
+            { id: spaceBMem.id, reason: "crossSpaceRestricted" },
+            { id: globalUngranted.id, reason: "grantRequired" },
+            { id: sensitiveInSpaceA.id, reason: "sensitiveCategoryRestricted" },
             { id: botB.skillNoteId!, reason: "scopeRestricted" },
           ]),
         );
@@ -474,7 +471,7 @@ it.effect(
         expect(openBSteal.entries).toEqual([]);
         expect(openBSteal.denied).toEqual(
           expect.arrayContaining([
-            { id: globalGrantedToA.id, reason: "scopeRestricted" },
+            { id: globalGrantedToA.id, reason: "grantRequired" },
             { id: botAOwn.id, reason: "scopeRestricted" },
             { id: govA.governance.rulesNoteId!, reason: "scopeRestricted" },
           ]),
@@ -515,9 +512,7 @@ it.effect(
         const outsideCall = yield* Effect.result(
           callAs(makeScope(undefined), "silan_memory_search", { query: "Alpha" }),
         );
-        expect(
-          outsideCall._tag === "Failure" || outsideCall.success.isError === true,
-        ).toBe(true);
+        expect(outsideCall._tag === "Failure" || outsideCall.success.isError === true).toBe(true);
 
         // 7. Immediate revocation: revoking grantIdA immediately denies Bot A's next MCP open call.
         yield* memoryStore.revokeMemoryGrant(memOwner, {
@@ -534,8 +529,8 @@ it.effect(
         };
         expect(openAfterRevoke.entries).toEqual([]);
         expect(openAfterRevoke.denied).toEqual([
-          { id: globalGrantedToA.id, reason: "scopeRestricted" },
+          { id: globalGrantedToA.id, reason: "grantRequired" },
         ]);
       }).pipe(Effect.provide(testLayer));
-    }),
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

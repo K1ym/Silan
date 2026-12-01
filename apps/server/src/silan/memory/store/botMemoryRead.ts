@@ -14,10 +14,7 @@ import * as Effect from "effect/Effect";
 
 import type { SilanMemoryAccessDecision } from "./access.ts";
 import type { SilanMemoryAccessLogInput } from "./audit.ts";
-import type {
-  SilanBotMemoryAccess,
-  SilanResolveBotMemoryAccessInput,
-} from "./grants.ts";
+import type { SilanBotMemoryAccess, SilanResolveBotMemoryAccessInput } from "./grants.ts";
 import { loadLiveNoteSections, type SilanNoteSectionDetail } from "./noteSections.ts";
 import type { SilanMemoryStoreShared } from "./shared.ts";
 import {
@@ -366,7 +363,10 @@ export function makeMemoryStoreBotRead(
     const matchedSections = allNoteSections
       .map((section) => ({
         section,
-        score: scoreTextMatch(input.query, `${section.heading} ${section.preview} ${section.markdown}`),
+        score: scoreTextMatch(
+          input.query,
+          `${section.heading} ${section.preview} ${section.markdown}`,
+        ),
       }))
       .filter((item) => item.score > 0)
       .toSorted((a, b) => b.score - a.score)
@@ -421,7 +421,8 @@ export function makeMemoryStoreBotRead(
     const requestedIds = [...new Set(input.memoryIds ?? [])].slice(0, 8);
     const entries: Array<SilanBotMemoryOpenResult["entries"][number]> = [];
     const notFound: string[] = [];
-    const denied: Array<{ readonly id: string; readonly reason: SilanMemoryAccessDenialReason }> = [];
+    const denied: Array<{ readonly id: string; readonly reason: SilanMemoryAccessDenialReason }> =
+      [];
     const accessLogs: SilanMemoryAccessLogInput[] = [];
 
     if (!access.active) {

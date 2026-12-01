@@ -36,8 +36,6 @@ import {
   SilanMemoryId,
   SilanPrincipalId,
   SilanRevision,
-  type SilanMessageId,
-  type SilanRunId,
 } from "@t3tools/contracts/silan/domain";
 import { SilanNoteBlockId } from "@t3tools/contracts/silan/notes";
 import {
@@ -3782,7 +3780,6 @@ it.effect(
         const memoryStore = yield* SilanMemoryStore;
         const botService = yield* SilanBotService;
         const workPolicy = yield* SilanWorkPolicy;
-        const sql = yield* SqlClient.SqlClient;
         yield* registerOwner;
 
         const spaceRes = yield* silan.mutateSpace(owner, {
@@ -3799,6 +3796,7 @@ it.effect(
           commandId: CommandId.make("cmd-grant-conv"),
           conversationId: SilanConversationId.make("conv-grant-lifecycle"),
           spaceId,
+          initialMessage: { content: "启动支付重构授权测试", runRequest: { materials: [] } },
         });
         const ownerScope = conv.conversation.ownerScope;
         const memOwner = { environmentId, ownerScope };
@@ -3819,56 +3817,64 @@ it.effect(
         });
 
         // 1. Seed memories: Space pinned rule, Space normal, Bot-in-Space, Global normal, Sensitive, Witness.
+        const userAuthor = { kind: "user", principalId: silanOwner.principalId } as const;
         const spacePinned = yield* memoryStore.record(memOwner, {
           scope: { kind: "space", spaceId },
-          kind: "rule",
+          kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
           pinned: true,
           summary: "支付接口必须幂等",
           body: "所有支付写接口必须携带 idempotency_key 并做事务去重。",
-          sourceKind: "userExplicit",
         });
         const spaceFact = yield* memoryStore.record(memOwner, {
           scope: { kind: "space", spaceId },
-          kind: "decision",
+          kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
           summary: "账本分库键采用 merchant_id",
           body: "账本分库键统一使用 merchant_id，避免跨商户分布式锁。",
-          sourceKind: "userExplicit",
         });
         const botInSpaceFact = yield* memoryStore.record(memOwner, {
           scope: { kind: "botInSpace", botId: bot.id, spaceId },
-          kind: "procedure",
+          kind: "skill",
+          origin: "userStated",
+          author: userAuthor,
           summary: "本地压测脚本路径",
           body: "运行 pnpm bench:ledger 可以复现分库压测。",
-          sourceKind: "userExplicit",
         });
         const spaceSensitive = yield* memoryStore.record(memOwner, {
           scope: { kind: "space", spaceId },
-          kind: "personal",
+          kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
           sensitivity: "sensitive",
           summary: "个人健康敏感备忘",
           body: "这条个人健康信息绝不允许向任何 Bot 披露。",
-          sourceKind: "userExplicit",
         });
         const globalNormal = yield* memoryStore.record(memOwner, {
           scope: { kind: "global" },
           kind: "preference",
+          origin: "userStated",
+          author: userAuthor,
           summary: "代码审查偏好先给结论再给细节",
           body: "全局偏好：交付报告先给风险结论，再列代码细节。",
-          sourceKind: "userExplicit",
         });
         const globalSecond = yield* memoryStore.record(memOwner, {
           scope: { kind: "global" },
           kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
           summary: "发布窗口在周二和周四上午",
           body: "生产发布窗口固定在周二和周四上午 10 点。",
-          sourceKind: "userExplicit",
         });
         const globalWitness = yield* memoryStore.record(memOwner, {
           scope: { kind: "global" },
           kind: "witness",
+          origin: "userStated",
+          author: userAuthor,
           summary: "重要纪念时刻",
           body: "这是仅限主人和思兰保留的纪念记录。",
-          sourceKind: "userExplicit",
         });
 
         // Create space rules note via setSpaceGovernance (without adding bot yet).
@@ -3880,13 +3886,12 @@ it.effect(
         const rulesNoteId = govBefore.governance.rulesNoteId!;
 
         // Populate large (>4 KiB) multi-section skill note and space rules note to verify 3 KiB truncation is gone.
-        const largeParagraph = "这是一段用于验证超过 3 KiB 笔记不会被截断的详细架构约束说明。".repeat(
-          35,
-        );
+        const largeParagraph =
+          "这是一段用于验证超过 3 KiB 笔记不会被截断的详细架构约束说明。".repeat(35);
         yield* silan.importNoteMarkdown(owner, {
           commandId: CommandId.make("cmd-grant-skill-md"),
           objectId: bot.skillNoteId!,
-          expectedRevision: SilanRevision.make(1),
+          expectedRevision: SilanRevision.make(2),
           markdown: [
             "# 事务模式",
             largeParagraph,
@@ -3956,33 +3961,18 @@ it.effect(
         expect(accessAfterJoin.readableNoteIds.spaceRulesNoteId).toBe(rulesNoteId);
         expect(accessAfterJoin.canReadEntry(spaceSensitive)).toEqual({
           allowed: false,
-          reason: "sensitiveBlocked",
+          reason: "sensitiveCategoryRestricted",
         });
         expect(accessAfterJoin.canReadEntry(globalNormal)).toEqual({
           allowed: false,
-          reason: "scopeRestricted",
+          reason: "grantRequired",
         });
 
         // 4. Propose work with grantedMemoryIds (1 valid global + 1 sensitive + 1 witness):
         //    valid global is granted; sensitive & witness are hard-blocked.
-        const nowIso = DateTime.formatIso(yield* DateTime.now);
-        const runId = "run-grant-1" as SilanRunId;
-        yield* sql`
-          INSERT INTO silan_runs (
-            run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
-            scope_context_epoch, materials_json, material_names_json, status, text, sequence, created_at
-          ) VALUES (
-            ${runId}, ${environmentId}, ${ownerScope}, ${conv.conversation.id},
-            'msg-grant-1', 'bot-owner-session', 0, '[]', '[]', 'running', '', 0, ${nowIso}
-          )
-        `;
         const runRef = {
-          id: runId,
-          environmentId,
-          ownerScope,
+          id: conv.runId!,
           conversationId: conv.conversation.id,
-          inputMessageId: "msg-grant-1" as SilanMessageId,
-          status: "running" as const,
         };
         const proposed1 = yield* workPolicy.propose(
           Effect.succeed(silanOwner),
@@ -3997,6 +3987,7 @@ it.effect(
             expiresInMinutes: 60,
             botId: bot.id,
             spaceId,
+            target: "sandbox",
             grantedMemoryIds: [globalNormal.id, spaceSensitive.id, globalWitness.id],
             memoryGrantReason: "交付报告格式需符合全局偏好",
           },
@@ -4005,8 +3996,8 @@ it.effect(
         expect(proposed1.memoryGrants?.granted).toHaveLength(1);
         expect(proposed1.memoryGrants?.denied).toEqual(
           expect.arrayContaining([
-            { memoryId: spaceSensitive.id, reason: "sensitiveBlocked" },
-            { memoryId: globalWitness.id, reason: "sensitiveBlocked" },
+            { memoryId: spaceSensitive.id, reason: "sensitiveCategoryRestricted" },
+            { memoryId: globalWitness.id, reason: "commemorativeRestricted" },
           ]),
         );
 
@@ -4022,7 +4013,7 @@ it.effect(
         });
         expect(accessWithWorkGrant.canReadEntry(spaceSensitive)).toEqual({
           allowed: false,
-          reason: "sensitiveBlocked",
+          reason: "sensitiveCategoryRestricted",
         });
 
         // 5. Disclosure prompt (MCP mode) replaces 3 KiB truncation with full section catalog + granted context,
@@ -4046,7 +4037,7 @@ it.effect(
 
         const fallbackPrompt = formatBotGuidancePrompt({
           bot,
-          roleInTask: "member",
+          roleInTask: "lead",
           disclosure: preparedMcp.disclosure,
           supportsMcpTools: false,
           taskQuery: "灰度回滚",
@@ -4074,7 +4065,7 @@ it.effect(
           grantId: grantId1,
           revokedBy: "user",
         });
-        expect(revokedGrant?.revokedBy).toBe("user");
+        expect(revokedGrant).toBe(true);
         const accessAfterUserRevoke = yield* memoryStore.resolveBotMemoryAccess(memOwner, {
           botId: bot.id,
           spaceId,
@@ -4082,7 +4073,7 @@ it.effect(
         });
         expect(accessAfterUserRevoke.canReadEntry(globalNormal)).toEqual({
           allowed: false,
-          reason: "scopeRestricted",
+          reason: "grantRequired",
         });
 
         // 7. Work end (revokeWork) immediately expires work-scoped grants.
@@ -4099,19 +4090,18 @@ it.effect(
             expiresInMinutes: 60,
             botId: bot.id,
             spaceId,
+            target: "sandbox",
             grantedMemoryIds: [globalSecond.id],
             memoryGrantReason: "核对发布时间",
           },
         );
         const work2Id = proposed2.result.work.id;
         expect(
-          (
-            yield* memoryStore.resolveBotMemoryAccess(memOwner, {
-              botId: bot.id,
-              spaceId,
-              workId: work2Id,
-            })
-          ).canReadEntry(globalSecond).allowed,
+          (yield* memoryStore.resolveBotMemoryAccess(memOwner, {
+            botId: bot.id,
+            spaceId,
+            workId: work2Id,
+          })).canReadEntry(globalSecond).allowed,
         ).toBe(true);
         yield* silan.revokeWork(owner, {
           commandId: CommandId.make("cmd-revoke-work-2"),
@@ -4120,14 +4110,12 @@ it.effect(
           expectedRevision: proposed2.result.work.revision,
         });
         expect(
-          (
-            yield* memoryStore.resolveBotMemoryAccess(memOwner, {
-              botId: bot.id,
-              spaceId,
-              workId: work2Id,
-            })
-          ).canReadEntry(globalSecond),
-        ).toEqual({ allowed: false, reason: "scopeRestricted" });
+          (yield* memoryStore.resolveBotMemoryAccess(memOwner, {
+            botId: bot.id,
+            spaceId,
+            workId: work2Id,
+          })).canReadEntry(globalSecond),
+        ).toEqual({ allowed: false, reason: "grantRequired" });
 
         // 8. Work end (completed via advanceResult) also immediately expires work-scoped grants.
         const proposed3 = yield* workPolicy.propose(
@@ -4143,29 +4131,26 @@ it.effect(
             expiresInMinutes: 60,
             botId: bot.id,
             spaceId,
+            target: "sandbox",
             grantedMemoryIds: [globalSecond.id],
           },
         );
         const work3 = proposed3.result.work;
         expect(
-          (
-            yield* memoryStore.resolveBotMemoryAccess(memOwner, {
-              botId: bot.id,
-              spaceId,
-              workId: work3.id,
-            })
-          ).canReadEntry(globalSecond).allowed,
+          (yield* memoryStore.resolveBotMemoryAccess(memOwner, {
+            botId: bot.id,
+            spaceId,
+            workId: work3.id,
+          })).canReadEntry(globalSecond).allowed,
         ).toBe(true);
         yield* workPolicy.advanceResult(work3, "completed");
         expect(
-          (
-            yield* memoryStore.resolveBotMemoryAccess(memOwner, {
-              botId: bot.id,
-              spaceId,
-              workId: work3.id,
-            })
-          ).canReadEntry(globalSecond),
-        ).toEqual({ allowed: false, reason: "scopeRestricted" });
+          (yield* memoryStore.resolveBotMemoryAccess(memOwner, {
+            botId: bot.id,
+            spaceId,
+            workId: work3.id,
+          })).canReadEntry(globalSecond),
+        ).toEqual({ allowed: false, reason: "grantRequired" });
 
         // 9. Remove bot from space -> immediately loses space(S), botInSpace, and rulesNoteId access.
         yield* silan.setSpaceGovernance(owner, {
@@ -4203,5 +4188,5 @@ it.effect(
         });
         expect(missingGrant.notFound).toEqual([SilanMemoryId.make("mem_does_not_exist")]);
       }).pipe(Effect.provide(testLayer));
-    }),
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

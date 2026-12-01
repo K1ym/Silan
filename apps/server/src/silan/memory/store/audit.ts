@@ -82,7 +82,7 @@ interface AccessLogRow {
   readonly createdAt: string;
 }
 
-export function dedupeMemoryAccessInputs(
+function dedupeMemoryAccessInputs(
   entries: ReadonlyArray<SilanMemoryAccessLogInput>,
 ): ReadonlyArray<SilanMemoryAccessLogInput> {
   const deduped = new Map<string, SilanMemoryAccessLogInput>();

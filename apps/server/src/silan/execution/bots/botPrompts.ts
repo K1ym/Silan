@@ -8,7 +8,6 @@ import {
   type SilanBotProjectMembership,
   type SilanBotRunner,
   type SilanBotSpaceMembership,
-  type SilanBotThreadRole,
 } from "@t3tools/contracts/silan/bots";
 import {
   SilanRevision,
@@ -32,15 +31,11 @@ import {
   utf8Prefix,
 } from "../../context/SilanContext.ts";
 import type { SilanOwner } from "../../foundation/SilanStore.ts";
-import {
-  entrySpaceId,
-  type SilanMemoryAccessLogInput,
-} from "../../memory/SilanMemoryStore.ts";
+import { entrySpaceId, type SilanMemoryAccessLogInput } from "../../memory/SilanMemoryStore.ts";
 import { loadLiveNoteSections } from "../../memory/store/noteSections.ts";
 import { evaluateOrgChain } from "../SilanBotGovernance.ts";
 import {
   BOT_GRANT_INLINE_MAX_CHARS,
-  BOT_NON_MCP_FALLBACK_BUDGET_BYTES,
   formatBotGuidancePrompt,
   type BotPromptDisclosureSlice,
 } from "./botPromptFormatting.ts";
@@ -59,12 +54,7 @@ import {
   type StoredRunnerOverrideRow,
 } from "./botShared.ts";
 
-export {
-  BOT_GRANT_INLINE_MAX_CHARS,
-  BOT_NON_MCP_FALLBACK_BUDGET_BYTES,
-  formatBotGuidancePrompt,
-  type BotPromptDisclosureSlice,
-};
+export { formatBotGuidancePrompt, type BotPromptDisclosureSlice };
 
 const NOW_SURFACE_MAX_ATTENTION = 4;
 const NOW_SURFACE_MAX_DECISIONS = 4;
@@ -171,7 +161,7 @@ export function makeBotPrompts(deps: SilanBotDeps, shared: SilanBotShared) {
     function* (instanceId: ProviderInstanceId | undefined) {
       if (!instanceId || !deps.execution?.available.providerAdapters) return true;
       return yield* deps.execution.getProviderCapabilities(instanceId).pipe(
-        Effect.map((caps) => caps.supportsMcpTools),
+        Effect.map((caps) => caps.tools.supportsMcpTools),
         Effect.catchCause(() => Effect.succeed(true)),
       );
     },

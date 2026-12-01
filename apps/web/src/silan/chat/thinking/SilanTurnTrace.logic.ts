@@ -484,7 +484,7 @@ function formatReasoningThoughtText(raw: string, truncated?: boolean): string {
 export function projectSilanTurnTrace(input: {
   readonly run: Pick<
     SilanRunSummary,
-    "status" | "failure" | "activity" | "usage" | "materialNames"
+    "status" | "failure" | "activity" | "usage" | "materialNames" | "memoryUses"
   >;
   readonly hasVisibleText: boolean;
   readonly bufferDraining: boolean;

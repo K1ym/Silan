@@ -81,7 +81,7 @@ export const SilanMemoryOpenOutput = Schema.Struct({
     Schema.Struct({
       objectId: SilanWorkObjectId,
       noteRole: SilanBotNoteRole,
-      revision: Schema.Int,
+      noteRevision: Schema.Int,
       spaceId: Schema.NullOr(SilanSpaceId),
       botId: Schema.NullOr(SilanBotId),
       sectionId: Schema.String,
