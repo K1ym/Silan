@@ -6,10 +6,7 @@ import {
   type RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts";
-import {
-  DEFAULT_SILAN_DELEGATION_SETTINGS,
-  type SilanDelegationSettings,
-} from "@t3tools/contracts/settings";
+import { type SilanDelegationSettings } from "@t3tools/contracts/settings";
 import {
   SilanBotDecisionId,
   SilanDecideBotRequestResult,
@@ -38,6 +35,7 @@ import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import type { SilanOwner } from "../../foundation/SilanStore.ts";
@@ -45,6 +43,7 @@ import {
   evaluateBotLaunch,
   evaluateOrgChain,
   evaluateRuntimeRequest,
+  intersectBotAccess,
 } from "../SilanBotGovernance.ts";
 import { formatBotGuidancePrompt, type SilanBotPrompts } from "./botPrompts.ts";
 import {
@@ -561,22 +560,47 @@ export function makeBotGovernance(
       };
     }
 
-    const botRow = yield* shared.readBotRow(input.owner, input.botId);
-    if (!botRow) {
-      return { verdict: "stepUp" as const, decision: undefined };
+    const fallbackKind =
+      input.requestKind === "user-input"
+        ? ("clarification" as const)
+        : input.requestKind === "file-change"
+          ? ("fileChange" as const)
+          : input.requestKind === "command"
+            ? ("command" as const)
+            : ("delegation" as const);
+
+    const botRow = yield* shared.readBotRow(input.owner, input.botId).pipe(Effect.option);
+    if (Option.isNone(botRow) || !botRow.value) {
+      yield* shared.respondToRuntimeRequest(input.threadId, input.requestId, fallbackKind, false);
+      return { verdict: "deny" as const, decision: undefined };
     }
-    const membership =
+    const membershipOption =
       input.projectId === null
-        ? undefined
-        : yield* shared.readMembership(input.owner, input.projectId, input.botId);
-    const settings = yield* shared
-      .delegationSettings()
-      .pipe(Effect.orElseSucceed(() => DEFAULT_SILAN_DELEGATION_SETTINGS));
+        ? Option.some(undefined)
+        : yield* shared.readMembership(input.owner, input.projectId, input.botId).pipe(Effect.option);
+    if (Option.isNone(membershipOption)) {
+      yield* shared.respondToRuntimeRequest(input.threadId, input.requestId, fallbackKind, false);
+      return { verdict: "deny" as const, decision: undefined };
+    }
+    const membership = membershipOption.value;
+    const settingsOption = yield* shared.delegationSettings().pipe(Effect.option);
+    if (Option.isNone(settingsOption)) {
+      yield* shared.respondToRuntimeRequest(input.threadId, input.requestId, fallbackKind, false);
+      return { verdict: "deny" as const, decision: undefined };
+    }
+    const settings = settingsOption.value;
+
+    const effectiveRoleInTask: SilanBotThreadRole =
+      membership?.role === "reviewer" ? "reviewer" : input.roleInTask;
+    const effectiveAccess: SilanBotAccessLevel =
+      membership === undefined
+        ? input.effectiveAccess
+        : intersectBotAccess(input.effectiveAccess, membership.access);
 
     const judged = evaluateRuntimeRequest({
-      bot: botRow.bot,
-      roleInTask: input.roleInTask,
-      effectiveAccess: input.effectiveAccess,
+      bot: botRow.value.bot,
+      roleInTask: effectiveRoleInTask,
+      effectiveAccess,
       allowedActions: membership?.allowedActions,
       requestKind: input.requestKind,
       prompt: input.prompt,

@@ -6,11 +6,16 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
-import { DEFAULT_SILAN_DELEGATION_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SILAN_DELEGATION_SETTINGS,
+  SilanDelegationSettingsWrite,
+} from "@t3tools/contracts/settings";
 import {
   SILAN_BOT_AVATAR_IDS,
+  SilanBotChange,
   SilanBotDecisionId,
   SilanBotId,
+  SilanLaunchBotThreadInput,
   type SilanBot,
   type SilanBotDecision,
   type SilanBotProjectMembership,
@@ -23,6 +28,7 @@ import {
   SilanScopeId,
 } from "@t3tools/contracts/silan/domain";
 import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
+import * as Schema from "effect/Schema";
 
 import {
   deriveBotLiveActivity,
@@ -292,6 +298,170 @@ describe("SilanBotGovernance", () => {
     });
     expect(overHelpers.ok).toBe(false);
     if (!overHelpers.ok) expect(overHelpers.error.reason).toBe("helperLimitExceeded");
+
+    // Fail-closed negative cases: malformed/ambiguous depth, helper counts, role authority, or access.
+    const baseParentCaller = {
+      kind: "parentBot" as const,
+      parentBotId: SilanBotId.make("bot_lead"),
+      parentRoleInProject: "lead" as const,
+      parentDepth: 0,
+      parentEffectiveAccess: "workspaceWrite" as const,
+      parentAllowedActions: [] as const,
+      activeHelpersCount: 0,
+      parentMaxHelpers: 2,
+    };
+    const failClosedLaunchCases = [
+      {
+        label: "NaN parentDepth",
+        caller: { ...baseParentCaller, parentDepth: Number.NaN },
+        membership: wideHelperMembership,
+        expectedReason: "delegationDepthExceeded",
+      },
+      {
+        label: "negative parentDepth",
+        caller: { ...baseParentCaller, parentDepth: -1 },
+        membership: wideHelperMembership,
+        expectedReason: "delegationDepthExceeded",
+      },
+      {
+        label: "fractional parentDepth",
+        caller: { ...baseParentCaller, parentDepth: 0.5 },
+        membership: wideHelperMembership,
+        expectedReason: "delegationDepthExceeded",
+      },
+      {
+        label: "infinite parentDepth",
+        caller: { ...baseParentCaller, parentDepth: Number.POSITIVE_INFINITY },
+        membership: wideHelperMembership,
+        expectedReason: "delegationDepthExceeded",
+      },
+      {
+        label: "NaN activeHelpersCount",
+        caller: { ...baseParentCaller, activeHelpersCount: Number.NaN },
+        membership: wideHelperMembership,
+        expectedReason: "helperLimitExceeded",
+      },
+      {
+        label: "NaN parentMaxHelpers",
+        caller: { ...baseParentCaller, parentMaxHelpers: Number.NaN },
+        membership: wideHelperMembership,
+        expectedReason: "helperLimitExceeded",
+      },
+      {
+        label: "negative helper limits",
+        caller: { ...baseParentCaller, activeHelpersCount: -2, parentMaxHelpers: -1 },
+        membership: wideHelperMembership,
+        expectedReason: "helperLimitExceeded",
+      },
+      {
+        label: "non-lead member parent assigning projectLead-only bot",
+        caller: { ...baseParentCaller, parentRoleInProject: "member" as const },
+        membership: wideHelperMembership,
+        expectedReason: "roleForbidden",
+      },
+      {
+        label: "non-lead member parent assigning spaceLead-only bot",
+        caller: { ...baseParentCaller, parentRoleInProject: "member" as const },
+        membership: { ...wideHelperMembership, whoCanAssign: "spaceLead" as const },
+        expectedReason: "roleForbidden",
+      },
+      {
+        label: "reviewer parent cannot sub-delegate",
+        caller: { ...baseParentCaller, parentRoleInProject: "reviewer" as const },
+        membership: wideHelperMembership,
+        expectedReason: "roleForbidden",
+      },
+      {
+        label: "parentBot cannot promote child to lead role",
+        caller: baseParentCaller,
+        membership: wideHelperMembership,
+        requestedRole: "lead" as const,
+        expectedReason: "roleForbidden",
+      },
+      {
+        label: "unknown whoCanAssign fails closed",
+        caller: baseParentCaller,
+        membership: {
+          ...wideHelperMembership,
+          whoCanAssign: "anyone" as unknown as SilanBotProjectMembership["whoCanAssign"],
+        },
+        expectedReason: "roleForbidden",
+      },
+      {
+        label: "unknown parentEffectiveAccess fails closed",
+        caller: {
+          ...baseParentCaller,
+          parentEffectiveAccess: "superadmin" as unknown as SilanBotProjectMembership["access"],
+        },
+        membership: wideHelperMembership,
+        expectedReason: "roleForbidden",
+      },
+      {
+        label: "unknown membership access fails closed",
+        caller: { kind: "owner" as const },
+        membership: {
+          ...wideHelperMembership,
+          access: "superadmin" as unknown as SilanBotProjectMembership["access"],
+        },
+        expectedReason: "roleForbidden",
+      },
+    ];
+    for (const row of failClosedLaunchCases) {
+      const verdict = evaluateBotLaunch({
+        bot: helper,
+        botsById,
+        membership: row.membership,
+        ...(row.requestedRole === undefined ? {} : { requestedRole: row.requestedRole }),
+        caller: row.caller,
+        driver: "codex",
+        isGitRepository: true,
+        delegationSettings: { ...DEFAULT_SILAN_DELEGATION_SETTINGS, approval: "silan" },
+      });
+      expect(verdict.ok, row.label).toBe(false);
+      if (!verdict.ok) expect(verdict.error.reason, row.label).toBe(row.expectedReason);
+    }
+  });
+
+  it("rejects caller-supplied governance/depth fields at the RPC contract schema boundary", () => {
+    const strictLaunch = Schema.decodeUnknownSync(SilanLaunchBotThreadInput, {
+      onExcessProperty: "error",
+    });
+    expect(() =>
+      strictLaunch({
+        commandId: "cmd-1",
+        botId: "bot_1",
+        delegationDepth: 0,
+      }),
+    ).toThrow();
+    expect(() =>
+      strictLaunch({
+        commandId: "cmd-1",
+        botId: "bot_1",
+        effectiveAccess: "full",
+      }),
+    ).toThrow();
+
+    const strictSettingsWrite = Schema.decodeUnknownSync(SilanDelegationSettingsWrite, {
+      onExcessProperty: "error",
+    });
+    expect(() =>
+      strictSettingsWrite({
+        approval: "silan",
+        maxDelegationDepth: 99,
+      }),
+    ).toThrow();
+
+    const strictBotChange = Schema.decodeUnknownSync(SilanBotChange, {
+      onExcessProperty: "error",
+    });
+    expect(() =>
+      strictBotChange({
+        action: "update",
+        botId: "bot_1",
+        expectedRevision: 1,
+        holds: [],
+      }),
+    ).toThrow();
   });
 
   it("evaluates runtime requests deterministically across deny, allow, and stepUp boundaries", () => {
@@ -345,6 +515,85 @@ describe("SilanBotGovernance", () => {
         delegationSettings: silanScope,
       }).verdict,
     ).toBe("stepUp");
+
+    // Ambiguous/corrupted governance inputs fail closed with deny.
+    const failClosedRequestCases = [
+      {
+        label: "unknown effectiveAccess",
+        input: {
+          bot: activeBot,
+          roleInTask: "lead" as const,
+          effectiveAccess: "root" as unknown as SilanBotProjectMembership["access"],
+          requestKind: "command" as const,
+          prompt: "pnpm test",
+          delegationSettings: silanScope,
+        },
+      },
+      {
+        label: "unknown roleInTask",
+        input: {
+          bot: activeBot,
+          roleInTask: "admin" as unknown as SilanBotThreadAssignment["roleInTask"],
+          effectiveAccess: "workspaceWrite" as const,
+          requestKind: "command" as const,
+          prompt: "pnpm test",
+          delegationSettings: silanScope,
+        },
+      },
+      {
+        label: "unknown approval mode",
+        input: {
+          bot: activeBot,
+          roleInTask: "lead" as const,
+          effectiveAccess: "workspaceWrite" as const,
+          requestKind: "command" as const,
+          prompt: "pnpm test",
+          delegationSettings: {
+            ...silanScope,
+            approval: "auto-everything" as unknown as "silan" | "user",
+          },
+        },
+      },
+      {
+        label: "corrupted askBefore array",
+        input: {
+          bot: activeBot,
+          roleInTask: "lead" as const,
+          effectiveAccess: "workspaceWrite" as const,
+          requestKind: "command" as const,
+          prompt: "pnpm test",
+          delegationSettings: {
+            ...silanScope,
+            askBefore: null as unknown as typeof silanScope.askBefore,
+          },
+        },
+      },
+      {
+        label: "corrupted bot holds",
+        input: {
+          bot: { ...activeBot, holds: null as unknown as SilanBot["holds"] },
+          roleInTask: "lead" as const,
+          effectiveAccess: "workspaceWrite" as const,
+          requestKind: "command" as const,
+          prompt: "pnpm test",
+          delegationSettings: silanScope,
+        },
+      },
+      {
+        label: "unknown requestKind",
+        input: {
+          bot: activeBot,
+          roleInTask: "lead" as const,
+          effectiveAccess: "workspaceWrite" as const,
+          requestKind: "shell-escape" as unknown as "command",
+          prompt: "pnpm test",
+          delegationSettings: silanScope,
+        },
+      },
+    ];
+    for (const row of failClosedRequestCases) {
+      expect(evaluateRuntimeRequest(row.input).verdict, row.label).toBe("deny");
+    }
   });
 
   it("triggers circuit-breaker holds and prioritizes live activity urgency", () => {
@@ -368,6 +617,37 @@ describe("SilanBotGovernance", () => {
         at: now,
       })?.reason,
     ).toBe("boundaryViolation");
+
+    // NaN / non-positive budget limits or counters fail closed by tripping a brake hold.
+    expect(
+      evaluateRunBrake({
+        bot,
+        consecutiveFailures: Number.NaN,
+        at: now,
+      })?.reason,
+    ).toBe("consecutiveFailures");
+    expect(
+      evaluateRunBrake({
+        bot: makeBot({
+          id: botId,
+          budgetPolicy: { maxConsecutiveFailures: 3, dailyRunLimit: 5 },
+        }),
+        consecutiveFailures: 0,
+        dailyRuns: Number.NaN,
+        at: now,
+      })?.reason,
+    ).toBe("budgetExceeded");
+    expect(
+      evaluateRunBrake({
+        bot: makeBot({
+          id: botId,
+          budgetPolicy: { maxConsecutiveFailures: 3, dailyCostUsdLimit: 10 },
+        }),
+        consecutiveFailures: 0,
+        dailyCostUsd: Number.NaN,
+        at: now,
+      })?.reason,
+    ).toBe("budgetExceeded");
 
     const assignment: SilanBotThreadAssignment = {
       threadId: ThreadId.make("t-run"),

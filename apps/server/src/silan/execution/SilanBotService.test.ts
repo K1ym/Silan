@@ -669,16 +669,21 @@ it.effect(
         deletedAt: null,
       };
 
+      let failSettings = false;
       const deps = Layer.mergeAll(
         layerFromAdapters([mockAdapter]),
         Layer.mock(ServerSettings.ServerSettingsService)({
-          getSettings: Effect.succeed({
-            ...DEFAULT_SERVER_SETTINGS,
-            silanDelegation: {
-              ...DEFAULT_SILAN_DELEGATION_SETTINGS,
-              approval: "silan",
-            },
-          }),
+          getSettings: Effect.suspend(() =>
+            failSettings
+              ? Effect.fail(new Error("settings unavailable") as never)
+              : Effect.succeed({
+                  ...DEFAULT_SERVER_SETTINGS,
+                  silanDelegation: {
+                    ...DEFAULT_SILAN_DELEGATION_SETTINGS,
+                    approval: "silan",
+                  },
+                }),
+          ),
         }),
         Layer.mock(ProjectService)({
           getById: (id) =>
@@ -740,7 +745,7 @@ it.effect(
         Layer.provide(deps),
         Layer.provide(unconfiguredModelLayer),
         Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
-        Layer.provide(SqlitePersistence.layerMemory),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
       );
 
       yield* Effect.gen(function* () {
@@ -992,6 +997,177 @@ it.effect(
           })
           .pipe(Effect.flip);
         expect(blocked).toMatchObject({ _tag: "SilanBotError", reason: "botPaused" });
+
+        // 4. Host-owned depth fence: paused parent cannot launch helper; tampered depth row still fails closed via ancestor walk; live membership downgrade narrows child access.
+        const { bot: helperBot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-helper-bot"),
+          change: {
+            action: "create",
+            name: "子帮手",
+            summary: "处理子任务",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          },
+        });
+        const { bot: subLeadBot } = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-sub-lead-bot"),
+          change: {
+            action: "create",
+            name: "副主程",
+            summary: "二级协调",
+            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          },
+        });
+        yield* silan.setProjectGovernance(owner, {
+          commandId: CommandId.make("cmd-gov-helpers"),
+          projectId,
+          memberships: [
+            {
+              operation: "upsert",
+              botId: subLeadBot.id,
+              role: "lead",
+              access: "workspaceWrite",
+              whoCanAssign: "projectLead",
+              maxHelpers: 2,
+            },
+            {
+              operation: "upsert",
+              botId: helperBot.id,
+              role: "member",
+              access: "full",
+              whoCanAssign: "projectLead",
+              maxHelpers: 2,
+            },
+          ],
+        });
+
+        // Paused parent Bot cannot launch a child helper.
+        const pausedParentLaunch = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-paused-parent-child"),
+            botId: helperBot.id,
+            projectId,
+            parentThreadId: leadLaunch.threadId,
+            initialMessage: "暂停父 Bot 不应派活",
+          })
+          .pipe(Effect.flip);
+        expect(pausedParentLaunch).toMatchObject({ _tag: "SilanBotError", reason: "botPaused" });
+
+        // Resume leadBot, delegate depth 0 -> 1 -> 2, tamper depth 2 row to 0, verify depth 3 still denied.
+        yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-resume-lead"),
+          change: {
+            action: "resume",
+            botId: leadBot.id,
+            expectedRevision: pausedBot.revision,
+          },
+        });
+        const depth1 = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-depth-1"),
+          botId: subLeadBot.id,
+          projectId,
+          parentThreadId: leadLaunch.threadId,
+          initialMessage: "一级委托",
+        });
+        expect(depth1.assignment.delegationDepth).toBe(1);
+        const depth2 = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-depth-2"),
+          botId: subLeadBot.id,
+          projectId,
+          parentThreadId: depth1.threadId,
+          initialMessage: "二级委托",
+        });
+        expect(depth2.assignment.delegationDepth).toBe(2);
+
+        const sql = yield* SqlClient.SqlClient;
+        const tamperedJson = JSON.stringify({ ...depth2.assignment, delegationDepth: 0 });
+        yield* sql`
+          UPDATE silan_bot_threads
+          SET delegation_depth = 0, assignment_json = ${tamperedJson}
+          WHERE thread_id = ${depth2.threadId}
+        `;
+        const depth3 = yield* silan
+          .launchBotThread(owner, {
+            commandId: CommandId.make("cmd-depth-3-tampered"),
+            botId: helperBot.id,
+            projectId,
+            parentThreadId: depth2.threadId,
+            initialMessage: "篡改深度后仍应拦截",
+          })
+          .pipe(Effect.flip);
+        expect(depth3).toMatchObject({
+          _tag: "SilanBotError",
+          reason: "delegationDepthExceeded",
+        });
+
+        // Live membership downgrade on parent narrows newly spawned child effectiveAccess to readOnly.
+        yield* silan.setProjectGovernance(owner, {
+          commandId: CommandId.make("cmd-downgrade-parent"),
+          projectId,
+          memberships: [
+            {
+              operation: "upsert",
+              botId: subLeadBot.id,
+              role: "lead",
+              access: "readOnly",
+              whoCanAssign: "projectLead",
+              maxHelpers: 2,
+            },
+          ],
+        });
+        const narrowedChild = yield* silan.launchBotThread(owner, {
+          commandId: CommandId.make("cmd-narrowed-child"),
+          botId: helperBot.id,
+          projectId,
+          parentThreadId: depth1.threadId,
+          initialMessage: "父成员降权后子任务应只读",
+        });
+        expect(narrowedChild.assignment.effectiveAccess).toBe("readOnly");
+
+        // When delegationSettings() fails during runtime request evaluation, the fence fails closed with decline.
+        failSettings = true;
+        const failClosedReqId = RuntimeRequestId.make("req-settings-error");
+        const depth1Proj = projections.get(depth1.threadId)!;
+        const depth1Run = depth1Proj.runs[0]!;
+        projections.set(depth1.threadId, {
+          ...depth1Proj,
+          turnItems: [
+            {
+              type: "approval_request",
+              requestId: failClosedReqId,
+              requestKind: "command",
+              prompt: "pnpm test",
+            } as never,
+          ],
+        });
+        yield* Queue.offer(eventQueues.get(depth1.threadId)!, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("ev-settings-error-req"),
+            threadId: depth1.threadId,
+            runId: depth1Run.id,
+            occurredAt: now,
+            type: "runtime-request.updated",
+            payload: {
+              id: failClosedReqId,
+              nodeId: depth1Run.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              createdAt: now,
+              resolvedAt: null,
+              responseCapability: { type: "approval" },
+            } as never,
+          },
+        });
+        const failClosedCmd = yield* Queue.take(dispatchedQueue);
+        expect(failClosedCmd).toMatchObject({
+          type: "runtime-request.respond",
+          requestId: failClosedReqId,
+          decision: "decline",
+        });
+        failSettings = false;
       }).pipe(Effect.provide(testLayer));
     }),
 );

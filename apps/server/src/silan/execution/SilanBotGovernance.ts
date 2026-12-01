@@ -92,10 +92,35 @@ function botWorkRuntimeMode(driver: string): RuntimeMode {
   }
 }
 
-function intersectAccess(
+function isKnownAccessLevel(value: unknown): value is SilanBotAccessLevel {
+  return value === "readOnly" || value === "workspaceWrite" || value === "full";
+}
+
+function isKnownProjectRole(value: unknown): value is SilanBotProjectRole {
+  return value === "lead" || value === "member" || value === "reviewer";
+}
+
+function isKnownThreadRole(value: unknown): value is SilanBotThreadRole {
+  return value === "lead" || value === "helper" || value === "reviewer";
+}
+
+function isKnownRequestKind(value: unknown): value is ProviderRequestKind | "user-input" {
+  return (
+    value === "command" ||
+    value === "file-read" ||
+    value === "file-change" ||
+    value === "permission" ||
+    value === "user-input"
+  );
+}
+
+export function intersectBotAccess(
   left: SilanBotAccessLevel,
   right: SilanBotAccessLevel,
 ): SilanBotAccessLevel {
+  if (!isKnownAccessLevel(left) || !isKnownAccessLevel(right)) {
+    return "readOnly";
+  }
   return ACCESS_RANK[left] <= ACCESS_RANK[right] ? left : right;
 }
 
@@ -250,7 +275,7 @@ export function evaluateBotLaunch(
   | { readonly ok: true; readonly plan: ApprovedBotLaunchPlan }
   | { readonly ok: false; readonly error: SilanBotError } {
   const { bot, membership, caller } = input;
-  if (bot.lifecycle === "paused" || bot.holds.length > 0) {
+  if (!Array.isArray(bot.holds) || bot.lifecycle === "paused" || bot.holds.length > 0) {
     return { ok: false, error: new SilanBotError({ reason: "botPaused" }) };
   }
   if (bot.lifecycle !== "active") {
@@ -265,6 +290,15 @@ export function evaluateBotLaunch(
       ok: false,
       error: new SilanBotError({ reason: input.missingMembershipReason ?? "notProjectMember" }),
     };
+  }
+  if (!isKnownProjectRole(membership.role) || !isKnownAccessLevel(membership.access)) {
+    return { ok: false, error: new SilanBotError({ reason: "roleForbidden" }) };
+  }
+  if (caller.kind !== "owner" && caller.kind !== "silan" && caller.kind !== "parentBot") {
+    return { ok: false, error: new SilanBotError({ reason: "roleForbidden" }) };
+  }
+  if (input.requestedRole !== undefined && !isKnownThreadRole(input.requestedRole)) {
+    return { ok: false, error: new SilanBotError({ reason: "roleForbidden" }) };
   }
 
   const defaultTaskRole: SilanBotThreadRole =
@@ -283,18 +317,36 @@ export function evaluateBotLaunch(
     roleInTask === "reviewer" ? [] : membership.allowedActions;
 
   if (caller.kind === "parentBot") {
-    if (membership.whoCanAssign === "silanOnly") {
+    const leadAssignAllowed =
+      (membership.whoCanAssign === "projectLead" || membership.whoCanAssign === "spaceLead") &&
+      caller.parentRoleInProject === "lead";
+    if (!leadAssignAllowed || roleInTask === "lead") {
       return { ok: false, error: new SilanBotError({ reason: "roleForbidden" }) };
     }
-    delegationDepth = caller.parentDepth + 1;
-    if (delegationDepth > SILAN_BOT_MAX_DELEGATION_DEPTH) {
+    if (!isKnownAccessLevel(caller.parentEffectiveAccess)) {
+      return { ok: false, error: new SilanBotError({ reason: "roleForbidden" }) };
+    }
+    if (
+      !Number.isInteger(caller.parentDepth) ||
+      caller.parentDepth < 0 ||
+      caller.parentDepth >= SILAN_BOT_MAX_DELEGATION_DEPTH
+    ) {
       return { ok: false, error: new SilanBotError({ reason: "delegationDepthExceeded" }) };
     }
-    if (caller.activeHelpersCount >= caller.parentMaxHelpers) {
+    delegationDepth = caller.parentDepth + 1;
+    if (
+      !Number.isInteger(caller.activeHelpersCount) ||
+      caller.activeHelpersCount < 0 ||
+      !Number.isInteger(caller.parentMaxHelpers) ||
+      caller.parentMaxHelpers < 0 ||
+      caller.activeHelpersCount >= caller.parentMaxHelpers
+    ) {
       return { ok: false, error: new SilanBotError({ reason: "helperLimitExceeded" }) };
     }
-    effectiveAccess = intersectAccess(caller.parentEffectiveAccess, effectiveAccess);
-    effectiveActions = intersectActions(caller.parentAllowedActions, effectiveActions);
+    effectiveAccess = intersectBotAccess(caller.parentEffectiveAccess, effectiveAccess);
+    effectiveActions = Array.isArray(caller.parentAllowedActions)
+      ? intersectActions(caller.parentAllowedActions, effectiveActions)
+      : [];
   }
 
   const discussionOnly = input.discussionOnly === true;
@@ -305,7 +357,7 @@ export function evaluateBotLaunch(
       : "default";
   const runtimeMode: RuntimeMode = isReadOnly
     ? "approval-required"
-    : input.delegationSettings.approval === "user"
+    : input.delegationSettings?.approval !== "silan"
       ? "approval-required"
       : botWorkRuntimeMode(input.driver);
 
@@ -372,11 +424,31 @@ export function evaluateRuntimeRequest(
           ? "command"
           : "delegation";
 
-  if (input.bot.lifecycle !== "active" || input.bot.holds.length > 0) {
+  if (!isKnownRequestKind(input.requestKind)) {
+    return {
+      verdict: "deny",
+      kind,
+      reason: "未知的运行时请求类型，已默认拒绝。",
+    };
+  }
+
+  if (
+    !Array.isArray(input.bot.holds) ||
+    input.bot.lifecycle !== "active" ||
+    input.bot.holds.length > 0
+  ) {
     return {
       verdict: "deny",
       kind,
       reason: "该 Bot 当前已暂停或未激活，已自动拦截执行请求。",
+    };
+  }
+
+  if (!isKnownThreadRole(input.roleInTask) || !isKnownAccessLevel(input.effectiveAccess)) {
+    return {
+      verdict: "deny",
+      kind,
+      reason: "权限上下文不明确，已默认拒绝执行请求。",
     };
   }
 
@@ -397,7 +469,7 @@ export function evaluateRuntimeRequest(
     };
   }
 
-  if (input.delegationSettings.approval === "user") {
+  if (input.delegationSettings?.approval === "user") {
     return {
       verdict: "stepUp",
       kind,
@@ -405,28 +477,47 @@ export function evaluateRuntimeRequest(
     };
   }
 
-  const inferredActions = inferRequestActions(input.requestKind, input.prompt);
-  const allowedActions = new Set(input.allowedActions ?? []);
-  if (inferredActions.some((action) => !allowedActions.has(action))) {
+  if (
+    input.delegationSettings?.approval !== "silan" ||
+    !Array.isArray(input.delegationSettings.askBefore)
+  ) {
     return {
-      verdict: "stepUp",
+      verdict: "deny",
       kind,
-      reason: "涉及向外发送或付费操作，需你亲自确认。",
+      reason: "委派策略缺失或异常，已默认拒绝执行请求。",
     };
   }
 
-  const matchedRule = input.delegationSettings.askBefore.find((rule) =>
-    askRuleMatches(rule, {
-      actions: inferredActions,
-      instanceId: input.instanceId ?? input.bot.defaultRunner.instanceId,
-      ...(input.directory === undefined ? {} : { directory: input.directory }),
-    }),
-  );
-  if (matchedRule !== undefined) {
+  try {
+    const inferredActions = inferRequestActions(input.requestKind, input.prompt);
+    const allowedActions = new Set(input.allowedActions ?? []);
+    if (inferredActions.some((action) => !allowedActions.has(action))) {
+      return {
+        verdict: "stepUp",
+        kind,
+        reason: "涉及向外发送或付费操作，需你亲自确认。",
+      };
+    }
+
+    const matchedRule = input.delegationSettings.askBefore.find((rule) =>
+      askRuleMatches(rule, {
+        actions: inferredActions,
+        instanceId: input.instanceId ?? input.bot.defaultRunner.instanceId,
+        ...(input.directory === undefined ? {} : { directory: input.directory }),
+      }),
+    );
+    if (matchedRule !== undefined) {
+      return {
+        verdict: "stepUp",
+        kind,
+        reason: "命中「先问我」规则，等待你确认。",
+      };
+    }
+  } catch {
     return {
-      verdict: "stepUp",
+      verdict: "deny",
       kind,
-      reason: "命中「先问我」规则，等待你确认。",
+      reason: "策略校验异常，已默认拒绝执行请求。",
     };
   }
 
@@ -459,35 +550,55 @@ export function evaluateRunBrake(input: {
       ...context,
     };
   }
-  if (input.consecutiveFailures >= input.bot.budgetPolicy.maxConsecutiveFailures) {
+  const maxFailures = input.bot.budgetPolicy.maxConsecutiveFailures;
+  if (
+    !Number.isFinite(input.consecutiveFailures) ||
+    !Number.isFinite(maxFailures) ||
+    maxFailures <= 0 ||
+    input.consecutiveFailures >= maxFailures
+  ) {
     return {
       reason: "consecutiveFailures",
       at: input.at,
-      detail: `连续失败已达 ${input.consecutiveFailures} 次上限，已自动刹车暂停。`,
+      detail: Number.isFinite(input.consecutiveFailures)
+        ? `连续失败已达 ${input.consecutiveFailures} 次上限，已自动刹车暂停。`
+        : "失败计数异常，已自动刹车暂停。",
       ...context,
     };
   }
+  const dailyRunLimit = input.bot.budgetPolicy.dailyRunLimit;
   if (
-    input.bot.budgetPolicy.dailyRunLimit !== undefined &&
+    dailyRunLimit !== undefined &&
     input.dailyRuns !== undefined &&
-    input.dailyRuns >= input.bot.budgetPolicy.dailyRunLimit
+    (!Number.isFinite(input.dailyRuns) ||
+      !Number.isFinite(dailyRunLimit) ||
+      dailyRunLimit <= 0 ||
+      input.dailyRuns >= dailyRunLimit)
   ) {
     return {
       reason: "budgetExceeded",
       at: input.at,
-      detail: `今日执行次数已达上限（${input.bot.budgetPolicy.dailyRunLimit} 次）。`,
+      detail: Number.isFinite(dailyRunLimit)
+        ? `今日执行次数已达上限（${dailyRunLimit} 次）。`
+        : "今日执行次数上限校验异常，已自动刹车暂停。",
       ...context,
     };
   }
+  const dailyCostUsdLimit = input.bot.budgetPolicy.dailyCostUsdLimit;
   if (
-    input.bot.budgetPolicy.dailyCostUsdLimit !== undefined &&
+    dailyCostUsdLimit !== undefined &&
     input.dailyCostUsd !== undefined &&
-    input.dailyCostUsd >= input.bot.budgetPolicy.dailyCostUsdLimit
+    (!Number.isFinite(input.dailyCostUsd) ||
+      !Number.isFinite(dailyCostUsdLimit) ||
+      dailyCostUsdLimit <= 0 ||
+      input.dailyCostUsd >= dailyCostUsdLimit)
   ) {
     return {
       reason: "budgetExceeded",
       at: input.at,
-      detail: `今日花费已达上限（$${input.bot.budgetPolicy.dailyCostUsdLimit.toFixed(2)}）。`,
+      detail: Number.isFinite(dailyCostUsdLimit)
+        ? `今日花费已达上限（$${dailyCostUsdLimit.toFixed(2)}）。`
+        : "今日花费上限校验异常，已自动刹车暂停。",
       ...context,
     };
   }

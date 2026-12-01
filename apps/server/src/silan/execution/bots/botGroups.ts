@@ -1,5 +1,6 @@
 import { CommandId, type ProjectId, type RunId, ThreadId } from "@t3tools/contracts";
 import {
+  SILAN_BOT_MAX_DELEGATION_DEPTH,
   SilanBotGroupId,
   SilanLaunchBotThreadResult,
   SilanMutateBotGroupResult,
@@ -33,6 +34,7 @@ import * as Schema from "effect/Schema";
 import type { SilanOwner } from "../../foundation/SilanStore.ts";
 import {
   evaluateBotLaunch,
+  intersectBotAccess,
   normalizeMembershipPatch,
   type ApprovedBotLaunchPlan,
   type BotLaunchCaller,
@@ -511,17 +513,79 @@ export function makeBotGroups(
 
         let caller: BotLaunchCaller = { kind: "owner" };
         if (input.parentThreadId !== undefined) {
-          const [parentRow] = yield* sql<{ readonly json: string }>`
-            SELECT assignment_json AS json FROM silan_bot_threads
+          const [parentRow] = yield* sql<{
+            readonly parentThreadId: ThreadId | null;
+            readonly delegationDepth: number;
+            readonly json: string;
+          }>`
+            SELECT parent_thread_id AS parentThreadId, delegation_depth AS delegationDepth,
+              assignment_json AS json
+            FROM silan_bot_threads
             WHERE environment_id = ${owner.environmentId}
               AND owner_scope = ${owner.ownerScope}
               AND thread_id = ${input.parentThreadId}
           `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
           if (!parentRow) return yield* fail("notFound");
-          const parent = decodeAssignment(parentRow.json);
+          const parent = yield* Effect.try(() => decodeAssignment(parentRow.json)).pipe(
+            Effect.mapError(() => fail("failed")),
+          );
+          const parentBot = botsMap.get(parent.botId);
+          if (!parentBot) return yield* fail("notFound");
+          if (parentBot.lifecycle === "paused" || parentBot.holds.length > 0) {
+            return yield* fail("botPaused");
+          }
+          if (parentBot.lifecycle !== "active") return yield* fail("botNotActive");
           if (targetSpaceId !== null && (parent.spaceId ?? null) !== targetSpaceId) {
             return yield* fail("crossSpaceForbidden");
           }
+          if (
+            targetSpaceId === null &&
+            !discussionOnly &&
+            parent.projectId !== resolvedProjectId
+          ) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          if (discussionOnly && parent.groupId !== input.groupId) {
+            return yield* fail("crossSpaceForbidden");
+          }
+          if (
+            parentRow.parentThreadId !== parent.parentThreadId ||
+            !Number.isInteger(parentRow.delegationDepth) ||
+            parentRow.delegationDepth < 0 ||
+            !Number.isInteger(parent.delegationDepth) ||
+            parent.delegationDepth < 0
+          ) {
+            return yield* fail("delegationDepthExceeded");
+          }
+          // Walk the host ancestor chain so tampered/stale delegation_depth values cannot bypass the fence.
+          let walkedDepth = 0;
+          const visitedAncestors = new Set<ThreadId>([input.parentThreadId]);
+          let ancestorId: ThreadId | null = parentRow.parentThreadId;
+          while (ancestorId !== null) {
+            if (visitedAncestors.has(ancestorId)) {
+              return yield* fail("delegationDepthExceeded");
+            }
+            visitedAncestors.add(ancestorId);
+            walkedDepth += 1;
+            if (walkedDepth >= SILAN_BOT_MAX_DELEGATION_DEPTH) {
+              return yield* fail("delegationDepthExceeded");
+            }
+            const [ancestorRow] = yield* sql<{ readonly parentThreadId: ThreadId | null }>`
+              SELECT parent_thread_id AS parentThreadId FROM silan_bot_threads
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND thread_id = ${ancestorId}
+            `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+            if (!ancestorRow) {
+              return yield* fail("delegationDepthExceeded");
+            }
+            ancestorId = ancestorRow.parentThreadId;
+          }
+          const hostParentDepth = Math.max(
+            parentRow.delegationDepth,
+            parent.delegationDepth,
+            walkedDepth,
+          );
           const parentMembership =
             targetSpaceId !== null
               ? yield* shared
@@ -554,14 +618,24 @@ export function makeBotGroups(
               AND parent_thread_id = ${input.parentThreadId}
               AND status IN ('starting', 'running', 'needsYou')
           `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
+          if (
+            !helperCountRow ||
+            !Number.isInteger(helperCountRow.count) ||
+            helperCountRow.count < 0
+          ) {
+            return yield* fail("failed");
+          }
           caller = {
             kind: "parentBot",
             parentBotId: parent.botId,
             parentRoleInProject: parentMembership.role,
-            parentDepth: parent.delegationDepth,
-            parentEffectiveAccess: parent.effectiveAccess,
+            parentDepth: hostParentDepth,
+            parentEffectiveAccess: intersectBotAccess(
+              parent.effectiveAccess,
+              parentMembership.access,
+            ),
             parentAllowedActions: parentMembership.allowedActions,
-            activeHelpersCount: helperCountRow?.count ?? 0,
+            activeHelpersCount: helperCountRow.count,
             parentMaxHelpers: parentMembership.maxHelpers,
           };
         }
