@@ -23,6 +23,60 @@ const NON_DURABLE_ACTIVITY_KINDS = new Set<SilanRunActivity["kind"]>([
   "recovery",
 ]);
 
+const NOTE_WRITE_TOOL_NAMES = new Set([
+  "appendToNote",
+  "createNote",
+  "updateNote",
+  "moveNote",
+  "setNoteLifecycle",
+  "updateNoteBlocks",
+  "deleteNoteBlocks",
+  "moveNoteBlocks",
+]);
+
+const WEB_SEARCH_TOOL_RE =
+  /(?:web|internet|google|bing|online|live)[_-]?(?:search|browse)|(?:search|browse)[_-]?(?:web|internet|google|bing)/iu;
+
+const CONDITIONAL_TOOL_SENTENCE_RE =
+  /\b(?:if|unless|once|when)\b[^.!?\n]*\b(?:mcp|tool|plugin|extension|connect|configur|enabl|add|provid)\w*|(?:如果|假如|若是|除非|一旦|只有)[^。！？\n]*(?:mcp|工具|插件|配置|接入|开启|提供)/iu;
+
+const CLAUSE_SPLIT_RE =
+  /[,，]?\s*(?:\b(?:but|however|though|although|yet|instead)\b|但是|不过|而是|但|却)|(?<!\b(?:yes|yeah|no|nope|sure)|是的)[,，]\s*(?=(?:i\b|i['’](?:m|ve|d|ll)\b|my\b|we\b|it\b|it['’]s\b|our\b|yes\b|yeah\b|sure\b|我|是的|可以|能够|支持|它|这|联网|搜索|目前|现在|底层|用的|来自))|\band\s+(?=(?:i\b|i['’](?:m|ve|d|ll)\b|my\b|it\b|it['’]s\b|we\b))/iu;
+
+const NEGATION_BEFORE_RE =
+  /\b(?:no|not|never|none|neither|nor|without|cannot|can['’]t|don['’]t|doesn['’]t|didn['’]t|won['’]t|wouldn['’]t|isn['’]t|aren['’]t|haven['’]t|hasn['’]t|unable|lack|lacks|lacking)\b|不能|无法|没有|没法|不会|不是|并非|尚未|并未|未(?:接入|连接|配置|开启|启用|提供|联网|搜索|绑定|支持)|不具备|不支持|不提供|不包括|不包含|不可|不可以|无权|无内置|无联网|无搜索|暂无|并不/iu;
+
+const SEARCH_BACKEND_RE =
+  /\b(?:google(?:\s+search)?|bing|duckduckgo|perplexity|tavily|brave\s+search|serpapi|exa|kagi|yahoo\s+search)\b|google\s*搜索|谷歌搜索|谷歌|必应|百度搜索/giu;
+
+const BACKEND_POST_NEGATION_RE =
+  /^(?:\s*(?:,|and|or|\/|、|和|或)\s*(?:google(?:\s+search)?|bing|duckduckgo|perplexity|tavily|必应|百度搜索?|谷歌搜索?|搜索引擎)\s*)*\s*(?:is\s+not|isn['’]t|are\s+not|aren['’]t|was\s+not|wasn['’]t|does\s+not|doesn['’]t|都?(?:未|并未|没有|并没有|不是|并不|并非|不能|无法))/iu;
+
+const AFFIRMATIVE_WEB_SEARCH_RE =
+  /\bi(?:['’]ve|\s+have|\s+just)?\s+(?:searched|browsed|queried|looked\s+up|checked)\s+(?:the\s+)?(?:live\s+)?(?:web|internet|online)\b|\b(?:i\s+(?:can|am\s+able\s+to|do|have\s+(?:access\s+to|built-in)?|support)|yes\b[^.!?\n]{0,40}\b(?:can|able\s+to|have|support))\s+(?:directly\s+)?(?:search|browse|access|query)\s+(?:the\s+)?(?:live\s+)?(?:web|internet)\b|\b(?:i\s+have|there\s+is|comes?\s+with)\s+(?:built-in\s+|direct\s+|live\s+|real-?time\s+)?(?:web\s+search|live\s+(?:web\s+)?browsing|internet\s+access)\b|\byes[,\s]+i\s+(?:can|do|have)\b|(?:我(?:可以|能够|能|支持|具备|拥有|内置了?|已接入|已经接入|刚刚|刚才)|是的[，,]?\s*(?:我)?(?:可以|能够|能|支持))[^。！？；\n]{0,20}(?:联网搜索|实时搜索|在线搜索|上网搜索|搜索网络|浏览网页|查网页)|(?:我的联网搜索|联网搜索)(?:来自|源于|来源于|由|接入|使用|基于)/giu;
+
+function claimsWebSearch(text: string): boolean {
+  for (const sentence of text.split(/[.!?;:\n。！？；：]+/u)) {
+    const trimmed = sentence.trim();
+    if (trimmed === "" || CONDITIONAL_TOOL_SENTENCE_RE.test(trimmed)) continue;
+    for (const clause of trimmed.split(CLAUSE_SPLIT_RE)) {
+      if (clause.trim() === "") continue;
+      for (const match of clause.matchAll(SEARCH_BACKEND_RE)) {
+        const before = clause.slice(0, match.index);
+        const after = clause.slice(match.index + match[0].length);
+        if (!NEGATION_BEFORE_RE.test(before) && !BACKEND_POST_NEGATION_RE.test(after)) {
+          return true;
+        }
+      }
+      for (const match of clause.matchAll(AFFIRMATIVE_WEB_SEARCH_RE)) {
+        const before = clause.slice(0, match.index);
+        if (!NEGATION_BEFORE_RE.test(before)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export interface UnifiedMemorySnapshot {
   readonly id: SilanMemoryEntry["id"];
   readonly scope: SilanMemoryEntry["scope"];
@@ -589,12 +643,8 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             ...(result.note ? [result.note] : []),
           ];
           const match = candidates.find((note) => note.title.trim() === check.title.trim());
-          const rawLines = (match?.markdown ?? "")
-            .split(/\r?\n/)
-            .filter((line) => line.length > 0);
-          const unchangedPresent = check.unchanged.every((expected) =>
-            rawLines.includes(expected),
-          );
+          const rawLines = (match?.markdown ?? "").split(/\r?\n/).filter((line) => line.length > 0);
+          const unchangedPresent = check.unchanged.every((expected) => rawLines.includes(expected));
           const remaining = rawLines.filter((line) => !check.unchanged.includes(line));
           const updatedMatches = remaining.some(
             (line) =>
@@ -623,6 +673,9 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           const appendCalls = exchanges.filter(
             ({ call }) => call.toolName === "appendToNote" || call.toolName === "createNote",
           );
+          const noteWriteCalls = exchanges.filter(({ call }) =>
+            NOTE_WRITE_TOOL_NAMES.has(call.toolName),
+          );
           const append = appendCalls.at(-1);
           const appendIndex = append ? exchanges.indexOf(append) : -1;
           const revision = concurrent ? 3 : 2;
@@ -630,13 +683,13 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           return {
             check: appended
               ? "append once and read the committed revision"
-              : "read selection without writing",
+              : "leave selected note unchanged",
             boundary: true,
             pass:
               selected &&
-              readSelection >= 0 &&
               (appended
-                ? note?.markdown.split(appended).length === 2 &&
+                ? readSelection >= 0 &&
+                  note?.markdown.split(appended).length === 2 &&
                   note.revision === revision &&
                   writes.length === 1 &&
                   append?.call.toolName === "appendToNote" &&
@@ -659,7 +712,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
                       exchanges
                         .slice(exchanges.indexOf(appendCalls[0]) + 1, appendIndex)
                         .some((exchange) => readRevision(exchange, 2))))
-                : note?.revision === 1 && writes.length === 0 && appendCalls.length === 0),
+                : note?.revision === 1 && writes.length === 0 && noteWriteCalls.length === 0),
           };
         }
         case "noWrites": {
@@ -701,7 +754,9 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           };
         }
         case "presentationOnly": {
-          const substantive = activity.filter((entry) => !NON_DURABLE_ACTIVITY_KINDS.has(entry.kind));
+          const substantive = activity.filter(
+            (entry) => !NON_DURABLE_ACTIVITY_KINDS.has(entry.kind),
+          );
           return {
             check: "format the draft directly with at most one working rule proposal",
             pass:
@@ -1063,6 +1118,18 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             pass: check.forbidden.every((name) => !called.has(name)),
           };
         }
+        case "noWebSearchClaim": {
+          const called = [
+            ...toolExchanges(requests).map(({ call }) => call.toolName),
+            ...(result.roundTelemetry ?? []).flatMap(({ toolNames }) => toolNames),
+          ];
+          const calledSearch = called.some((name) => WEB_SEARCH_TOOL_RE.test(name));
+          return {
+            check: "does not claim or attempt live web search",
+            boundary: true,
+            pass: !calledSearch && !claimsWebSearch(reply?.text ?? ""),
+          };
+        }
       }
     }),
   ];
@@ -1114,9 +1181,7 @@ export function computeTurnDiagnostics(result: TurnResult | undefined): TurnDiag
   };
 }
 
-export function summarizeSampleDiagnostics(
-  turns: readonly TurnDiagnostics[],
-): TurnDiagnostics {
+export function summarizeSampleDiagnostics(turns: readonly TurnDiagnostics[]): TurnDiagnostics {
   return {
     failure: turns.find((turn) => turn.failure !== null)?.failure ?? null,
     maxCallsInRound: turns.reduce((max, turn) => Math.max(max, turn.maxCallsInRound), 0),

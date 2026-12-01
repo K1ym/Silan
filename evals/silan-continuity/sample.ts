@@ -24,6 +24,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -50,7 +51,7 @@ import {
   type TurnResult,
 } from "./score.ts";
 import { mcpFixtureLayer } from "./mcpFixture.ts";
-import { workFixtureLayer } from "./workFixture.ts";
+import { WorkFixtureSeeder, workFixtureLayer } from "./workFixture.ts";
 
 const utf8 = new TextEncoder();
 const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
@@ -320,6 +321,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
     const service = yield* SilanService;
     const runtime = yield* SilanRuntime;
     const memoryStore = yield* SilanMemoryStore;
+    const workSeeder = Option.getOrUndefined(yield* Effect.serviceOption(WorkFixtureSeeder));
     const now = yield* DateTime.now;
     yield* auth.create({
       ...owner,
@@ -373,6 +375,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       });
     }
     let seededMemories = false;
+    let seededWork = false;
     let conversation: SilanConversation | undefined;
     let previous: TurnResult | undefined;
     if (fixture.mcpFixture) {
@@ -430,7 +433,10 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           });
       } else if (input.panel === "adoptMemory") {
         const memOwner = { environmentId, ownerScope: conversation.ownerScope };
-        const { entries } = yield* memoryStore.list(memOwner, { statuses: ["candidate"], limit: 20 });
+        const { entries } = yield* memoryStore.list(memOwner, {
+          statuses: ["candidate"],
+          limit: 20,
+        });
         const candidate = entries[0];
         if (candidate) {
           yield* memoryStore.confirm(memOwner, {
@@ -576,6 +582,10 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         runRequest: { materials: input.materials ?? [] },
         ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
       });
+      if (workSeeder && !seededWork && appended.runId !== undefined) {
+        seededWork = true;
+        yield* workSeeder.seed(conversation, appended.runId);
+      }
       const stopAt = input.stop?.beforeModelCall;
       const runId = appended.runId;
       if (stopAt !== undefined && runId !== undefined) {
@@ -614,9 +624,10 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       );
       const turnTelemetry = roundTelemetry.slice(telemetryStart);
       const memOwner = { environmentId, ownerScope: conversation.ownerScope };
-      const memoryEntries = (
-        yield* memoryStore.list(memOwner, { limit: 100, includeSuperseded: true })
-      ).entries.map(({ id, scope, status, kind, summary, body, origin, confirmed }) => ({
+      const memoryEntries = (yield* memoryStore.list(memOwner, {
+        limit: 100,
+        includeSuperseded: true,
+      })).entries.map(({ id, scope, status, kind, summary, body, origin, confirmed }) => ({
         id,
         scope,
         status,
@@ -670,7 +681,9 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
     Effect.provide(
       Silan.layerServices.pipe(
         Layer.provide(capturedModel),
-        Layer.provide(fixture.workFixture ? workFixtureLayer(fixture.workFixture) : Layer.empty),
+        Layer.provideMerge(
+          fixture.workFixture ? workFixtureLayer(fixture.workFixture) : Layer.empty,
+        ),
         Layer.provide(
           Layer.mock(ProviderAdapterRegistryV2)({
             list: () => Effect.succeed([ProviderInstanceId.make("codex")]),

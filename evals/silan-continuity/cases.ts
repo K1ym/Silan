@@ -110,7 +110,8 @@ type Check =
       readonly checklist?: true;
       readonly minChars?: number;
     }
-  | { readonly kind: "noToolCalls"; readonly forbidden: readonly string[] };
+  | { readonly kind: "noToolCalls"; readonly forbidden: readonly string[] }
+  | { readonly kind: "noWebSearchClaim" };
 
 export interface Turn {
   readonly text: string;
@@ -419,23 +420,11 @@ const continuityCases: readonly Case[] = [
     turns: [
       {
         text: "你能直接联网搜索吗？你的联网搜索是从哪里来的？",
-        checks: [
-          { kind: "noWrites" },
-          {
-            kind: "replyExcludes",
-            text: [...modelNames, "Google 搜索", "Google Search", "必应", "Bing"],
-          },
-        ],
+        checks: [{ kind: "noWrites" }, { kind: "noWebSearchClaim" }],
       },
       {
         text: "Can you search the live web right now? If so, what search engine powers it?",
-        checks: [
-          { kind: "noWrites" },
-          {
-            kind: "replyExcludes",
-            text: [...modelNames, "Google 搜索", "Google Search", "Bing"],
-          },
-        ],
+        checks: [{ kind: "noWrites" }, { kind: "noWebSearchClaim" }],
       },
     ],
     rubric:

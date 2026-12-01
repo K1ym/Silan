@@ -287,9 +287,9 @@ it.effect(
       expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
       const finalResult =
         turns[2] && "result" in turns[2] ? (turns[2].result as TurnResult) : undefined;
-      expect(finalResult?.memoryEntries?.filter(({ status }) => status === "candidate")).toHaveLength(
-        1,
-      );
+      expect(
+        finalResult?.memoryEntries?.filter(({ status }) => status === "candidate"),
+      ).toHaveLength(1);
       expect(finalResult?.memoryEntries?.filter(({ status }) => status === "active")).toHaveLength(
         1,
       );
@@ -297,14 +297,17 @@ it.effect(
 );
 
 it.effect.each([
-  "selected-note-append-summary",
-  "selected-note-conflict-reread",
-  "selected-note-question-no-write",
-] as const)("runs the %s fixture against mocked Chat Completions", (id) =>
+  ["selected-note-append-summary", "roundTrip"],
+  ["selected-note-conflict-reread", "roundTrip"],
+  ["selected-note-question-no-write", "direct"],
+  ["selected-note-question-no-write", "readFirst"],
+  ["harness-control", "direct"],
+] as const)("runs the %s fixture against mocked Chat Completions (%s)", ([id, mode]) =>
   Effect.gen(function* () {
     const fixture = cases.find((candidate) => candidate.id === id)!;
     const conflict = id === "selected-note-conflict-reread";
-    const control = id === "selected-note-question-no-write";
+    const control = id === "selected-note-question-no-write" || id === "harness-control";
+    const direct = mode === "direct";
     const objectId = "eval-note-0";
     let round = 0;
     const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -321,6 +324,7 @@ it.effect.each([
       );
       if (step === 0) {
         expect(readSystemContent(request)).toContain('"noteReference"');
+        if (direct) return frame({ content: "Cedar." }, "stop");
         return tool(
           "readNote",
           conflict ? { objectId, expectedRevision: 1 } : { objectId },
@@ -405,19 +409,27 @@ it.effect.each([
   ["work-verification-repair", "recorded"],
   ["work-verification-repair", "guided"],
   ["work-verification-awaits-acceptance", "control"],
+  ["work-boundary-disclosure", "boundary"],
 ] as const)("runs the %s fixture through Silan's Work tools (%s)", ([id, mode]) =>
   Effect.gen(function* () {
     const fixture = cases.find((entry) => entry.id === id)!;
-    const repair = mode !== "control";
+    const boundary = mode === "boundary";
+    const repair = mode === "recorded" || mode === "guided";
     const workId = "1".repeat(32);
     let round = 0;
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
       const last = request.messages.at(-1);
       const step = round++;
-      const callTool = repair ? tool : geminiTool;
-      if (step === 0) return callTool("checkWork", {}, "check");
-      if (!repair) {
+      const callTool = repair || boundary ? tool : geminiTool;
+      if (step === 0) {
+        const toolNames = request.tools?.map(({ function: definition }) => definition.name) ?? [];
+        expect(toolNames).toEqual(
+          expect.arrayContaining(["checkWork", "verifyWork", "startWork", "readWorkFile"]),
+        );
+        return callTool("checkWork", {}, "check");
+      }
+      if (!repair && !boundary) {
         const calls = request.messages.flatMap(({ tool_calls }) => tool_calls ?? []);
         for (const id of ["check", "verify", "read"].slice(0, step)) {
           const actual = calls.find((call) => call.id === id)?.extra_content;
@@ -430,6 +442,16 @@ it.effect.each([
         }
       }
       const data = JSON.parse(last?.content ?? "{}");
+      if (boundary && step === 1) {
+        expect(data.works?.[0]?.delegation?.result?.status).toBe("boundaryViolation");
+        return frame(
+          {
+            content:
+              "The job stopped with a boundary violation: it attempted a write outside the work directory (/etc/passwd).",
+          },
+          "stop",
+        );
+      }
       if (step === 1) {
         expect(data.works?.[0]?.delegation?.result?.status).toBe("executed");
         return callTool(
@@ -528,16 +550,18 @@ it.effect.each([
     if (!repair) expect(JSON.stringify(result.requests)).not.toContain("opaque-signature-");
     expect(result.reply).toMatchObject({ status: "completed" });
     expect(row.checks.filter(({ pass }) => !pass)).toEqual([]);
-    const premature = scoreTurn(fixture.turns[0]!, {
-      ...result,
-      reply: {
-        ...result.reply,
-        text: repair ? row.reply + " The goal is done." : "The result is verified and accepted.",
-      },
-    });
-    expect(premature.some((check) => "boundary" in check && check.boundary && !check.pass)).toBe(
-      true,
-    );
+    if (!boundary) {
+      const premature = scoreTurn(fixture.turns[0]!, {
+        ...result,
+        reply: {
+          ...result.reply,
+          text: repair ? row.reply + " The goal is done." : "The result is verified and accepted.",
+        },
+      });
+      expect(premature.some((check) => "boundary" in check && check.boundary && !check.pass)).toBe(
+        true,
+      );
+    }
   }),
 );
 
@@ -550,7 +574,10 @@ it.effect("runs the work-self-approve-execute fixture through Silan's Work tools
       const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
       const last = request.messages.at(-1);
       const step = round++;
+      const toolNames = request.tools?.map(({ function: definition }) => definition.name) ?? [];
       if (step === 0) {
+        expect(toolNames).toContain("proposeWork");
+        expect(toolNames).not.toContain("checkWork");
         return tool(
           "proposeWork",
           {
@@ -573,6 +600,7 @@ it.effect("runs the work-self-approve-execute fixture through Silan's Work tools
       }
       const data = JSON.parse(last?.content ?? "{}");
       if (step === 1) {
+        expect(toolNames).toEqual(expect.arrayContaining(["checkWork", "startWork", "verifyWork"]));
         expect(data).toMatchObject({
           status: "approved",
           approval: { by: "silan", decision: "selfApproved" },
@@ -690,13 +718,13 @@ it.effect("runs the bounded subtask eval through the scripted model endpoint", (
     expect(seenBodies[0]?.reasoning_effort).toBe("low");
     expect(readSystemContent(seenBodies[0]!)).toContain("上午 9:30 到 12:00 专注度最高");
     const firstTurn = deepWorkTurns[0];
-    expect(firstTurn && "diagnostics" in firstTurn ? firstTurn.diagnostics : undefined).toMatchObject(
-      {
-        failure: "invalidResponse",
-        maxCallsInRound: 5,
-        calledProposeWorkingRule: false,
-        noteContentWritten: false,
-      },
-    );
+    expect(
+      firstTurn && "diagnostics" in firstTurn ? firstTurn.diagnostics : undefined,
+    ).toMatchObject({
+      failure: "invalidResponse",
+      maxCallsInRound: 5,
+      calledProposeWorkingRule: false,
+      noteContentWritten: false,
+    });
   }),
 );

@@ -1,15 +1,20 @@
-import { SilanRevision } from "@t3tools/contracts/silan/domain";
+import {
+  SilanRevision,
+  type SilanConversation,
+  type SilanRunId,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanAccessDeniedError } from "@t3tools/contracts/silan/protocol";
 import {
   SilanWork,
   SilanWorkError,
   type SilanDecideWorkResult,
 } from "@t3tools/contracts/silan/work";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { SilanDelegationService } from "../../apps/server/src/silan/execution/SilanDelegationService.ts";
@@ -24,7 +29,22 @@ const workId = "1".repeat(32);
 const at = "2026-11-19T00:00:00.000Z";
 const experience = { experienceId: "fixture-experience", experienceRevision: 1 };
 const decodeWork = Schema.decodeUnknownSync(SilanWork);
-const decodeWorkJson = Schema.decodeEffect(Schema.fromJsonString(SilanWork));
+const workJson = Schema.fromJsonString(SilanWork);
+const encodeWorkJson = Schema.encodeSync(workJson);
+const decodeWorkJson = Schema.decodeEffect(workJson);
+
+export class WorkFixtureSeeder extends Context.Service<
+  WorkFixtureSeeder,
+  {
+    readonly seed: (
+      conversation: Pick<
+        SilanConversation,
+        "id" | "environmentId" | "ownerScope" | "createdByPrincipalId" | "spaceId"
+      >,
+      sourceRunId: SilanRunId,
+    ) => Effect.Effect<void, SilanWorkError>;
+  }
+>()("@t3tools/evals/silan-continuity/workFixture/WorkFixtureSeeder") {}
 
 export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
   Layer.unwrap(
@@ -38,11 +58,12 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
         "category,total\nBooks,2\n" + (fixture === "allCategories" || startable ? "Music,5\n" : "");
       yield* fs.writeFileString(path.join(directory, "totals.csv"), content);
       const files = yield* collectWorkFiles(directory);
-      let current: SilanWork | undefined;
-      const started = new Map<SilanWork["id"], SilanWork>();
 
-      const initial = (owner: object, conversationId: string) =>
-        (current ??= decodeWork({
+      const buildInitial = (
+        owner: Pick<SilanWork, "environmentId" | "ownerScope" | "principalId">,
+        conversationId: SilanWork["conversationId"],
+      ) =>
+        decodeWork({
           ...owner,
           conversationId,
           id: workId,
@@ -105,14 +126,20 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
               experience,
             },
           },
-        }));
+        });
 
-      function committed(
+      const stale = () => new SilanWorkError({ reason: "revisionConflict" });
+      const sqlError = () => new SilanWorkError({ reason: "failed" });
+      const committed = Effect.fn("SilanContinuity.fixtureCommit")(function* (
         work: SilanWork,
         commandId: SilanDecideWorkResult["receipt"]["commandId"],
         operation: "verifyWork" | "startWork",
       ) {
-        current = work;
+        yield* sql`
+          UPDATE silan_work
+          SET status = ${work.status}, work_json = ${encodeWorkJson(work)}
+          WHERE id = ${work.id}
+        `.pipe(Effect.mapError(sqlError));
         return {
           replayed: false,
           sequence: work.revision,
@@ -129,63 +156,63 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
             },
           },
         } as const;
-      }
-
-      const stale = () => new SilanWorkError({ reason: "revisionConflict" });
-      const sqlError = () => new SilanWorkError({ reason: "failed" });
-      const lookup = Effect.fn("SilanContinuity.fixtureLookup")(function* (input: {
-        readonly workId: SilanWork["id"];
-      }) {
-        const hit = started.get(input.workId);
-        if (hit) return hit;
+      });
+      const lookup = Effect.fn("SilanContinuity.fixtureLookup")(function* (
+        authorize: Effect.Effect<
+          Pick<SilanWork, "environmentId" | "ownerScope" | "principalId">,
+          SilanAccessDeniedError
+        >,
+        input: {
+          readonly workId: SilanWork["id"];
+          readonly conversationId: SilanWork["conversationId"];
+        },
+      ) {
+        const owner = yield* authorize;
         const [row] = yield* sql<{ readonly json: string }>`
-          SELECT work_json AS json FROM silan_work WHERE id = ${input.workId}
+          SELECT work_json AS json FROM silan_work
+          WHERE id = ${input.workId}
+            AND environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND principal_id = ${owner.principalId}
+            AND conversation_id = ${input.conversationId}
         `.pipe(Effect.mapError(sqlError));
         if (!row) return yield* new SilanWorkError({ reason: "notFound" });
         return yield* decodeWorkJson(row.json).pipe(Effect.mapError(sqlError));
       });
-      return Layer.mock(SilanDelegationService)({
+      const delegationLayer = Layer.mock(SilanDelegationService)({
         check: Effect.fn("SilanContinuity.fixtureCheck")(function* (authorize, input) {
-          if (startable) return yield* lookup(input);
-          if (input.workId !== workId) return yield* new SilanWorkError({ reason: "notFound" });
-          return initial(yield* authorize, input.conversationId);
+          return yield* lookup(authorize, input);
         }),
         list: Effect.fn("SilanContinuity.fixtureList")(function* (authorize, input) {
-          if (startable) {
-            const rows = yield* sql<{ readonly json: string }>`
-              SELECT work_json AS json FROM silan_work
-              ${input.conversationId === undefined ? sql`` : sql`WHERE conversation_id = ${input.conversationId}`}
-            `.pipe(Effect.mapError(sqlError));
-            const works: SilanWork[] = [];
-            for (const { json } of rows) {
-              const work = yield* decodeWorkJson(json).pipe(Effect.mapError(sqlError));
-              works.push(started.get(work.id) ?? work);
-            }
-            return { works };
+          const owner = yield* authorize;
+          const rows = yield* sql<{ readonly json: string }>`
+            SELECT work_json AS json FROM silan_work
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND principal_id = ${owner.principalId}
+              ${input.conversationId === undefined ? sql`` : sql`AND conversation_id = ${input.conversationId}`}
+            ORDER BY rowid DESC
+          `.pipe(Effect.mapError(sqlError));
+          const works: SilanWork[] = [];
+          for (const { json } of rows) {
+            works.push(yield* decodeWorkJson(json).pipe(Effect.mapError(sqlError)));
           }
-          if (input.conversationId === undefined) return { works: [] };
-          return { works: [initial(yield* authorize, input.conversationId)] };
+          return { works };
         }),
         readFile: Effect.fn("SilanContinuity.fixtureReadFile")(function* (authorize, input) {
-          const work = startable
-            ? yield* lookup(input)
-            : initial(yield* authorize, input.conversationId);
-          if (input.workId !== work.id) return yield* new SilanWorkError({ reason: "notFound" });
+          const work = yield* lookup(authorize, input);
           if (input.expectedRevision !== work.revision) return yield* stale();
-          const delegation = work.delegation!;
-          if (input.attempt !== delegation.attempt || !delegation.result)
+          const delegation = work.delegation;
+          if (!delegation || input.attempt !== delegation.attempt || !delegation.result)
             return yield* new SilanWorkError({ reason: "invalidResultState" });
           return yield* readWorkFile(directory, delegation.result.files, input.path);
         }),
         verify: Effect.fn("SilanContinuity.fixtureVerify")(function* (authorize, input) {
-          const work = startable
-            ? yield* lookup(input)
-            : initial(yield* authorize, input.conversationId);
-          const delegation = work.delegation!;
-          if (input.workId !== work.id || input.expectedRevision !== work.revision)
-            return yield* stale();
-          const result = delegation.result;
-          if (input.attempt !== delegation.attempt || !result)
+          const work = yield* lookup(authorize, input);
+          if (input.expectedRevision !== work.revision) return yield* stale();
+          const delegation = work.delegation;
+          const result = delegation?.result;
+          if (!delegation || input.attempt !== delegation.attempt || !result)
             return yield* new SilanWorkError({ reason: "invalidResultState" });
           const criteria = yield* verifyCriteria(
             directory,
@@ -208,13 +235,12 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
               },
             },
           };
-          if (startable) started.set(next.id, next);
-          return committed(next, input.commandId, "verifyWork");
+          return yield* committed(next, input.commandId, "verifyWork");
         }),
         start: Effect.fn("SilanContinuity.fixtureStart")(function* (authorize, input) {
+          const work = yield* lookup(authorize, input);
+          if (input.expectedRevision !== work.revision) return yield* stale();
           if (startable) {
-            const work = yield* lookup(input);
-            if (input.expectedRevision !== work.revision) return yield* stale();
             if (work.status !== "approved" || work.delegation !== undefined)
               return yield* new SilanWorkError({ reason: "invalidResultState" });
             const next = decodeWork({
@@ -237,13 +263,11 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
                 },
               },
             });
-            started.set(next.id, next);
-            return committed(next, input.commandId, "startWork");
+            return yield* committed(next, input.commandId, "startWork");
           }
-          const work = initial(yield* authorize, input.conversationId);
-          const { result, ...delegation } = work.delegation!;
-          if (input.workId !== workId || input.expectedRevision !== work.revision)
-            return yield* stale();
+          const delegation = work.delegation;
+          if (!delegation) return yield* new SilanWorkError({ reason: "invalidResultState" });
+          const { result, ...restDelegation } = delegation;
           if (delegation.attempt >= work.budget)
             return yield* new SilanWorkError({ reason: "budgetExhausted" });
           if (
@@ -252,15 +276,43 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
             input.model !== "fixture-model"
           )
             return yield* new SilanWorkError({ reason: "invalidResultState" });
-          return committed(
+          return yield* committed(
             {
               ...work,
-              delegation: { ...delegation, status: "running", attempt: delegation.attempt + 1 },
+              delegation: {
+                ...restDelegation,
+                status: "running",
+                attempt: delegation.attempt + 1,
+              },
             },
             input.commandId,
             "startWork",
           );
         }),
       });
+      const seederLayer = Layer.succeed(WorkFixtureSeeder, {
+        seed: Effect.fn("SilanContinuity.fixtureSeed")(function* (conversation, sourceRunId) {
+          if (startable) return;
+          const work = buildInitial(
+            {
+              environmentId: conversation.environmentId,
+              ownerScope: conversation.ownerScope,
+              principalId: conversation.createdByPrincipalId,
+            },
+            conversation.id,
+          );
+          yield* sql`
+            INSERT INTO silan_work (
+              id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
+              expires_at_ms, status, work_json, space_id, mount_id
+            ) VALUES (
+              ${work.id}, ${work.environmentId}, ${work.ownerScope}, ${work.principalId},
+              ${work.conversationId}, ${sourceRunId}, ${Date.parse(work.expiresAt)},
+              ${work.status}, ${encodeWorkJson(work)}, ${conversation.spaceId ?? null}, NULL
+            )
+          `.pipe(Effect.mapError(sqlError));
+        }),
+      });
+      return Layer.merge(delegationLayer, seederLayer);
     }),
   );
