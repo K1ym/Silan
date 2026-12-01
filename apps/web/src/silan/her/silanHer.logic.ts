@@ -192,7 +192,7 @@ export function buildSilanHerUnblockChange(
   };
 }
 
-type SilanHerForgetPayload =
+export type SilanHerForgetPayload =
   | {
       readonly kind: "memory";
       readonly key: string;
@@ -204,7 +204,7 @@ type SilanHerForgetPayload =
       readonly change: SilanUnderstandingChange;
     };
 
-function buildSilanHerForgetPayload(item: SilanHerAboutItem): SilanHerForgetPayload {
+export function buildSilanHerForgetPayload(item: SilanHerAboutItem): SilanHerForgetPayload {
   if (item.itemKind === "memory") {
     return {
       kind: "memory",
@@ -227,75 +227,264 @@ function buildSilanHerForgetPayload(item: SilanHerAboutItem): SilanHerForgetPayl
   };
 }
 
-interface SilanHerDeferredForgetController {
-  readonly getHiddenKeys: () => ReadonlySet<string>;
-  readonly isHidden: (key: string) => boolean;
-  readonly schedule: (item: SilanHerAboutItem) => boolean;
-  readonly pruneRemoved: (presentKeys: ReadonlySet<string>) => void;
+interface SilanHerForgetUnloadTarget {
+  readonly addEventListener: (type: "pagehide" | "beforeunload", listener: () => void) => void;
+  readonly removeEventListener: (type: "pagehide" | "beforeunload", listener: () => void) => void;
 }
 
-export function createSilanHerDeferredForgetController(deps: {
-  readonly commitForget: (payload: SilanHerForgetPayload) => Promise<void>;
+interface SilanHerForgetQueueDeps {
+  readonly commitForget: (
+    environmentId: EnvironmentId,
+    payload: SilanHerForgetPayload,
+  ) => Promise<void>;
   readonly openUndoToast: (args: {
     readonly key: string;
     readonly itemKind: SilanHerAboutItem["itemKind"];
     readonly onUndo: () => void;
     readonly onCommit: () => Promise<void>;
   }) => { readonly dismiss: () => void };
-  readonly onChange?: ((hiddenKeys: ReadonlySet<string>) => void) | undefined;
-}): SilanHerDeferredForgetController {
-  const pendingKeys = new Set<string>();
-  const committedKeys = new Set<string>();
+  readonly unloadTarget?: SilanHerForgetUnloadTarget | null | undefined;
+}
 
-  const snapshot = (): ReadonlySet<string> => new Set([...pendingKeys, ...committedKeys]);
-  const emit = () => {
-    deps.onChange?.(snapshot());
+interface PendingForgetEntry {
+  readonly payload: SilanHerForgetPayload;
+  toast: { readonly dismiss: () => void };
+}
+
+interface EnvironmentForgetState {
+  readonly pending: Map<string, PendingForgetEntry>;
+  readonly inFlight: Set<string>;
+  readonly committed: Set<string>;
+  readonly listeners: Set<() => void>;
+  hiddenKeys: ReadonlySet<string>;
+}
+
+const EMPTY_HIDDEN_KEYS: ReadonlySet<string> = new Set();
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const value of a) {
+    if (!b.has(value)) return false;
+  }
+  return true;
+}
+
+export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
+  const environments = new Map<EnvironmentId, EnvironmentForgetState>();
+  let unloadListenersAttached = false;
+
+  const getOrCreateState = (environmentId: EnvironmentId): EnvironmentForgetState => {
+    let state = environments.get(environmentId);
+    if (!state) {
+      state = {
+        pending: new Map(),
+        inFlight: new Set(),
+        committed: new Set(),
+        listeners: new Set(),
+        hiddenKeys: EMPTY_HIDDEN_KEYS,
+      };
+      environments.set(environmentId, state);
+    }
+    return state;
   };
 
+  const hasAnyPending = (): boolean => {
+    for (const state of environments.values()) {
+      if (state.pending.size > 0) return true;
+    }
+    return false;
+  };
+
+  const maybeCleanup = (environmentId: EnvironmentId, state: EnvironmentForgetState): void => {
+    if (
+      state.pending.size === 0 &&
+      state.inFlight.size === 0 &&
+      state.committed.size === 0 &&
+      state.listeners.size === 0
+    ) {
+      environments.delete(environmentId);
+    }
+  };
+
+  const rebuildAndNotify = (state: EnvironmentForgetState): void => {
+    const nextSize = state.pending.size + state.inFlight.size + state.committed.size;
+    const next: ReadonlySet<string> =
+      nextSize === 0
+        ? EMPTY_HIDDEN_KEYS
+        : new Set([...state.pending.keys(), ...state.inFlight, ...state.committed]);
+    if (setsEqual(state.hiddenKeys, next)) return;
+    state.hiddenKeys = next;
+    for (const listener of state.listeners) {
+      listener();
+    }
+  };
+
+  const syncUnloadListeners = (): void => {
+    const target = deps.unloadTarget;
+    if (!target) return;
+    const needed = hasAnyPending();
+    if (needed && !unloadListenersAttached) {
+      target.addEventListener("pagehide", handleUnload);
+      target.addEventListener("beforeunload", handleUnload);
+      unloadListenersAttached = true;
+    } else if (!needed && unloadListenersAttached) {
+      target.removeEventListener("pagehide", handleUnload);
+      target.removeEventListener("beforeunload", handleUnload);
+      unloadListenersAttached = false;
+    }
+  };
+
+  const commitPending = async (
+    environmentId: EnvironmentId,
+    key: string,
+    entry: PendingForgetEntry,
+    options: { readonly dismissToast: boolean },
+  ): Promise<void> => {
+    const state = environments.get(environmentId);
+    if (!state || state.pending.get(key) !== entry) return;
+
+    state.pending.delete(key);
+    state.inFlight.add(key);
+    syncUnloadListeners();
+    rebuildAndNotify(state);
+
+    if (options.dismissToast) {
+      entry.toast.dismiss();
+    }
+
+    try {
+      await deps.commitForget(environmentId, entry.payload);
+    } catch (error) {
+      if (environments.get(environmentId) === state) {
+        state.inFlight.delete(key);
+        rebuildAndNotify(state);
+        maybeCleanup(environmentId, state);
+      }
+      throw error;
+    }
+
+    if (environments.get(environmentId) !== state) return;
+    state.inFlight.delete(key);
+    state.committed.add(key);
+    rebuildAndNotify(state);
+    maybeCleanup(environmentId, state);
+  };
+
+  const flushPending = (): void => {
+    const queued: Array<{
+      readonly environmentId: EnvironmentId;
+      readonly key: string;
+      readonly entry: PendingForgetEntry;
+    }> = [];
+    for (const [environmentId, state] of environments) {
+      for (const [key, entry] of state.pending) {
+        queued.push({ environmentId, key, entry });
+      }
+    }
+    for (const { environmentId, key, entry } of queued) {
+      void commitPending(environmentId, key, entry, { dismissToast: true }).catch(() => {
+        // Best-effort unload flush; row state is already restored on failure.
+      });
+    }
+  };
+
+  function handleUnload(): void {
+    flushPending();
+  }
+
   return {
-    getHiddenKeys: snapshot,
-    isHidden: (key) => pendingKeys.has(key) || committedKeys.has(key),
-    schedule: (item) => {
-      if (pendingKeys.has(item.key) || committedKeys.has(item.key)) {
+    getHiddenKeys: (environmentId: EnvironmentId): ReadonlySet<string> =>
+      environments.get(environmentId)?.hiddenKeys ?? EMPTY_HIDDEN_KEYS,
+
+    isHidden: (environmentId: EnvironmentId, key: string): boolean => {
+      const state = environments.get(environmentId);
+      if (!state) return false;
+      return state.pending.has(key) || state.inFlight.has(key) || state.committed.has(key);
+    },
+
+    subscribe: (environmentId: EnvironmentId, listener: () => void): (() => void) => {
+      const state = getOrCreateState(environmentId);
+      state.listeners.add(listener);
+      return () => {
+        state.listeners.delete(listener);
+        maybeCleanup(environmentId, state);
+      };
+    },
+
+    schedule: (environmentId: EnvironmentId, item: SilanHerAboutItem): boolean => {
+      const state = getOrCreateState(environmentId);
+      if (
+        state.pending.has(item.key) ||
+        state.inFlight.has(item.key) ||
+        state.committed.has(item.key)
+      ) {
         return false;
       }
-      pendingKeys.add(item.key);
-      emit();
 
       const payload = buildSilanHerForgetPayload(item);
-      deps.openUndoToast({
+      const entry: PendingForgetEntry = {
+        payload,
+        toast: { dismiss: () => {} },
+      };
+      state.pending.set(item.key, entry);
+      syncUnloadListeners();
+      rebuildAndNotify(state);
+
+      entry.toast = deps.openUndoToast({
         key: item.key,
         itemKind: item.itemKind,
         onUndo: () => {
-          if (!pendingKeys.has(item.key)) return;
-          pendingKeys.delete(item.key);
-          emit();
+          const current = environments.get(environmentId);
+          if (!current || current.pending.get(item.key) !== entry) return;
+          current.pending.delete(item.key);
+          syncUnloadListeners();
+          rebuildAndNotify(current);
+          maybeCleanup(environmentId, current);
         },
-        onCommit: async () => {
-          if (!pendingKeys.has(item.key)) return;
-          pendingKeys.delete(item.key);
-          committedKeys.add(item.key);
-          emit();
-          try {
-            await deps.commitForget(payload);
-          } catch (error) {
-            committedKeys.delete(item.key);
-            emit();
-            throw error;
-          }
-        },
+        onCommit: () => commitPending(environmentId, item.key, entry, { dismissToast: false }),
       });
       return true;
     },
-    pruneRemoved: (presentKeys) => {
+
+    pruneRemoved: (
+      environmentId: EnvironmentId,
+      presentKeys: ReadonlySet<string>,
+      kind?: SilanHerAboutItem["itemKind"],
+    ): void => {
+      const state = environments.get(environmentId);
+      if (!state || state.committed.size === 0) return;
+      const prefix = kind === undefined ? null : `${kind}:`;
       let changed = false;
-      for (const key of committedKeys) {
+      for (const key of state.committed) {
+        if (prefix !== null && !key.startsWith(prefix)) continue;
         if (!presentKeys.has(key)) {
-          committedKeys.delete(key);
+          state.committed.delete(key);
           changed = true;
         }
       }
-      if (changed) emit();
+      if (!changed) return;
+      rebuildAndNotify(state);
+      maybeCleanup(environmentId, state);
+    },
+
+    flushPending,
+
+    reset: (): void => {
+      const openToasts: Array<{ readonly dismiss: () => void }> = [];
+      for (const state of environments.values()) {
+        for (const entry of state.pending.values()) {
+          openToasts.push(entry.toast);
+        }
+        state.pending.clear();
+        state.inFlight.clear();
+        state.committed.clear();
+        rebuildAndNotify(state);
+      }
+      environments.clear();
+      syncUnloadListeners();
+      for (const toast of openToasts) {
+        toast.dismiss();
+      }
     },
   };
 }

@@ -19,9 +19,9 @@ import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildSilanHerForgetPayload,
   buildSilanHerRecordMemoryChange,
   buildSilanHerUnblockChange,
-  createSilanHerDeferredForgetController,
   filterSilanHerWorks,
   handleSilanHerSearchKey,
   parseSilanHerSpaceFilter,
@@ -380,7 +380,7 @@ describe("silanHer.logic", () => {
     ).toEqual({ text: "Check rollback script", spaceId: null });
   });
 
-  it("defers memory and understanding forgets until commit and cancels cleanly on undo", async () => {
+  it("excludes hiddenKeys from hero stats and builds forget/retract payloads", () => {
     const mGlobal = makeMemory({
       id: "mem-forget",
       text: "Weekly digest bullets only, max 5 items",
@@ -408,36 +408,6 @@ describe("silanHer.logic", () => {
     const memItem = baseView.listItems.find((item) => item.itemKind === "memory")!;
     const undItem = baseView.listItems.find((item) => item.itemKind === "understanding")!;
 
-    const committed: unknown[] = [];
-    const toasts: Array<{
-      readonly key: string;
-      readonly itemKind: "memory" | "understanding";
-      readonly onUndo: () => void;
-      readonly onCommit: () => Promise<void>;
-    }> = [];
-    let shouldFailCommit = false;
-
-    const controller = createSilanHerDeferredForgetController({
-      commitForget: async (payload) => {
-        if (shouldFailCommit) {
-          throw new Error("Server unreachable");
-        }
-        committed.push(payload);
-      },
-      openUndoToast: (args) => {
-        toasts.push(args);
-        return { dismiss: () => {} };
-      },
-    });
-
-    // Scheduling hides immediately without sending a server request
-    expect(controller.schedule(memItem)).toBe(true);
-    expect(controller.schedule(memItem)).toBe(false);
-    expect(controller.isHidden(memItem.key)).toBe(true);
-    expect(committed).toHaveLength(0);
-    expect(toasts).toHaveLength(1);
-
-    // Pending hidden row stays collapsed in view and excluded from counts across re-projections
     const pendingView = projectSilanHerAboutView({
       memories: [mGlobal],
       understandings: [uActive],
@@ -447,24 +417,13 @@ describe("silanHer.logic", () => {
       conversationTitles: new Map([[CONV_A, "Release Retro"]]),
       spaceFilter: parseSilanHerSpaceFilter("all"),
       searchQuery: "",
-      hiddenKeys: controller.getHiddenKeys(),
+      hiddenKeys: new Set([memItem.key]),
     });
     expect(pendingView.stats).toEqual({ rememberedCount: 0, noticedCount: 1, waitingCount: 0 });
     expect(pendingView.listItems.find((item) => item.key === memItem.key)?.isPendingForget).toBe(
       true,
     );
-
-    // Undo restores row and prevents any server delete
-    toasts[0]!.onUndo();
-    expect(controller.isHidden(memItem.key)).toBe(false);
-    await toasts[0]!.onCommit();
-    expect(committed).toHaveLength(0);
-
-    // Scheduling again and committing sends the delete request once and keeps hidden until pruned
-    expect(controller.schedule(memItem)).toBe(true);
-    await toasts[1]!.onCommit();
-    expect(committed).toHaveLength(1);
-    expect(committed[0]).toEqual({
+    expect(buildSilanHerForgetPayload(memItem)).toEqual({
       kind: "memory",
       key: memItem.key,
       change: {
@@ -473,15 +432,7 @@ describe("silanHer.logic", () => {
         expectedRevision: SilanRevision.make(4),
       },
     });
-    expect(controller.isHidden(memItem.key)).toBe(true);
-    controller.pruneRemoved(new Set([undItem.key]));
-    expect(controller.isHidden(memItem.key)).toBe(false);
-
-    // Understanding commit sends retract payload; failed commit restores the row and rethrows
-    expect(controller.schedule(undItem)).toBe(true);
-    await toasts[2]!.onCommit();
-    expect(committed).toHaveLength(2);
-    expect(committed[1]).toEqual({
+    expect(buildSilanHerForgetPayload(undItem)).toEqual({
       kind: "understanding",
       key: undItem.key,
       change: {
@@ -490,12 +441,5 @@ describe("silanHer.logic", () => {
         expectedRevision: SilanRevision.make(7),
       },
     });
-    controller.pruneRemoved(new Set());
-
-    shouldFailCommit = true;
-    expect(controller.schedule(undItem)).toBe(true);
-    expect(controller.isHidden(undItem.key)).toBe(true);
-    await expect(toasts[3]!.onCommit()).rejects.toThrow("Server unreachable");
-    expect(controller.isHidden(undItem.key)).toBe(false);
   });
 });

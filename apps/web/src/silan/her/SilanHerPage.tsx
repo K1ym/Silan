@@ -20,7 +20,7 @@ import type {
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
-import { msg, T, useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -35,14 +35,12 @@ import { useEffect, useRef, useState } from "react";
 
 import { formatShortSilanMonthDay } from "../../components/silan/SilanConversation.logic";
 import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
-import { showSilanUndoToast } from "../../components/silan/silanUndoToast";
 import { Button, InlineButton } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { SidebarInset } from "../../components/ui/sidebar";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
-import { m } from "../../i18n/messages";
 import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
@@ -57,7 +55,6 @@ import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
   buildSilanHerRecordMemoryChange,
   buildSilanHerUnblockChange,
-  createSilanHerDeferredForgetController,
   filterSilanHerWorks,
   handleSilanHerSearchKey,
   parseSilanHerSpaceFilter,
@@ -70,6 +67,7 @@ import {
   type SilanHerSearch,
   type SilanHerTab,
 } from "./silanHer.logic";
+import { silanHerForgetQueue, useSilanHerHiddenForgetKeys } from "./silanHerForgetQueue";
 import { silanOwnerUnderstandingQueryAtom, silanOwnerWorkQueryAtom } from "./silanHerQueries";
 import "./silanHer.css";
 
@@ -241,54 +239,7 @@ function SilanHerConnectedView({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [blockedExpanded, setBlockedExpanded] = useState(false);
-  const [hiddenForgetKeys, setHiddenForgetKeys] = useState<ReadonlySet<string>>(() => new Set());
-
-  const [deferredForget] = useState(() =>
-    createSilanHerDeferredForgetController({
-      commitForget: async (payload) => {
-        if (payload.kind === "memory") {
-          const res = await mutateMemory({
-            environmentId,
-            input: {
-              commandId: CommandId.make(randomUUID()),
-              change: payload.change,
-            },
-          });
-          memoriesQuery.refresh();
-          if (res._tag === "Failure") {
-            throw new Error(m(msg("Could not forget memory.")));
-          }
-          return;
-        }
-        const res = await mutateUnderstanding({
-          environmentId,
-          input: {
-            commandId: CommandId.make(randomUUID()),
-            change: payload.change,
-          },
-        });
-        understandingsQuery.refresh();
-        if (res._tag === "Failure") {
-          throw new Error(m(msg("Could not forget understanding.")));
-        }
-      },
-      openUndoToast: ({ itemKind, onUndo, onCommit }) =>
-        showSilanUndoToast({
-          message:
-            itemKind === "memory"
-              ? m(msg("Memory forgotten", { $context: "silan her undo toast" }))
-              : m(msg("Understanding forgotten", { $context: "silan her undo toast" })),
-          commitErrorTitle:
-            itemKind === "memory"
-              ? m(msg("Could not forget memory."))
-              : m(msg("Could not forget understanding.")),
-          durationMs: 5_000,
-          onUndo,
-          onCommit,
-        }),
-      onChange: setHiddenForgetKeys,
-    }),
-  );
+  const hiddenForgetKeys = useSilanHerHiddenForgetKeys(environmentId);
 
   const focusedRowRef = useRef<HTMLDivElement | null>(null);
   const recordInputRef = useRef<HTMLInputElement | null>(null);
@@ -316,30 +267,38 @@ function SilanHerConnectedView({
     }
   }
 
-  const memories = memoriesQuery.data?.entries ?? [];
-  const understandings = understandingsQuery.data?.entries ?? [];
+  const memoriesData = memoriesQuery.data;
+  const understandingsData = understandingsQuery.data;
+  const memories = memoriesData?.entries ?? [];
+  const understandings = understandingsData?.entries ?? [];
   const matters = mattersQuery.data?.entries ?? [];
   const works = worksQuery.data?.works ?? [];
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes committed forget keys once refreshed query data omits them
   useEffect(() => {
-    const presentKeys = new Set<string>();
-    for (const memory of memories) {
-      if (memory.status !== "superseded") {
-        presentKeys.add(`memory:${memory.id}`);
+    if (memoriesData !== null) {
+      const presentMemoryKeys = new Set<string>();
+      for (const memory of memoriesData.entries) {
+        if (memory.status !== "superseded") {
+          presentMemoryKeys.add(`memory:${memory.id}`);
+        }
       }
+      silanHerForgetQueue.pruneRemoved(environmentId, presentMemoryKeys, "memory");
     }
-    for (const entry of understandings) {
-      if (
-        !entry.blocked &&
-        entry.understanding.status !== "superseded" &&
-        entry.understanding.status !== "retracted"
-      ) {
-        presentKeys.add(`understanding:${entry.understanding.id}`);
+    if (understandingsData !== null) {
+      const presentUnderstandingKeys = new Set<string>();
+      for (const entry of understandingsData.entries) {
+        if (
+          !entry.blocked &&
+          entry.understanding.status !== "superseded" &&
+          entry.understanding.status !== "retracted"
+        ) {
+          presentUnderstandingKeys.add(`understanding:${entry.understanding.id}`);
+        }
       }
+      silanHerForgetQueue.pruneRemoved(environmentId, presentUnderstandingKeys, "understanding");
     }
-    deferredForget.pruneRemoved(presentKeys);
-  }, [deferredForget, memories, understandings]);
+  }, [environmentId, memoriesData, understandingsData]);
 
   const view = projectSilanHerAboutView({
     memories,
@@ -591,7 +550,7 @@ function SilanHerConnectedView({
       setEditingKey(null);
     }
     setActionError(null);
-    deferredForget.schedule(item);
+    silanHerForgetQueue.schedule(environmentId, item);
   };
 
   const handleMoveSpace = async (item: SilanHerAboutItem, nextSpaceId: SilanSpaceId | null) => {
@@ -1162,7 +1121,7 @@ function SilanHerConnectedView({
                     ) : null}
 
                     {/* Active & Paused Memory / Understanding Rows */}
-                    {view.listItems.length > 0 ? (
+                    {view.listItems.some((item) => !item.isPendingForget) ? (
                       <div data-silan-her-list="collapsible" className="flex flex-col">
                         {view.listItems.map((item) => {
                           const isEditing = editingKey === item.key;

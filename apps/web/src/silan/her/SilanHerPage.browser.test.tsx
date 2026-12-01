@@ -38,6 +38,7 @@ const SPACE_RELEASE = SilanSpaceId.make("a".repeat(32));
 const SPACE_ESP = SilanSpaceId.make("b".repeat(32));
 
 function setup(overrides: Partial<typeof mockData> = {}) {
+  silanHerForgetQueue.reset();
   commandCalls.length = 0;
   Object.assign(mockData, {
     memories: [],
@@ -105,6 +106,10 @@ vi.mock(import("../../state/silan"), () => {
     label,
     permissionAtom: () => trueAtom,
   });
+  const makeQueryAtom = (tag: string) => Object.assign(Atom.make(null), { tag });
+  const listAtom = makeQueryAtom("list");
+  const memoryAtom = makeQueryAtom("memories");
+  const mattersAtom = makeQueryAtom("matters");
   return {
     silan: {
       memoryCapability: () => trueAtom,
@@ -112,9 +117,9 @@ vi.mock(import("../../state/silan"), () => {
       mattersCapability: () => trueAtom,
       workCapability: () => trueAtom,
       stateAtom: () => stateAtom,
-      listAtom: () => ({ tag: "list" }),
-      memoryAtom: () => ({ tag: "memories" }),
-      mattersAtom: () => ({ tag: "matters" }),
+      listAtom: () => listAtom,
+      memoryAtom: () => memoryAtom,
+      mattersAtom: () => mattersAtom,
       mutateMemory: makeCmd("mutateMemory"),
       mutateUnderstanding: makeCmd("mutateUnderstanding"),
       mutateMatter: makeCmd("mutateMatter"),
@@ -124,10 +129,14 @@ vi.mock(import("../../state/silan"), () => {
   };
 });
 
-vi.mock("./silanHerQueries", () => ({
-  silanOwnerUnderstandingQueryAtom: () => ({ tag: "understandings" }),
-  silanOwnerWorkQueryAtom: () => ({ tag: "works" }),
-}));
+vi.mock("./silanHerQueries", () => {
+  const understandingsAtom = Object.assign(Atom.make(null), { tag: "understandings" });
+  const worksAtom = Object.assign(Atom.make(null), { tag: "works" });
+  return {
+    silanOwnerUnderstandingQueryAtom: () => understandingsAtom,
+    silanOwnerWorkQueryAtom: () => worksAtom,
+  };
+});
 
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (atom: { readonly tag?: string } | null) => {
@@ -186,6 +195,18 @@ vi.mock(import("../spaces/silanSpacesQuery"), async (original) => {
   };
 });
 
+vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
+  ...(await original()),
+  runAtomCommand: (async (
+    _registry: unknown,
+    cmd: { readonly label: string },
+    payload: unknown,
+  ) => {
+    commandCalls.push({ label: cmd.label, payload });
+    return { _tag: "Success" as const, value: {} };
+  }) as never,
+}));
+
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly label: string }) => async (payload: unknown) => {
     commandCalls.push({ label: cmd.label, payload });
@@ -193,6 +214,9 @@ vi.mock("../../state/use-atom-command", () => ({
   },
 }));
 
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { silan } from "../../state/silan";
+import { silanHerForgetQueue } from "./silanHerForgetQueue";
 import { SilanHerPage } from "./SilanHerPage";
 
 const MEM_RELEASE_ID = SilanMemoryId.make("1".repeat(32));
@@ -460,6 +484,7 @@ describe("SilanHerPage", () => {
     const undBlockedId = UND_BLOCKED_ID;
     setupFullFixture();
     await using screen = await renderHerPage();
+    using refreshSpy = vi.spyOn(appAtomRegistry, "refresh");
 
     // Deferred forget: immediate collapse + Undo restores without server request; dismiss commits
     const callsBeforeForget = commandCalls.length;
@@ -491,6 +516,7 @@ describe("SilanHerPage", () => {
         },
       },
     });
+    expect(refreshSpy).toHaveBeenCalledWith(silan.memoryAtom(ENV_ID, null));
 
     // Expand collapsed "Won't guess" section and restore a blocked inference category
     const blockedToggle = screen.getByRole("button", { name: "Won't guess (1)" });
@@ -512,6 +538,70 @@ describe("SilanHerPage", () => {
         },
       },
     });
+  });
+
+  it("keeps a pending forget hidden across unmount/remount and hides the mist list when forgetting the last memory", async () => {
+    setup({
+      memories: [
+        {
+          id: MEM_RELEASE_ID,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          conversationId: CONV_ID,
+          authorPrincipalId: PRINCIPAL_ID,
+          revision: SilanRevision.make(1),
+          text: "Check rollback script before schema migration",
+          kind: "practical",
+          origin: "userStated",
+          status: "active",
+          source: { experienceId: EXP_ID, experienceRevision: SilanRevision.make(1) },
+          reference: { kind: "space", id: SPACE_RELEASE, revision: SilanRevision.make(1) },
+          supersededBy: null,
+          createdAt: "2026-11-18T10:00:00.000Z",
+          updatedAt: "2026-11-18T10:00:00.000Z",
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider>
+          <SilanHerPage search={{}} />
+        </SidebarProvider>
+      </ToastProvider>,
+      { router: "/her" },
+    );
+
+    await expect
+      .element(screen.getByText("Check rollback script before schema migration"))
+      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Forget" }));
+    await expect.element(page.getByText("Memory forgotten")).toBeVisible();
+    // Empty mist container must disappear immediately when the last row is pending-forgotten.
+    expect(screen.container.querySelector('[data-silan-her-list="collapsible"]')).toBeNull();
+
+    // Unmount and remount /her within the 5s undo window: the memory must not resurrect.
+    await screen.rerender(
+      <ToastProvider>
+        <SidebarProvider>{null}</SidebarProvider>
+      </ToastProvider>,
+    );
+    await screen.rerender(
+      <ToastProvider>
+        <SidebarProvider>
+          <SilanHerPage search={{}} />
+        </SidebarProvider>
+      </ToastProvider>,
+    );
+    expect(screen.container.querySelector('[data-silan-her-list="collapsible"]')).toBeNull();
+    expect(commandCalls).toHaveLength(0);
+
+    // Undo from the still-visible toast restores the memory without sending a delete.
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await expect
+      .element(screen.getByText("Check rollback script before schema migration"))
+      .toBeVisible();
+    expect(commandCalls).toHaveLength(0);
   });
 
   it("prefills and focuses the end of the record bar when clicking an empty-state example card without saving", async () => {
