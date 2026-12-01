@@ -871,6 +871,7 @@ it.effect(
                   stdout: "origin/main\n",
                   stderr: "",
                   stdoutTruncated: false,
+                  stderrTruncated: false,
                 });
               }
               return Effect.succeed({
@@ -878,6 +879,7 @@ it.effect(
                 stdout: "",
                 stderr: "",
                 stdoutTruncated: false,
+                stderrTruncated: false,
               });
             },
           }),

@@ -2978,8 +2978,11 @@ it.effect(
           },
         }),
       );
-      expect(missingErr).toMatchObject({ _tag: "SilanSpaceError", reason: "invalidWorkspace" });
-      expect(missingErr.detail).toBeTruthy();
+      expect(missingErr).toMatchObject({
+        _tag: "SilanSpaceError",
+        reason: "invalidWorkspace",
+        detail: expect.any(String),
+      });
 
       // File instead of directory -> typed invalidWorkspace error.
       const fileErr = yield* Effect.flip(

@@ -1429,10 +1429,14 @@ const make = Effect.gen(function* () {
                 mountId: work.mountId,
                 projectId: work.resource.projectId,
               });
-              if (!resolvedMount.ok || resolvedMount.mount.workspaceRoot === null) {
+              if (!resolvedMount.ok) {
                 return yield* fail("invalidScope");
               }
               const mount = resolvedMount.mount;
+              const mountWorkspaceRoot = mount.workspaceRoot;
+              if (mountWorkspaceRoot === null) {
+                return yield* fail("invalidScope");
+              }
               targetProjectId =
                 execution.available.projects &&
                 Object.hasOwn(execution, "ensureExecutionProject") &&
@@ -1440,8 +1444,8 @@ const make = Effect.gen(function* () {
                   ? yield* execution.ensureExecutionProject({
                       commandId: CommandId.make(`silan-work:mount-project:${delegation.threadId}`),
                       projectId: mount.projectId,
-                      workspaceRoot: mount.workspaceRoot,
-                      title: mount.label ?? mount.repoTitle ?? path.basename(mount.workspaceRoot),
+                      workspaceRoot: mountWorkspaceRoot,
+                      title: mount.label ?? mount.repoTitle ?? path.basename(mountWorkspaceRoot),
                     })
                   : mount.projectId;
             } else {

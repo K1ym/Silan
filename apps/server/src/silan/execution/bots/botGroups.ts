@@ -903,6 +903,7 @@ export function makeBotGroups(
 
       if (launchInput && allocatedThreadId) {
         const launch = launchInput;
+        const threadId = allocatedThreadId;
         const launched = yield* Effect.result(
           Effect.gen(function* () {
             const targetProjectId =
@@ -913,15 +914,15 @@ export function makeBotGroups(
               Object.hasOwn(execution, "ensureExecutionProject") &&
               execution.ensureExecutionProject
                 ? yield* execution.ensureExecutionProject({
-                    commandId: CommandId.make(`silan-bot:mount-project:${allocatedThreadId}`),
+                    commandId: CommandId.make(`silan-bot:mount-project:${threadId}`),
                     projectId: launch.resolvedProjectId,
                     workspaceRoot: launch.resolvedWorkspaceRoot,
                     title: launch.resolvedProjectTitle,
                   })
                 : launch.resolvedProjectId;
             return yield* execution.launchThread({
-              commandId: CommandId.make(`silan-bot:launch:${allocatedThreadId}`),
-              threadId: allocatedThreadId,
+              commandId: CommandId.make(`silan-bot:launch:${threadId}`),
+              threadId,
               projectId: targetProjectId,
               title: launch.threadTitle,
               modelSelection: {
