@@ -126,32 +126,46 @@ const DEFAULT_MOCK_PROVIDERS = [
   },
 ];
 
-const mockState = vi.hoisted(() => ({
-  calls: [] as Array<{ readonly label: string; readonly value: unknown }>,
-  roster: null as SilanGetBotRosterResult | null,
-  providers: null as ReadonlyArray<Record<string, unknown>> | null,
-  silanDetails: new Map<string, Record<string, unknown>>(),
-  silanRuns: new Map<string, SilanRunSummary>(),
-  silanRunTexts: new Map<string, string>(),
-  serverConfig: null as Record<string, unknown> | null,
-  launchFailure: null as unknown,
-  startTurnFailure: null as unknown,
-  serverQueueEnabled: false,
-  serverQueuedMessages: [] as ReadonlyArray<ContractSilanQueuedMessage>,
-  reset() {
-    mockState.calls = [];
-    mockState.roster = null;
-    mockState.providers = null;
-    mockState.silanDetails = new Map();
-    mockState.silanRuns = new Map();
-    mockState.silanRunTexts = new Map();
-    mockState.serverConfig = null;
-    mockState.launchFailure = null;
-    mockState.startTurnFailure = null;
-    mockState.serverQueueEnabled = false;
-    mockState.serverQueuedMessages = [];
-  },
-}));
+const mockState = vi.hoisted(() => {
+  const runsListeners = new Set<(next: Map<string, SilanRunSummary>) => void>();
+  const state = {
+    calls: [] as Array<{ readonly label: string; readonly value: unknown }>,
+    roster: null as SilanGetBotRosterResult | null,
+    providers: null as ReadonlyArray<Record<string, unknown>> | null,
+    silanDetails: new Map<string, Record<string, unknown>>(),
+    silanRuns: new Map<string, SilanRunSummary>(),
+    silanRunTexts: new Map<string, string>(),
+    serverConfig: null as Record<string, unknown> | null,
+    launchFailure: null as unknown,
+    startTurnFailure: null as unknown,
+    serverQueueEnabled: false,
+    serverQueuedMessages: [] as ReadonlyArray<ContractSilanQueuedMessage>,
+    setSilanRuns(next: Map<string, SilanRunSummary>) {
+      state.silanRuns = next;
+      for (const listener of runsListeners) listener(next);
+    },
+    subscribeSilanRuns(listener: (next: Map<string, SilanRunSummary>) => void) {
+      runsListeners.add(listener);
+      return () => {
+        runsListeners.delete(listener);
+      };
+    },
+    reset() {
+      state.calls = [];
+      state.roster = null;
+      state.providers = null;
+      state.silanDetails = new Map();
+      state.setSilanRuns(new Map());
+      state.silanRunTexts = new Map();
+      state.serverConfig = null;
+      state.launchFailure = null;
+      state.startTurnFailure = null;
+      state.serverQueueEnabled = false;
+      state.serverQueuedMessages = [];
+    },
+  };
+  return state;
+});
 
 vi.mock("../../components/ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
@@ -231,9 +245,14 @@ vi.mock("../../state/silan", async (importOriginal) => {
     import("effect/reactivity").Atom.Atom<unknown>
   >();
   let lastRuns: unknown = Symbol("unset");
-  let runsAtom: import("effect/reactivity").Atom.Atom<unknown> = EffectAtom.make<unknown>(
-    new Map(),
-  );
+  let runsAtom: import("effect/reactivity").Atom.Atom<unknown> = EffectAtom.make<unknown>((get) => {
+    const unsubscribe = mockState.subscribeSilanRuns((next) => {
+      lastRuns = next;
+      get.setSelf(next);
+    });
+    get.addFinalizer(unsubscribe);
+    return mockState.silanRuns;
+  });
   let lastQueueEnabled: boolean | null = null;
   let queueCapabilityAtom: import("effect/reactivity").Atom.Atom<boolean> = EffectAtom.make(false);
   let lastQueuedMessages: unknown = Symbol("unset");
@@ -269,7 +288,14 @@ vi.mock("../../state/silan", async (importOriginal) => {
       runs: () => () => {
         if (!Object.is(lastRuns, mockState.silanRuns)) {
           lastRuns = mockState.silanRuns;
-          runsAtom = EffectAtom.make(mockState.silanRuns);
+          runsAtom = EffectAtom.make<unknown>((get) => {
+            const unsubscribe = mockState.subscribeSilanRuns((next) => {
+              lastRuns = next;
+              get.setSelf(next);
+            });
+            get.addFinalizer(unsubscribe);
+            return mockState.silanRuns;
+          });
         }
         return runsAtom as never;
       },
@@ -1872,7 +1898,7 @@ describe("SilanBotFlows browser interactions", () => {
       sequence: 1,
     };
 
-    await using screen = await render(
+    await using _screen = await render(
       <CreateBotDialog
         open
         onOpenChange={() => {}}
@@ -1897,6 +1923,8 @@ describe("SilanBotFlows browser interactions", () => {
         ?.input;
       expect(input?.initialMessage?.runRequest).toEqual({ materials: [] });
     });
+    await expect.element(page.getByText("Drafting with Silan…")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Drafting…" })).toBeDisabled();
 
     const failedRun: SilanRunSummary = {
       id: SilanRunId.make("run-draft-fail"),
@@ -1905,17 +1933,7 @@ describe("SilanBotFlows browser interactions", () => {
       failure: "modelFailed",
       materialNames: [],
     };
-    mockState.silanRuns = new Map([[failedRun.inputMessageId, failedRun]]);
-    await screen.rerender(
-      <CreateBotDialog
-        open
-        onOpenChange={() => {}}
-        environmentId={ENV_ID}
-        categories={[]}
-        providerEntries={SAMPLE_PROVIDER_ENTRIES}
-        initialTab="silan"
-      />,
-    );
+    mockState.setSilanRuns(new Map([[failedRun.inputMessageId, failedRun]]));
 
     await expect.element(page.getByRole("alert")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Draft with Silan" })).toBeEnabled();
