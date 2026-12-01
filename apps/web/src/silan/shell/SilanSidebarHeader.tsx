@@ -22,7 +22,6 @@ import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
 import { silan } from "../../state/silan";
-import { SilanWordmark } from "../onboarding/SilanBrandMarks";
 import { SilanComputerGatePopover } from "./SilanComputerGatePopover";
 import { SilanMachineMenu } from "./SilanMachineMenu";
 import { resolveSilanMachineDisplayLabel } from "./silanMachineLabel.logic";
@@ -419,6 +418,15 @@ export function SilanSidebarHeader({
       </button>
     );
 
+  const wordmarkNode = (
+    <span
+      data-silan-wordmark=""
+      className="text-xl leading-6.5 font-normal tracking-tight text-foreground"
+    >
+      {"Silan"}
+    </span>
+  );
+
   if (isNoComputer) {
     return (
       <header
@@ -431,7 +439,7 @@ export function SilanSidebarHeader({
           isElectron && "drag-region",
         )}
       >
-        <SilanWordmark height={18} className="text-foreground" />
+        {wordmarkNode}
         <div className="[-webkit-app-region:no-drag] flex shrink-0 items-center gap-0.5">
           <SilanComputerGatePopover
             feature="inbox"
@@ -504,12 +512,7 @@ export function SilanSidebarHeader({
         </svg>
 
         <div className="relative z-10 flex min-w-0 items-center gap-1.5">
-          <span
-            data-silan-wordmark=""
-            className="text-xl leading-6.5 font-medium tracking-tight text-foreground"
-          >
-            {"Silan"}
-          </span>
+          {wordmarkNode}
           {machineMenuNode}
           <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-0.5">
             <HeaderIconTooltip label={needsYouLabel}>
@@ -600,12 +603,7 @@ export function SilanSidebarHeader({
       </svg>
 
       <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-2 pr-10">
-        <span
-          data-silan-wordmark=""
-          className="text-xl leading-6.5 font-medium tracking-tight text-foreground"
-        >
-          {"Silan"}
-        </span>
+        {wordmarkNode}
         {machineMenuNode}
       </div>
 
