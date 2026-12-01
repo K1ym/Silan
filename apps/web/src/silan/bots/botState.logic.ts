@@ -20,6 +20,7 @@ import type {
   SilanBotRunner,
   SilanBotRunnerOverride,
   SilanBotRunnerScope,
+  SilanBotTenancy,
   SilanBotThreadAssignment,
   SilanGetBotRosterResult,
   SilanProjectLead,
@@ -222,6 +223,41 @@ export function shouldSubmitBotSkillNoteKeyDown(input: {
   readonly keyCode: number;
 }): boolean {
   return input.key === "Enter" && !input.shiftKey && !input.isComposing && input.keyCode !== 229;
+}
+
+export interface CreateBotTabDraft {
+  readonly avatarSeed: string;
+  readonly name: string;
+  readonly summary: string;
+  readonly instructions: string;
+  readonly runner: SilanBotRunner | null;
+  readonly tenancy: SilanBotTenancy;
+  readonly tier2Open: boolean;
+  readonly tier3Open: boolean;
+}
+
+export type CreateBotTabDraftMap = Readonly<
+  Partial<Record<"template" | "blank", CreateBotTabDraft>>
+>;
+
+export function switchCreateBotTabDrafts(input: {
+  readonly currentMode: BotsCreateTab;
+  readonly nextMode: BotsCreateTab;
+  readonly currentDraft: CreateBotTabDraft;
+  readonly savedDrafts: CreateBotTabDraftMap;
+}): {
+  readonly nextSavedDrafts: CreateBotTabDraftMap;
+  readonly restoredDraft: CreateBotTabDraft | null;
+} {
+  const nextSavedDrafts: CreateBotTabDraftMap =
+    input.currentMode === "template" || input.currentMode === "blank"
+      ? { ...input.savedDrafts, [input.currentMode]: input.currentDraft }
+      : input.savedDrafts;
+  const restoredDraft =
+    input.nextMode === "template" || input.nextMode === "blank"
+      ? (nextSavedDrafts[input.nextMode] ?? null)
+      : null;
+  return { nextSavedDrafts, restoredDraft };
 }
 
 export type BotAvatarRingState = SilanBotActivityState | "paused";

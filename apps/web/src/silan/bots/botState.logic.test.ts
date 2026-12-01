@@ -50,6 +50,7 @@ import {
   stripBotGuidancePrefix,
   summarizeGroupActiveWork,
   summarizeGroupMemberPresence,
+  switchCreateBotTabDrafts,
   tokenizeGroupMentionText,
   validateBotDetailSearch,
   validateBotGroupSearch,
@@ -349,6 +350,42 @@ describe("botState.logic", () => {
         keyCode: 13,
       }),
     ).toBe(false);
+    const blankDraft = {
+      avatarSeed: "eng",
+      name: "My Custom Bot",
+      summary: "Reviews release checklists",
+      instructions: "Check changelog first.",
+      runner: null,
+      tenancy: "permanent" as const,
+      tier2Open: true,
+      tier3Open: false,
+    };
+    const templateDraft = {
+      avatarSeed: "qa",
+      name: "QA Template Edited",
+      summary: "Edited template summary",
+      instructions: "Run smoke checks.",
+      runner: null,
+      tenancy: "permanent" as const,
+      tier2Open: false,
+      tier3Open: true,
+    };
+    const toTemplate = switchCreateBotTabDrafts({
+      currentMode: "blank",
+      nextMode: "template",
+      currentDraft: blankDraft,
+      savedDrafts: {},
+    });
+    expect(toTemplate.restoredDraft).toBeNull();
+    expect(toTemplate.nextSavedDrafts.blank).toEqual(blankDraft);
+    const backToBlank = switchCreateBotTabDrafts({
+      currentMode: "template",
+      nextMode: "blank",
+      currentDraft: templateDraft,
+      savedDrafts: toTemplate.nextSavedDrafts,
+    });
+    expect(backToBlank.restoredDraft).toEqual(blankDraft);
+    expect(backToBlank.nextSavedDrafts.template).toEqual(templateDraft);
     expect(
       validateCreateBotDraft({
         name: "阿匠",

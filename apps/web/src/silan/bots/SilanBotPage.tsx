@@ -1065,18 +1065,23 @@ function BotRenameDialog({
   readonly initialName: string;
   readonly initialSummary: string;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onSubmit: (nextName: string, nextSummary: string) => Promise<boolean>;
+  readonly onSubmit: (nextName: string, nextSummary: string) => Promise<string | null>;
 }) {
   const gt = useGT();
   const [nameDraft, setNameDraft] = useState(initialName);
   const [summaryDraft, setSummaryDraft] = useState(initialSummary);
   const [saving, setSaving] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleSave = async () => {
     if (saving || nameDraft.trim().length === 0) return;
     setSaving(true);
-    await onSubmit(nameDraft, summaryDraft);
+    setErrorMessage(null);
+    const err = await onSubmit(nameDraft, summaryDraft);
     setSaving(false);
+    if (err !== null) {
+      setErrorMessage(err);
+    }
   };
 
   return (
@@ -1108,6 +1113,11 @@ function BotRenameDialog({
                 maxLength={240}
               />
             </label>
+            {errorMessage ? (
+              <p role="alert" className="text-xs text-destructive">
+                {errorMessage}
+              </p>
+            ) : null}
           </div>
         </DialogPanel>
         <DialogFooter>
@@ -1172,6 +1182,8 @@ export function SilanBotPage({
   const [groupDialogOpen, setGroupDialogOpen] = useState<boolean>(false);
   const [localDialog, setLocalDialog] = useState<BotDetailDialog | null>(null);
   const [removeDialogOpen, setRemoveDialogOpen] = useState<boolean>(false);
+  const [removingBot, setRemovingBot] = useState<boolean>(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const [customizeProposalOpen, setCustomizeProposalOpen] = useState<boolean>(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -1498,9 +1510,11 @@ export function SilanBotPage({
     void navigate({ to: "/bots", search: { environmentId } });
   };
 
-  const handleRenameSubmit = async (nextName: string, nextSummary: string): Promise<boolean> => {
-    if (nextName.trim().length === 0) return false;
-    setPageError(null);
+  const handleRenameSubmit = async (
+    nextName: string,
+    nextSummary: string,
+  ): Promise<string | null> => {
+    if (nextName.trim().length === 0) return null;
     const res = await mutateBot({
       environmentId,
       input: {
@@ -1516,15 +1530,16 @@ export function SilanBotPage({
     });
     const err = extractBotCommandErrorMessage(res, gt);
     if (err !== null) {
-      setPageError(err);
-      return false;
+      return err;
     }
     handleDetailDialogOpenChange("rename", false);
-    return true;
+    return null;
   };
 
   const handleArchiveBot = async () => {
-    setPageError(null);
+    if (removingBot) return;
+    setRemovingBot(true);
+    setRemoveError(null);
     const res = await mutateBot({
       environmentId,
       input: {
@@ -1536,9 +1551,10 @@ export function SilanBotPage({
         },
       },
     });
+    setRemovingBot(false);
     const err = extractBotCommandErrorMessage(res, gt);
     if (err !== null) {
-      setPageError(err);
+      setRemoveError(err);
       return;
     }
     setRemoveDialogOpen(false);
@@ -2429,7 +2445,13 @@ export function SilanBotPage({
         />
       ) : null}
 
-      <Dialog open={removeDialogOpen} onOpenChange={setRemoveDialogOpen}>
+      <Dialog
+        open={removeDialogOpen}
+        onOpenChange={(nextOpen) => {
+          setRemoveDialogOpen(nextOpen);
+          if (!nextOpen) setRemoveError(null);
+        }}
+      >
         <DialogPopup className="max-w-110">
           <DialogHeader>
             <DialogTitle>
@@ -2441,11 +2463,29 @@ export function SilanBotPage({
               )}
             </DialogDescription>
           </DialogHeader>
+          {removeError ? (
+            <DialogPanel>
+              <p role="alert" className="text-xs text-destructive">
+                {removeError}
+              </p>
+            </DialogPanel>
+          ) : null}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setRemoveDialogOpen(false)}>
+            <Button
+              variant="ghost"
+              disabled={removingBot}
+              onClick={() => {
+                setRemoveDialogOpen(false);
+                setRemoveError(null);
+              }}
+            >
               {gt("Cancel")}
             </Button>
-            <Button variant="destructive" onClick={() => void handleArchiveBot()}>
+            <Button
+              variant="destructive"
+              disabled={removingBot}
+              onClick={() => void handleArchiveBot()}
+            >
               {gt("Remove Bot")}
             </Button>
           </DialogFooter>

@@ -92,9 +92,11 @@ import {
   resolveBotJoinedSpaces,
   shouldGoBackOnBotsFlowCancel,
   shouldOpenCreateBotDialog,
+  switchCreateBotTabDrafts,
   validateCreateBotDraft,
   type BotsCreateTab,
   type BotsIndexSearch,
+  type CreateBotTabDraftMap,
 } from "./botState.logic";
 import {
   FALLBACK_SILAN_BOT_TEMPLATES,
@@ -569,6 +571,7 @@ export function CreateBotDialog({
       : (initialTab ?? "template");
 
   const [mode, setMode] = useState<BotsCreateTab>(initialMode);
+  const [tabDrafts, setTabDrafts] = useState<CreateBotTabDraftMap>({});
   const [templateCategory, setTemplateCategory] = useState<SilanBotTemplateFilterCategory>("all");
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(resolvedDefaultTemplate.id);
   const [tier2Open, setTier2Open] = useState<boolean>(Boolean(proposalBot));
@@ -736,8 +739,36 @@ export function CreateBotDialog({
   };
 
   const handleModeChange = (nextMode: BotsCreateTab) => {
+    if (nextMode === mode) return;
+    const { nextSavedDrafts, restoredDraft } = switchCreateBotTabDrafts({
+      currentMode: mode,
+      nextMode,
+      currentDraft: {
+        avatarSeed,
+        name,
+        summary,
+        instructions,
+        runner,
+        tenancy,
+        tier2Open,
+        tier3Open,
+      },
+      savedDrafts: tabDrafts,
+    });
+    setTabDrafts(nextSavedDrafts);
     setMode(nextMode);
     setErrorMessage(null);
+    if (restoredDraft !== null) {
+      setAvatarSeed(restoredDraft.avatarSeed);
+      setName(restoredDraft.name);
+      setSummary(restoredDraft.summary);
+      setInstructions(restoredDraft.instructions);
+      setRunner(restoredDraft.runner);
+      setTenancy(restoredDraft.tenancy);
+      setTier2Open(restoredDraft.tier2Open);
+      setTier3Open(restoredDraft.tier3Open);
+      return;
+    }
     if (nextMode === "template") {
       applyTemplateToForm(selectedTemplateRaw);
       setTier2Open(false);
