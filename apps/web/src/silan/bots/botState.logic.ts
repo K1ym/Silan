@@ -48,6 +48,11 @@ import type {
 import type { SilanSpaceEntry, SilanSpaceMount } from "@t3tools/contracts/silan/spaces";
 import * as Schema from "effect/Schema";
 
+import {
+  INITIAL_SILAN_QUEUE_CLOUD_STATE,
+  mergeCloudItems,
+  type SilanQueuedMessage,
+} from "../../components/silan/silanQueueCloud.logic";
 import { getSilanSpaceMonogram } from "../spaces/silanSpacesQuery";
 
 const isEnvironmentId = Schema.is(EnvironmentId);
@@ -67,14 +72,14 @@ export interface BotsIndexSearch {
 }
 
 export type BotDetailTab = "chat" | "tasks" | "skills" | "access";
-export type BotDetailDialog = "keep" | "rename" | "assign";
+export type BotDetailDialog = "keep" | "rename";
 export interface BotDetailSearch {
   readonly environmentId?: EnvironmentId;
   readonly tab?: BotDetailTab;
   readonly dialog?: BotDetailDialog;
 }
 
-export type BotGroupDialog = "dissolve" | "addMember" | "rename" | "transferLead";
+export type BotGroupDialog = "dissolve" | "addMember" | "rename";
 export interface BotGroupSearch {
   readonly environmentId?: EnvironmentId;
   readonly panel?: "manage";
@@ -118,10 +123,7 @@ export function validateBotDetailSearch(raw: Record<string, unknown>): BotDetail
     raw.tab === "chat" || raw.tab === "tasks" || raw.tab === "skills" || raw.tab === "access"
       ? raw.tab
       : undefined;
-  const dialog =
-    raw.dialog === "keep" || raw.dialog === "rename" || raw.dialog === "assign"
-      ? raw.dialog
-      : undefined;
+  const dialog = raw.dialog === "keep" || raw.dialog === "rename" ? raw.dialog : undefined;
   return {
     ...(environmentId === undefined ? {} : { environmentId }),
     ...(tab === undefined ? {} : { tab }),
@@ -133,10 +135,7 @@ export function validateBotGroupSearch(raw: Record<string, unknown>): BotGroupSe
   const environmentId = isEnvironmentId(raw.environmentId) ? raw.environmentId : undefined;
   const panel = raw.panel === "manage" ? "manage" : undefined;
   const dialog =
-    raw.dialog === "dissolve" ||
-    raw.dialog === "addMember" ||
-    raw.dialog === "rename" ||
-    raw.dialog === "transferLead"
+    raw.dialog === "dissolve" || raw.dialog === "addMember" || raw.dialog === "rename"
       ? raw.dialog
       : undefined;
   return {
@@ -150,7 +149,9 @@ export function resolveBotDetailDialogState(
   search: Pick<BotDetailSearch, "dialog">,
   localDialog: BotDetailDialog | null,
 ): BotDetailDialog | null {
-  return localDialog ?? search.dialog ?? null;
+  const searchDialog =
+    search.dialog === "keep" || search.dialog === "rename" ? search.dialog : null;
+  return localDialog ?? searchDialog;
 }
 
 export function clearBotDetailDialogSearch(search: BotDetailSearch): BotDetailSearch {
@@ -167,7 +168,11 @@ export function resolveBotGroupOverlayState(
   readonly activeDialog: BotGroupDialog | null;
   readonly openManagePanel: boolean;
 } {
-  const activeDialog = localDialog ?? search.dialog ?? null;
+  const searchDialog =
+    search.dialog === "dissolve" || search.dialog === "addMember" || search.dialog === "rename"
+      ? search.dialog
+      : null;
+  const activeDialog = localDialog ?? searchDialog;
   return {
     activeDialog,
     openManagePanel: search.panel === "manage" && activeDialog === null,
@@ -205,6 +210,7 @@ export const SILAN_BOT_DRAFT_TIMEOUT_MS = 60_000;
 
 export type BotDraftRunOutcome =
   | { readonly status: "pending" }
+  | { readonly status: "completed" }
   | {
       readonly status: "failed";
       readonly failure: SilanRunSummary["failure"] | "interrupted";
@@ -213,6 +219,8 @@ export type BotDraftRunOutcome =
 export function evaluateBotDraftRunOutcome(
   runs: ReadonlyMap<SilanMessageId, SilanRunSummary>,
 ): BotDraftRunOutcome {
+  let hasActive = false;
+  let hasCompleted = false;
   for (const run of runs.values()) {
     if (run.status === "failed") {
       return { status: "failed", failure: run.failure };
@@ -220,8 +228,16 @@ export function evaluateBotDraftRunOutcome(
     if (run.status === "interrupted") {
       return { status: "failed", failure: "interrupted" };
     }
+    if (run.status === "queued" || run.status === "running") {
+      hasActive = true;
+    } else if (run.status === "completed") {
+      hasCompleted = true;
+    }
   }
-  return { status: "pending" };
+  if (hasActive) {
+    return { status: "pending" };
+  }
+  return hasCompleted ? { status: "completed" } : { status: "pending" };
 }
 
 export function shouldSubmitBotSkillNoteKeyDown(input: {
@@ -1405,4 +1421,98 @@ export function applyPrimaryBotSpaceSelection<T extends DraftBotSpaceRowLike>(in
   }
   const [first, ...rest] = input.rows;
   return [{ ...first!, spaceId: input.nextSpaceId }, ...rest];
+}
+
+export function isBotCompatibleWithGroupSpace(
+  bot: Pick<SilanBotRosterEntry, "tenancy" | "spaceId">,
+  groupSpaceId: SilanSpaceId | string | null | undefined,
+): boolean {
+  const targetSpaceId = groupSpaceId ?? null;
+  return !(bot.tenancy === "temporary" && bot.spaceId != null && bot.spaceId !== targetSpaceId);
+}
+
+export function filterAddableGroupBots<
+  T extends Pick<SilanBotRosterEntry, "id" | "lifecycle" | "tenancy" | "spaceId">,
+>(bots: ReadonlyArray<T>, group: Pick<SilanBotGroup, "members" | "spaceId">): ReadonlyArray<T> {
+  return bots.filter(
+    (bot) =>
+      bot.lifecycle === "active" &&
+      !group.members.some((member) => member.botId === bot.id) &&
+      isBotCompatibleWithGroupSpace(bot, group.spaceId),
+  );
+}
+
+type GroupQueueMergePlan =
+  | { readonly kind: "noop" }
+  | { readonly kind: "server" }
+  | { readonly kind: "local" }
+  | {
+      readonly kind: "mixed";
+      readonly serverItems: ReadonlyArray<SilanQueuedMessage>;
+      readonly mergeable: ReadonlyArray<SilanQueuedMessage>;
+    };
+
+export function planGroupQueueMerge(input: {
+  readonly items: ReadonlyArray<SilanQueuedMessage>;
+  readonly serverQueueEnabled: boolean;
+  readonly hasConversationId: boolean;
+}): GroupQueueMergePlan {
+  const mergeable = input.items.filter((item) => item.status === "queued");
+  if (mergeable.length < 2) {
+    return { kind: "noop" };
+  }
+  if (!input.serverQueueEnabled || !input.hasConversationId) {
+    return { kind: "local" };
+  }
+  const serverItems = mergeable.filter((item) => item.source === "server");
+  if (serverItems.length === 0) {
+    return { kind: "local" };
+  }
+  if (serverItems.length === mergeable.length && input.items.every((i) => i.source === "server")) {
+    return { kind: "server" };
+  }
+  return { kind: "mixed", serverItems, mergeable };
+}
+
+export function buildMixedMergedGroupQueuePayload(
+  mergeable: ReadonlyArray<SilanQueuedMessage>,
+  mergedId: string,
+  mergedCreatedAt: string,
+): {
+  readonly mergedItem: SilanQueuedMessage;
+  readonly undoSnapshot: ReadonlyArray<SilanQueuedMessage>;
+} | null {
+  if (mergeable.length < 2) return null;
+  const mergedState = mergeCloudItems(
+    { ...INITIAL_SILAN_QUEUE_CLOUD_STATE, items: mergeable },
+    mergedId,
+    mergedCreatedAt,
+  );
+  const head = mergedState.items[0];
+  if (!head) return null;
+  return {
+    mergedItem: { ...head, source: "local" },
+    undoSnapshot: mergeable.map((item) => ({ ...item, source: "local" })),
+  };
+}
+
+export function filterCancelledServerQueueMessages<T extends { readonly id: string }>(
+  serverMessages: ReadonlyArray<T>,
+  cancelledIds: ReadonlySet<string>,
+): {
+  readonly visibleMessages: ReadonlyArray<T>;
+  readonly nextCancelledIds: Set<string>;
+} {
+  if (cancelledIds.size === 0) {
+    return { visibleMessages: serverMessages, nextCancelledIds: new Set() };
+  }
+  const serverIdSet = new Set(serverMessages.map((msg) => String(msg.id)));
+  const nextCancelledIds = new Set<string>();
+  for (const id of cancelledIds) {
+    if (serverIdSet.has(id)) {
+      nextCancelledIds.add(id);
+    }
+  }
+  const visibleMessages = serverMessages.filter((msg) => !nextCancelledIds.has(String(msg.id)));
+  return { visibleMessages, nextCancelledIds };
 }

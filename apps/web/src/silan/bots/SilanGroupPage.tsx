@@ -79,7 +79,9 @@ import {
   extractSilanQueueFailureMessage,
   formatSilanQueueErrorMessage,
   fromServerQueuedMessage,
+  mergeWithdrawnQueueItemIntoDraft,
   type SilanQueueTargetMention,
+  type SilanQueuedMessage,
 } from "../../components/silan/silanQueueCloud.logic";
 import { selectSilanQueueState, useSilanQueueStore } from "../../components/silan/silanQueueStore";
 import { resolveSilanRightPanelOpenAction } from "../../components/silan/SilanRightPanel.logic";
@@ -130,6 +132,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { silanEnvironmentSearch } from "../shell/silanSearch";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { rememberSilanThreadReturnOrigin } from "../shell/silanThreadReturn";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
@@ -138,6 +141,7 @@ import { BotDecisionCard } from "./BotDecisionCard";
 import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "./botOperations";
 import {
   applyGroupAtMention,
+  buildMixedMergedGroupQueuePayload,
   CREATE_GROUP_FORM_SECTION_ORDER,
   buildGroupSilanRunRequest,
   buildGroupSilanTimelineEntries,
@@ -146,6 +150,10 @@ import {
   detectGroupAtTrigger,
   diagnoseBotRunnerAvailability,
   extractLeadingGroupMentionTarget,
+  filterAddableGroupBots,
+  filterCancelledServerQueueMessages,
+  isBotCompatibleWithGroupSpace,
+  planGroupQueueMerge,
   resolveBotGroupOverlayState,
   resolveCreateGroupDialogMode,
   resolveEffectiveBotRunner,
@@ -267,8 +275,7 @@ export function CreateGroupDialog({
     : undefined;
 
   const initialSelectedSpaceId = initialSpaceId ?? matchedSpaceFromProject ?? null;
-  const isBotCompatibleWithSpace = (bot: SilanBotRosterEntry, targetSpaceId: string | null) =>
-    !(bot.tenancy === "temporary" && bot.spaceId != null && bot.spaceId !== targetSpaceId);
+  const isBotCompatibleWithSpace = isBotCompatibleWithGroupSpace;
 
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
@@ -1055,9 +1062,7 @@ function AddGroupMemberDialog({
   const [addingBotId, setAddingBotId] = useState<SilanBotId | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const availableBots = bots.filter(
-    (bot) => bot.lifecycle === "active" && !group.members.some((member) => member.botId === bot.id),
-  );
+  const availableBots = filterAddableGroupBots(bots, group);
 
   const handleInvite = async (botId: SilanBotId) => {
     if (addingBotId !== null) return;
@@ -1671,13 +1676,21 @@ export function SilanGroupPage({
   const groupDetailsAnchorRef = useRef<HTMLElement | null>(null);
 
   const [localDialog, setLocalDialog] = useState<BotGroupDialog | null>(null);
+  const dissolveDismissedByCompletionRef = useRef(false);
   const { activeDialog, openManagePanel } = resolveBotGroupOverlayState(search, localDialog);
   const dissolveDialogOpen = activeDialog === "dissolve";
   const renameDialogOpen = activeDialog === "rename";
   const addMemberDialogOpen = activeDialog === "addMember";
 
   const handleGroupDialogOpenChange = (target: BotGroupDialog, nextOpen: boolean) => {
+    if (target === "dissolve" && nextOpen) {
+      dissolveDismissedByCompletionRef.current = false;
+    }
     setLocalDialog((prev) => (nextOpen ? target : prev === target ? null : prev));
+    if (target === "dissolve" && !nextOpen && dissolveDismissedByCompletionRef.current) {
+      dissolveDismissedByCompletionRef.current = false;
+      return;
+    }
     if (!nextOpen && search.dialog === target) {
       void navigate({
         to: "/groups/$groupId",
@@ -1853,6 +1866,7 @@ export function SilanGroupPage({
   const groupManualStoppedRef = useRef<boolean>(false);
   const groupDrainTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const groupDispatchRef = useRef<((text: string) => Promise<unknown>) | null>(null);
+  const cancelledServerQueueIdsRef = useRef<Set<string>>(new Set());
 
   const savedModel = serverConfig?.settings.silanModel ?? null;
   const canUpdateSilanModel = useAtomValue(
@@ -2163,8 +2177,13 @@ export function SilanGroupPage({
     if (!groupQueueScopeKey) return;
     useSilanQueueStore.getState().hydrateScope(groupQueueScopeKey);
     if (groupServerQueueEnabled && group) {
+      const { visibleMessages, nextCancelledIds } = filterCancelledServerQueueMessages(
+        serverGroupQueuedMessages,
+        cancelledServerQueueIdsRef.current,
+      );
+      cancelledServerQueueIdsRef.current = nextCancelledIds;
       const botsMap = new Map((roster?.bots ?? []).map((bot) => [bot.id, bot] as const));
-      const mapped = serverGroupQueuedMessages.map((msg) => {
+      const mapped = visibleMessages.map((msg) => {
         const target = extractLeadingGroupMentionTarget(msg.content, group, botsMap);
         const mention: SilanQueueTargetMention =
           target.kind === "bot"
@@ -2647,8 +2666,23 @@ export function SilanGroupPage({
     useSilanQueueStore.getState().saveEdit(groupQueueScopeKey, resolveGroupQueueTarget);
   };
 
+  const restoreWithdrawnGroupItem = (item: SilanQueuedMessage) => {
+    setComposerText(
+      (prev) =>
+        mergeWithdrawnQueueItemIntoDraft({
+          draftText: prev,
+          draftAttachments: [],
+          draftMaterials: [],
+          draftNoteReference: null,
+          item,
+        }).nextText,
+    );
+    composerRef.current?.focus();
+  };
+
   const handleWithdrawGroupQueued = async (id: string) => {
     if (!groupQueueScopeKey) return;
+    const targetItem = groupQueueState.items.find((item) => item.id === id) ?? null;
     if (groupServerQueueEnabled && group.conversationId && serverSilanItemIds.has(id)) {
       setActionError(null);
       const res = await mutateQueue({
@@ -2664,10 +2698,15 @@ export function SilanGroupPage({
       });
       if (res._tag === "Failure") {
         handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
+        return;
       }
+      cancelledServerQueueIdsRef.current.add(id);
+      useSilanQueueStore.getState().withdraw(groupQueueScopeKey, id);
+      if (targetItem) restoreWithdrawnGroupItem(targetItem);
       return;
     }
     useSilanQueueStore.getState().withdraw(groupQueueScopeKey, id);
+    if (targetItem) restoreWithdrawnGroupItem(targetItem);
   };
 
   const handleReorderGroupQueued = async (id: string, direction: "up" | "down") => {
@@ -2698,12 +2737,13 @@ export function SilanGroupPage({
 
   const handleMergeGroupQueued = async () => {
     if (!groupQueueScopeKey) return;
-    if (
-      groupServerQueueEnabled &&
-      group.conversationId &&
-      serverSilanCloudItems.length >= 2 &&
-      groupQueueState.items.every((item) => item.source === "server")
-    ) {
+    const mergePlan = planGroupQueueMerge({
+      items: groupQueueState.items,
+      serverQueueEnabled: groupServerQueueEnabled,
+      hasConversationId: Boolean(group.conversationId),
+    });
+    if (mergePlan.kind === "noop") return;
+    if (mergePlan.kind === "server" && group.conversationId) {
       const snapshot = groupQueueState.items;
       setActionError(null);
       const res = await mutateQueue({
@@ -2720,6 +2760,49 @@ export function SilanGroupPage({
       }
       useSilanQueueStore.getState().setMergedUndoSnapshot(groupQueueScopeKey, snapshot);
       useSilanQueueStore.getState().toggleExpanded(groupQueueScopeKey, false);
+      return;
+    }
+    if (mergePlan.kind === "mixed" && group.conversationId) {
+      setActionError(null);
+      const cancelledServerItems: Array<SilanQueuedMessage> = [];
+      for (const item of mergePlan.serverItems) {
+        const res = await mutateQueue({
+          environmentId,
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            conversationId: group.conversationId,
+            change: {
+              action: "cancel",
+              queuedMessageId: SilanQueuedMessageId.make(item.id),
+            },
+          },
+        });
+        if (res._tag === "Failure") {
+          const store = useSilanQueueStore.getState();
+          for (const cancelled of cancelledServerItems) {
+            store.withdraw(groupQueueScopeKey, cancelled.id);
+            store.enqueue(groupQueueScopeKey, { ...cancelled, source: "local" });
+          }
+          handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
+          return;
+        }
+        cancelledServerQueueIdsRef.current.add(item.id);
+        cancelledServerItems.push(item);
+      }
+      const payload = buildMixedMergedGroupQueuePayload(
+        mergePlan.mergeable,
+        randomUUID(),
+        new Date().toISOString(),
+      );
+      if (!payload) return;
+      const store = useSilanQueueStore.getState();
+      for (const item of mergePlan.mergeable) {
+        store.withdraw(groupQueueScopeKey, item.id);
+      }
+      store.enqueue(groupQueueScopeKey, payload.mergedItem);
+      store.setMergedUndoSnapshot(groupQueueScopeKey, payload.undoSnapshot);
+      store.toggleExpanded(groupQueueScopeKey, false);
+      store.selectItem(groupQueueScopeKey, payload.mergedItem.id);
       return;
     }
     useSilanQueueStore
@@ -3596,6 +3679,13 @@ export function SilanGroupPage({
           primaryBotName={activeWorkSummary.primaryBotName}
           activeCount={activeWorkSummary.activeCount}
           activeBranch={activeBranch}
+          onDissolved={() => {
+            dissolveDismissedByCompletionRef.current = true;
+            void navigate({
+              to: "/bots",
+              search: silanEnvironmentSearch(search.environmentId),
+            });
+          }}
         />
       </SidebarInset>
 

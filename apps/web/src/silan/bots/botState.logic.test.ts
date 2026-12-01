@@ -31,6 +31,7 @@ import {
   buildBotInstructionsUpdateChange,
   buildGroupSilanRunRequest,
   buildGroupSilanTimelineEntries,
+  buildMixedMergedGroupQueuePayload,
   buildSkillNoteBlockDeleteMutation,
   buildSkillNoteBlockEditMutation,
   clearBotDetailDialogSearch,
@@ -40,8 +41,11 @@ import {
   diagnoseBotRunnerAvailability,
   evaluateBotDraftRunOutcome,
   extractLeadingGroupMentionTarget,
+  filterAddableGroupBots,
+  filterCancelledServerQueueMessages,
   isInternalGroupSeedMessage,
   isTemporaryBotSpaceLocked,
+  planGroupQueueMerge,
   planGroupSpaceSwitch,
   reduceBotStreamOverlay,
   resolveBotDetailDialogState,
@@ -247,11 +251,18 @@ describe("botState.logic", () => {
       tab: "skills",
       dialog: "keep",
     });
+    expect(validateBotDetailSearch({ tab: "skills", dialog: "assign" })).toEqual({
+      tab: "skills",
+    });
     expect(validateBotGroupSearch({ panel: "manage", dialog: "dissolve" })).toEqual({
       panel: "manage",
       dialog: "dissolve",
     });
+    expect(validateBotGroupSearch({ panel: "manage", dialog: "transferLead" })).toEqual({
+      panel: "manage",
+    });
     expect(resolveBotDetailDialogState({ dialog: "rename" }, null)).toBe("rename");
+    expect(resolveBotDetailDialogState({ dialog: "assign" as never }, null)).toBeNull();
     expect(resolveBotDetailDialogState({}, "keep")).toBe("keep");
     expect(
       clearBotDetailDialogSearch({ environmentId: ENV_ID, tab: "skills", dialog: "rename" }),
@@ -260,6 +271,12 @@ describe("botState.logic", () => {
       tab: "skills",
     });
     expect(resolveBotGroupOverlayState({ panel: "manage" }, null)).toEqual({
+      activeDialog: null,
+      openManagePanel: true,
+    });
+    expect(
+      resolveBotGroupOverlayState({ panel: "manage", dialog: "transferLead" as never }, null),
+    ).toEqual({
       activeDialog: null,
       openManagePanel: true,
     });
@@ -342,6 +359,49 @@ describe("botState.logic", () => {
         ]),
       ),
     ).toEqual({ status: "failed", failure: "interrupted" });
+    expect(
+      evaluateBotDraftRunOutcome(
+        new Map([
+          [
+            msgId,
+            {
+              id: SilanRunId.make("run-3"),
+              inputMessageId: msgId,
+              status: "completed",
+              failure: null,
+              materialNames: [],
+            },
+          ],
+        ]),
+      ),
+    ).toEqual({ status: "completed" });
+    const msgId2 = SilanMessageId.make("msg-2");
+    expect(
+      evaluateBotDraftRunOutcome(
+        new Map([
+          [
+            msgId,
+            {
+              id: SilanRunId.make("run-3"),
+              inputMessageId: msgId,
+              status: "completed",
+              failure: null,
+              materialNames: [],
+            },
+          ],
+          [
+            msgId2,
+            {
+              id: SilanRunId.make("run-4"),
+              inputMessageId: msgId2,
+              status: "running",
+              failure: null,
+              materialNames: [],
+            },
+          ],
+        ]),
+      ),
+    ).toEqual({ status: "pending" });
     expect(shouldSubmitBotSkillNoteKeyDown({ key: "Enter", isComposing: false, keyCode: 13 })).toBe(
       true,
     );
@@ -1123,5 +1183,83 @@ describe("botState.logic", () => {
         makeRowKey: () => "row-new",
       }),
     ).toEqual([]);
+  });
+
+  it("filters cross-space temporary bots out of addable group members", () => {
+    const spaceA = SilanSpaceId.make("space-a");
+    const spaceB = SilanSpaceId.make("space-b");
+    const botTempSame = SilanBotId.make("bot-temp-same");
+    const botTempOther = SilanBotId.make("bot-temp-other");
+    const botTempUnbound = SilanBotId.make("bot-temp-unbound");
+    const bots = [
+      makeBot(BOT_A, "Already Member"),
+      makeBot(BOT_B, "Permanent"),
+      makeBot(botTempSame, "Same Space Temp", { tenancy: "temporary", spaceId: spaceA }),
+      makeBot(botTempOther, "Other Space Temp", { tenancy: "temporary", spaceId: spaceB }),
+      makeBot(botTempUnbound, "Unbound Temp", { tenancy: "temporary", spaceId: null }),
+    ];
+
+    expect(
+      filterAddableGroupBots(bots, {
+        members: [{ botId: BOT_A, role: "helper" }],
+        spaceId: spaceA,
+      }).map((b) => b.id),
+    ).toEqual([BOT_B, botTempSame, botTempUnbound]);
+
+    // Mountless group (spaceId: null) also rejects temporary bots bound to a specific space.
+    expect(
+      filterAddableGroupBots(bots, {
+        members: [{ botId: BOT_A, role: "helper" }],
+        spaceId: null,
+      }).map((b) => b.id),
+    ).toEqual([BOT_B, botTempUnbound]);
+  });
+
+  it("plans mixed server+local group queue merges without re-inserting cancelled server items", () => {
+    const serverItem = {
+      id: "q-srv-1",
+      position: 1,
+      revision: 1,
+      content: "@Silan check rollout",
+      createdAt: "2026-11-24T00:00:00.000Z",
+      status: "queued" as const,
+      source: "server" as const,
+      target: { kind: "silan" as const, label: "@Silan", name: "Silan" },
+    };
+    const localItem = {
+      id: "local-1",
+      position: 2,
+      revision: 1,
+      content: "@Engineer check migration",
+      createdAt: "2026-11-24T00:01:00.000Z",
+      status: "queued" as const,
+      source: "local" as const,
+      target: { kind: "bot" as const, label: "@Engineer", name: "Engineer", botId: BOT_A },
+    };
+
+    const plan = planGroupQueueMerge({
+      items: [serverItem, localItem],
+      serverQueueEnabled: true,
+      hasConversationId: true,
+    });
+    expect(plan.kind).toBe("mixed");
+    if (plan.kind === "mixed") {
+      expect(plan.serverItems.map((i) => i.id)).toEqual(["q-srv-1"]);
+      const payload = buildMixedMergedGroupQueuePayload(
+        plan.mergeable,
+        "merged-1",
+        "2026-11-24T00:02:00.000Z",
+      );
+      expect(payload?.mergedItem.source).toBe("local");
+      expect(payload?.mergedItem.content).toBe("@Silan check rollout\n\n@Engineer check migration");
+      expect(payload?.undoSnapshot.every((i) => i.source === "local")).toBe(true);
+    }
+
+    const filtered = filterCancelledServerQueueMessages(
+      [{ id: "q-srv-1" }, { id: "q-srv-2" }],
+      new Set(["q-srv-1", "q-srv-gone"]),
+    );
+    expect(filtered.visibleMessages).toEqual([{ id: "q-srv-2" }]);
+    expect([...filtered.nextCancelledIds]).toEqual(["q-srv-1"]);
   });
 });
