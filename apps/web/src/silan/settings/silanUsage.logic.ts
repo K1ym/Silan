@@ -971,3 +971,110 @@ export function resolveUsageChartActiveBucketIndex(
   }
   return buckets.length - 1;
 }
+
+export interface UsageChartPointerDragState {
+  readonly activeDrag: {
+    readonly pointerId: number;
+    readonly startKey: string | null;
+    readonly dragged: boolean;
+  } | null;
+  readonly suppressNextClick: boolean;
+}
+
+export const INITIAL_USAGE_CHART_POINTER_DRAG_STATE: UsageChartPointerDragState = {
+  activeDrag: null,
+  suppressNextClick: false,
+};
+
+export function beginUsageChartPointerDrag(
+  pointerId: number,
+  startKey: string | null,
+): UsageChartPointerDragState {
+  return {
+    activeDrag: { pointerId, startKey, dragged: false },
+    suppressNextClick: false,
+  };
+}
+
+export function moveUsageChartPointerDrag(
+  state: UsageChartPointerDragState,
+  input: { readonly pointerId: number; readonly targetKey: string | null },
+): {
+  readonly state: UsageChartPointerDragState;
+  readonly shouldCapture: boolean;
+  readonly scrubKey: string | null;
+} {
+  const drag = state.activeDrag;
+  if (drag === null || drag.pointerId !== input.pointerId || input.targetKey === null) {
+    return { state, shouldCapture: false, scrubKey: null };
+  }
+  if (!drag.dragged && input.targetKey === drag.startKey) {
+    return { state, shouldCapture: false, scrubKey: null };
+  }
+  return {
+    state: {
+      activeDrag: drag.dragged ? drag : { ...drag, dragged: true },
+      suppressNextClick: false,
+    },
+    shouldCapture: !drag.dragged,
+    scrubKey: input.targetKey,
+  };
+}
+
+export function endUsageChartPointerDrag(
+  state: UsageChartPointerDragState,
+  input: {
+    readonly pointerId: number;
+    readonly eventType: "pointerup" | "pointercancel";
+    readonly endedInsideChart: boolean;
+    readonly onBarButton: boolean;
+  },
+): {
+  readonly state: UsageChartPointerDragState;
+  readonly clickKey: string | null;
+} {
+  const drag = state.activeDrag;
+  if (drag === null || drag.pointerId !== input.pointerId) {
+    return { state, clickKey: null };
+  }
+  if (drag.dragged) {
+    return {
+      state: {
+        activeDrag: null,
+        suppressNextClick: input.eventType === "pointerup" && input.endedInsideChart,
+      },
+      clickKey: null,
+    };
+  }
+  const clickKey =
+    input.eventType === "pointerup" &&
+    input.endedInsideChart &&
+    drag.startKey !== null &&
+    !input.onBarButton
+      ? drag.startKey
+      : null;
+  return {
+    state: INITIAL_USAGE_CHART_POINTER_DRAG_STATE,
+    clickKey,
+  };
+}
+
+export function clearUsageChartClickSuppression(
+  state: UsageChartPointerDragState,
+): UsageChartPointerDragState {
+  if (!state.suppressNextClick) return state;
+  return { ...state, suppressNextClick: false };
+}
+
+export function consumeUsageChartBarClick(state: UsageChartPointerDragState): {
+  readonly suppressed: boolean;
+  readonly state: UsageChartPointerDragState;
+} {
+  if (!state.suppressNextClick) {
+    return { suppressed: false, state };
+  }
+  return {
+    suppressed: true,
+    state: { ...state, suppressNextClick: false },
+  };
+}

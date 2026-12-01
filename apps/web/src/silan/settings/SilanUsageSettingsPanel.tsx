@@ -84,18 +84,25 @@ import { SilanCompanionAvatar } from "../silanAvatars";
 import { SilanSpaceSeal, useSilanSpacesState } from "../spaces";
 import {
   INITIAL_SILAN_USAGE_CHART_SELECTION,
+  INITIAL_USAGE_CHART_POINTER_DRAG_STATE,
   aggregateUnifiedSilanUsage,
+  beginUsageChartPointerDrag,
   classifyQuotaProbeError,
+  clearUsageChartClickSuppression,
   computeBarHeightPx,
+  consumeUsageChartBarClick,
+  endUsageChartPointerDrag,
   formatSilanCacheHitRate,
   formatSilanCompactTokens,
   formatSilanCostUsd,
   isUsageChartSelectionLocked,
+  moveUsageChartPointerDrag,
   reduceUsageChartSelection,
   resolveUsageChartActiveBucketIndex,
   type FriendlyQuotaErrorKind,
   type SilanUsagePeriod,
   type SilanUsageSample,
+  type UsageChartPointerDragState,
 } from "./silanUsage.logic";
 import "./silanSettings.css";
 
@@ -388,24 +395,43 @@ function EnvironmentUnifiedUsageSettings({
     summary.buckets[activeBucketIndex] ?? summary.buckets[summary.buckets.length - 1]!;
 
   const barsContainerRef = useRef<HTMLDivElement>(null);
-  const dragStateRef = useRef<{
-    readonly pointerId: number;
-    readonly startKey: string | null;
-    dragged: boolean;
-  } | null>(null);
-  const suppressNextClickRef = useRef(false);
+  const pointerDragRef = useRef<UsageChartPointerDragState>(INITIAL_USAGE_CHART_POINTER_DRAG_STATE);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- unlock pinned usage chart day on outside pointer down
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- unlock pinned chart day and reset drag click-suppression on global pointer/click/key events
   useEffect(() => {
-    if (!isSelectionLocked) return;
-    const onPointerDown = (event: globalThis.PointerEvent) => {
+    const onGlobalPointerDown = (event: globalThis.PointerEvent) => {
+      pointerDragRef.current = clearUsageChartClickSuppression(pointerDragRef.current);
       const target = event.target as Node | null;
       if (target && barsContainerRef.current?.contains(target)) return;
       setChartSelection((current) => reduceUsageChartSelection(current, { type: "clickOutside" }));
     };
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [isSelectionLocked]);
+    const onGlobalPointerEnd = (event: globalThis.PointerEvent) => {
+      const eventType = event.type === "pointercancel" ? "pointercancel" : "pointerup";
+      const ended = endUsageChartPointerDrag(pointerDragRef.current, {
+        pointerId: event.pointerId,
+        eventType,
+        endedInsideChart: false,
+        onBarButton: false,
+      });
+      pointerDragRef.current =
+        eventType === "pointercancel" ? clearUsageChartClickSuppression(ended.state) : ended.state;
+    };
+    const onGlobalResetSuppression = () => {
+      pointerDragRef.current = clearUsageChartClickSuppression(pointerDragRef.current);
+    };
+    window.addEventListener("pointerdown", onGlobalPointerDown);
+    window.addEventListener("pointerup", onGlobalPointerEnd);
+    window.addEventListener("pointercancel", onGlobalPointerEnd);
+    window.addEventListener("click", onGlobalResetSuppression);
+    window.addEventListener("keydown", onGlobalResetSuppression);
+    return () => {
+      window.removeEventListener("pointerdown", onGlobalPointerDown);
+      window.removeEventListener("pointerup", onGlobalPointerEnd);
+      window.removeEventListener("pointercancel", onGlobalPointerEnd);
+      window.removeEventListener("click", onGlobalResetSuppression);
+      window.removeEventListener("keydown", onGlobalResetSuppression);
+    };
+  }, []);
 
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const envPresentations = new Map([...presentations].filter(([id]) => id === environmentId));
@@ -481,34 +507,34 @@ function EnvironmentUnifiedUsageSettings({
 
   const handleBarsPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
-    suppressNextClickRef.current = false;
-    dragStateRef.current = {
-      pointerId: event.pointerId,
-      startKey: bucketKeyFromClientX(event.clientX),
-      dragged: false,
-    };
+    pointerDragRef.current = beginUsageChartPointerDrag(
+      event.pointerId,
+      bucketKeyFromClientX(event.clientX),
+    );
   };
 
   const handleBarsPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = dragStateRef.current;
-    if (drag !== null && drag.pointerId === event.pointerId) {
-      const targetKey = bucketKeyFromClientX(event.clientX);
-      if (targetKey && (drag.dragged || targetKey !== drag.startKey)) {
-        if (!drag.dragged) {
-          drag.dragged = true;
-          try {
-            event.currentTarget.setPointerCapture(event.pointerId);
-          } catch {
-            // Synthetic pointer events in tests may not carry a capturable pointerId.
-          }
+    if (pointerDragRef.current.activeDrag !== null) {
+      const moved = moveUsageChartPointerDrag(pointerDragRef.current, {
+        pointerId: event.pointerId,
+        targetKey: bucketKeyFromClientX(event.clientX),
+      });
+      pointerDragRef.current = moved.state;
+      if (moved.shouldCapture) {
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // Synthetic pointer events in tests may not carry a capturable pointerId.
         }
+      }
+      if (moved.scrubKey !== null) {
         setChartSelection((current) =>
-          reduceUsageChartSelection(current, { type: "scrub", key: targetKey }),
+          reduceUsageChartSelection(current, { type: "scrub", key: moved.scrubKey! }),
         );
       }
       return;
     }
-    if (drag !== null || event.pointerType !== "mouse" || isSelectionLocked) return;
+    if (event.pointerType !== "mouse" || isSelectionLocked) return;
     const targetKey = bucketKeyFromClientX(event.clientX);
     if (targetKey) {
       setChartSelection((current) =>
@@ -518,34 +544,39 @@ function EnvironmentUnifiedUsageSettings({
   };
 
   const handleBarsPointerEnd = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = dragStateRef.current;
-    if (drag === null || drag.pointerId !== event.pointerId) return;
-    dragStateRef.current = null;
-    if (drag.dragged) {
-      suppressNextClickRef.current = true;
-      return;
-    }
-    if (
-      event.type === "pointerup" &&
-      drag.startKey !== null &&
-      !(event.target instanceof Element && event.target.closest("[data-silan-day-button]"))
-    ) {
+    const container = barsContainerRef.current;
+    const bounds = container?.getBoundingClientRect();
+    const endedInsideChart =
+      bounds === undefined ||
+      bounds.width <= 0 ||
+      (event.clientX >= bounds.left &&
+        event.clientX <= bounds.right &&
+        event.clientY >= bounds.top &&
+        event.clientY <= bounds.bottom);
+    const ended = endUsageChartPointerDrag(pointerDragRef.current, {
+      pointerId: event.pointerId,
+      eventType: event.type === "pointercancel" ? "pointercancel" : "pointerup",
+      endedInsideChart,
+      onBarButton:
+        event.target instanceof Element && event.target.closest("[data-silan-day-button]") !== null,
+    });
+    pointerDragRef.current = ended.state;
+    if (ended.clickKey !== null) {
       setChartSelection((current) =>
-        reduceUsageChartSelection(current, { type: "click", key: drag.startKey! }),
+        reduceUsageChartSelection(current, { type: "click", key: ended.clickKey! }),
       );
     }
   };
 
   const handleBarsPointerLeave = () => {
-    if (dragStateRef.current !== null) return;
+    if (pointerDragRef.current.activeDrag !== null) return;
     setChartSelection((current) => reduceUsageChartSelection(current, { type: "leave" }));
   };
 
   const handleBarClick = (bucketKey: string) => {
-    if (suppressNextClickRef.current) {
-      suppressNextClickRef.current = false;
-      return;
-    }
+    const result = consumeUsageChartBarClick(pointerDragRef.current);
+    pointerDragRef.current = result.state;
+    if (result.suppressed) return;
     setChartSelection((current) =>
       reduceUsageChartSelection(current, { type: "click", key: bucketKey }),
     );

@@ -3,15 +3,21 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   INITIAL_SILAN_USAGE_CHART_SELECTION,
+  INITIAL_USAGE_CHART_POINTER_DRAG_STATE,
   aggregateSilanSevenDayUsage,
   aggregateUnifiedSilanUsage,
+  beginUsageChartPointerDrag,
   classifyQuotaProbeError,
+  clearUsageChartClickSuppression,
   computeBarHeightPx,
+  consumeUsageChartBarClick,
+  endUsageChartPointerDrag,
   enumerateLastSevenLocalDays,
   formatSilanCacheHitRate,
   formatSilanCompactTokens,
   formatSilanCostUsd,
   isUsageChartSelectionLocked,
+  moveUsageChartPointerDrag,
   reduceUsageChartSelection,
   resolveUsageChartActiveBucketIndex,
 } from "./silanUsage.logic";
@@ -289,5 +295,65 @@ describe("silanUsage.logic", () => {
     expect(reduceUsageChartSelection(staleLocked, { type: "reset" })).toEqual(
       INITIAL_SILAN_USAGE_CHART_SELECTION,
     );
+  });
+
+  it("suppresses only the immediate click after an in-chart drag and never strands suppression after outside release or cancel", () => {
+    // Drag ending inside the chart suppresses the immediate bar click once.
+    let drag = beginUsageChartPointerDrag(1, "2026-11-22");
+    const moved = moveUsageChartPointerDrag(drag, { pointerId: 1, targetKey: "2026-11-23" });
+    expect(moved.shouldCapture).toBe(true);
+    expect(moved.scrubKey).toBe("2026-11-23");
+    drag = moved.state;
+
+    const endedInside = endUsageChartPointerDrag(drag, {
+      pointerId: 1,
+      eventType: "pointerup",
+      endedInsideChart: true,
+      onBarButton: true,
+    });
+    expect(endedInside.clickKey).toBeNull();
+    expect(endedInside.state.activeDrag).toBeNull();
+    expect(endedInside.state.suppressNextClick).toBe(true);
+
+    const firstClick = consumeUsageChartBarClick(endedInside.state);
+    expect(firstClick.suppressed).toBe(true);
+    expect(firstClick.state.suppressNextClick).toBe(false);
+
+    const nextClick = consumeUsageChartBarClick(firstClick.state);
+    expect(nextClick.suppressed).toBe(false);
+
+    // Drag ending outside the chart must not leave suppressNextClick stuck true.
+    let outsideDrag = beginUsageChartPointerDrag(2, "2026-11-22");
+    outsideDrag = moveUsageChartPointerDrag(outsideDrag, {
+      pointerId: 2,
+      targetKey: "2026-11-24",
+    }).state;
+    const endedOutside = endUsageChartPointerDrag(outsideDrag, {
+      pointerId: 2,
+      eventType: "pointerup",
+      endedInsideChart: false,
+      onBarButton: false,
+    });
+    expect(endedOutside.state).toEqual(INITIAL_USAGE_CHART_POINTER_DRAG_STATE);
+    expect(consumeUsageChartBarClick(endedOutside.state).suppressed).toBe(false);
+
+    // Cancelled drags never generate a click and must clear suppression immediately.
+    let cancelledDrag = beginUsageChartPointerDrag(3, "2026-11-22");
+    cancelledDrag = moveUsageChartPointerDrag(cancelledDrag, {
+      pointerId: 3,
+      targetKey: "2026-11-23",
+    }).state;
+    const cancelled = endUsageChartPointerDrag(cancelledDrag, {
+      pointerId: 3,
+      eventType: "pointercancel",
+      endedInsideChart: true,
+      onBarButton: false,
+    });
+    expect(cancelled.state).toEqual(INITIAL_USAGE_CHART_POINTER_DRAG_STATE);
+
+    // Any global click/pointerdown/keydown resets leftover suppression even if no bar click ran.
+    const cleared = clearUsageChartClickSuppression(endedInside.state);
+    expect(cleared.suppressNextClick).toBe(false);
+    expect(consumeUsageChartBarClick(cleared).suppressed).toBe(false);
   });
 });
