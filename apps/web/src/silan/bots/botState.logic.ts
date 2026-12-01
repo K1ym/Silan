@@ -137,6 +137,44 @@ export function validateBotGroupSearch(raw: Record<string, unknown>): BotGroupSe
   };
 }
 
+export function resolveBotDetailDialogState(
+  search: Pick<BotDetailSearch, "dialog">,
+  localDialog: BotDetailDialog | null,
+): BotDetailDialog | null {
+  return localDialog ?? search.dialog ?? null;
+}
+
+export function clearBotDetailDialogSearch(search: BotDetailSearch): BotDetailSearch {
+  return {
+    ...(search.environmentId === undefined ? {} : { environmentId: search.environmentId }),
+    ...(search.tab === undefined ? {} : { tab: search.tab }),
+  };
+}
+
+export function resolveBotGroupOverlayState(
+  search: Pick<BotGroupSearch, "panel" | "dialog">,
+  localDialog: BotGroupDialog | null,
+): {
+  readonly activeDialog: BotGroupDialog | null;
+  readonly openManagePanel: boolean;
+} {
+  const activeDialog = localDialog ?? search.dialog ?? null;
+  return {
+    activeDialog,
+    openManagePanel: search.panel === "manage" && activeDialog === null,
+  };
+}
+
+export function clearBotGroupSearchOverlay(
+  search: BotGroupSearch,
+  clear: "dialog" | "panel",
+): BotGroupSearch {
+  return {
+    ...(search.environmentId === undefined ? {} : { environmentId: search.environmentId }),
+    ...(clear === "panel" && search.dialog !== undefined ? { dialog: search.dialog } : {}),
+  };
+}
+
 export type BotAvatarRingState = SilanBotActivityState | "paused";
 
 export function deriveBotAvatarRingState(

@@ -93,11 +93,14 @@ import {
   useSilanBotWorkspace,
 } from "./botOperations";
 import {
+  clearBotDetailDialogSearch,
   deriveBotAvatarRingState,
   isTemporaryBotSpaceLocked,
+  resolveBotDetailDialogState,
   resolveBotJoinedSpaces,
   resolveBotLaunchTarget,
   stripBotGuidancePrefix,
+  type BotDetailDialog,
   type BotDetailSearch,
   type BotDetailTab,
   type ResolvedBotJoinedSpace,
@@ -1045,6 +1048,77 @@ function BotSpacesAndPermissionsTab({
   );
 }
 
+function BotRenameDialog({
+  initialName,
+  initialSummary,
+  onOpenChange,
+  onSubmit,
+}: {
+  readonly initialName: string;
+  readonly initialSummary: string;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onSubmit: (nextName: string, nextSummary: string) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const [nameDraft, setNameDraft] = useState(initialName);
+  const [summaryDraft, setSummaryDraft] = useState(initialSummary);
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    if (saving || nameDraft.trim().length === 0) return;
+    setSaving(true);
+    await onSubmit(nameDraft, summaryDraft);
+    setSaving(false);
+  };
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogPopup className="max-w-110">
+        <DialogHeader>
+          <DialogTitle>
+            <span data-silan-display="">{gt("Rename Bot")}</span>
+          </DialogTitle>
+          <DialogDescription>
+            {gt("Update how this Bot appears in your sidebar, threads, and Groups.")}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="flex flex-col gap-3">
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+              <span>{gt("Name")}</span>
+              <Input
+                value={nameDraft}
+                onChange={(event) => setNameDraft(event.target.value)}
+                maxLength={80}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+              <span>{gt("One-line specialty")}</span>
+              <Input
+                value={summaryDraft}
+                onChange={(event) => setSummaryDraft(event.target.value)}
+                maxLength={240}
+              />
+            </label>
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button variant="ghost" disabled={saving} onClick={() => onOpenChange(false)}>
+            {gt("Cancel")}
+          </Button>
+          <Button
+            variant="default"
+            disabled={saving || nameDraft.trim().length === 0}
+            onClick={() => void handleSave()}
+          >
+            {gt("Save")}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
 export function SilanBotPage({
   botId,
   search,
@@ -1087,13 +1161,26 @@ export function SilanBotPage({
     useState<BotRunnerUnavailableNotice | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
   const [groupDialogOpen, setGroupDialogOpen] = useState<boolean>(false);
-  const [keepDialogOpen, setKeepDialogOpen] = useState<boolean>(search.dialog === "keep");
-  const [renameDialogOpen, setRenameDialogOpen] = useState<boolean>(search.dialog === "rename");
+  const [localDialog, setLocalDialog] = useState<BotDetailDialog | null>(null);
   const [removeDialogOpen, setRemoveDialogOpen] = useState<boolean>(false);
   const [customizeProposalOpen, setCustomizeProposalOpen] = useState<boolean>(false);
-  const [renameDraft, setRenameDraft] = useState<string>("");
-  const [renameSummaryDraft, setRenameSummaryDraft] = useState<string>("");
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const activeDialog = resolveBotDetailDialogState(search, localDialog);
+  const keepDialogOpen = activeDialog === "keep";
+  const renameDialogOpen = activeDialog === "rename";
+
+  const handleDetailDialogOpenChange = (target: BotDetailDialog, nextOpen: boolean) => {
+    setLocalDialog((prev) => (nextOpen ? target : prev === target ? null : prev));
+    if (!nextOpen && search.dialog === target) {
+      void navigate({
+        to: "/bots/$botId",
+        params: { botId },
+        search: clearBotDetailDialogSearch(search),
+        replace: true,
+      });
+    }
+  };
 
   if (selection.status === "select-environment" || environmentId === null) {
     return (
@@ -1402,8 +1489,8 @@ export function SilanBotPage({
     void navigate({ to: "/bots", search: { environmentId } });
   };
 
-  const handleRenameSubmit = async () => {
-    if (renameDraft.trim().length === 0) return;
+  const handleRenameSubmit = async (nextName: string, nextSummary: string): Promise<boolean> => {
+    if (nextName.trim().length === 0) return false;
     setPageError(null);
     const res = await mutateBot({
       environmentId,
@@ -1413,17 +1500,18 @@ export function SilanBotPage({
           action: "update",
           botId: bot.id,
           expectedRevision: bot.revision,
-          name: renameDraft.trim(),
-          ...(renameSummaryDraft.trim().length > 0 ? { summary: renameSummaryDraft.trim() } : {}),
+          name: nextName.trim(),
+          ...(nextSummary.trim().length > 0 ? { summary: nextSummary.trim() } : {}),
         },
       },
     });
     const err = extractBotCommandErrorMessage(res, gt);
     if (err !== null) {
       setPageError(err);
-      return;
+      return false;
     }
-    setRenameDialogOpen(false);
+    handleDetailDialogOpenChange("rename", false);
+    return true;
   };
 
   const handleArchiveBot = async () => {
@@ -1562,18 +1650,12 @@ export function SilanBotPage({
           </MenuItem>
         )}
         {bot.tenancy === "temporary" ? (
-          <MenuItem onClick={() => setKeepDialogOpen(true)}>
+          <MenuItem onClick={() => handleDetailDialogOpenChange("keep", true)}>
             <PlusIcon className="size-4" />
             {gt("Keep as permanent…")}
           </MenuItem>
         ) : null}
-        <MenuItem
-          onClick={() => {
-            setRenameDraft(bot.name);
-            setRenameSummaryDraft(bot.summary);
-            setRenameDialogOpen(true);
-          }}
-        >
+        <MenuItem onClick={() => handleDetailDialogOpenChange("rename", true)}>
           <NotebookPenIcon className="size-4" />
           {gt("Rename…")}
         </MenuItem>
@@ -1637,7 +1719,7 @@ export function SilanBotPage({
                         {bot.tenancy === "temporary" && bot.lifecycle !== "proposed" ? (
                           <button
                             type="button"
-                            onClick={() => setKeepDialogOpen(true)}
+                            onClick={() => handleDetailDialogOpenChange("keep", true)}
                             className="cursor-pointer rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary outline-none hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                           >
                             {gt("Keep as permanent…")}
@@ -1780,7 +1862,7 @@ export function SilanBotPage({
                   {spaceLocked ? (
                     <button
                       type="button"
-                      onClick={() => setKeepDialogOpen(true)}
+                      onClick={() => handleDetailDialogOpenChange("keep", true)}
                       className="ms-auto cursor-pointer text-xs font-medium text-primary hover:underline"
                     >
                       {gt("Locked to space · Keep as permanent")}
@@ -2244,7 +2326,7 @@ export function SilanBotPage({
                   onUpdateRunner={handleUpdateRunner}
                   onResumeBot={handleResumeBot}
                   onPauseBot={handlePauseBot}
-                  onOpenKeepDialog={() => setKeepDialogOpen(true)}
+                  onOpenKeepDialog={() => handleDetailDialogOpenChange("keep", true)}
                 />
               )}
             </div>
@@ -2297,7 +2379,7 @@ export function SilanBotPage({
       {keepDialogOpen ? (
         <KeepTemporaryBotDialog
           open
-          onOpenChange={setKeepDialogOpen}
+          onOpenChange={(nextOpen) => handleDetailDialogOpenChange("keep", nextOpen)}
           environmentId={environmentId}
           bot={bot}
           categories={categories}
@@ -2315,50 +2397,15 @@ export function SilanBotPage({
         />
       ) : null}
 
-      <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
-        <DialogPopup className="max-w-110">
-          <DialogHeader>
-            <DialogTitle>
-              <span data-silan-display="">{gt("Rename Bot")}</span>
-            </DialogTitle>
-            <DialogDescription>
-              {gt("Update how this Bot appears in your sidebar, threads, and Groups.")}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="flex flex-col gap-3">
-              <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("Name")}</span>
-                <Input
-                  value={renameDraft}
-                  onChange={(event) => setRenameDraft(event.target.value)}
-                  maxLength={80}
-                />
-              </label>
-              <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                <span>{gt("One-line specialty")}</span>
-                <Input
-                  value={renameSummaryDraft}
-                  onChange={(event) => setRenameSummaryDraft(event.target.value)}
-                  maxLength={240}
-                />
-              </label>
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setRenameDialogOpen(false)}>
-              {gt("Cancel")}
-            </Button>
-            <Button
-              variant="default"
-              disabled={renameDraft.trim().length === 0}
-              onClick={() => void handleRenameSubmit()}
-            >
-              {gt("Save")}
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+      {renameDialogOpen ? (
+        <BotRenameDialog
+          key={`${bot.id}:${bot.revision}`}
+          initialName={bot.name}
+          initialSummary={bot.summary}
+          onOpenChange={(nextOpen) => handleDetailDialogOpenChange("rename", nextOpen)}
+          onSubmit={handleRenameSubmit}
+        />
+      ) : null}
 
       <Dialog open={removeDialogOpen} onOpenChange={setRemoveDialogOpen}>
         <DialogPopup className="max-w-110">

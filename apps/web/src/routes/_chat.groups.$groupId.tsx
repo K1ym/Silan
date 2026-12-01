@@ -17,7 +17,7 @@ function BotGroupRouteView() {
   ) {
     return <HostedEmptyState />;
   }
-  return <SilanGroupPage groupId={groupId} search={search} />;
+  return <SilanGroupPage key={groupId} groupId={groupId} search={search} />;
 }
 
 export const Route = createFileRoute("/_chat/groups/$groupId")({

@@ -24,6 +24,8 @@ import {
   applyGroupAtMention,
   buildGroupSilanRunRequest,
   buildGroupSilanTimelineEntries,
+  clearBotDetailDialogSearch,
+  clearBotGroupSearchOverlay,
   deriveBotAvatarRingState,
   detectGroupAtTrigger,
   diagnoseBotRunnerAvailability,
@@ -32,6 +34,8 @@ import {
   isTemporaryBotSpaceLocked,
   planGroupSpaceSwitch,
   reduceBotStreamOverlay,
+  resolveBotDetailDialogState,
+  resolveBotGroupOverlayState,
   resolveBotJoinedSpaces,
   resolveBotLaunchTarget,
   resolveEffectiveBotRunner,
@@ -231,6 +235,39 @@ describe("botState.logic", () => {
       panel: "manage",
       dialog: "dissolve",
     });
+    expect(resolveBotDetailDialogState({ dialog: "rename" }, null)).toBe("rename");
+    expect(resolveBotDetailDialogState({ dialog: undefined }, "keep")).toBe("keep");
+    expect(
+      clearBotDetailDialogSearch({ environmentId: ENV_ID, tab: "skills", dialog: "rename" }),
+    ).toEqual({
+      environmentId: ENV_ID,
+      tab: "skills",
+    });
+    expect(resolveBotGroupOverlayState({ panel: "manage" }, null)).toEqual({
+      activeDialog: null,
+      openManagePanel: true,
+    });
+    expect(resolveBotGroupOverlayState({ panel: "manage", dialog: "rename" }, null)).toEqual({
+      activeDialog: "rename",
+      openManagePanel: false,
+    });
+    expect(resolveBotGroupOverlayState({ panel: "manage", dialog: "addMember" }, null)).toEqual({
+      activeDialog: "addMember",
+      openManagePanel: false,
+    });
+    expect(resolveBotGroupOverlayState({}, "dissolve")).toEqual({
+      activeDialog: "dissolve",
+      openManagePanel: false,
+    });
+    expect(
+      clearBotGroupSearchOverlay(
+        { environmentId: ENV_ID, panel: "manage", dialog: "rename" },
+        "dialog",
+      ),
+    ).toEqual({ environmentId: ENV_ID });
+    expect(clearBotGroupSearchOverlay({ environmentId: ENV_ID, panel: "manage" }, "panel")).toEqual(
+      { environmentId: ENV_ID },
+    );
     expect(
       validateCreateBotDraft({
         name: "阿匠",

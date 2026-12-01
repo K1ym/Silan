@@ -138,10 +138,12 @@ import {
   applyGroupAtMention,
   buildGroupSilanRunRequest,
   buildGroupSilanTimelineEntries,
+  clearBotGroupSearchOverlay,
   deriveBotAvatarRingState,
   detectGroupAtTrigger,
   diagnoseBotRunnerAvailability,
   extractLeadingGroupMentionTarget,
+  resolveBotGroupOverlayState,
   resolveEffectiveBotRunner,
   resolveGroupBoundSpace,
   resolveGroupDispatchTarget,
@@ -151,6 +153,7 @@ import {
   tokenizeGroupMentionText,
   validateCreateGroupDraft,
   type BotAvatarRingState,
+  type BotGroupDialog,
   type BotGroupSearch,
   type GroupSilanTimelineEntry,
 } from "./botState.logic";
@@ -960,6 +963,237 @@ export function DissolveGroupDialog({
   );
 }
 
+function RenameGroupDialog({
+  environmentId,
+  group,
+  onOpenChange,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly group: SilanBotGroup;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
+  const gt = useGT();
+  const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
+  const [titleDraft, setTitleDraft] = useState(group.title);
+  const [goalDraft, setGoalDraft] = useState(group.goal ?? "");
+  const [saving, setSaving] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const handleSave = async () => {
+    const trimmedTitle = titleDraft.trim();
+    if (saving || trimmedTitle.length === 0) return;
+    setSaving(true);
+    setErrorMessage(null);
+    const trimmedGoal = goalDraft.trim();
+    const res = await mutateBotGroup({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        change: {
+          action: "update",
+          groupId: group.id,
+          expectedRevision: group.revision,
+          title: trimmedTitle,
+          goal: trimmedGoal.length > 0 ? trimmedGoal : null,
+        },
+      },
+    });
+    setSaving(false);
+    const err = extractBotCommandErrorMessage(res, gt);
+    if (err !== null) {
+      setErrorMessage(err);
+      return;
+    }
+    onOpenChange(false);
+  };
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogPopup className="max-w-110" data-testid="rename-group-dialog">
+        <DialogHeader>
+          <DialogTitle>
+            <span data-silan-display="">{gt("Rename")}</span>
+          </DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="flex flex-col gap-3">
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+              <span>{gt("Group name")}</span>
+              <Input
+                value={titleDraft}
+                aria-label={gt("Group name")}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                maxLength={120}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
+              <span>{gt("Group goal")}</span>
+              <Textarea
+                rows={2}
+                value={goalDraft}
+                aria-label={gt("Group goal")}
+                placeholder={gt("Add a clear Group goal…")}
+                onChange={(event) => setGoalDraft(event.target.value)}
+              />
+            </label>
+            {errorMessage ? (
+              <p role="alert" className="text-xs text-destructive">
+                {errorMessage}
+              </p>
+            ) : null}
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button variant="ghost" disabled={saving} onClick={() => onOpenChange(false)}>
+            {gt("Cancel")}
+          </Button>
+          <Button
+            variant="default"
+            disabled={saving || titleDraft.trim().length === 0}
+            onClick={() => void handleSave()}
+          >
+            {gt("Save")}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function AddGroupMemberDialog({
+  environmentId,
+  group,
+  bots,
+  onOpenChange,
+  onRequestCreateBot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly group: SilanBotGroup;
+  readonly bots: ReadonlyArray<SilanBotRosterEntry>;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onRequestCreateBot: (tab: "template" | "silan") => void;
+}) {
+  const gt = useGT();
+  const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
+  const [addingBotId, setAddingBotId] = useState<SilanBotId | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const availableBots = bots.filter(
+    (bot) => bot.lifecycle === "active" && !group.members.some((member) => member.botId === bot.id),
+  );
+
+  const handleInvite = async (botId: SilanBotId) => {
+    if (addingBotId !== null) return;
+    setAddingBotId(botId);
+    setErrorMessage(null);
+    const res = await mutateBotGroup({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        change: {
+          action: "update",
+          groupId: group.id,
+          expectedRevision: group.revision,
+          members: [...group.members, { botId, role: "helper" as const }],
+        },
+      },
+    });
+    setAddingBotId(null);
+    const err = extractBotCommandErrorMessage(res, gt);
+    if (err !== null) {
+      setErrorMessage(err);
+      return;
+    }
+    onOpenChange(false);
+  };
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogPopup className="max-w-115" data-testid="add-group-member-dialog">
+        <DialogHeader>
+          <DialogTitle>
+            <span data-silan-display="">{gt("Add Bot to Group")}</span>
+          </DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="flex flex-col gap-3">
+            {availableBots.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                <div className="text-xs text-muted-foreground">{gt("Existing Bots")}</div>
+                <div className="flex flex-col gap-1">
+                  {availableBots.map((bot) => (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      disabled={addingBotId !== null}
+                      onClick={() => void handleInvite(bot.id)}
+                      className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-start text-sm hover:bg-silan-row disabled:opacity-50"
+                    >
+                      <SilanBotAvatar seed={bot.avatar.seed} size={24} alt={bot.name} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-foreground">
+                          {bot.name}
+                        </span>
+                        {bot.summary ? (
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {bot.summary}
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={addingBotId !== null}
+                onClick={() => {
+                  onOpenChange(false);
+                  onRequestCreateBot("template");
+                }}
+              >
+                {gt("New from template & invite…")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={addingBotId !== null}
+                onClick={() => {
+                  onOpenChange(false);
+                  onRequestCreateBot("silan");
+                }}
+              >
+                {gt("Ask Silan to draft a member")}
+              </Button>
+            </div>
+
+            {errorMessage ? (
+              <p role="alert" className="text-xs text-destructive">
+                {errorMessage}
+              </p>
+            ) : null}
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button
+            variant="ghost"
+            disabled={addingBotId !== null}
+            onClick={() => onOpenChange(false)}
+          >
+            {gt("Cancel")}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
 interface GroupInlineNotice {
   readonly id: string;
   readonly groupId: SilanBotGroupId;
@@ -1457,9 +1691,23 @@ export function SilanGroupPage({
   const [groupDetailsPopoverHandle] = useState(() => PopoverCreateHandle());
   const groupDetailsAnchorRef = useRef<HTMLElement | null>(null);
 
-  const [dissolveDialogOpen, setDissolveDialogOpen] = useState<boolean>(
-    search.dialog === "dissolve",
-  );
+  const [localDialog, setLocalDialog] = useState<BotGroupDialog | null>(null);
+  const { activeDialog, openManagePanel } = resolveBotGroupOverlayState(search, localDialog);
+  const dissolveDialogOpen = activeDialog === "dissolve";
+  const renameDialogOpen = activeDialog === "rename";
+  const addMemberDialogOpen = activeDialog === "addMember";
+
+  const handleGroupDialogOpenChange = (target: BotGroupDialog, nextOpen: boolean) => {
+    setLocalDialog((prev) => (nextOpen ? target : prev === target ? null : prev));
+    if (!nextOpen && search.dialog === target) {
+      void navigate({
+        to: "/groups/$groupId",
+        params: { groupId },
+        search: clearBotGroupSearchOverlay(search, "dialog"),
+        replace: true,
+      });
+    }
+  };
   const [createBotTab, setCreateBotTab] = useState<"template" | "silan" | null>(null);
   const [composerText, setComposerText] = useState<string>("");
   const [caretOffset, setCaretOffset] = useState<number>(0);
@@ -1502,6 +1750,35 @@ export function SilanGroupPage({
   );
   const groupDetailsOpen =
     detailsCardMode === "inline" ? groupDetailsInlineOpen : groupDetailsPopoverOpen;
+
+  const prevOpenManagePanelRef = useRef(false);
+  const prevGroupDetailsOpenRef = useRef(groupDetailsOpen);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the external right-panel store when URL search requests panel=manage and clears the query param when the user closes the panel
+  useEffect(() => {
+    const wasOpenManage = prevOpenManagePanelRef.current;
+    const wasDetailsOpen = prevGroupDetailsOpenRef.current;
+    prevOpenManagePanelRef.current = openManagePanel;
+    prevGroupDetailsOpenRef.current = groupDetailsOpen;
+
+    if (!hostRef) return;
+    if (openManagePanel && !wasOpenManage) {
+      const store = useRightPanelStore.getState();
+      store.setThreadPanelOpen(hostRef, "inline", true);
+      if (detailsCardMode === "popover") {
+        store.setThreadPanelOpen(hostRef, "popover", true);
+      }
+      return;
+    }
+    if (openManagePanel && wasDetailsOpen && !groupDetailsOpen) {
+      void navigate({
+        to: "/groups/$groupId",
+        params: { groupId },
+        search: clearBotGroupSearchOverlay(search, "panel"),
+        replace: true,
+      });
+    }
+  }, [detailsCardMode, groupDetailsOpen, groupId, hostRef, navigate, openManagePanel, search]);
 
   const roster = workspace.roster;
   const group = roster?.groups.find((candidate) => candidate.id === groupId) ?? null;
@@ -3200,7 +3477,7 @@ export function SilanGroupPage({
                 providerLabelsByInstanceId={providerLabelsByInstanceId}
                 runningBotIds={presence.runningBotIds}
                 waitingBotIds={presence.waitingBotIds}
-                onRequestDissolve={() => setDissolveDialogOpen(true)}
+                onRequestDissolve={() => handleGroupDialogOpenChange("dissolve", true)}
                 onRequestCreateBot={(tab) => setCreateBotTab(tab)}
               />
             ) : null}
@@ -3223,9 +3500,29 @@ export function SilanGroupPage({
           />
         ) : null}
 
+        {renameDialogOpen ? (
+          <RenameGroupDialog
+            key={`${group.id}:${group.revision}`}
+            environmentId={environmentId}
+            group={group}
+            onOpenChange={(nextOpen) => handleGroupDialogOpenChange("rename", nextOpen)}
+          />
+        ) : null}
+
+        {addMemberDialogOpen ? (
+          <AddGroupMemberDialog
+            key={`${group.id}:${group.revision}`}
+            environmentId={environmentId}
+            group={group}
+            bots={bots}
+            onOpenChange={(nextOpen) => handleGroupDialogOpenChange("addMember", nextOpen)}
+            onRequestCreateBot={(tab) => setCreateBotTab(tab)}
+          />
+        ) : null}
+
         <DissolveGroupDialog
           open={dissolveDialogOpen}
-          onOpenChange={setDissolveDialogOpen}
+          onOpenChange={(nextOpen) => handleGroupDialogOpenChange("dissolve", nextOpen)}
           environmentId={environmentId}
           group={group}
           activeBotIds={activeWorkSummary.activeBotIds}

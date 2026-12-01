@@ -17,7 +17,7 @@ function BotDetailRouteView() {
   ) {
     return <HostedEmptyState />;
   }
-  return <SilanBotPage botId={botId} search={search} />;
+  return <SilanBotPage key={botId} botId={botId} search={search} />;
 }
 
 export const Route = createFileRoute("/_chat/bots/$botId")({

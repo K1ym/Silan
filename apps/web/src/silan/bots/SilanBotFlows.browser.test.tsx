@@ -1625,4 +1625,137 @@ describe("SilanBotFlows browser interactions", () => {
       expect(input?.mountId).toBeUndefined();
     });
   });
+
+  it("opens Bot and Group dialogs from URL search on the current page and clears params on close", async () => {
+    await setup();
+    const botExtra = SilanBotId.make("bot-extra");
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Owns migrations.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+        {
+          id: botExtra,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Reviewer",
+          avatar: { seed: "qa" },
+          summary: "Checks diffs.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 1,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [makeGroup()],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    // A09 (Bot): triggering search.dialog="rename" while already mounted on the same Bot opens Rename dialog pre-filled.
+    await using botScreen = await render(
+      <SidebarProvider>
+        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/bots/bot-a" },
+    );
+    await botScreen.rerender(
+      <SidebarProvider>
+        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID, dialog: "rename" }} />
+      </SidebarProvider>,
+    );
+    await expect.element(page.getByRole("heading", { name: "Rename Bot" })).toBeVisible();
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toHaveValue("Engineer");
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => {
+      expect(botScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
+    });
+
+    // A04 + A09 (Group): search.dialog="rename" and search.dialog="addMember" open dialogs and clear search on close.
+    await using groupScreen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
+    await groupScreen.rerender(
+      <SidebarProvider>
+        <SilanGroupPage
+          groupId={GROUP_ID}
+          search={{ environmentId: ENV_ID, panel: "manage", dialog: "rename" }}
+        />
+      </SidebarProvider>,
+    );
+    await expect
+      .element(page.getByRole("textbox", { name: "Group name" }))
+      .toHaveValue("Release Gate");
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => {
+      expect(groupScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
+    });
+
+    await groupScreen.rerender(
+      <SidebarProvider>
+        <SilanGroupPage
+          groupId={GROUP_ID}
+          search={{ environmentId: ENV_ID, panel: "manage", dialog: "addMember" }}
+        />
+      </SidebarProvider>,
+    );
+    await expect.element(page.getByRole("heading", { name: "Add Bot to Group" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /Reviewer/ })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => {
+      expect(groupScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
+    });
+  });
 });
