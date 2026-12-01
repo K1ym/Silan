@@ -703,6 +703,8 @@ it.effect("runs the bounded subtask eval through the scripted model endpoint", (
       Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
         const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
         seenBodies.push(body);
+        if (body.messages.at(-1)?.role === "tool")
+          return frame({ content: "Planned from the four notes I read." }, "stop");
         return frame(
           {
             tool_calls: [0, 1, 2, 3, 4].map((index) => ({
@@ -718,13 +720,16 @@ it.effect("runs the bounded subtask eval through the scripted model endpoint", (
     expect(seenBodies[0]?.reasoning_effort).toBe("low");
     expect(readSystemContent(seenBodies[0]!)).toContain("上午 9:30 到 12:00 专注度最高");
     const firstTurn = deepWorkTurns[0];
-    expect(
-      firstTurn && "diagnostics" in firstTurn ? firstTurn.diagnostics : undefined,
-    ).toMatchObject({
-      failure: "invalidResponse",
+    const diagnostics = firstTurn && "diagnostics" in firstTurn ? firstTurn.diagnostics : undefined;
+    expect(diagnostics).toMatchObject({
       maxCallsInRound: 5,
       calledProposeWorkingRule: false,
       noteContentWritten: false,
     });
+    expect(diagnostics?.failure).toBeNull();
+    const surplus = seenBodies[1]?.messages.find(
+      (message) => message.role === "tool" && message.tool_call_id === "c-4",
+    );
+    expect(surplus?.content).toContain("roundCallLimit");
   }),
 );
