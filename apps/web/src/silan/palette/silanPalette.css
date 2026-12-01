@@ -71,8 +71,25 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-palette-chip]:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-palette-chip] {
+    transition:
+      background-color var(--silan-dur-press, 120ms) ease-out,
+      color var(--silan-dur-press, 120ms) ease-out;
+  }
+
+  [data-silan-palette-chip]:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 [data-silan-palette-chip]:hover {

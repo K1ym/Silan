@@ -299,3 +299,32 @@
 [data-silan-inb-calm-flower] {
   color: var(--silan-inb-flower-fill);
 }
+
+[data-silan-inb-btn],
+[data-silan-inb-spf-chip] {
+  transition:
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    box-shadow var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-inb-btn]:active:not(:disabled),
+[data-silan-inb-spf-chip]:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-inb-btn],
+  [data-silan-inb-spf-chip] {
+    transition:
+      background-color var(--silan-dur-press, 120ms) ease-out,
+      color var(--silan-dur-press, 120ms) ease-out,
+      box-shadow var(--silan-dur-press, 120ms) ease-out;
+  }
+
+  [data-silan-inb-btn]:active:not(:disabled),
+  [data-silan-inb-spf-chip]:active:not(:disabled) {
+    transform: none;
+  }
+}

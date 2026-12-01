@@ -169,9 +169,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --silan-dur-press: 0ms;
-    --silan-dur-enter: 0ms;
-    --silan-dur-exit: 0ms;
+    /* Reduced motion is not zero feedback: keep short opacity/color durations, zero spatial ones. */
+    --silan-dur-press: 120ms;
+    --silan-dur-enter: 120ms;
+    --silan-dur-exit: 100ms;
     --silan-dur-glide: 0ms;
     --silan-dur-drawer: 0ms;
     --silan-dur-collapse: 0ms;
@@ -373,10 +374,25 @@ html[data-theme-id="silan-white"] {
   }
 }
 
+[data-silan-nested-shell] {
+  position: relative;
+  overflow-x: clip;
+}
+
 [data-silan-rail-btn] {
   width: var(--silan-rail-btn-size);
   height: var(--silan-rail-btn-size);
   border-radius: var(--silan-rail-btn-radius);
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out),
+    opacity var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-rail-btn]:active:not(:disabled),
+[data-silan-rail-btn][data-pressed]:not(:disabled) {
+  transform: scale(0.97);
 }
 
 /* Ultra-narrow (< 640px, 390px): 0px bezel, full-bleed paper, top-left [◧] trigger. */
@@ -478,7 +494,7 @@ html[data-theme-id="silan-white"] {
   [data-silan-nested-shell] > [data-silan-rail] {
     width: var(--silan-rail-width);
     height: 100%;
-    background: transparent;
+    background: var(--silan-tray);
     padding-top: var(--silan-rail-pt);
     padding-bottom: 8px;
   }
@@ -491,18 +507,37 @@ html[data-theme-id="silan-white"] {
     padding-top: 42px;
   }
 
+  /* Silan commits sidebar layout once and animates only GPU transform/opacity (no per-frame width). */
+  [data-silan-nested-shell] [data-slot="sidebar-gap"] {
+    transition: none;
+  }
+
   [data-silan-nested-shell] [data-slot="sidebar-container"] {
     top: var(--silan-shell-pad);
     bottom: var(--silan-shell-pad);
     height: auto;
     inset-inline-start: var(--silan-rail-width);
+    opacity: 1;
+    transform: none;
+    transition:
+      transform var(--silan-dur-drawer) var(--silan-ease-drawer),
+      opacity var(--silan-dur-drawer) var(--silan-ease-drawer);
   }
 
   [data-silan-nested-shell]
     [data-slot="sidebar"][data-state="collapsed"]
     [data-slot="sidebar-container"] {
-    inset-inline-start: calc(var(--sidebar-width) * -1 - 24px);
+    inset-inline-start: var(--silan-rail-width);
+    opacity: 0;
+    transform: translateX(calc(-100% - var(--silan-shell-gap)));
     pointer-events: none;
+  }
+
+  [dir="rtl"]
+    [data-silan-nested-shell]
+    [data-slot="sidebar"][data-state="collapsed"]
+    [data-slot="sidebar-container"] {
+    transform: translateX(calc(100% + var(--silan-shell-gap)));
   }
 
   [data-silan-nested-shell] [data-slot="sidebar-inner"] {
@@ -536,10 +571,9 @@ html[data-theme-id="silan-white"] {
     background: var(--silan-paper);
     box-shadow: var(--silan-paper-lift);
     overflow: hidden;
-  }
-
-  [data-silan-nested-shell][data-panel-animations="true"] > [data-slot="sidebar-inset"] {
-    transition: margin-inline-start var(--silan-dur-drawer) var(--silan-ease-drawer);
+    transition:
+      transform var(--silan-dur-drawer) var(--silan-ease-drawer),
+      opacity var(--silan-dur-enter) ease-out;
   }
 
   [data-silan-nested-shell] > [data-slot="sidebar-inset"]::after {
@@ -619,10 +653,10 @@ html[data-theme-id="silan-white"] {
 }
 
 /* Inline landscape right-panel paper across ALL landscape widths (ui-right-panel-nested).
-   Width resizing is owned by inner [data-preview-panel-mode="inline"], which disables transitions
-   inline during drag resize; only animate the wrapper's gap and opacity here. */
+   Layout commits once; open/close animates GPU transform + opacity only (never width or margin). */
 [data-silan-nested-shell] > [data-silan-right-paper] {
   position: relative;
+  z-index: 2;
   display: flex;
   height: 100%;
   min-height: 0;
@@ -630,30 +664,57 @@ html[data-theme-id="silan-white"] {
   background: var(--silan-paper);
   overflow: hidden;
   flex-shrink: 0;
-}
-
-[data-silan-nested-shell][data-panel-animations="true"] > [data-silan-right-paper] {
+  transform: none;
+  visibility: visible;
   transition:
-    margin-inline-start var(--silan-dur-drawer) var(--silan-ease-drawer),
-    opacity var(--silan-dur-drawer) var(--silan-ease-drawer);
+    transform var(--silan-dur-drawer) var(--silan-ease-drawer),
+    opacity var(--silan-dur-drawer) var(--silan-ease-drawer),
+    visibility 0s linear 0s;
 }
 
 [data-silan-nested-shell] > [data-silan-right-paper][data-open="false"] {
+  position: absolute;
+  top: var(--silan-shell-pad);
+  bottom: var(--silan-shell-pad);
+  inset-inline-end: var(--silan-shell-pad);
+  height: auto;
+  z-index: 15;
   opacity: 0;
+  transform: translateX(28px);
   pointer-events: none;
+  visibility: hidden;
+  transition:
+    transform var(--silan-dur-exit) ease-out,
+    opacity var(--silan-dur-exit) ease-out,
+    visibility 0s linear var(--silan-dur-exit);
+}
+
+[dir="rtl"] [data-silan-nested-shell] > [data-silan-right-paper][data-open="false"] {
+  transform: translateX(-28px);
+}
+
+[data-silan-nested-shell]
+  > [data-silan-right-paper][data-open="false"]:not([data-maximized="true"])
+  [data-preview-panel-mode="inline"] {
+  width: var(--preview-panel-width, 0px) !important;
 }
 
 [data-silan-nested-shell] > [data-silan-right-paper][data-open="true"] {
   margin-inline-start: var(--silan-shell-gap);
   box-shadow: var(--silan-paper-lift);
   opacity: 1;
+  transform: none;
 }
 
 @starting-style {
-  [data-silan-nested-shell][data-panel-animations="true"]
-    > [data-silan-right-paper][data-open="true"] {
-    margin-inline-start: 0;
+  [data-silan-nested-shell] > [data-silan-right-paper][data-open="true"] {
     opacity: 0;
+    transform: translateX(28px);
+  }
+
+  [dir="rtl"] [data-silan-nested-shell] > [data-silan-right-paper][data-open="true"] {
+    opacity: 0;
+    transform: translateX(-28px);
   }
 }
 
@@ -713,10 +774,8 @@ html[data-theme-id="silan-white"] {
   background: transparent;
 }
 
-[data-silan-nested-shell][data-panel-animations="true"]
-  > [data-silan-right-paper]
-  [data-preview-panel-mode="inline"] {
-  transition-timing-function: var(--silan-ease-drawer);
+[data-silan-nested-shell] > [data-silan-right-paper] [data-preview-panel-mode="inline"] {
+  transition: none;
 }
 
 /* Narrow (< 960px) [◧] trigger 6px ochre dot & Floating Drawer sheet styling (ui-narrow). */
@@ -753,6 +812,20 @@ html[data-theme-id="silan-white"] {
   color: var(--foreground);
   box-shadow: var(--silan-overlay-shadow);
   overflow: hidden;
+  transition:
+    transform var(--silan-dur-drawer) var(--silan-ease-drawer),
+    opacity var(--silan-dur-drawer) var(--silan-ease-drawer);
+}
+
+[data-slot="sidebar"][data-mobile="true"][data-silan-sidebar][data-starting-style],
+[data-slot="sidebar"][data-mobile="true"][data-silan-sidebar][data-ending-style] {
+  transform: translateX(-28px);
+  opacity: 0;
+}
+
+[dir="rtl"] [data-slot="sidebar"][data-mobile="true"][data-silan-sidebar][data-starting-style],
+[dir="rtl"] [data-slot="sidebar"][data-mobile="true"][data-silan-sidebar][data-ending-style] {
+  transform: translateX(28px);
 }
 
 @media (min-width: 640px) and (max-width: 959px) {
@@ -806,8 +879,14 @@ html[data-theme-id="silan-white"] {
   text-decoration: none;
   outline: none;
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-drawer-seg-btn]:active:not(:disabled),
+[data-silan-drawer-seg-btn][data-pressed]:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-drawer-seg-btn]:hover {
@@ -874,7 +953,8 @@ html[data-theme-id="silan-white"] {
   opacity: 0.88;
 }
 
-[data-silan-ink-btn="sm"]:active:not(:disabled) {
+[data-silan-ink-btn="sm"]:active:not(:disabled),
+[data-silan-ink-btn="sm"][data-pressed]:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -897,8 +977,14 @@ html[data-theme-id="silan-white"] {
   text-decoration: none;
   outline: none;
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-drawer-icon-btn]:active:not(:disabled),
+[data-silan-drawer-icon-btn][data-pressed]:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-drawer-icon-btn]:hover,
@@ -937,7 +1023,20 @@ html[data-theme-id="silan-white"] {
   color: var(--foreground);
   box-shadow: var(--silan-overlay-shadow);
   overflow: hidden;
-  transition: width var(--silan-dur-drawer) var(--silan-ease-drawer);
+  transition:
+    transform var(--silan-dur-drawer) var(--silan-ease-drawer),
+    opacity var(--silan-dur-drawer) var(--silan-ease-drawer);
+}
+
+[data-slot="sheet-popup"][data-silan-side-peek][data-starting-style],
+[data-slot="sheet-popup"][data-silan-side-peek][data-ending-style] {
+  transform: translateX(28px);
+  opacity: 0;
+}
+
+[dir="rtl"] [data-slot="sheet-popup"][data-silan-side-peek][data-starting-style],
+[dir="rtl"] [data-slot="sheet-popup"][data-silan-side-peek][data-ending-style] {
+  transform: translateX(-28px);
 }
 
 @media (min-width: 640px) {
@@ -991,6 +1090,14 @@ html[data-theme-id="silan-white"] {
   font-weight: var(--silan-font-weight-medium);
   cursor: pointer;
   outline: none;
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-peek-back]:active:not(:disabled),
+[data-silan-peek-open-full]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-peek-open-full] {
@@ -1196,11 +1303,19 @@ html[data-theme-id]:not([data-theme-id=""]):not([data-theme-id="silan-white"]) {
 
 button[data-silan-trace-trigger] {
   cursor: pointer;
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
 }
 
 button[data-silan-trace-trigger]:hover {
   background: var(--color-silan-row);
   color: var(--foreground);
+}
+
+button[data-silan-trace-trigger]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 button[data-silan-trace-trigger]:focus-visible {
@@ -1242,9 +1357,14 @@ button[data-silan-trace-trigger]:focus-visible {
   cursor: pointer;
   outline: none;
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out,
-    box-shadow 120ms ease-out;
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out),
+    box-shadow var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-trace-pill]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-trace-pill][data-pill-kind="memory"] {
@@ -1354,20 +1474,69 @@ button[data-silan-trace-trigger]:focus-visible {
   }
 
   [data-silan-trace-flower] g[data-plate-group="ochre"],
-  [data-silan-trace-drawer],
-  [data-silan-nested-shell][data-panel-animations="true"] > [data-slot="sidebar-inset"],
-  [data-silan-nested-shell][data-panel-animations="true"] > [data-silan-right-paper],
-  [data-slot="sheet-popup"][data-silan-side-peek],
-  [data-silan-ink-btn="sm"],
-  .silan-collapse-row {
+  [data-silan-trace-drawer] {
     transition: none;
   }
 
-  [data-silan-nested-shell] > [data-slot="sidebar-inset"] > * {
-    animation: none;
+  .silan-collapse-row {
+    transition: opacity var(--silan-dur-exit) ease-out;
   }
 
-  [data-silan-ink-btn="sm"]:active:not(:disabled) {
+  [data-silan-nested-shell] [data-slot="sidebar-container"],
+  [data-silan-nested-shell] > [data-slot="sidebar-inset"],
+  [data-slot="sidebar"][data-mobile="true"][data-silan-sidebar],
+  [data-slot="sheet-popup"][data-silan-side-peek] {
+    transition: opacity var(--silan-dur-enter) ease-out;
+  }
+
+  [data-silan-nested-shell] > [data-silan-right-paper] {
+    transition:
+      opacity var(--silan-dur-enter) ease-out,
+      visibility 0s linear 0s;
+  }
+
+  [data-silan-nested-shell] > [data-silan-right-paper][data-open="false"] {
+    transform: none;
+    transition:
+      opacity var(--silan-dur-exit) ease-out,
+      visibility 0s linear var(--silan-dur-exit);
+  }
+
+  [dir="rtl"] [data-silan-nested-shell] > [data-silan-right-paper][data-open="false"] {
+    transform: none;
+  }
+
+  @starting-style {
+    [data-silan-nested-shell] > [data-silan-right-paper][data-open="true"],
+    [dir="rtl"] [data-silan-nested-shell] > [data-silan-right-paper][data-open="true"] {
+      transform: none;
+    }
+  }
+
+  [data-silan-nested-shell]
+    [data-slot="sidebar"][data-state="collapsed"]
+    [data-slot="sidebar-container"],
+  [dir="rtl"]
+    [data-silan-nested-shell]
+    [data-slot="sidebar"][data-state="collapsed"]
+    [data-slot="sidebar-container"],
+  [data-slot="sidebar"][data-mobile="true"][data-silan-sidebar][data-starting-style],
+  [data-slot="sidebar"][data-mobile="true"][data-silan-sidebar][data-ending-style],
+  [dir="rtl"] [data-slot="sidebar"][data-mobile="true"][data-silan-sidebar][data-starting-style],
+  [dir="rtl"] [data-slot="sidebar"][data-mobile="true"][data-silan-sidebar][data-ending-style],
+  [data-slot="sheet-popup"][data-silan-side-peek][data-starting-style],
+  [data-slot="sheet-popup"][data-silan-side-peek][data-ending-style],
+  [dir="rtl"] [data-slot="sheet-popup"][data-silan-side-peek][data-starting-style],
+  [dir="rtl"] [data-slot="sheet-popup"][data-silan-side-peek][data-ending-style] {
+    transform: none;
+  }
+
+  [data-silan-ink-btn="sm"] {
+    transition: opacity var(--silan-dur-press) ease-out;
+  }
+
+  [data-silan-ink-btn="sm"]:active:not(:disabled),
+  [data-silan-ink-btn="sm"][data-pressed]:not(:disabled) {
     transform: none;
   }
 }
@@ -1457,7 +1626,13 @@ button[data-silan-trace-trigger]:focus-visible {
   font-weight: 500;
   cursor: pointer;
   outline: none;
-  transition: background-color 120ms ease-out;
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-card-btn]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-card-btn]:disabled {
@@ -1529,7 +1704,15 @@ button[data-silan-trace-trigger]:focus-visible {
 [data-silan-pill-btn] {
   background: var(--background);
   box-shadow: inset 0 0 0 1px var(--border);
-  transition: background-color 120ms ease-out;
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+a[data-silan-fchip]:active,
+button[data-silan-fchip]:active:not(:disabled),
+[data-silan-pill-btn]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .dark [data-silan-fchip],
@@ -1586,8 +1769,13 @@ button[data-silan-fchip]:hover,
   cursor: pointer;
   outline: none;
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-echip]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-echip-disc] {
@@ -1629,7 +1817,7 @@ button[data-silan-fchip]:hover,
 
 @media (prefers-reduced-motion: reduce) {
   [data-silan-glide-highlight] {
-    transition: none;
+    transition: opacity var(--silan-dur-press) ease-out;
   }
 }
 
@@ -1753,6 +1941,9 @@ button[data-silan-fchip]:hover,
   padding-inline: 12px;
   background: var(--silan-white);
   color: var(--silan-cobalt);
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
 }
 
 [data-silan-now-btn="primary"]:hover {
@@ -1768,6 +1959,14 @@ button[data-silan-fchip]:hover,
   padding-inline: 12px;
   background: color-mix(in srgb, var(--silan-white) 16%, transparent);
   color: var(--silan-white);
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-now-btn="primary"]:active:not(:disabled),
+[data-silan-now-btn="secondary"]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-now-btn="secondary"]:hover {
@@ -1855,6 +2054,13 @@ button[data-silan-fchip]:hover,
 /* Selected Space / Topic / Bot / Group row in the sidebar: full-row subtle fill + 3px cobalt bar on the panel edge. */
 [data-silan-row] {
   border-radius: var(--silan-row-radius);
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-row]:active:not(:has([data-slot="button"]:active)) {
+  transform: scale(0.99);
 }
 
 [data-silan-row][data-selected],
@@ -2119,7 +2325,13 @@ button[data-silan-fchip]:hover,
   position: relative;
   color: var(--muted-foreground);
   font-weight: 400;
-  transition: color 120ms ease-out;
+  transition:
+    color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-subtab]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-subtab]:hover {
@@ -2415,9 +2627,14 @@ button[data-silan-fchip]:hover,
   color: var(--muted-foreground);
   box-shadow: inset 0 0 0 1px var(--border);
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out,
-    box-shadow 120ms ease-out;
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out),
+    box-shadow var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-notes-fchip]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-notes-fchip]:hover {
@@ -2435,6 +2652,13 @@ button[data-silan-fchip]:hover,
 
 [data-silan-note-row] {
   font-size: var(--silan-type-body-size);
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-note-row]:active:not(:has([data-slot="button"]:active)) {
+  transform: scale(0.99);
 }
 
 [data-silan-note-row][data-active="true"] {
@@ -2457,4 +2681,54 @@ button[data-silan-fchip]:hover,
 [data-silan-note-row][data-multi-selected="true"] {
   background: var(--color-silan-accent-surface);
   color: var(--primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-rail-btn],
+  [data-silan-drawer-seg-btn],
+  [data-silan-drawer-icon-btn],
+  [data-silan-peek-back],
+  [data-silan-peek-open-full],
+  button[data-silan-trace-trigger],
+  [data-silan-trace-pill],
+  [data-silan-card-btn],
+  [data-silan-fchip],
+  [data-silan-pill-btn],
+  [data-silan-echip],
+  [data-silan-now-btn="primary"],
+  [data-silan-now-btn="secondary"],
+  [data-silan-row],
+  [data-silan-subtab],
+  [data-silan-notes-fchip],
+  [data-silan-note-row] {
+    transition:
+      background-color var(--silan-dur-press) ease-out,
+      color var(--silan-dur-press) ease-out,
+      opacity var(--silan-dur-press) ease-out,
+      box-shadow var(--silan-dur-press) ease-out;
+  }
+
+  [data-silan-rail-btn]:active:not(:disabled),
+  [data-silan-rail-btn][data-pressed]:not(:disabled),
+  [data-silan-drawer-seg-btn]:active:not(:disabled),
+  [data-silan-drawer-seg-btn][data-pressed]:not(:disabled),
+  [data-silan-drawer-icon-btn]:active:not(:disabled),
+  [data-silan-drawer-icon-btn][data-pressed]:not(:disabled),
+  [data-silan-peek-back]:active:not(:disabled),
+  [data-silan-peek-open-full]:active:not(:disabled),
+  button[data-silan-trace-trigger]:active:not(:disabled),
+  [data-silan-trace-pill]:active:not(:disabled),
+  [data-silan-card-btn]:active:not(:disabled),
+  a[data-silan-fchip]:active,
+  button[data-silan-fchip]:active:not(:disabled),
+  [data-silan-pill-btn]:active:not(:disabled),
+  [data-silan-echip]:active:not(:disabled),
+  [data-silan-now-btn="primary"]:active:not(:disabled),
+  [data-silan-now-btn="secondary"]:active:not(:disabled),
+  [data-silan-row]:active:not(:has([data-slot="button"]:active)),
+  [data-silan-subtab]:active:not(:disabled),
+  [data-silan-notes-fchip]:active:not(:disabled),
+  [data-silan-note-row]:active:not(:has([data-slot="button"]:active)) {
+    transform: none;
+  }
 }

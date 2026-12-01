@@ -32,7 +32,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   [data-silan-glide-highlight] {
-    transition: none;
+    transition: opacity var(--silan-dur-press, 120ms) ease-out;
   }
 }
 

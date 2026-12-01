@@ -309,7 +309,11 @@ function Sidebar({
     (settings) => settings.panelAnimationDurationMs,
   );
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const panelAnimationsActive = panelAnimationDurationMs > 0 && !prefersReducedMotion;
+  const isSilanSidebar =
+    "data-silan-sidebar" in props &&
+    props["data-silan-sidebar" as keyof typeof props] !== undefined;
+  const panelAnimationsActive =
+    isSilanSidebar || (panelAnimationDurationMs > 0 && !prefersReducedMotion);
   const offcanvasCollapsed = !isMobile && collapsible === "offcanvas" && state === "collapsed";
 
   const resolvedResizable = resolveSidebarResizable({ collapsible, isMobile, resizable });

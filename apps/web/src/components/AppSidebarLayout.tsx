@@ -3,10 +3,13 @@ import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 import {
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useLocation, useRouter, type AnyRouter } from "@tanstack/react-router";
 
@@ -38,7 +41,9 @@ import {
   PanelAnimationSuppressionProvider,
   usePanelAnimationSettings,
   usePanelNavigationSuppression,
+  useSilanShellMotion,
 } from "../panelAnimations";
+import { observeResize } from "../lib/observeResize";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
@@ -452,6 +457,77 @@ function SidebarControl({
   );
 }
 
+function readTranslateX(element: HTMLElement): number {
+  const transform = getComputedStyle(element).transform;
+  if (!transform || transform === "none") return 0;
+  return new DOMMatrixReadOnly(transform).m41;
+}
+
+/** FLIP-slides Silan's main paper on desktop sidebar toggles so layout commits once and only transform animates. */
+function SilanShellFlipMotion({
+  wrapperRef,
+}: {
+  readonly wrapperRef: RefObject<HTMLDivElement | null>;
+}) {
+  const { state, isMobile } = useSidebar();
+  const { active } = useSilanShellMotion();
+  const lastStateRef = useRef<typeof state | null>(null);
+  const lastLeftRef = useRef<number | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks resting sidebar-inset left edge across resizes for FLIP sidebar toggles
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    const inset = wrapper?.querySelector<HTMLElement>(":scope > [data-slot='sidebar-inset']");
+    if (!inset || isMobile) return;
+    const recordRestingLeft = () => {
+      lastLeftRef.current = inset.getBoundingClientRect().left - readTranslateX(inset);
+    };
+    return observeResize(inset, recordRestingLeft);
+  }, [isMobile, wrapperRef]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- commits a pre-paint FLIP transform on desktop sidebar collapse/expand toggles
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    const inset = wrapper?.querySelector<HTMLElement>(":scope > [data-slot='sidebar-inset']");
+    if (!inset || isMobile) {
+      lastStateRef.current = null;
+      lastLeftRef.current = null;
+      return;
+    }
+
+    const prevState = lastStateRef.current;
+    const prevLeft = lastLeftRef.current;
+    if (prevState === null) {
+      lastStateRef.current = state;
+      lastLeftRef.current = inset.getBoundingClientRect().left - readTranslateX(inset);
+      return;
+    }
+    if (prevState === state) return;
+
+    const currentVisualLeft = (prevLeft ?? 0) + readTranslateX(inset);
+    inset.style.transition = "none";
+    inset.style.transform = "none";
+    const nextLeft = inset.getBoundingClientRect().left;
+    lastStateRef.current = state;
+    lastLeftRef.current = nextLeft;
+
+    const deltaX = currentVisualLeft - nextLeft;
+    if (!active || prevLeft === null || Math.abs(deltaX) < 0.5) {
+      inset.style.removeProperty("transition");
+      inset.style.removeProperty("transform");
+      return;
+    }
+
+    inset.style.transform = `translateX(${deltaX}px)`;
+    // Flush the starting transform once before paint so the CSS transition plays from deltaX -> none.
+    void inset.offsetWidth;
+    inset.style.removeProperty("transition");
+    inset.style.removeProperty("transform");
+  }, [active, isMobile, state, wrapperRef]);
+
+  return null;
+}
+
 export function AppSidebarLayout({
   children,
   showSidebar = true,
@@ -462,6 +538,7 @@ export function AppSidebarLayout({
   shell?: AppSidebarShell;
 }) {
   const gt = useGT();
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const sidebarLabel = shell?.label ?? gt("Threads");
   const sidebarArea = workspaceAreaProps("sidebar", 0, sidebarLabel);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
@@ -519,6 +596,7 @@ export function AppSidebarLayout({
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
       <SidebarProvider
+        ref={wrapperRef}
         className={cn(
           "h-dvh! min-h-0!",
           // On >= 960px, tokens.css sets --workspace-titlebar-content-left to --workspace-gutter-start.
@@ -530,6 +608,7 @@ export function AppSidebarLayout({
         storageKey="chat_thread_sidebar_open"
         style={sidebarProviderStyle}
       >
+        {shell && showSidebar ? <SilanShellFlipMotion wrapperRef={wrapperRef} /> : null}
         {showSidebar ? (
           <>
             {shell ? (

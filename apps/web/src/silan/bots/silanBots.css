@@ -777,3 +777,65 @@ button[data-silan-bot-space-chip]:hover {
   border-radius: 999px;
   transition: width 160ms ease-out;
 }
+
+button[data-silan-bot-space-chip],
+[data-silan-bot-tab],
+[data-silan-grp-ppl-pill],
+[data-silan-grp-role-sel],
+[data-silan-create-mode-tab],
+[data-silan-tpl-cat-pill] {
+  transition:
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    box-shadow var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+button[data-silan-bot-space-chip]:active:not(:disabled),
+[data-silan-bot-tab]:active:not(:disabled),
+[data-silan-grp-ppl-pill]:active:not(:disabled),
+[data-silan-grp-role-sel]:active:not(:disabled),
+[data-silan-create-mode-tab]:active:not(:disabled),
+[data-silan-tpl-cat-pill]:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+[data-silan-grp-at-item],
+[data-silan-tpl-card] {
+  transition:
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    box-shadow var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-grp-at-item]:active:not(:disabled),
+[data-silan-tpl-card]:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button[data-silan-bot-space-chip],
+  [data-silan-bot-tab],
+  [data-silan-grp-ppl-pill],
+  [data-silan-grp-role-sel],
+  [data-silan-create-mode-tab],
+  [data-silan-tpl-cat-pill],
+  [data-silan-grp-at-item],
+  [data-silan-tpl-card] {
+    transition:
+      background-color var(--silan-dur-press, 120ms) ease-out,
+      color var(--silan-dur-press, 120ms) ease-out,
+      box-shadow var(--silan-dur-press, 120ms) ease-out;
+  }
+
+  button[data-silan-bot-space-chip]:active:not(:disabled),
+  [data-silan-bot-tab]:active:not(:disabled),
+  [data-silan-grp-ppl-pill]:active:not(:disabled),
+  [data-silan-grp-role-sel]:active:not(:disabled),
+  [data-silan-create-mode-tab]:active:not(:disabled),
+  [data-silan-tpl-cat-pill]:active:not(:disabled),
+  [data-silan-grp-at-item]:active:not(:disabled),
+  [data-silan-tpl-card]:active:not(:disabled) {
+    transform: none;
+  }
+}

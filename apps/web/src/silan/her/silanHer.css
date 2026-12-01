@@ -143,3 +143,32 @@
   background: var(--background);
   box-shadow: inset 0 0 0 1.4px var(--primary);
 }
+
+[data-silan-her-space-chip],
+[data-silan-her-tab] {
+  transition:
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    box-shadow var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-her-space-chip]:active:not(:disabled),
+[data-silan-her-tab]:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-her-space-chip],
+  [data-silan-her-tab] {
+    transition:
+      background-color var(--silan-dur-press, 120ms) ease-out,
+      color var(--silan-dur-press, 120ms) ease-out,
+      box-shadow var(--silan-dur-press, 120ms) ease-out;
+  }
+
+  [data-silan-her-space-chip]:active:not(:disabled),
+  [data-silan-her-tab]:active:not(:disabled) {
+    transform: none;
+  }
+}

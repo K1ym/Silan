@@ -223,13 +223,18 @@
   cursor: pointer;
   outline: none;
   transition:
-    background-color 140ms ease-out,
-    color 140ms ease-out;
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
 }
 
 [data-silan-pill-ic]:hover:not(:disabled) {
   background: var(--color-silan-row);
   color: var(--foreground);
+}
+
+[data-silan-pill-ic]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-pill-ic]:focus-visible {
@@ -254,9 +259,10 @@
   cursor: default;
   outline: none;
   transition:
-    background-color 140ms ease-out,
-    color 140ms ease-out,
-    opacity 140ms ease-out;
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    opacity var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
 }
 
 [data-silan-pill-send][data-ready="true"],
@@ -269,6 +275,12 @@
 [data-silan-pill-send][data-ready="true"]:hover:not(:disabled),
 [data-silan-pill-send][data-state="ready"]:hover:not(:disabled) {
   opacity: 0.92;
+}
+
+[data-silan-pill-send][data-ready="true"]:active:not(:disabled),
+[data-silan-pill-send][data-state="ready"]:active:not(:disabled),
+[data-silan-pill-send][data-state="stop"]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-pill-send][data-state="stop"] {
@@ -313,9 +325,15 @@
   cursor: pointer;
   outline: none;
   transition:
-    background-color 140ms ease-out,
-    box-shadow 140ms ease-out,
-    color 140ms ease-out;
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    box-shadow var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-pill-chip]:active:not(:disabled),
+[data-silan-model-capsule]:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 [data-silan-pill-chip]:hover:not(:disabled),
@@ -1158,7 +1176,41 @@
   color: var(--muted-foreground);
 }
 
+[data-silan-rail-reset],
+[data-silan-binary-btn],
+[data-silan-scope-btn],
+[data-silan-pop-search-clear],
+[data-silan-att-thumb-rm],
+[data-silan-att-rm] {
+  transition:
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-pop-star] {
+  transition:
+    opacity var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-rail-reset]:active:not(:disabled),
+[data-silan-binary-btn]:active:not(:disabled),
+[data-silan-scope-btn]:active:not(:disabled),
+[data-silan-pop-search-clear]:active:not(:disabled),
+[data-silan-pop-star]:active:not(:disabled),
+[data-silan-att-thumb-rm]:active:not(:disabled),
+[data-silan-att-rm]:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  [data-silan-rail-fill],
+  [data-silan-rail-knob] {
+    transition: none;
+  }
+
   [data-silan-composer][data-pill-layout],
   [data-silan-pill-ic],
   [data-silan-pill-send],
@@ -1166,9 +1218,33 @@
   [data-silan-model-capsule],
   [data-silan-pop-row],
   [data-silan-pop-star],
-  [data-silan-rail-fill],
-  [data-silan-rail-knob] {
-    transition: none;
+  [data-silan-rail-reset],
+  [data-silan-binary-btn],
+  [data-silan-scope-btn],
+  [data-silan-pop-search-clear],
+  [data-silan-att-thumb-rm],
+  [data-silan-att-rm] {
+    transition:
+      background-color var(--silan-dur-press, 120ms) ease-out,
+      color var(--silan-dur-press, 120ms) ease-out,
+      opacity var(--silan-dur-press, 120ms) ease-out,
+      box-shadow var(--silan-dur-press, 120ms) ease-out;
+  }
+
+  [data-silan-pill-ic]:active:not(:disabled),
+  [data-silan-pill-send][data-ready="true"]:active:not(:disabled),
+  [data-silan-pill-send][data-state="ready"]:active:not(:disabled),
+  [data-silan-pill-send][data-state="stop"]:active:not(:disabled),
+  [data-silan-pill-chip]:active:not(:disabled),
+  [data-silan-model-capsule]:active:not(:disabled),
+  [data-silan-rail-reset]:active:not(:disabled),
+  [data-silan-binary-btn]:active:not(:disabled),
+  [data-silan-scope-btn]:active:not(:disabled),
+  [data-silan-pop-search-clear]:active:not(:disabled),
+  [data-silan-pop-star]:active:not(:disabled),
+  [data-silan-att-thumb-rm]:active:not(:disabled),
+  [data-silan-att-rm]:active:not(:disabled) {
+    transform: none;
   }
 
   [data-silan-model-popover],

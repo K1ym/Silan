@@ -38,6 +38,14 @@ export function usePanelAnimationSettings(): {
   return { active: durationMs > 0 && !prefersReducedMotion && !suppressed, durationMs };
 }
 
+export function useSilanShellMotion(): {
+  readonly active: boolean;
+  readonly reducedMotion: boolean;
+} {
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  return { active: !reducedMotion, reducedMotion };
+}
+
 export function usePanelPresence<T>(
   open: boolean,
   value: T | null,
