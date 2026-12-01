@@ -700,6 +700,13 @@ it("suppresses completion for consumed SilanWork and clears an already-open comp
   expect(state.badge).toHaveBeenLastCalledWith(1);
   const sentNotification = TestNotification.sent[0]!;
 
+  // Unrelated conversation activity after finishedAt WITHOUT consumedAt must NOT clear the notification/badge.
+  app.registry.set(silanStateAtom("one"), {
+    conversations: [{ id: convId, updatedAt: "2026-09-13T07:01:02.000Z" }],
+  });
+  expect(sentNotification.close).not.toHaveBeenCalled();
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
   // Once Silan reads it back (`consumedAt` stamped), the open completion notification closes and badge clears to 0.
   app.registry.set(worksAtom("one"), [
     {

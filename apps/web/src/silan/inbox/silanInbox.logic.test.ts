@@ -698,6 +698,7 @@ describe("silanInbox.logic", () => {
         status: "executed",
         requestedAt: "2026-11-25T13:00:00.000Z",
         finishedAt: "2026-11-25T13:10:00.000Z",
+        consumedAt: "2026-11-25T13:12:00.000Z",
         events: [],
         result: {
           status: "executed",
@@ -713,11 +714,23 @@ describe("silanInbox.logic", () => {
       },
     };
 
+    // Unrelated conversation activity after finishedAt WITHOUT consumedAt must NOT suppress.
+    const { consumedAt: _dropped, ...baseUnconsumedDelegation } = consumedWork.delegation!;
+    const unconsumedWorkClean: SilanWork = {
+      ...consumedWork,
+      id: SilanWorkId.make("66".repeat(16)),
+      title: "Unconsumed work",
+      delegation: {
+        ...baseUnconsumedDelegation,
+        threadId: ThreadId.make("th-work-unconsumed"),
+      },
+    };
+
     const view = projectSilanInboxView({
       now,
       bots: [botHelper],
       threadAssignments: assignments,
-      works: [consumedWork],
+      works: [consumedWork, unconsumedWorkClean],
       threads: [
         makeDoneThread(childDoneThreadId, "子任务已完成"),
         makeDoneThread(childWaitingThreadId, "子任务等待审批", true),
@@ -728,14 +741,13 @@ describe("silanInbox.logic", () => {
           id: CONV_MIG,
           title: "迁移跑到 119 就挂了",
           spaceId: SPACE_SILAN,
-          updatedAt: "2026-11-25T13:15:00.000Z",
         },
       ],
       spaceFilter: { kind: "all" },
     });
 
-    // Only topDoneThread counts; childDoneThread and consumedWork are suppressed.
-    expect(view.completedTodayCount).toBe(1);
+    // topDoneThread + unconsumedWorkClean count (2); childDoneThread and consumedWork are suppressed.
+    expect(view.completedTodayCount).toBe(2);
     // Child Bot waiting for approval still produces an urgent approve card.
     expect(view.visibleCards.map((c) => [c.key, c.category])).toEqual([
       [`thread:${childWaitingThreadId}`, "approve"],

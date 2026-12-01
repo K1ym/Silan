@@ -33,14 +33,12 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
-import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
@@ -56,6 +54,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { SilanCompletionAwareness } from "../silan/execution/SilanCompletionAwareness.ts";
 
 export class AgentAwarenessRelay extends Context.Service<
   AgentAwarenessRelay,
@@ -66,20 +65,6 @@ export class AgentAwarenessRelay extends Context.Service<
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/relay/AgentAwarenessRelay") {}
-
-const decodeConsumedWorkDelegation = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      consumedAt: Schema.optionalKey(Schema.String),
-      finishedAt: Schema.optionalKey(Schema.String),
-      result: Schema.optionalKey(
-        Schema.Struct({
-          status: Schema.optionalKey(Schema.String),
-        }),
-      ),
-    }),
-  ),
-);
 
 function eventThreadId(event: OrchestrationV2DomainEvent): ThreadId {
   return event.threadId;
@@ -444,7 +429,9 @@ export const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
-  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+  const silanCompletionAwareness = Option.getOrUndefined(
+    yield* Effect.serviceOption(SilanCompletionAwareness),
+  );
   const scope = yield* Effect.scope;
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
@@ -617,13 +604,8 @@ export const make = Effect.gen(function* () {
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
-    const completedAtMs =
-      Option.isSome(thread) && thread.value.latestRunCompletedAt != null
-        ? DateTime.toEpochMillis(thread.value.latestRunCompletedAt)
-        : null;
     const snapshot =
-      rawSnapshot.state?.phase === "completed" &&
-      (yield* isParentConsumedChildCompletion(threadId, completedAtMs))
+      rawSnapshot.state?.phase === "completed" && (yield* isParentConsumedChildCompletion(threadId))
         ? { ...rawSnapshot, state: null }
         : rawSnapshot;
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
@@ -696,7 +678,7 @@ export const make = Effect.gen(function* () {
           : null;
       if (
         unsettled?.state?.phase === "completed" &&
-        !(yield* isParentConsumedChildCompletion(threadId, completedAtMs))
+        !(yield* isParentConsumedChildCompletion(threadId))
       ) {
         const completion = unsettled.state;
         yield* publishState({
@@ -758,87 +740,10 @@ export const make = Effect.gen(function* () {
       .getAgentAwarenessSnapshot(threadId)
       .pipe(Effect.map((snapshot) => snapshot.threads[0] ?? null));
 
-  // Suppress remote push alerts for child completions already consumed by Silan or a parent Bot;
-  // called only when projected phase is `completed`, so waits and failures always publish.
-  const isParentConsumedChildCompletion = Effect.fnUntraced(function* (
-    threadId: ThreadId,
-    completedAtMs: number | null,
-  ) {
-    if (!sql) return false;
-    const [botRow] = yield* sql<{ readonly parentThreadId: string | null }>`
-      SELECT parent_thread_id AS parentThreadId
-      FROM silan_bot_threads
-      WHERE thread_id = ${threadId}
-      LIMIT 1
-    `.pipe(
-      Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly parentThreadId: string | null }>),
-    );
-    if (botRow?.parentThreadId != null) return true;
-
-    const [workRow] = yield* sql<{
-      readonly workStatus: string;
-      readonly delegationStatus: string;
-      readonly delegationJson: string;
-      readonly conversationUpdatedAt: string | null;
-    }>`
-      SELECT w.status AS workStatus,
-             d.status AS delegationStatus,
-             d.delegation_json AS delegationJson,
-             c.updated_at AS conversationUpdatedAt
-      FROM silan_work_delegations d
-      JOIN silan_work w ON w.id = d.work_id
-      LEFT JOIN silan_conversations c
-        ON c.environment_id = w.environment_id
-       AND c.owner_scope = w.owner_scope
-       AND c.conversation_id = w.conversation_id
-      WHERE d.thread_id = ${threadId}
-      ORDER BY d.attempt DESC
-      LIMIT 1
-    `.pipe(
-      Effect.orElseSucceed(
-        () =>
-          [] as ReadonlyArray<{
-            readonly workStatus: string;
-            readonly delegationStatus: string;
-            readonly delegationJson: string;
-            readonly conversationUpdatedAt: string | null;
-          }>,
-      ),
-    );
-    if (!workRow || workRow.workStatus !== "completed" || workRow.delegationStatus !== "executed") {
-      return false;
-    }
-    const decoded = decodeConsumedWorkDelegation(workRow.delegationJson);
-    if (Option.isNone(decoded)) return false;
-    const parsed = decoded.value;
-    const rawStatus = parsed.result?.status;
-    const resultStatus = rawStatus === "awaitingVerification" ? "executed" : rawStatus;
-    if (
-      resultStatus === "boundaryViolation" ||
-      resultStatus === "verificationFailed" ||
-      resultStatus === "verified" ||
-      resultStatus === "userAccepted" ||
-      resultStatus === "userRejected"
-    ) {
-      return false;
-    }
-    if (parsed.consumedAt !== undefined && parsed.consumedAt.length > 0) {
-      return true;
-    }
-    const conversationUpdatedAtMs = workRow.conversationUpdatedAt
-      ? Date.parse(workRow.conversationUpdatedAt)
-      : Number.NaN;
-    const parsedFinishedAtMs =
-      parsed.finishedAt !== undefined ? Date.parse(parsed.finishedAt) : Number.NaN;
-    const finishedAtMs = Number.isFinite(parsedFinishedAtMs)
-      ? parsedFinishedAtMs
-      : (completedAtMs ?? Number.NaN);
-    return (
-      Number.isFinite(conversationUpdatedAtMs) &&
-      Number.isFinite(finishedAtMs) &&
-      conversationUpdatedAtMs >= finishedAtMs
-    );
-  });
+  const isParentConsumedChildCompletion = (threadId: ThreadId): Effect.Effect<boolean> =>
+    silanCompletionAwareness
+      ? silanCompletionAwareness.isCompletionConsumed(threadId)
+      : Effect.succeed(false);
 
   // The subagent helpers below are untraced: they run per event inside
   // publishThreadUnsafe, whose span already covers them.

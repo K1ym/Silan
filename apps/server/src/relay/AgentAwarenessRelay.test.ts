@@ -43,6 +43,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as SilanCompletionAwareness from "../silan/execution/SilanCompletionAwareness.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -1162,14 +1163,14 @@ describe("AgentAwarenessRelay", () => {
   );
 
   it.effect(
-    "suppresses completed relay alerts for child Bot threads and parent-consumed SilanWork while preserving approvals and unconsumed completions",
+    "suppresses completed relay alerts for child Bot threads and consumedAt SilanWork while preserving approvals and unconsumed completions (even after conversation updates)",
     () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)));
         const sql = yield* SqlClient.SqlClient;
         const childBotThreadId = ThreadId.make("silan-bot-child");
         const consumedWorkThreadId = ThreadId.make("silan-work-consumed");
-        const unconsumedWorkThreadId = ThreadId.make("silan-work-unconsumed");
+        const convUpdatedNoStampThreadId = ThreadId.make("silan-work-conv-updated");
 
         // Seed Silan bot thread (parent_thread_id != NULL) + Silan work rows in SQLite.
         yield* sql`
@@ -1210,7 +1211,7 @@ describe("AgentAwarenessRelay", () => {
             created_sequence, created_at, updated_at, provenance_json
           ) VALUES
             ('relay-environment', 'conv-consumed', 'owner', 'principal', 'Consumed', 'active', 1, 1, '2026-09-04T12:05:00.000Z', 1, ${NOW}, '2026-09-04T12:05:00.000Z', NULL),
-            ('relay-environment', 'conv-unconsumed', 'owner', 'principal', 'Unconsumed', 'active', 1, 1, '2026-09-04T12:00:00.000Z', 2, ${NOW}, '2026-09-04T12:00:00.000Z', NULL)
+            ('relay-environment', 'conv-updated-after', 'owner', 'principal', 'Updated after', 'active', 1, 1, '2026-09-04T12:05:00.000Z', 2, ${NOW}, '2026-09-04T12:05:00.000Z', NULL)
         `;
         yield* sql`
           INSERT INTO silan_conversation_messages (
@@ -1219,7 +1220,7 @@ describe("AgentAwarenessRelay", () => {
             created_at, updated_at, provenance_json
           ) VALUES
             ('relay-environment', 'owner', 'conv-consumed', 'msg-1', 'principal', 'user', 1, 1, 'check', NULL, 'active', 1, ${NOW}, ${NOW}, NULL),
-            ('relay-environment', 'owner', 'conv-unconsumed', 'msg-2', 'principal', 'user', 1, 2, 'check', NULL, 'active', 1, ${NOW}, ${NOW}, NULL)
+            ('relay-environment', 'owner', 'conv-updated-after', 'msg-2', 'principal', 'user', 1, 2, 'check', NULL, 'active', 1, ${NOW}, ${NOW}, NULL)
         `;
         yield* sql`
           INSERT INTO silan_runs (
@@ -1228,7 +1229,7 @@ describe("AgentAwarenessRelay", () => {
             status, text, failure, sequence, created_at, lease
           ) VALUES
             ('run-consumed', 'relay-environment', 'owner', 'conv-consumed', 'msg-1', 's1', 0, '[]', '[]', 'completed', '', NULL, 0, ${NOW}, NULL),
-            ('run-unconsumed', 'relay-environment', 'owner', 'conv-unconsumed', 'msg-2', 's2', 0, '[]', '[]', 'completed', '', NULL, 0, ${NOW}, NULL)
+            ('run-updated-after', 'relay-environment', 'owner', 'conv-updated-after', 'msg-2', 's2', 0, '[]', '[]', 'completed', '', NULL, 0, ${NOW}, NULL)
         `;
         yield* sql`
           INSERT INTO silan_work (
@@ -1236,7 +1237,7 @@ describe("AgentAwarenessRelay", () => {
             expires_at_ms, status, work_json, approved_parameter_hash, sandbox_identity, budget_used
           ) VALUES
             ('work-consumed', 'relay-environment', 'owner', 'principal', 'conv-consumed', 'run-consumed', 9999999999999, 'completed', '{}', NULL, NULL, 1),
-            ('work-unconsumed', 'relay-environment', 'owner', 'principal', 'conv-unconsumed', 'run-unconsumed', 9999999999999, 'completed', '{}', NULL, NULL, 1)
+            ('work-conv-updated', 'relay-environment', 'owner', 'principal', 'conv-updated-after', 'run-updated-after', 9999999999999, 'completed', '{}', NULL, NULL, 1)
         `;
         yield* sql`
           INSERT INTO silan_work_delegations (
@@ -1257,9 +1258,9 @@ describe("AgentAwarenessRelay", () => {
               })}
             ),
             (
-              'work-unconsumed',
+              'work-conv-updated',
               1,
-              ${unconsumedWorkThreadId},
+              ${convUpdatedNoStampThreadId},
               'claim-2',
               '/tmp/w2',
               'executed',
@@ -1275,7 +1276,10 @@ describe("AgentAwarenessRelay", () => {
           new Map<ThreadId, OrchestrationV2ThreadShell>([
             [childBotThreadId, shell({ id: childBotThreadId, status: "running" })],
             [consumedWorkThreadId, shell({ id: consumedWorkThreadId, status: "running" })],
-            [unconsumedWorkThreadId, shell({ id: unconsumedWorkThreadId, status: "running" })],
+            [
+              convUpdatedNoStampThreadId,
+              shell({ id: convUpdatedNoStampThreadId, status: "running" }),
+            ],
           ]),
         );
         const setShell = (next: OrchestrationV2ThreadShell) =>
@@ -1317,7 +1321,7 @@ describe("AgentAwarenessRelay", () => {
           .map((pub) => pub.state?.phase ?? null);
         assert.deepEqual(childBotPhases, ["running", "waiting_for_approval", null]);
 
-        // 2. Consumed SilanWork thread: running -> completed (suppressed to null!).
+        // 2. Consumed SilanWork thread (`consumedAt` stamped): running -> completed (suppressed to null!).
         yield* relay.publishThread(consumedWorkThreadId);
         yield* setShell(
           shell({
@@ -1335,24 +1339,29 @@ describe("AgentAwarenessRelay", () => {
           .map((pub) => pub.state?.phase ?? null);
         assert.deepEqual(consumedWorkPhases, ["running", null]);
 
-        // 3. Unconsumed SilanWork thread: running -> completed (MUST publish completed!).
-        yield* relay.publishThread(unconsumedWorkThreadId);
+        // 3. SilanWork WITHOUT `consumedAt` even though conversation.updated_at > finishedAt: MUST publish completed!
+        yield* relay.publishThread(convUpdatedNoStampThreadId);
         yield* setShell(
           shell({
-            id: unconsumedWorkThreadId,
+            id: convUpdatedNoStampThreadId,
             status: "completed",
             latestRunCompletedAt: completedAt,
           }),
         );
-        yield* relay.publishThread(unconsumedWorkThreadId);
+        yield* relay.publishThread(convUpdatedNoStampThreadId);
         yield* TestClock.adjust("5 seconds");
         yield* relay.drain;
 
         const unconsumedWorkPhases = publications
-          .filter((pub) => pub.url.includes(`/threads/${unconsumedWorkThreadId}/`))
+          .filter((pub) => pub.url.includes(`/threads/${convUpdatedNoStampThreadId}/`))
           .map((pub) => pub.state?.phase ?? null);
         assert.deepEqual(unconsumedWorkPhases, ["running", "completed"]);
-      }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          SilanCompletionAwareness.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+        ),
+      ),
   );
 });
 

@@ -683,34 +683,31 @@ describe("shouldSuppressThreadCompletionNotification", () => {
       true,
     ],
     [
-      "completed SilanWork whose parent conversation progressed at or after finishedAt",
+      "completed SilanWork without consumedAt (even if unrelated conversation activity followed)",
       {
         works: [makeWork({ resultStatus: "executed" })],
-        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
-      },
-      true,
-    ],
-    [
-      "unconsumed completed SilanWork whose conversation has not progressed yet",
-      {
-        works: [makeWork({ resultStatus: "executed" })],
-        conversations: [{ id: convId, updatedAt: beforeFinishedAt }],
       },
       false,
     ],
     [
-      "SilanWork awaiting user acceptance (verified) even if conversation updated",
+      "SilanWork awaiting user acceptance (verified) even if consumedAt were set",
       {
-        works: [makeWork({ status: "approved", resultStatus: "verified" })],
-        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
+        works: [
+          makeWork({ status: "approved", resultStatus: "verified", consumedAt: afterFinishedAt }),
+        ],
       },
       false,
     ],
     [
-      "SilanWork with boundaryViolation even if conversation updated",
+      "SilanWork with boundaryViolation even if consumedAt were set",
       {
-        works: [makeWork({ status: "approved", resultStatus: "boundaryViolation" })],
-        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
+        works: [
+          makeWork({
+            status: "approved",
+            resultStatus: "boundaryViolation",
+            consumedAt: afterFinishedAt,
+          }),
+        ],
       },
       false,
     ],
@@ -718,7 +715,6 @@ describe("shouldSuppressThreadCompletionNotification", () => {
       "failed SilanWork",
       {
         works: [makeWork({ status: "approved", delegationStatus: "failed" })],
-        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
       },
       false,
     ],
@@ -726,7 +722,6 @@ describe("shouldSuppressThreadCompletionNotification", () => {
       "user-accepted SilanWork milestone",
       {
         works: [makeWork({ status: "completed", resultStatus: "userAccepted" })],
-        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
       },
       false,
     ],
@@ -735,7 +730,6 @@ describe("shouldSuppressThreadCompletionNotification", () => {
     expect(
       shouldSuppressThreadCompletionNotification({
         threadId,
-        completedAt: Date.parse(finishedAt),
         ...input,
       }),
     ).toBe(expected);

@@ -479,9 +479,8 @@ describe("silanNow", () => {
     expect(childAttentionFacts.waitingCount).toBe(1);
     expect(childAttentionFacts.failedCount).toBe(1);
 
-    // SilanWork consumed by Silan (conversation updated at/after finishedAt) -> suppressed from done & completedToday.
-    const convConsumed = SilanConversationId.make("conv-consumed");
-    const convUnconsumed = SilanConversationId.make("conv-unconsumed");
+    // SilanWork is consumed ONLY when the server stamped `delegation.consumedAt`.
+    const convId = SilanConversationId.make("conv-consumed");
     const makeCompletedWork = (
       id: string,
       conversationId: SilanConversationId,
@@ -517,46 +516,37 @@ describe("silanNow", () => {
         },
       });
 
-    const consumedByConversationWork = makeCompletedWork("d".repeat(32), convConsumed);
-    const consumedByStampWork = makeCompletedWork("e".repeat(32), convUnconsumed, afterFinishedIso);
-    const unconsumedWork = makeCompletedWork("f".repeat(32), convUnconsumed);
-
-    const conversations = [
-      { id: convConsumed, updatedAt: afterFinishedIso },
-      { id: convUnconsumed, updatedAt: beforeFinishedIso },
-    ];
+    const consumedByStampWork = makeCompletedWork("e".repeat(32), convId, afterFinishedIso);
+    const unconsumedWork = makeCompletedWork("f".repeat(32), convId);
 
     expect(
       resolveSilanNowState({
         now,
         threads: [],
-        works: [consumedByConversationWork, consumedByStampWork],
-        conversations,
+        works: [consumedByStampWork],
       }),
     ).toEqual({ kind: "idle" });
     expect(
       summarizeSilanEnvironmentFacts({
         now,
         threads: [],
-        works: [consumedByConversationWork, consumedByStampWork],
-        conversations,
+        works: [consumedByStampWork],
       }).completedTodayCount,
     ).toBe(0);
 
+    // Without `consumedAt`, a completed work is NOT consumed and still surfaces.
     expect(
       resolveSilanNowState({
         now,
         threads: [],
-        works: [consumedByConversationWork, unconsumedWork],
-        conversations,
+        works: [consumedByStampWork, unconsumedWork],
       }).kind,
     ).toBe("done");
     expect(
       summarizeSilanEnvironmentFacts({
         now,
         threads: [],
-        works: [consumedByConversationWork, unconsumedWork],
-        conversations,
+        works: [consumedByStampWork, unconsumedWork],
       }).completedTodayCount,
     ).toBe(1);
   });

@@ -12,7 +12,6 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
-import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
@@ -138,7 +137,6 @@ export function startThreadNotifications(
     return {
       works: registry.get(silan.environmentWorksAtom(environmentId)),
       threadAssignments: botRoster?.threadAssignments,
-      conversations: registry.get(silan.stateAtom(environmentId)).conversations,
     };
   };
 
@@ -182,11 +180,9 @@ export function startThreadNotifications(
       const parsed = parseThreadKey(key);
       if (parsed.environmentId !== environmentId) continue;
       if (!toasts.some((toast) => toast.kind === "completion")) continue;
-      const completedAt = watched.get(environmentId)?.previous.get(parsed.threadId)?.completedAt;
       if (
         !shouldSuppressThreadCompletionNotification({
           threadId: parsed.threadId,
-          completedAt,
           ...context,
         })
       ) {
@@ -207,11 +203,9 @@ export function startThreadNotifications(
     const count = pending.size;
     for (const [tag, entry] of pending) {
       if (entry.environmentId !== environmentId || entry.kind !== "completion") continue;
-      const completedAt = watched.get(environmentId)?.previous.get(entry.threadId)?.completedAt;
       if (
         !shouldSuppressThreadCompletionNotification({
           threadId: entry.threadId,
-          completedAt,
           ...context,
         })
       ) {
@@ -522,15 +516,10 @@ export function startThreadNotifications(
       }
       const prior = previous.get(rawThread.id);
       const subagentRequest = subagentRequests.get(rawThread.id) ?? null;
-      const rawCompletedAt =
-        rawThread.latestRunCompletedAt != null
-          ? DateTime.toEpochMillis(rawThread.latestRunCompletedAt)
-          : null;
       const completionConsumed =
         silanAttention !== null &&
         shouldSuppressThreadCompletionNotification({
           threadId: rawThread.id,
-          completedAt: rawCompletedAt,
           ...silanAttention,
         });
       if (
@@ -626,11 +615,9 @@ export function startThreadNotifications(
         onSilanUpdate,
       );
       const unsubRoster = registry.subscribe(silan.botRosterAtom(environmentId), onSilanUpdate);
-      const unsubState = registry.subscribe(silan.stateAtom(environmentId), onSilanUpdate);
       stopSilanWatch = () => {
         unsubWorks();
         unsubRoster();
-        unsubState();
       };
     };
     syncSilanWatch();

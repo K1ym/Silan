@@ -1,7 +1,6 @@
 // @effect-diagnostics globalDate:off -- Inbox local today bounds follow the user's device calendar.
 import {
   formatSilanRunnerName,
-  indexSilanConversationUpdatedAt,
   isSilanBotChildThreadConsumed,
   isSilanWorkResultConsumed,
   type SilanNowThreadInput,
@@ -415,11 +414,7 @@ export function projectSilanInboxView(input: {
   readonly delegatedUnderParentKeys?: ReadonlySet<string> | undefined;
   readonly spaces?: ReadonlyArray<SilanSpaceEntry> | undefined;
   readonly conversations?:
-    | ReadonlyArray<
-        Pick<SilanConversation, "id" | "title" | "spaceId"> & {
-          readonly updatedAt?: SilanConversation["updatedAt"] | undefined;
-        }
-      >
+    | ReadonlyArray<Pick<SilanConversation, "id" | "title" | "spaceId">>
     | undefined;
   readonly notes?: ReadonlyArray<Pick<SilanNotePage, "id" | "title" | "spaceId">> | undefined;
   readonly memories?: ReadonlyArray<Pick<SilanMemory, "status">> | undefined;
@@ -466,14 +461,11 @@ export function projectSilanInboxView(input: {
 
   const conversationsById = new Map<
     SilanConversationId,
-    Pick<SilanConversation, "id" | "title" | "spaceId"> & {
-      readonly updatedAt?: SilanConversation["updatedAt"] | undefined;
-    }
+    Pick<SilanConversation, "id" | "title" | "spaceId">
   >();
   for (const conv of input.conversations ?? []) {
     conversationsById.set(conv.id, conv);
   }
-  const conversationUpdatedAtMsById = indexSilanConversationUpdatedAt(input.conversations);
 
   const worksById = new Map<SilanWorkId, SilanWork>();
   for (const work of input.works ?? []) {
@@ -1154,7 +1146,7 @@ export function projectSilanInboxView(input: {
         resultStatus === "executed" ||
         resultStatus === "verified" ||
         resultStatus === "userAccepted") &&
-      !isSilanWorkResultConsumed(work, conversationUpdatedAtMsById)
+      !isSilanWorkResultConsumed(work)
     ) {
       const finishedAtMs = parseMs(work.delegation?.finishedAt ?? work.approval?.at);
       if (finishedAtMs >= startMs && finishedAtMs < endMs) {

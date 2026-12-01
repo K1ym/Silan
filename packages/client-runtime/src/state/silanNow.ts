@@ -17,12 +17,7 @@ import type {
   SilanWorkProgress,
 } from "@t3tools/contracts/silan/work";
 
-import {
-  indexSilanConversationUpdatedAt,
-  isSilanBotChildThreadConsumed,
-  isSilanWorkResultConsumed,
-  type SilanAttentionConversationInput,
-} from "./silanAttention.ts";
+import { isSilanBotChildThreadConsumed, isSilanWorkResultConsumed } from "./silanAttention.ts";
 import type { SilanHeaderThreadInput } from "./silanHeader.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { effectiveSnoozed, hasUnseenRunFailure } from "./threadSettled.ts";
@@ -323,7 +318,6 @@ export function resolveSilanNowState(input: {
   readonly bots?: ReadonlyArray<SilanNowBotInput>;
   readonly botDecisions?: ReadonlyArray<SilanNowBotDecisionInput>;
   readonly threadAssignments?: ReadonlyArray<SilanNowThreadAssignmentInput>;
-  readonly conversations?: ReadonlyArray<SilanAttentionConversationInput>;
   readonly delegatedUnderParentKeys?: ReadonlySet<string>;
   readonly dismissedDoneKeys?: ReadonlySet<string>;
 }): SilanNowState {
@@ -337,7 +331,6 @@ export function resolveSilanNowState(input: {
   const nowMs = input.now.getTime();
   const nowIso = input.now.toISOString();
   const { startMs, endMs } = localDayBounds(input.now);
-  const conversationUpdatedAtMsById = indexSilanConversationUpdatedAt(input.conversations);
 
   const botById = new Map<SilanBotId, SilanNowBotInput>();
   for (const bot of input.bots ?? []) {
@@ -694,7 +687,7 @@ export function resolveSilanNowState(input: {
         resultStatus === "executed" ||
         resultStatus === "verified" ||
         resultStatus === "userAccepted") &&
-      !isSilanWorkResultConsumed(work, conversationUpdatedAtMsById)
+      !isSilanWorkResultConsumed(work)
     ) {
       const finishedAtMs = parseMs(work.delegation?.finishedAt ?? work.approval?.at);
       const doneKey = `work-done:${work.id}:${work.revision}`;
