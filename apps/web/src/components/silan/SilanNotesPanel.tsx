@@ -1209,7 +1209,7 @@ function NotesMainTopBar({
                     {historyEntries.map((entry) => (
                       <li
                         key={entry.revision}
-                        className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-silan-row"
+                        className="flex items-center justify-between gap-2 px-1 py-1.5 text-xs"
                       >
                         <div className="min-w-0">
                           <span className="font-medium text-foreground">
