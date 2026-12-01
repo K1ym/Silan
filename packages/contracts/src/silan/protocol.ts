@@ -1,5 +1,7 @@
 import { SilanInferenceCategory, SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
+import { SilanRunMemoryUse } from "./memory.ts";
 import { SilanWorkId, SilanWorkProgressStep, SilanWorkTestCount } from "./delegation.ts";
+export { SilanRunMemoryUse };
 import { SilanReasoningEffort } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -415,6 +417,8 @@ export const SilanRunSummary = Schema.Struct({
   model: Schema.optionalKey(TrimmedNonEmptyString),
   /** Effective reasoning effort used for this run (`null` when explicitly omitted for the turn). */
   reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
+  /** Server-recorded memory & note accesses for this run; omitted on legacy runs. */
+  memoryUses: Schema.optionalKey(Schema.Array(SilanRunMemoryUse)),
 });
 export type SilanRunSummary = typeof SilanRunSummary.Type;
 

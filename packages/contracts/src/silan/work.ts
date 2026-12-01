@@ -22,6 +22,7 @@ import {
   SilanConversationTitle,
   SilanExperienceRef,
   SilanMatterId,
+  SilanMemoryId,
   SilanPinnedNoteReference,
   SilanPrincipalId,
   SilanRevision,
@@ -31,6 +32,10 @@ import {
   SilanSpaceMountId,
   isWellFormedUnicode,
 } from "./domain.ts";
+import {
+  SILAN_WORK_MAX_GRANTED_MEMORIES,
+  SilanMemoryGrantReason,
+} from "./memory.ts";
 import {
   SilanCommandId,
   SilanCommandConflictError,
@@ -133,6 +138,11 @@ export type SilanWorkAcceptance = typeof acceptance.Type;
 
 const SilanWorkTarget = Schema.Literals(["mountedRepo", "sandbox"]);
 
+const grantedMemoryIds = Schema.Array(SilanMemoryId).check(
+  Schema.isMaxLength(SILAN_WORK_MAX_GRANTED_MEMORIES),
+  Schema.makeFilter((ids) => new Set(ids).size === ids.length),
+);
+
 const proposalFields = {
   title: SilanConversationTitle,
   goal,
@@ -145,6 +155,8 @@ const proposalFields = {
   actions: Schema.optionalKey(SilanWorkActions),
   acceptance: Schema.optionalKey(acceptance),
   mcpOperation: Schema.optionalKey(SilanMcpOperation),
+  grantedMemoryIds: Schema.optionalKey(grantedMemoryIds),
+  memoryGrantReason: Schema.optionalKey(SilanMemoryGrantReason),
 };
 
 export const SilanWorkProposal = Schema.Struct({

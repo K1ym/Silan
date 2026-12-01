@@ -13,11 +13,13 @@ import {
   SilanMemoryId,
   SilanPrincipalId,
   SilanRevision,
+  SilanRunId,
   SilanScopeId,
   SilanSpaceId,
   SilanWorkObjectId,
   isWellFormedUnicode,
 } from "./domain.ts";
+import { SilanWorkId } from "./delegation.ts";
 import {
   SilanInferenceCategory,
   SilanWorkingRuleKey,
@@ -37,6 +39,8 @@ export const SILAN_MEMORY_SUMMARY_MAX_LENGTH = 80;
 export const SILAN_MEMORY_BODY_MAX_LENGTH = 2_000;
 export const SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH = 1_000;
 export const SILAN_MEMORY_PINNED_LIMIT = 8;
+export const SILAN_MEMORY_GRANT_REASON_MAX_LENGTH = 160;
+export const SILAN_WORK_MAX_GRANTED_MEMORIES = 8;
 
 const SILAN_MEMORY_TAGS_MAX = 6;
 const SILAN_MEMORY_TAG_MAX_LENGTH = 48;
@@ -309,6 +313,106 @@ export const SilanMemoryAccessDenialReason = Schema.Literals([
   "temporaryBotCrossSpaceRestricted",
 ]);
 export type SilanMemoryAccessDenialReason = typeof SilanMemoryAccessDenialReason.Type;
+
+export const SilanMemoryGrantId = SilanMemoryRefId.pipe(Schema.brand("SilanMemoryGrantId"));
+export type SilanMemoryGrantId = typeof SilanMemoryGrantId.Type;
+
+export const SilanMemoryGrantScope = Schema.Literals(["work", "standing"]);
+export type SilanMemoryGrantScope = typeof SilanMemoryGrantScope.Type;
+
+export const SilanMemoryGrantedBy = Schema.Literals(["silan", "user"]);
+export type SilanMemoryGrantedBy = typeof SilanMemoryGrantedBy.Type;
+
+export const SilanMemoryRevokedBy = Schema.Literals(["user", "silan", "system"]);
+export type SilanMemoryRevokedBy = typeof SilanMemoryRevokedBy.Type;
+
+export const SilanMemoryGrantReason = TrimmedNonEmptyString.check(
+  wellFormedUnicode,
+  Schema.isMaxLength(SILAN_MEMORY_GRANT_REASON_MAX_LENGTH),
+);
+export type SilanMemoryGrantReason = typeof SilanMemoryGrantReason.Type;
+
+export const SilanMemoryGrant = Schema.Struct({
+  grantId: SilanMemoryGrantId,
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  memoryId: SilanMemoryId,
+  lineageId: SilanMemoryId,
+  botId: SilanBotId,
+  grantScope: SilanMemoryGrantScope,
+  workId: Schema.NullOr(SilanWorkId),
+  threadId: Schema.NullOr(ThreadId),
+  grantedBy: SilanMemoryGrantedBy,
+  sourceRunId: Schema.NullOr(SilanRunId),
+  reason: SilanMemoryGrantReason,
+  expiresAt: Schema.NullOr(IsoDateTime),
+  revokedAt: Schema.NullOr(IsoDateTime),
+  revokedBy: Schema.NullOr(SilanMemoryRevokedBy),
+  createdAt: IsoDateTime,
+});
+export type SilanMemoryGrant = typeof SilanMemoryGrant.Type;
+
+export const SilanMemoryAccessActorKind = Schema.Literals(["silan", "bot"]);
+export type SilanMemoryAccessActorKind = typeof SilanMemoryAccessActorKind.Type;
+
+export const SilanMemoryAccessLayer = Schema.Literals(["L0", "L1", "L2"]);
+export type SilanMemoryAccessLayer = typeof SilanMemoryAccessLayer.Type;
+
+export const SilanMemoryAccessKind = Schema.Literals([
+  "injected",
+  "opened",
+  "searched",
+  "grantedToBot",
+  "written",
+]);
+export type SilanMemoryAccessKind = typeof SilanMemoryAccessKind.Type;
+
+export const SilanMemoryAccessLogEntry = Schema.Struct({
+  id: NonNegativeInt,
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  actorKind: SilanMemoryAccessActorKind,
+  botId: Schema.NullOr(SilanBotId),
+  conversationId: Schema.NullOr(SilanConversationId),
+  runId: Schema.NullOr(SilanRunId),
+  workId: Schema.NullOr(SilanWorkId),
+  threadId: Schema.NullOr(ThreadId),
+  memoryId: Schema.NullOr(SilanMemoryId),
+  memoryRevision: Schema.NullOr(SilanRevision),
+  noteObjectId: Schema.NullOr(SilanWorkObjectId),
+  noteSectionId: Schema.NullOr(SilanMemoryRefId),
+  layer: SilanMemoryAccessLayer,
+  accessKind: SilanMemoryAccessKind,
+  grantId: Schema.NullOr(SilanMemoryGrantId),
+  crossSpace: Schema.Boolean,
+  sourceSpaceId: Schema.NullOr(SilanSpaceId),
+  targetSpaceId: Schema.NullOr(SilanSpaceId),
+  createdAt: IsoDateTime,
+});
+export type SilanMemoryAccessLogEntry = typeof SilanMemoryAccessLogEntry.Type;
+
+/** Lightweight per-run memory citation summary streamed on `SilanRunSummary.memoryUses`. */
+export const SilanRunMemoryUse = Schema.Struct({
+  memoryId: Schema.optionalKey(SilanMemoryId),
+  memoryRevision: Schema.optionalKey(SilanRevision),
+  noteObjectId: Schema.optionalKey(SilanWorkObjectId),
+  noteSectionId: Schema.optionalKey(SilanMemoryRefId),
+  layer: SilanMemoryAccessLayer,
+  accessKind: SilanMemoryAccessKind,
+  summary: Schema.optionalKey(SilanMemorySummary),
+  quote: Schema.optionalKey(SilanMemoryEvidenceQuote),
+  scopeKind: Schema.optionalKey(SilanMemoryScopeKind),
+  origin: Schema.optionalKey(SilanMemoryEntryOrigin),
+  kind: Schema.optionalKey(SilanMemoryEntryKind),
+  crossSpace: Schema.optionalKey(Schema.Literal(true)),
+  sourceSpaceId: Schema.optionalKey(SilanSpaceId),
+  sourceSpaceTitle: Schema.optionalKey(SilanMemorySummary),
+  sourceConversationId: Schema.optionalKey(SilanConversationId),
+  botId: Schema.optionalKey(SilanBotId),
+  grantId: Schema.optionalKey(SilanMemoryGrantId),
+  createdAt: Schema.optionalKey(IsoDateTime),
+});
+export type SilanRunMemoryUse = typeof SilanRunMemoryUse.Type;
 
 export function deriveSilanMemorySensitivity(input: {
   readonly kind: SilanMemoryEntryKind;
